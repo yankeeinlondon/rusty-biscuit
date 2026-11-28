@@ -277,8 +277,12 @@ impl Scopes {
             .max_by_key(|local| (local.scope_start, local.pos))
     }
 
-    pub fn type_param(&self, name: &str, pos: usize) -> bool {
-        self.type_params.iter().any(|(param, start, end)| param == name && *start <= pos && pos < *end)
+    /// The start of the innermost type-parameter scope binding `name`.
+    pub fn type_param_start(&self, name: &str, pos: usize) -> Option<usize> {
+        self.type_params
+            .iter()
+            .filter_map(|(param, start, end)| (param == name && *start <= pos && pos < *end).then_some(*start))
+            .max()
     }
 }
 

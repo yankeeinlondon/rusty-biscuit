@@ -2568,3 +2568,39 @@ export function Sentinel() {}
         },
     });
 }
+
+#[test]
+fn entry_from_extractor_revision_sixty_three_is_not_served_after_conditional_fallbacks_are_visible() {
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "63", key: OldKey::Computed, file: "conditional.rs", language: "rust",
+        source: r#"fn action() {}
+pub fn Sentinel() {
+    #[cfg(any())] fn action() {}
+    action();
+}
+"#.to_string(),
+        sentinel: "Sentinel",
+        probe: |out| {
+            out["indexes"][0]["occurrences"].as_array().expect("occurrences").iter()
+                .find(|occurrence| occurrence["target"]["name"] == "action").expect("action call")["confidence"].clone()
+        },
+        repaired: Value::from("NameOnly"), stale: Value::from("Scoped"),
+        revert: |snapshot| {
+            let local = |record: &&mut Value| record["identity"]["qualified_name"] == "Sentinel::action";
+            let local_id = locator(snapshot["records"].as_array_mut().expect("records").iter_mut()
+                .find(local).expect("conditional declaration"));
+            let call = snapshot["occurrences"].as_array_mut().expect("occurrences").iter_mut()
+                .find(|occurrence| occurrence["target"]["name"] == "action").expect("action call");
+            let owner = call["owner"].clone();
+            let target = call["candidates"].as_array().expect("call candidates").iter()
+                .find(|candidate| candidate["id"] == local_id).expect("conditional candidate").clone();
+            call["confidence"] = Value::from("Scoped");
+            call["target"]["id"] = local_id;
+            call["candidates"] = Value::from(Vec::<Value>::new());
+            record_named(snapshot, "Sentinel")["relations"]["references"] = Value::from(vec![target]);
+            let local = snapshot["records"].as_array_mut().expect("records").iter_mut()
+                .find(local).expect("conditional declaration");
+            local["relations"]["referenced_by"] = Value::from(vec![owner]);
+        },
+    });
+}

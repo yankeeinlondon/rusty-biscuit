@@ -158,14 +158,14 @@ Incoming rows come in three separate groups:
   `class B(A)`). A proven use is listed here instead of among the
   suggestions, and a site already listed as established is not repeated.
   Every row is where its file writes the reference: for Rust's
-  `impl Tr for Q`, written apart from `struct Q`, the row is the written
-  `Tr` of the impl header, owned by `Q`, never the names `Q` or `t`. `Q`
-  is the declaration the impl's self-type path names, so beside
-  `pub struct Q;` and `pub mod other { pub struct Q; }` the rows of
-  `impl Tr for other::Q {}` and `impl Tr for Q {}` are owned by
-  `other::Q` and `Q`. In a file that does not declare `Q`, the row is code
-  without a declaration owner. A use written inside a declaration with no body is owned by the
-  innermost such declaration: the type in `struct Held(Box<dyn Tr>)` is a
+  `impl Tr for Q` contributes one row at the written trait name. The
+  row keeps the complete trait expression, so `impl Tr<u8> for Q` and
+  `impl Tr<u16> for Q` display different text. A proved self type declared
+  in the same file owns the row, including through a renamed import. A
+  closer block import can change which trait and self type the header
+  refers to. An empty impl for a type declared elsewhere still has a row
+  for code without a declaration owner. A use written inside a
+  declaration with no body is owned by the innermost such declaration: the type in `struct Held(Box<dyn Tr>)` is a
   row of `Held`, and in `struct Named { t: Box<dyn Tr> }` a row of
   `Named::t`. A base written in a type's header is owned by
   that type however the base is spelled: `GeoShape` in
@@ -325,6 +325,11 @@ forms each language follows.
 
 ### What the package search could not use
 
+A Rust call through competing gated and fallback bindings has no package
+target annotation. Incoming references and callers include only the
+bindings the package proves. An uncertain in-file occurrence can remain
+a name-only suggestion. [Rust reference resolution](language-support.md#rust)
+
 Every direction, `--callees` included, ends with what limited the package
 search, even when nothing was found. Each list is printed only when it has
 entries:
@@ -402,7 +407,9 @@ for `--callees`, holding a resolved target); `errors` comes last. For
   [occurrence](../references.md#occurrences) of the declaration's own file,
   plus `absent_id` when it has no target ID. Owner and candidate
   `qualified_name`s carry the `file#` prefix, like record names; the target
-  keeps the name as written. Where the package search gives an incoming
+  keeps the name as written. For a proven same-file relation,
+  `target.qualified_name` carries the whole authored target when it adds
+  detail to the terminal name. Where the package search gives an incoming
   site another owner than the occurrence records (a use inside a
   declaration with no body, a base in an `impl` header), the row's `owner`
   and `owner_span` are the search's, `owner_span` being that owner's

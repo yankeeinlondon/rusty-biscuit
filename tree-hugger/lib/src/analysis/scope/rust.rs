@@ -75,7 +75,7 @@ const fn local(categories: u8) -> BindingRule {
 /// Where an `if let` condition's bindings stop being visible: the end of
 /// the consequence (through a `let` chain). `None` elsewhere (`while let`,
 /// a match guard), whose scope ends with the body anyway.
-fn conditional_end(condition: Node<'_>) -> Option<usize> {
+pub(crate) fn conditional_end(condition: Node<'_>) -> Option<usize> {
     let mut node = condition;
     while let Some(parent) = node.indexed_parent() {
         match parent.kind() {
@@ -93,6 +93,11 @@ fn conditional_end(condition: Node<'_>) -> Option<usize> {
         }
     }
     None
+}
+
+/// The loop's pattern is absent from its iterator expression.
+pub(crate) fn for_visible_from(expression: Node<'_>) -> usize {
+    expression.child_by_field_name("body").map_or(expression.end_byte(), |body| body.start_byte())
 }
 
 /// An `impl` or `trait` member: reached only through a path or a receiver.
@@ -168,9 +173,7 @@ pub(super) fn binding_sites<'tree>(node: Node<'tree>, sites: &mut Vec<BindingSit
             }
         }
         "for_expression" => {
-            let visible_from = node
-                .child_by_field_name("body")
-                .map_or(node.end_byte(), |body| body.start_byte());
+            let visible_from = for_visible_from(node);
             let rule = BindingRule { visible_from, ..local(VALUE) };
             pattern_sites(node.child_by_field_name("pattern"), rule, false, Refutability::Irrefutable, sites);
         }
@@ -275,7 +278,7 @@ fn use_names<'tree>(node: Option<Node<'tree>>, bind: &mut impl FnMut(Node<'tree>
 /// when it names no constant in view ([`BindingSite::bare_pattern`]),
 /// in every pattern position alike (`let`, parameters, `for`, `match`,
 /// `if let`/`while let`), since rustc resolves them all the same way.
-fn pattern_names<'tree>(pattern: Option<Node<'tree>>, bind: &mut impl FnMut(Node<'tree>, bool)) {
+pub(crate) fn pattern_names<'tree>(pattern: Option<Node<'tree>>, bind: &mut impl FnMut(Node<'tree>, bool)) {
     let Some(pattern) = pattern else { return };
     // `(node, explicit)`: whether a binding mode or `@` was written for it.
     let mut stack = vec![(pattern, false)];

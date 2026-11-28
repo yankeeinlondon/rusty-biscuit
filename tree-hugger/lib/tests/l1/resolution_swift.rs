@@ -98,11 +98,11 @@ fn swift_member_limits() {
     let repo = package(&[
         (
             "Sources/Geo/Shapes.swift",
-            "open class Shape {\n    open func area() -> Int { return 0 }\n    public final func sides() -> Int { return 0 }\n}\n\npublic protocol Sized { func area() -> Int }\n\nextension Point { public func area() -> Int { return 1 } }\n",
+            "open class Shape {\n    open func area() -> Int { return 0 }\n    public final func sides() -> Int { return 0 }\n}\n\npublic protocol Sized { func area() -> Int; func sides() -> Int }\n\nextension Point { public func area() -> Int { return 1 } }\n",
         ),
         (
             "Sources/App/Use.swift",
-            "import Geo\n\nfunc open(s: Shape) -> Int {\n    let a = s.area()\n    return s.sides()\n}\n\nfunc sized(z: Sized) -> Int { return z.area() }\n\nfunc extended(p: Point) -> Int { return p.area() }\n\nfunc generic<Shape: Sized>(g: Shape) -> Int { return g.area() }\n",
+            "import Geo\n\nfunc open(s: Shape) -> Int {\n    let a = s.area()\n    return s.sides()\n}\n\nfunc sized(z: Sized) -> Int { return z.area() }\n\nfunc extended(p: Point) -> Int { return p.area() }\n\nfunc generic<Shape: Sized>(g: Shape) -> Int { return g.area() }\n\nfunc escaped<`Shape`: Sized>(g: Shape) -> Int { return g.sides() }\n",
         ),
     ]);
     repo.edit("Sources/Geo/Shapes.swift", "open func area() -> Int { return 0 }", "open func area() -> Int { return 2 }");
@@ -115,7 +115,10 @@ fn swift_member_limits() {
         // The generic parameter hides the package class of the same name.
         "NameOnly Sources/App/Use.swift#generic — Call g.area@12:56 (unwritten_receiver_type)",
     ]);
-    assert_eq!(dependents(&report, "Shape.sides"), ["Resolved Sources/App/Use.swift#open — Call s.sides@5:14"]);
+    assert_eq!(dependents(&report, "Shape.sides"), [
+        "Resolved Sources/App/Use.swift#open — Call s.sides@5:14",
+        "NameOnly Sources/App/Use.swift#escaped — Call g.sides@14:58 (unwritten_receiver_type)",
+    ]);
 }
 
 #[test]
@@ -508,4 +511,13 @@ fn swift_extension_of_a_same_named_type_never_proves_the_other_type() {
     repo.edit("Sources/Geo/Point.swift", "public func norm() -> Int { return x }", "public func norm() -> Int { return x + 0 }");
     let report = run(repo.path());
     assert_eq!(dependents(&report, "Point.norm"), ["NameOnly Sources/App/Use.swift#run — Call p.norm@3:42 (multiple_member_candidates)"]);
+}
+
+#[test]
+fn swift_value_parameter_does_not_shadow_its_written_type() {
+    let repo = package(&[("Sources/App/Use.swift", "import Geo\n\nfunc read(Point: Point) -> Int { Point.norm() }\n")]);
+    repo.edit("Sources/Geo/Point.swift", "return x", "return x + 1");
+    assert_eq!(dependents(&run(repo.path()), "Point.norm"), [
+        "Resolved Sources/App/Use.swift#read — Call Point.norm@3:40",
+    ]);
 }

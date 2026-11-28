@@ -10,6 +10,7 @@ use super::facts::{self, ItemKind, TYPE, VALUE, text};
 use super::lookup::{Cx, SiteScope};
 use super::{Cand, Res, RustResolver, SiteSyntax};
 use crate::analysis::field_uses::rust_field_site;
+use crate::analysis::scope::{Boundary, rust as lexical};
 use crate::package::references::resolver::{Lookup, ResolutionLimit, UseSite};
 use crate::shared::FieldAccess;
 
@@ -51,6 +52,7 @@ fn namespaces(path: Node<'_>) -> u8 {
         "generic_function" => namespaces(parent),
         "struct_expression" | "struct_pattern" => TYPE,
         _ if matches!(path.kind(), "type_identifier" | "scoped_type_identifier") => TYPE,
+        _ if path.kind() == "identifier" => VALUE,
         _ => TYPE | VALUE,
     }
 }
@@ -126,40 +128,38 @@ fn macro_form<'t>(node: Node<'t>, tree: Node<'t>, source: &str) -> Form<'t> {
 
 /// Whether `pattern` binds `name`.
 fn binds(pattern: Option<Node<'_>>, name: &str, source: &str) -> bool {
-    let Some(pattern) = pattern else { return false };
-    let mut stack = vec![pattern];
-    while let Some(node) = stack.pop() {
-        match node.kind() {
-            // A guard or a macro in a pattern binds nothing.
-            "token_tree" => {}
-            "match_pattern" => stack.extend(node.named_child(0).filter(|first| {
-                node.child_by_field_name("condition").is_none_or(|condition| condition.id() != first.id())
-            })),
-            "identifier" | "shorthand_field_identifier" if text(node, source) == name => {
-                let qualified = node.parent().is_some_and(|parent| {
-                    matches!(parent.kind(), "scoped_identifier" | "scoped_type_identifier")
-                        || (matches!(parent.kind(), "struct_pattern" | "tuple_struct_pattern") && field_is(parent, "type", node))
-                });
-                if !qualified {
-                    return true;
-                }
-            }
-            _ => {
-                let mut cursor = node.walk();
-                stack.extend(node.named_children(&mut cursor));
-            }
-        }
-    }
-    false
+    let mut bound = false;
+    lexical::pattern_names(pattern, &mut |node, _| bound |= facts::name_key(text(node, source)) == name);
+    bound
 }
 
-/// The pattern-binding forms around a use that this module does not type.
-fn untyped_binder(node: Node<'_>, name: &str, source: &str) -> bool {
-    match node.kind() {
-        "match_arm" | "for_expression" | "let_condition" => binds(node.child_by_field_name("pattern"), name, source),
-        "closure_expression" => binds(node.child_by_field_name("parameters"), name, source),
+/// A visible pattern binding whose receiver type is unwritten.
+fn untyped_binder(scope: Node<'_>, byte: usize, name: &str, source: &str) -> bool {
+    let binds_pattern = |node: Node<'_>| binds(node.child_by_field_name("pattern"), name, source);
+    match scope.kind() {
+        "match_arm" => scope.child_by_field_name("pattern").and_then(|pattern| pattern.named_child(0))
+            .is_some_and(|pattern| binds(Some(pattern), name, source)),
+        "for_expression" => byte >= lexical::for_visible_from(scope) && binds_pattern(scope),
+        "if_expression" | "while_expression" => scope.child_by_field_name("condition").is_some_and(|condition| {
+            let visible = |binding: Node<'_>| {
+                binding.kind() == "let_condition" && binding.end_byte() <= byte
+                    && lexical::conditional_end(binding).is_none_or(|end| byte < end)
+                    && binds_pattern(binding)
+            };
+            if condition.kind() == "let_chain" {
+                let mut cursor = condition.walk();
+                condition.named_children(&mut cursor).any(visible)
+            } else {
+                visible(condition)
+            }
+        }),
         _ => false,
     }
+}
+
+fn parameter_binds(parameter: Node<'_>, name: &str, source: &str) -> bool {
+    let pattern = if parameter.kind() == "parameter" { parameter.child_by_field_name("pattern") } else { Some(parameter) };
+    binds(pattern, name, source)
 }
 
 /// Whether a local binding of `name` is in scope at `node`.
@@ -171,35 +171,29 @@ fn binds_local(node: Node<'_>, name: &str, source: &str) -> bool {
             "block" => {
                 let mut cursor = scope.walk();
                 let bound = scope.named_children(&mut cursor).take_while(|child| child.start_byte() < byte).any(|child| {
-                    child.kind() == "let_declaration" && binds(child.child_by_field_name("pattern"), name, source)
+                    child.kind() == "let_declaration" && child.end_byte() <= byte
+                        && binds(child.child_by_field_name("pattern"), name, source)
                 });
                 if bound {
                     return true;
                 }
             }
-            "function_item" => return binds(scope.child_by_field_name("parameters"), name, source),
-            "impl_item" | "trait_item" | "mod_item" | "source_file" => return false,
-            _ if untyped_binder(scope, name, source) => return true,
-            _ => {}
-        }
-        current = scope.parent();
-    }
-    false
-}
-
-/// The type parameters of the items enclosing `node`.
-fn type_parameters_in_scope(node: Node<'_>, name: &str, source: &str) -> bool {
-    let mut current = node.parent();
-    while let Some(scope) = current {
-        if let Some(list) = scope.child_by_field_name("type_parameters") {
-            let mut cursor = list.walk();
-            let declared = list.named_children(&mut cursor).any(|param| {
-                param.kind() == "type_parameter"
-                    && param.child_by_field_name("name").is_some_and(|param| text(param, source) == name)
-            });
-            if declared {
-                return true;
+            "function_item" | "closure_expression" => {
+                if let Some(parameters) = scope.child_by_field_name("parameters")
+                    && scope.child_by_field_name("body").is_some_and(|body| body.start_byte() <= byte)
+                {
+                    let mut cursor = parameters.walk();
+                    if parameters.named_children(&mut cursor).any(|parameter| parameter_binds(parameter, name, source)) {
+                        return true;
+                    }
+                }
+                if scope.kind() == "function_item" {
+                    return false;
+                }
             }
+            _ if lexical::boundary(scope) != Boundary::None => return false,
+            _ if untyped_binder(scope, byte, name, source) => return true,
+            _ => {}
         }
         current = scope.parent();
     }
@@ -216,7 +210,8 @@ impl RustResolver {
         node: Node<'_>,
         form: &Form<'_>,
     ) -> Lookup {
-        let name = text(node, source);
+        let name = facts::name_key(text(node, source));
+        let name = name.as_ref();
         match form {
             Form::Limit(limit) => Lookup::Limited(*limit),
             Form::Macro if self.macros.contains(name) => Lookup::Limited(ResolutionLimit::UnsupportedForm),
@@ -226,9 +221,6 @@ impl RustResolver {
                     return Lookup::Limited(ResolutionLimit::UnmodeledScopeRule);
                 }
                 let first = segments[0].as_str();
-                if first != "Self" && type_parameters_in_scope(node, first, source) {
-                    return Lookup::Limited(ResolutionLimit::UnsupportedForm);
-                }
                 if first == "Self" {
                     let owner = match self.self_type(cx, module, node, source) {
                         Ok(owner) => owner,
@@ -262,7 +254,7 @@ impl RustResolver {
         while let Some(scope) = current {
             let path = match scope.kind() {
                 "impl_item" => scope.child_by_field_name("type").and_then(|ty| facts::type_path(ty, source)),
-                "trait_item" => scope.child_by_field_name("name").map(|name| vec![text(name, source).to_string()]),
+                "trait_item" => scope.child_by_field_name("name").map(|name| vec!["self".to_string(), text(name, source).to_string()]),
                 "function_item" | "closure_expression" | "block" | "declaration_list" => {
                     current = scope.parent();
                     continue;
@@ -279,24 +271,15 @@ impl RustResolver {
         Err(ResolutionLimit::UnsupportedForm)
     }
 
-    /// The package type (or something outside the package) `path` names;
-    /// `at`, for a type written at the use site, adds that position's block
-    /// scope.
+    /// The package type (or something outside the package) `path` names.
     fn type_of_path(&self, cx: &Cx<'_>, module: usize, path: &[String], at: Option<u32>) -> Result<Res, ResolutionLimit> {
-        let scope = at.and_then(|byte| cx.site.map(|facts| SiteScope { facts, byte }));
-        let cands = self.resolve_path(cx, module, path, TYPE, scope.as_ref(), 0);
-        if let Some(limit) = cands.iter().find_map(|cand| match cand.res {
-            Res::Limit(limit) => Some(limit),
-            _ => None,
-        }) {
-            return Err(limit);
-        }
-        match self.single(&cands) {
-            Some(res @ Res::Item { file, local, index, .. }) if self.item(file, local, index).kind.is_type() => Ok(res),
-            Some(res @ (Res::Variant { .. } | Res::Extern)) => Ok(res),
+        let site = at.and_then(|byte| cx.site.map(|facts| SiteScope { facts, byte }));
+        let cands = self.resolve_path(cx, module, path, TYPE, site.as_ref(), 0);
+        match self.binding(&cands)?.map(|candidate| &candidate.res) {
+            Some(res @ Res::Item { file, local, index, .. }) if self.item(*file, *local, *index).kind.is_type() => Ok(res.clone()),
+            Some(res @ (Res::Variant { .. } | Res::Extern)) => Ok(res.clone()),
             Some(_) => Err(ResolutionLimit::UnsupportedForm),
-            None if cands.is_empty() => Ok(Res::Extern),
-            None => Err(ResolutionLimit::AmbiguousBinding),
+            None => Ok(Res::Extern),
         }
     }
 
@@ -332,10 +315,10 @@ impl RustResolver {
         if segments == ["Self"] {
             return self_type();
         }
-        let wrapper = segments.last().is_some_and(|last| matches!(last.as_str(), "Box" | "Rc" | "Arc"));
+        let wrapper = segments.last().is_some_and(|last| matches!(facts::name_key(last).as_ref(), "Box" | "Rc" | "Arc"));
         if wrapper && let Some(inner) = arguments.filter(|inner| !inner.contains(',')) {
-            let scope = at.and_then(|byte| cx.site.map(|facts| SiteScope { facts, byte }));
-            return match self.conclude(self.resolve_path(cx, module, &segments, TYPE, scope.as_ref(), 0)) {
+            let site = at.and_then(|byte| cx.site.map(|facts| SiteScope { facts, byte }));
+            return match self.conclude(self.resolve_path(cx, module, &segments, TYPE, site.as_ref(), 0)) {
                 Lookup::Missing => self.type_of_text(cx, module, inner, at, self_type),
                 Lookup::Limited(limit) => Err(limit),
                 Lookup::Unique { .. } => self.type_of_path(cx, module, &segments, at),
@@ -351,21 +334,28 @@ impl RustResolver {
             "identifier" => self.binding_type(cx, module, expr, source),
             "field_expression" => {
                 let base = self.receiver_type(cx, module, expr.child_by_field_name("value").ok_or(ResolutionLimit::UnsupportedForm)?, source)?;
-                let field = expr.child_by_field_name("field").map(|field| text(field, source)).unwrap_or_default();
+                let field = expr.child_by_field_name("field").map(|field| facts::name_key(text(field, source))).unwrap_or_default();
                 let Res::Item { file, local, index, module: owner_module } = base else {
                     return Err(ResolutionLimit::UnwrittenReceiverType);
                 };
                 let item = self.item(file, local, index);
-                let Some(written) = item
-                    .members
-                    .iter()
-                    .find(|member| member.kind == facts::MemberKind::Field && member.name == field)
-                    .and_then(|member| member.type_text.clone())
-                else {
-                    return Err(ResolutionLimit::UnwrittenReceiverType);
+                let mut candidates = item.members.iter().filter(|member| member.kind == facts::MemberKind::Field && member.name == field);
+                let first = candidates.next().ok_or(ResolutionLimit::UnwrittenReceiverType)?;
+                // A historical use carries today's imports, while the
+                // field declaration and its imports belong to the base.
+                let mut cx = Cx::new(None, Some(&self.memo));
+                cx.site = Some(&self.facts[file]);
+                let member_type = |member: &facts::Member| {
+                    let written = member.type_text.as_deref().ok_or(ResolutionLimit::UnwrittenReceiverType)?;
+                    self.type_of_text(&cx, owner_module, written, Some(member.name_start), &|| Ok(base.clone()))
                 };
-                let owner = base.clone();
-                self.type_of_text(cx, owner_module, &written, None, &|| Ok(owner.clone()))
+                let first_type = member_type(first);
+                if (first.cfg || candidates.clone().any(|member| member.cfg))
+                    && candidates.any(|candidate| member_type(candidate) != first_type)
+                {
+                    return Err(ResolutionLimit::ConditionalDeclaration);
+                }
+                first_type
             }
             "parenthesized_expression" | "reference_expression" | "unary_expression" => {
                 let inner = expr.child_by_field_name("value").or_else(|| expr.named_child((expr.named_child_count() as u32).saturating_sub(1)));
@@ -382,45 +372,74 @@ impl RustResolver {
 
     /// The written type of the local or parameter `ident` refers to.
     fn binding_type(&self, cx: &Cx<'_>, module: usize, ident: Node<'_>, source: &str) -> Result<Res, ResolutionLimit> {
-        let name = text(ident, source);
+        let name = facts::name_key(text(ident, source));
+        let name = name.as_ref();
         let byte = ident.start_byte();
         let self_type = || self.self_type(cx, module, ident, source);
+        let mut gated = None;
         let mut current = ident.parent();
         while let Some(scope) = current {
             match scope.kind() {
                 "block" => {
                     let mut cursor = scope.walk();
-                    let declaration = scope
+                    let declarations: Vec<_> = scope
                         .named_children(&mut cursor)
                         .take_while(|child| child.start_byte() < byte)
-                        .filter(|child| child.kind() == "let_declaration" && binds(child.child_by_field_name("pattern"), name, source))
-                        .last();
-                    if let Some(declaration) = declaration {
-                        return self.let_type(cx, module, declaration, source, &self_type);
+                        .filter(|child| child.kind() == "let_declaration" && child.end_byte() <= byte
+                            && binds(child.child_by_field_name("pattern"), name, source))
+                        .collect();
+                    for declaration in declarations.into_iter().rev() {
+                        let ty = self.let_type(cx, module, declaration, source, &self_type);
+                        if gated.as_ref().is_some_and(|alternative| alternative != &ty) {
+                            return Err(ResolutionLimit::ConditionalDeclaration);
+                        }
+                        if !facts::is_conditional(declaration, source) {
+                            return ty;
+                        }
+                        gated = Some(ty);
                     }
                 }
-                "function_item" => {
+                "function_item" | "closure_expression" => {
                     let Some(parameters) = scope.child_by_field_name("parameters") else { break };
                     let mut cursor = parameters.walk();
-                    for parameter in parameters.named_children(&mut cursor) {
-                        let pattern = parameter.child_by_field_name("pattern");
-                        if pattern.is_some_and(|pattern| pattern.kind() == "identifier" && text(pattern, source) == name) {
+                    let candidates: Vec<_> = parameters.named_children(&mut cursor)
+                        .filter(|&parameter| parameter_binds(parameter, name, source))
+                        .collect();
+                    if let Some((&first, alternatives)) = candidates.split_first() {
+                        let parameter_type = |parameter: Node<'_>| {
+                            let pattern = parameter.child_by_field_name("pattern");
+                            if pattern.is_none_or(|pattern| pattern.kind() != "identifier") {
+                                return Err(ResolutionLimit::UnwrittenReceiverType);
+                            }
                             let written = parameter.child_by_field_name("type").map(|ty| text(ty, source)).unwrap_or_default();
-                            return self.type_of_text(cx, module, written, Some(parameter.start_byte() as u32), &self_type);
+                            self.type_of_text(cx, module, written, Some(parameter.start_byte() as u32), &self_type)
+                        };
+                        let first_type = parameter_type(first);
+                        if gated.as_ref().is_some_and(|alternative| alternative != &first_type)
+                            || ((facts::is_conditional(first, source) || alternatives.iter().any(|&parameter| facts::is_conditional(parameter, source)))
+                                && alternatives.iter().any(|&parameter| parameter_type(parameter) != first_type))
+                        {
+                            return Err(ResolutionLimit::ConditionalDeclaration);
                         }
-                        if binds(pattern, name, source) {
-                            return Err(ResolutionLimit::UnwrittenReceiverType);
-                        }
+                        return first_type;
                     }
-                    break;
+                    if scope.kind() == "function_item" {
+                        break;
+                    }
                 }
-                "impl_item" | "trait_item" | "mod_item" | "source_file" => break,
-                _ if untyped_binder(scope, name, source) => return Err(ResolutionLimit::UnwrittenReceiverType),
+                _ if lexical::boundary(scope) != Boundary::None => break,
+                _ if untyped_binder(scope, byte, name, source) => {
+                    return Err(if gated.is_some() {
+                        ResolutionLimit::ConditionalDeclaration
+                    } else {
+                        ResolutionLimit::UnwrittenReceiverType
+                    });
+                }
                 _ => {}
             }
             current = scope.parent();
         }
-        Err(ResolutionLimit::UnwrittenReceiverType)
+        gated.unwrap_or(Err(ResolutionLimit::UnwrittenReceiverType))
     }
 
     /// The type a `let` declares: its written type, a struct literal's type,
@@ -437,7 +456,7 @@ impl RustResolver {
             return Err(ResolutionLimit::UnwrittenReceiverType);
         }
         if let Some(ty) = declaration.child_by_field_name("type") {
-            return self.type_of_text(cx, module, text(ty, source), Some(declaration.start_byte() as u32), self_type);
+            return self.type_of_text(cx, module, text(ty, source), Some(ty.start_byte() as u32), self_type);
         }
         let Some(value) = declaration.child_by_field_name("value") else { return Err(ResolutionLimit::UnwrittenReceiverType) };
         match value.kind() {
@@ -458,21 +477,25 @@ impl RustResolver {
                     return Err(ResolutionLimit::UnwrittenReceiverType);
                 };
                 // A qualifier that is not a type makes this an ordinary call.
-                let owner = if qualifier == ["Self"] { self_type() } else { self.type_of_path(cx, module, qualifier, Some(value.start_byte() as u32)) }
-                    .map_err(|_| ResolutionLimit::UnwrittenReceiverType)?;
+                let owner = if qualifier == ["Self"] { self_type() } else { self.type_of_path(cx, module, qualifier, Some(function.start_byte() as u32)) }
+                    .map_err(|limit| match limit {
+                        ResolutionLimit::ConditionalDeclaration => limit,
+                        _ => ResolutionLimit::UnwrittenReceiverType,
+                    })?;
                 if !matches!(owner, Res::Item { .. }) {
                     return Err(ResolutionLimit::UnwrittenReceiverType);
                 }
                 let constructor = self.type_members(&owner, path.last().map(String::as_str).unwrap_or_default(), false);
-                match self.single(&constructor) {
-                    Some(Res::Assoc { file, name_start, return_type: Some(returned) }) => {
+                match self.binding(&constructor) {
+                    Ok(Some(Cand { res: Res::Assoc { file, name_start, return_type: Some(returned) }, .. })) => {
                         let returned = returned.split('<').next().unwrap_or_default().trim();
-                        if returned == "Self" || self.names_type_at(cx, file, name_start, returned, &owner) {
+                        if returned == "Self" || self.names_type_at(*file, *name_start, returned, &owner)? {
                             Ok(owner)
                         } else {
                             Err(ResolutionLimit::UnwrittenReceiverType)
                         }
                     }
+                    Err(ResolutionLimit::ConditionalDeclaration) => Err(ResolutionLimit::ConditionalDeclaration),
                     _ => Err(ResolutionLimit::UnwrittenReceiverType),
                 }
             }
@@ -484,14 +507,20 @@ impl RustResolver {
     /// constructor's return type) is the declaration `owner`: resolved from
     /// where it is written, so `-> Kid` in an impl of `other::Kid` written
     /// beside another `Kid` names that other type.
-    fn names_type_at(&self, cx: &Cx<'_>, file: usize, at: u32, written: &str, owner: &Res) -> bool {
+    fn names_type_at(&self, file: usize, at: u32, written: &str, owner: &Res) -> Result<bool, ResolutionLimit> {
         let segments: Vec<String> = written.split("::").map(|segment| segment.trim().to_string()).collect();
         if !segments.iter().all(|segment| facts::is_identifier(segment)) {
-            return false;
+            return Ok(false);
         }
         let facts = &self.facts[file];
-        let found = self.across(file, facts, at, |module| self.conclude(self.resolve_path(cx, module, &segments, TYPE, None, 0)));
-        matches!(found, Lookup::Unique { ref target, .. } if self.target(owner).as_ref() == Some(target))
+        let site = SiteScope { facts, byte: at };
+        let cx = Cx::new(None, Some(&self.memo));
+        let found = self.across(file, facts, at, |module| self.conclude(self.resolve_path(&cx, module, &segments, TYPE, Some(&site), 0)));
+        match found {
+            Lookup::Limited(ResolutionLimit::ConditionalDeclaration) => Err(ResolutionLimit::ConditionalDeclaration),
+            Lookup::Unique { target, .. } => Ok(self.target(owner).as_ref() == Some(&target)),
+            _ => Ok(false),
+        }
     }
 
     /// The field `name` of the type `owner`.

@@ -234,3 +234,247 @@ fn scala_recovered_package_source_proves_no_dangling_use() {
         &["NameOnly app/Use.scala#demo.app.Use.run — Call add@6:20 (incomplete_sources)".to_string()],
     );
 }
+
+#[test]
+fn scala_value_parameter_does_not_shadow_its_written_type() {
+    let repo = tree(&[("app/Use.scala", "package demo.app\n\nimport demo.geo.Point\n\ndef read(Point: Point): Int = Point.twice()\n")]);
+    repo.edit("geo/Geo.scala", "final def twice(): Int = 2", "final def twice(): Int = 3");
+    assert_eq!(dependents(&run(repo.path()), "demo.geo.Point.twice"), [
+        "Resolved app/Use.scala#demo.app.read — Call Point.twice@5:37",
+    ]);
+}
+
+#[test]
+fn scala_method_type_parameters_shadow_outer_types_without_hiding_terms() {
+    let repo = tree(&[("app/Use.scala", r#"package demo.app
+
+import demo.geo.Point
+
+trait Metric { def twice(): Int }
+object Use {
+  def generic[Point <: Metric](p: Point): Int = p.twice()
+  def escaped[`Point` <: Metric](p: Point): Int = p.twice()
+  def concrete(p: Point): Int = p.twice()
+}
+def Probe(): Int = 1
+def run[Probe](): Int = Probe()
+"#)]);
+    repo.edit("geo/Geo.scala", "final def twice(): Int = 2", "final def twice(): Int = 3");
+    repo.edit("app/Use.scala", "def Probe(): Int = 1", "def Probe(): Int = 2");
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "demo.geo.Point.twice"), [
+        "Resolved app/Use.scala#demo.app.Use.concrete — Call p.twice@9:35",
+        "NameOnly app/Use.scala#demo.app.Use.generic — Call p.twice@7:51 (unwritten_receiver_type)",
+        "NameOnly app/Use.scala#demo.app.Use.escaped — Call p.twice@8:53 (unwritten_receiver_type)",
+    ]);
+    assert_eq!(dependents(&report, "Probe"), [
+        "Established app/Use.scala#demo.app.run — Call Probe@12:25",
+    ]);
+}
+
+fn assert_nested_import(outer_import: &str, inner_import: &str, expected: &str) {
+    use std::collections::HashMap;
+    use tree_hugger::change::CachePolicy;
+    use tree_hugger::package::references::{PackageInventory, PackageScope, package_targets};
+
+    let source = format!(r#"package demo.app
+import demo.outer.{outer_import}
+object Run {{
+  def run(): Int = {{
+    import demo.inner.{inner_import}
+    val typed: Kid = new Kid()
+    val made = new Kid()
+    typed.area() + typed.x + made.area() + made.x
+  }}
+}}
+"#);
+    let kids = "class Kid {
+  val x: Int = 0
+  final def area(): Int = 1
+}
+";
+    let repo = Repo::committed(&[
+        ("outer/Kid.scala", &format!("package demo.outer
+{kids}")),
+        ("inner/Kid.scala", &format!("package demo.inner
+{kids}")),
+        ("app/Run.scala", &source),
+    ]);
+    for path in ["outer/Kid.scala", "inner/Kid.scala"] {
+        repo.edit(path, " = 0", " = 8");
+        repo.edit(path, " = 1", " = 9");
+    }
+    let report = run(repo.path());
+    let other = if expected == "inner" { "outer" } else { "inner" };
+    for (name, member, col1, col2) in [("area", "Call", 11, 35), ("x", "Usage", 26, 49)] {
+        assert_eq!(dependents(&report, &format!("demo.{expected}.Kid.{name}")), [
+            format!("Resolved app/Run.scala#demo.app.Run.run — {member} typed.{name}@8:{col1}, {member} made.{name}@8:{col2}"),
+        ]);
+        assert!(dependents(&report, &format!("demo.{other}.Kid.{name}")).is_empty());
+    }
+    let root = tree_hugger::file_identity(repo.path());
+    let scope = PackageScope::discover(&root, &root).unwrap();
+    let inventory = PackageInventory::capture(scope, HashMap::new()).unwrap();
+    let targets = package_targets(&inventory, &root.join("app/Run.scala"), CachePolicy::Disabled);
+    let found: Vec<_> = targets.targets.iter().filter(|(span, _)| (6..=8).contains(&span.start.line))
+        .map(|(_, target)| target.qualified_name.clone()).collect();
+    assert_eq!(found, ["Kid", "Kid", "Kid", "Kid.area", "Kid.x", "Kid.area", "Kid.x"].map(|name| format!("demo.{expected}.{name}")));
+}
+
+#[test]
+fn r6_f1_scala_inner_named_import_wins_at_equal_rank() {
+    assert_nested_import("Kid", "Kid", "inner");
+}
+
+#[test]
+fn r6_f1_scala_inner_wildcard_wins_at_equal_rank() {
+    assert_nested_import("*", "*", "inner");
+}
+
+#[test]
+fn r6_f1_scala_inner_named_import_shadows_an_outer_wildcard() {
+    assert_nested_import("*", "Kid", "inner");
+}
+
+#[test]
+fn r6_f1_scala_outer_named_and_inner_wildcard_of_distinct_targets_are_ambiguous() {
+    let repo = Repo::committed(&[
+        ("outer/Kid.scala", "package demo.outer\nclass Kid { final def area(): Int = 1 }\n"),
+        ("inner/Kid.scala", "package demo.inner\nclass Kid { final def area(): Int = 2 }\n"),
+        ("Use.scala", "package demo.app\nimport demo.outer.Kid\nobject Use {\n  def run(): Int = {\n    import demo.inner.*\n    val k: Kid = new Kid()\n    k.area()\n  }\n}\n"),
+    ]);
+    repo.edit("outer/Kid.scala", "= 1", "= 3");
+    repo.edit("inner/Kid.scala", "= 2", "= 4");
+    let report = run(repo.path());
+    for side in ["outer", "inner"] {
+        assert_eq!(dependents(&report, &format!("demo.{side}.Kid.area")), [
+            "NameOnly Use.scala#demo.app.Use.run — Call k.area@7:7 (ambiguous_binding)",
+        ]);
+    }
+}
+
+fn assert_missing_inner_wildcard(outer_import: &str) {
+    let user = format!(r#"package demo.app
+import demo.outer.{outer_import}
+object Use {{
+  def run(): Int = {{
+    import demo.inner.*
+    val k: Kid = new Kid()
+    k.area()
+  }}
+}}
+"#);
+    let repo = Repo::committed(&[
+        ("outer/Kid.scala", "package demo.outer\nclass Kid { final def area(): Int = 1 }\n"),
+        ("inner/Other.scala", "package demo.inner\nclass Other { final def area(): Int = 2 }\n"),
+        ("Use.scala", &user),
+    ]);
+    repo.edit("outer/Kid.scala", "= 1", "= 3");
+    repo.edit("inner/Other.scala", "= 2", "= 4");
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "demo.outer.Kid.area"), [
+        "Resolved Use.scala#demo.app.Use.run — Call k.area@7:7",
+    ]);
+    assert!(dependents(&report, "demo.inner.Other.area").is_empty());
+}
+
+#[test]
+fn r6_f1_scala_a_nearer_wildcard_without_the_name_allows_the_outer_import() {
+    assert_missing_inner_wildcard("*");
+    assert_missing_inner_wildcard("Kid");
+}
+
+#[test]
+fn r6_f1_scala_same_scope_named_import_wins_over_the_wildcard() {
+    let repo = Repo::committed(&[
+        ("outer/Kid.scala", "package demo.outer\nclass Kid { final def area(): Int = 1 }\n"),
+        ("inner/Kid.scala", "package demo.inner\nclass Kid { final def area(): Int = 2 }\n"),
+        ("Use.scala", "package demo.app\nobject Use {\n  def run(): Int = {\n    import demo.outer.Kid\n    import demo.inner.*\n    val k: Kid = new Kid()\n    k.area()\n  }\n}\n"),
+    ]);
+    repo.edit("outer/Kid.scala", "= 1", "= 3");
+    repo.edit("inner/Kid.scala", "= 2", "= 4");
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "demo.outer.Kid.area"), [
+        "Resolved Use.scala#demo.app.Use.run — Call k.area@7:7",
+    ]);
+    assert!(dependents(&report, "demo.inner.Kid.area").is_empty());
+}
+
+#[test]
+fn r6_f1_scala_inner_term_import_does_not_shadow_an_outer_type_import() {
+    let repo = Repo::committed(&[
+        ("outer/Kid.scala", "package demo.outer\nclass Kid { final def area(): Int = 1 }\n"),
+        ("inner/Kid.scala", "package demo.inner\ndef Kid(): Int = 2\n"),
+        ("Use.scala", "package demo.app\nimport demo.outer.Kid\nobject Use {\n  def run(): Int = {\n    import demo.inner.Kid\n    val k: Kid = new Kid()\n    k.area() + Kid()\n  }\n}\n"),
+    ]);
+    repo.edit("outer/Kid.scala", "= 1", "= 3");
+    repo.edit("inner/Kid.scala", "= 2", "= 4");
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "demo.outer.Kid.area"), [
+        "Resolved Use.scala#demo.app.Use.run — Call k.area@7:7",
+    ]);
+    assert_eq!(dependents(&report, "demo.inner.Kid"), [
+        "Resolved Use.scala#demo.app.Use.run — Call Kid@7:16",
+    ]);
+}
+
+#[test]
+fn r6_f1_scala_forwarding_and_imports_resolve_their_authored_qualifiers() {
+    let repo = Repo::committed(&[
+        ("Local.scala", "package demo.app\nobject Tools { def action(): Int = 8 }\n"),
+        ("Imported.scala", "package demo.inner\nobject Tools { def action(): Int = 16 }\n"),
+        ("Use.scala", r#"package demo.app
+object Facade {
+  import demo.inner.Tools
+  export Tools.{action as chosen}
+}
+object Absolute {
+  import demo.inner.Tools
+  export _root_.demo.app.Tools.{action as rootCall}
+}
+def run(): Int = Facade.chosen()
+def root(): Int = Absolute.rootCall()
+def direct(): Int = {
+  import demo.inner.Tools
+  import Tools.{action as invoke}
+  invoke()
+}
+"#),
+    ]);
+    repo.edit("Local.scala", "= 8", "= 9");
+    repo.edit("Imported.scala", "= 16", "= 17");
+    let report = run(repo.path());
+    let inner = dependents(&report, "demo.inner.Tools.action");
+    assert_eq!(inner.iter().filter(|row| row.contains("Call ")).count(), 2, "{inner:#?}");
+    assert!(inner.iter().any(|row| row.contains("Call Facade.chosen@10:25")), "{inner:#?}");
+    assert!(inner.iter().any(|row| row.contains("Call invoke@15:3")), "{inner:#?}");
+    assert!(inner.iter().any(|row| row.contains("Usage action@4:17")), "{inner:#?}");
+    assert!(inner.iter().any(|row| row.contains("Usage action@14:17")), "{inner:#?}");
+    assert!(inner.iter().all(|row| row.starts_with("Resolved ") && !row.contains("rootCall")), "{inner:#?}");
+    let outer = dependents(&report, "demo.app.Tools.action");
+    assert_eq!(outer.iter().filter(|row| row.contains("Call ")).count(), 1, "{outer:#?}");
+    assert!(outer.iter().any(|row| row.contains("Call Absolute.rootCall@11:28")), "{outer:#?}");
+    assert!(outer.iter().any(|row| row.contains("Usage action@8:33")), "{outer:#?}");
+    assert!(outer.iter().all(|row| row.starts_with("Resolved ") && !row.contains("chosen") && !row.contains("invoke")), "{outer:#?}");
+}
+
+#[test]
+fn r6_f1_scala_many_wildcards_keep_a_unique_lexical_qualifier() {
+    const WILDCARDS: usize = 13;
+    let imports: String = (0..WILDCARDS).map(|index| format!("import demo.a{index}.*\n")).collect();
+    let user = format!("package demo.app\n{imports}def run(): Int = action()\n");
+    let paths: Vec<_> = (0..WILDCARDS).map(|index| format!("A{index}.scala")).collect();
+    let packages: Vec<_> = (0..WILDCARDS).map(|index| {
+        let body = if index == 0 { "def action(): Int = 1\n" } else { "" };
+        format!("package demo.a{index}\n{body}")
+    }).collect();
+    let mut files = vec![("Use.scala", user.as_str())];
+    files.extend(paths.iter().zip(&packages).map(|(path, contents)| (path.as_str(), contents.as_str())));
+    let repo = Repo::committed(&files);
+    repo.edit("A0.scala", "= 1", "= 2");
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "demo.a0.action"), [
+        "Resolved Use.scala#demo.app.run — Call action@15:18",
+    ]);
+    assert_eq!(route(&report, "demo.a0.action", "Use.scala", "demo.app.run"), ["Glob Use.scala:2"]);
+}

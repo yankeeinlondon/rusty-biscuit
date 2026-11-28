@@ -143,6 +143,28 @@ pub(crate) fn declaration_attributes(
     attributes
 }
 
+/// Whether an outer attribute of an item has a matching Rust name.
+pub(crate) fn rust_has_outer_attribute(item: Node<'_>, source: &str, matches: impl Fn(&str) -> bool) -> bool {
+    let mut previous = item.prev_sibling();
+    while let Some(sibling) = previous {
+        match sibling.kind() {
+            "attribute_item" if rust_attribute_matches(sibling, source, &matches) => return true,
+            "attribute_item" | "line_comment" | "block_comment" => {}
+            _ => break,
+        }
+        previous = sibling.prev_sibling();
+    }
+    false
+}
+
+/// Whether an outer or inner attribute wrapper has a matching Rust name.
+pub(crate) fn rust_attribute_matches(attribute: Node<'_>, source: &str, matches: impl Fn(&str) -> bool) -> bool {
+    find_child_by_kind(attribute, "attribute")
+        .and_then(first_named_non_comment)
+        .and_then(|name| source.get(name.byte_range()))
+        .is_some_and(matches)
+}
+
 /// The `#[…]` attributes directly before a Rust item, field or variant;
 /// comments between them are skipped.
 pub(crate) fn rust_outer_attributes(

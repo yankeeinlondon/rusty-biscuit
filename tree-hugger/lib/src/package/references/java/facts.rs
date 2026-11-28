@@ -182,29 +182,48 @@ impl<'s> Walker<'s> {
                 let ty = node.child_by_field_name("type");
                 for declarator in named_children(node).into_iter().filter(|n| n.kind() == "variable_declarator") {
                     if let Some(name) = declarator.child_by_field_name("name") {
-                        self.local(name, ty, scope, node.start_byte());
+                        self.local(name, ty, scope, declarator.start_byte());
                     }
                 }
             }
             "catch_formal_parameter" | "enhanced_for_statement" | "resource" => {
-                let scope = match kind {
-                    "catch_formal_parameter" => node.parent().unwrap_or(node),
-                    "resource" => node.parent().and_then(|parent| parent.parent()).unwrap_or(node),
-                    _ => node,
+                let body = match kind {
+                    "catch_formal_parameter" => node.parent().and_then(|parent| parent.child_by_field_name("body")),
+                    "resource" => node.parent().and_then(|parent| parent.parent()).and_then(|owner| owner.child_by_field_name("body")),
+                    _ => node.child_by_field_name("body"),
                 };
-                if let Some(name) = node.child_by_field_name("name") {
-                    let ty = node.child_by_field_name("type");
-                    self.local(name, ty, (scope.start_byte(), scope.end_byte()), node.start_byte());
+                if let (Some(name), Some(body)) = (node.child_by_field_name("name"), body) {
+                    let start = if kind == "resource" { name.start_byte() } else { body.start_byte() };
+                    let ty = node.child_by_field_name("type").or_else(|| {
+                        (kind == "catch_formal_parameter").then(|| {
+                            named_children(node).into_iter().find(|part| part.kind() == "catch_type")
+                        }).flatten()
+                    });
+                    self.local(name, ty, (start, body.end_byte()), start);
                 }
             }
             "instanceof_expression" | "type_pattern" | "record_pattern_component" => {
                 let name = node.child_by_field_name("name").or_else(|| {
                     (kind != "instanceof_expression").then(|| named_children(node).into_iter().rev().find(|n| n.kind() == "identifier")).flatten()
                 });
-                if let (Some(name), Some(range)) = (name, callable) {
-                    // A pattern variable's scope is flow-dependent: it
-                    // shadows throughout the callable.
-                    self.local(name, None, range, range.0);
+                if let Some(name) = name {
+                    let mut enclosing = Some(node);
+                    while let Some(part) = enclosing {
+                        match part.kind() {
+                            "instanceof_expression" => {
+                                for range in instanceof_ranges(part, self.source) {
+                                    self.local(name, None, range, range.0);
+                                }
+                                break;
+                            }
+                            "switch_rule" | "switch_block_statement_group" => {
+                                self.local(name, None, (name.end_byte(), part.end_byte()), name.end_byte());
+                                break;
+                            }
+                            "block" => break,
+                            _ => enclosing = part.parent(),
+                        }
+                    }
                 }
             }
             _ => {}
@@ -355,6 +374,89 @@ impl<'s> Walker<'s> {
             self.type_declaration(item, Some(&here));
         }
     }
+}
+
+/// The ranges where flow has definitely matched a Java pattern. A written
+/// type in a pattern still carries no package receiver proof.
+fn instanceof_ranges(mut condition: Node<'_>, source: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut matched_when = true;
+    let mut add = |node: Option<Node<'_>>| {
+        if let Some(node) = node {
+            ranges.push((node.start_byte(), node.end_byte()));
+        }
+    };
+    let mut after = None;
+    while let Some(parent) = condition.parent() {
+        match parent.kind() {
+            "parenthesized_expression" => {}
+            "unary_expression" if parent.child_by_field_name("operator").is_some_and(|op| text(op, source) == "!") => {
+                matched_when = !matched_when;
+            }
+            "binary_expression" => {
+                let operator = parent.child_by_field_name("operator").map(|op| text(op, source));
+                let needed = match operator {
+                    Some("&&") => true,
+                    Some("||") => false,
+                    _ => break,
+                };
+                if matched_when != needed {
+                    break;
+                }
+                if parent.child_by_field_name("left") == Some(condition) {
+                    add(parent.child_by_field_name("right"));
+                }
+            }
+            "if_statement" | "ternary_expression" if parent.child_by_field_name("condition") == Some(condition) => {
+                let (matched, other) = if matched_when { ("consequence", "alternative") } else { ("alternative", "consequence") };
+                add(parent.child_by_field_name(matched));
+                if parent.kind() == "if_statement" && parent.child_by_field_name(other).is_some_and(abrupt) {
+                    after = Some(parent);
+                }
+                break;
+            }
+            "while_statement" | "for_statement" | "do_statement" if parent.child_by_field_name("condition") == Some(condition) => {
+                if matched_when && parent.kind() != "do_statement" {
+                    add(parent.child_by_field_name("body"));
+                    add(parent.child_by_field_name("update"));
+                } else if !matched_when && !parent.child_by_field_name("body").is_some_and(may_break) {
+                    after = Some(parent);
+                }
+                break;
+            }
+            _ => break,
+        }
+        condition = parent;
+    }
+    if let Some(statement) = after
+        && let Some(block) = statement.parent().filter(|parent| matches!(parent.kind(), "block" | "switch_block_statement_group"))
+    {
+        ranges.push((statement.end_byte(), block.end_byte()));
+    }
+    ranges
+}
+
+fn abrupt(statement: Node<'_>) -> bool {
+    match statement.kind() {
+        "return_statement" | "throw_statement" | "break_statement" | "continue_statement" | "yield_statement" => true,
+        "block" => named_children(statement).into_iter().rev()
+            .find(|child| !child.kind().ends_with("comment")).is_some_and(abrupt),
+        "if_statement" => ["consequence", "alternative"].into_iter()
+            .all(|branch| statement.child_by_field_name(branch).is_some_and(abrupt)),
+        _ => false,
+    }
+}
+
+fn may_break(statement: Node<'_>) -> bool {
+    let mut pending = vec![statement];
+    while let Some(node) = pending.pop() {
+        match node.kind() {
+            "break_statement" => return true,
+            "lambda_expression" | "class_body" => {}
+            _ => pending.extend(named_children(node)),
+        }
+    }
+    false
 }
 
 /// The modifier keywords and annotation names of a declaration.

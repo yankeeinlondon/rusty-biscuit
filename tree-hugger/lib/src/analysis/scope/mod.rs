@@ -30,7 +30,7 @@ use crate::file::parents::parent;
 use crate::shared::ProgrammingLanguage;
 
 mod ecma;
-mod rust;
+pub(crate) mod rust;
 
 pub(crate) use ecma::is_direct_eval;
 
@@ -509,15 +509,24 @@ impl<'tree> ScopeTree<'tree> {
         self.lookup_from(self.scope_around(node), node.start_byte(), name, categories)
     }
 
+    /// Checks whether a conditional binding has another visible source.
+    pub(crate) fn lookup_skipping(&self, node: Node<'_>, name: &str, categories: u8, binding: usize) -> Lookup {
+        self.lookup_with_skip(self.scope_around(node), node.start_byte(), name, categories, Some(binding))
+    }
+
     /// [`Self::lookup`] from `scope` at byte `position`, through the
     /// [`Boundary`] of every scope it leaves.
-    pub(crate) fn lookup_from(&self, scope: usize, position: usize, name: &str, mut categories: u8) -> Lookup {
+    pub(crate) fn lookup_from(&self, scope: usize, position: usize, name: &str, categories: u8) -> Lookup {
+        self.lookup_with_skip(scope, position, name, categories, None)
+    }
+
+    fn lookup_with_skip(&self, scope: usize, position: usize, name: &str, mut categories: u8, skip: Option<usize>) -> Lookup {
         let key = self.name_key(name);
         let name = key.as_ref();
         let mut scope = Some(scope);
         let mut items_only = false;
         while let Some(current) = scope {
-            if let Some(found) = self.visible(current, position, name, categories, items_only) {
+            if let Some(found) = self.visible(current, position, name, categories, items_only, skip) {
                 return Lookup::Found(found);
             }
             if self.has_glob[current] {
@@ -543,16 +552,17 @@ impl<'tree> ScopeTree<'tree> {
     /// visible at byte `position` in the given categories, `None` when it
     /// binds no such name: among ordered ones (Rust `let`) the latest wins.
     pub(crate) fn visible_in(&self, scope: usize, position: usize, name: &str, categories: u8) -> Option<Vec<usize>> {
-        self.visible(scope, position, &self.name_key(name), categories, false)
+        self.visible(scope, position, &self.name_key(name), categories, false, None)
     }
 
     /// [`Self::visible_in`], without [`BindingRule::local`] bindings when
     /// `items_only`.
-    fn visible(&self, scope: usize, position: usize, name: &str, categories: u8, items_only: bool) -> Option<Vec<usize>> {
+    fn visible(&self, scope: usize, position: usize, name: &str, categories: u8, items_only: bool, skip: Option<usize>) -> Option<Vec<usize>> {
         let bucket = self.table.get(&scope)?.get(name)?;
         let visible = bucket.iter().copied().filter(|&idx| {
             let rule = self.bindings[idx].rule;
-            rule.categories & categories != 0
+            Some(idx) != skip
+                && rule.categories & categories != 0
                 && rule.visible_from <= position
                 && rule.visible_until.is_none_or(|until| position < until)
                 && !(items_only && rule.local)

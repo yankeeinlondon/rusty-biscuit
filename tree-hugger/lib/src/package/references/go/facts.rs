@@ -269,21 +269,25 @@ pub(super) enum Local<'t> {
     Opaque,
 }
 
-/// The innermost lexical binding of `name` visible at `node`, or `None`
-/// when no enclosing function scope binds it.
+/// The innermost lexical binding of `name` visible at `node`.
 pub(super) fn local_binding<'t>(node: Node<'t>, name: &str, source: &str) -> Option<Local<'t>> {
     let pos = node.start_byte();
     let mut current = node;
     while let Some(scope) = current.parent() {
         let found = match scope.kind() {
-            "function_declaration" | "method_declaration" | "func_literal" => signature_binding(scope, name, source),
-            "block" | "expression_case" | "type_case" | "default_case" => statements_binding(scope, name, pos, source),
+            "function_declaration" | "method_declaration" | "func_literal" | "type_spec" | "type_alias" => {
+                signature_binding(scope, name, pos, source)
+            }
+            "block" | "expression_case" => statements_binding(scope, name, pos, source),
+            "type_case" | "default_case" => type_switch_binding(scope, name, pos, source)
+                .or_else(|| statements_binding(scope, name, pos, source)),
             "communication_case" => scope
                 .child_by_field_name("communication")
-                .filter(|statement| statement.kind() == "receive_statement" && statement.end_byte() <= pos)
+                .filter(|statement| statement.kind() == "receive_statement" && statement.end_byte() <= pos && declares(*statement))
                 .and_then(|statement| statement.child_by_field_name("left"))
                 .filter(|left| list_has(*left, name, source))
-                .map(|_| Local::Opaque),
+                .map(|_| Local::Opaque)
+                .or_else(|| statements_binding(scope, name, pos, source)),
             "if_statement" | "expression_switch_statement" | "type_switch_statement" | "for_statement" => {
                 clause_binding(scope, name, pos, source)
             }
@@ -297,8 +301,17 @@ pub(super) fn local_binding<'t>(node: Node<'t>, name: &str, source: &str) -> Opt
     None
 }
 
-fn signature_binding<'t>(scope: Node<'t>, name: &str, source: &str) -> Option<Local<'t>> {
+fn signature_binding<'t>(scope: Node<'t>, name: &str, pos: usize, source: &str) -> Option<Local<'t>> {
+    if scope.kind() == "method_declaration" && receiver_type_parameter(scope, name, pos, source) {
+        return Some(Local::Opaque);
+    }
+    let in_body = scope.child_by_field_name("body").is_some_and(|body| body.start_byte() <= pos);
     for field in ["receiver", "type_parameters", "parameters", "result"] {
+        // Looking up a type in its own signature must not find a receiver,
+        // parameter or result variable named after that type.
+        if field != "type_parameters" && !in_body {
+            continue;
+        }
         let Some(list) = scope.child_by_field_name(field) else { continue };
         let mut cursor = list.walk();
         for parameter in list.children(&mut cursor) {
@@ -321,18 +334,54 @@ fn signature_binding<'t>(scope: Node<'t>, name: &str, source: &str) -> Option<Lo
     None
 }
 
+/// In `func (h *Holder[T]) Method(p T)`, the receiver declares `T`.
+/// Its scope begins after the method name. Its declaration token itself is
+/// also a binding, so it cannot be a reference to a package type.
+fn receiver_type_parameter(scope: Node<'_>, name: &str, pos: usize, source: &str) -> bool {
+    let Some(receiver) = scope.child_by_field_name("receiver") else { return false };
+    let mut cursor = receiver.walk();
+    let Some(mut ty) = receiver
+        .named_children(&mut cursor)
+        .find(|node| node.kind() == "parameter_declaration")
+        .and_then(|parameter| parameter.child_by_field_name("type"))
+    else {
+        return false;
+    };
+    while matches!(ty.kind(), "pointer_type" | "parenthesized_type") {
+        let Some(inner) = ty.named_child(0) else { return false };
+        ty = inner;
+    }
+    let Some(arguments) = ty.child_by_field_name("type_arguments") else { return false };
+    let visible = scope.child_by_field_name("name").is_some_and(|method| method.end_byte() <= pos);
+    let mut cursor = arguments.walk();
+    arguments.named_children(&mut cursor).any(|argument| {
+        argument.named_child(0).is_some_and(|bound| {
+            bound.kind() == "type_identifier" && (visible || bound.start_byte() == pos) && text(bound, source) == name
+        })
+    })
+}
+
 fn list_has(list: Node<'_>, name: &str, source: &str) -> bool {
     let mut cursor = list.walk();
     list.named_children(&mut cursor).any(|item| item.kind() == "identifier" && text(item, source) == name)
 }
 
+fn declares(node: Node<'_>) -> bool {
+    let mut cursor = node.walk();
+    node.children(&mut cursor).any(|child| child.kind() == ":=")
+}
+
+fn type_switch_binding<'t>(scope: Node<'t>, name: &str, pos: usize, source: &str) -> Option<Local<'t>> {
+    let mut cursor = scope.walk();
+    scope.children(&mut cursor).find(|child| child.kind() == ":" && child.end_byte() <= pos)?;
+    let alias = scope.parent()?.child_by_field_name("alias")?;
+    list_has(alias, name, source).then_some(Local::Opaque)
+}
+
 /// The binding a declaration statement before `pos` gives `name`.
 fn statement_binding<'t>(statement: Node<'t>, name: &str, pos: usize, source: &str) -> Option<Local<'t>> {
-    if statement.end_byte() > pos {
-        return None;
-    }
     match statement.kind() {
-        "short_var_declaration" => {
+        "short_var_declaration" if statement.end_byte() <= pos => {
             let left = statement.child_by_field_name("left")?;
             let mut cursor = left.walk();
             let names: Vec<Node<'t>> = left.named_children(&mut cursor).collect();
@@ -348,7 +397,7 @@ fn statement_binding<'t>(statement: Node<'t>, name: &str, pos: usize, source: &s
         }
         "var_declaration" | "const_declaration" => {
             let kind = if statement.kind() == "var_declaration" { "var_spec" } else { "const_spec" };
-            for spec in specs(statement, kind) {
+            for spec in specs(statement, kind).into_iter().take_while(|spec| spec.end_byte() <= pos) {
                 let mut cursor = spec.walk();
                 let names: Vec<Node<'t>> = spec.children_by_field_name("name", &mut cursor).collect();
                 let Some(at) = names.iter().position(|bound| text(*bound, source) == name) else { continue };
@@ -367,11 +416,9 @@ fn statement_binding<'t>(statement: Node<'t>, name: &str, pos: usize, source: &s
             None
         }
         "type_declaration" => {
-            let mut cursor = statement.walk();
-            let declares = statement.named_children(&mut cursor).any(|spec| {
-                spec.child_by_field_name("name").is_some_and(|bound| text(bound, source) == name)
-            });
-            declares.then_some(Local::Opaque)
+            ["type_spec", "type_alias"].into_iter().flat_map(|kind| specs(statement, kind))
+                .any(|spec| spec.child_by_field_name("name").is_some_and(|bound| bound.start_byte() <= pos && text(bound, source) == name))
+                .then_some(Local::Opaque)
         }
         _ => None,
     }
@@ -391,7 +438,15 @@ fn statements_binding<'t>(scope: Node<'t>, name: &str, pos: usize, source: &str)
             // The earliest declaration is the variable; a later `:=` of the
             // same name in the same block only assigns it.
             if found.is_none() {
-                found = statement_binding(statement, name, pos, source);
+                found = statement_binding(statement, name, pos, source).map(|local| {
+                    if statement.kind() == "short_var_declaration"
+                        && let Some(callable) = scope.parent().filter(|parent| parent.child_by_field_name("body") == Some(scope))
+                        && let Some(parameter) = signature_binding(callable, name, pos, source)
+                    {
+                        return parameter;
+                    }
+                    local
+                });
             }
         }
     }
@@ -405,12 +460,6 @@ fn clause_binding<'t>(scope: Node<'t>, name: &str, pos: usize, source: &str) -> 
     {
         return Some(found);
     }
-    if scope.kind() == "type_switch_statement"
-        && let Some(alias) = scope.child_by_field_name("alias")
-        && list_has(alias, name, source)
-    {
-        return Some(Local::Opaque);
-    }
     let mut cursor = scope.walk();
     for child in scope.named_children(&mut cursor) {
         match child.kind() {
@@ -422,8 +471,7 @@ fn clause_binding<'t>(scope: Node<'t>, name: &str, pos: usize, source: &str) -> 
                 }
             }
             "range_clause" if child.end_byte() <= pos => {
-                let declares = text(child, source).contains(":=");
-                if declares && child.child_by_field_name("left").is_some_and(|left| list_has(left, name, source)) {
+                if declares(child) && child.child_by_field_name("left").is_some_and(|left| list_has(left, name, source)) {
                     return Some(Local::Opaque);
                 }
             }

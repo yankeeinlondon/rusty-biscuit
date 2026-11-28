@@ -26,6 +26,8 @@ pub(super) enum Child {
 pub(super) struct ModNode {
     pub krate: usize,
     pub parent: Option<usize>,
+    /// Whether this scope inherits implicit preludes.
+    pub implicit_prelude: bool,
     /// The input holding the module.
     pub file: usize,
     /// Its index in that input's [`FileFacts::modules`].
@@ -199,7 +201,10 @@ pub(super) fn build(
         let Some(&file) = by_path.get(&normalize(&full)) else { continue };
         let krate = graph.crates.len();
         let dir = paths[file].parent().map(Path::to_path_buf).unwrap_or_default();
-        let root = push(&mut graph, ModNode { krate, parent: None, file, local: 0, decl: None, children: BTreeMap::new(), dir });
+        let implicit_prelude = !facts[file].modules[0].no_implicit_prelude;
+        let root = push(&mut graph, ModNode {
+            krate, parent: None, implicit_prelude, file, local: 0, decl: None, children: BTreeMap::new(), dir,
+        });
         let sees_lib = !is_lib && root_path != ["build.rs"];
         graph.crates.push(CrateRoot { root, sees_lib });
         if is_lib {
@@ -217,6 +222,8 @@ pub(super) fn build(
                         let child = push(&mut graph, ModNode {
                             krate,
                             parent: Some(module),
+                            implicit_prelude: node.implicit_prelude && !decl.no_implicit_prelude
+                                && !facts[node.file].modules[local].no_implicit_prelude,
                             file: node.file,
                             local,
                             decl: Some((node.file, decl.name_start)),
@@ -254,6 +261,8 @@ pub(super) fn build(
                                 let child = push(&mut graph, ModNode {
                                     krate,
                                     parent: Some(module),
+                                    implicit_prelude: node.implicit_prelude && !decl.no_implicit_prelude
+                                        && !facts[*file].modules[0].no_implicit_prelude,
                                     file: *file,
                                     local: 0,
                                     decl: Some((node.file, decl.name_start)),

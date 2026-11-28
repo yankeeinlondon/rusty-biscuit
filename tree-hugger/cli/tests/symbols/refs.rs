@@ -4526,3 +4526,310 @@ fn a_qualified_swift_conformance_is_one_row_at_its_terminal_name() {
     let text = scratch.stdout(&["--plain", "refs", "Shape", "Sources/Geo/Shape.swift"]);
     assert!(!text.contains("1:20"), "{text}");
 }
+
+#[test]
+fn generic_constructor_receivers_never_become_concrete_refs_targets() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod holder;\npub mod user;\n"),
+        ("src/holder.rs", r#"pub struct Kid { pub x: u8 }
+#[derive(Default)]
+pub struct Other { pub x: u8 }
+impl Kid {
+    pub fn make<Kid: Default>() -> Kid { Kid::default() }
+    pub fn area(&self) -> u8 { self.x }
+}
+impl Other { pub fn area(&self) -> u8 { self.x } }
+"#),
+        ("src/user.rs", r#"use crate::holder::{Kid, Other};
+pub fn run() -> u8 {
+    let mut k = Kid::make::<Other>();
+    k.x = 3;
+    k.area() + k.x
+}
+pub fn control(k: Kid) -> u8 { k.area() + k.x }
+"#),
+    ]);
+
+    let directions: [&[&str]; 2] = [&[], &["--callers"]];
+    for flags in directions {
+        let mut args = vec!["src/holder.rs#Kid::area", "src/**"];
+        args.extend_from_slice(flags);
+        let json = refs_json(&scratch, &args);
+        let rows = resolved_rows(&json);
+        assert_eq!(rows.len(), 1, "{json}");
+        assert_eq!((rows[0].0.as_str(), rows[0].1.as_str()), ("src/user.rs", "k.area"));
+        let file = json["files"].as_array().unwrap().iter().find(|file| file["file"] == "src/user.rs").unwrap();
+        assert_eq!(file["resolved"][0]["owner"]["qualified_name"], "src/user.rs#control", "{json}");
+    }
+
+    let json = refs_json(&scratch, &["src/holder.rs#Kid::x", "src/**"]);
+    let rows = resolved_rows(&json);
+    assert_eq!(rows.iter().map(|row| (row.0.as_str(), row.1.as_str(), row.3.as_str())).collect::<Vec<_>>(), [
+        ("src/holder.rs", "self.x", "Read"),
+        ("src/user.rs", "k.x", "Read"),
+    ], "{json}");
+
+    let json = refs_json(&scratch, &["run", "--callees", "src/**"]);
+    let calls = json["files"][0]["occurrences"].as_array().unwrap();
+    assert_eq!(calls.len(), 2, "{json}");
+    assert_eq!(calls[0]["resolved_target"]["qualified_name"], "src/holder.rs#Kid::make", "{json}");
+    assert_eq!(calls[1]["target"]["qualified_name"], "k.area", "{json}");
+    assert!(calls[1]["resolved_target"].is_null(), "{json}");
+}
+
+#[test]
+fn a_generic_constructor_qualifier_leaves_both_outgoing_targets_unresolved() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod holder;\npub mod user;\n"),
+        ("src/holder.rs", r#"pub struct Kid;
+impl Kid {
+    pub fn make() -> Self { Self }
+    pub fn area(&self) -> u8 { 1 }
+}
+"#),
+        ("src/user.rs", r#"use crate::holder::Kid;
+pub trait Factory: Sized { fn make() -> Self; fn area(&self) -> u8; }
+pub fn run<Kid: Factory>() -> u8 {
+    let k = Kid::make();
+    k.area()
+}
+"#),
+    ]);
+    let json = refs_json(&scratch, &["run", "--callees", "src/**"]);
+    let calls = json["files"][0]["occurrences"].as_array().unwrap();
+    assert_eq!(calls.iter().map(|row| row["target"]["qualified_name"].as_str().unwrap()).collect::<Vec<_>>(), ["Kid::make", "k.area"], "{json}");
+    assert!(calls.iter().all(|row| row["resolved_target"].is_null()), "{json}");
+}
+
+#[test]
+fn rust_impl_incoming_refs_keeps_written_trait_for_each_same_file_span() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub trait Shape<T> {}\npub struct Kid;\nimpl Shape<u8> for Kid {}\nfn register() {\n    use self::Kid as Alias;\n    impl Shape<u16> for Alias {}\n}\n"),
+    ]);
+    let json = refs_json(&scratch, &["--no-cache", "Shape", "src/lib.rs"]);
+    let file = &json["files"][0];
+    let rows = file["occurrences"].as_array().unwrap();
+    assert_eq!(rows.iter().map(|row| (
+        row["target"]["qualified_name"].as_str(),
+        row["span"]["start"]["line"].as_u64(),
+        row["span"]["start"]["column"].as_u64(),
+        row["owner"]["qualified_name"].as_str(),
+    )).collect::<Vec<_>>(), [
+        (Some("Shape<u8>"), Some(3), Some(6), Some("src/lib.rs#Kid")),
+        (Some("Shape<u16>"), Some(6), Some(10), Some("src/lib.rs#Kid")),
+    ], "{json}");
+    assert!(file["resolved"].as_array().unwrap().is_empty(), "{json}");
+    let plain = scratch.stdout(&["--plain", "refs", "Shape", "src/lib.rs"]);
+    assert!(plain.contains("Usage Shape<u8> 3:6") && plain.contains("Usage Shape<u16> 6:10"), "{plain}");
+    let callers = refs_json(&scratch, &["Shape", "--callers", "src/lib.rs"]);
+    assert!(callers["files"][0]["occurrences"].as_array().unwrap().is_empty(), "{callers}");
+    assert!(resolved_rows(&callers).is_empty(), "{callers}");
+}
+
+#[test]
+fn rust_impl_incoming_refs_keeps_qualified_local_owners_outside_the_module_tree() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod other;\n"),
+        ("src/other.rs", "pub struct Kid;\n"),
+        ("src/orphan.rs", "pub trait Shape<T> {}\npub mod nested { pub struct Kid; }\nimpl Shape<u8> for nested::Kid {}\nimpl Shape<u16> for nested::Kid {}\nuse crate::other::Kid as Alias;\nimpl Shape<u32> for Alias {}\n"),
+    ]);
+    let json = refs_json(&scratch, &["--no-cache", "Shape", "src/orphan.rs"]);
+    let rows = json["files"][0]["occurrences"].as_array().unwrap();
+    assert_eq!(rows.iter().map(|row| (
+        row["target"]["qualified_name"].as_str(),
+        row["span"]["start"]["line"].as_u64(),
+        row["owner"]["qualified_name"].as_str(),
+    )).collect::<Vec<_>>(), [
+        (Some("Shape<u8>"), Some(3), Some("src/orphan.rs#nested::Kid")),
+        (Some("Shape<u16>"), Some(4), Some("src/orphan.rs#nested::Kid")),
+        (Some("Shape<u32>"), Some(6), None),
+    ], "{json}");
+}
+
+#[test]
+fn r6_f1_rust_refs_agree_on_inner_imports_and_impl_ownership() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]
+name = \"demo\"
+version = \"0.1.0\"
+edition = \"2021\"
+"),
+        ("src/lib.rs", "pub mod outer; pub mod inner; pub mod user;
+"),
+        ("src/outer.rs", r#"pub struct Kid { pub x: u8 }
+impl Kid {
+    pub fn make() -> Self { Self { x: 0 } }
+    pub fn area(&self) -> u8 { self.x }
+}
+pub trait Shape {}
+"#),
+        ("src/inner.rs", r#"pub struct Kid { pub x: u16 }
+impl Kid {
+    pub fn make() -> Self { Self { x: 0 } }
+    pub fn area(&self) -> u16 { self.x }
+}
+pub trait Shape {}
+pub struct Pick;
+"#),
+        ("src/user.rs", r#"pub struct Local;
+pub fn run() -> u16 {
+    use crate::outer::{Kid, Shape};
+    use self::Local as Pick;
+    {
+        use crate::inner::*;
+        let typed: Kid = Kid { x: 1 };
+        let made = Kid::make();
+        impl Shape for Pick {}
+        typed.area() + made.area()
+    }
+}
+"#),
+    ]);
+    for flags in [&[][..], &["--callers"][..]] {
+        let lookup = |name| {
+            let mut args = vec!["--no-cache", name, "src/**"];
+            args.extend_from_slice(flags);
+            refs_json(&scratch, &args)
+        };
+        let outer = lookup("src/outer.rs#Kid::area");
+        assert!(resolved_rows(&outer).is_empty(), "{outer}");
+        let inner = lookup("src/inner.rs#Kid::area");
+        assert_eq!(resolved_rows(&inner), [
+            resolved("src/user.rs", "typed.area", "10:15", "-"),
+            resolved("src/user.rs", "made.area", "10:29", "-"),
+        ], "{inner}");
+    }
+    let outer = refs_json(&scratch, &["src/outer.rs#Shape", "src/**"]);
+    assert!(resolved_rows(&outer).is_empty(), "{outer}");
+    let inner = refs_json(&scratch, &["src/inner.rs#Shape", "src/**"]);
+    assert_eq!(resolved_rows(&inner), [resolved("src/user.rs", "Shape", "9:14", "-")], "{inner}");
+    let relation = &inner["files"][1]["resolved"][0];
+    assert_eq!(relation["kind"], "Usage", "{inner}");
+    assert!(relation["owner"].is_null(), "{inner}");
+    let callers = refs_json(&scratch, &["src/inner.rs#Shape", "--callers", "src/**"]);
+    assert!(resolved_rows(&callers).is_empty(), "{callers}");
+
+    let outgoing = refs_json(&scratch, &["run", "--callees", "src/**"]);
+    let calls = outgoing["files"][0]["occurrences"].as_array().unwrap();
+    assert_eq!(calls.iter().map(|row| row["resolved_target"]["qualified_name"].as_str()).collect::<Vec<_>>(), [
+        Some("src/inner.rs#Kid::make"), Some("src/inner.rs#Kid::area"), Some("src/inner.rs#Kid::area"),
+    ], "{outgoing}");
+}
+
+#[test]
+fn r6_f1_scala_nested_imports_reach_incoming_and_outgoing_refs() {
+    let scratch = Scratch::new(&[
+        ("outer/Kid.scala", "package demo.outer\nclass Kid { final def area(): Int = 1 }\n"),
+        ("inner/Kid.scala", "package demo.inner\nclass Kid { final def area(): Int = 2 }\n"),
+        ("Use.scala", "package demo.app\nimport demo.outer.Kid\nobject Use {\n  def run(): Int = {\n    import demo.inner.Kid\n    val k: Kid = new Kid()\n    k.area()\n  }\n}\n"),
+    ]);
+    let outer = refs_json(&scratch, &["demo.outer.Kid.area", "**/*.scala", "--callers"]);
+    assert!(resolved_rows(&outer).is_empty(), "{outer}");
+    let inner = refs_json(&scratch, &["demo.inner.Kid.area", "**/*.scala", "--callers"]);
+    assert_eq!(resolved_rows(&inner), [resolved("Use.scala", "k.area", "7:7", "-")], "{inner}");
+    let outgoing = refs_json(&scratch, &["run", "Use.scala", "--callees"]);
+    let calls = outgoing["files"][0]["occurrences"].as_array().unwrap();
+    assert_eq!(calls.iter().map(|row| row["resolved_target"]["qualified_name"].as_str()).collect::<Vec<_>>(), [
+        Some("inner/Kid.scala#demo.inner.Kid"),
+        Some("inner/Kid.scala#demo.inner.Kid.area"),
+    ], "{outgoing}");
+}
+
+#[test]
+fn r6_f2_rust_refs_withhold_gated_constructor_call_and_trait_routes() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod outer; pub mod inner; pub mod user;\n"),
+        ("src/outer.rs", r#"pub struct Kid { pub x: u8 }
+impl Kid {
+    pub fn make() -> Self { Self { x: 0 } }
+    pub fn area(&self) -> u8 { self.x }
+}
+pub trait Shape {}
+"#),
+        ("src/inner.rs", r#"pub struct Kid { pub x: u16 }
+impl Kid {
+    pub fn make() -> Self { Self { x: 0 } }
+    pub fn area(&self) -> u16 { self.x }
+}
+pub trait Shape {}
+pub struct Pick;
+"#),
+        ("src/user.rs", r#"use crate::outer::{Kid, Shape};
+use self::Local as Pick;
+pub struct Local;
+pub fn run() -> u8 {
+    {
+        #[cfg(any())] use crate::inner::*;
+        let typed: Kid = Kid { x: 1 };
+        let made = Kid::make();
+        struct Holder;
+        impl Shape for Holder {}
+        impl crate::outer::Shape for Pick {}
+        typed.area() + made.area()
+    }
+}
+"#),
+    ]);
+    for target in ["Kid::area", "Kid::make", "Shape"] {
+        let name = format!("src/inner.rs#{target}");
+        let report = refs_json(&scratch, &["--no-cache", &name, "src/**"]);
+        assert!(resolved_rows(&report).is_empty(), "{report}");
+    }
+    let callers = refs_json(&scratch, &["--no-cache", "src/inner.rs#Kid::area", "src/**", "--callers"]);
+    assert!(resolved_rows(&callers).is_empty(), "{callers}");
+    let outgoing = refs_json(&scratch, &["--no-cache", "run", "--callees", "src/**"]);
+    let calls = outgoing["files"][0]["occurrences"].as_array().unwrap();
+    assert_eq!(calls.iter().map(|row| row["target"]["name"].as_str().unwrap()).collect::<Vec<_>>(), ["make", "area", "area"], "{outgoing}");
+    assert!(calls.iter().all(|row| row.get("resolved_target").is_none()), "{outgoing}");
+    let qualified = refs_json(&scratch, &["--no-cache", "src/outer.rs#Shape", "src/**"]);
+    assert_eq!(resolved_rows(&qualified), [resolved("src/user.rs", "crate::outer::Shape", "11:28", "-")], "{qualified}");
+}
+
+#[test]
+fn r6_f2_rust_conditional_local_occurrences_are_not_proven_callees() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/outer.rs", "pub fn action() {}\npub trait Shape {}\n"),
+        ("src/lib.rs", r#"pub mod outer;
+use crate::outer::{Shape, action};
+pub fn run() {
+    #[cfg(any())] fn action() {}
+    #[cfg(any())] trait Shape {}
+    struct Holder;
+    impl Shape for Holder {}
+    action();
+}
+pub fn control() {
+    #[cfg(all())] fn lone() {}
+    lone();
+}
+"#),
+    ]);
+    let list = |name| refs_json(&scratch, &["--no-cache", name, "--callees", "src/lib.rs"]);
+    let run = list("run");
+    let calls = run["files"][0]["occurrences"].as_array().unwrap();
+    assert_eq!(calls.len(), 1, "{run}");
+    assert_eq!(calls[0]["target"]["name"], "action");
+    assert_eq!(calls[0]["confidence"], "NameOnly");
+    assert!(calls[0]["target"].get("id").is_none(), "{run}");
+    assert!(calls[0].get("resolved_target").is_none(), "{run}");
+    let control = list("control");
+    let calls = control["files"][0]["occurrences"].as_array().unwrap();
+    assert_eq!(calls.len(), 1, "{control}");
+    assert_eq!(calls[0]["target"]["name"], "lone");
+    assert_eq!(calls[0]["confidence"], "Scoped");
+    assert!(calls[0]["target"]["id"].is_string(), "{control}");
+    for name in ["src/lib.rs#run::action", "src/lib.rs#run::Shape"] {
+        let incoming = refs_json(&scratch, &["--no-cache", name, "src/lib.rs"]);
+        assert!(incoming["files"][0]["occurrences"].as_array().unwrap().is_empty(), "{incoming}");
+        assert!(resolved_rows(&incoming).is_empty(), "{incoming}");
+    }
+    let callers = refs_json(&scratch, &["--no-cache", "src/lib.rs#run::action", "src/lib.rs", "--callers"]);
+    assert!(callers["files"][0]["occurrences"].as_array().unwrap().is_empty(), "{callers}");
+    assert!(resolved_rows(&callers).is_empty(), "{callers}");
+}

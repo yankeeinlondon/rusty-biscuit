@@ -11,7 +11,7 @@ use rayon::prelude::*;
 
 use super::inventory::{InaccessibleSource, InventoryFile, PackageInventory};
 use super::resolver::{
-    self, Lookup, PackageResolver, ResolutionLimit, ResolverContext, ResolverFamily, ResolverInput, RouteKind, RouteStep,
+    self, ImplClause, Lookup, PackageResolver, ResolutionLimit, ResolverContext, ResolverFamily, ResolverInput, RouteKind, RouteStep,
     Target, UseSite,
 };
 use super::{
@@ -574,18 +574,70 @@ fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
         }
     };
 
-    // Relations first: a relation and an occurrence at one site are one
-    // piece of evidence, owned by the declaration whose clause it is. A
-    // clause shared by a type and its members (Rust's `impl Tr for Q`
-    // records `Tr` on `Q` and on each member) is the type's: members come
-    // after every other record, and the first relation at a site keeps it.
-    // The terminal names of the clauses proven to bind the seed.
+    // Both sources of relation evidence reserve their terminal names before
+    // occurrences are collected. The Rust impl summary may repeat or omit
+    // those sites, so only its authored header supplies the relation.
     let mut proven_terminals: Vec<TextSpan> = Vec::new();
+    let impls = cx.resolver.map_or(&[][..], |resolver| resolver.impl_clauses(cx.site));
+    for clause in impls {
+        let looked_up = cx.site.source.source()
+            .get(clause.span.start_byte as usize..clause.span.end_byte as usize)
+            .expect("span from the same source");
+        let key = name_identity::key(language, looked_up);
+        let by_alias = aliases.contains(key.as_ref());
+        let by_exposed = exposed.contains(key.as_ref());
+        if key != seed_key && !by_exposed && !by_alias {
+            continue;
+        }
+        let occurrence = written_occurrence(language, &clause.span, looked_up, &cx.index.occurrences);
+        let resolver = cx.resolver.expect("impl clauses come from the resolver");
+        let binding = |resolver: &dyn PackageResolver| {
+            resolver.resolve_impl_path(cx.site, clause.span.start_byte, &clause.trait_path)
+        };
+        let (tier, route, limit) = match settle_lookup(cx, seed, resolver, binding) {
+            Settled::Proven { tier, route } => (tier, route, None),
+            Settled::Unproven(limit) => {
+                if own_file && limit != Some(ResolutionLimit::ConditionalDeclaration) && occurrence.is_some_and(|site| {
+                    site.confidence == Confidence::Scoped && site.target.id.as_ref() == reference.id.as_ref()
+                }) {
+                    (Tier::Established, Vec::new(), None)
+                } else {
+                    if by_exposed || (by_alias && key != seed_key) {
+                        continue;
+                    }
+                    (Tier::NameOnly, Vec::new(), limit)
+                }
+            }
+            Settled::Excluded => continue,
+        };
+        let (owner, owner_seed, region) = match impl_owner(cx, resolver, clause) {
+            Some(record) => owned_by(cx, record),
+            None => (None, None, occurrence.map_or_else(|| clause.span.clone(), |site| site.owner_span.clone())),
+        };
+        if tier != Tier::NameOnly {
+            proven_terminals.push(clause.span.clone());
+        }
+        push(out, RawSite {
+            tier,
+            path: cx.path.to_path_buf(),
+            owner,
+            owner_seed,
+            region,
+            site: EvidenceSite {
+                kind: EvidenceKind::Implements, written: clause.written.clone(), span: clause.span.clone(),
+                route, limit, field_access: None,
+            },
+        });
+    }
+
     let records = cx.index.symbols.iter().filter(|record| record.scope != SymbolScope::Member);
     let members = cx.index.symbols.iter().filter(|record| record.scope == SymbolScope::Member);
     for record in records.chain(members) {
         let relations = [(EvidenceKind::Extends, &record.relations.extends), (EvidenceKind::Implements, &record.relations.implements)];
         for (kind, targets) in relations {
+            if language == ProgrammingLanguage::Rust && kind == EvidenceKind::Implements {
+                continue;
+            }
             for target in targets {
                 // A base is identified by the terminal name it writes
                 // (`Shape` in `geo::Shape<u8>` or `Geo /* c */ . Shape`);
@@ -599,76 +651,62 @@ fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
                 if key != seed_key && !by_exposed && !by_alias {
                     continue;
                 }
-                for span in relation_spans(cx, target, looked_up, record) {
-                    // The target as written at this clause. A clause the
-                    // record lists once under an equal spelling (a second
-                    // `impl Shape for Kid`) may bind another declaration
-                    // from its own position: its file-local binding is
-                    // unknown, and only its own lookup decides.
-                    let listed = target.source_span.as_ref().is_some_and(|own| own.start_byte == span.start_byte);
-                    let clause = if listed {
-                        target.clone()
-                    } else {
-                        SymbolRef { id: None, qualified_name: None, source_span: Some(span.clone()), ..target.clone() }
-                    };
-                    let file_local = match (&clause.id, own_file) {
-                        (Some(id), true) if Some(id) == reference.id.as_ref() => Some(Tier::Established),
-                        (Some(_), _) => None,
-                        (None, _) => Some(Tier::NameOnly),
-                    };
-                    let Some(file_local) = file_local else { continue };
-                    let written = clause.qualified_name.clone().unwrap_or_else(|| clause.name.clone());
-                    let occurrence = written_occurrence(language, &span, looked_up, &cx.index.occurrences);
-                    let (tier, route, limit) = match file_local {
-                        Tier::NameOnly => match cx.resolver {
-                            Some(resolver) => {
-                                let resolve = |resolver: &dyn PackageResolver| {
-                                    relation_lookup(resolver, cx.site, record, &clause, occurrence)
-                                };
-                                match settle_lookup(cx, seed, resolver, resolve) {
-                                    Settled::Proven { tier, route } => (tier, route, None),
-                                    Settled::Excluded => continue,
-                                    Settled::Unproven(limit) => (Tier::NameOnly, Vec::new(), limit),
-                                }
+                let Some(span) = target.source_span.clone() else { continue };
+                let file_local = match (&target.id, own_file) {
+                    (Some(id), true) if Some(id) == reference.id.as_ref() => Some(Tier::Established),
+                    (Some(_), _) => None,
+                    (None, _) => Some(Tier::NameOnly),
+                };
+                let Some(file_local) = file_local else { continue };
+                let written = target.name.clone();
+                let occurrence = written_occurrence(language, &span, looked_up, &cx.index.occurrences);
+                let (tier, route, limit) = match file_local {
+                    Tier::NameOnly => match cx.resolver {
+                        Some(resolver) => {
+                            let resolve = |resolver: &dyn PackageResolver| {
+                                relation_lookup(resolver, cx.site, record, target, occurrence)
+                            };
+                            match settle_lookup(cx, seed, resolver, resolve) {
+                                Settled::Proven { tier, route } => (tier, route, None),
+                                Settled::Excluded => continue,
+                                Settled::Unproven(limit) => (Tier::NameOnly, Vec::new(), limit),
                             }
-                            None => (Tier::NameOnly, Vec::new(), None),
-                        },
-                        tier => (tier, Vec::new(), None),
-                    };
-                    // A written qualifier excludes only what no resolver limited:
-                    // a limit says the name may reach the seed by a route the
-                    // resolver cannot follow (PHP's `class_alias`).
-                    // Only a proof follows an alias, as for an occurrence.
-                    if tier == Tier::NameOnly
-                        && (by_exposed
-                            || (by_alias && key != seed_key)
-                            || (limit.is_none() && qualifier_excludes(reference, &written)))
-                    {
-                        continue;
-                    }
-                    // A member's clause written outside the member (the
-                    // header of `impl Tr for other::Q`, whose type this
-                    // file does not declare) is the header's code, not the
-                    // member's: it has one site whatever the impl holds.
-                    let header = (record.scope == SymbolScope::Member && !within(&span, &record.source.declaration_span))
-                        .then_some(occurrence)
-                        .flatten();
-                    let (owner, owner_seed, region) = match header {
-                        Some(occurrence) => attribute(cx, occurrence.owner.as_ref(), &occurrence.owner_span, &span),
-                        None => owned_by(cx, record),
-                    };
-                    if tier != Tier::NameOnly {
-                        proven_terminals.push(span.clone());
-                    }
-                    push(out, RawSite {
-                        tier,
-                        path: cx.path.to_path_buf(),
-                        owner,
-                        owner_seed,
-                        region,
-                        site: EvidenceSite { kind, written, span, route, limit, field_access: None },
-                    });
+                        }
+                        None => (Tier::NameOnly, Vec::new(), None),
+                    },
+                    tier => (tier, Vec::new(), None),
+                };
+                // A written qualifier excludes only what no resolver limited:
+                // a limit says the name may reach the seed by a route the
+                // resolver cannot follow (PHP's `class_alias`).
+                // Only a proof follows an alias, as for an occurrence.
+                if tier == Tier::NameOnly
+                    && (by_exposed
+                        || (by_alias && key != seed_key)
+                        || (limit.is_none() && qualifier_excludes(reference, &written)))
+                {
+                    continue;
                 }
+                // A clause outside the member's declaration belongs to its
+                // written region unless a type record already gave it an owner.
+                let header = (record.scope == SymbolScope::Member && !within(&span, &record.source.declaration_span))
+                    .then_some(occurrence)
+                    .flatten();
+                let (owner, owner_seed, region) = match header {
+                    Some(occurrence) => attribute(cx, occurrence.owner.as_ref(), &occurrence.owner_span, &span),
+                    None => owned_by(cx, record),
+                };
+                if tier != Tier::NameOnly {
+                    proven_terminals.push(span.clone());
+                }
+                push(out, RawSite {
+                    tier,
+                    path: cx.path.to_path_buf(),
+                    owner,
+                    owner_seed,
+                    region,
+                    site: EvidenceSite { kind, written, span, route, limit, field_access: None },
+                });
             }
         }
     }
@@ -683,6 +721,10 @@ fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
         let by_alias = aliases.contains(key.as_ref());
         let by_exposed = exposed.contains(key.as_ref());
         if key != seed_key && !by_alias && !by_exposed {
+            continue;
+        }
+        // A positive trait token always goes through the clause lookup.
+        if impls.binary_search_by_key(&occurrence.span.start_byte, |clause| clause.span.start_byte).is_ok() {
             continue;
         }
         let bound = module_bound.contains(key.as_ref());
@@ -849,33 +891,29 @@ fn loader_mentions(seeds: &[LevelSeed], file: &InventoryFile, calls_loader: bool
     })
 }
 
-/// Where a relation's written target is: the terminal name its record
-/// carries (`source_span`), plus, for a clause the language writes apart
-/// from the declaration, the same-named occurrence at the terminal name of
-/// each clause the resolver locates (Rust writes one trait in several
-/// `impl` blocks, whose equal spellings the record lists once). Empty when
-/// nothing locates the written base: a relation is evidence only where the
-/// source writes its base, and neither another same-spelled token of the
-/// header (a generic constraint, a qualifier) nor the declaration's own
-/// name stands in for it.
-fn relation_spans(cx: &FileCx<'_>, target: &SymbolRef, looked_up: &str, record: &SymbolRecord) -> Vec<TextSpan> {
-    let language = cx.index.language;
-    let key = name_identity::key(language, looked_up);
-    let mut spans: Vec<TextSpan> = target.source_span.iter().cloned().collect();
-    let clauses = cx.resolver.and_then(|resolver| resolver.relation_clauses(cx.site, record, target)).unwrap_or_default();
-    for (start, end) in clauses {
-        let written = cx.index.occurrences.iter().find(|occurrence| {
-            occurrence.span.start_byte == start
-                && occurrence.span.end_byte == end
-                && name_identity::key(language, &occurrence.target.name) == key
-        });
-        if let Some(occurrence) = written
-            && !spans.iter().any(|span| span.start_byte == occurrence.span.start_byte)
-        {
-            spans.push(occurrence.span.clone());
+/// The self type owns the impl only when its own written path establishes
+/// a concrete declaration of this file.
+fn impl_owner<'a>(cx: &FileCx<'a>, resolver: &dyn PackageResolver, clause: &ImplClause) -> Option<&'a SymbolRecord> {
+    let (path, span) = clause.self_type.as_ref()?;
+    let lookup = cx.current.judged(resolver, cx.path, cx.index.language, |resolver| {
+        resolver.resolve_impl_path(cx.site, span.start_byte, path)
+    });
+    let is_type = |record: &&SymbolRecord| matches!(record.kind, SymbolKindV2::Type | SymbolKindV2::Class | SymbolKindV2::Enum);
+    match lookup {
+        Lookup::Unique { target, .. } if target.path == cx.path => {
+            let mut records = cx.index.symbols.iter().filter(is_type)
+                .filter(|record| record.identity.qualified_name == target.qualified_name);
+            let record = records.next()?;
+            records.next().is_none().then_some(record)
         }
+        Lookup::Limited(ResolutionLimit::ModuleNotInTree | ResolutionLimit::UnsupportedConfig | ResolutionLimit::UnmodeledScopeRule) => {
+            let start = resolver.local_impl_owner(cx.site, span.start_byte)?;
+            cx.index.symbols.iter().filter(is_type).find(|record| {
+                record.source.name_span.as_ref().is_some_and(|name| name.start_byte == start)
+            })
+        }
+        _ => None,
     }
-    spans
 }
 
 /// The name a relation's target is identified by: the source text at its
@@ -898,9 +936,10 @@ fn written_occurrence<'o>(
     occurrences: &'o [Occurrence],
 ) -> Option<&'o Occurrence> {
     let key = name_identity::key(language, looked_up);
-    occurrences.iter().find(|occurrence| {
+    let from = occurrences.partition_point(|occurrence| occurrence.span.start_byte < span.start_byte);
+    occurrences[from..].iter().take_while(|occurrence| occurrence.span.start_byte == span.start_byte).find(|occurrence| {
         occurrence.field_use.is_none()
-            && occurrence.span.start_byte == span.start_byte
+            && occurrence.span == *span
             && name_identity::key(language, &occurrence.target.name) == key
     })
 }

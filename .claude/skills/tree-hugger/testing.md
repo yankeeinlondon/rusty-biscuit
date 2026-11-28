@@ -119,8 +119,11 @@ The behavior these tests pin is in
   never served (`OldKey::ComputedSchema` when the revision also wrote
   another schema). Revision 63 (every name-path base's `source_span` is its
   terminal name; `revision_sixty_three_stores_and_serves_the_terminal_base_span`
-  and CLI `cache_upgrade::entry_from_extractor_revision_sixty_two_…`) is the
-  current value; revision 62 added the parse fact `parsed_with_recovery`.
+  and CLI `cache_upgrade::entry_from_extractor_revision_sixty_two_…`) is
+  followed by revision 64. Competing Rust conditional bindings now become
+  name-only, which `entry_from_extractor_revision_sixty_three_is_not_served_after_conditional_fallbacks_are_visible`
+  verifies against a stale scoped call. Revision 62 added the parse fact
+  `parsed_with_recovery`.
 - **Store-level behavior** (identity refusals leave files byte-identical,
   generations, merge outcomes, projection markers, batches, busy timeout,
   `clear`/`probe`, collection with an injected clock) is unit-tested in

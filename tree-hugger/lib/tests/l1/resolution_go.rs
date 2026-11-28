@@ -515,3 +515,50 @@ fn go_recovered_package_source_proves_no_dangling_use() {
         &["NameOnly app/use.go#app.Run — Call geo.Add@5:29 (incomplete_sources)".to_string()],
     );
 }
+
+#[test]
+fn go_method_receiver_type_parameters_shadow_the_concrete_package_type() {
+    let repo = module(&[("geo/holder.go", r#"package geo
+
+type Holder[T interface{ Norm() int }] struct{}
+
+func (h *Holder[Point]) Generic(p Point) int { return p.Norm() }
+func Concrete(p Point) int { return p.Norm() }
+"#)]);
+    repo.edit("geo/point.go", "return p.X + p.Y", "return p.Y + p.X");
+    assert_eq!(dependents(&run(repo.path()), "geo.Point.Norm"), [
+        "Resolved geo/holder.go#geo.Concrete — Call p.Norm@6:39",
+        "NameOnly geo/holder.go#geo.Holder.Generic — Call p.Norm@5:57 (unwritten_receiver_type)",
+    ]);
+}
+
+#[test]
+fn go_alias_type_parameters_do_not_resolve_as_concrete_receivers() {
+    let repo = Repo::committed(&[
+        ("go.mod", "module example.com/demo\n\ngo 1.24\n"),
+        ("geo/point.go", POINT),
+        ("geo/holder.go", r#"package geo
+
+type Alias[Point any] = *Point
+type Concrete = *Point
+type Other struct{}
+func (o *Other) Norm() int { return 0 }
+func Generic(p Alias[Other]) int { return p.Norm() }
+func Control(p Concrete) int { return p.Norm() }
+"#),
+    ]);
+    repo.edit("geo/point.go", "return p.X + p.Y", "return p.Y + p.X");
+    assert_eq!(dependents(&run(repo.path()), "geo.Point.Norm"), [
+        "Resolved geo/holder.go#geo.Control — Call p.Norm@8:41",
+        "NameOnly geo/holder.go#geo.Generic — Call p.Norm@7:45 (unwritten_receiver_type)",
+    ]);
+}
+
+#[test]
+fn go_value_parameter_does_not_shadow_its_written_type() {
+    let repo = module(&[("geo/use.go", "package geo\n\nfunc Read(Point Point) int { return Point.Norm() }\n")]);
+    repo.edit("geo/point.go", "return p.X + p.Y", "return p.Y + p.X");
+    assert_eq!(dependents(&run(repo.path()), "geo.Point.Norm"), [
+        "Resolved geo/use.go#geo.Read — Call Point.Norm@3:43",
+    ]);
+}

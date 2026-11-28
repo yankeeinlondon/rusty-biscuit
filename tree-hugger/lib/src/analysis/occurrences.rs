@@ -20,6 +20,7 @@ use super::declaration_names::{declaration_names, declared_name_tokens, scala_im
 use super::field_uses::{FieldSite, field_site};
 use super::syntax_markers::{SyntaxMarkers, syntax_markers};
 use super::symbol_ref;
+use crate::file::extract::attributes::rust_has_outer_attribute;
 use crate::file::parents::IndexedParent as _;
 use crate::file::extract::{is_definition_like_reference, next_named_syntax_sibling, text_span_for_node};
 use crate::file::tree_file::{ExtractedSymbol, ReferenceCapture};
@@ -802,7 +803,13 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
             return self.uncertain(&self.item_records(name), false);
         }
 
-        match scopes.lookup(node, name, rules.reference_category(node)) {
+        let category = rules.reference_category(node);
+        let (lookup, conditional) = if rules == LanguageRules::Rust {
+            self.rust_lookup(scopes, node, name, category)
+        } else {
+            (scopes.lookup(node, name, category), false)
+        };
+        match lookup {
             Lookup::Found(bindings)
                 if bindings.len() == 1 && scopes.binding(bindings[0]).target == BindingTarget::Unknown =>
             {
@@ -810,7 +817,7 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
                 // holds) or the constant an import or glob supplies.
                 self.uncertain(&self.item_records(name), true)
             }
-            Lookup::Found(bindings) if bindings.len() == 1 => {
+            Lookup::Found(bindings) if bindings.len() == 1 && !conditional => {
                 let binding = scopes.binding(bindings[0]);
                 Resolution {
                     confidence: Confidence::Scoped,
@@ -838,6 +845,35 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
                 self.uncertain(&records, false)
             }
             Lookup::Glob | Lookup::NotFound => self.uncertain(&self.item_records(name), false),
+        }
+    }
+
+    /// A gated binding is a scoped proof only when removing it would leave
+    /// no visible alternative. Keep a record candidate if a glob might win.
+    fn rust_lookup(&self, scopes: &ScopeTree<'tree>, node: Node<'tree>, name: &str, category: u8) -> (Lookup, bool) {
+        let lookup = scopes.lookup(node, name, category);
+        let Lookup::Found(ref bindings) = lookup else { return (lookup, false) };
+        let [only] = bindings.as_slice() else { return (lookup, false) };
+        let binding = scopes.binding(*only);
+        let declaration = match binding.target {
+            BindingTarget::Record(idx) => Some(self.syntax.definitions[idx].declaration),
+            BindingTarget::Import => self.syntax.root
+                .descendant_for_byte_range(binding.name_start, binding.name_start + 1)
+                .and_then(|name| ancestors(name).find(|node| node.kind() == "use_declaration")),
+            _ => None,
+        };
+        if !declaration.is_some_and(|declaration| rust_has_outer_attribute(declaration, self.syntax.source, |name| {
+            matches!(name, "cfg" | "cfg_attr")
+        })) {
+            return (lookup, false);
+        }
+        match scopes.lookup_skipping(node, name, category, *only) {
+            Lookup::Found(mut alternatives) => {
+                alternatives.push(*only);
+                (Lookup::Found(alternatives), true)
+            }
+            Lookup::Glob => (lookup, true),
+            Lookup::NotFound => (lookup, false),
         }
     }
 
@@ -884,7 +920,7 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
 
     /// The record of the one in-file type `path` establishes.
     fn rust_type_record(&self, path: Node<'tree>, scopes: &ScopeTree<'tree>) -> Option<usize> {
-        let Lookup::Found(bindings) = scopes.lookup(path, self.text(path), super::scope::TYPE) else {
+        let (Lookup::Found(bindings), false) = self.rust_lookup(scopes, path, self.text(path), super::scope::TYPE) else {
             return None;
         };
         let [binding] = bindings.as_slice() else { return None };
@@ -904,16 +940,7 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
             self_type = self_type.child_by_field_name("type")?;
         }
         (self_type.kind() == "type_identifier").then_some(())?;
-        let Lookup::Found(bindings) = scopes.lookup(self_type, self.text(self_type), super::scope::TYPE) else {
-            return None;
-        };
-        let [binding] = bindings.as_slice() else { return None };
-        match scopes.binding(*binding).target {
-            BindingTarget::Record(idx) if matches!(self.syntax.definitions[idx].kind, SymbolKind::Type | SymbolKind::Enum) => {
-                Some(idx)
-            }
-            _ => None,
-        }
+        self.rust_type_record(self_type, scopes)
     }
 
     /// Whether `member` is declared by an inherent `impl` of the type record

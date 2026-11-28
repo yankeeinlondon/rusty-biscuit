@@ -773,15 +773,17 @@ pub(crate) fn local(node: Node<'_>, name: &str, source: &str, cpp: bool) -> Loca
             "lambda_expression" => scope.child_by_field_name("declarator").and_then(|declarator| parameters(declarator, name, source)),
             "catch_clause" => scope.child_by_field_name("parameters").and_then(|list| parameter_list(list, name, source)),
             "for_statement" => scope.child_by_field_name("initializer").and_then(|init| declaration(init, name, pos, source, tag)),
-            "for_range_loop" => declaration(scope, name, pos, source, tag),
-            "condition_clause" => {
-                let mut cursor = scope.walk();
-                let parts: Vec<Node<'_>> = scope.named_children(&mut cursor).collect();
-                parts.into_iter().find_map(|part| match part.kind() {
-                    "init_statement" => part.named_child(0).and_then(|inner| declaration(inner, name, pos, source, tag)),
-                    _ => declaration(part, name, pos, source, tag),
-                })
-            }
+            "for_range_loop" => scope.child_by_field_name("body")
+                .filter(|body| body.start_byte() <= pos)
+                .and_then(|_| declaration(scope, name, pos, source, tag))
+                .or_else(|| initializer_declaration(scope, name, pos, source, tag)),
+            "if_statement" | "switch_statement" | "while_statement" if cpp => scope.child_by_field_name("condition")
+                .filter(|condition| condition.kind() == "condition_clause")
+                .and_then(|condition| {
+                    condition.child_by_field_name("value").filter(|value| value.kind() == "declaration")
+                        .and_then(|decl| declaration(decl, name, pos, source, tag))
+                        .or_else(|| initializer_declaration(condition, name, pos, source, tag))
+                }),
             _ => None,
         };
         if let Some(found) = found {
@@ -790,6 +792,13 @@ pub(crate) fn local(node: Node<'_>, name: &str, source: &str, cpp: bool) -> Loca
         current = scope.parent();
     }
     Local::None
+}
+
+fn initializer_declaration(node: Node<'_>, name: &str, pos: usize, source: &str, tag: bool) -> Option<Local> {
+    node.child_by_field_name("initializer")
+        .and_then(|initializer| initializer.named_child(0))
+        .filter(|inner| inner.kind() == "declaration")
+        .and_then(|inner| declaration(inner, name, pos, source, tag))
 }
 
 fn function_declarator(definition: Node<'_>) -> Option<Node<'_>> {

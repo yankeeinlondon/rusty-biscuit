@@ -334,7 +334,9 @@ impl<'s> Walker<'s> {
     fn type_params(&mut self, params: Node<'_>, range: (usize, usize)) {
         for param in named_children(params).into_iter().filter(|n| n.kind() == "type_parameter") {
             if let Some(name) = param.child_by_field_name("name").or_else(|| named_children(param).into_iter().find(|n| n.kind() == "identifier")) {
-                self.facts.scopes.type_params.push((text(name, self.source).to_string(), range.0, range.1));
+                let written = text(name, self.source);
+                let name = written.strip_prefix('@').unwrap_or(written).to_string();
+                self.facts.scopes.type_params.push((name, range.0, range.1));
             }
         }
     }
@@ -373,16 +375,23 @@ impl<'s> Walker<'s> {
             "variable_declaration" => {
                 let owner = node.parent().filter(|parent| parent.kind() == "local_declaration_statement").unwrap_or(node);
                 let scope = owner.parent().unwrap_or(owner);
+                let scope = if scope.kind() == "switch_section" { scope.parent().unwrap_or(scope) } else { scope };
                 let ty = node.child_by_field_name("type");
                 for declarator in named_children(node).into_iter().filter(|n| n.kind() == "variable_declarator") {
                     if let Some(name) = declarator.child_by_field_name("name") {
-                        self.local(name, ty, (scope.start_byte(), scope.end_byte()), node.start_byte());
+                        self.local(name, ty, (scope.start_byte(), scope.end_byte()), scope.start_byte());
+                    } else if let Some(pattern) = named_children(declarator).into_iter().find(|part| part.kind() == "tuple_pattern") {
+                        self.tuple_locals(pattern, scope);
                     }
                 }
             }
             "foreach_statement" => {
-                if let Some(left) = node.child_by_field_name("left").filter(|left| left.kind() == "identifier") {
-                    self.local(left, node.child_by_field_name("type"), (node.start_byte(), node.end_byte()), node.start_byte());
+                if let (Some(left), Some(body)) = (node.child_by_field_name("left"), node.child_by_field_name("body")) {
+                    match left.kind() {
+                        "identifier" => self.local(left, node.child_by_field_name("type"), (body.start_byte(), body.end_byte()), body.start_byte()),
+                        "tuple_pattern" => self.tuple_locals(left, body),
+                        _ => {}
+                    }
                 }
             }
             "catch_declaration" => {
@@ -391,21 +400,33 @@ impl<'s> Walker<'s> {
                     self.local(name, node.child_by_field_name("type"), (scope.start_byte(), scope.end_byte()), node.start_byte());
                 }
             }
-            "declaration_expression" | "declaration_pattern" | "single_variable_designation" => {
+            "declaration_expression" | "declaration_pattern" | "recursive_pattern" | "single_variable_designation" => {
                 let name = if kind == "single_variable_designation" {
                     named_children(node).into_iter().find(|n| n.kind() == "identifier")
                 } else {
                     node.child_by_field_name("name")
                 };
-                if let (Some(name), Some(range)) = (name, callable) {
-                    // Flow-dependent scope: it shadows throughout.
-                    self.local(name, node.child_by_field_name("type"), range, range.0);
+                if let (Some(name), Some(scope)) = (name, expression_variable_scope(node)) {
+                    self.local(name, node.child_by_field_name("type"), (scope.start_byte(), scope.end_byte()), scope.start_byte());
                 }
             }
             _ => {}
         }
         for child in named_children(node) {
             self.walk(child, callable);
+        }
+    }
+
+    fn tuple_locals(&mut self, pattern: Node<'_>, scope: Node<'_>) {
+        let mut cursor = pattern.walk();
+        for child in pattern.named_children(&mut cursor) {
+            match child.kind() {
+                "identifier" if text(child, self.source) != "_" => {
+                    self.local(child, None, (scope.start_byte(), scope.end_byte()), scope.start_byte());
+                }
+                "tuple_pattern" => self.tuple_locals(child, scope),
+                _ => {}
+            }
         }
     }
 
@@ -419,6 +440,22 @@ impl<'s> Walker<'s> {
             written_type,
         });
     }
+}
+
+/// The declaration space of an expression or pattern variable.
+fn expression_variable_scope(mut node: Node<'_>) -> Option<Node<'_>> {
+    while let Some(parent) = node.parent() {
+        match parent.kind() {
+            "block" | "switch_expression_arm" | "switch_section" | "switch_statement" | "catch_clause"
+            | "while_statement" | "do_statement" | "for_statement" | "foreach_statement"
+            | "using_statement" | "fixed_statement" | "lock_statement" | "arrow_expression_clause"
+            | "lambda_expression" | "anonymous_method_expression" => return Some(parent),
+            "if_statement" if ["consequence", "alternative"].into_iter().any(|field| parent.child_by_field_name(field) == Some(node)) => return Some(node),
+            kind if TYPE_KINDS.contains(&kind) => return None,
+            _ => node = parent,
+        }
+    }
+    None
 }
 
 fn compact(text: &str) -> String {

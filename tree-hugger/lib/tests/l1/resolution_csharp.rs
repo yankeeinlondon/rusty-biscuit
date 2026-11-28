@@ -281,3 +281,33 @@ fn csharp_recovered_namespace_source_proves_no_dangling_use() {
         &["NameOnly src/App/App.cs#Geo.App.App.Run — Call Helper.Twice@7:23 (incomplete_sources)".to_string()],
     );
 }
+
+#[test]
+fn csharp_method_generic_shadows_a_nested_type_in_its_annotation() {
+    let repo = Repo::committed(&[("app.cs", r#"public interface Metric { int Area(); }
+public sealed class App {
+    public sealed class Kid { public int Area() { return 1; } }
+    public int Generic<Kid>(Kid k) where Kid : Metric { return k.Area(); }
+    public int Concrete<Kid>(App.Kid k) { return k.Area(); }
+    public int Escaped<@Kid>(Kid k) where Kid : Metric { return k.Area(); }
+}
+"#)]);
+    repo.edit("app.cs", "return 1;", "return 2;");
+    let rows = dependents(&run(repo.path()), "App.Kid.Area");
+    assert_eq!(rows, ["Established app.cs#App.Concrete — Call k.Area@5:52"]);
+}
+
+#[test]
+fn csharp_inner_type_shadows_an_outer_generic_in_a_receiver_annotation() {
+    let repo = Repo::committed(&[("app.cs", r#"public class App<Kid> {
+    public class Inner {
+        public sealed class Kid { public int Area() { return 1; } }
+        public int Concrete(Kid k) { return k.Area(); }
+    }
+}
+"#)]);
+    repo.edit("app.cs", "return 1;", "return 2;");
+    assert_eq!(dependents(&run(repo.path()), "App.Inner.Kid.Area"), [
+        "Established app.cs#App.Inner.Concrete — Call k.Area@4:47",
+    ]);
+}

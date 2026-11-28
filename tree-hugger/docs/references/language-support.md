@@ -448,8 +448,8 @@ crate root, following Cargo's target rules.
 | Re-exports | `pub use point::Point;`, a chain of them, and an aliased one searched under the name it exposes | Proven, route `reexport` |
 | Globs | `use crate::geo::*;`, including keyword globs (`use super::*;`), globs in a function body and cyclic globs | Proven, route `glob` |
 | Paths | `crate::a::f()`, `self::f`, `Type::f`, `Self::f`, `Enum::Variant`, and paths written inside macro calls | Proven |
-| Members | `p.x` where `p: &Point` is written; struct literals, constructors returning `Self` or the type, field chains through declared field types (`Box`, `Rc`, `Arc` unwrapped); fields in struct literals and patterns | Proven |
-| Traits | `impl Shape for Circle` with the trait in another file: one `implements` site at the written `Shape`, owned by `Circle` (never at `Circle`'s or a member's name); in a file that does not declare `Circle`, the site is code without a declaration owner; an instantiated trait (`impl Shape<u8> for Circle`, a supertrait `Shape<Item = u8>`) is the same site at `Shape` | Proven |
+| Members | `p.x` where `p: &Point` is written; struct literals, constructors returning `Self` or the type, field chains through declared field types (`Box`, `Rc`, `Arc` unwrapped); fields in struct literals and patterns | Proven when the written type identifies a concrete declaration |
+| Traits | A positive `impl Shape<u8> for Circle` contributes one `implements` site at `Shape` with the written `Shape<u8>`. A direct or renamed import of the self type can identify a same-file owner. An empty impl for a type in another file has an ownerless site. A supertrait such as `Shape<Item = u8>` keeps its own header site. | Proven when the trait path resolves |
 | Shadowing | a local that hides an import | Excluded |
 | Outside | `std::`, `core::`, `alloc::`, or a first segment that names nothing in the package | Excluded |
 
@@ -457,16 +457,57 @@ crate root, following Cargo's target rules.
 |---|---|
 | two globs binding one name differently | `ambiguous_binding` |
 | both `foo.rs` and `foo/mod.rs`, or one file reached twice in a crate | `ambiguous_module_route` |
-| `#[cfg]` twins of one name, or a conditional `#[path]` | `conditional_declaration` |
+| competing bindings or written receiver types under `#[cfg]`, or a conditional `#[path]` | `conditional_declaration` |
 | a file no crate root reaches, or a package without `Cargo.toml` | `module_not_in_tree` |
 | several trait or impl candidates for one member | `multiple_member_candidates` |
 | a receiver whose type is not written (`make().x`, an untyped `let`) | `unwritten_receiver_type` |
 | item-position macros, `macro_rules!` bodies, `$crate`, generic parameters, type aliases, `Deref` | `unsupported_form` |
 | items declared inside a block | `unmodeled_scope_rule` |
 
-A declaration behind `#[cfg]` with no twin of the same name counts as the
-one target. An unreadable or invalid `Cargo.toml` disables the resolver and
-is reported as a configuration limit.
+Rust looks for a binding in the nearest block that supplies the name in
+the requested namespace. For example, an inner `use crate::geo::*;` that
+supplies the type `Point` shadows an outer named import of another
+`Point`. Named imports take precedence over globs in their own scope.
+A value-only `fn Point()` leaves the outer type visible in `p: Point`.
+An import path such as `use geo::Point;` can use a block-local import of
+`geo` visible where that path is written. When a glob supplies that
+qualifier and an outer scope supplies a different `geo`, the import is
+ambiguous.
+
+Raw identifiers and their ordinary spellings share a binding. For example,
+`use crate::geo::Shape;` can resolve `impl r#Shape<u8> for Kid {}`. The
+report keeps the written `r#Shape<u8>`.
+
+Type parameters can shadow concrete types in an annotation, field type,
+constructor qualifier or return type, or impl header. For example, in
+`fn call<Point>(p: Point)`, the parameter's member references are limited.
+`p: crate::geo::Point` establishes the concrete type instead. The type
+parameter leaves value bindings such as a tuple struct's constructor
+available.
+
+A gated binding with no viable alternative can still prove a target.
+A gated named import leaves a same-scope wildcard candidate visible, and
+a gated block import leaves candidates from outer scopes visible:
+
+```rust
+use crate::baseline::*;
+#[cfg(feature = "alternate")]
+use crate::alternate::Point;
+
+// Point::area is conditional if both routes supply different Point types.
+fn area(point: Point) -> u8 { point.area() }
+```
+
+An unconditional named import can shadow a same-scope wildcard. If both
+routes lead to the same declaration, the report uses the unconditional
+route when one exists. Qualified paths and re-exports preserve gating
+from each hop. Different declared types of gated locals, parameters or
+chained fields limit the member use. A gated binding can also compete with
+the package library's crate name or with `Box` or `std` when the
+corresponding prelude is available.
+
+An unreadable or invalid `Cargo.toml` disables the resolver and is
+reported as a configuration limit.
 
 ### TypeScript and JavaScript
 
@@ -579,7 +620,12 @@ func Outside() int { return og.Add(1, 2) }  // name_only (outside_scope)
 | several top-level declarations of the name | `ambiguous_binding` |
 | a dot import, a method expression (`T.M`), an embedded (promoted) member | `unsupported_form` |
 | an interface method | `multiple_member_candidates` |
-| a receiver whose type is not written | `unwritten_receiver_type` |
+| a receiver whose type is unwritten or a type parameter | `unwritten_receiver_type` |
+
+Type parameters declared by a generic type, type alias, or method receiver
+are visible in its written types. In `func (h Holder[Point]) use(p Point)`,
+`p` has the receiver's generic type. In `func use(Point Point)`, the
+parameter's annotation can still name the package type.
 
 A `go.mod` without exactly one valid `module` directive (missing, empty,
 repeated, or followed by anything but a comment) disables the Go resolver
@@ -697,6 +743,11 @@ func run(s: Shape) -> Int {
 | an unqualified name in the body of a type with an inheritance clause or extension | `unmodeled_scope_rule` |
 | a generic or untyped receiver, optional chaining | `unwritten_receiver_type` |
 
+Written receiver annotations use the type namespace. In
+`func read(Point: Point)`, the second `Point` can name the package type.
+A generic parameter written as `Point` or `` `Point` `` hides that type
+within its scope.
+
 A `Package.swift` that sets a target's `path:`, `sources:`, `exclude:` or
 `resources:` changes which files a module compiles (a custom layout), so it
 disables the Swift resolver and is reported as a configuration limit with
@@ -746,14 +797,29 @@ def area(s: Shape) = s.size // name_only (multiple_member_candidates: a trait me
 
 | Form | Limit |
 |---|---|
-| two wildcards that could bind the name, or a wildcard from an outside package | `ambiguous_binding` |
+| two wildcards at the winning scope, a nearer wildcard and a different outer named binding, or an outside wildcard that could bind the name | `ambiguous_binding` |
 | a joined `export a.b, c.d`, a top-level export, a packaging block | `unsupported_form` |
 | a member missing from a class that inherits, or any member miss in a package with a `given`, `implicit` or `extension` | `unsupported_form` |
 | a trait member, a non-final `def`, overloads | `multiple_member_candidates` |
 | a conditional export entry | `conditional_declaration` |
 | an unqualified name in the body of a class that inherits | `unmodeled_scope_rule` |
 | a path that resolves both relative to the package and from the root | `ambiguous_module_route` |
-| an untyped receiver | `unwritten_receiver_type` |
+| an untyped or generic receiver | `unwritten_receiver_type` |
+
+An annotation like `def read(Point: Point)` reads `Point` as a type. A
+type parameter inside that scope can hide a package type of the same name.
+When two named imports introduce `Point` at different depths, or both are
+wildcards that supply it, the nearer import wins. A named import also
+wins over a wildcard in its own scope or farther out. An outer named
+import and an inner wildcard that supply different declarations of
+`Point` are ambiguous. A wildcard that supplies no `Point` leaves the
+outer import available. An inner import of a function named `Point`
+also leaves the outer type available in a type annotation.
+
+Import and export qualifiers are read in the clause's scope. For example,
+`import demo.inner.Tools` can supply the `Tools` in a later
+`export Tools.action`. A qualifier beginning with `_root_` starts at the
+root package.
 
 ### C and C++
 
@@ -844,6 +910,10 @@ class Use {
 | one qualified type declared in two files | `ambiguous_binding` |
 | a `var`, lambda-parameter or pattern-variable receiver | `unwritten_receiver_type` |
 
+The nearest declaration decides a written type name. For example, a
+member class named `Point` inside `Inner` is visible in `Inner` even if
+an outer class has a type parameter also named `Point`.
+
 ### C\#
 
 Namespaces come from block and file-scoped `namespace` declarations.
@@ -878,6 +948,11 @@ class Use {
 | inherited lookup, `base.`, private or protected access from another type | `unmodeled_scope_rule` |
 | a `var` receiver | `unwritten_receiver_type` |
 | two `using` namespaces that both supply the name | `ambiguous_binding` |
+
+The nearest declaration decides a written type name. In a method
+declared as `Read<Point>(Point p)`, the method's type parameter can
+shadow an enclosing member class named `Point`. `Read<Point>(App.Point p)`
+can still use the concrete member class.
 
 ### PHP
 

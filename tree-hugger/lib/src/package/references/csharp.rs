@@ -284,7 +284,11 @@ impl Cx<'_> {
                 None => Ok(Value::Local(Limit::UnwrittenReceiverType)),
             };
         }
+        let parameter = self.facts.scopes.type_param_start(name.strip_prefix('@').unwrap_or(name), pos);
         for scope in self.facts.scopes.enclosing(pos) {
+            if parameter.is_some_and(|start| start >= scope.start) {
+                break;
+            }
             let Some(fqn) = &scope.fqn else { continue };
             let Some(index) = table.type_named(fqn)? else { continue };
             if let Some(nested) = table.type_named(&format!("{fqn}.{name}"))? {
@@ -302,7 +306,7 @@ impl Cx<'_> {
                 return Ok(Value::Member(index, member));
             }
         }
-        if self.facts.scopes.type_param(name, pos) {
+        if parameter.is_some() {
             return Ok(Value::External);
         }
         let levels = self.facts.levels(pos);

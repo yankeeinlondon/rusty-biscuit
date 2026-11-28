@@ -97,23 +97,40 @@ fn g() {
 - Qualified names, `identity.container_name` and symbol IDs are not changed
   by any of this (`impl Other for &Local { fn by_ref }` is still
   `Local::by_ref`).
-- These relations carry a source span in the impl, not in the record's
-  declaration: the trait's last name (`Shape` in `impl geo::Shape<u8> for
-  Kid`). When several impls write the same trait for one type, the record
-  lists it once, with the first impl's span. Reference evidence (`hug refs`,
-  `hug blast-radius`) places them at the trait each impl header writes,
-  owned by the self type, and never at the type's or a member's name (see
-  [Blast Radius](../blast-radius.md#evidence)). Which impls are a type's is
-  decided by the declaration each impl's self-type path resolves to from
-  where the impl is written (`other::Kid`, `super::Kid`, an imported alias),
-  not by its last name, so `impl Shape for other::Kid {}` beside a
-  `pub struct Kid;` is `other::Kid`'s; and each impl's trait is bound from
-  its own position, so a second impl spelling the trait alike after
-  importing another `Shape` is not evidence for the first. When the file does not
-  declare the self type (`impl Shape for other::Kid { fn area… }`), the
-  written trait is still one site, of code without a declaration owner:
-  the impl header belongs to no declaration, and the members, which also
-  record the trait, do not write it.
+- The summary's span points to the trait's terminal name in its first
+  recorded impl. For example, `impl geo::Shape<u8> for Kid` points to
+  `Shape`.
+
+### Impl headers in reference reports
+
+`hug refs` and `hug blast-radius` read each positive impl header as a
+separate site. `impl Shape<u8> for Kid {}` and
+`impl Shape<u16> for Kid {}` have different text and spans, even though
+the type record summarizes their relation.
+
+The package resolver reads both paths in the header's scope. For example,
+`use self::Kid as Alias;` followed by `impl Shape for Alias {}` gives the
+site to `Kid`. An inline module can import that owner with
+`use super::Kid as Alias;`. A Rust type alias declaration such as
+`type Alias = Kid;` does not establish ownership for this lookup.
+
+An inner `use crate::shapes::*;` can supply `Alias` in a block with
+`impl Shape for Alias {}` even when an outer block has a named import
+of `Alias`. The site then takes its owner from the inner binding. If
+`shapes` declares that type in another file, the site has no owner.
+
+An impl whose trait import is gated and competes with a different trait
+keeps its written clause and terminal span as limited evidence. If
+the self-type binding has competing routes, the clause has no proven
+owner. A fully qualified trait can still resolve while its self type is
+uncertain. [Rust reference resolution](../references/language-support.md#rust)
+
+An impl with a generic self type, or with its type declared in another
+file, gives an ownerless site. This includes empty impls. A file outside
+the module tree can still identify a local owner by file-local lookup.
+When the trait path is limited, the report retains the authored trait and
+the binding limit. Negative impls name the trait as an ordinary use where
+reference lookup supports it.
 
 ## Impls and the cache
 

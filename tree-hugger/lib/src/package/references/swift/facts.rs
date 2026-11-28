@@ -326,8 +326,7 @@ pub(super) enum Local<'t> {
     Value(Node<'t>),
     /// Any other provable binding (a loop variable, a local function).
     Opaque,
-    /// A binding whose scope the model does not follow (`if let`,
-    /// `while let`, `case let`).
+    /// A conditional pattern introduces a value without a written receiver type.
     Unmodeled,
 }
 
@@ -340,13 +339,11 @@ fn parameter_type(parameter: Node<'_>) -> Option<Node<'_>> {
 /// The innermost lexical binding of `name` visible at `node`.
 pub(super) fn local_binding<'t>(node: Node<'t>, name: &str, source: &str) -> Option<Local<'t>> {
     let pos = node.start_byte();
+    let type_context = node.kind() == "type_identifier";
     let mut current = node;
     while let Some(scope) = current.parent() {
-        if generic_parameter(scope, name, source) {
-            return Some(Local::Opaque);
-        }
         let found = match scope.kind() {
-            "function_declaration" | "init_declaration" | "subscript_declaration" => {
+            "function_declaration" | "init_declaration" | "subscript_declaration" if !type_context => {
                 let mut cursor = scope.walk();
                 let parameters: Vec<Node<'t>> = scope.named_children(&mut cursor).filter(|child| child.kind() == "parameter").collect();
                 parameters
@@ -354,7 +351,7 @@ pub(super) fn local_binding<'t>(node: Node<'t>, name: &str, source: &str) -> Opt
                     .find(|parameter| parameter.child_by_field_name("name").is_some_and(|bound| text(bound, source) == name))
                     .map(|parameter| parameter_type(parameter).map_or(Local::Opaque, Local::Typed))
             }
-            "lambda_literal" => {
+            "lambda_literal" if !type_context => {
                 let mut found = None;
                 let mut stack = vec![scope];
                 while let Some(inner) = stack.pop() {
@@ -372,18 +369,37 @@ pub(super) fn local_binding<'t>(node: Node<'t>, name: &str, source: &str) -> Opt
                 // `$0` and friends never collide with a declaration name.
                 found
             }
-            "statements" => statements_binding(scope, name, pos, source),
-            "if_statement" | "while_statement" | "guard_statement" | "switch_entry" | "catch_block" | "repeat_while_statement" => {
-                binds_anywhere(scope, name, source, Some(current)).then_some(Local::Unmodeled)
+            "statements" => statements_binding(scope, name, pos, source, type_context),
+            "if_statement" | "while_statement" | "guard_statement" if !type_context => {
+                let mut cursor = scope.walk();
+                let before_failure = scope.children(&mut cursor)
+                    .find(|child| child.kind() == "else")
+                    .is_none_or(|failure| pos < failure.start_byte());
+                (before_failure && condition_binds(scope, name, pos, source)).then_some(Local::Unmodeled)
             }
-            "for_statement" => scope
-                .child_by_field_name("item")
-                .filter(|item| pattern_names(*item).iter().any(|bound| text(*bound, source) == name))
+            "switch_entry" | "catch_block" if !type_context => {
+                let mut cursor = scope.walk();
+                scope.named_children(&mut cursor)
+                    .filter(|child| matches!(child.kind(), "switch_pattern" | "pattern") && child.end_byte() <= pos)
+                    .any(|pattern| case_binds(pattern, name, source, false))
+                    .then_some(Local::Unmodeled)
+            }
+            "for_statement" if !type_context => scope.child_by_field_name("collection")
+                .filter(|collection| collection.end_byte() <= pos)
+                .and_then(|_| scope.child_by_field_name("item"))
+                .filter(|item| {
+                    let mut cursor = item.walk();
+                    let implicit = !item.children(&mut cursor).any(|child| child.kind() == "case");
+                    case_binds(*item, name, source, implicit)
+                })
                 .map(|_| Local::Opaque),
             _ => None,
         };
         if found.is_some() {
             return found;
+        }
+        if generic_parameter(scope, name, source) {
+            return Some(Local::Opaque);
         }
         current = scope;
     }
@@ -396,37 +412,103 @@ fn generic_parameter(scope: Node<'_>, name: &str, source: &str) -> bool {
     let mut cursor = scope.walk();
     let Some(parameters) = scope.children(&mut cursor).find(|child| child.kind() == "type_parameters") else { return false };
     let mut inner = parameters.walk();
+    let name = name.trim_matches('`');
     parameters.named_children(&mut inner).any(|parameter| {
         let mut names = parameter.walk();
-        parameter.named_children(&mut names).any(|part| part.kind() == "type_identifier" && text(part, source) == name)
+        parameter.named_children(&mut names).any(|part| part.kind() == "type_identifier" && text(part, source).trim_matches('`') == name)
     })
 }
 
-/// Whether the header of a conditional statement binds `name` (outside
-/// `from`, the child the use was found in).
-fn binds_anywhere(scope: Node<'_>, name: &str, source: &str, from: Option<Node<'_>>) -> bool {
-    let mut stack = vec![scope];
-    while let Some(node) = stack.pop() {
-        if Some(node) == from || node.kind() == "statements" && node != scope {
-            continue;
-        }
-        if node.kind() == "simple_identifier" && text(node, source) == name {
-            let bound = node.parent().is_some_and(|parent| {
-                parent.kind() == "pattern"
-                    || parent.child_by_field_name("bound_identifier") == Some(node)
-                    || parent.kind() == "switch_pattern"
-            });
-            if bound {
-                return true;
+fn case_binds(pattern: Node<'_>, name: &str, source: &str, implicit: bool) -> bool {
+    let mut cursor = pattern.walk();
+    if pattern.children_by_field_name("bound_identifier", &mut cursor).any(|bound| text(bound, source) == name) {
+        return true;
+    }
+    let binding = implicit || pattern.named_children(&mut cursor).any(|child| child.kind() == "value_binding_pattern");
+    if binding && pattern.named_child_count() == 1
+        && pattern.named_child(0).is_some_and(|child| child.kind() == "simple_identifier" && text(child, source) == name)
+    {
+        return true;
+    }
+    pattern.named_children(&mut cursor)
+        .filter(|child| child.kind() == "pattern")
+        .any(|child| case_binds(child, name, source, binding))
+}
+
+/// A condition binding starts at the next comma or at the successful body.
+fn condition_binds(scope: Node<'_>, name: &str, pos: usize, source: &str) -> bool {
+    let mut cursor = scope.walk();
+    let mut before_initializer = true;
+    let mut binding = false;
+    let mut found = false;
+    for (index, child) in scope.children(&mut cursor).enumerate().take_while(|(_, child)| child.start_byte() <= pos) {
+        match child.kind() {
+            "," => {
+                if found {
+                    return true;
+                }
+                before_initializer = true;
+                binding = false;
             }
+            "{" | "else" => return found,
+            "=" => before_initializer = false,
+            "value_binding_pattern" if before_initializer => binding = true,
+            _ if before_initializer && child.kind() == "pattern" => found |= case_binds(child, name, source, binding),
+            _ if before_initializer && scope.field_name_for_child(index as u32) == Some("bound_identifier") => {
+                found |= text(child, source) == name;
+            }
+            _ => {}
         }
-        let mut cursor = node.walk();
-        stack.extend(node.named_children(&mut cursor));
     }
     false
 }
 
-fn statements_binding<'t>(scope: Node<'t>, name: &str, pos: usize, source: &str) -> Option<Local<'t>> {
+fn property_binding<'t>(declaration: Node<'t>, name: &str, pos: usize, source: &str) -> Option<Local<'t>> {
+    let mut matched = None;
+    let mut pattern = None;
+    let mut ty = None;
+    let mut value = None;
+    let mut children = declaration.walk();
+    for (index, child) in declaration.children(&mut children).enumerate() {
+        if child.start_byte() > pos {
+            return matched;
+        }
+        match child.kind() {
+            "," => {
+                if let Some(bound) = pattern.take() {
+                    matched = Some(property_type(bound, ty, value));
+                }
+                ty = None;
+                value = None;
+            }
+            "pattern" if declaration.field_name_for_child(index as u32) == Some("name") => {
+                let names = pattern_names(child);
+                if names.iter().any(|bound| text(*bound, source) == name) {
+                    pattern = Some(names.len() == 1 && child.named_child_count() == 1);
+                }
+            }
+            "type_annotation" => ty = child.child_by_field_name("name"),
+            _ if declaration.field_name_for_child(index as u32) == Some("value") => value = Some(child),
+            _ => {}
+        }
+    }
+    if declaration.end_byte() <= pos
+        && let Some(bound) = pattern
+    {
+        return Some(property_type(bound, ty, value));
+    }
+    matched
+}
+
+fn property_type<'t>(single: bool, ty: Option<Node<'t>>, value: Option<Node<'t>>) -> Local<'t> {
+    match (single, ty, value) {
+        (true, Some(written), _) => Local::Typed(written),
+        (true, None, Some(value)) => Local::Value(value),
+        _ => Local::Opaque,
+    }
+}
+
+fn statements_binding<'t>(scope: Node<'t>, name: &str, pos: usize, source: &str, type_context: bool) -> Option<Local<'t>> {
     let mut cursor = scope.walk();
     let mut found = None;
     for statement in scope.named_children(&mut cursor) {
@@ -434,30 +516,17 @@ fn statements_binding<'t>(scope: Node<'t>, name: &str, pos: usize, source: &str)
             break;
         }
         let ended = statement.end_byte() <= pos;
-        let binding = match statement.kind() {
-            "property_declaration" if ended => {
-                let names = property_names(statement);
-                names.iter().any(|bound| text(*bound, source) == name).then(|| {
-                    let single = names.len() == 1;
-                    let mut inner = statement.walk();
-                    let annotation = statement
-                        .children(&mut inner)
-                        .find(|child| child.kind() == "type_annotation")
-                        .and_then(|annotation| annotation.child_by_field_name("name"));
-                    match (single, annotation, statement.child_by_field_name("value")) {
-                        (true, Some(written), _) => Local::Typed(written),
-                        (true, None, Some(value)) => Local::Value(value),
-                        _ => Local::Opaque,
-                    }
-                })
-            }
-            "function_declaration" | "class_declaration" | "protocol_declaration" | "typealias_declaration" => statement
+        let kind = statement.kind();
+        let binding = match kind {
+            "property_declaration" if !type_context => property_binding(statement, name, pos, source),
+            "function_declaration" | "class_declaration" | "protocol_declaration" | "typealias_declaration"
+                if kind != "function_declaration" || !type_context => statement
                 .child_by_field_name("name")
                 .filter(|bound| text(*bound, source) == name)
                 .map(|_| Local::Opaque),
             // `guard let x` binds after the statement, in the enclosing
             // block.
-            "guard_statement" if ended => binds_anywhere(statement, name, source, None).then_some(Local::Opaque),
+            "guard_statement" if ended && !type_context => condition_binds(statement, name, pos, source).then_some(Local::Opaque),
             _ => None,
         };
         if binding.is_some() {

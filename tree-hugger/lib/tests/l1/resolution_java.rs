@@ -262,3 +262,20 @@ fn java_recovered_package_source_proves_no_dangling_use() {
         &["NameOnly src/geo/app/App.java#geo.app.App.run — Call Helper.twice@7:23 (incomplete_sources)".to_string()],
     );
 }
+
+#[test]
+fn java_inner_type_shadows_an_outer_generic_in_a_receiver_annotation() {
+    let repo = Repo::committed(&[POM, ("src/App.java", r#"class App<Kid> {
+    interface Metric { int area(); }
+    class Inner {
+        final class Kid { int area() { return 1; } }
+        int concrete(Kid k) { return k.area(); }
+        <Kid extends Metric> int generic(Kid k) { return k.area(); }
+    }
+}
+"#)]);
+    repo.edit("src/App.java", "return 1;", "return 2;");
+    assert_eq!(dependents(&run(repo.path()), "App.Inner.Kid.area"), [
+        "Established src/App.java#App.Inner.concrete — Call k.area@5:40",
+    ]);
+}

@@ -226,14 +226,18 @@ impl Cx<'_> {
     /// Java's scope of a simple type name at `pos`.
     fn simple_type(&self, name: &str, pos: usize, route: &mut Vec<RouteStep>) -> Res<Value> {
         let table = self.table();
-        if self.facts.scopes.type_param(name, pos) {
-            return Ok(Value::External);
-        }
+        let parameter = self.facts.scopes.type_param_start(name, pos);
         for scope in self.facts.scopes.enclosing(pos) {
+            if parameter.is_some_and(|start| start >= scope.start) {
+                break;
+            }
             let Some(fqn) = &scope.fqn else { continue };
             if let Some(index) = table.type_named(&format!("{fqn}.{name}"))? {
                 return self.type_value(index, pos);
             }
+        }
+        if parameter.is_some() {
+            return Ok(Value::External);
         }
         let package = &self.facts.package;
         let qualify = |name: &str| if package.is_empty() { name.to_string() } else { format!("{package}.{name}") };

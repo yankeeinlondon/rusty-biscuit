@@ -400,3 +400,23 @@ fn languages_without_type_relations_extract_no_clause() {
 }
 
 
+
+#[test]
+fn rust_supertrait_evidence_keeps_its_written_argument_when_locally_bound() {
+    let repo = Repo::committed(&[RUST_MANIFEST, ("src/lib.rs",
+        "pub trait Shape<T> {}\npub trait Kid: Shape<u8> {}\n")]);
+    repo.edit("src/lib.rs", "pub trait Shape", "/// A shape.\npub trait Shape");
+    assert_eq!(dependents(&run(repo.path()), "Shape"), [
+        "Established src/lib.rs#Kid — Extends Shape<u8>@3:16",
+    ]);
+}
+
+#[test]
+fn ts_same_file_base_evidence_keeps_its_written_argument() {
+    let repo = Repo::committed(&[("package.json", "{\"name\":\"calc\"}"), ("a.ts",
+        "export class Shape<T> {}\nexport class Kid extends Shape<number> {}\n")]);
+    repo.edit("a.ts", "export class Shape", "/** A shape. */\nexport class Shape");
+    assert_eq!(dependents(&run(repo.path()), "Shape"), [
+        "Established a.ts#Kid — Extends Shape<number>@3:26",
+    ]);
+}

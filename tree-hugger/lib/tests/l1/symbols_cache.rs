@@ -4695,7 +4695,6 @@ fn revision_sixty_three_stores_and_serves_the_terminal_base_span() {
     let inputs = FingerprintInputs::shipped(ProgrammingLanguage::TypeScript, &path).expect("inputs");
     let mut revision_sixty_two = inputs.records_fingerprint();
     assert_eq!(revision_sixty_two.tree_hugger_version, format!("{}+rev.{EXTRACTOR_REVISION}", env!("CARGO_PKG_VERSION")));
-    assert_eq!(EXTRACTOR_REVISION, "63");
     revision_sixty_two.tree_hugger_version = format!("{}+rev.62", env!("CARGO_PKG_VERSION"));
     assert_ne!(revision_sixty_two.digest(), inputs.records_fingerprint().digest(), "revision 62 is keyed apart");
 }

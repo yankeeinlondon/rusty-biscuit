@@ -152,6 +152,8 @@ pub(crate) struct RouteMeta {
 /// only a written type or path proves (a field use, a typed method call).
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ResolvedRow {
+    #[serde(skip)]
+    relation: bool,
     pub(crate) kind: OccurrenceKind,
     /// As written.
     pub(crate) written: String,
@@ -651,6 +653,7 @@ fn search_package(
                         continue;
                     }
                     let row = ResolvedRow {
+                        relation: matches!(site.kind, EvidenceKind::Extends | EvidenceKind::Implements),
                         kind,
                         written: site.written.clone(),
                         span: site.span.clone(),
@@ -759,8 +762,9 @@ fn attach_targets(report: &mut RefsReport, targets: &[(TextSpan, ResolvedTarget)
 /// owner when the two differ, so a site has the owner blast radius gives
 /// it: an ownerless whole-file site inside a bodiless declaration (a field
 /// or tuple-struct type) belongs to that declaration, and a relation clause
-/// to the declaration whose clause it is. The extracted occurrence keeps
-/// its owner; only the report's row changes.
+/// to the declaration whose clause it is. At a relation, retain the whole
+/// clause's written target in the report row. The extracted occurrence
+/// keeps its owner and target.
 fn attach_own_resolved(report: &mut RefsReport, own: Vec<ResolvedRow>) {
     let Some(evidence) = &mut report.evidence else { return };
     let owner_id = |owner: &Option<SymbolRef>| owner.as_ref().and_then(|owner| owner.id.clone());
@@ -769,6 +773,12 @@ fn attach_own_resolved(report: &mut RefsReport, own: Vec<ResolvedRow>) {
             if owner_id(&listed.occurrence.owner) != owner_id(&row.owner) {
                 listed.occurrence.owner = row.owner;
                 listed.occurrence.owner_span = row.owner_span;
+            }
+            if row.relation {
+                let target = &mut listed.occurrence.target;
+                if target.qualified_name.as_deref().unwrap_or(&target.name) != row.written {
+                    target.qualified_name = Some(row.written);
+                }
             }
             continue;
         }

@@ -1516,3 +1516,50 @@ fn declaration_commands_scan_the_whole_swift_package_from_a_source_directory() {
     let output = repo.hug_in(&repo.dir.path().join("Sources/Geo"), &["functions", "--count"]);
     assert_eq!(crate::stdout_of(output, &["functions", "--count"]), "3\n");
 }
+
+#[test]
+fn rust_impl_trait_spellings_are_distinct_in_every_blast_radius_projection() {
+    let repo = Repo::committed(&[
+        ("Cargo.toml", CARGO),
+        ("src/lib.rs", "pub mod api;\npub mod child;\n"),
+        ("src/api.rs", "pub trait Shape<T> {}\n"),
+        ("src/child.rs", "use crate::api::Shape;\npub struct Kid;\nuse self::Kid as Alias;\nimpl Shape<u8> for Kid {}\nimpl Shape<u16> for Alias {}\n"),
+    ]);
+    repo.write("src/api.rs", "/// A shape.\npub trait Shape<T> {}\n");
+    let expected = [("Shape<u8>", 4, 6), ("Shape<u16>", 5, 6)];
+    fn assert_sites(dependents: &Value, expected: [(&str, u64, u64); 2]) {
+        let rows = dependents.as_array().expect("dependents");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["owner"]["qualified_name"], "Kid");
+        let sites = rows[0]["evidence"].as_array().unwrap();
+        assert_eq!(sites.iter().map(|site| {
+            assert_eq!(site["kind"], "implements");
+            (site["written"].as_str().unwrap(), site["span"]["start"]["line"].as_u64().unwrap(), site["span"]["start"]["column"].as_u64().unwrap())
+        }).collect::<Vec<_>>(), expected);
+    }
+    for args in [
+        &["blast-radius", "--no-cache", "--json", "Shape"][..],
+        &["blast-radius", "--json", "Shape"][..],
+        &["blast-radius", "--json", "Shape"][..],
+    ] {
+        let report = repo.json(args);
+        let shape = &report["changes"][0];
+        assert_eq!(shape["name"], "Shape");
+        assert_sites(&shape["dependents"], expected);
+    }
+    let lines = repo.stdout(&["blast-radius", "--jsonl", "Shape"]);
+    let line = lines.lines().map(json_of).find(|line| line["change"]["name"] == "Shape").unwrap();
+    assert_sites(&line["change"]["dependents"], expected);
+
+    let plain = repo.stdout(&["blast-radius", "--plain", "Shape"]);
+    assert_eq!(plain.lines().filter(|line| line.starts_with("      - ")).collect::<Vec<_>>(), [
+        "      - src/child.rs#Kid 2:1 — Implements Shape<u8> 4:6, Implements Shape<u16> 5:6",
+    ]);
+    let refs = repo.json(&["refs", "--json", "Shape", "src/api.rs"]);
+    let file = &refs["files"][1];
+    assert_eq!(file["file"], "src/child.rs");
+    assert_eq!(file["resolved"].as_array().unwrap().iter().map(|site| {
+        assert_eq!(site["owner"]["qualified_name"], "src/child.rs#Kid");
+        (site["written"].as_str().unwrap(), site["span"]["start"]["line"].as_u64().unwrap(), site["span"]["start"]["column"].as_u64().unwrap())
+    }).collect::<Vec<_>>(), expected);
+}

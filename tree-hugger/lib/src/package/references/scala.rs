@@ -2,10 +2,12 @@
 //! name, import, qualified-path, export and member lookups over them.
 //!
 //! A use sees, innermost first, its lexical bindings and enclosing template
-//! members, the top-level definitions of its own file, its explicit
-//! imports, its wildcard imports, and the definitions other files place in
-//! its package. An import path is read from the package root; a first
-//! segment that is also a member of the current package is ambiguous.
+//! members, the top-level definitions of its own file, its imports, and
+//! the definitions other files place in its package. Nearer imports
+//! shadow equally ranked imports. Named imports outrank wildcards in
+//! their scope and hide wildcards farther out. Import and export
+//! qualifiers use the scope at the clause, with a package and root lookup
+//! when no lexical binding supplies the head.
 //! Scala 3 `export` clauses forward object members only where the re-export
 //! report reads them as definite. Members resolve only from a written class
 //! type (an annotation or `new T`), and a method only when it is `final` or
@@ -13,6 +15,8 @@
 
 mod facts;
 
+use std::cell::RefCell;
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -117,6 +121,10 @@ enum Val {
     External,
 }
 
+/// A qualifier can be revisited by every later wildcard in its scope.
+/// Within one query, only the current (overlay) file uses the `None` key.
+type PathMemo = RefCell<HashMap<(Option<usize>, u32), Val>>;
+
 #[derive(Clone, Copy)]
 struct Ctx<'a> {
     path: &'a Path,
@@ -124,6 +132,7 @@ struct Ctx<'a> {
     /// The input whose bytes these are; `None` for a base-mode site whose
     /// current source differs from the input at its path.
     file: Option<usize>,
+    qualifiers: &'a PathMemo,
 }
 
 impl ScalaResolver {
@@ -138,9 +147,9 @@ impl ScalaResolver {
         (syntax, None)
     }
 
-    fn input_ctx(&self, file: usize) -> Option<Ctx<'_>> {
+    fn input_ctx<'a>(&'a self, file: usize, qualifiers: &'a PathMemo) -> Option<Ctx<'a>> {
         let entry = &self.files[file];
-        entry.syntax.as_deref().map(|syntax| Ctx { path: &entry.path, syntax, file: Some(file) })
+        entry.syntax.as_deref().map(|syntax| Ctx { path: &entry.path, syntax, file: Some(file), qualifiers })
     }
 
     fn def(&self, at: &DefRef) -> &Def {
@@ -150,6 +159,17 @@ impl ScalaResolver {
             def = &def.members[index];
         }
         def
+    }
+
+    /// A bare type name can only take an import from the type namespace.
+    fn import_binding(&self, val: Val, bare_type: bool) -> Option<Val> {
+        match val {
+            Val::Defs(mut found) if bare_type => {
+                found.retain(|at| matches!(self.def(at).kind, DefKind::Class | DefKind::Trait | DefKind::Enum | DefKind::Type));
+                (!found.is_empty()).then_some(Val::Defs(found))
+            }
+            val => Some(val),
+        }
     }
 
     fn target(&self, at: &DefRef) -> Res<Target> {
@@ -214,64 +234,100 @@ impl ScalaResolver {
         self.files.iter().filter_map(|file| file.syntax.as_ref()).any(|syntax| syntax.facts.conversions)
     }
 
-    /// The lookup of an unqualified name at `node`.
-    fn name_at(&self, ctx: &Ctx<'_>, node: Node<'_>, name: &str, route: &mut Vec<RouteStep>, depth: usize) -> Res<Val> {
+    /// Local, template and same-file definitions outrank imports.
+    fn lexical_name(&self, ctx: &Ctx<'_>, node: Node<'_>, name: &str, depth: usize) -> Res<Option<Val>> {
         let source = ctx.syntax.text.as_str();
         match local_binding(node, name, source) {
-            Some(Local::Typed(written)) => return Ok(Val::Value(self.resolve_type(ctx, written, depth))),
-            Some(Local::Value(value)) => return Ok(Val::Value(self.value_type(ctx, value, depth))),
-            Some(Local::Opaque) => return Ok(Val::Value(Err(Limit::UnwrittenReceiverType))),
+            Some(Local::Typed(written)) => return Ok(Some(Val::Value(self.resolve_type(ctx, written, depth)))),
+            Some(Local::Value(value)) => return Ok(Some(Val::Value(self.value_type(ctx, value, depth)))),
+            Some(Local::Opaque) => return Ok(Some(Val::Value(Err(Limit::UnwrittenReceiverType)))),
             None => {}
         }
         if let Some(found) = self.template_member(ctx, node, name)? {
-            return Ok(found);
+            return Ok(Some(found));
         }
-        let own: Vec<&Def> = ctx.syntax.facts.defs.iter().filter(|def| def.name == name && def.kind != DefKind::Extension).collect();
-        if !own.is_empty() {
-            return Ok(match ctx.file {
+        if ctx.syntax.facts.defs.iter().any(|def| def.name == name && def.kind != DefKind::Extension) {
+            return Ok(Some(match ctx.file {
                 Some(file) => Val::Defs(self.file_defs(file, name)),
                 None => Val::External,
-            });
+            }));
         }
-        let pos = node.start_byte();
-        let visible: Vec<&Clause> =
-            ctx.syntax.facts.imports.iter().filter(|clause| clause.visible.0 <= pos && pos < clause.visible.1).collect();
-        // Explicit imports.
-        let mut explicit: Vec<(Val, &Clause)> = Vec::new();
-        for clause in &visible {
-            for selector in clause.selectors.iter().filter(|selector| selector.bound.as_deref() == Some(name)) {
-                let val = self.path(ctx, &clause.prefix, depth)?;
-                explicit.push((self.select(val, &selector.name, depth)?, clause));
-            }
-        }
-        if let Some((first, clause)) = explicit.first() {
-            if explicit.iter().any(|(val, _)| val != first) {
-                return Err(Limit::AmbiguousBinding);
-            }
-            route.push(RouteStep { kind: RouteKind::Import, path: ctx.path.to_path_buf(), span: clause.statement.clone() });
-            return Ok(first.clone());
-        }
-        // Wildcard imports.
+        Ok(None)
+    }
+
+    /// The import binding and whether an outside wildcard could supply
+    /// the name if lookup must continue into the package.
+    fn imported_name(
+        &self,
+        ctx: &Ctx<'_>,
+        node: Node<'_>,
+        name: &str,
+        route: &mut Vec<RouteStep>,
+        depth: usize,
+    ) -> Res<(Option<Val>, bool)> {
+        let pos = node.start_byte() as u32;
+        let bare_type = node.kind() == "type_identifier";
+        let mut visible: Vec<&Clause> = ctx.syntax.facts.imports.iter()
+            .filter(|clause| clause.statement.start_byte < pos && (pos as usize) < clause.scope.1)
+            .collect();
+        visible.sort_by_key(|clause| (Reverse(clause.scope.0), clause.scope.1));
+        let mut wildcard = None;
         let mut outside = false;
-        let mut globbed: Vec<(Val, &Clause)> = Vec::new();
-        for clause in visible.iter().filter(|clause| clause.wildcard) {
-            if clause.selectors.iter().any(|selector| selector.name == name) {
+        for scope in visible.chunk_by(|left, right| left.scope == right.scope) {
+            let mut named = None;
+            for clause in scope {
+                for selector in clause.selectors.iter().filter(|selector| selector.bound.as_deref() == Some(name)) {
+                    let head = self.clause_qualifier(ctx, clause, depth)?;
+                    if let Some(val) = self.import_binding(self.select(ctx, head, &selector.name, depth)?, bare_type) {
+                        record_import(&mut named, val, clause)?;
+                    }
+                }
+            }
+            if let Some((val, clause)) = named {
+                // An outer explicit import and a nearer wildcard of a
+                // different declaration do not shadow one another.
+                if outside || wildcard.as_ref().is_some_and(|(known, _)| *known != val) {
+                    return Err(Limit::AmbiguousBinding);
+                }
+                route.push(RouteStep { kind: RouteKind::Import, path: ctx.path.to_path_buf(), span: clause.statement.clone() });
+                return Ok((Some(val), false));
+            }
+            if wildcard.is_some() {
                 continue;
             }
-            match self.path(ctx, &clause.prefix, depth)? {
-                Val::External => outside = true,
-                prefix => match self.select(prefix, name, depth)? {
-                    Val::External => {}
-                    val => globbed.push((val, clause)),
-                },
+            for clause in scope.iter().copied().filter(|clause| clause.wildcard) {
+                if clause.selectors.iter().any(|selector| selector.name == name) {
+                    continue;
+                }
+                match self.clause_qualifier(ctx, clause, depth)? {
+                    Val::External => outside = true,
+                    prefix => {
+                        let candidate = self.import_binding(self.select(ctx, prefix, name, depth)?, bare_type);
+                        if let Some(val) = candidate.filter(|val| *val != Val::External) {
+                            record_import(&mut wildcard, val, clause)?;
+                        }
+                    }
+                }
             }
         }
-        if let Some((first, clause)) = globbed.first() {
-            if outside || globbed.iter().any(|(val, _)| val != first) {
+        if let Some((val, clause)) = wildcard {
+            if outside {
                 return Err(Limit::AmbiguousBinding);
             }
             route.push(RouteStep { kind: RouteKind::Glob, path: ctx.path.to_path_buf(), span: clause.statement.clone() });
-            return Ok(first.clone());
+            return Ok((Some(val), false));
+        }
+        Ok((None, outside))
+    }
+
+    /// The lookup of an unqualified name at `node`.
+    fn name_at(&self, ctx: &Ctx<'_>, node: Node<'_>, name: &str, route: &mut Vec<RouteStep>, depth: usize) -> Res<Val> {
+        if let Some(val) = self.lexical_name(ctx, node, name, depth)? {
+            return Ok(val);
+        }
+        let (imported, outside) = self.imported_name(ctx, node, name, route, depth)?;
+        if let Some(val) = imported {
+            return Ok(val);
         }
         // The package's other files, innermost package first.
         for package in ctx.syntax.facts.open_packages.iter().rev() {
@@ -344,38 +400,59 @@ impl ScalaResolver {
         Ok(None)
     }
 
-    /// A written import or export path (`demo.geo`). Its first segment is
-    /// a root package, or a definition or subpackage the use's own package
-    /// makes visible; one that is both is ambiguous.
-    fn path(&self, ctx: &Ctx<'_>, segments: &[String], depth: usize) -> Res<Val> {
+    /// The qualifier of an import or export at its statement's position.
+    fn clause_qualifier(&self, ctx: &Ctx<'_>, clause: &Clause, depth: usize) -> Res<Val> {
+        let span = &clause.statement;
+        let key = (ctx.file, span.start_byte);
+        if let Some(found) = ctx.qualifiers.borrow().get(&key) {
+            return Ok(found.clone());
+        }
+        let range = (span.start_byte as usize, span.end_byte as usize);
+        let node = ctx.syntax.tree.root_node().descendant_for_byte_range(range.0, range.1).ok_or(Limit::UnsupportedForm)?;
+        let result = self.path(ctx, outermost(node, range), &clause.prefix, depth)?;
+        ctx.qualifiers.borrow_mut().insert(key, result.clone());
+        Ok(result)
+    }
+
+    /// A written import or export path (`demo.geo`). A lexical qualifier
+    /// wins over the package fallback. A package-relative and absolute
+    /// path head that both exist without a lexical qualifier are ambiguous.
+    fn path(&self, ctx: &Ctx<'_>, statement: Node<'_>, segments: &[String], depth: usize) -> Res<Val> {
+        if depth > MAX_DEPTH {
+            return Err(Limit::UnsupportedForm);
+        }
         let Some((head, rest)) = segments.split_first() else { return Ok(Val::External) };
         let mut val = if head == "_root_" {
             Val::Package(String::new())
+        } else if let Some(val) = self.lexical_name(ctx, statement, head, depth + 1)? {
+            val
         } else {
-            let member = self.visible_member(ctx, head)?;
-            match (member, self.is_package(head)) {
-                (Some(Val::Package(found)), true) if found == *head => Val::Package(found),
-                (Some(_), true) => return Err(Limit::AmbiguousModuleRoute),
-                (Some(member), false) => member,
-                (None, true) => Val::Package(head.clone()),
-                (None, false) => Val::External,
+            let (imported, outside) = self.imported_name(ctx, statement, head, &mut Vec::new(), depth + 1)?;
+            if let Some(val) = imported {
+                val
+            } else {
+                let member = self.visible_member(ctx, head)?;
+                let root = self.is_package(head);
+                if outside && member.is_some() {
+                    return Err(Limit::AmbiguousBinding);
+                }
+                match (member, root) {
+                    (Some(Val::Package(found)), true) if found == *head => Val::Package(found),
+                    (Some(_), true) => return Err(Limit::AmbiguousModuleRoute),
+                    (Some(member), false) => member,
+                    (None, true) => Val::Package(head.clone()),
+                    (None, false) => Val::External,
+                }
             }
         };
         for segment in rest {
-            val = self.select(val, segment, depth)?;
+            val = self.select(ctx, val, segment, depth)?;
         }
         Ok(val)
     }
 
-    /// A definition of the use's own file or package, or a subpackage of
-    /// one of its packages, named `name`.
+    /// A definition or subpackage named `name` in an open package.
     fn visible_member(&self, ctx: &Ctx<'_>, name: &str) -> Res<Option<Val>> {
-        if ctx.syntax.facts.defs.iter().any(|def| def.name == name && def.kind != DefKind::Extension) {
-            return Ok(Some(match ctx.file {
-                Some(file) => Val::Defs(self.file_defs(file, name)),
-                None => Val::External,
-            }));
-        }
         for package in ctx.syntax.facts.open_packages.iter().rev() {
             if let Some(val) = self.package_defs(package, name)? {
                 return Ok(Some(val));
@@ -389,7 +466,7 @@ impl ScalaResolver {
     }
 
     /// `head.name`.
-    fn select(&self, head: Val, name: &str, depth: usize) -> Res<Val> {
+    fn select(&self, ctx: &Ctx<'_>, head: Val, name: &str, depth: usize) -> Res<Val> {
         if depth > MAX_DEPTH {
             return Err(Limit::UnsupportedForm);
         }
@@ -411,7 +488,7 @@ impl ScalaResolver {
                         _ => Ok(Val::External),
                     };
                 };
-                self.object_member(object, name, depth)
+                self.object_member(object, name, ctx.qualifiers, depth)
             }
             Val::Value(typed) => self.instance_member(&typed?, name),
             Val::External => Ok(Val::External),
@@ -420,14 +497,14 @@ impl ScalaResolver {
 
     /// A member of an object: its own unique definition, else a definite
     /// export of its template.
-    fn object_member(&self, object: &DefRef, name: &str, depth: usize) -> Res<Val> {
+    fn object_member(&self, object: &DefRef, name: &str, qualifiers: &PathMemo, depth: usize) -> Res<Val> {
         let found = self.members(object, name);
         match found.as_slice() {
             [_] => return Ok(Val::Defs(found)),
             [_, _, ..] => return Err(Limit::MultipleMemberCandidates),
             [] => {}
         }
-        if let Some((val, _)) = self.exported(object, name, depth)? {
+        if let Some((val, _)) = self.exported(object, name, qualifiers, depth)? {
             return Ok(val);
         }
         if self.def(object).inherits { Err(Limit::UnsupportedForm) } else { Ok(Val::External) }
@@ -435,10 +512,10 @@ impl ScalaResolver {
 
     /// What `object`'s `export` clauses forward as `name`, with the export
     /// statement.
-    fn exported(&self, object: &DefRef, name: &str, depth: usize) -> Res<Option<(Val, TextSpan)>> {
+    fn exported(&self, object: &DefRef, name: &str, qualifiers: &PathMemo, depth: usize) -> Res<Option<(Val, TextSpan)>> {
         let def = self.def(object);
         let entry = &self.files[object.file];
-        let ctx = self.input_ctx(object.file).ok_or(Limit::UnsupportedForm)?;
+        let ctx = self.input_ctx(object.file, qualifiers).ok_or(Limit::UnsupportedForm)?;
         let mut found: Vec<(Val, TextSpan)> = Vec::new();
         for clause in &def.exports {
             if clause.joined {
@@ -465,8 +542,8 @@ impl ScalaResolver {
             if entries.iter().any(|forward| forward.conditional) {
                 return Err(Limit::ConditionalDeclaration);
             }
-            let prefix = self.path(&ctx, &clause.prefix, depth + 1)?;
-            let val = self.select(prefix, &original, depth + 1)?;
+            let prefix = self.clause_qualifier(&ctx, clause, depth + 1)?;
+            let val = self.select(&ctx, prefix, &original, depth + 1)?;
             if val == Val::External {
                 continue;
             }
@@ -523,7 +600,7 @@ impl ScalaResolver {
         match found.first() {
             Some(at) if self.def(at).kind == DefKind::Type => {
                 let range = self.def(at).alias.ok_or(Limit::UnwrittenReceiverType)?;
-                let ctx = self.input_ctx(at.file).ok_or(Limit::UnsupportedForm)?;
+                let ctx = self.input_ctx(at.file, ctx.qualifiers).ok_or(Limit::UnsupportedForm)?;
                 let node = ctx.syntax.tree.root_node().descendant_for_byte_range(range.0, range.1).ok_or(Limit::UnsupportedForm)?;
                 self.resolve_type(&ctx, outermost(node, range), depth + 1)
             }
@@ -550,7 +627,7 @@ impl ScalaResolver {
         let Some((head, rest)) = segments.split_first() else { return Err(Limit::UnsupportedForm) };
         let mut val = self.name_at(ctx, at, head, &mut Vec::new(), depth + 1)?;
         for segment in rest {
-            val = self.select(val, segment, depth)?;
+            val = self.select(ctx, val, segment, depth)?;
         }
         Ok(val)
     }
@@ -564,7 +641,7 @@ impl ScalaResolver {
                     return Err(Limit::UnsupportedForm);
                 };
                 let head = self.expr(ctx, value, route)?;
-                self.select(head, &bare(field, source), 0)
+                self.select(ctx, head, &bare(field, source), 0)
             }
             "instance_expression" => Ok(Val::Value(self.value_type(ctx, node, 0))),
             "parenthesized_expression" => self.expr(ctx, node.named_child(0).ok_or(Limit::UnsupportedForm)?, route),
@@ -620,10 +697,10 @@ impl ScalaResolver {
             &segments[..segments.len() - 1]
         } else {
             let at = path.iter().position(|part| *part == node).ok_or(Limit::UnsupportedForm)?;
-            return self.path(ctx, &segments[..=at], 0);
+            return self.path(ctx, statement, &segments[..=at], 0);
         };
-        let head = self.path(ctx, prefix, 0)?;
-        let found = self.select(head, &bare(node, source), 0)?;
+        let head = self.path(ctx, statement, prefix, 0)?;
+        let found = self.select(ctx, head, &bare(node, source), 0)?;
         if matches!(found, Val::Defs(_)) {
             route.push(RouteStep {
                 kind: if statement.kind() == "export_declaration" { RouteKind::Reexport } else { RouteKind::Import },
@@ -632,6 +709,18 @@ impl ScalaResolver {
             });
         }
         Ok(found)
+    }
+}
+
+/// Distinct bindings at the same precedence and scope are ambiguous.
+fn record_import<'a>(found: &mut Option<(Val, &'a Clause)>, candidate: Val, clause: &'a Clause) -> Res<()> {
+    match found {
+        Some((known, _)) if *known != candidate => Err(Limit::AmbiguousBinding),
+        Some(_) => Ok(()),
+        None => {
+            *found = Some((candidate, clause));
+            Ok(())
+        }
     }
 }
 
@@ -679,7 +768,8 @@ fn stable_position(top: Node<'_>, node: Node<'_>) -> usize {
 impl PackageResolver for ScalaResolver {
     fn resolve(&self, site: &UseSite<'_>, occurrence: &Occurrence) -> Lookup {
         let (Some(syntax), file) = self.site_syntax(site) else { return Lookup::Limited(Limit::UnsupportedForm) };
-        let ctx = Ctx { path: site.path, syntax: &syntax, file };
+        let qualifiers = PathMemo::default();
+        let ctx = Ctx { path: site.path, syntax: &syntax, file, qualifiers: &qualifiers };
         let (start, end) = (occurrence.span.start_byte as usize, occurrence.span.end_byte as usize);
         let Some(node) = syntax.tree.root_node().descendant_for_byte_range(start, end) else {
             return Lookup::Limited(Limit::UnsupportedForm);
@@ -704,6 +794,7 @@ impl PackageResolver for ScalaResolver {
 
     fn exposed_names(&self, target: &Target) -> Vec<String> {
         let mut names = BTreeSet::new();
+        let qualifiers = PathMemo::default();
         for (file, entry) in self.files.iter().enumerate() {
             let Some(syntax) = &entry.syntax else { continue };
             let mut stack: Vec<Vec<usize>> = (0..syntax.facts.defs.len()).map(|index| vec![index]).collect();
@@ -721,7 +812,7 @@ impl PackageResolver for ScalaResolver {
                         if bound == &selector.name {
                             continue;
                         }
-                        if let Ok(Some((Val::Defs(found), _))) = self.exported(&at, bound, 0)
+                        if let Ok(Some((Val::Defs(found), _))) = self.exported(&at, bound, &qualifiers, 0)
                             && found.first().and_then(|at| self.target(at).ok()).as_ref() == Some(target)
                         {
                             names.insert(bound.clone());

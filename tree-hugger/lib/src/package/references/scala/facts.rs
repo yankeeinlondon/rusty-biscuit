@@ -54,9 +54,9 @@ pub(super) struct Clause {
     /// Several clauses the grammar joined into one node (`export a.b, c.d`),
     /// whose boundaries are lost.
     pub joined: bool,
-    /// The byte range the clause is visible in: its enclosing block,
-    /// template body or the file, from the clause on.
-    pub visible: (usize, usize),
+    /// The enclosing block, template body or file. The import is visible
+    /// from its statement onward within this range.
+    pub scope: (usize, usize),
     pub statement: TextSpan,
 }
 
@@ -135,7 +135,7 @@ fn extract(root: Node<'_>, source: &str) -> Facts {
                 facts.package_clause = Some(text_span_for_node(node));
             }
             "import_declaration" => {
-                if let Some(clause) = clause(node, source, (node.start_byte(), root.end_byte())) {
+                if let Some(clause) = clause(node, source, (root.start_byte(), root.end_byte())) {
                     facts.imports.push(clause);
                 }
             }
@@ -159,7 +159,7 @@ fn extract(root: Node<'_>, source: &str) -> Facts {
         let mut inner = node.walk();
         for child in node.named_children(&mut inner) {
             if child.kind() == "import_declaration" && node != root {
-                if let Some(clause) = clause(child, source, (child.start_byte(), node.end_byte())) {
+                if let Some(clause) = clause(child, source, (node.start_byte(), node.end_byte())) {
                     facts.imports.push(clause);
                 }
             } else {
@@ -227,7 +227,7 @@ fn template(body: Node<'_>, source: &str) -> (Vec<Def>, Vec<Clause>) {
         for child in node.named_children(&mut cursor) {
             match child.kind() {
                 "export_declaration" => {
-                    if let Some(clause) = clause(child, source, (child.start_byte(), body.end_byte())) {
+                    if let Some(clause) = clause(child, source, (body.start_byte(), body.end_byte())) {
                         exports.push(clause);
                     }
                 }
@@ -263,7 +263,7 @@ fn leaf(name: Node<'_>, source: &str, kind: DefKind, final_: bool) -> Def {
 }
 
 /// An import or export clause; `None` for a form the model does not read.
-fn clause(node: Node<'_>, source: &str, visible: (usize, usize)) -> Option<Clause> {
+fn clause(node: Node<'_>, source: &str, scope: (usize, usize)) -> Option<Clause> {
     let mut cursor = node.walk();
     let mut prefix: Vec<String> =
         node.children_by_field_name("path", &mut cursor).filter(|part| part.kind() == "identifier").map(|part| bare(part, source)).collect();
@@ -309,7 +309,7 @@ fn clause(node: Node<'_>, source: &str, visible: (usize, usize)) -> Option<Claus
     }
     let mut tokens = node.walk();
     let joined = node.children(&mut tokens).any(|child| child.kind() == ",");
-    Some(Clause { prefix, selectors, wildcard, joined, visible, statement: text_span_for_node(node) })
+    Some(Clause { prefix, selectors, wildcard, joined, scope, statement: text_span_for_node(node) })
 }
 
 /// A lexical binding of a name.
@@ -335,13 +335,26 @@ fn parameters_binding<'t>(list: Node<'t>, name: &str, source: &str) -> Option<Lo
     None
 }
 
-fn type_parameter(scope: Node<'_>, name: &str, source: &str) -> bool {
-    let Some(parameters) = scope.child_by_field_name("type_parameters") else { return false };
-    let mut cursor = parameters.walk();
-    parameters
+fn type_parameter(scope: Node<'_>, name: &str, pos: usize, source: &str) -> bool {
+    let declares = |parameters: Node<'_>| {
+        let mut cursor = parameters.walk();
+        if parameters.children_by_field_name("name", &mut cursor).any(|bound| bare(bound, source) == name) {
+            return true;
+        }
+        parameters.named_children(&mut cursor).any(|parameter| {
+            matches!(parameter.kind(), "covariant_type_parameter" | "contravariant_type_parameter")
+                && parameter.child_by_field_name("name").is_some_and(|bound| bare(bound, source) == name)
+        })
+    };
+    if matches!(scope.kind(), "type_parameters" | "type_lambda") {
+        return declares(scope);
+    }
+    // Methods place both value and type clauses in the `parameters` field.
+    let mut cursor = scope.walk();
+    scope
         .named_children(&mut cursor)
-        .any(|parameter| parameter.kind() == "identifier" && bare(parameter, source) == name
-            || parameter.child_by_field_name("name").is_some_and(|bound| bare(bound, source) == name))
+        .filter(|child| child.kind() == "type_parameters" && child.start_byte() <= pos)
+        .any(declares)
 }
 
 /// Whether a pattern binds `name` (a lowercase variable or `name @ …`).
@@ -365,46 +378,56 @@ fn pattern_binds(pattern: Node<'_>, name: &str, source: &str) -> bool {
 /// template's members, which the caller looks up.
 pub(super) fn local_binding<'t>(node: Node<'t>, name: &str, source: &str) -> Option<Local<'t>> {
     let pos = node.start_byte();
+    let bare_type = node.kind() == "type_identifier";
+    let type_context = bare_type || node.kind() == "stable_type_identifier";
     let mut current = node;
     while let Some(scope) = current.parent() {
-        if type_parameter(scope, name, source) {
-            return Some(Local::Opaque);
-        }
         let found = match scope.kind() {
-            "function_definition" | "function_declaration" | "given_definition" | "extension_definition" => {
+            "function_definition" | "function_declaration" | "given_definition" | "extension_definition" if !bare_type => {
                 let mut cursor = scope.walk();
                 let lists: Vec<Node<'t>> = scope.children(&mut cursor).filter(|child| child.kind() == "parameters").collect();
                 lists.into_iter().find_map(|list| parameters_binding(list, name, source))
             }
-            "class_definition" => scope.child_by_field_name("class_parameters").and_then(|list| parameters_binding(list, name, source)),
-            "lambda_expression" => scope.child_by_field_name("parameters").and_then(|parameters| {
+            "class_definition" if !bare_type => scope.child_by_field_name("class_parameters").and_then(|list| parameters_binding(list, name, source)),
+            "lambda_expression" if !bare_type => scope.child_by_field_name("parameters").and_then(|parameters| {
                 if parameters.kind() == "identifier" {
                     (bare(parameters, source) == name).then_some(Local::Opaque)
                 } else {
                     parameters_binding(parameters, name, source).map(|_| Local::Opaque)
                 }
             }),
-            "case_clause" => scope.child_by_field_name("pattern").filter(|pattern| pattern_binds(*pattern, name, source)).map(|_| Local::Opaque),
-            "for_expression" => scope
-                .child_by_field_name("enumerators")
-                .filter(|enumerators| pattern_binds(*enumerators, name, source))
-                .map(|_| Local::Opaque),
-            "block" | "indented_block" => block_binding(scope, name, pos, source),
+            "case_clause" if !bare_type => scope.child_by_field_name("pattern").filter(|pattern| pattern_binds(*pattern, name, source)).map(|_| Local::Opaque),
+            "for_expression" if !bare_type => for_binding(scope, name, pos, source),
+            "block" | "indented_block" => block_binding(scope, name, pos, source, bare_type),
             _ => None,
         };
         if found.is_some() {
             return found;
+        }
+        if type_context && type_parameter(scope, name, pos, source) {
+            return Some(Local::Opaque);
         }
         current = scope;
     }
     None
 }
 
-fn block_binding<'t>(scope: Node<'t>, name: &str, pos: usize, source: &str) -> Option<Local<'t>> {
+fn for_binding<'t>(scope: Node<'t>, name: &str, pos: usize, source: &str) -> Option<Local<'t>> {
+    let mut cursor = scope.walk();
+    let enumerators = scope.children_by_field_name("enumerators", &mut cursor)
+        .find(|child| child.kind() == "enumerators")?;
+    let mut cursor = enumerators.walk();
+    enumerators.named_children(&mut cursor).take_while(|entry| entry.end_byte() <= pos)
+        .filter_map(|entry| entry.named_child(0).filter(|first| first.kind() != "guard"))
+        .any(|pattern| pattern_binds(pattern, name, source))
+        .then_some(Local::Opaque)
+}
+
+fn block_binding<'t>(scope: Node<'t>, name: &str, pos: usize, source: &str, bare_type: bool) -> Option<Local<'t>> {
     let mut cursor = scope.walk();
     for statement in scope.named_children(&mut cursor) {
         match statement.kind() {
-            "val_definition" | "var_definition" if statement.end_byte() <= pos => {
+            "val_definition" | "var_definition" if !bare_type && statement.end_byte() <= pos => {
                 let Some(pattern) = statement.child_by_field_name("pattern") else { continue };
                 if pattern.kind() == "identifier" && bare(pattern, source) == name {
                     return Some(match (statement.child_by_field_name("type"), statement.child_by_field_name("value")) {
@@ -419,7 +442,8 @@ fn block_binding<'t>(scope: Node<'t>, name: &str, pos: usize, source: &str) -> O
             }
             // A block's local definitions are visible throughout it.
             "function_definition" | "object_definition" | "class_definition" | "trait_definition" | "type_definition"
-                if statement.child_by_field_name("name").is_some_and(|bound| bare(bound, source) == name) =>
+                if (!bare_type || !matches!(statement.kind(), "function_definition" | "object_definition"))
+                    && statement.child_by_field_name("name").is_some_and(|bound| bare(bound, source) == name) =>
             {
                 return Some(Local::Opaque);
             }

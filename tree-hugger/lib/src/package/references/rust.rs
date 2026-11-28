@@ -14,14 +14,14 @@ mod members;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rayon::prelude::*;
 use tree_sitter::Tree;
 
 use super::config::ConfigLimit;
 use super::resolver::{
-    DisabledResolver, Lookup, PackageResolver, ResolutionLimit, ResolverContext, RouteStep, Target, UseSite,
+    ImplClause, Lookup, PackageResolver, ResolutionLimit, ResolverContext, RouteStep, Target, UseSite,
 };
 use crate::package::manifest::load_cargo_manifest;
 use crate::shared::{Occurrence, SymbolRecord, SymbolRef, SymbolScope};
@@ -83,6 +83,7 @@ struct ImplMember {
 struct SiteSyntax {
     tree: Tree,
     facts: FileFacts,
+    local_impl_owners: OnceLock<HashMap<u32, u32>>,
 }
 
 pub(crate) struct RustResolver {
@@ -92,6 +93,7 @@ pub(crate) struct RustResolver {
     /// Item and member records by name-token start: in-file qualified names.
     records: Vec<HashMap<u32, String>>,
     graph: Graph,
+    config_limit: Option<ConfigLimit>,
     impls: HashMap<DeclKey, Vec<ImplMember>>,
     /// Member names some `impl` block declares for a self type that could
     /// not be resolved: a member lookup by such a name is not provable.
@@ -108,15 +110,17 @@ pub(crate) struct RustResolver {
 }
 
 pub(crate) fn build(cx: &ResolverContext<'_>) -> Box<dyn PackageResolver> {
-    if let Some(limit) = cx.config.unreadable.iter().find(|limit| limit.path.file_name().is_some_and(|name| name == "Cargo.toml")) {
-        return Box::new(DisabledResolver { limits: vec![limit.clone()] });
-    }
-    let manifest = match cx.config.get("Cargo.toml") {
-        None => None,
-        Some(file) => match load_cargo_manifest(&file.path, &file.bytes) {
-            Ok(manifest) => Some(manifest),
-            Err(error) => return Box::new(DisabledResolver { limits: vec![ConfigLimit::from_manifest_error(&error)] }),
-        },
+    let (manifest, config_limit) = if let Some(limit) = cx.config.unreadable.iter().find(|limit| {
+        limit.path.file_name().is_some_and(|name| name == "Cargo.toml")
+    }) {
+        (None, Some(limit.clone()))
+    } else if let Some(file) = cx.config.get("Cargo.toml") {
+        match load_cargo_manifest(&file.path, &file.bytes) {
+            Ok(manifest) => (Some(manifest), None),
+            Err(error) => (None, Some(ConfigLimit::from_manifest_error(&error))),
+        }
+    } else {
+        (None, None)
     };
     let facts: Vec<Arc<FileFacts>> = cx
         .files
@@ -154,6 +158,7 @@ pub(crate) fn build(cx: &ResolverContext<'_>) -> Box<dyn PackageResolver> {
         facts,
         records,
         graph,
+        config_limit,
         impls: HashMap::new(),
         unplaced_members: HashSet::new(),
         trait_members: HashSet::new(),
@@ -189,10 +194,11 @@ impl RustResolver {
             for block in &self.facts[file].modules[local].impls {
                 let Some(first) = block.members.first() else { continue };
                 let owner = block.self_path.as_ref().and_then(|path| {
-                    let cands = self.resolve_path(&cx, module, path, facts::TYPE, None, 0);
-                    match self.single(&cands) {
-                        Some(Res::Item { file, local, index, .. }) if self.item(file, local, index).kind.is_type() => {
-                            Some((file, self.item(file, local, index).name_start))
+                    let scope = SiteScope { facts: &self.facts[file], byte: block.start };
+                    let cands = self.resolve_path(&cx, module, path, facts::TYPE, Some(&scope), 0);
+                    match self.binding(&cands) {
+                        Ok(Some(Cand { res: Res::Item { file, local, index, .. }, .. })) if self.item(*file, *local, *index).kind.is_type() => {
+                            Some((*file, self.item(*file, *local, *index).name_start))
                         }
                         _ => None,
                     }
@@ -235,20 +241,29 @@ impl RustResolver {
         &self.facts[file].modules[local].items[index]
     }
 
-    /// The single non-limit resolution of `cands`, if there is exactly one.
-    fn single(&self, cands: &[Cand]) -> Option<Res> {
-        let mut found: Option<&Res> = None;
-        for cand in cands {
-            if matches!(cand.res, Res::Limit(_)) {
-                return None;
-            }
-            match found {
-                Some(known) if self.key(known) == self.key(&cand.res) => {}
-                Some(_) => return None,
-                None => found = Some(&cand.res),
-            }
+    /// One binding after comparing routes to the same declaration. Prefer a
+    /// route that can supply the binding in every configuration.
+    fn binding<'a>(&self, cands: &'a [Cand]) -> Result<Option<&'a Cand>, ResolutionLimit> {
+        let Some(first) = cands.first() else { return Ok(None) };
+        let distinct = cands.iter().skip(1).any(|cand| match (&first.res, &cand.res) {
+            // Equal limits can name different declarations the resolver does
+            // not index, such as a gated and a definite block-local type.
+            (Res::Limit(left), Res::Limit(right)) => left != right || first.cfg || cand.cfg,
+            (left, right) => self.key(left) != self.key(right),
+        });
+        if distinct && cands.iter().any(|cand| cand.cfg) {
+            return Err(ResolutionLimit::ConditionalDeclaration);
         }
-        found.cloned()
+        if let Some(limit) = cands.iter().find_map(|cand| match cand.res {
+            Res::Limit(limit) => Some(limit),
+            _ => None,
+        }) {
+            return Err(limit);
+        }
+        if distinct {
+            return Err(ResolutionLimit::AmbiguousBinding);
+        }
+        Ok(Some(cands.iter().find(|cand| !cand.cfg).unwrap_or(first)))
     }
 
     /// The declaration identity of a resolution, for deduplication.
@@ -270,27 +285,13 @@ impl RustResolver {
     /// The lookup `cands` proves: one package declaration, nothing in the
     /// package, or the limit that stops a proof.
     fn conclude(&self, cands: Vec<Cand>) -> Lookup {
-        if let Some(limit) = cands.iter().find_map(|cand| match cand.res {
-            Res::Limit(limit) => Some(limit),
-            _ => None,
-        }) {
-            return Lookup::Limited(limit);
-        }
-        let mut distinct: Vec<&Cand> = Vec::new();
-        for cand in &cands {
-            if !distinct.iter().any(|known| self.key(&known.res) == self.key(&cand.res)) {
-                distinct.push(cand);
-            }
-        }
-        match distinct.as_slice() {
-            [] => Lookup::Missing,
-            [one] if one.res == Res::Extern => Lookup::Missing,
-            [one] => match self.target(&one.res) {
+        match self.binding(&cands) {
+            Ok(None) | Ok(Some(Cand { res: Res::Extern, .. })) => Lookup::Missing,
+            Ok(Some(one)) => match self.target(&one.res) {
                 Some(target) => Lookup::Unique { target, route: one.route.clone() },
                 None => Lookup::Limited(ResolutionLimit::UnsupportedForm),
             },
-            many if many.iter().any(|cand| cand.cfg) => Lookup::Limited(ResolutionLimit::ConditionalDeclaration),
-            _ => Lookup::Limited(ResolutionLimit::AmbiguousBinding),
+            Err(limit) => Lookup::Limited(limit),
         }
     }
 
@@ -309,7 +310,7 @@ impl RustResolver {
         let source = site.source.source();
         let tree = facts::parse(source)?;
         let facts = facts::extract(&tree, source);
-        let syntax = Arc::new(SiteSyntax { tree, facts });
+        let syntax = Arc::new(SiteSyntax { tree, facts, local_impl_owners: OnceLock::new() });
         self.sites.lock().ok()?.insert(hash.to_string(), syntax.clone());
         Some(syntax)
     }
@@ -384,79 +385,11 @@ fn relation_segments(target: &SymbolRef) -> Vec<String> {
     written.split("::").map(|part| part.trim().to_string()).collect()
 }
 
-/// The in-file qualified name `path`, written in the inline module
-/// `inline`, spells when read structurally (`super::Kid` in `inner` is
-/// `Kid`); `None` for a path that leaves the file (`crate::…`, `Self`).
-fn in_file_path(inline: &[String], path: &[String]) -> Option<String> {
-    let mut at: Vec<&str> = inline.iter().map(String::as_str).collect();
-    let mut rest = path;
-    while let Some((first, tail)) = rest.split_first() {
-        match first.as_str() {
-            "self" => {}
-            "super" => {
-                at.pop()?;
-            }
-            _ => break,
-        }
-        rest = tail;
-    }
-    if rest.is_empty() || rest.iter().any(|segment| matches!(segment.as_str(), "" | "crate" | "self" | "super" | "Self" | "$crate")) {
-        return None;
-    }
-    at.extend(rest.iter().map(String::as_str));
-    Some(at.join("::"))
-}
-
-impl RustResolver {
-    /// The `impl` blocks of `site` that write `record`'s relation to the
-    /// trait `segments`: the block a member is declared in, and each block
-    /// whose self type names the record. A self type is identified by the
-    /// declaration its path resolves to from the block's own position
-    /// (`other::Kid`, `super::Kid`, an imported alias, `Kid<u8>`), never by
-    /// its last segment, so same-named types of other modules keep their
-    /// own impls. When the package cannot route the path (a file in no
-    /// module tree, an unreadable module), the path read within the file
-    /// decides.
-    fn impl_clauses<'f>(
-        &self,
-        file: usize,
-        site: &UseSite<'_>,
-        facts: &'f FileFacts,
-        record: &SymbolRecord,
-        segments: &[String],
-    ) -> Vec<&'f facts::ImplFacts> {
-        let declaration = &record.source.declaration_span;
-        let cx = self.site_cx(file, site, facts);
-        let names_record = |block: &facts::ImplFacts| {
-            let Some(path) = block.self_path.as_deref() else { return false };
-            let lookup = self.across(file, facts, block.span.0, |module| {
-                let scope = SiteScope { facts, byte: block.span.0 };
-                self.conclude(self.resolve_path(&cx, module, path, facts::TYPE, Some(&scope), 0))
-            });
-            match lookup {
-                Lookup::Unique { target, .. } => target.path == site.path && target.qualified_name == record.identity.qualified_name,
-                Lookup::Missing => false,
-                Lookup::Limited(_) => {
-                    let inline = &facts.modules[facts.module_at(block.span.0)].inline;
-                    in_file_path(inline, path).is_some_and(|name| name == record.identity.qualified_name)
-                }
-            }
-        };
-        facts
-            .modules
-            .iter()
-            .flat_map(|module| &module.impls)
-            .filter(|block| block.trait_path.as_deref().is_some_and(|path| path == segments))
-            .filter(|block| {
-                let contains = block.span.0 <= declaration.start_byte && declaration.end_byte <= block.span.1;
-                contains || (record.scope != SymbolScope::Member && names_record(block))
-            })
-            .collect()
-    }
-}
-
 impl PackageResolver for RustResolver {
     fn resolve(&self, site: &UseSite<'_>, occurrence: &Occurrence) -> Lookup {
+        if self.config_limit.is_some() {
+            return Lookup::Limited(ResolutionLimit::UnsupportedConfig);
+        }
         let Some(&file) = self.by_path.get(site.path) else { return Lookup::Limited(ResolutionLimit::ModuleNotInTree) };
         let Some(syntax) = self.site_syntax(site) else { return Lookup::Limited(ResolutionLimit::UnsupportedForm) };
         let source = site.source.source();
@@ -478,48 +411,50 @@ impl PackageResolver for RustResolver {
     }
 
     fn resolve_relation(&self, site: &UseSite<'_>, record: &SymbolRecord, target: &SymbolRef) -> Lookup {
+        self.resolve_impl_path(site, record.source.declaration_span.start_byte, &relation_segments(target))
+    }
+
+    fn impl_clauses(&self, site: &UseSite<'_>) -> &[ImplClause] {
+        self.by_path.get(site.path).map_or(&[], |&file| &self.facts[file].impl_clauses)
+    }
+
+    fn resolve_impl_path(&self, site: &UseSite<'_>, byte: u32, path: &[String]) -> Lookup {
+        if self.config_limit.is_some() {
+            return Lookup::Limited(ResolutionLimit::UnsupportedConfig);
+        }
         let Some(&file) = self.by_path.get(site.path) else { return Lookup::Limited(ResolutionLimit::ModuleNotInTree) };
-        let Some(syntax) = self.site_syntax(site) else { return Lookup::Limited(ResolutionLimit::UnsupportedForm) };
-        let segments = relation_segments(target);
-        if !segments.iter().all(|segment| segment.is_empty() || facts::is_identifier(segment)) {
+        if !path.iter().all(|segment| segment.is_empty() || facts::is_identifier(segment)) {
             return Lookup::Limited(ResolutionLimit::UnsupportedForm);
         }
-        // Where the clause is written: the declaration itself for a
-        // supertrait, else the one `impl` block whose trait is written at
-        // the target's terminal name. Each block binds the trait from its
-        // own position (its module, its block-scoped imports), so another
-        // impl of the record spelling the trait alike proves nothing here.
-        let byte = if record.kind == crate::shared::SymbolKindV2::Trait {
-            record.source.declaration_span.start_byte
+        let syntax;
+        let facts = if self.hashes[file] == site.source.hash() {
+            self.facts[file].as_ref()
         } else {
-            let at = target.source_span.as_ref().map(|span| span.start_byte);
-            let block = syntax
-                .facts
-                .modules
-                .iter()
-                .flat_map(|module| &module.impls)
-                .find(|block| block.trait_span.map(|(start, _)| start) == at && block.trait_path.as_deref() == Some(segments.as_slice()));
-            match block {
-                Some(block) => block.span.0,
-                None => return Lookup::Limited(ResolutionLimit::UnsupportedForm),
-            }
+            let Some(overlay) = self.site_syntax(site) else { return Lookup::Limited(ResolutionLimit::UnsupportedForm) };
+            syntax = overlay;
+            &syntax.facts
         };
-        let cx = self.site_cx(file, site, &syntax.facts);
-        self.across(file, &syntax.facts, byte, |module| {
-            let scope = SiteScope { facts: &syntax.facts, byte };
-            self.conclude(self.resolve_path(&cx, module, &segments, facts::TYPE, Some(&scope), 0))
+        let cx = self.site_cx(file, site, facts);
+        self.across(file, facts, byte, |module| {
+            let scope = SiteScope { facts, byte };
+            self.conclude(self.resolve_path(&cx, module, path, facts::TYPE, Some(&scope), 0))
         })
     }
 
-    fn relation_clauses(&self, site: &UseSite<'_>, record: &SymbolRecord, target: &SymbolRef) -> Option<Vec<(u32, u32)>> {
-        // A trait writes its supertraits in its own header.
-        if record.kind == crate::shared::SymbolKindV2::Trait {
-            return None;
-        }
-        let Some(&file) = self.by_path.get(site.path) else { return Some(Vec::new()) };
-        let Some(syntax) = self.site_syntax(site) else { return Some(Vec::new()) };
-        let segments = relation_segments(target);
-        Some(self.impl_clauses(file, site, &syntax.facts, record, &segments).into_iter().filter_map(|block| block.trait_span).collect())
+    fn local_impl_owner(&self, site: &UseSite<'_>, self_name: u32) -> Option<u32> {
+        let syntax = self.site_syntax(site)?;
+        let owners = syntax.local_impl_owners.get_or_init(|| {
+            crate::file::parents::with_parent_index(&syntax.tree, || {
+                crate::file::tree_file::rust_local_impl_owners(
+                    syntax.tree.root_node(), site.source.source(), &site.index.symbols,
+                )
+            })
+        });
+        owners.get(&self_name).copied()
+    }
+
+    fn config_limits(&self) -> Vec<ConfigLimit> {
+        self.config_limit.iter().cloned().collect()
     }
 
     fn exposed_names(&self, target: &Target) -> Vec<String> {

@@ -282,7 +282,7 @@ fn cpp_uppercase_aliases_keep_their_limit() {
     assert_eq!(evidence(&report, "geo::area"), ["NameOnly Call G::area@4:27 (unsupported_form)"]);
     assert_eq!(evidence(&report, "geo::Shape::count"), ["NameOnly Call S::count@4:40 (unsupported_form)"]);
     assert_eq!(evidence(&report, "geo::Shape"), [
-        "Established Extends geo::Shape@13:23",
+        "Established Extends Shape@13:23",
         "Resolved Usage geo::Shape@3:16",
         "NameOnly Extends G::Shape@5:22 (unsupported_form)",
     ]);
@@ -305,4 +305,18 @@ fn cpp_recovered_intermediate_header_proves_no_dangling_use() {
         "geo::gone",
         &["NameOnly main.cpp#run — Call geo::gone@4:17 (incomplete_sources)".to_string()],
     );
+}
+
+#[test]
+fn r6_f1_cpp_block_using_limits_unqualified_lookup_only() {
+    let repo = package(&[(
+        "use.cpp",
+        "#include \"geo.hpp\"\nint run() {\n    using namespace geo;\n    return area(2) + geo::area(3);\n}\n",
+    )]);
+    edit_area(&repo);
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "geo::area"), [
+        "Resolved use.cpp#run — Call geo::area@4:27",
+        "NameOnly use.cpp#run — Call area@4:12 (unmodeled_scope_rule)",
+    ]);
 }

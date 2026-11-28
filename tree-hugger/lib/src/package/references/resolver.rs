@@ -186,30 +186,38 @@ pub(crate) enum Lookup {
     Limited(ResolutionLimit),
 }
 
+/// A positive Rust impl's trait and self type, read together from its header.
+#[derive(Debug, Clone)]
+pub(crate) struct ImplClause {
+    pub written: String,
+    pub span: TextSpan,
+    pub trait_path: Vec<String>,
+    pub self_type: Option<(Vec<String>, TextSpan)>,
+}
+
 /// A package resolver for one language family and side.
 pub(crate) trait PackageResolver: Send + Sync {
     /// The binding of one file-local occurrence of `site`, a field-use
     /// occurrence included (proven from the receiver's written type).
     fn resolve(&self, site: &UseSite<'_>, occurrence: &Occurrence) -> Lookup;
 
-    /// The binding of a declaration's written `extends`/`implements` target
-    /// at the one clause whose terminal name is `target.source_span`: a
-    /// record that writes the same spelling in several clauses (Rust's
-    /// `impl Shape for Kid` in two modules) has each clause bound from its
-    /// own position.
+    /// The binding of a declaration's written `extends` or `implements` target.
     fn resolve_relation(&self, _site: &UseSite<'_>, _record: &SymbolRecord, _target: &SymbolRef) -> Lookup {
         Lookup::Limited(ResolutionLimit::UnsupportedForm)
     }
 
-    /// Where `record`'s relation to `target` is written when the language
-    /// writes it apart from the declaration (Rust's `impl Tr for Q` for
-    /// `struct Q` and for the impl's members): the byte range of the
-    /// written base's terminal name in each such clause whose self type is
-    /// the record itself, by declaration identity rather than by name.
-    /// These add to the target's own `source_span`, which names one clause
-    /// only when equal spellings in several clauses are listed once. `None`
-    /// when the language writes the record's relations in its own header.
-    fn relation_clauses(&self, _site: &UseSite<'_>, _record: &SymbolRecord, _target: &SymbolRef) -> Option<Vec<(u32, u32)>> {
+    /// Written impl clauses in the current input, independent of declaration summaries.
+    fn impl_clauses(&self, _site: &UseSite<'_>) -> &[ImplClause] {
+        &[]
+    }
+
+    /// A path in a Rust impl header, read at its written position.
+    fn resolve_impl_path(&self, _site: &UseSite<'_>, _byte: u32, _path: &[String]) -> Lookup {
+        Lookup::Limited(ResolutionLimit::UnsupportedForm)
+    }
+
+    /// A self type's declaration name-token start when file-local lookup proves it.
+    fn local_impl_owner(&self, _site: &UseSite<'_>, _self_name: u32) -> Option<u32> {
         None
     }
 

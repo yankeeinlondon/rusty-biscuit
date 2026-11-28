@@ -26,6 +26,7 @@ use crate::shared::schema_v2::{record_qualified_name, stable_key_path, stable_ke
 
 mod definitions;
 mod relations;
+pub(crate) use relations::rust_local_impl_owners;
 
 pub(crate) use definitions::{Definitions, ExtractedSymbol, MetadataSelection, RecordFacts};
 pub(crate) use relations::LexicalWalk;

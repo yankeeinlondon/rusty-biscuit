@@ -412,12 +412,17 @@ impl Shape for Kid {
 - src/child.rs#Kid 3:1 — Implements Shape 5:6
 ```
 
-Neither `Kid` in `pub struct Kid;` nor `area` writes `Shape`, so neither is
-a site, and `Kid::area` is not a second dependent. Each impl block that
-writes the trait is its own site (`impl Shape for Kid<u8>` and
-`impl Shape for Kid<u16>` are two), owned by the declaration its self-type
-path names from where the impl is written, never by another type of the
-same name, and its trait is bound from that same position:
+Each positive impl contributes a site at the terminal trait name and keeps
+the whole authored trait, including its arguments. For example, the two
+sites from `impl Shape<u8> for Kid {}` and `impl Shape<u16> for Kid {}`
+display `Shape<u8>` and `Shape<u16>`. The same rule applies to two
+instantiations of the self type.
+
+Each header resolves its trait and self type from its own position.
+`use self::Kid as Alias;` lets `impl Shape for Alias {}` name the local
+`Kid`. An inline module can import that same type with
+`use super::Kid as Alias;`. Two modules importing distinct traits named
+`Shape` produce separate bindings.
 
 ```rust
 use crate::api::Shape;
@@ -436,16 +441,16 @@ mod inner {
 - src/holder.rs#other::Kid 3:17 — Implements Shape 4:6
 ```
 
-A Swift `extension Kid: Shape {}` is
-placed the same way, at `Shape` in the extension, owned by `Kid`. Since
-`Kid` owns a proven site, `--depth 2` goes on to the users of `Kid`, the
-impl header's own `Kid` among them (code without a declaration owner).
-When the resolver cannot read the impl, the relation stays at the written
-trait as `name_only` evidence with the resolver's limit. When the file does not declare the self type
-(`impl Shape for other::Kid { fn area… }` in a file of its own), the
-written trait is still one `implements` site, of code without a
-declaration owner: the impl header belongs to no declaration, and no
-member owns it, however many the impl holds.
+A proved relation owned by `Kid` lets `--depth 2` reach its users. A Swift
+`extension Kid: Shape {}` likewise places its relation at `Shape` and
+attributes it to `Kid`.
+
+An empty impl or an impl with members keeps the written `implements` site.
+The site is ownerless when the self type is a generic parameter, is declared
+in another file, or cannot be established. A missing module route can
+limit the trait binding while leaving a same-file owner provable by local
+lookup. Negative impls can contribute an ordinary trait use. Only positive
+impls contribute implementation evidence.
 
 Where a language has no rule of its own for its base lists (Go, Swift and
 Scala), the binding proven for the written name is the relation's. A C#
@@ -500,10 +505,28 @@ pub fn later() -> f64 {
 
 `self`/`this` in a method, a parameter or local with a written type, a
 struct literal or a constructor whose declared return type is the type
-itself (in Rust, `Self` or a path that resolves, from the constructor's own
-module, to that type: `-> Kid` in `impl other::Kid` beside another `Kid`
-does not type the value), and a chain of declared field types (`a.b.x`) are all read. Field
-reads and writes, struct-literal fields and (Rust) struct-pattern fields are
+itself, and a chain of declared field types (`a.b.x`) are all read. Rust
+resolves each type where it is written. For example, a constructor defined
+as `fn make<Kid: Default>() -> Kid` in `impl Kid` returns the type parameter.
+A caller's later field and method uses through this result stay
+`name_only`. A constructor returning `Self` supplies the impl's type, and
+an annotation like `crate::model::Kid` can name a concrete type even within
+the scope of a parameter named `Kid`.
+
+In Rust, a gated import may supply a different receiver type from an
+unconditional fallback. A use that depends on that choice is
+`name_only` with `conditional_declaration`. It contributes no proven
+dependency, dangling site, or edge to the next distance. The same rule
+applies to different written receiver types of gated locals, parameters,
+and chained fields. [Rust resolution rules](references/language-support.md#rust)
+
+In a nested block,
+`use crate::second::*;` can supply a new `Kid` for the annotations and
+constructors written there. The report then follows those uses to
+`second::Kid`. The same rule applies when checking a surviving use after
+a declaration is removed.
+
+Field reads and writes, struct-literal fields and (Rust) struct-pattern fields are
 evidence too, in Rust, Go, C and C++: each is a
 [field-use occurrence](references.md#field-uses),
 proven from the written type in the field's own file as in any other (an

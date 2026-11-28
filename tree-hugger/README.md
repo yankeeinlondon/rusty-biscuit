@@ -70,6 +70,12 @@ hug blast-radius --base default     # this branch's changed declarations and the
 hug lint 'src/**/*.rs'              # lint and syntax diagnostics
 ```
 
+The Rust reference reports preserve the trait as written in each reported
+`impl` and resolve member uses through written receiver types and the
+imports in scope.
+Competing conditional routes limit dependency and callee proof.
+[Rust reference resolution](./docs/references/language-support.md#rust)
+
 Repeat runs reuse each file's stored analysis from one SQLite database
 (`~/.tree-hugger.db`, or `TREE_HUGGER_DB`), so a warm scan parses only what
 changed. [Using the `hug` CLI](./docs/cli.md) is the reference for every
