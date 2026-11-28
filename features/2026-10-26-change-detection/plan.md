@@ -3,9 +3,196 @@ kind: plan
 total_phases: 3
 created: 2026-11-19
 status: planned
-phase: 1
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1: []
+docs_updated_during_phase_1: []
+docs_created_during_phase_1:
+- change-detection/docs/report.md
+- change-detection/docs/change-report-v1.schema.json
+skills_files_updated_during_phase_1: []
+packages:
+- change-detection
+- change-detection-cli
+- sniff
+- tree-hugger
+source_files_during_phase_2:
+- Cargo.lock
+- Cargo.toml
+- change-detection/cli/Cargo.toml
+- change-detection/cli/src/args.rs
+- change-detection/cli/src/main.rs
+- change-detection/cli/src/render.rs
+- change-detection/cli/tests/l1/cli.rs
+- change-detection/cli/tests/l1/main.rs
+- change-detection/cli/tests/l1/test_layout.rs
+- change-detection/justfile
+- change-detection/lib/Cargo.toml
+- change-detection/lib/src/capture.rs
+- change-detection/lib/src/capture/identity.rs
+- change-detection/lib/src/capture/rows.rs
+- change-detection/lib/src/capture/snapshot.rs
+- change-detection/lib/src/capture/tests.rs
+- change-detection/lib/src/capture/worktree.rs
+- change-detection/lib/src/cargo.rs
+- change-detection/lib/src/cargo/deps.rs
+- change-detection/lib/src/cargo/locator.rs
+- change-detection/lib/src/cargo/lock.rs
+- change-detection/lib/src/cargo/manifest.rs
+- change-detection/lib/src/cargo/paths.rs
+- change-detection/lib/src/cargo/shape.rs
+- change-detection/lib/src/cargo/targets.rs
+- change-detection/lib/src/cargo/tests.rs
+- change-detection/lib/src/cargo/workspace.rs
+- change-detection/lib/src/config.rs
+- change-detection/lib/src/config/json_loader.rs
+- change-detection/lib/src/config/tests.rs
+- change-detection/lib/src/config/toml_loader.rs
+- change-detection/lib/src/config/yaml_loader.rs
+- change-detection/lib/src/documentation.rs
+- change-detection/lib/src/documentation/frontmatter.rs
+- change-detection/lib/src/documentation/tests.rs
+- change-detection/lib/src/impact.rs
+- change-detection/lib/src/lib.rs
+- change-detection/lib/src/report.rs
+- change-detection/lib/src/side.rs
+- change-detection/lib/src/source.rs
+- change-detection/lib/src/source/compare.rs
+- change-detection/lib/src/source/facts.rs
+- change-detection/lib/src/source/tests.rs
+- change-detection/lib/tests/l1/analyze.rs
+- change-detection/lib/tests/l1/main.rs
+- change-detection/lib/tests/l1/test_layout.rs
+- justfile
+- sniff/lib/src/filesystem/docs.rs
+- sniff/lib/src/filesystem/git/committed_tree.rs
+- sniff/lib/src/filesystem/git/comparison.rs
+- sniff/lib/src/filesystem/git/mod.rs
+- sniff/lib/tests/l1/committed_tree.rs
+- sniff/lib/tests/l1/comparison.rs
+- sniff/lib/tests/l1/main.rs
+- tree-hugger/lib/src/file/captured.rs
+- tree-hugger/lib/src/file/mod.rs
+- tree-hugger/lib/src/file/source_file.rs
+- tree-hugger/lib/src/lib.rs
+- tree-hugger/lib/tests/l1/captured_rust.rs
+- tree-hugger/lib/tests/l1/main.rs
+docs_updated_during_phase_2:
+- change-detection/docs/report.md
+- sniff/docs/sniff-library-architecture.md
+- tree-hugger/docs/library.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+- .claude/skills/sniff/remote-and-repository.md
+- .claude/skills/tree-hugger/api-reference.md
+source_files_during_phase_3:
+- change-detection/cli/tests/l1/loaders.rs
+- change-detection/cli/tests/l1/main.rs
+- change-detection/justfile
+- change-detection/lib/src/cargo/lock.rs
+- change-detection/lib/src/config/yaml_loader.rs
+- change-detection/lib/tests/l1/analysis.rs
+- change-detection/lib/tests/l1/analyze.rs
+- change-detection/lib/tests/l1/capture.rs
+- change-detection/lib/tests/l1/common.rs
+- change-detection/lib/tests/l1/main.rs
+- change-detection/lib/tests/l1/robustness.rs
+- sniff/lib/src/filesystem/git/comparison.rs
+docs_updated_during_phase_3:
+- change-detection/docs/report.md
+- docs/dependencies.md
+- sniff/docs/sniff-library-architecture.md
+docs_created_during_phase_3:
+- change-detection/README.md
+- change-detection/docs/cli.md
+- change-detection/docs/overview.md
+- change-detection/docs/dependencies.md
+skills_files_updated_during_phase_3:
+- .claude/skills/change-detection/SKILL.md
+- .claude/skills/os/SKILL.md
+- change-detection/docs/use-skills/use-change-detection/SKILL.md
+- change-detection/docs/use-skills/use-change-detection/cli.md
+- change-detection/docs/use-skills/use-change-detection/overview.md
+- change-detection/docs/use-skills/use-change-detection/report.md
+source_code:
+- Cargo.lock
+- Cargo.toml
+- change-detection/cli/Cargo.toml
+- change-detection/cli/src/args.rs
+- change-detection/cli/src/main.rs
+- change-detection/cli/src/render.rs
+- change-detection/cli/tests/l1/cli.rs
+- change-detection/cli/tests/l1/loaders.rs
+- change-detection/cli/tests/l1/main.rs
+- change-detection/cli/tests/l1/test_layout.rs
+- change-detection/justfile
+- change-detection/lib/Cargo.toml
+- change-detection/lib/src/capture.rs
+- change-detection/lib/src/capture/identity.rs
+- change-detection/lib/src/capture/rows.rs
+- change-detection/lib/src/capture/snapshot.rs
+- change-detection/lib/src/capture/tests.rs
+- change-detection/lib/src/capture/worktree.rs
+- change-detection/lib/src/cargo.rs
+- change-detection/lib/src/cargo/deps.rs
+- change-detection/lib/src/cargo/locator.rs
+- change-detection/lib/src/cargo/lock.rs
+- change-detection/lib/src/cargo/manifest.rs
+- change-detection/lib/src/cargo/paths.rs
+- change-detection/lib/src/cargo/shape.rs
+- change-detection/lib/src/cargo/targets.rs
+- change-detection/lib/src/cargo/tests.rs
+- change-detection/lib/src/cargo/workspace.rs
+- change-detection/lib/src/config.rs
+- change-detection/lib/src/config/json_loader.rs
+- change-detection/lib/src/config/tests.rs
+- change-detection/lib/src/config/toml_loader.rs
+- change-detection/lib/src/config/yaml_loader.rs
+- change-detection/lib/src/documentation.rs
+- change-detection/lib/src/documentation/frontmatter.rs
+- change-detection/lib/src/documentation/tests.rs
+- change-detection/lib/src/impact.rs
+- change-detection/lib/src/lib.rs
+- change-detection/lib/src/report.rs
+- change-detection/lib/src/side.rs
+- change-detection/lib/src/source.rs
+- change-detection/lib/src/source/compare.rs
+- change-detection/lib/src/source/facts.rs
+- change-detection/lib/src/source/tests.rs
+- change-detection/lib/tests/l1/analysis.rs
+- change-detection/lib/tests/l1/analyze.rs
+- change-detection/lib/tests/l1/capture.rs
+- change-detection/lib/tests/l1/common.rs
+- change-detection/lib/tests/l1/main.rs
+- change-detection/lib/tests/l1/robustness.rs
+- change-detection/lib/tests/l1/test_layout.rs
+- justfile
+- sniff/lib/src/filesystem/docs.rs
+- sniff/lib/src/filesystem/git/committed_tree.rs
+- sniff/lib/src/filesystem/git/comparison.rs
+- sniff/lib/src/filesystem/git/mod.rs
+- sniff/lib/tests/l1/committed_tree.rs
+- sniff/lib/tests/l1/comparison.rs
+- sniff/lib/tests/l1/main.rs
+- tree-hugger/lib/src/file/captured.rs
+- tree-hugger/lib/src/file/mod.rs
+- tree-hugger/lib/src/file/source_file.rs
+- tree-hugger/lib/src/lib.rs
+- tree-hugger/lib/tests/l1/captured_rust.rs
+- tree-hugger/lib/tests/l1/main.rs
+documentation:
+- change-detection/README.md
+- change-detection/docs/change-report-v1.schema.json
+- change-detection/docs/cli.md
+- change-detection/docs/dependencies.md
+- change-detection/docs/overview.md
+- change-detection/docs/report.md
+- docs/dependencies.md
+- sniff/docs/sniff-library-architecture.md
+- tree-hugger/docs/library.md
+implemented: true
+completed_phase: 3
 ---
 
 # Change detection and blast radius implementation plan
@@ -280,7 +467,7 @@ Deliver `change` and the `change-detection` library as one read-only advisory an
     below. Do not run the separate safety replay: the spec says file-local analysis establishes no admissible
     Rust source exclusion, and the final delivery ruling assigns any such future policy to a different spec.
 
-- [ ] **Freeze report contracts**
+- [x] **Freeze report contracts**
   - Write `change-detection/docs/report.md` and `change-detection/docs/change-report-v1.schema.json` with
     examples of clean, partial, failed, byte-encoded paths, a restored staged path, and an old-side-only effect.
     Use JSON Schema Draft 2020-12. Define the top-level keys `schema_version`, `analyzer_version`, `outcome`,
@@ -292,7 +479,7 @@ Deliver `change` and the `change-detection` library as one read-only advisory an
   - Create `features/2026-10-26-change-detection/implementation-log.md` with the spec's resolved boundary,
     analysis capability notes, and the verification table that Phase 3 completes.
 
-- [ ] **Measure potential savings**
+- [x] **Measure potential savings**
   - Read up to five newest current-schema resolved plans with available local provenance, newest first by
     associated run/time then stable path. Search JSON under `target/ci-local`, the staging directory and the
     optional existing `BISCUIT_CI_PLAN_OUT` file for persisted `just ci-local --plan-out` plans with report
@@ -326,7 +513,7 @@ Deliver `change` and the `change-detection` library as one read-only advisory an
 
 ## Phase 2 — Deliver advisory reports
 
-- [ ] **Scaffold workspace crates**
+- [x] **Scaffold workspace crates**
   - Add `change-detection/lib` and `change-detection/cli` to the root workspace and the package area to the root
     `justfile` list. Add area `justfile` using the shared canonical recipes in `just/devops.just`, with local
     installation of `change` and the same L1 recipe shape as `evidence-client/justfile`. Use Cargo edition 2024
@@ -342,7 +529,7 @@ Deliver `change` and the `change-detection` library as one read-only advisory an
 
 These tasks own disjoint implementation files after scaffolding. Their integration starts after all Wave 1 tasks finish.
 
-- [ ] **Capture Git inputs**
+- [x] **Capture Git inputs**
   - Own the Sniff Git extensions in Rules 3–6 and `change-detection/lib/src/capture.rs`. Preserve the original
     Sniff callers and add byte/mode/object coverage alongside `sniff/lib/tests/l1/committed_tree.rs`. Return a
     side catalog plus captured changed bytes and lazy pinned-object access for selected analysis inputs; resolve
@@ -351,7 +538,7 @@ These tasks own disjoint implementation files after scaffolding. Their integrati
     clean filter nonexecution, independent nested repositories, and entry type changes. Preserve the distinction
     between a missing object and an absent entry.
 
-- [ ] **Compare structured data**
+- [x] **Compare structured data**
   - Own `config.rs` and `cargo.rs` and implement Rules 7–9. Reuse the side's parsed TOML for config changes,
     workspace membership, target roots, lock package rows and declared dependency graphs. Add the Sniff area
     helper in `filesystem/repo/detection.rs` and re-export it from `filesystem/repo/mod.rs`, keeping its current
@@ -364,7 +551,7 @@ These tasks own disjoint implementation files after scaffolding. Their integrati
     the deepest package root for ownership even when the target cannot be established. Keep
     ambiguous target identities as separate contextual candidates.
 
-- [ ] **Compare Rust declarations**
+- [x] **Compare Rust declarations**
   - Own Tree Hugger's captured-text constructor and `change-detection/lib/src/source.rs`. Implement Rules 10–11
     with in-memory extraction, location-only projections, test-role tracking and explicit limits. Use
     snapshot-derived target facts via the Phase 1 library interface.
@@ -372,13 +559,13 @@ These tasks own disjoint implementation files after scaffolding. Their integrati
     facts as a matching file read through the existing API. Keep Tree Hugger's CLI and persistent cache out of
     this path.
 
-- [ ] **Match documentation declarations**
+- [x] **Match documentation declarations**
   - Own Sniff's shared metadata parser and `change-detection/lib/src/documentation.rs`. Implement Rule 13 and
     verify Sniff's legacy projection and CLI source-only contract.
   - Match additions, deletions and rename endpoints on their own sides. Distinguish an invalid element from a
     well-formed absent target and keep valid elements in both cases.
 
-- [ ] **Implement report command**
+- [x] **Implement report command**
   - Own `change-detection/cli/src/{main,args,render}.rs`. Implement Rule 14, a direct call into the public API
     and one output adapter for JSON, plain text and normal terminal output. Use structured rendering to keep
     labels and paths separate from terminal control sequences.
@@ -387,7 +574,7 @@ These tasks own disjoint implementation files after scaffolding. Their integrati
 
 ### Join analyzers
 
-- [ ] **Assemble advisory reports**
+- [x] **Assemble advisory reports**
   - Wire capture, structured loaders, source and documentation facts in `lib.rs`. Implement `impact.rs` for
     side-local reverse Cargo edges and bound test-input facts. Attach old/new owners to applicable records and
     keep old-only effects. Emit origins, connecting paths, limits, and diagnostics with deterministic ordering
@@ -404,7 +591,7 @@ These tasks own disjoint implementation files after scaffolding. Their integrati
 
 ### Wave 2 — Independent verification and documentation
 
-- [ ] **Verify capture contracts**
+- [x] **Verify capture contracts**
   - Create hermetic Git fixtures with object authorship/config independent of the host. Construct committed
     symlinks, gitlinks, invalid UTF-8 names, and names unmaterializable on Windows directly in Git objects.
     Exercise live symlink and chmod behavior with platform-specific assertions, plus an exact committed object
@@ -416,7 +603,7 @@ These tasks own disjoint implementation files after scaffolding. Their integrati
     ignored paths and nested repositories. Verify capture hooks never run or mutate refs, the index or files;
     use a fixture clean-filter marker and deterministic mutation injection rather than sleeps.
 
-- [ ] **Verify analysis contracts**
+- [x] **Verify analysis contracts**
   - Run public-result fixtures for declaration flags, duplicate names, changed ranges outside nodes, mixed
     roles, test module/target identities, file-local evidence and limits from macros, traits, cfg, generated
     code and runtime reads. Exercise unchanged facts, same-source caching and repeated byte-identical output.
@@ -429,7 +616,7 @@ These tasks own disjoint implementation files after scaffolding. Their integrati
     input. Use one positive CLI fixture and one representative invalid case per loader to verify wiring,
     location, redaction and lack of side effects.
 
-- [ ] **Publish developer docs**
+- [x] **Publish developer docs**
   - Complete `change-detection/README.md`, `docs/cli.md`, `docs/report.md`, `docs/dependencies.md` and root
     `docs/dependencies.md`. Explain comparison modes, the schema and exit meanings, what a developer can do with
     evidence, and limits using examples and a Mermaid flow for capture through report. Remove planned markers
@@ -493,7 +680,7 @@ validator error text from both formats.
 
 ### Final verification
 
-- [ ] **Run scoped verification**
+- [x] **Run scoped verification**
   - From `change-detection/` run `just test` and `just lint`. Run the ordinary L1 and lint recipes for affected
     Sniff and Tree Hugger packages, including their CLI contracts where touched, and validate the report schema
     against the fixtures. Use nextest through the canonical recipes. Keep tests headless with no focus-changing

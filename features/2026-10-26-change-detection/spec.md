@@ -4,13 +4,12 @@ name: change-detection
 date: 2026-10-26
 status: human-in-the-loop
 depends-on:
-  # Gates planner integration (Phase 4) only; Phases 1-3 do not wait for it.
-  - 2026-11-06-rust-ci-planner
+- 2026-11-06-rust-ci-planner
 related:
-  - 2026-10-26-next-gen-pipeline
-  - 2026-11-13-r2-evidence
+- 2026-10-26-next-gen-pipeline
+- 2026-11-13-r2-evidence
 reviewed: true
-implemented: false
+implemented: true
 $schema:
   status: |-
     enum(
@@ -31,37 +30,24 @@ $schema:
   clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented_by: string -> the agent who implemented the plan
-reviewed_by: "codex/gpt-6.2-sol"
-reviewed_on: "2026-11-19"
-review_iterations: 0
+reviewed_by: codex/gpt-6.2-sol
+reviewed_on: 2026-11-19
+review_iterations: 3
 needs_rulings: false
 rulings:
-  - id: worth-it-insufficient-data
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      When the worth-it spike ends with `insufficient-data`, Phase 4 is
-      closed for this feature: record the verdict with its counts and stop at
-      the advisory CLI. A later rerun with more data is a new spec.
-
-  - id: advisory-manifest-source
-    decided_by: Claude (delegated by Ken Snyder)
-    decided_on: 2026-11-19
-    decision: >-
-      The advisory command reads package manifests from the captured
-      trees on each side of the comparison, not from cargo metadata,
-      because cargo metadata reads only the working tree and cannot
-      describe a historical or staged side.
-
-  - id: test-selection-delivery
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      This feature finishes with advisory reporting only. If the savings
-      study finds a promising case, automatic test selection is
-      specified in a separate, later spec, reviewed against an exact
-      eligibility rule, measured savings, its effect on what passing
-      evidence proves, and rollback.
+- id: worth-it-insufficient-data
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: 'When the worth-it spike ends with `insufficient-data`, Phase 4 is closed for this feature: record the verdict with its counts and stop at the advisory CLI. A later rerun with more data is a new spec.'
+- id: advisory-manifest-source
+  decided_by: Claude (delegated by Ken Snyder)
+  decided_on: 2026-11-19
+  decision: The advisory command reads package manifests from the captured trees on each side of the comparison, not from cargo metadata, because cargo metadata reads only the working tree and cannot describe a historical or staged side.
+- id: test-selection-delivery
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: This feature finishes with advisory reporting only. If the savings study finds a promising case, automatic test selection is specified in a separate, later spec, reviewed against an exact eligibility rule, measured savings, its effect on what passing evidence proves, and rollback.
+implemented_by: claude/opus
 ---
 
 # Change detection and blast radius
