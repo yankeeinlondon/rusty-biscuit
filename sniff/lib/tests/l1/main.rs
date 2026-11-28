@@ -18,6 +18,7 @@ mod benchmark_workloads;
 #[cfg(feature = "remote")]
 mod branch_head;
 mod committed_tree;
+mod comparison;
 #[cfg(feature = "remote")]
 mod focused_provider;
 mod git_parity;

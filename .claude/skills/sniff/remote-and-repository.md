@@ -150,6 +150,23 @@ errors). No filters, hooks, or subprocesses. Code:
 `filesystem/git/committed_tree.rs`; tests: `tests/l1/committed_tree.rs`
 (parity against `git ls-tree`/`rev-parse`).
 
+Byte-native comparison inputs (`filesystem/git/comparison.rs`, tests
+`tests/l1/comparison.rs` plus the `entries`/`resolve_commit`/`pin_commit_tree`
+cases in `committed_tree.rs`): `entries()` (raw-path `TreeLeaf`s incl.
+gitlinks, trees only), `read_file_bytes(&[u8])` (only `/` separates; `\` is a
+name byte), `GitRepo::resolve_commit` over `discovery.rs::resolve_commit_base`,
+`pin_commit_tree` (typed `ObjectError::{Missing, Unreadable}`),
+`pinned_objects()`/`ObjectReader` (`blob_size` via `try_find_header`,
+`read_blob`, `blob_id` via `gix::objs::compute_hash`), `pinned_index()` (reuses
+`open.rs::read_index` and its panic guard; stage-zero only, conflicted →
+`IndexError::Conflicted`, sparse dirs expanded via `collect_tree_leaves`),
+`untracked_leaves` (`dirwalk_iter` with the pinned index, `emit_tracked`/
+`emit_ignored` off, `recurse_repositories` off; never `index_worktree_status`,
+which builds a ToGit resource cache that can run clean filters),
+`worktree_capabilities`, and `gitlink_checkout` (opens the nested checkout with
+`trusted_open`, reads `head_id` only). Legacy `paths()`/`read_file` keep their
+UTF-8 projection and gitlink exclusion.
+
 ## Remote snapshots
 
 `RemoteRepoSnapshot` captures provider metadata, default branch, and tree once

@@ -3,6 +3,7 @@ pub mod api;
 mod changed_paths_tests;
 pub mod commit_links;
 pub mod committed_tree;
+pub mod comparison;
 pub mod discovery;
 mod merge_conflicts;
 pub mod open;
@@ -45,6 +46,10 @@ pub use recent_commits::{
     RecentCommitsOptions, RecentCommitsProjection, RecentCommitsVerbosity, Selection,
 };
 pub use committed_tree::{CommittedEntry, CommittedTreeSnapshot};
+pub use comparison::{
+    IndexError, IndexLeaf, LeafMode, ObjectError, ObjectReader, PinnedIndex, PinnedObjects,
+    TreeLeaf, UntrackedKind, UntrackedScan, WorktreeCapabilities,
+};
 pub use status::detect_merge_conflicts;
 pub use types::{
     BehindStatus, BranchInfo, ChangedBase, CommitInfo, ConventionalCommit, FileAction, FileChange,

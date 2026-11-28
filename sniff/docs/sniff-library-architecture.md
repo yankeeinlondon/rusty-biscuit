@@ -593,6 +593,56 @@ match snapshot.read_file("config/policy.yaml")? {
 Cost: capture reads `HEAD`, the commit, and the root tree. Each `read_file` reads one tree per path
 component plus one blob (counted as `git.blob_loads`); `paths()` reads every tree once.
 
+### Byte-Native Comparison Inputs
+
+These APIs give a caller that compares two sides of a repository (for example a change report)
+everything Git records, without the projections of `paths()` and `read_file`: names that are not
+UTF-8, gitlinks, modes, and the difference between a missing object and an absent entry. Nothing
+here runs a filter, hook, or `git` process.
+
+```rust
+use sniff::filesystem::git::GitRepo;
+
+let repo = GitRepo::discover(std::path::Path::new("."))?.unwrap();
+let base = repo.resolve_commit("main")?;            // full hex id; tags are peeled
+let tree = repo.pin_commit_tree(&base)?;            // typed ObjectError on failure
+for (path, leaf) in tree.entries()? {               // BTreeMap<Vec<u8>, TreeLeaf>
+    println!("{} {} {}", leaf.mode.as_octal(), leaf.object_id, String::from_utf8_lossy(&path));
+}
+let index = repo.pinned_index()?;                   // stage-zero leaves, copied out
+let untracked = repo.untracked_leaves(&index)?;     // nonignored, directories expanded
+```
+
+- **Tree leaves.** `CommittedTreeSnapshot::entries()` lists every blob, symbolic link, and gitlink
+  keyed by raw path bytes, with its `LeafMode` (`Regular`, `Executable`, `Symlink`, `Gitlink`)
+  and object id (the pinned commit for a gitlink). Only trees are read. A missing tree is
+  `ObjectError::Missing`; a corrupt one is `ObjectError::Unreadable`.
+- **Byte reads.** `read_file_bytes(b"caf\x80.txt")` is `read_file` for a raw Git path. Only `/`
+  separates components; `\` and `C:` are ordinary name bytes. An empty path, a leading `/`, an
+  empty, `.`, or `..` component, or NUL is `SniffError::InvalidRepositoryPath`.
+- **Revisions.** `resolve_commit(revision)` accepts ref names, abbreviations, and expressions
+  such as `HEAD~2`, reads local refs only, and fails with `SniffError::UnresolvedReference` or
+  `SniffError::NonCommitReference` (a tree or blob). `pin_commit_tree(id)` is
+  `committed_tree_at` with a typed `ObjectError`.
+- **Objects by id.** `pinned_objects()` (or `snapshot.objects()`) is a `Send + Sync` handle;
+  `reader()` gives a per-thread `ObjectReader` with `blob_size` (from the object header),
+  `read_blob` (exact stored bytes), and `blob_id(bytes)` (what `git hash-object` prints, so disk
+  bytes can be compared with a blob without loading it).
+- **The index.** `pinned_index()` copies every stage-zero entry with its mode, object id,
+  `intent_to_add`, and `skip_worktree` flags, gitlinks included. Sparse-index directory entries
+  are expanded from their trees. A missing index file is empty. It fails with
+  `IndexError::WorktreeRequired` (bare), `Conflicted { path }` (any stage 1–3 entry),
+  `Unreadable`, or `Object` (a sparse directory's tree).
+- **Untracked files.** `untracked_leaves(&index)` walks the worktree with gix's index-aware
+  directory walk using ignore rules only: untracked directories are expanded to their files and
+  symbolic links, ignored entries are skipped, and an untracked directory holding its own
+  repository is listed in `nested_repositories` instead of being entered. It never runs the
+  status pipeline, whose index/worktree comparison can run clean filters.
+- **Worktree settings and submodules.** `worktree_capabilities()` reports `core.fileMode`,
+  `core.symlinks`, `core.ignoreCase`, and `core.precomposeUnicode`. `gitlink_checkout(path)`
+  reads only the `HEAD` of the checkout at a gitlink path: `None` when it has no `.git` (not
+  initialized), an error when its `HEAD` is unborn or unreadable.
+
 ### Focused Git Metadata
 
 `GitRequest.metadata` is an `Option<GitMetadataRequest>` giving fine-grained control over commits,
@@ -916,6 +966,32 @@ let hw = detect_hardware_summary()?;
 ```
 
 Estimated cost: **varies by what's called**
+
+## Reading `blast_radius` Metadata in Detail
+
+`sniff blast-radius` and the documentation loaders read a document's
+`blast_radius` list leniently: a missing key is "no declaration", a value
+that is not a list declares nothing, and non-string elements are dropped.
+A caller that must report malformed metadata instead calls
+`sniff::filesystem::docs::parse_blast_radius_detailed(value, repo_root)`
+with the raw YAML value of the key (`None` when the key is absent). The
+returned `BlastRadiusParse` says whether the key was present, lists each
+valid entry with its index and normalized path (the same `.`-segment and
+absolute-under-root normalization the command uses), and lists every problem
+as a `BlastRadiusIssue`. Normalization is lexical only: an entry can still be
+absolute (outside the root), contain `..`, or be empty (it was only `.`
+segments), so the caller decides which entries name a repository file.
+
+| Issue | Example |
+|---|---|
+| `ExplicitNull` | `blast_radius:` or `blast_radius: null` |
+| `WrongFieldType` | `blast_radius: src/lib.rs` (a string, not a list) |
+| `NonStringElement { index }` | `- 42` |
+| `EmptyString { index }` | `- ""` |
+
+Valid entries are kept beside the issues, so `["a.rs", 42]` yields entry 0
+and an issue at index 1. The lenient reading used by the command is a
+projection of this result and is unchanged.
 
 ## Legacy API
 
