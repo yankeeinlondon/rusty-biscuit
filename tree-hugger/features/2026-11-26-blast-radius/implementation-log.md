@@ -144,23 +144,6 @@ packages:
   - sniff
   - tree-hugger-cli
   - tree-hugger
-message_to_agent: |-
-  Phase 5 added the package resolvers. `lib/src/package/references/resolver.rs` is the contract
-  (`PackageResolver`, `Lookup::{Unique, Missing, Limited}`, `ResolutionLimit`, `RouteStep`,
-  `UseSite`/`MemberSite`); `rust/`, `ecma/` and `python/` implement it with their own per-run
-  tree-sitter facts (never stored), and `search.rs` settles each site (Unique-to-seed is proven,
-  another Unique or Missing excludes, Limited keeps `name_only` with `limit`; a removed seed retries the
-  base side for `dangling`). `ResolverFamily::of` maps a language to a resolver: Phase 6 adds families
-  there and a module per language, and `DisabledResolver` is the ready-made "config unusable" answer.
-  `cross_file_resolver_unavailable` is now emitted only for a language without a family. `hug refs`
-  is report version 2 (`cli/src/refs.rs::search_package`: declaration-scoped package, `resolved` rows,
-  `resolved_target`, `scope`/`coverage`, a `package search:` verbose line; `refs::resolves` must list a
-  new family too). `--depth` walks breadth first (`mod.rs::deepen`). `EXTRACTOR_REVISION` is 58.
-  Per-language proven/limited forms are in `docs/references/language-support.md#package-resolution`;
-  Phase 6's "Publish language tables" extends that section and `#resolution-limits`. Known gaps:
-  destructured `require`, JS/TS plain property reads (no `member_sites`), chained receivers; candidate
-  files are analyzed twice cold (models, then occurrences). Windows: `just cross-check` passed for both
-  packages; four `symbols_cache_*` lib tests and the `index_corruption` CLI cases are slow there as before.
 decisions_for_review:
   - |-
     The base metadata field `merge_base` is a yes/no flag saying whether `commit_id` is a merge base
@@ -461,6 +444,54 @@ decisions_for_review:
     `importlib`/`__import__`/`sys.path` use limits almost every lookup in the file; one `setattr` limits
     member proofs for every class of that file; an annotation naming an outside type limits rather than
     excludes.
+  - |-
+    Removed the `cross_file_resolver_unavailable` limit and the CLI's "import resolution covers four languages"
+    line instead of keeping them for a future language. Once every language has a resolver, nothing can emit
+    them, and the plan never said what to do with them. Keeping the variant would leave dead code and a
+    documented JSON value that never appears. Restoring it is small: an `Option` return from
+    `ResolverFamily::of`, the enum variant, and the CLI's early return.
+  - |-
+    C and C++ are one resolver family (`Native`, built in `c.rs` with C++ rules in `cpp.rs`), and so are
+    Bash and Zsh (`Shell`, in `shell.rs` with the anchor forms in `bash.rs`/`zsh.rs`). The plan lists
+    separate adapter files, but a C++ file includes C headers (a `.h` is always detected as C) and a Zsh
+    script can source a Bash library. Separate families could not prove those routes. The cost is that a
+    configuration limit for one disables both languages. Splitting them means two families and
+    cross-family lookups in `search.rs`.
+  - |-
+    A use whose only visible binding is a header prototype (or `extern`) while the definition lives in
+    another `.c` file is `unsupported_form`, whichever of the two records changed. The rule keeps
+    "linking a prototype to a separate definition" limited. Binding the use to the prototype instead would
+    prove it, but would silently drop dependents of an edited definition. The other option is to prove uses
+    against the prototype and report definition edits as name-only. Only `c.rs` changes for either.
+  - |-
+    Java fields reached through a written receiver type are proven even when neither the class nor the
+    field is `final`; only methods require `final`/`private`/`static` or a `final` class. Java binds field
+    access statically, so this is sound, but it is looser than a literal reading of Rule 29 ("final classes
+    or final member declarations"). In Java and C#, a class with any supertype limits every name it does not
+    declare itself (`unmodeled_scope_rule`), and every method of such a type is `multiple_member_candidates`.
+    That is strict and will limit much object-oriented code. Both rules live in `java/namespaces.rs`.
+  - |-
+    Perl treats a default import from a module outside the package (`use Carp;`) next to a proven import as
+    an uncertain alternative, so the proven name becomes `outside_scope`. This follows "no uncertain
+    alternative", but it hits most real files (`use Test::More;` in tests). The alternative is to assume
+    outside modules export nothing that collides, at some risk of a wrong proof. The change is in `perl.rs`.
+  - |-
+    Shell ordering is textual: a function used in a body that appears above the `source` line, or above a
+    later local definition, is not proven, even though it may resolve at run time. Modeling call-time order
+    would need a call graph of the script. Lua treats a field write through any alias anywhere in the package
+    as limiting that module's field everywhere. Both are conservative choices in `shell.rs`/`lua.rs`.
+  - |-
+    Go: an exported alias with re-export evidence (`type Key = geo.ID`) is followed to its target, so a
+    seed on the alias declaration itself loses its direct uses. A `replace` directive limits only the routes
+    it covers (`unsupported_config` on those uses) rather than disabling the resolver. `go.work` is not read
+    (Tree Hugger never sees it as configuration). Scala: any `given`, `implicit` or `extension` in the
+    package limits every member miss. Swift: stored properties of non-final classes are proven. All of these
+    are local to the language module.
+  - |-
+    The language-support tables were written after the Wave 5 resolvers landed, from what each one
+    actually implements, not published beforehand with "planned" markers. With no human gate between waves,
+    publishing forms first and then reconciling them would only have added a drift step. Every doc example
+    was checked against `hug blast-radius --json` output. Nothing needs redoing if this is accepted.
 source_files_during_phase_3:
   - sniff/lib/src/error.rs
   - sniff/lib/src/filesystem/mod.rs
@@ -662,6 +693,298 @@ skills_files_updated_during_phase_5:
     - .claude/skills/tree-hugger/api-reference.md
     - .claude/skills/tree-hugger/cli-architecture.md
     - .claude/skills/tree-hugger/extraction.md
+source_files_during_phase_6:
+  - sniff/lib/src/filesystem/repo/go.rs
+  - tree-hugger/cli/src/blast_radius.rs
+  - tree-hugger/cli/src/refs.rs
+  - tree-hugger/cli/tests/changed/blast_radius.rs
+  - tree-hugger/cli/tests/level2_declarations.rs
+  - tree-hugger/cli/tests/symbols/refs.rs
+  - tree-hugger/lib/src/package/references/config.rs
+  - tree-hugger/lib/src/package/references/mod.rs
+  - tree-hugger/lib/src/package/references/resolver.rs
+  - tree-hugger/lib/src/package/references/search.rs
+  - tree-hugger/lib/src/package/references/bash.rs
+  - tree-hugger/lib/src/package/references/c.rs
+  - tree-hugger/lib/src/package/references/c/facts.rs
+  - tree-hugger/lib/src/package/references/cpp.rs
+  - tree-hugger/lib/src/package/references/csharp.rs
+  - tree-hugger/lib/src/package/references/csharp/facts.rs
+  - tree-hugger/lib/src/package/references/go.rs
+  - tree-hugger/lib/src/package/references/go/facts.rs
+  - tree-hugger/lib/src/package/references/java.rs
+  - tree-hugger/lib/src/package/references/java/facts.rs
+  - tree-hugger/lib/src/package/references/java/namespaces.rs
+  - tree-hugger/lib/src/package/references/lua.rs
+  - tree-hugger/lib/src/package/references/lua/facts.rs
+  - tree-hugger/lib/src/package/references/perl.rs
+  - tree-hugger/lib/src/package/references/perl/facts.rs
+  - tree-hugger/lib/src/package/references/php.rs
+  - tree-hugger/lib/src/package/references/php/facts.rs
+  - tree-hugger/lib/src/package/references/scala.rs
+  - tree-hugger/lib/src/package/references/scala/facts.rs
+  - tree-hugger/lib/src/package/references/shell.rs
+  - tree-hugger/lib/src/package/references/shell/facts.rs
+  - tree-hugger/lib/src/package/references/swift.rs
+  - tree-hugger/lib/src/package/references/swift/facts.rs
+  - tree-hugger/lib/src/package/references/zsh.rs
+  - tree-hugger/lib/tests/l1/main.rs
+  - tree-hugger/lib/tests/l1/resolution_support.rs
+  - tree-hugger/lib/tests/l1/resolution_c.rs
+  - tree-hugger/lib/tests/l1/resolution_cpp.rs
+  - tree-hugger/lib/tests/l1/resolution_csharp.rs
+  - tree-hugger/lib/tests/l1/resolution_go.rs
+  - tree-hugger/lib/tests/l1/resolution_java.rs
+  - tree-hugger/lib/tests/l1/resolution_lua.rs
+  - tree-hugger/lib/tests/l1/resolution_perl.rs
+  - tree-hugger/lib/tests/l1/resolution_php.rs
+  - tree-hugger/lib/tests/l1/resolution_scala.rs
+  - tree-hugger/lib/tests/l1/resolution_shell.rs
+  - tree-hugger/lib/tests/l1/resolution_swift.rs
+docs_updated_during_phase_6:
+  - sniff/docs/sniff-library-architecture.md
+  - tree-hugger/docs/blast-radius.md
+  - tree-hugger/docs/cli.md
+  - tree-hugger/docs/overview.md
+  - tree-hugger/docs/references.md
+  - tree-hugger/docs/references/hug-refs.md
+  - tree-hugger/docs/references/language-support.md
+  - tree-hugger/docs/release-notes.md
+  - tree-hugger/lib/README.md
+docs_created_during_phase_6: []
+skills_files_updated_during_phase_6:
+  - .claude/skills/sniff/SKILL.md
+  - .claude/skills/tree-hugger/api-reference.md
+  - .claude/skills/tree-hugger/cli-architecture.md
+source_code:
+  - sniff/lib/src/error.rs
+  - sniff/lib/src/filesystem/mod.rs
+  - sniff/lib/src/filesystem/git/mod.rs
+  - sniff/lib/src/filesystem/git/types.rs
+  - sniff/lib/src/filesystem/git/status.rs
+  - sniff/lib/src/filesystem/git/changed_paths.rs
+  - sniff/lib/src/filesystem/git/git_path.rs
+  - sniff/lib/src/filesystem/git/committed_tree.rs
+  - sniff/lib/src/filesystem/git/changed_paths_tests.rs
+  - sniff/lib/src/filesystem/git/index_reads_tests.rs
+  - sniff/lib/src/filesystem/git/observe_changed_paths_tests.rs
+  - sniff/lib/tests/l1/committed_tree.rs
+  - tree-hugger/cli/src/main.rs
+  - tree-hugger/cli/src/changed.rs
+  - tree-hugger/cli/tests/changed/main.rs
+  - tree-hugger/cli/tests/changed/bases.rs
+  - tree-hugger/cli/tests/changed/cache.rs
+  - tree-hugger/cli/tests/changed/empty.rs
+  - tree-hugger/cli/tests/changed/failure.rs
+  - tree-hugger/cli/tests/changed/index_corruption.rs
+  - tree-hugger/cli/tests/changed/ownership.rs
+  - tree-hugger/cli/tests/changed/parser.rs
+  - tree-hugger/cli/tests/changed/paths.rs
+  - tree-hugger/cli/tests/changed/selection.rs
+  - tree-hugger/cli/tests/changed/type_changes.rs
+  - tree-hugger/cli/tests/symbols/grouping_reports.rs
+  - Cargo.lock
+  - tree-hugger/cli/src/scan.rs
+  - tree-hugger/cli/tests/cli.rs
+  - tree-hugger/cli/tests/command_feedback.rs
+  - tree-hugger/cli/tests/fixtures/golden/symbols.json
+  - tree-hugger/cli/tests/fixtures/golden/symbols.jsonl
+  - tree-hugger/cli/tests/level2_declarations.rs
+  - tree-hugger/cli/tests/level2_god_files.rs
+  - tree-hugger/cli/tests/lint_severity_agreement.rs
+  - tree-hugger/cli/tests/symbols/cache_lexical.rs
+  - tree-hugger/cli/tests/symbols/cache_lookup.rs
+  - tree-hugger/cli/tests/symbols/cache_robustness.rs
+  - tree-hugger/cli/tests/symbols/cache_upgrade.rs
+  - tree-hugger/cli/tests/symbols/filters.rs
+  - tree-hugger/cli/tests/symbols/grouping_acceptance.rs
+  - tree-hugger/cli/tests/symbols/main.rs
+  - tree-hugger/cli/tests/symbols/refs.rs
+  - tree-hugger/cli/tests/symbols/spelling.rs
+  - tree-hugger/lib/Cargo.toml
+  - tree-hugger/lib/src/analysis/mod.rs
+  - tree-hugger/lib/src/cache/mod.rs
+  - tree-hugger/lib/src/cache/stored_evidence.rs
+  - tree-hugger/lib/src/cache/symbol_cache.rs
+  - tree-hugger/lib/src/file/mod.rs
+  - tree-hugger/lib/src/file/query.rs
+  - tree-hugger/lib/src/file/source_file.rs
+  - tree-hugger/lib/src/file/tree_file/definitions.rs
+  - tree-hugger/lib/tests/l1/cache_tests.rs
+  - tree-hugger/lib/tests/l1/file_identity.rs
+  - tree-hugger/lib/tests/l1/main.rs
+  - tree-hugger/lib/tests/l1/reexports_equivalence.rs
+  - tree-hugger/lib/tests/l1/symbols_cache.rs
+  - tree-hugger/lib/tests/l1/symbols_cache_imports.rs
+  - tree-hugger/lib/tests/l1/symbols_cache_lexical.rs
+  - tree-hugger/lib/tests/l1/symbols_flags.rs
+  - tree-hugger/lib/tests/l1/symbols_generics.rs
+  - tree-hugger/lib/tests/l1/symbols_name_identity.rs
+  - tree-hugger/lib/tests/l1/symbols_query_filters.rs
+  - tree-hugger/lib/tests/l1/symbols_reexports.rs
+  - tree-hugger/lib/tests/l1/symbols_reexports_go_lua.rs
+  - tree-hugger/cli/src/cache_command.rs
+  - tree-hugger/cli/tests/symbols/cache_command.rs
+  - tree-hugger/lib/src/cache/database.rs
+  - tree-hugger/lib/src/cache/sections.rs
+  - tree-hugger/lib/src/cache/storage/evidence.rs
+  - tree-hugger/lib/src/cache/storage/mod.rs
+  - tree-hugger/lib/src/cache/storage/records.rs
+  - tree-hugger/lib/src/cache/store/mod.rs
+  - tree-hugger/lib/src/cache/store/reader.rs
+  - tree-hugger/lib/src/cache/store/schema.rs
+  - tree-hugger/lib/src/cache/store/tests.rs
+  - tree-hugger/lib/src/cache/store/writer.rs
+  - tree-hugger/lib/src/cache/testing.rs
+  - tree-hugger/lib/tests/l1/cache_store.rs
+  - sniff/lib/src/filesystem/git/tracked_state.rs
+  - sniff/lib/src/filesystem/git/eol_reader.rs
+  - sniff/lib/src/filesystem/git/eol_reader_tests.rs
+  - tree-hugger/lib/src/lib.rs
+  - tree-hugger/lib/src/change/mod.rs
+  - tree-hugger/lib/src/change/facts.rs
+  - tree-hugger/lib/src/change/matching.rs
+  - tree-hugger/lib/src/change/compare.rs
+  - tree-hugger/lib/src/cache/storage/comparison.rs
+  - tree-hugger/lib/src/analysis/coverage.rs
+  - tree-hugger/lib/src/analysis/counters.rs
+  - tree-hugger/lib/src/shared/schema_v2/mod.rs
+  - tree-hugger/lib/src/file/tree_file.rs
+  - tree-hugger/lib/src/file/extract/doc_comments.rs
+  - tree-hugger/lib/src/package/mod.rs
+  - tree-hugger/lib/src/package/checkout.rs
+  - tree-hugger/lib/src/package/capture.rs
+  - tree-hugger/lib/src/package/manifest.rs
+  - tree-hugger/lib/src/package/tree_package.rs
+  - tree-hugger/lib/src/scanner.rs
+  - tree-hugger/lib/tests/l1/change_compare.rs
+  - tree-hugger/lib/tests/l1/changed_capture.rs
+  - tree-hugger/lib/tests/l1/manifest_loaders.rs
+  - tree-hugger/lib/tests/l1/comparison_facts.rs
+  - tree-hugger/lib/tests/l1/symbols_member_spans.rs
+  - tree-hugger/lib/tests/l1/symbols_query.rs
+  - tree-hugger/cli/Cargo.toml
+  - tree-hugger/cli/src/change_selection.rs
+  - tree-hugger/cli/src/declarations.rs
+  - tree-hugger/cli/src/declarations_grouping_tests.rs
+  - tree-hugger/cli/src/classes.rs
+  - tree-hugger/cli/src/render.rs
+  - tree-hugger/cli/src/report.rs
+  - tree-hugger/cli/src/order.rs
+  - tree-hugger/cli/tests/changed/declarations.rs
+  - tree-hugger/cli/tests/support/terminal_report.rs
+  - tree-hugger/cli/tests/symbols/terminal_scope.rs
+  - tree-hugger/cli/tests/symbols/export_controls.rs
+  - tree-hugger/cli/tests/symbols/order.rs
+  - tree-hugger/cli/tests/symbols/reports.rs
+  - tree-hugger/cli/tests/symbols/export_prose_markdown.rs
+  - tree-hugger/cli/tests/fixtures/golden/symbols.plain
+  - tree-hugger/cli/tests/fixtures/golden/symbols.markdown
+  - tree-hugger/cli/tests/fixtures/golden/symbols.prose
+  - tree-hugger/cli/tests/fixtures/golden/symbols.tree
+  - tree-hugger/cli/tests/fixtures/golden/symbols.tsv
+  - tree-hugger/cli/tests/fixtures/golden/symbols-signatures-full.plain
+  - tree-hugger/lib/src/blast_radius/mod.rs
+  - tree-hugger/lib/src/package/references/mod.rs
+  - tree-hugger/lib/src/package/references/inventory.rs
+  - tree-hugger/lib/tests/l1/blast_radius.rs
+  - tree-hugger/cli/src/blast_radius.rs
+  - tree-hugger/cli/tests/changed/blast_radius.rs
+  - tree-hugger/lib/queries/vendor/rust/locals.scm
+  - tree-hugger/lib/src/package/references/config.rs
+  - tree-hugger/lib/src/package/references/ecma.rs
+  - tree-hugger/lib/src/package/references/ecma/facts.rs
+  - tree-hugger/lib/src/package/references/ecma/specifier.rs
+  - tree-hugger/lib/src/package/references/ecma/tsconfig.rs
+  - tree-hugger/lib/src/package/references/python.rs
+  - tree-hugger/lib/src/package/references/python/facts.rs
+  - tree-hugger/lib/src/package/references/resolver.rs
+  - tree-hugger/lib/src/package/references/rust.rs
+  - tree-hugger/lib/src/package/references/rust/crates.rs
+  - tree-hugger/lib/src/package/references/rust/facts.rs
+  - tree-hugger/lib/src/package/references/rust/lookup.rs
+  - tree-hugger/lib/src/package/references/rust/members.rs
+  - tree-hugger/lib/src/package/references/search.rs
+  - tree-hugger/lib/tests/l1/blast_depth.rs
+  - tree-hugger/lib/tests/l1/resolution_ecma.rs
+  - tree-hugger/lib/tests/l1/resolution_python.rs
+  - tree-hugger/lib/tests/l1/resolution_rust.rs
+  - tree-hugger/lib/tests/l1/resolution_support.rs
+  - tree-hugger/lib/tests/l1/tree_file.rs
+  - tree-hugger/lib/tests/l1/tsconfig_loader.rs
+  - tree-hugger/cli/src/refs.rs
+  - sniff/lib/src/filesystem/repo/go.rs
+  - tree-hugger/lib/src/package/references/bash.rs
+  - tree-hugger/lib/src/package/references/c.rs
+  - tree-hugger/lib/src/package/references/c/facts.rs
+  - tree-hugger/lib/src/package/references/cpp.rs
+  - tree-hugger/lib/src/package/references/csharp.rs
+  - tree-hugger/lib/src/package/references/csharp/facts.rs
+  - tree-hugger/lib/src/package/references/go.rs
+  - tree-hugger/lib/src/package/references/go/facts.rs
+  - tree-hugger/lib/src/package/references/java.rs
+  - tree-hugger/lib/src/package/references/java/facts.rs
+  - tree-hugger/lib/src/package/references/java/namespaces.rs
+  - tree-hugger/lib/src/package/references/lua.rs
+  - tree-hugger/lib/src/package/references/lua/facts.rs
+  - tree-hugger/lib/src/package/references/perl.rs
+  - tree-hugger/lib/src/package/references/perl/facts.rs
+  - tree-hugger/lib/src/package/references/php.rs
+  - tree-hugger/lib/src/package/references/php/facts.rs
+  - tree-hugger/lib/src/package/references/scala.rs
+  - tree-hugger/lib/src/package/references/scala/facts.rs
+  - tree-hugger/lib/src/package/references/shell.rs
+  - tree-hugger/lib/src/package/references/shell/facts.rs
+  - tree-hugger/lib/src/package/references/swift.rs
+  - tree-hugger/lib/src/package/references/swift/facts.rs
+  - tree-hugger/lib/src/package/references/zsh.rs
+  - tree-hugger/lib/tests/l1/resolution_c.rs
+  - tree-hugger/lib/tests/l1/resolution_cpp.rs
+  - tree-hugger/lib/tests/l1/resolution_csharp.rs
+  - tree-hugger/lib/tests/l1/resolution_go.rs
+  - tree-hugger/lib/tests/l1/resolution_java.rs
+  - tree-hugger/lib/tests/l1/resolution_lua.rs
+  - tree-hugger/lib/tests/l1/resolution_perl.rs
+  - tree-hugger/lib/tests/l1/resolution_php.rs
+  - tree-hugger/lib/tests/l1/resolution_scala.rs
+  - tree-hugger/lib/tests/l1/resolution_shell.rs
+  - tree-hugger/lib/tests/l1/resolution_swift.rs
+documentation:
+  - sniff/docs/sniff-library-architecture.md
+  - sniff/docs/dependencies.md
+  - sniff/lib/README.md
+  - tree-hugger/docs/cli.md
+  - tree-hugger/docs/symbol-reports.md
+  - tree-hugger/docs/symbol-reports/changed-files.md
+  - tree-hugger/docs/symbol-reports/package-stats.md
+  - tree-hugger/docs/cache-design/entry-format.md
+  - tree-hugger/docs/testing.md
+  - tree-hugger/README.md
+  - tree-hugger/cli/README.md
+  - docs/dependencies.md
+  - tree-hugger/docs/cache-design.md
+  - tree-hugger/docs/cache-design/lookup.md
+  - tree-hugger/docs/cache-design/robustness.md
+  - tree-hugger/docs/dependencies.md
+  - tree-hugger/docs/library.md
+  - tree-hugger/docs/overview.md
+  - tree-hugger/docs/reexports.md
+  - tree-hugger/docs/references.md
+  - tree-hugger/docs/references/hug-refs.md
+  - tree-hugger/docs/references/identity-and-written-names.md
+  - tree-hugger/docs/references/upgrading-from-schema-4.md
+  - tree-hugger/docs/symbol-kinds-and-visibility/scope-and-qualified-names.md
+  - tree-hugger/docs/symbol-records/file-index.md
+  - tree-hugger/docs/symbol-records/versions.md
+  - tree-hugger/docs/symbol-reports/json-reports.md
+  - tree-hugger/docs/symbol-reports/selectors.md
+  - tree-hugger/lib/README.md
+  - tree-hugger/docs/release-notes.md
+  - tree-hugger/docs/symbol-records/fields.md
+  - tree-hugger/docs/blast-radius.md
+  - tree-hugger/docs/references/language-support.md
+completed_phase: 6
+implemented: true
 ---
 
 # Implementation Log for 2026-11-26-blast-radius (6 phases)
@@ -915,8 +1238,8 @@ Phase 1 complete: both plan tasks are checked off, gates are green, and no test 
   2758 passed after one fix. The Windows rig again reports tests at or above 5 s (4 in the library,
   30–37 in the CLI, the process-spawning `changed::index_corruption` and `ownership` suites), all
   pre-existing and fewer than Phase 2's 60.
-- Phase 3 complete: all four plan tasks are checked off and the gates are green. Implementation
-  complete, ready for review.
+- Phase 3 complete: all four plan tasks are checked off and the local gates are green. The
+  Windows timing gate remains open for the recorded slow cases.
 
 ## Phase 4
 
@@ -927,7 +1250,7 @@ Phase 1 complete: both plan tasks are checked off, gates are green, and no test 
   through the strict manifest loaders, which now have their first production caller;
   `PackageInventory::capture` walks the scope once with the scanner's normal rules, every language,
   tests included, skips directories holding any manifest or `.git` entry below the scope root, and
-  reuses the comparison's captured current bytes) and `package/references/mod.rs`
+  reuses captured current bytes for files retained in the comparison result) and `package/references/mod.rs`
   (`package_references`). Candidate files come from the store's use-name and import projections
   (`SymbolCache::indexed_name_matches`, new `Store::lookup_imported_names`); a file the store cannot
   answer for is analyzed with occurrences (which fills the projections), and with the cache disabled
@@ -1087,6 +1410,177 @@ Run from `tree-hugger/` with no subagent running, after the last change:
   `tree-hugger-cli` 2766 passed, 37 skipped. Slow there: four `symbols_cache_*` lib tests and the
   `index_corruption`/`ownership`/`reports` CLI cases, all recorded slow on that host before this
   phase; new is `refs::outgoing_import_and_local_provenance_keeps_cold_warm_reports_distinct` at 5.0 s
-  (37 `hug` runs; 1.4 s on Linux), within the 10 s loaded bound. `os_failing` is not set.
+  (37 `hug` runs; 1.4 s on Linux). The package-run log does not establish the Windows host load
+  needed for the 10 s allowance. `os_failing` was not set.
 
-Phase 5 complete: all six tasks are checked off and the gates are green.
+Phase 5 complete: all six tasks are checked off and the local gates are green. The Windows timing
+gate remains open for the recorded slow cases.
+
+## Phase 6
+
+### Approach
+
+- **Scaffolding first (orchestrator).** Registered every remaining language in
+  `resolver.rs` (`ResolverFamily::{Go, Swift, Scala, Native (C + C++), Java, CSharp, Php, Perl, Lua,
+  Shell (Bash + Zsh)}`) with placeholder modules, declared the eleven `resolution_<family>` test
+  modules in `lib/tests/l1/main.rs`, added `go.mod` and `Package.swift` to `config::CONFIG_FILES`, and
+  gave the shared harness (`resolution_support.rs`) a `seed_limits` helper so every suite can assert
+  both proofs and limits. That kept the four Wave 5 tasks on disjoint files.
+- **Wave 5 (four foreground subagents in parallel, scoped verification only).** Compiled modules
+  (Go/Swift/Scala + Sniff's `parse_go_mod`), native includes (C/C++), managed namespaces
+  (Java/C#/PHP, sharing `java/namespaces.rs`), script imports (Perl/Lua/Bash/Zsh, shell facts shared
+  in `shell/facts.rs`). No query or extraction file changed, so no `EXTRACTOR_REVISION` bump
+  (still 58) and no cache-upgrade row was needed.
+- **Integration (orchestrator).**
+  - `ResolverFamily::of` is now total. `DependentLimit::CrossFileResolverUnavailable` could no longer
+    be emitted, so it was removed with the CLI's `refs::resolves` early return and the listing's
+    "Import resolution covers Rust, TypeScript, JavaScript and Python" line. The `hug refs` boundary
+    text (`BOUNDARY`, its L2 golden, and the three doc copies) now reads "… by its language's
+    import, include and path rules."
+  - Shared search fixes from the subagents' reports (`search.rs`):
+    - `owner_at` contains a site by declaration **and** body span (`extent`), because a C/C++ function
+      record's declaration span is only its declarator. Member evidence in C/C++ bodies used to be
+      ownerless (`c_member_evidence_is_owned_by_its_function`).
+    - A qualified base (`geo::Shape`, `App\Shape`, `math.Point`) is looked up by its last segment in
+      every language (it was Python only). A C++ `class Square : public geo::Shape` is now `Extends`
+      evidence instead of a `Usage` (`cpp_written_base_class_is_resolved` updated).
+    - `qualifier_excludes` compares against the container's last segment, so a Perl container
+      `Foo::Bar` is not mistaken for another type.
+  - Not changed: `imported_name` still does not split PHP `\` paths. The PHP resolver's
+    `exposed_names` already finds `use … as` aliases, and changing it would alter the stored
+    import projection (a revision bump) for no behavior gain.
+  - Known remaining gaps, documented in `language-support.md`:
+    - a header with the `extern "C"` `#ifdef __cplusplus` wrapper fails to parse as C, so its
+      declarations are not reported as changes;
+    - `qualifier_excludes` still drops a limited PHP `Alias::m()` after `class_alias`;
+    - `require $module;` is a tree-sitter-perl parse error, so that file is a limited file.
+- **CLI wiring against the shipped binary.**
+  - `changed::blast_radius::go_resolved_and_limited_dependents_agree_with_refs`: Go import proven
+    (`resolved`, route `import`) and an outside-module import kept `name_only` with `outside_scope`,
+    in the listing and JSON; `hug refs` on the same repository lists only the proven use.
+  - `symbols::refs::second_pass_languages_prove_uses_in_other_files` (replaces
+    `a_language_without_a_resolver_searches_no_other_file`): Go without `go.mod` (same directory
+    proven, another directory not) and C through a quoted include; `--callers` text.
+  - `refs::constructed_types_and_implicit_members_are_callees_and_callers` now accepts a proven
+    `→` target and asserts `Call C 4:13 → construct.java#C`: the Java resolver proves a
+    same-file constructed class.
+- **Docs.**
+  - `docs/references/language-support.md` "Package resolution": a section for every new
+    language with a proven/limited code example and Proven/Limit tables. The examples were checked
+    against `hug blast-radius --json` in scratch repositories; the C and Java examples were
+    corrected from that output.
+  - `blast-radius.md`: resolver coverage, the limits table without `cross_file_resolver_unavailable`,
+    and the qualifier paragraph.
+  - `cli.md`: a Java method with limited receiver proof (real listing) and the detached-HEAD
+    `--base upstream` error.
+  - Also updated: `references.md`, `references/hug-refs.md` (manifests, JSON coverage),
+    `overview.md`, `release-notes.md`, `lib/README.md`, Sniff's architecture doc (`parse_go_mod`),
+    and the `sniff` and `tree-hugger` skills.
+  - `docs/dependencies.md` is unchanged: no crate was added.
+- **Requirement → test map.**
+  - Rule 29 proof families and limit cells, per language, all in `lib/tests/l1/`:
+    `resolution_go` (12), `resolution_swift` (9), `resolution_scala` (8), `resolution_c` (12),
+    `resolution_cpp` (10), `resolution_java` (11), `resolution_csharp` (11), `resolution_php` (9),
+    `resolution_perl` (11), `resolution_lua` (12), `resolution_shell` (16 Bash/Zsh). Each covers its
+    row's positive forms with route assertions, shadowing or exclusion, every limit family, and a
+    removal that is `Resolved dangling`.
+  - Unit tests: `bash::tests::only_the_quoted_exact_form_anchors` and
+    `zsh::tests::the_script_directory_anchor_takes_a_literal_suffix`.
+  - Go `go.mod` robustness row:
+    - Sniff unit tests `go_mod_{control_names_the_module, missing_directive_is_rejected,
+      empty_path_is_rejected, quoted_path_is_decoded, inline_comment_is_ignored,
+      duplicate_directive_is_rejected, trailing_noncomment_is_rejected, malformed_documents_are_located,
+      replace_directives_are_listed}`.
+    - Through the public result: `go_invalid_go_mod_disables_resolution` (located config limit, no
+      proof), `go_replace_directive_limits_its_routes`, `go_without_go_mod_resolves_only_its_directory`.
+  - Swift `Package.swift` custom layout: `swift_custom_target_layout_disables_resolution`.
+  - First-pass regression set: `resolution_{rust,ecma,python}` (73) unchanged and passing.
+  - Shared search fixes: `c_member_evidence_is_owned_by_its_function` (owner via body span) and
+    `cpp_written_base_class_is_resolved` (qualified base is `Extends`).
+  - Shipped binary: `changed::blast_radius::go_resolved_and_limited_dependents_agree_with_refs`,
+    `symbols::refs::second_pass_languages_prove_uses_in_other_files`,
+    `refs::constructed_types_and_implicit_members_are_callees_and_callers` (Java `→`) and
+    `refs::invocation_kinds_decide_callees_callers_and_the_default_report` (C++ rooted `::f` `→`).
+    The text assertions share `lists_row`, which accepts a proven `→` target. The L2 refs boundary
+    golden was updated and passes.
+- **Gates** (no subagent running):
+  - Lint and tests:
+    - tree-hugger `just lint`: clean.
+    - tree-hugger `just test`: 6311 passed, none at or above 5 s. Two earlier runs each stopped at one
+      CLI refs text assertion (Java, then C++): new proven `→` targets, fixed as above.
+    - tree-hugger `just test-l2`: 37 passed.
+    - `just check-tier-coverage tree-hugger`: nothing stranded.
+    - sniff `just lint`: clean; sniff `just test`: 3868 passed, none slow.
+  - CI scope: `affected_scope.py` over the working tree selects sniff, tree-hugger, tree-hugger-cli
+    (`change_class: package`), a narrowed darkmatter cell (skill files are test inputs:
+    `shipped_schema_corpus` 12 passed) and the test-toolkit lint companion (`just archive-path-guard`
+    in `tools/test-toolkit`: 2 passed).
+  - Sniff's 24 reverse dependencies were not run: the change only adds a public function, and
+    `go_module_name_from_content` keeps its behavior (covered by Sniff's own suite).
+  - Windows (`just cross-check <pkg> --os windows`, first attempt). Nextest assertions passed.
+    The Tree Hugger L1 timing gate failed.
+    - tree-hugger: 3518 passed. Slow: `symbols_cache_imports::stored_imports_…` 9.4 s and
+      `symbols_cache_lexical::lexical_inventory_{js,ts}` 12.0/11.5 s, already slow on that host
+      before this phase. Both exceed the loaded-host limit of 10 s.
+    - tree-hugger-cli: 2767 passed, 37 skipped. 27 slow: the `index_corruption::{main,linked}_*` and
+      `ownership::nested_candidate_alias_*` cases recorded slow there before. None of this phase's
+      tests is slow.
+    - sniff: 2767 passed, none slow.
+    - `os_failing` is not set.
+  - macOS and WSL2: **not run (infrastructure).** `just cross-check tree-hugger --os macos` and
+    `just cross-check tree-hugger --os wsl` (and the same for `tree-hugger-cli`) stopped before any
+    test with `Host key verification failed.` on the SSH hop to `bolt` and `build-wsl`. A
+    non-interactive session cannot accept a host key, so no attempt was made to bypass the check.
+    Outstanding evidence: macOS L1 for tree-hugger, tree-hugger-cli and sniff, which a pull request's
+    CI proves; WSL2 L1, which the nightly proves; and the WezTerm and Kitty L2 backends on hosts
+    where they are configured. Locally, `just test-l2` ran every backend available on this host.
+- **Acceptance checklist.**
+  - Per-language proof and limit behavior: the `resolution_*` suites.
+  - Dangling removals: each suite's `*_removed_*`/`*_deleted_*` tests.
+  - Config limits: the Go, Swift and tsconfig cases.
+  - Refs and blast radius through the binary: the CLI tests above.
+  - Skipped work (no base inventory without removals, count/no-dependents): Phase 5's work-counter
+    tests, unchanged and passing.
+- **Spec departures**:
+  - `cross_file_resolver_unavailable` was removed (the spec lists it as a limit).
+  - C/C++ and Bash/Zsh are one resolver each.
+  - The language tables were written after the resolvers landed, with no "planned" phase.
+  All three are in `decisions_for_review`.
+
+Phase 6 complete: all seven tasks are checked off and the local Linux gates are green. The
+Windows timing gate is red. macOS and WSL evidence is outstanding because of the SSH host-key
+failure, which leaves their general verification to CI.
+
+
+### 2026-11-27 review correction
+
+The Windows summaries previously described the runs as passing or the
+gates as green, using Nextest's passing assertion counts. The timing gate
+is separate. The Windows rig's saved duration records give 12.028 s for
+`symbols_cache_lexical::lexical_inventory_js` and 11.518 s for
+`symbols_cache_lexical::lexical_inventory_ts` in the Phase 6 package
+run, both beyond the 10 s allowance for a loaded host. A targeted
+`just test` rerun on the existing rig checkout measured 10.435 s
+and 8.834 s, respectively. The rig record also identifies the import
+case previously abbreviated as `stored_imports_…` as
+`stored_imports_actual_statement_boundaries_and_roles_survive_every_projection`.
+Its 9.447 s package result and 6.870 s serial rerun both exceed the
+ordinary five-second threshold. The review also ran the Windows package
+suite on the same feature checkout. Nextest passed all 6,285 assertions
+and the timing recorder
+counted 52 cases at or above five seconds. The three cases named above
+reached 13.455 s, 12.934 s and 11.628 s in that run. The review records
+the rest of the package timings and the isolated reruns.
+
+### 2026-11-27 review 2 correction
+
+The Phase 4 summary described reuse of the comparison's captured current
+bytes without qualifying which bytes reach the package search. Reuse only
+applies to files retained in the comparison result. In a scratch checkout
+with a changed TypeScript API, a staged caller restored on disk, a
+comment-only caller edit and a caller outside `--file api.ts` were read in
+comparison and again during package inventory. Linux
+`strace -f -yy -e trace=openat,read` showed separate content reads by the
+comparison thread and inventory workers after Git status. A retained
+comparison row reused its bytes, and a changes-only run omitted the later
+inventory read.

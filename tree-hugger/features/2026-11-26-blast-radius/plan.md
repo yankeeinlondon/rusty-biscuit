@@ -4,7 +4,7 @@ feature: 2026-11-26-blast-radius
 total_phases: 6
 created: 2026-11-26
 status: planned
-phase: 6
+phase: 7
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -349,6 +349,298 @@ skills_files_updated_during_phase_5:
     - .claude/skills/tree-hugger/api-reference.md
     - .claude/skills/tree-hugger/cli-architecture.md
     - .claude/skills/tree-hugger/extraction.md
+source_files_during_phase_6:
+    - sniff/lib/src/filesystem/repo/go.rs
+    - tree-hugger/cli/src/blast_radius.rs
+    - tree-hugger/cli/src/refs.rs
+    - tree-hugger/cli/tests/changed/blast_radius.rs
+    - tree-hugger/cli/tests/level2_declarations.rs
+    - tree-hugger/cli/tests/symbols/refs.rs
+    - tree-hugger/lib/src/package/references/config.rs
+    - tree-hugger/lib/src/package/references/mod.rs
+    - tree-hugger/lib/src/package/references/resolver.rs
+    - tree-hugger/lib/src/package/references/search.rs
+    - tree-hugger/lib/src/package/references/bash.rs
+    - tree-hugger/lib/src/package/references/c.rs
+    - tree-hugger/lib/src/package/references/c/facts.rs
+    - tree-hugger/lib/src/package/references/cpp.rs
+    - tree-hugger/lib/src/package/references/csharp.rs
+    - tree-hugger/lib/src/package/references/csharp/facts.rs
+    - tree-hugger/lib/src/package/references/go.rs
+    - tree-hugger/lib/src/package/references/go/facts.rs
+    - tree-hugger/lib/src/package/references/java.rs
+    - tree-hugger/lib/src/package/references/java/facts.rs
+    - tree-hugger/lib/src/package/references/java/namespaces.rs
+    - tree-hugger/lib/src/package/references/lua.rs
+    - tree-hugger/lib/src/package/references/lua/facts.rs
+    - tree-hugger/lib/src/package/references/perl.rs
+    - tree-hugger/lib/src/package/references/perl/facts.rs
+    - tree-hugger/lib/src/package/references/php.rs
+    - tree-hugger/lib/src/package/references/php/facts.rs
+    - tree-hugger/lib/src/package/references/scala.rs
+    - tree-hugger/lib/src/package/references/scala/facts.rs
+    - tree-hugger/lib/src/package/references/shell.rs
+    - tree-hugger/lib/src/package/references/shell/facts.rs
+    - tree-hugger/lib/src/package/references/swift.rs
+    - tree-hugger/lib/src/package/references/swift/facts.rs
+    - tree-hugger/lib/src/package/references/zsh.rs
+    - tree-hugger/lib/tests/l1/main.rs
+    - tree-hugger/lib/tests/l1/resolution_support.rs
+    - tree-hugger/lib/tests/l1/resolution_c.rs
+    - tree-hugger/lib/tests/l1/resolution_cpp.rs
+    - tree-hugger/lib/tests/l1/resolution_csharp.rs
+    - tree-hugger/lib/tests/l1/resolution_go.rs
+    - tree-hugger/lib/tests/l1/resolution_java.rs
+    - tree-hugger/lib/tests/l1/resolution_lua.rs
+    - tree-hugger/lib/tests/l1/resolution_perl.rs
+    - tree-hugger/lib/tests/l1/resolution_php.rs
+    - tree-hugger/lib/tests/l1/resolution_scala.rs
+    - tree-hugger/lib/tests/l1/resolution_shell.rs
+    - tree-hugger/lib/tests/l1/resolution_swift.rs
+docs_updated_during_phase_6:
+    - sniff/docs/sniff-library-architecture.md
+    - tree-hugger/docs/blast-radius.md
+    - tree-hugger/docs/cli.md
+    - tree-hugger/docs/overview.md
+    - tree-hugger/docs/references.md
+    - tree-hugger/docs/references/hug-refs.md
+    - tree-hugger/docs/references/language-support.md
+    - tree-hugger/docs/release-notes.md
+    - tree-hugger/lib/README.md
+docs_created_during_phase_6: []
+skills_files_updated_during_phase_6:
+    - .claude/skills/sniff/SKILL.md
+    - .claude/skills/tree-hugger/api-reference.md
+    - .claude/skills/tree-hugger/cli-architecture.md
+source_code:
+    - sniff/lib/src/error.rs
+    - sniff/lib/src/filesystem/mod.rs
+    - sniff/lib/src/filesystem/git/mod.rs
+    - sniff/lib/src/filesystem/git/types.rs
+    - sniff/lib/src/filesystem/git/status.rs
+    - sniff/lib/src/filesystem/git/changed_paths.rs
+    - sniff/lib/src/filesystem/git/git_path.rs
+    - sniff/lib/src/filesystem/git/committed_tree.rs
+    - sniff/lib/src/filesystem/git/changed_paths_tests.rs
+    - sniff/lib/src/filesystem/git/index_reads_tests.rs
+    - sniff/lib/src/filesystem/git/observe_changed_paths_tests.rs
+    - sniff/lib/tests/l1/committed_tree.rs
+    - tree-hugger/cli/src/main.rs
+    - tree-hugger/cli/src/changed.rs
+    - tree-hugger/cli/tests/changed/main.rs
+    - tree-hugger/cli/tests/changed/bases.rs
+    - tree-hugger/cli/tests/changed/cache.rs
+    - tree-hugger/cli/tests/changed/empty.rs
+    - tree-hugger/cli/tests/changed/failure.rs
+    - tree-hugger/cli/tests/changed/index_corruption.rs
+    - tree-hugger/cli/tests/changed/ownership.rs
+    - tree-hugger/cli/tests/changed/parser.rs
+    - tree-hugger/cli/tests/changed/paths.rs
+    - tree-hugger/cli/tests/changed/selection.rs
+    - tree-hugger/cli/tests/changed/type_changes.rs
+    - tree-hugger/cli/tests/symbols/grouping_reports.rs
+    - Cargo.lock
+    - tree-hugger/cli/src/scan.rs
+    - tree-hugger/cli/tests/cli.rs
+    - tree-hugger/cli/tests/command_feedback.rs
+    - tree-hugger/cli/tests/fixtures/golden/symbols.json
+    - tree-hugger/cli/tests/fixtures/golden/symbols.jsonl
+    - tree-hugger/cli/tests/level2_declarations.rs
+    - tree-hugger/cli/tests/level2_god_files.rs
+    - tree-hugger/cli/tests/lint_severity_agreement.rs
+    - tree-hugger/cli/tests/symbols/cache_lexical.rs
+    - tree-hugger/cli/tests/symbols/cache_lookup.rs
+    - tree-hugger/cli/tests/symbols/cache_robustness.rs
+    - tree-hugger/cli/tests/symbols/cache_upgrade.rs
+    - tree-hugger/cli/tests/symbols/filters.rs
+    - tree-hugger/cli/tests/symbols/grouping_acceptance.rs
+    - tree-hugger/cli/tests/symbols/main.rs
+    - tree-hugger/cli/tests/symbols/refs.rs
+    - tree-hugger/cli/tests/symbols/spelling.rs
+    - tree-hugger/lib/Cargo.toml
+    - tree-hugger/lib/src/analysis/mod.rs
+    - tree-hugger/lib/src/cache/mod.rs
+    - tree-hugger/lib/src/cache/stored_evidence.rs
+    - tree-hugger/lib/src/cache/symbol_cache.rs
+    - tree-hugger/lib/src/file/mod.rs
+    - tree-hugger/lib/src/file/query.rs
+    - tree-hugger/lib/src/file/source_file.rs
+    - tree-hugger/lib/src/file/tree_file/definitions.rs
+    - tree-hugger/lib/tests/l1/cache_tests.rs
+    - tree-hugger/lib/tests/l1/file_identity.rs
+    - tree-hugger/lib/tests/l1/main.rs
+    - tree-hugger/lib/tests/l1/reexports_equivalence.rs
+    - tree-hugger/lib/tests/l1/symbols_cache.rs
+    - tree-hugger/lib/tests/l1/symbols_cache_imports.rs
+    - tree-hugger/lib/tests/l1/symbols_cache_lexical.rs
+    - tree-hugger/lib/tests/l1/symbols_flags.rs
+    - tree-hugger/lib/tests/l1/symbols_generics.rs
+    - tree-hugger/lib/tests/l1/symbols_name_identity.rs
+    - tree-hugger/lib/tests/l1/symbols_query_filters.rs
+    - tree-hugger/lib/tests/l1/symbols_reexports.rs
+    - tree-hugger/lib/tests/l1/symbols_reexports_go_lua.rs
+    - tree-hugger/cli/src/cache_command.rs
+    - tree-hugger/cli/tests/symbols/cache_command.rs
+    - tree-hugger/lib/src/cache/database.rs
+    - tree-hugger/lib/src/cache/sections.rs
+    - tree-hugger/lib/src/cache/storage/evidence.rs
+    - tree-hugger/lib/src/cache/storage/mod.rs
+    - tree-hugger/lib/src/cache/storage/records.rs
+    - tree-hugger/lib/src/cache/store/mod.rs
+    - tree-hugger/lib/src/cache/store/reader.rs
+    - tree-hugger/lib/src/cache/store/schema.rs
+    - tree-hugger/lib/src/cache/store/tests.rs
+    - tree-hugger/lib/src/cache/store/writer.rs
+    - tree-hugger/lib/src/cache/testing.rs
+    - tree-hugger/lib/tests/l1/cache_store.rs
+    - sniff/lib/src/filesystem/git/tracked_state.rs
+    - sniff/lib/src/filesystem/git/eol_reader.rs
+    - sniff/lib/src/filesystem/git/eol_reader_tests.rs
+    - tree-hugger/lib/src/lib.rs
+    - tree-hugger/lib/src/change/mod.rs
+    - tree-hugger/lib/src/change/facts.rs
+    - tree-hugger/lib/src/change/matching.rs
+    - tree-hugger/lib/src/change/compare.rs
+    - tree-hugger/lib/src/cache/storage/comparison.rs
+    - tree-hugger/lib/src/analysis/coverage.rs
+    - tree-hugger/lib/src/analysis/counters.rs
+    - tree-hugger/lib/src/shared/schema_v2/mod.rs
+    - tree-hugger/lib/src/file/tree_file.rs
+    - tree-hugger/lib/src/file/extract/doc_comments.rs
+    - tree-hugger/lib/src/package/mod.rs
+    - tree-hugger/lib/src/package/checkout.rs
+    - tree-hugger/lib/src/package/capture.rs
+    - tree-hugger/lib/src/package/manifest.rs
+    - tree-hugger/lib/src/package/tree_package.rs
+    - tree-hugger/lib/src/scanner.rs
+    - tree-hugger/lib/tests/l1/change_compare.rs
+    - tree-hugger/lib/tests/l1/changed_capture.rs
+    - tree-hugger/lib/tests/l1/manifest_loaders.rs
+    - tree-hugger/lib/tests/l1/comparison_facts.rs
+    - tree-hugger/lib/tests/l1/symbols_member_spans.rs
+    - tree-hugger/lib/tests/l1/symbols_query.rs
+    - tree-hugger/cli/Cargo.toml
+    - tree-hugger/cli/src/change_selection.rs
+    - tree-hugger/cli/src/declarations.rs
+    - tree-hugger/cli/src/declarations_grouping_tests.rs
+    - tree-hugger/cli/src/classes.rs
+    - tree-hugger/cli/src/render.rs
+    - tree-hugger/cli/src/report.rs
+    - tree-hugger/cli/src/order.rs
+    - tree-hugger/cli/tests/changed/declarations.rs
+    - tree-hugger/cli/tests/support/terminal_report.rs
+    - tree-hugger/cli/tests/symbols/terminal_scope.rs
+    - tree-hugger/cli/tests/symbols/export_controls.rs
+    - tree-hugger/cli/tests/symbols/order.rs
+    - tree-hugger/cli/tests/symbols/reports.rs
+    - tree-hugger/cli/tests/symbols/export_prose_markdown.rs
+    - tree-hugger/cli/tests/fixtures/golden/symbols.plain
+    - tree-hugger/cli/tests/fixtures/golden/symbols.markdown
+    - tree-hugger/cli/tests/fixtures/golden/symbols.prose
+    - tree-hugger/cli/tests/fixtures/golden/symbols.tree
+    - tree-hugger/cli/tests/fixtures/golden/symbols.tsv
+    - tree-hugger/cli/tests/fixtures/golden/symbols-signatures-full.plain
+    - tree-hugger/lib/src/blast_radius/mod.rs
+    - tree-hugger/lib/src/package/references/mod.rs
+    - tree-hugger/lib/src/package/references/inventory.rs
+    - tree-hugger/lib/tests/l1/blast_radius.rs
+    - tree-hugger/cli/src/blast_radius.rs
+    - tree-hugger/cli/tests/changed/blast_radius.rs
+    - tree-hugger/lib/queries/vendor/rust/locals.scm
+    - tree-hugger/lib/src/package/references/config.rs
+    - tree-hugger/lib/src/package/references/ecma.rs
+    - tree-hugger/lib/src/package/references/ecma/facts.rs
+    - tree-hugger/lib/src/package/references/ecma/specifier.rs
+    - tree-hugger/lib/src/package/references/ecma/tsconfig.rs
+    - tree-hugger/lib/src/package/references/python.rs
+    - tree-hugger/lib/src/package/references/python/facts.rs
+    - tree-hugger/lib/src/package/references/resolver.rs
+    - tree-hugger/lib/src/package/references/rust.rs
+    - tree-hugger/lib/src/package/references/rust/crates.rs
+    - tree-hugger/lib/src/package/references/rust/facts.rs
+    - tree-hugger/lib/src/package/references/rust/lookup.rs
+    - tree-hugger/lib/src/package/references/rust/members.rs
+    - tree-hugger/lib/src/package/references/search.rs
+    - tree-hugger/lib/tests/l1/blast_depth.rs
+    - tree-hugger/lib/tests/l1/resolution_ecma.rs
+    - tree-hugger/lib/tests/l1/resolution_python.rs
+    - tree-hugger/lib/tests/l1/resolution_rust.rs
+    - tree-hugger/lib/tests/l1/resolution_support.rs
+    - tree-hugger/lib/tests/l1/tree_file.rs
+    - tree-hugger/lib/tests/l1/tsconfig_loader.rs
+    - tree-hugger/cli/src/refs.rs
+    - sniff/lib/src/filesystem/repo/go.rs
+    - tree-hugger/lib/src/package/references/bash.rs
+    - tree-hugger/lib/src/package/references/c.rs
+    - tree-hugger/lib/src/package/references/c/facts.rs
+    - tree-hugger/lib/src/package/references/cpp.rs
+    - tree-hugger/lib/src/package/references/csharp.rs
+    - tree-hugger/lib/src/package/references/csharp/facts.rs
+    - tree-hugger/lib/src/package/references/go.rs
+    - tree-hugger/lib/src/package/references/go/facts.rs
+    - tree-hugger/lib/src/package/references/java.rs
+    - tree-hugger/lib/src/package/references/java/facts.rs
+    - tree-hugger/lib/src/package/references/java/namespaces.rs
+    - tree-hugger/lib/src/package/references/lua.rs
+    - tree-hugger/lib/src/package/references/lua/facts.rs
+    - tree-hugger/lib/src/package/references/perl.rs
+    - tree-hugger/lib/src/package/references/perl/facts.rs
+    - tree-hugger/lib/src/package/references/php.rs
+    - tree-hugger/lib/src/package/references/php/facts.rs
+    - tree-hugger/lib/src/package/references/scala.rs
+    - tree-hugger/lib/src/package/references/scala/facts.rs
+    - tree-hugger/lib/src/package/references/shell.rs
+    - tree-hugger/lib/src/package/references/shell/facts.rs
+    - tree-hugger/lib/src/package/references/swift.rs
+    - tree-hugger/lib/src/package/references/swift/facts.rs
+    - tree-hugger/lib/src/package/references/zsh.rs
+    - tree-hugger/lib/tests/l1/resolution_c.rs
+    - tree-hugger/lib/tests/l1/resolution_cpp.rs
+    - tree-hugger/lib/tests/l1/resolution_csharp.rs
+    - tree-hugger/lib/tests/l1/resolution_go.rs
+    - tree-hugger/lib/tests/l1/resolution_java.rs
+    - tree-hugger/lib/tests/l1/resolution_lua.rs
+    - tree-hugger/lib/tests/l1/resolution_perl.rs
+    - tree-hugger/lib/tests/l1/resolution_php.rs
+    - tree-hugger/lib/tests/l1/resolution_scala.rs
+    - tree-hugger/lib/tests/l1/resolution_shell.rs
+    - tree-hugger/lib/tests/l1/resolution_swift.rs
+documentation:
+    - sniff/docs/sniff-library-architecture.md
+    - sniff/docs/dependencies.md
+    - sniff/lib/README.md
+    - tree-hugger/docs/cli.md
+    - tree-hugger/docs/symbol-reports.md
+    - tree-hugger/docs/symbol-reports/changed-files.md
+    - tree-hugger/docs/symbol-reports/package-stats.md
+    - tree-hugger/docs/cache-design/entry-format.md
+    - tree-hugger/docs/testing.md
+    - tree-hugger/README.md
+    - tree-hugger/cli/README.md
+    - docs/dependencies.md
+    - tree-hugger/docs/cache-design.md
+    - tree-hugger/docs/cache-design/lookup.md
+    - tree-hugger/docs/cache-design/robustness.md
+    - tree-hugger/docs/dependencies.md
+    - tree-hugger/docs/library.md
+    - tree-hugger/docs/overview.md
+    - tree-hugger/docs/reexports.md
+    - tree-hugger/docs/references.md
+    - tree-hugger/docs/references/hug-refs.md
+    - tree-hugger/docs/references/identity-and-written-names.md
+    - tree-hugger/docs/references/upgrading-from-schema-4.md
+    - tree-hugger/docs/symbol-kinds-and-visibility/scope-and-qualified-names.md
+    - tree-hugger/docs/symbol-records/file-index.md
+    - tree-hugger/docs/symbol-records/versions.md
+    - tree-hugger/docs/symbol-reports/json-reports.md
+    - tree-hugger/docs/symbol-reports/selectors.md
+    - tree-hugger/lib/README.md
+    - tree-hugger/docs/release-notes.md
+    - tree-hugger/docs/symbol-records/fields.md
+    - tree-hugger/docs/blast-radius.md
+    - tree-hugger/docs/references/language-support.md
+completed_phase: 6
+implemented: true
 ---
 
 # Symbol Blast Radius Implementation Plan
@@ -1149,7 +1441,7 @@ fixes cover the affected validator row and loader column before closing the find
 
 ### Support documentation
 
-- [ ] Publish language tables
+- [x] Publish language tables
   - Before opening Wave 5, turn Rule 29's settled support table into user-facing tables in
     `tree-hugger/docs/references/language-support.md`, marking the forms planned until their fixtures
     pass. Provide one positive and one limited example per language and link these from the blast-radius
@@ -1161,22 +1453,22 @@ fixes cover the affected validator row and loader column before closing the find
 
 ### Wave 5 — Remaining language resolvers
 
-- [ ] Resolve compiled modules
+- [x] Resolve compiled modules
   - Add Go, Swift and Scala adapters in `lib/src/package/references/{go,swift,scala}.rs` with the exact
     forms in Rule 29. Reuse existing `analysis/reexports` facts. For Go, expose the fallible
     captured-content reader in Sniff and exercise the Go row of the robustness matrix. Verify conditional
     and dynamic alternatives stay limited.
-- [ ] Resolve native includes
+- [x] Resolve native includes
   - Add C and C++ adapters in `lib/src/package/references/{c,cpp}.rs`. Use literal, scoped include and
     namespace evidence from Rule 29 and reuse C++ re-export evidence. Prove distinct declarations and
     supported written receiver forms; exercise macro/conditional include, pointer, overload and ambiguous
     target limits.
-- [ ] Resolve managed namespaces
+- [x] Resolve managed namespaces
   - Add Java, C# and PHP adapters in `lib/src/package/references/{java,csharp,php}.rs`. Build from
     namespace/declaration and import evidence named in Rule 29. Check explicit import/alias paths, same
     namespace/package lookup, typed constrained members, shadowing, and named ambiguity. Preserve C#
     type-forwarding limitations and PHP's dynamic loading limits.
-- [ ] Resolve script imports
+- [x] Resolve script imports
   - Add Perl, Lua, Bash and Zsh adapters in `lib/src/package/references/{perl,lua,bash,zsh}.rs`, with
     shell-token fact extraction shared between Bash and Zsh. Consume Rule 29's literal entry, forwarding
     and order rules. Include lexical shadowing, reassignment and dynamic loading tests so none of those
@@ -1184,7 +1476,7 @@ fixes cover the affected validator row and loader column before closing the find
 
 ### End-to-end verification
 
-- [ ] Verify complete feature
+- [x] Verify complete feature
   - Register every adapter and its hermetic fixture module. Every Rule 29 proof family gets a positive
     case; each limits cell has fixtures covering distinct proof failures. Include a first-pass regression
     set and exercise both blast radius and refs against shipped binaries with the same supported and

@@ -35,9 +35,10 @@ $schema:
 reviewed: true
 reviewed_by: "codex/gpt-6.2-sol"
 reviewed_on: "2026-11-26"
-review_iterations: 0
-implemented: false
+review_iterations: 3
+implemented: true
 needs_rulings: false
+implemented_by: "claude/opus"
 ---
 
 # Spec: Symbol Blast Radius and `hug blast-radius`
