@@ -422,10 +422,13 @@ decisions_for_review:
     in `PackageInventory::capture_base`, closing item 2.
   - |-
     Phase 5 (Rust agent): a `#[cfg]` declaration without a same-named twin counts as the one target;
-    `std::`/`core::`/`alloc::` and any first path segment the package does not declare are Missing
-    (excluded); `pub(in path)` with an unresolvable path counts as visible; field visibility is not
+    Direct paths outside the package, such as `std::`, `core::`, and `alloc::` paths, can return
+    `Missing`. The typed receiver reader also uses that result to unwrap some same-named external
+    types, which can incorrectly prove a member of the enclosed type. `pub(in path)` with an
+    unresolvable path counts as visible; field visibility is not
     checked; `build.rs` is its own crate root; without `Cargo.toml` every Rust file is
-    `module_not_in_tree`; an invalid manifest disables the resolver with a config limit. The plan named
+    `module_not_in_tree`; an invalid manifest disables package-dependent Rust proof with a config limit.
+    Review 5's repair still reads independently authored impl syntax under that limit. The plan named
     `TreeFile::extract_rust_import_metadata` for the keyword-glob fix; the query fix in `locals.scm`
     alone produced the full-path records, and
     `tree_file::rust_keyword_globs_keep_their_whole_module_path` covers six forms.
@@ -1349,6 +1352,8 @@ Run from `tree-hugger/` with no subagent running, after the last change:
     imports/re-exports/globs (cyclic and keyword globs), written paths including macro tokens, and nominal
     members through written types, declared field chains, and impl members in other files. Review 5 found
     that generic names can be mistaken for nominal types and that some empty impls lose relation evidence.
+    Review 7 reproduced wrong member proofs when a local is outside its scope or a pointer-like receiver
+    supplies the member itself.
     The keyword-glob
     record fix is in `lib/queries/vendor/rust/locals.scm`; `EXTRACTOR_REVISION` 57 → 58 with
     `cache_upgrade::entry_from_extractor_revision_fifty_seven_is_not_served_after_keyword_glob_imports_are_recorded`
@@ -1613,3 +1618,27 @@ compiled after the deletion and the report agreed across cache states.
 Cross-file impl members have separate index coverage. Moving an empty
 trait impl to another file yielded a resolved usage in `hug blast-radius`
 where the written token should retain its relation kind. [Review 5](review-5.md)
+
+### 2026-11-28 review 6 correction
+
+The Phase 5 decision list said an invalid Cargo manifest disabled the
+Rust resolver. That described the original implementation. It now
+disables package-dependent binding while preserving authored impl
+syntax. The public blast-radius regression with an invalid pinned
+manifest passed in the independent Level 1 run. It asserts a limited
+`implements` site with `unsupported_config`, preserving both the
+authored relation and the configuration failure.
+[Pinned-manifest fixture](../../lib/tests/l1/resolution_rust_self_types.rs#L522)
+
+### 2026-11-28 review 7 correction
+
+The Phase 5 outside-path summary described external names as excluded
+without qualifying the receiver path. A scratch crate compiled by
+`rustc` used `std::ops::Range as Box` and took `Box<Old>::start` as an
+`Old` value. The uncached, cold and warm `hug blast-radius --json start`
+reports all credited the range's field to `Old::start`. The Rust member
+summary now also records that a typed `let` can take effect inside its own
+initializer. `hug blast-radius --json --no-cache x area` credited an
+initializer's parameter field and call to the newly declared type even
+though the compiler resolves the initializer against the parameter.
+[Review 7](review-7.md)

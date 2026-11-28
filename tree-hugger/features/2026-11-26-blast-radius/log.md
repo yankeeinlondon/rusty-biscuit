@@ -5,6 +5,8 @@ implementation_1: "2026-11-27T09:13:14-08:00"
 implementation_2: "2026-11-27T14:26:54-08:00"
 implementation_3: "2026-11-27T16:47:59-08:00"
 implementation_4: "2026-11-27T19:36:50-08:00"
+implementation_5: "2026-11-28T00:25:31-08:00"
+implementation_6: "2026-11-28T01:21:44-08:00"
 ---
 
 # Blast Radius Review Log
@@ -1056,3 +1058,338 @@ access to the concrete `Kid`. Removing its `x` produced a dangling result
 with cache disabled, cold and warm, while the caller compiled against
 `Other::x`. A bounded blanket impl supplied a second `Kid::tag` candidate
 alongside the concrete impl. [Review 5](review-5.md)
+
+## Implementation of Review Findings #5
+
+> **started at:** 2026-11-28T00:25:31-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/home/build/wt/rusty-biscuit/feat-symbol-blast-radius/tree-hugger/features/2026-11-26-blast-radius/review-5.md'
+- this is iteration 5 of the review-to-implement cycle
+- The frontmatter and body name the same two findings. The review has no blocking prerequisites or author rulings. The verified Review 4 cases are regression controls. The loader matrix does not apply to these source-resolution repairs.
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R5-F1 | A type spelling read without its lexical bindings can be mistaken for a concrete declaration. | fixed | Rust package lookups read type parameters at the written scope. The sibling sweep also repaired the confirmed Java, C#, Go, Swift and Scala scope defects documented below. Focused library 166/166 and CLI refs 168/168 passed. |
+| R5-F1.1 | Resolve a constructor result in the declaration's scope. A shadowing type parameter limits method calls and field reads/writes. | fixed | `generic_constructor_return_does_not_establish_the_members_of_the_qualifier` keeps the method call and both field roles name-only when `make<Kid>() -> Kid` returns its parameter. |
+| R5-F1.2 | Resolve the constructor qualifier at the call site. A generic qualifier cannot establish a concrete receiver downstream. | fixed | `generic_constructor_qualifier_stops_member_proof_and_depth` limits downstream uses, and `a_generic_constructor_qualifier_leaves_both_outgoing_targets_unresolved` checks the factory call and the later method call. |
+| R5-F1.3 | Parameter and local annotations, including built-in pointer contents, respect generic bindings. | fixed | `generic_annotations_respect_the_binding_at_the_parameter_or_local` checks generic parameters, typed locals, references and prelude pointer contents, with exact method and field results. Its explicitly qualified annotation still resolves. |
+| R5-F1.4 | A chained field's declared type respects the field declaration's generic scope. The outer field still resolves. | fixed | `generic_chain_uses_the_field_declarations_scope` resolves both outer `Holder::child` sites and limits the inner method and field. Outgoing targets contain exactly the two outer member targets. |
+| R5-F1.5 | Generic impl self types limit `self` and `Self::` lookup and never index blanket members under a concrete type. | fixed | `generic_impl_self_has_no_concrete_members` keeps both spellings name-only and returns no outgoing target for those calls. `generic_impl_members_do_not_compete_with_the_concrete_type` proves the one concrete candidate. |
+| R5-F1.6 | Historical lookup withholds a false dangling field edge in uncached, cold and warm reports. Depth stops at a limited method call. | fixed | `removed_concrete_field_has_no_dangling_generic_receiver_across_cache_modes` independently expects two limited sites with cache disabled, cold and warm. The qualifier fixture has exactly one distance-one edge at depth two, and its concrete constructor literal remains proven. |
+| R5-F1.6a | Historical settlement retains generic field reads and writes without dangling proof. | fixed | `removed_concrete_field_has_no_dangling_generic_receiver_across_cache_modes` asserts exactly the limited write and read source positions with no dangling proof in every cache state. |
+| R5-F1.6b | Traversal stops at the limited receiver call. | fixed | `generic_constructor_qualifier_stops_member_proof_and_depth` asserts the complete method-dependent list at depth two, excluding `relay`. |
+| R5-F1.7 | Constructor `Self`, qualified and aliased types, different return types, qualified annotations, literals, patterns, writes and ordinary generic paths retain their existing distinctions. | clean | `qualified_and_renamed_constructor_returns_keep_their_concrete_identity` proves `Self`, qualification and aliasing, and limits a different return. Existing cross-module return identity, concrete self calls and field read/write/literal/pattern tests passed. |
+| R5-F1.8 | Incoming refs limits generic members, callers has no proven concrete call, and outgoing callees has no concrete target. | fixed | `generic_constructor_receivers_never_become_concrete_refs_targets` proves exactly the control call and field uses in incoming refs/callers. Outgoing still resolves the constructor call and keeps the generic-result method unresolved. The qualifier fixture withholds both outgoing targets. |
+| R5-F1.8a | Incoming references include the concrete method and field sites only. | fixed | `generic_constructor_receivers_never_become_concrete_refs_targets` asserts the full proved row lists, including two concrete field reads and no generic read or write. |
+| R5-F1.8b | Callers includes the concrete caller only. | fixed | The same CLI fixture checks the proved caller owner is `control` and there is exactly one row. |
+| R5-F1.8c | Callees preserves known constructor targets and limits method calls through generic results. | fixed | The generic-return CLI fixture proves `Kid::make` and leaves `k.area` unresolved. The generic-qualifier CLI fixture leaves both calls unresolved. The coordinator also reproduced the raw and value-namespace controls with `rustc` and `hug refs --no-cache --callees --json`. |
+| R5-F1.9 | Java, C#, Go, Swift and Scala use their own lexical bindings when reading written types. | fixed | Shared working contract is the nearest in-scope type binding. C#, Java, Go, Scala and Swift siblings were reproduced and repaired in rows .13 through .19. Their resolution suites passed. |
+| R5-F1.D1 | A raw-spelled type parameter `r#Kid` shadows the concrete `Kid` for annotations and ordinary associated paths. | fixed | `a_raw_generic_shadows_an_ordinary_type_spelling` keeps both `Kid::area` and `k.area` limited for the raw parameter `r#Kid`. Rust type-parameter facts use the existing name normalization. |
+| R5-F1.D2 | A type parameter does not hide an unqualified function or tuple constructor in Rust's value namespace. | fixed | `a_generic_type_name_leaves_the_value_namespace_available` proves exactly the imported tuple constructor `Kid` and the function `Area` through outgoing lookup. Generic checks still apply to qualified heads. |
+| R5-F1.10 | A nearer block import controls a nested named item. The outer generic still controls the original annotation and a closure that uses it. | fixed | `a_nested_import_shadows_the_outer_generic_without_retyping_its_parameter` proves two calls through a nearer block import and limits the closure call through the outer generic. The explicit inner-import fixture compiles in Rust. |
+| R5-F1.11 | Constructor-return and field-declaration lookups in the historical package use the declaration's pinned imports even when the current caller overlays that file. | fixed | The `a_base_constructor_reads_its_own_import_after_the_caller_repoints_it` and `a_base_field_type_reads_its_own_import_after_the_caller_repoints_it` tests each prove one dangling site from the pinned declaration, with the caller file's separate overlay still active. |
+| R5-F1.12 | A generic named like a standard wrapper cannot be treated as that wrapper. Concrete wrappers and package-defined wrapper types keep their established lookup. | fixed | `a_generic_named_box_is_not_a_standard_pointer` limits `Box::Link` through a generic binding, unwraps explicit `std::boxed::Box`, and resolves a package-defined `Box` to its own method. |
+| R5-F1.13 | A C# method parameter's generic name shields it from an enclosing nested type. A qualified concrete type remains available. | fixed | `csharp_method_generic_shadows_a_nested_type_in_its_annotation` resolves only the qualified concrete receiver and excludes both generic annotations. |
+| R5-F1.14 | A Java or C# nested member type closer than an outer generic controls a written receiver. | fixed | `java_inner_type_shadows_an_outer_generic_in_a_receiver_annotation` and `csharp_inner_type_shadows_an_outer_generic_in_a_receiver_annotation` each prove the closer concrete nested type. Java's method type parameter still removes its generic call from the result. |
+| R5-F1.15 | Go binds receiver-declared parameters and generic type-alias parameters in written type readers. | fixed | The Go method receiver and generic alias regressions each prove their concrete control and limit a parameter of the same name. Receiver parameter declaration tokens count as bindings in package lookup. |
+| R5-F1.16 | Swift and C# escaped parameter spellings retain the generic binding. | fixed | `swift_member_limits` excludes the previously resolved Swift backticked generic call from concrete edges and retains its limited site. `csharp_method_generic_shadows_a_nested_type_in_its_annotation` excludes the verbatim generic call from the concrete method. |
+| R5-F1.17 | Go receiver, parameter and result value names become visible in the body, so reading an annotation can never recurse through its own parameter. | fixed | `go_value_parameter_does_not_shadow_its_written_type` reproduces a baseline stack overflow and now proves the concrete call in `func Read(Point Point)`. Go receiver, parameter and result values enter scope in the body. |
+| R5-F1.18 | Swift and Scala receiver type annotations use the type namespace, so same-named values do not block or recurse through the annotation. | fixed | The Swift and Scala `value_parameter_does_not_shadow_its_written_type` regressions now each prove the concrete call. The Swift baseline overflowed the stack and the Scala baseline returned a limit. |
+| R5-F1.19 | Scala method type parameters, including escaped spellings, limit the receiver type while keeping concrete controls and independent term calls. | fixed | `scala_method_type_parameters_shadow_outer_types_without_hiding_terms` limits both generic forms and proves the concrete receiver and the independent `Probe()` term call. |
+| R5-F2 | A declaration's summarized relation loses individual written impl clauses and their owners. | fixed | Each positive Rust impl header supplies its own evidence, binding and self owner. Ordinary relation evidence keeps its authored base. The child records give the independent checks, including the C++ control discovered during full verification. |
+| R5-F2.1 | Renamed self-type imports, inline modules, trait aliases and member variants retain one owned relation and depth reaches the builder. Same-file and cross-file refs keep the owner. | fixed | `rust_impl_aliases_use_their_module_or_block_scope` proves one local `Kid` owner for three aliases and reaches its builder at depth two. Incoming refs also retains the owner. |
+| R5-F2.2 | Multiple trait instantiations, including an aliased self type, keep each written trait and span in JSON, JSONL, plain output and incoming refs across cache modes. | fixed | `rust_impl_trait_instantiations_keep_their_own_text_with_or_without_cache` checks three exact texts and spans across cache modes. `rust_impl_trait_spellings_are_distinct_in_every_blast_radius_projection` independently checks JSON, JSONL, plain output and cross-file refs. |
+| R5-F2.2a | JSON and JSONL emit independent trait texts and spans under one concrete owner. | fixed | `rust_impl_trait_spellings_are_distinct_in_every_blast_radius_projection` checks the full structured dependents and the `implements` kind at both tokens. |
+| R5-F2.2b | Plain blast radius emits both authored trait arguments and terminal positions. | fixed | The same CLI test asserts the complete dependent line for `Shape<u8>` and `Shape<u16>` under `Kid`. |
+| R5-F2.2c | Incoming refs carries both clause texts and owners under cache-off, cold and warm lookup. | fixed | The CLI projection test asserts exact cross-file rows. The coordinator independently checked same-file rows with `rustc` and `hug --verbose refs --json`, including the warm hit and zero analysis parses. |
+| R5-F2.3 | Generic self types supply no concrete owner. Negative impls produce no positive implementation edge. | fixed | `rust_impl_polarity_and_generic_self_types_do_not_create_false_owners` enumerates all four sites. The concrete owner is `Kid`, the blanket and type-alias impls are ownerless, and the negative impl contributes ordinary usage. |
+| R5-F2.4 | Detached empty impls retain ownerless `implements` evidence. Registered modules resolve and off-tree files keep their limit. | fixed | `rust_empty_impls_keep_the_relation_when_the_type_is_elsewhere` checks one resolved and one limited `implements` at their authored terminal spans, both ownerless. |
+| R5-F2.5 | Historical reports keep the surviving owner and written relation for both a dangling trait removal and a limited deleted trait module. | fixed | `rust_removed_trait_keeps_aliased_self_owner_for_both_dispositions` checks an established dangling site after an in-file removal and a `module_not_in_tree` site after the trait file is deleted. Both retain `Kid`. |
+| R5-F2.6 | Direct ownership, repeated self instantiations, member-only impls, Rust supertraits, Swift conformances, other language clauses and the unsupported Rust type-alias limit retain their distinctions. | clean | Existing direct, repeated self-instantiation, member-only, cross-module, Rust supertrait, Swift qualified and detached, and general language clause controls passed. The type-alias control remains ownerless. |
+| R5-F2.7 | Candidate discovery, filtering, span deduplication, depth, refs and stored analysis preserve each clause's own evidence and the public declaration summary. | fixed | Syntax terminal spans govern deduplication and authored text. Owned proven sites enqueue depth. Disabled, cold, and warm report assertions and existing symbols relations assertions verify package evidence and declaration summaries. |
+| R5-F2.8 | The Rust impl guide, blast-radius guide and repo skill describe the repaired contract. | fixed | Updated the package README, Rust impl, blast-radius, language support and refs documentation and repo skill with authored trait text, alias ownership, limits and JSON projection. |
+| R5-F2.9 | A block-scoped impl with a renamed self type and trait keeps its concrete owner and exact header span. | fixed | The block-local impl shares its local `Kid` owner in blast radius and same-file refs. The refs fixture verifies exact rows and qualified owners at both terminal sites. |
+| R5-F2.10 | An unusable manifest limits trait binding while preserving detached impl syntax. | fixed | `rust_invalid_manifest_limits_proof_without_erasing_empty_impl_syntax` reproduces an unusable pinned-base configuration and retains a limited `implements` with `unsupported_config`. |
+| R5-F2.11 | Same-file refs carries the whole written trait alongside the terminal occurrence span and owner. | fixed | `rust_impl_incoming_refs_keeps_written_trait_for_each_same_file_span` verifies both written forms, one row per terminal, `Kid` owners, plain output and callers exclusion. |
+| R5-F2.12 | Candidate selection and historical alias matching use written terminal names and their import routes. | fixed | `rust_impl_traits_are_candidates_through_a_block_only_alias` verifies a block import can select the only matching terminal, with exact disabled, cold, and warm results. Historical lookup retains the current authored clause. |
+| R5-F2.13 | A checked syntax limit cannot be replaced by a stronger ordinary occurrence at the same positive impl token. | fixed | The positive clause claims its exact terminal before the ordinary occurrence pass. Resolved, limited and dangling fixtures assert one relation site at that token. The negative trait enters ordinary occurrence lookup. |
+| R5-F2.14 | Ordinary same-file relations preserve the authored base rather than the resolved declaration's canonical name. | fixed | `rust_supertrait_evidence_keeps_its_written_argument_when_locally_bound` and `ts_same_file_base_evidence_keeps_its_written_argument` require the exact authored arguments and terminal sites. The canonical name lost those arguments in both red tests. |
+| R5-F2.15 | Off-tree qualified self types retain proved same-file owners while import-only paths remain ownerless. | fixed | `rust_impl_incoming_refs_keeps_qualified_local_owners_outside_the_module_tree` checks two distinct `nested::Kid` rows and an ownerless external-import case. The fallback uses the existing lexical owner rules on captured source. |
+| R5-F2.16 | Rust package lookup compares raw and ordinary paths by name identity while reports keep their written spelling. | fixed | The raw impl and member fixtures check shared bindings for ordinary and escaped declarations, aliases, modules, receivers and members. The Unicode fixture verifies three equivalent decomposed annotation, return and field spellings. Reports preserve authored text. |
+| R5-F2.17 | A C++ base inside the same namespace retains the written unqualified name and still binds to its qualified declaration. | fixed | The initial Level 1 run and an isolated rerun exposed a stale expectation for `class Circle : public Shape`. The corrected `cpp_uppercase_aliases_keep_their_limit` passed alone, with `Shape` at 13:23, the resolved qualified usage and the limited namespace alias. |
+
+### Progress
+
+- starting the work on 'R5-F1 Rust member lookup mistakes a generic parameter for a concrete type' at 00:26:19
+        - Defect class: A written type read outside its declaration's lexical scope can turn a generic parameter into a concrete package declaration.
+        - The sweep covered path heads, parameter and local annotations, standard-pointer contents, struct literals and patterns, call-site constructor qualifiers, return declarations, chained field declarations, and the impl-member index and self-type readers. Checked each against candidate collection, member lookup, current/base settlement, depth and both refs directions.
+        - The reusable file-local Rust boundary rules already distinguish associated items that share impl parameters from nested named items that cannot capture them. Rust name identity also equates raw and ordinary spellings. The regression coverage includes these boundaries.
+        - Historical type readers must look up declarations with their package's own import facts. Only the current use being traced can carry the current file's overlay into the base.
+        - The Rust decision uses existing lookup limits, with type facts stored only in the per-search file model. This lets the use, the declaration and the pinned base keep each scope independently without changing cached records.
+        - The sweep reproduced additional Rust raw-name, value namespace and pinned declaration gaps. Java and C# each needed the generic binding compared with the nearest nested type. Swift and C# needed escaped-name identity. Go and Scala needed scope handling for their distinct generic declaration shapes. Go, Swift and Scala needed value bindings kept out of a type annotation's lookup, which also resolved the Go and Swift stack overflows.
+        - Checked C++'s separate template limit. Its field-access path rejects references inside a template before looking up a receiver type. The other package adapters have no Rust-style constructor-result shortcut or blanket impl index.
+        - Focused nextest passed 166 library tests and 168 CLI refs tests. The named regressions and positive controls are recorded in the ledger.
+- work completed for 'R5-F1 Rust member lookup mistakes a generic parameter for a concrete type' at 00:48:18
+
+- starting the work on 'R5-F2 Rust impl evidence reuses a type summary in place of the written clause' at 00:48:38
+        - Defect class: Reconstructing individual relation sites from a declaration summary can replace the written clause, misidentify its owner or polarity, or omit it entirely.
+        - Swept every package relation resolver and collector. Rust is the only adapter that rediscovers detached clauses by matching a record summary. Swift extension summaries are attached from the concrete written base and retain each span. Java, C#, C++, Python, PHP, ECMAScript, and the occurrence-backed adapters use source spans for their declaration-level clauses.
+        - The consumer trace covers normalized occurrence and import names for both candidate filters, positive clause selection, lookup in both trees, current owner attribution, depth and span deduplication. It also covers JSON, JSONL, plain and styled reports, same-file and cross-file refs merging, callers exclusion, and symbol summaries.
+        - The additional sibling probes exercise an impl in a function block, a valid crate with an off-tree file, an unusable Cargo manifest, and same-file refs where an existing occurrence already owns the written span.
+        - The red regressions reproduced the repeated first trait spelling, missing renamed and block ownership, loss of relation kind under a pinned manifest limit, and same-file refs dropping arguments. The qualified off-tree fixture reproduced an owner miss in the first repair. A separate control checks an import-only path cannot acquire a same-file owner.
+        - Positive clauses are syntax facts sorted by trait token. The occurrence and import indexes select the candidate files, including block-only aliases. A positive trait token defers to its clause lookup. Current package lookup establishes a self type in the same file. The local lexical resolver can establish ownership when the module route is unavailable. Generic substitution and expansion of a Rust type alias remain limited.
+        - The ordinary relation sweep found that canonical names dropped arguments on same-file bindings. The Rust supertrait and TypeScript base fixtures both reproduced the loss. Report evidence now uses the authored text stored in the record. Same-file refs retains the existing row and includes the whole written expression at the terminal span.
+        - Candidate selection and Rust binding now use the same name identity. Raw path, alias, module and member fixtures reproduced the binding mismatch. The Unicode regression reproduced all three receiver misses before the repair.
+        - `cargo nextest run -p tree-hugger --test l1 -E 'test(/resolution_(rust|relations|relation_clauses)|blast_depth|symbols_relations/)'` passed 254 tests in 2.316 seconds.
+        - `cargo nextest run -p tree-hugger-cli --test symbols -E 'test(/refs::/)'` passed 170 tests in 2.548 seconds.
+        - `cargo nextest run -p tree-hugger-cli --test changed -E 'test(/blast_radius::.*(impl|clause|trait|rust)/)'` passed 7 tests in 0.456 seconds. `git diff --check` passed.
+- work completed for 'R5-F2 Rust impl evidence reuses a type summary in place of the written clause' at 01:05:49
+
+- starting final Linux verification after both findings at 01:06:45
+        - The first full Level 1 run stopped after 1,055 tests on a C++ assertion for the earlier canonical spelling. An isolated run reproduced it. The fixture writes `Shape` and the spec requires written evidence, so the expectation now checks that spelling, the binding and location, and the two independent alias cases. The isolated rerun passed in 0.213 seconds.
+
+### Completion Report
+
+- Cycle outcome **complete**. Elapsed duration `00:45:29`.
+- Parent findings — 2 total = 2 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed.
+- Instance and consumer rows — 46 verified, 44 fixed and 2 clean.
+- Open finding and child IDs — none.
+- R5-F1 honors the tested Rust type-parameter bindings and keeps pinned declaration facts for historical lookup. The sibling sweep repaired the recorded Java, C#, Go, Swift, and Scala type-binding cases. Competing imports at different nesting levels and conditional imports with a viable fallback still affect written-type lookup.
+- R5-F2 uses each authored positive impl header for trait text and span. The tested aliases and fallback cases assign local owners, and negative impls retain ordinary usage evidence. A competing import can still give an impl the wrong self-type owner. The shared relation collector preserves authored names in ordinary clauses, including the C++ namespace case.
+- Final Linux verification in the Tree Hugger area
+        - `just test` passed all 6,812 Level 1 tests for both findings. Zero skipped and zero at or above five seconds. The slowest test took 1.840 seconds. All 40 added test functions appeared in the passing results.
+        - `just lint` passed for `tree-hugger` and `tree-hugger-cli` after the final test correction.
+        - `just build` passed for both packages.
+        - `BISCUIT_TEST_REQUIRED_BACKENDS=tmux just test-l2` passed 37 recipe entries, with 12 proved tmux executions including the shared styled refs and blast-radius scenarios. The specific Rust impl cases ran in Level 1. WezTerm and Kitty entries used availability gates.
+        - `just check-tier-coverage tree-hugger` reported zero stranded tests.
+        - `git diff --check` passed.
+        - `md get` read back all requested review and log metadata. The reviewer's readiness judgment is `false`.
+- Changed files
+        - `.claude/skills/tree-hugger/cli-architecture.md`
+        - `tree-hugger/README.md`
+        - `tree-hugger/cli/src/refs.rs`
+        - `tree-hugger/cli/tests/changed/blast_radius.rs`
+        - `tree-hugger/cli/tests/symbols/refs.rs`
+        - `tree-hugger/docs/blast-radius.md`
+        - `tree-hugger/docs/references/hug-refs.md`
+        - `tree-hugger/docs/references/language-support.md`
+        - `tree-hugger/docs/type-relations/rust-impls.md`
+        - `tree-hugger/features/2026-11-26-blast-radius/log.md`
+        - `tree-hugger/features/2026-11-26-blast-radius/review-5.md`
+        - `tree-hugger/lib/src/file/tree_file.rs`
+        - `tree-hugger/lib/src/file/tree_file/relations.rs`
+        - `tree-hugger/lib/src/package/references/csharp.rs`
+        - `tree-hugger/lib/src/package/references/csharp/facts.rs`
+        - `tree-hugger/lib/src/package/references/go/facts.rs`
+        - `tree-hugger/lib/src/package/references/java.rs`
+        - `tree-hugger/lib/src/package/references/java/namespaces.rs`
+        - `tree-hugger/lib/src/package/references/resolver.rs`
+        - `tree-hugger/lib/src/package/references/rust.rs`
+        - `tree-hugger/lib/src/package/references/rust/facts.rs`
+        - `tree-hugger/lib/src/package/references/rust/lookup.rs`
+        - `tree-hugger/lib/src/package/references/rust/members.rs`
+        - `tree-hugger/lib/src/package/references/scala/facts.rs`
+        - `tree-hugger/lib/src/package/references/search.rs`
+        - `tree-hugger/lib/src/package/references/swift/facts.rs`
+        - `tree-hugger/lib/tests/l1/resolution_cpp.rs`
+        - `tree-hugger/lib/tests/l1/resolution_csharp.rs`
+        - `tree-hugger/lib/tests/l1/resolution_go.rs`
+        - `tree-hugger/lib/tests/l1/resolution_java.rs`
+        - `tree-hugger/lib/tests/l1/resolution_relation_clauses.rs`
+        - `tree-hugger/lib/tests/l1/resolution_rust_self_types.rs`
+        - `tree-hugger/lib/tests/l1/resolution_scala.rs`
+        - `tree-hugger/lib/tests/l1/resolution_swift.rs`
+
+### 2026-11-28 review 6 corrections
+
+The completion report generalized the verified type and owner fixes
+to all lexical scopes. The recorded Review 5 cases pass. In new
+scratch crates that compiled with `rustc`, an inner glob bound the
+type Rust used while `hug blast-radius --no-cache --depth 2 --json` and
+`hug refs` credited the outer named import. A gated import also supplied
+proof even though the unconditional fallback kept the edited crate
+working. A separate impl variant attributed the relation to a local
+type hidden by the inner glob. The completion statements now describe
+the cases their tests verify. [Review 6](review-6.md)
+
+The Level 2 entry previously attributed Rust impl evidence verification
+to the terminal run. I checked the two registered scenario bodies and
+reran the tmux recipe. It exercises the shared styled reports with
+TypeScript fixtures. The Level 1 CLI cases assert the specific Rust
+trait spellings and owners. [Terminal scenarios](../../cli/tests/level2_declarations.rs#L1014) ·
+[Rust CLI assertions](../../cli/tests/changed/blast_radius.rs#L1521)
+
+## Implementation of Review Findings #6
+
+> **started at:** 2026-11-28T01:21:44-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/home/build/wt/rusty-biscuit/feat-symbol-blast-radius/tree-hugger/features/2026-11-26-blast-radius/review-6.md'
+- this is iteration 6 of the review-to-implement cycle
+
+- review frontmatter records two high findings, recurrence for both, and no unresolved human rulings or blockers. `implemented` is false for this cycle
+- R6-F1 defect class: import candidates are ranked without preserving the scope and namespace that introduce each binding, so a hidden candidate can win or eliminate a proof.
+- R6-F2 defect class: candidate lookup discards a viable fallback before checking whether the binding that would hide it is conditional.
+- the scope and conditional proofs use captured source facts. No file-format reader changes are expected, so the input robustness matrix is inapplicable unless the sweep finds such a change.
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R6-F1 | Nested imports can attribute references to the wrong declaration | fixed | Rust ranks incoming bindings by scope and namespace, and Scala applies both lexical nesting and import precedence. Focused nextest passed 326 tests; the final area gates below verify the combined tree. |
+| R6-F1.1 | Rust inner named and wildcard imports each beat an outer named import | fixed | `r6_f1_rust_inner_glob_selects_every_written_receiver_and_impl_path` and its named counterpart require the inner proof and exclude the outer proof in all three cache modes. |
+| R6-F1.2 | Rust annotation, qualifier, constructor result, literal, pattern, field read/write and explicit standard pointer select the inner type | fixed | The same fixtures assert exact annotation, literal, pattern, read, write, qualified constructor, returned receiver and explicit standard pointer sites, with an occurrence cache hit. |
+| R6-F1.3 | Rust `self`, `Self::` and field lookup use the inner impl self type | fixed | Both Rust inner-import cases require `self.area`, `Self::area` and `self.x` on the inner declaration and exclude all three from the outer declaration. |
+| R6-F1.4 | Rust relation targets select the inner trait, and a cross-file self type leaves the clause ownerless | fixed | `r6_f1_rust_cross_file_impl_type_hidden_by_inner_glob_leaves_site_ownerless` proves the written inner trait and requires an empty owner for the external self type. |
+| R6-F1.5 | Incoming refs, callers and outgoing callees agree on target and ownership, and callers omit impl clauses | fixed | `r6_f1_rust_refs_agree_on_inner_imports_and_impl_ownership` asserts both incoming directions, no hidden method or trait row, an ownerless usage, and all three outgoing inner targets. |
+| R6-F1.6 | Pinned-base replacement rules out false dangling and prevents depth-two relay edges | fixed | `r6_f1_rust_replacement_excludes_removed_outer_members_and_their_depth_paths` requires empty removed-member and relay results with disabled, cold and warm caches. |
+| R6-F1.7 | Same-block named precedence, qualified paths and value-only import control pass, and type lookup skips a value-only local | fixed | `r6_f1_rust_type_namespace_skips_value_only_bindings_and_keeps_scope_controls` proves the correct type through same-scope named precedence, a qualified path, a value-only named import and a value-only local item. |
+| R6-F1.8 | Pinned return and field-chain facts preserve their declaration context, and unsupported block-local declarations stay limited | clean | Both `a_base_*_reads_its_own_import_after_the_caller_repoints_it` controls passed. `r6_f1_rust_block_local_type_keeps_its_unsupported_field_chain` requires `unmodeled_scope_rule`. |
+| R6-F1.9 | Scala closest equal-rank import wins for named/wildcard receivers, constructors and both reports | fixed | Scala named and wildcard L1 regressions prove the nearer equal-rank constructor, field and method. `r6_f1_scala_nested_imports_reach_incoming_and_outgoing_refs` pins the CLI caller and callee targets. |
+| R6-F1.9a | Review's proposed control proves an outer named import over a distinct inner wildcard | disputed | The cited Scala 3.4 name-scope rule does not authorize this proof. The Scala 3.4.3 compiler reports ambiguity when the outer named binding competes with a distinct inner wildcard in another scope. [Specification](https://www.scala-lang.org/files/archive/spec/3.4/02-identifiers-names-and-scopes.html) · [Compiler](https://github.com/scala/scala3/blob/3.4.3/compiler/src/dotty/tools/dotc/typer/Typer.scala#L211-L222) |
+| R6-F1.9b | Scala mixed precedence retains a limit for incomparable targets and proves a unique target after same-scope precedence, a nearer named import, or an inner wildcard miss | fixed | The mixed Scala cases require `ambiguous_binding` for distinct incomparable targets and exact proof for nearer named, same-scope named, and wildcard-miss controls. |
+| R6-F1.10 | Java and C# nested generics, Go and Swift file imports, C++ block using, ECMAScript module imports and Python lexical selection preserve existing proof limits | clean | Focused Java/C# nested type, Go/Swift value-parameter, ECMAScript local-shadowing, and Python aliases/shadowing tests passed. `r6_f1_cpp_block_using_limits_unqualified_lookup_only` requires the unmodeled unqualified result and the qualified proof. |
+| R6-F1.11 | Rust named and glob import path heads resolve in their authored block, including a closer alias that shadows a module alias | fixed | `r6_f1_rust_named_import_resolves_its_head_in_its_own_block` and the glob counterpart assert both routes against the selected inner field; the recursive-import test retains the qualified control. |
+| R6-F1.12 | Rust same-file evidence cannot grant a proven edge for a declaration hidden by an inner wildcard | clean | Compiler-valid scratch control produced no proven outer action or trait row and proved the inner action and trait. The outer same-file suggestions retained file-local confidence. |
+| R6-F1.13 | Rust namespace masks preserve the type side of a glob-imported tuple struct when its value side is shadowed | fixed | `r6_f1_rust_named_value_shadows_only_the_value_half_of_a_glob` requires the glob-imported type and the explicit value in both module and block scope. |
+| R6-F1.14 | A nearer Rust wildcard can hide an outer unmodeled block item, while a winning local type still reports the scope limit | fixed | The block-local type and inner glob tests prove the inner target when hidden, and keep `unmodeled_scope_rule` when the block-local declaration wins. |
+| R6-F1.15 | Rust bare value and Scala written type uses ignore same-spelled imports in the other namespace | fixed | Rust bare value and Scala inner term tests prove the intended value and retain the independently selected type. |
+| R6-F1.16 | Rust block globs follow aliased qualifiers without repeatedly resolving the same sibling routes | fixed | The 13-glob public regression passed in 0.134 s in the combined focused run. Independent scratch CLI runs at nine and thirteen globs each took 0.040 s and returned the exact call span and glob route. |
+| R6-F1.17 | Rust import qualifiers keep the expansion-time ambiguity of competing inner glob and outer names, while expressions use the nearer binding | fixed | The two sibling-glob qualifier tests prove the single module for named and wildcard imports. The competing-outer fixture limits the import and still proves the ordinary path. |
+| R6-F1.18 | Scala import qualifiers use an earlier lexical import ahead of a same-named definition from another file | fixed | The public Scala forwarding/qualifier fixture and independent `hug refs --no-cache` check require the imported object's action at lines 6 and 7, with no proof for the shadowed package object. |
+| R6-F1.19 | Scala export qualifiers and renamed forwarding candidate selection use the same scope as the authored export | fixed | The same public and scratch checks require the imported object's export and forwarded call, no wrong-package rows, and the correct separate `_root_` control. |
+| R6-F1.20 | Scope-aware Scala qualifier lookup does not repeatedly expand preceding wildcard aliases | clean | `r6_f1_scala_many_wildcards_keep_a_unique_lexical_qualifier` found the exact call and first-glob route across thirteen clauses in 0.241 s. |
+| R6-F2 | Conditional imports can hide a viable fallback and produce a false proof | fixed | Package and file-local lookup keep viable fallbacks until the winning binding is known. The final 143-case focused run, 239 sibling checks and area gates below verify the repair. |
+| R6-F2.1 | Gated Rust named and wildcard block imports cannot prove a target over a viable outer route, including every typed member shape | fixed | The nested gated named and wildcard tests require exact name-only constructor, methods, literal, pattern, reads and write on both candidate routes, with no proved row and an occurrence cache hit. |
+| R6-F2.2 | Gated same-scope named imports retain ungated glob alternatives in blocks and modules, and the reversed controls prove the ungated named route | fixed | Module and block gated-named tests require `conditional_declaration` with an ungated glob. Reversed module and block fixtures prove all expected outer sites and exclude the gated inner sites. |
+| R6-F2.3 | Gated Rust impl traits and self types preserve clause evidence, withhold target and ownership proof where routes compete, and keep an independent qualified trait proven | fixed | The typed import fixtures assert the complete authored clause and terminal, no proved gated trait or self members, an ownerless competing clause, and the independent qualified trait and local-owner controls. |
+| R6-F2.4 | Incoming refs, callers and outgoing callees withhold conditional proof consistently with blast radius | fixed | `r6_f2_rust_refs_withhold_gated_constructor_call_and_trait_routes` sets exact incoming, callers, and outgoing expectations, including no target annotation for the gated calls. |
+| R6-F2.5 | Pinned removal with a viable fallback stays non-dangling and yields no depth-two relay | fixed | The gated-glob removal and `r6_f2_rust_base_uncertainty_rules_out_a_dangling_field_when_current_lookup_misses` cases require direct conditional evidence, no dangling flags, and no relay. Disabled, cold and warm runs assert the expected facts and cache hits. |
+| R6-F2.6 | Conditional twins remain limited, and an unconditional named route and a lone conditional declaration retain existing policy | clean | `conditional_twins_stay_name_only`, the lone-gated control, and the two ungated-named precedence controls preserve the recorded policy. |
+| R6-F2.7 | Swift, C#, C++, Python, ECMAScript, Scala, Go and Java preserve their conditional-route safeguards or language limits | clean | The 239-case sibling run checks Swift/C# conditional imports, C++ using paths, Python named/wildcard imports, ECMAScript/Scala forwarding and Go build tags. Java imports have no analogous conditional source directive. |
+| R6-F2.8 | Rust qualified path steps, intermediate globs and re-export routes keep conditional status until shadowing is decided | fixed | `r6_f2_rust_qualified_named_and_glob_routes_keep_the_endpoint_condition` requires eight field sites per candidate with the conditional limit through both path forms. The same fixture covers a gated re-export alias. |
+| R6-F2.9 | Rust typed paths, constructor receivers and impl lookup preserve the conditional limit after candidate classification | fixed | `r6_f2_rust_a_conditional_constructor_return_keeps_its_coverage_reason` and the typed/impl consumer matrix require `conditional_declaration` through annotations, constructor qualifiers and return types, `self` and `Self::`. |
+| R6-F2.10 | Gated custom `Box` imports and gated `std` aliases cannot supply a wrapper-member proof when the standard wrapper is also viable | fixed | The gated `Box` and `std` cases withhold both field proofs. An independent CLI run confirmed no resolved rows. Absolute `::std`, `no_std` and `no_implicit_prelude` controls assert the expected target and exclude the other. |
+| R6-F2.11 | Duplicate paths to the same target preserve definite identity and prefer unconditional evidence | fixed | The same-identity test requires one proof and the ungated glob's span. Independent incoming refs returned exactly one call, with the glob on line 3 even though a gated named route reached the same declaration. |
+| R6-F2.12 | A gated block declaration with an outer fallback cannot leak a file-local proof into package reports | fixed | The CLI scoped-local regression checks refs, callers, and outgoing callees; the companion blast-radius fixture preserves the fallback candidate. `entry_from_extractor_revision_sixty_three_is_not_served_after_conditional_fallbacks_are_visible` verifies a usable old proof under the current key and refuses it under revision 63. |
+| R6-F2.13 | A conditional `let` cannot silently replace a viable earlier written receiver type | fixed | `r6_f2_rust_gated_typed_local_preserves_the_previous_binding` asserts the exact limited use for both receiver types and proof for same-type alternatives. |
+| R6-F2.14 | Conditional parameter alternatives cannot silently select the first written receiver type | fixed | `r6_f2_rust_gated_typed_parameter_does_not_hide_a_same_named_alternative` proves neither conflicting parameter target and requires the expected route when receiver types agree. |
+| R6-F2.15 | A conditional intermediate field cannot silently select the wrong downstream receiver type | fixed | `r6_f2_rust_gated_field_type_keeps_the_declared_chain_alternative` requires `conditional_declaration` for both differing types and a unique field for same-type alternatives. |
+| R6-F2.16 | Competing opaque block-local self types withhold impl ownership, while the unconditional local owner remains provable | fixed | `r6_f2_rust_competing_unmodeled_local_types_do_not_own_an_impl` asserts the qualified trait and exact ownerless gated clause, with an unconditional local owner control. |
+| R6-F2.17 | A gated alias cannot hide the known package-library binding in a binary crate | fixed | `r6_f2_rust_gated_qualifier_competes_with_the_implicit_package_library` requires the conditional limit for both candidates and the independent `::demo` proof. |
+
+### Progress
+
+- starting the work on 'R6-F1 nested import scope and namespace' at 01:22:35
+        - traced the scope input through Rust module and body facts, namespace masks, path heads, wrappers, written receiver binding sites, pinned field/return declarations, impl target and owner lookup, alias candidate selection, current/base settlement, and refs incoming/callers/callees. Scala's separate visibility ranges feed ordinary names, typed receivers, constructor use, and the same reports. The projected package facts are reconstructed from source, so they need no extractor revision.
+        - checked the matching Java and C# generic/nominal lookup, the Go and Swift file import tables, C++ block using limits, ECMAScript module imports, and Python lexical binding lookup. The focused sibling suite will exercise their existing contracts.
+        - Rust same-scope explicit imports stay ahead of globs in each namespace. Scala applies both precedence and the clause's actual enclosing scope when comparing imports.
+        - the sweep found a competing-scope route in a block import's own qualifier. The orchestrator reproduced both `use imported::Kid` and `use imported::*` with a module alias to the outer package and a block alias to the inner package. The compiler chose the block alias, while both package reports credited the outer type. This adds a path-head test and a cycle control.
+        - a compiler scratch check also verified that an inner glob hides an outer block-local struct. The local declaration should limit only the namespaces it occupies at the scope where it would win.
+        - the review's Scala mixed control conflicts with the cited Scala 3 shadowing rule. Scala's typer confirms that an outer explicit import and a distinct inner wildcard target are ambiguous, while same-scope named precedence and inner named over outer wildcard are valid. The repair preserves these distinctions and verifies the wildcard-miss fallback. [Scala 3 specification](https://www.scala-lang.org/files/archive/spec/3.4/02-identifiers-names-and-scopes.html) and [Scala 3.4.3 typer](https://github.com/scala/scala3/blob/3.4.3/compiler/src/dotty/tools/dotc/typer/Typer.scala#L211-L222)
+        - reproduced the inner-glob report failure with the new cache-mode public regression on the baseline. Reviewed module and block rank together: a tuple struct from a glob can occupy both Rust namespaces, so a named value must remove only its value namespace from that glob.
+        - reproduced another Scala sibling through the public report: an explicit inner import of a same-named function hid the outer class from a type annotation. Scala's type namespace ignores that term-only candidate, while the unqualified call still proves the inner function.
+        - the first block-qualifier implementation revisited active sibling globs for every requested name. A compiler-valid scratch case took 0.039 seconds with five globs, 0.066 seconds with seven, and 1.976 seconds with nine. The repair caches each import endpoint within a lookup and uses the active-path guard for its cycles. A new 13-glob test asserts the exact surviving proof and route.
+        - checked expansion-time and ordinary lookup separately. Rustc accepts a block import qualified by a module introduced through a sibling glob when there is no competing outer binding. If that glob's module would shadow a distinct outer module, Rustc reports E0659 for the import path. Both forms now have public regression cases. [Rust Reference](https://doc.rust-lang.org/reference/names/name-resolution.html#ambiguities)
+        - another forwarding reader used a root/package-only qualifier even when a Scala import supplied the nearer object. A scratch report credited the wrong package object's method at the export and its caller. The regression covers named imports through the same qualifier, the export clause, an aliased exposed name used by a caller, and an explicit root path as a control.
+        - the final focused nextest filter across the library and CLI passed all 326 selected checks in 1.867 seconds. Both cache-mode Rust fixtures verified an occurrence cache hit after checking the expected report facts on each pass. The 13-glob Rust case ran in 0.134 seconds and the 13-wildcard Scala case in 0.241 seconds in that run.
+        - Scala forwarding kept the direct `_root_` route and resolved the nearer object for the authored import, export and aliased caller. The package-level check asserted the expected evidence sites for both declarations, with no edges to the hidden target. The resolver and test diff passed `git diff --check`.
+- work completed for 'R6-F1 nested import scope and namespace' at 01:42:57
+- starting the work on 'R6-F2 conditional import fallback' at 01:42:57
+        - swept Rust's explicit and wildcard ranks at block and module scope, block-item condition capture, expansion-time path heads, qualified path steps, glob endpoints, written receiver and return types, pointer wrappers, impl ownership and member indexing, alias candidate selection, and current/base report settlement before changing the resolver. The same proof reaches incoming refs, callers, and outgoing callee annotations.
+        - the orchestrator reproduced two standard pointer alternatives in compiler-valid scratch crates, one with a gated local `Box` and one with a gated `std` alias. The reports proved a field of the gated custom type and missed the standard pointer's receiver field.
+        - the baseline focused regressions reproduced a lost module qualifier condition, a gated route supplying the wrong same-identity evidence, the wrong constructor-return coverage reason, and a dangling field whose current lookup missed and whose pinned base lookup had a competing route. The repaired candidate classifier uses the ungated route to a shared identity and returns `conditional_declaration` for distinct alternatives.
+        - changed the file-local occurrence lookup to check the candidate's gated declaration or import before granting scoped confidence. A focused CLI regression reproduced a false scoped call to a disabled local function. The repaired test checks incoming references, callers, outgoing callees and a genuinely lone conditional local. The extracted confidence change advances the revision from 63 to 64, and a stale-cache test seeds the old false proof under its old key.
+        - independently reproduced gate-blind choices for a written `let` type, a parameter, and a field in a receiver chain. The public tests compare exact name-only member sites on both candidate types and a positive case where all candidate receiver types agree.
+        - a scratch binary linked successfully against its package library but the resolver reported a disabled module's same-named action after a gated alias hid that library name. A separate valid scratch crate assigned a qualified-trait clause to one of two opaque block-local self types. Those reports now use the same conditional fallback decision as typed members, with fully qualified independent-route controls.
+        - verified the standard `Box` and `std` alternatives, with independent `::std` and `::demo` controls. The same gated custom types still prove their written fields with `no_std` or module-level `no_implicit_prelude`, where the standard fallback is absent.
+        - the sibling sweep confirmed Swift and C# guard conditional import hits, C++ guards both using forms, Python checks named and wildcard bindings, and ECMAScript and Scala guard recorded forwarding before following it. Go constrains declarations by file, and Java import statements have no conditional source directive. The corresponding combined library filter passed all 239 checks in 1.364 seconds.
+        - the final Rust, R6 and cache/golden filter passed all 143 checks in 1.541 seconds, including warm occurrence hits, independently expected current and base results, exact false-edge exclusions, and a revision 63 stale proof that is served by the current-key control and refused under its old key. The slowest selected test took 1.046 seconds. `git diff --check` passed.
+- work completed for 'R6-F2 conditional import fallback' at 02:00:57
+
+### Completion Report
+
+- **Status** complete. Elapsed duration 42 min 55 s. Completion recorded at 02:04:38 local time.
+- **Parent findings** 2 total = 2 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed.
+- **Instance rows** 39 total = 32 fixed + 6 clean + 1 disputed. The disputed item is `R6-F1.9a`. The Scala 3 language rule and compiler treat distinct bindings from an outer named import and an inner wildcard as ambiguous. The independent fallback and precedence controls are verified in `R6-F1.9b`. [Scala 3.4 specification](https://www.scala-lang.org/files/archive/spec/3.4/02-identifiers-names-and-scopes.html) · [Compiler](https://github.com/scala/scala3/blob/3.4.3/compiler/src/dotty/tools/dotc/typer/Typer.scala#L211-L222)
+- **Verified repairs**
+        - `R6-F1` resolves Rust imports in lexical and namespace order, keeps expansion-time qualifier ambiguities, and resolves Scala imports and exports at their authored scope. Both reports select the same declarations in the nested-import fixtures, where the hidden import produces no dangling or depth-two evidence. Scope-aware qualifier traversal uses bounded memoization. The independent Rust scratch case retained the exact glob route at thirteen globs in 0.040 s.
+        - `R6-F2` carries conditional routes through import and receiver lookup, preserves independent qualification and proofs to one known declaration, and withholds proof for the tested competing impl and receiver bindings. The gated package-defined `Box` and `std` controls pass. Competing external types can still collapse to one placeholder identity. Both current and pinned-base checks in the repair fixtures exclude false dangling and relay rows. Revision 64 prevents reuse of the old scoped occurrence proof.
+- **Changes in this iteration**
+        - Rust resolution and scope facts for `R6-F1` and `R6-F2`: `tree-hugger/lib/src/package/references/rust.rs`, `tree-hugger/lib/src/package/references/rust/crates.rs`, `tree-hugger/lib/src/package/references/rust/facts.rs`, `tree-hugger/lib/src/package/references/rust/lookup.rs`, and `tree-hugger/lib/src/package/references/rust/members.rs`.
+        - Scala scope and import/export qualifiers for `R6-F1`: `tree-hugger/lib/src/package/references/scala.rs` and `tree-hugger/lib/src/package/references/scala/facts.rs`.
+        - File-local Rust evidence and cache identity for `R6-F2`: `tree-hugger/lib/src/analysis/occurrences.rs`, `tree-hugger/lib/src/analysis/scope/mod.rs`, `tree-hugger/lib/src/file/extract/attributes.rs`, and `tree-hugger/lib/src/file/mod.rs`.
+        - Regressions for both findings: `tree-hugger/lib/tests/l1/resolution_cpp.rs`, `tree-hugger/lib/tests/l1/resolution_rust_self_types.rs`, `tree-hugger/lib/tests/l1/resolution_scala.rs`, and `tree-hugger/cli/tests/symbols/refs.rs`. Cache regressions and provenance updates for `R6-F2`: `tree-hugger/lib/tests/l1/symbols_cache.rs`, `tree-hugger/cli/tests/symbols/cache_upgrade.rs`, `tree-hugger/cli/tests/fixtures/golden/symbols.json`, and `tree-hugger/cli/tests/fixtures/golden/symbols.jsonl`.
+        - User and agent guidance: `tree-hugger/README.md`, `tree-hugger/docs/blast-radius.md`, `tree-hugger/docs/references/hug-refs.md`, `tree-hugger/docs/references/language-support.md`, `tree-hugger/docs/type-relations/rust-impls.md`, `.claude/skills/tree-hugger/cli-architecture.md`, and `.claude/skills/tree-hugger/testing.md`.
+        - Review-cycle records: `log.md` and `review-6.md`.
+- **Final verification on Linux**
+        - `just test` in `tree-hugger/` passed 6,865 Level 1 tests, with zero skipped and none at or above 5.0 s. It selected 52 R6-named tests. The slowest test took 2.774 s. Both findings' public assertions, relevant sibling controls, and cache and report-compatibility checks passed.
+        - `just lint` in `tree-hugger/` passed for `tree-hugger` and `tree-hugger-cli`.
+        - `BISCUIT_TEST_REQUIRED_BACKENDS=tmux just test-l2` in `tree-hugger/` passed 37 nextest entries, including 12 proved tmux executions. The shared styled blast-radius and refs views were exercised in tmux. The WezTerm and Kitty entries completed their availability gates. The Rust-specific report proof is covered in Level 1.
+        - `just check-tier-coverage tree-hugger` at the repository root found zero stranded tests. `git diff --check` passed.
+        - The modified lookup decisions use source syntax and platform-independent scope rules. The Linux run covered both affected packages.
+
+### 2026-11-28 review 7 correction
+
+The completion summary generalized from the import-scope and package-defined
+pointer fixtures to all hidden declarations and competing receiver types.
+Those fixtures pass. Two additional scratch crates compiled by `rustc`
+showed the remaining cases. Removing `Old::area` made
+`hug blast-radius --json --no-cache --depth 2 area` give a dangling row to
+an `if let` body whose `value` already belonged to `New`, then follow its
+caller. Gating `use std::ops::Range as Box` left two external possibilities,
+but `hug blast-radius --json --no-cache start` still proved the enclosed
+field for the unqualified `Box`. The completion summary now scopes its
+claims to the verified repairs. [Review 7](review-7.md)
+
+
+## Implementation of Review Findings #7
+
+> **started at:** 2026-11-28T02:16:50-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/home/build/wt/rusty-biscuit/feat-symbol-blast-radius/tree-hugger/features/2026-11-26-blast-radius/review-7.md'
+- this is iteration 7 of the review-to-implement cycle
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R7-F1 | Receiver lookup applies local bindings outside their scope | pending | |
+| R7-F1.1 | Rust typed, literal and constructor local initializers. Resolve the read and call in the initializer to `Old`. Keep the literal's field label and the following accesses on `New`. | pending | |
+| R7-F1.2 | Rust refutable bindings in `let … else`, conditions, and `for`. Resolve all the pre-binding sites and failure-arm reads to the written parameter type. Keep the newly bound pattern value limited when its type is unwritten. | pending | |
+| R7-F1.3 | Rust successful pattern scopes and match control. Keep the successful body uses limited, since the pattern introduces a new value without a written type. Preserve the match control. | pending | |
+| R7-F1.4 | Rust bare macro arguments and file-local lexical evidence. Both macro arguments refer to the imported function. Preserve the existing boundaries in ordinary lexical occurrences. [File-local Rust scope](../../lib/src/analysis/scope/rust.rs#L142) | pending | |
+| R7-F1.5 | Swift loop and optional-binding scopes. Keep the written parameter visible in the sequence expression, the binding initializers and the failure arms. [Swift receiver scope](../../lib/src/package/references/swift/facts.rs#L341) | pending | |
+| R7-F1.6 | Scala generator source and body. Keep the source calls on `Point`. Keep the generator's unwritten receiver limited in either body. [Scala receiver scope](../../lib/src/package/references/scala/facts.rs#L379) | pending | |
+| R7-F1.7 | Java enhanced `for` and C# `foreach`. Resolve the sequence call through the field's `Old` type and the body read through the `New` iteration variable. [Java scope collector](../../lib/src/package/references/java/facts.rs#L180) · [C# scope collector](../../lib/src/package/references/csharp/facts.rs#L383) · [Java language specification](https://docs.oracle.com/javase/specs/jls/se21/html/jls-6.html#jls-6.3) · [C# language specification](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/statements#1395-the-foreach-statement) | pending | |
+| R7-F1.8 | Java adjacent declarators and resource declarations. Start each ordinary binding at its own declarator. End resource-variable visibility at the end of the try body. Both calls here are through the `Old` field. | pending | |
+| R7-F1.9 | C# pattern in a nested block. Keep the successful pattern proof inside its block. The use outside that block refers to the field. | pending | |
+| R7-F1.10 | C++ range statement and Go range control. C++ should use the outer `Old` parameter for the sequence. Retain the Go behavior. [Native scope lookup](../../lib/src/package/references/c.rs#L765) · [Go range lookup](../../lib/src/package/references/go/facts.rs#L439) | pending | |
+| R7-F1.11 | Incoming refs, callers, outgoing callees and same-file proof. Each method gets exactly its own site. Both outgoing targets and both blast-radius tiers agree with the binding at each use. | pending | |
+| R7-F1.12 | Base lookup, dangling classification, depth and cache. All these pattern-body uses are limited. No dangling flag or second-hop row follows them. The cache modes agree on the corrected result. | pending | |
+| R7-F1.13 | Other lexical readers. Preserve those controls and scope contracts. [ECMAScript package lookup](../../lib/src/package/references/ecma.rs) · [Python package lookup](../../lib/src/package/references/python.rs) | pending | |
+| R7-F1.14 | Rust let chains, typed closures, and non-capturing items. Prior successful binders shadow later conditions, typed closure parameters supply their written type, and untyped parameters and item boundaries restrict the lookup. | pending | |
+| R7-F1.15 | Swift multiple conditions, loop where clauses, conditional cases, and comma-separated locals. Preserve the outer binding in each initializer and failure arm. Apply new evidence only to subsequent successful conditions, body, or declarators. | pending | |
+| R7-F1.16 | Scala generator chains, guards, and value enumerators. Bind each pattern after its own right-hand side, through later enumerators and the body. A guard or right-hand side contributes no pattern binding. | pending | |
+| R7-F1.17 | C# foreach deconstruction and switch/catch/loop pattern scopes. Keep declaration evidence in its declaration space, giving each disjoint arm its own bindings. | pending | |
+| R7-F1.18 | C++ if/switch/while condition declarations and range-loop initializers. Keep the written initializer binding throughout the control statement and inside the range source when it precedes the range declaration. | pending | |
+| R7-F1.19 | Go grouped declarations, short redeclarations, type-switch guards, and select receives. Apply each binding at its spec or clause boundary and preserve existing variables on assignment. | pending | |
+| R7-F1.20 | Java pattern flow and case scopes. Keep actual pattern uses limited and preserve written outer field evidence where a pattern is out of scope. | pending | |
+| R7-F2 | Rust pointer lookup credits members to the wrapped type without proof | pending | |
+| R7-F2.1 | Rust written parameter and reference types, field reads and writes. Give no proof to `Old::start` for range storage. Preserve the standard box field proof. | pending | |
+| R7-F2.2 | Rust qualified re-export, typed local and declared intermediate field. Preserve the external or limited type through the re-export, local annotation and field chain. Withhold the two wrong field proofs. | pending | |
+| R7-F2.3 | Rust conditional external alias versus standard fallback. Keep the unqualified type limited while the two external routes compete. Preserve the absolute standard path and the package-defined controls. [Rust candidate identity](../../lib/src/package/references/rust.rs#L246) · [Standard fallback](../../lib/src/package/references/rust/lookup.rs#L427) | pending | |
+| R7-F2.4 | Rust call on a foreign wrapper, incoming refs, callers and callees. No report proves `Old::get_mut` at this site. Keep an appropriate coverage limit if the external receiver prevents a positive proof. | pending | |
+| R7-F2.5 | Rust earlier methods on genuine wrappers. Apply member lookup at the wrapper before crediting the enclosed method. Withhold proof where an earlier candidate can supply the call. Preserve the field and direct-method controls. | pending | |
+| R7-F2.6 | Pinned base, dangling and depth. No dangling flag or depth-two edge follows the foreign call. | pending | |
+| R7-F2.7 | Other pointer readers and Rust field-literal controls. Preserve the direct spelling, package control and built-in pointer rules. [Rust field forms](../../lib/src/package/references/rust/members.rs#L533) · [Go type forms](../../lib/src/package/references/go.rs#L431) · [C and C++ receiver forms](../../lib/src/package/references/c.rs#L668) | pending | |
+| R7-F2.8 | Rust built-in references and explicit dereference. Keep the reference layer when deciding the implicit call. Preserve the explicit dereference and ordinary field controls. | pending | |
+
+### Implementation Progress
+
+- Both findings have authority in the spec’s Member access and Dependents sections. The review requests no human ruling and identifies no blocker. The input robustness matrix does not apply because these repairs change source-language lookup without introducing or changing a configuration or stored-data loader.
+- starting the work on 'R7-F1 — Receiver lookup applies local bindings outside their scope' at 02:17:31
+        - Defect class: receiver evidence is applied at a source position where the language has yet to introduce the binding, has already ended its scope, or has introduced a shadowing binding.
+        - The scope sweep followed Rust local and macro lookup, Swift and Scala receiver lookup, Java and C# lexical facts and member fallback, C/C++ declarators, Go statement and clause bindings, the ECMAScript and Python occurrence gates, and PHP, Perl, Lua, and shell resolver contracts. It followed resolved and limited decisions through current and pinned-base lookup, dependent expansion, and all three refs projections.
+        - Scratch CLI reproductions before repair confirmed missing Rust typed-closure proof and false let-chain proof, missing Swift later-declarator proof, false C# switch-arm proof, missing Java failure-arm and C++ condition-body proof, and missing Go grouped and receive proof. The AST fixtures also expose the initializer, clause, and body positions for the new rows.
