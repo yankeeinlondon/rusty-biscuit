@@ -18970,7 +18970,7 @@ index 9ae858f6816029a9992897027f459f053689452f..00000000000000000000000000000000
 -`plan_schema_version` is unreadable, or names no generation from 7 to 11,
 -misses as `scope-schema`.
 diff --git a/evidence-client/docs/storage.md b/evidence-client/docs/storage.md
-index 6150df0936a27b8fc0dc53ffad2bd04a17829181..6ab811da1d2cf5517a10ab46b79c60ed2712b843 100644
+index 6150df0936a27b8fc0dc53ffad2bd04a17829181..80b7f7577d331533ec661ab019f1318c30cd0426 100644
 --- a/evidence-client/docs/storage.md
 +++ b/evidence-client/docs/storage.md
 @@ -330,6 +330,105 @@ serves every citation).
@@ -19079,6 +19079,29 @@ index 6150df0936a27b8fc0dc53ffad2bd04a17829181..6ab811da1d2cf5517a10ab46b79c60ed
  ## Reading with limits
  
  `ObjectStore::get(key, limit)` returns a streamed `ObjectBody`. Read it
+@@ -442,7 +541,7 @@ The `l1` suite has two fakes under `lib/tests/l1/common/`:
+ - `memory::MemoryStore` keeps R2's conditional-write semantics in memory.
+   A hook runs before a matching call, may change objects (another writer
+   winning a race, a sweep deleting a blob), and may fail the call or perform
+-  it and lose its response. `append.rs` scripts every race this way.
++  it and lose its response. `append_protocol.rs` scripts every race this way.
+ - `s3_fake::S3Fake` is a loopback HTTP server that records every request
+   and answers from a script. `transport.rs` uses it to assert what the real
+   adapter sends: the conditional headers, path-style URLs, the signing
+diff --git a/evidence-client/lib/Cargo.toml b/evidence-client/lib/Cargo.toml
+index dc8e5baf1ce87187a365f2179c163105b811fe30..31c1e22b3d3732f2e27d53447ad6f10db3f9edc4 100644
+--- a/evidence-client/lib/Cargo.toml
++++ b/evidence-client/lib/Cargo.toml
+@@ -68,7 +68,8 @@ tokio = { version = "1", default-features = false, features = ["time"] }
+ unicode-general-category = "1.1"
+ 
+ [features]
+-# `PendingStore::open_unflushed`, for this package's own tests only.
++# `PendingStore::open_unflushed` and `open_unrecoverable`, for this package's
++# own tests only.
+ test-fixtures = []
+ 
+ [dev-dependencies]
 diff --git a/evidence-client/lib/src/anchors.rs b/evidence-client/lib/src/anchors.rs
 index 7a6c9031c94e34ba1c1f45c0b300a49c43597585..02e8c3628fe6219a394bfd9daee44d8af480e419 100644
 --- a/evidence-client/lib/src/anchors.rs
@@ -19315,6 +19338,41 @@ index 79eb99c94ea5bc5ed22e5b226cda33b6c689d26d..8490b8d4fe5764cfe8712cae896244e6
      // `anchors certify --run-id … --attempt …`'s `outcome.json`, which this
      // client writes and the ingestion workflow reads.
      Generation {
+diff --git a/evidence-client/lib/src/contracts/cell_record.rs b/evidence-client/lib/src/contracts/cell_record.rs
+index c4b959a3885627559c53737812ca622fa2acfe48..fe7b7136fbc50b08fd08622ea71f0e8577f36e63 100644
+--- a/evidence-client/lib/src/contracts/cell_record.rs
++++ b/evidence-client/lib/src/contracts/cell_record.rs
+@@ -74,6 +74,19 @@ impl CollectionGroup {
+     pub fn from_original(original: &[u8], retained: &[&str]) -> Result<Self, DocumentError> {
+         let parsed = super::parse::parse_collection(original, COLLECTION_SIZE_LIMIT)
+             .map_err(DocumentError::Invalid)?;
++        Self::from_parsed(&parsed, biscuit_hash::sha256_hash_bytes(original), original.len() as u64, retained)
++    }
++
++    /// [`Self::from_original`] over a collection the caller has already
++    /// parsed: `parsed` must be the parse of the original bytes whose SHA-256
++    /// and length are given. A record of every cell of one collection then
++    /// parses and hashes the original once, not once per record.
++    pub(crate) fn from_parsed(
++        parsed: &ParsedCollection,
++        original_sha256: String,
++        original_bytes: u64,
++        retained: &[&str],
++    ) -> Result<Self, DocumentError> {
+         if let Some(missing) = retained
+             .iter()
+             .find(|id| !parsed.observation_ids().any(|found| found == **id))
+@@ -92,8 +105,8 @@ impl CollectionGroup {
+             .collect();
+         Self::assemble(
+             parsed.collection_id().to_owned(),
+-            biscuit_hash::sha256_hash_bytes(original),
+-            original.len() as u64,
++            original_sha256,
++            original_bytes,
+             [parsed.environment(), parsed.head(), parsed.tree()],
+             observations
+                 .iter()
 diff --git a/evidence-client/lib/src/contracts/document.rs b/evidence-client/lib/src/contracts/document.rs
 index d1a38e4535d60fbf30793b827a1caf2d3620d5ee..ea8010e36c23396950d7633896a1258f55283a62 100644
 --- a/evidence-client/lib/src/contracts/document.rs
@@ -20450,6 +20508,126 @@ index ed21ea60fe3ed0d178fa80857e2396ed367a2132..5ac37b098ef42f581566fc492aff89f0
  //! (`crate::config::check_private`), so a file on a WSL drvfs volume, or an
  //! existing journal others can read, is refused; a secret file this client
  //! just created is removed when refused.
+diff --git a/evidence-client/lib/src/pending.rs b/evidence-client/lib/src/pending.rs
+index 8528ff03644e3f6a0eada0670fe7fb6e8f8ae8d2..4c3bdde76fd1f851eefbdb0105d90598099366da 100644
+--- a/evidence-client/lib/src/pending.rs
++++ b/evidence-client/lib/src/pending.rs
+@@ -196,6 +196,8 @@ pub struct PendingStore {
+     directory: PathBuf,
+     segment: String,
+     flush: bool,
++    /// Whether a publish records each target's acknowledgment on disk.
++    acknowledge: bool,
+ }
+ 
+ impl PendingStore {
+@@ -208,7 +210,7 @@ impl PendingStore {
+     /// `InvalidInput` for a relative `evidence_dir`; `Unavailable` when the
+     /// directory cannot be created or read.
+     pub fn open(evidence_dir: &Path, context: &RepositoryContext) -> Result<Self, EvidenceError> {
+-        Self::open_with(evidence_dir, context, true)
++        Self::open_with(evidence_dir, context, true, true)
+     }
+ 
+     /// [`PendingStore::open`] without flushes to stable storage. A test that
+@@ -220,10 +222,30 @@ impl PendingStore {
+     /// As [`PendingStore::open`].
+     #[cfg(feature = "test-fixtures")]
+     pub fn open_unflushed(evidence_dir: &Path, context: &RepositoryContext) -> Result<Self, EvidenceError> {
+-        Self::open_with(evidence_dir, context, false)
++        Self::open_with(evidence_dir, context, false, true)
+     }
+ 
+-    fn open_with(evidence_dir: &Path, context: &RepositoryContext, flush: bool) -> Result<Self, EvidenceError> {
++    /// [`PendingStore::open_unflushed`] that also records no acknowledgment
++    /// on disk: a publish reports each target's receipt only in its result,
++    /// so a bundle it retains republishes every target next time. For a test
++    /// whose subject is what an uninterrupted import or publish writes to the
++    /// bucket, not staging's crash recovery: each recorded acknowledgment is
++    /// a new file, which a Windows host with real-time scanning inspects.
++    ///
++    /// # Errors
++    ///
++    /// As [`PendingStore::open`].
++    #[cfg(feature = "test-fixtures")]
++    pub fn open_unrecoverable(evidence_dir: &Path, context: &RepositoryContext) -> Result<Self, EvidenceError> {
++        Self::open_with(evidence_dir, context, false, false)
++    }
++
++    fn open_with(
++        evidence_dir: &Path,
++        context: &RepositoryContext,
++        flush: bool,
++        acknowledge: bool,
++    ) -> Result<Self, EvidenceError> {
+         if !evidence_dir.is_absolute() {
+             return Err(EvidenceError::InvalidInput(format!(
+                 "the evidence directory {} is not absolute",
+@@ -232,7 +254,7 @@ impl PendingStore {
+         }
+         let directory = evidence_dir.join(PENDING_DIRECTORY).join(encode_segment(&context.segment)?);
+         fs::create_dir_all(&directory).map_err(|error| disk(&directory, error))?;
+-        let store = Self { directory, segment: context.segment.clone(), flush };
++        let store = Self { directory, segment: context.segment.clone(), flush, acknowledge };
+         store.clean()?;
+         Ok(store)
+     }
+@@ -338,6 +360,7 @@ impl PendingStore {
+             lock: self.directory.join(format!("{id}.lock")),
+             manifest: None,
+             flush: self.flush,
++            acknowledge: self.acknowledge,
+         }
+     }
+ 
+@@ -408,12 +431,12 @@ impl PendingStore {
+         })();
+         let renamed = written.and_then(|()| fs::rename(&staging, &handle.directory));
+         let result = match renamed {
+-            Ok(()) => sync_dir(self.flush, &self.directory).map_err(|error| disk(&self.directory, error)),
++            Ok(()) => sync_dir(self.flush, &self.directory).map(|()| true).map_err(|error| disk(&self.directory, error)),
+             Err(error) => {
+                 let _ = fs::remove_dir_all(&staging);
+                 // Another writer may have staged the same bundle first.
+                 if handle.directory.exists() {
+-                    Ok(())
++                    Ok(false)
+                 } else {
+                     Err(disk(&staging, error))
+                 }
+@@ -421,7 +444,12 @@ impl PendingStore {
+         };
+         drop(held);
+         let _ = fs::remove_file(&staging_lock);
+-        result?;
++        // The bytes this call renamed into place are the ones verified above,
++        // and every publication rereads and reverifies them under the lock;
++        // only another writer's bundle is read back here.
++        if result? {
++            return Ok(PendingBundle { manifest: Some(manifest), ..handle });
++        }
+         match self.existing(&handle, &text)? {
+             Some(bundle) => Ok(bundle),
+             None => Err(disk(&handle.directory, io::Error::other("the staged bundle vanished"))),
+@@ -529,6 +557,7 @@ pub struct PendingBundle {
+     lock: PathBuf,
+     manifest: Option<PendingManifest>,
+     flush: bool,
++    acknowledge: bool,
+ }
+ 
+ impl PendingBundle {
+@@ -786,7 +815,9 @@ pub(crate) async fn publish(
+                         revision: receipt.revision.0.clone(),
+                         etag: receipt.etag.0.clone(),
+                     });
+-                    bundle.write_acknowledgments(&acknowledgments)?;
++                    if bundle.acknowledge {
++                        bundle.write_acknowledgments(&acknowledgments)?;
++                    }
+                     TargetState::Appended(receipt)
+                 }
+                 Err(error) => TargetState::Failed(error),
 diff --git a/evidence-client/lib/src/plan_contract.rs b/evidence-client/lib/src/plan_contract.rs
 index e7c0faf44db96c6952147ca4d0d45e503b29d7b5..94aa9fe16b0234f03d2501ef26752e2ea41c76c1 100644
 --- a/evidence-client/lib/src/plan_contract.rs
@@ -22499,6 +22677,60 @@ index 02c580e05035510c8ec16d4b138b6430b0d3a217..977716d5b8d3a4e699980b408ca4ea36
  /// none of its counts, so test counts never read as a check measurement.
  fn check_evidence(cell: &CellKey, l1: &AcceptedEvidence) -> Object {
      let mut evidence = Object::new();
+diff --git a/evidence-client/lib/src/recording.rs b/evidence-client/lib/src/recording.rs
+index b678b119c9466bea93b8f51546feb7145e8ce707..4e968d8da9b042b9377b2abdefd0a18b3165c2cb 100644
+--- a/evidence-client/lib/src/recording.rs
++++ b/evidence-client/lib/src/recording.rs
+@@ -344,6 +344,7 @@ pub(crate) struct CollectionRecords<'a> {
+     pub(crate) scope: &'a Scope,
+     /// The original collection bytes.
+     pub(crate) collection: &'a [u8],
++    /// The parse of `collection`; records are built from it.
+     pub(crate) parsed: &'a ParsedCollection,
+     /// Every attachment of each observation, by observation ID.
+     pub(crate) attachments: &'a BTreeMap<&'a str, Vec<Attachment>>,
+@@ -360,6 +361,7 @@ impl CollectionRecords<'_> {
+     ) -> Result<(Vec<BundleTarget>, Vec<Vec<u8>>), EvidenceError> {
+         let mut targets = Vec::new();
+         let mut records = Vec::new();
++        let original_sha256 = biscuit_hash::sha256_hash_bytes(self.collection);
+         for (cell, observations) in by_cell {
+             for inputs in descriptors.get(cell).map_or(&[][..], Vec::as_slice) {
+                 let keyed: Vec<&Observation> = match inputs {
+@@ -383,7 +385,7 @@ impl CollectionRecords<'_> {
+                 let inputs_text = inputs.segments()?.join("/");
+                 let place = format!("the record of {}/{}/{} at {inputs_text}", cell.package, cell.environment, cell.gate);
+                 let ids: Vec<&str> = retained.iter().map(String::as_str).collect();
+-                let group = CollectionGroup::from_original(self.collection, &ids)
++                let group = CollectionGroup::from_parsed(self.parsed, original_sha256.clone(), self.collection.len() as u64, &ids)
+                     .map_err(|error| error.into_input_error(&place))?;
+                 let cited = ids.iter().flat_map(|id| self.attachments[id].iter().cloned()).collect();
+                 let header = CellRecordHeader {
+@@ -412,8 +414,9 @@ pub(crate) fn bundle_manifest(
+     texts: Vec<Vec<u8>>,
+     blobs: impl IntoIterator<Item = (String, Vec<u8>)>,
+ ) -> (PendingManifest, Vec<Vec<u8>>) {
++    let collection = MemberRef::of(records.collection);
+     let mut members: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+-    members.insert(biscuit_hash::sha256_hash_bytes(records.collection), records.collection.to_vec());
++    members.insert(collection.sha256.clone(), records.collection.to_vec());
+     for (digest, bytes) in blobs {
+         members.insert(digest, bytes);
+     }
+@@ -426,9 +429,11 @@ pub(crate) fn bundle_manifest(
+         repository_id: records.context.repository_id,
+         scope: scope_text(records.scope),
+         source: source.clone(),
+-        collection: MemberRef::of(records.collection),
++        collection,
+         targets,
+-        members: members.values().map(|bytes| MemberRef::of(bytes)).collect(),
++        // Each key is already its member's digest (every caller computed it
++        // from the bytes), and staging rehashes every member against it.
++        members: members.iter().map(|(sha256, bytes)| MemberRef { sha256: sha256.clone(), bytes: bytes.len() as u64 }).collect(),
+     };
+     (manifest, members.into_values().collect())
+ }
 diff --git a/evidence-client/lib/src/recording/capture/checkout.rs b/evidence-client/lib/src/recording/capture/checkout.rs
 index 8d71d6ec3f09b3be31d2ce0665fcfbeabf6dfc47..11742eabe72f3ca044a8e98727d40307800d16fb 100644
 --- a/evidence-client/lib/src/recording/capture/checkout.rs
@@ -24200,58 +24432,1787 @@ index 2dee272616d9ac45d37a71827bda0612c3ee98d5..680594915c040e0df5492100a1b18fc2
 +    }
 +    Ok(Some(marker))
 +}
+diff --git a/evidence-client/lib/tests/l1/append.rs b/evidence-client/lib/tests/l1/append.rs
+deleted file mode 100644
+index 3aee7123aa5792a32cb6dde08397e450b5f1f310..0000000000000000000000000000000000000000
+--- a/evidence-client/lib/tests/l1/append.rs
++++ /dev/null
+@@ -1,851 +0,0 @@
+-//! L1: the append protocol over the conditional in-memory store.
+-//!
+-//! Interleavings (another writer winning the index race, a lost response, a
+-//! blob deleted after the index write) are scripted with `MemoryStore`
+-//! hooks, so every race is deterministic. Records are built through the
+-//! public contracts, as a producer would build them.
+-
+-use std::collections::BTreeMap;
+-use std::sync::{Arc, Mutex};
+-use std::sync::atomic::{AtomicU64, Ordering};
+-use std::time::{Duration, SystemTime};
+-
+-use async_trait::async_trait;
+-use bytes::Bytes;
+-use evidence_client::canonical::{load_strict, observation_identity};
+-use evidence_client::contracts::{
+-    Attachment, Availability, BlobRef, CellIndex, CellRecord, CellRecordHeader, CollectionGroup, Document,
+-    RECORD_SIZE_LIMIT, ReferenceKind, blob_key,
+-};
+-use evidence_client::git_inputs::ObjectId;
+-use evidence_client::keys::{InputDescriptor, Keys};
+-use evidence_client::storage::ObjectKey;
+-use evidence_client::storage::r2::{R2Options, R2Settings, R2Store};
+-use evidence_client::storage::append::{
+-    APPEND_ROUNDS, AppendOutcome, AppendReceipt, BlobSource, append_record, append_record_with_clock, append_record_within,
+-};
+-use evidence_client::{CellKey, Clock, EvidenceError, RepositoryContext, Scope, SystemClock};
+-use serde_json::{Value, json};
+-
+-use crate::attempt_proofs::{LISTING, listing_blob, proven};
+-use crate::common::memory::{Fault, MemoryStore, Op};
+-use crate::common::ready;
+-use crate::common::s3_fake::{Reply, S3Fake};
+-
+-const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+-const TREE: &str = "cccccccccccccccccccccccccccccccccccccccc";
+-const REPORT: &str = "<testsuites tests=\"10\"/>";
+-const INDEX: &str = "rb/main/alpha/macos-latest/L1/tree-cccccccccccccccccccccccccccccccccccccccc.json";
+-const REVISIONS: &str = "rb/revisions/";
+-const BLOBS: &str = "rb/blobs/";
+-
+-// --- Records ------------------------------------------------------------------
+-
+-fn sha256(bytes: &[u8]) -> String {
+-    biscuit_hash::sha256_hash_bytes(bytes)
+-}
+-
+-fn cell() -> CellKey {
+-    CellKey { package: "alpha".into(), environment: "macos-latest".into(), gate: "L1".into() }
+-}
+-
+-fn inputs() -> InputDescriptor {
+-    InputDescriptor::Tree(ObjectId(TREE.to_owned()))
+-}
+-
+-fn keys() -> Keys {
+-    Keys::new(&RepositoryContext::rusty_biscuit())
+-}
+-
+-/// One pre-push observation of `alpha` L1; `run` (and `pad`, a filler in
+-/// its producer) keep observations apart.
+-fn observation(outcome: &str, run: &str, pad: usize) -> Value {
+-    let passed = outcome == "pass";
+-    let mut cell = json!({
+-        "backends": [], "completion": "complete",
+-        "counts": {"errored": 0, "failed": if passed { 0 } else { 1 }, "passed": if passed { 9 } else { 8 }, "skipped": 1, "total": 10},
+-        "duration_s": 35, "exit_code": if passed { 0 } else { 100 }, "gate": "L1",
+-        "gate_input_identity": "deadbeefcafe", "outcome": outcome, "package": "alpha", "report": "alpha-L1.xml",
+-    });
+-    if !passed {
+-        cell["failed_tests"] = json!(["alpha::tests::broken"]);
+-    }
+-    let mut observation = json!({
+-        "base": "a".repeat(40),
+-        "cell": cell,
+-        "completion": "complete",
+-        "producer": {"host": {"kernel": "Darwin 27.0.0", "os": "MacOS", "report_dir": format!("/evidence/{run}/{}", "p".repeat(pad))}, "kind": "hook"},
+-        "reports": [{"bytes": REPORT.len(), "path": "alpha-L1.xml", "sha256": sha256(REPORT.as_bytes()), "store": "host-dir"}],
+-        "scope_identity": "0123456789abcdef",
+-    });
+-    let body = load_strict(observation.to_string().as_bytes(), usize::MAX).expect("loads");
+-    observation["observation_id"] = observation_identity(body.as_object().expect("object")).into();
+-    observation
+-}
+-
+-fn collection_of(observations: Vec<Value>) -> Value {
+-    json!({"schema_version": 3, "environment": "macos-latest", "head": HEAD, "tree": TREE, "observations": observations})
+-}
+-
+-fn collection(outcome: &str, run: &str) -> Vec<u8> {
+-    collection_of(vec![observation(outcome, run, 0)]).to_string().into_bytes()
+-}
+-
+-/// How a record's report attachments name their blob.
+-#[derive(Clone, Copy, PartialEq)]
+-enum Report {
+-    /// The report's own bytes.
+-    Stored,
+-    /// A blob of other bytes, so the attachment differs from a stored one.
+-    Other,
+-}
+-
+-const OTHER: &str = "<testsuites tests=\"11\"/>";
+-
+-fn record_with(originals: &[Vec<u8>], report: Report) -> CellRecord {
+-    let mut groups = Vec::new();
+-    let mut attachments = Vec::new();
+-    for original in originals {
+-        let ids: Vec<String> = evidence_client::contracts::parse_collection(original, 1 << 20)
+-            .expect("valid")
+-            .observation_ids()
+-            .map(str::to_owned)
+-            .collect();
+-        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+-        groups.push(CollectionGroup::from_original(original, &ids).expect("a group"));
+-        let content = match report {
+-            Report::Stored => REPORT,
+-            Report::Other => OTHER,
+-        };
+-        for id in ids {
+-            attachments.push(Attachment {
+-                observation_id: id.to_owned(),
+-                reference_kind: ReferenceKind::Report,
+-                original_reference: "alpha-L1.xml".to_owned(),
+-                original_digest: sha256(REPORT.as_bytes()),
+-                availability: Availability::Available(BlobRef::of(content.as_bytes())),
+-            });
+-        }
+-    }
+-    let header = CellRecordHeader {
+-        repository_id: RepositoryContext::rusty_biscuit().repository_id,
+-        scope: "main".to_owned(),
+-        cell: cell(),
+-        inputs: format!("tree-{TREE}"),
+-    };
+-    CellRecord::new(header, groups, Vec::new(), attachments).expect("a valid record")
+-}
+-
+-fn record(originals: &[Vec<u8>]) -> CellRecord {
+-    record_with(originals, Report::Stored)
+-}
+-
+-fn canonical(record: &CellRecord) -> String {
+-    record.to_canonical().expect("canonical")
+-}
+-
+-fn revision_key(record: &CellRecord) -> ObjectKey {
+-    keys().revision(&Scope::Main, &cell(), &inputs(), &sha256(canonical(record).as_bytes())).expect("revision key")
+-}
+-
+-/// A published revision and its index, as another writer leaves them.
+-fn published(record: &CellRecord) -> (String, Bytes, Bytes) {
+-    let text = canonical(record);
+-    let revision = revision_key(record);
+-    let index = CellIndex {
+-        revision: revision.0.strip_prefix("rb/").expect("segment").to_owned(),
+-        sha256: sha256(text.as_bytes()),
+-        bytes: text.len() as u64,
+-    };
+-    (revision.0, Bytes::from(text), Bytes::from(index.to_canonical().expect("index")))
+-}
+-
+-fn publish(store: &MemoryStore, record: &CellRecord) {
+-    let (revision, text, index) = published(record);
+-    store.insert(&revision, text);
+-    store.insert(INDEX, index);
+-}
+-
+-// --- Retained bytes -------------------------------------------------------------
+-
+-struct Retained(Mutex<BTreeMap<String, (Bytes, u32)>>);
+-
+-impl Retained {
+-    /// Both report contents, each readable any number of times.
+-    fn all() -> Self {
+-        Self::reads(u32::MAX)
+-    }
+-
+-    /// Both report contents and the attempt-proof listing, each readable
+-    /// `reads` times.
+-    fn reads(reads: u32) -> Self {
+-        let blobs = [REPORT, OTHER, LISTING].map(|content| (sha256(content.as_bytes()), (Bytes::from(content), reads)));
+-        Self(Mutex::new(BTreeMap::from(blobs)))
+-    }
+-
+-    fn none() -> Self {
+-        Self(Mutex::new(BTreeMap::new()))
+-    }
+-}
+-
+-#[async_trait]
+-impl BlobSource for Retained {
+-    async fn blob(&self, sha256: &str) -> Result<Option<Bytes>, EvidenceError> {
+-        let mut blobs = self.0.lock().expect("lock");
+-        Ok(blobs.get_mut(sha256).filter(|(_, reads)| *reads > 0).map(|(bytes, reads)| {
+-            *reads -= 1;
+-            bytes.clone()
+-        }))
+-    }
+-}
+-
+-fn append(store: &MemoryStore, record: &CellRecord) -> Result<AppendReceipt, EvidenceError> {
+-    append_with(store, record, &Retained::all())
+-}
+-
+-fn append_with(store: &MemoryStore, record: &CellRecord, blobs: &Retained) -> Result<AppendReceipt, EvidenceError> {
+-    ready(append_record(store, &keys(), &Scope::Main, &inputs(), record, blobs))
+-}
+-
+-/// The record the index names now.
+-fn indexed(store: &MemoryStore) -> CellRecord {
+-    let index = CellIndex::load(&store.bytes(INDEX).expect("an index")).expect("a valid index");
+-    let revision = store.bytes(&format!("rb/{}", index.revision)).expect("the named revision");
+-    index.verify(&revision).expect("the named bytes");
+-    CellRecord::load(&revision).expect("a valid revision")
+-}
+-
+-fn observation_count(record: &CellRecord) -> usize {
+-    record.groups().iter().map(|group| group.observations().len()).sum()
+-}
+-
+-fn writes(store: &MemoryStore, prefix: &str) -> usize {
+-    store
+-        .calls()
+-        .iter()
+-        .filter(|(op, key)| matches!(op, Op::PutCreate | Op::PutMatch) && key.starts_with(prefix))
+-        .count()
+-}
+-
+-fn unavailable() -> EvidenceError {
+-    EvidenceError::Unavailable("connection reset".to_owned())
+-}
+-
+-// --- First write, re-append, second producer -------------------------------------
+-
+-#[test]
+-fn the_first_append_creates_blob_revision_and_index_in_order() {
+-    let store = MemoryStore::new();
+-    let first = record(&[collection("pass", "one")]);
+-
+-    let receipt = append(&store, &first).expect("appended");
+-
+-    assert_eq!(receipt.outcome, AppendOutcome::Created);
+-    assert_eq!(receipt.rounds, 1);
+-    assert_eq!(receipt.index, ObjectKey(INDEX.to_owned()));
+-    assert_ne!(receipt.revision, revision_key(&first));
+-    assert_eq!(keys().parse_revision(&receipt.revision).expect("attempt").1.len(), 32);
+-    assert!(receipt.restored.is_empty());
+-    assert_eq!(indexed(&store), first);
+-    let blob = format!("rb/{}", blob_key(&sha256(REPORT.as_bytes())));
+-    assert_eq!(store.bytes(&blob).expect("the blob"), REPORT.as_bytes());
+-    let order: Vec<(Op, String)> = store.calls();
+-    let expected = [
+-        (Op::PutCreate, blob.clone()),
+-        (Op::Get, INDEX.to_owned()),
+-        (Op::PutCreate, receipt.revision.0.clone()),
+-        (Op::PutCreate, INDEX.to_owned()),
+-        (Op::Head, blob),
+-    ];
+-    assert_eq!(order, expected);
+-    assert_eq!(receipt.etag, store.with(|objects| objects.etag(INDEX)).expect("an ETag"));
+-}
+-
+-#[test]
+-fn an_identical_append_is_already_present_and_writes_no_revision_or_index() {
+-    let store = MemoryStore::new();
+-    let first = record(&[collection("pass", "one")]);
+-    let created = append(&store, &first).expect("appended");
+-    let before = (writes(&store, REVISIONS), writes(&store, INDEX));
+-
+-    let again = append(&store, &first).expect("appended again");
+-
+-    assert_eq!(again.outcome, AppendOutcome::AlreadyPresent);
+-    assert_eq!((again.revision, again.etag), (created.revision, created.etag));
+-    assert_eq!((writes(&store, REVISIONS), writes(&store, INDEX)), before);
+-}
+-
+-#[test]
+-fn a_second_producer_merges_and_both_observations_survive() {
+-    let store = MemoryStore::new();
+-    let first = record(&[collection("pass", "one")]);
+-    let second = record(&[collection("fail", "two")]);
+-    let previous = append(&store, &first).expect("first");
+-
+-    let receipt = append(&store, &second).expect("second");
+-
+-    assert_eq!(receipt.outcome, AppendOutcome::Merged);
+-    let merged = first.merge(&second).expect("mergeable");
+-    assert_ne!(receipt.revision, previous.revision);
+-    assert_ne!(receipt.revision, revision_key(&merged));
+-    assert_eq!(indexed(&store), merged);
+-    assert_eq!(observation_count(&indexed(&store)), 2);
+-    assert!(store.bytes(&previous.revision.0).is_some(), "the old revision stays until cleanup");
+-    assert_eq!(store.count(Op::PutMatch), 1);
+-}
+-
+-#[test]
+-fn append_writes_the_attempt_key_and_exact_index_etag_over_s3() {
+-    let fake = S3Fake::start();
+-    let store = R2Store::with_options(
+-        &R2Settings {
+-            endpoint: fake.endpoint(),
+-            bucket: "evidence".to_owned(),
+-            access_key_id: "AKIDTEST".to_owned(),
+-            secret_access_key: "loopback".to_owned(),
+-        },
+-        R2Options { allow_http: true, ..R2Options::default() },
+-    ).expect("S3 client");
+-    let first = record(&[collection("pass", "one")]);
+-    let (historic_key, historic, index) = published(&first);
+-    fake.reply([
+-        Reply::put("\"blob\""),
+-        Reply::object("\"multipart-7\"", index.to_vec()),
+-        Reply::object("\"historic\"", historic.to_vec()),
+-        Reply::put("\"revision\""),
+-        Reply::put("\"next-index\""),
+-        Reply::head("\"blob\"", REPORT.len() as u64),
+-    ]);
+-    let second = record(&[collection("fail", "two")]);
+-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+-    let receipt = runtime.block_on(append_record(
+-        &store, &keys(), &Scope::Main, &inputs(), &second, &Retained::all(),
+-    )).expect("append over S3");
+-
+-    let requests = fake.requests();
+-    assert_eq!(requests.len(), 6);
+-    assert!(requests[2].path.ends_with(&historic_key));
+-    assert_eq!(requests[3].header("if-none-match"), Some("*"));
+-    assert!(requests[3].path.ends_with(&receipt.revision.0));
+-    assert_eq!(requests[4].header("if-match"), Some("\"multipart-7\""));
+-    let next = CellIndex::load(&requests[4].body).expect("published binding");
+-    assert_eq!(next.schema_version(), 2);
+-    assert_eq!(format!("rb/{}", next.revision), receipt.revision.0);
+-    next.verify(&requests[3].body).expect("binding matches the body");
+-    assert_eq!(CellRecord::load(&requests[3].body).expect("record"), first.merge(&second).expect("merge"));
+-    assert_eq!(receipt.etag.0, "\"next-index\"");
+-}
+-
+-// --- Conflicts --------------------------------------------------------------------
+-
+-#[test]
+-fn the_same_collection_with_different_original_bytes_is_integrity() {
+-    let store = MemoryStore::new();
+-    let compact = collection("pass", "one");
+-    let value: Value = serde_json::from_slice(&compact).expect("json");
+-    let pretty = serde_json::to_vec_pretty(&value).expect("pretty");
+-    append(&store, &record(&[compact])).expect("first");
+-    let index = store.bytes(INDEX);
+-
+-    let error = append(&store, &record(&[pretty])).expect_err("conflict");
+-
+-    assert!(matches!(&error, EvidenceError::Integrity(reason) if reason.contains("conflict")), "{error}");
+-    assert_eq!(store.bytes(INDEX), index);
+-}
+-
+-#[test]
+-fn a_different_attachment_under_an_existing_observation_is_integrity() {
+-    let store = MemoryStore::new();
+-    let original = collection("pass", "one");
+-    append(&store, &record(std::slice::from_ref(&original))).expect("first");
+-    let index = store.bytes(INDEX);
+-
+-    let error = append(&store, &record_with(&[original], Report::Other)).expect_err("conflict");
+-
+-    assert!(matches!(&error, EvidenceError::Integrity(reason) if reason.contains("conflict")), "{error}");
+-    assert_eq!(store.bytes(INDEX), index);
+-    assert_eq!(store.count(Op::PutMatch), 0);
+-}
+-
+-#[test]
+-fn different_bytes_under_the_merged_revision_key_are_integrity() {
+-    let store = MemoryStore::new();
+-    let first = record(&[collection("pass", "one")]);
+-    let second = record(&[collection("fail", "two")]);
+-    append(&store, &first).expect("first");
+-    store.hook_key(Op::PutCreate, REVISIONS, 1, |key, objects| {
+-        objects.insert(key, "not the revision");
+-        None
+-    });
+-    let index = store.bytes(INDEX);
+-
+-    let error = append(&store, &second).expect_err("collision");
+-
+-    assert!(matches!(&error, EvidenceError::Integrity(reason) if reason.contains("different bytes")), "{error}");
+-    assert_eq!(store.bytes(INDEX), index);
+-}
+-
+-#[test]
+-fn a_stored_blob_with_other_bytes_is_integrity_and_nothing_is_indexed() {
+-    let store = MemoryStore::new();
+-    store.insert(&format!("rb/{}", blob_key(&sha256(REPORT.as_bytes()))), "tampered");
+-
+-    let error = append(&store, &record(&[collection("pass", "one")])).expect_err("tampered blob");
+-
+-    assert!(matches!(&error, EvidenceError::Integrity(reason) if reason.contains("are not blob")), "{error}");
+-    assert!(store.bytes(INDEX).is_none());
+-    assert_eq!(writes(&store, REVISIONS), 0);
+-}
+-
+-#[test]
+-fn an_existing_identical_blob_is_accepted_after_one_streamed_check() {
+-    let store = MemoryStore::new();
+-    let blob = format!("rb/{}", blob_key(&sha256(REPORT.as_bytes())));
+-    store.insert(&blob, REPORT);
+-
+-    let receipt = append(&store, &record(&[collection("pass", "one")])).expect("appended");
+-
+-    assert_eq!(receipt.outcome, AppendOutcome::Created);
+-    let reads = store.calls().into_iter().filter(|(op, key)| *op == Op::Get && *key == blob).count();
+-    assert_eq!(reads, 1);
+-}
+-
+-// --- Races and lost responses -------------------------------------------------------
+-
+-#[test]
+-fn losing_the_index_race_rereads_and_keeps_the_other_append() {
+-    let store = MemoryStore::new();
+-    let first = record(&[collection("pass", "one")]);
+-    let theirs = record(&[collection("fail", "theirs")]);
+-    let ours = record(&[collection("fail", "ours")]);
+-    publish(&store, &first);
+-    let (revision, text, index) = published(&first.merge(&theirs).expect("mergeable"));
+-    store.hook(Op::PutMatch, INDEX, 1, move |objects| {
+-        objects.insert(&revision, text.clone());
+-        objects.insert(INDEX, index.clone());
+-        None
+-    });
+-
+-    let receipt = append(&store, &ours).expect("appended");
+-
+-    assert_eq!(receipt.outcome, AppendOutcome::Merged);
+-    assert_eq!(receipt.rounds, 2);
+-    let now = indexed(&store);
+-    assert_eq!(observation_count(&now), 3, "neither append is lost");
+-    assert_eq!(now, first.merge(&theirs).and_then(|both| both.merge(&ours)).expect("mergeable"));
+-}
+-
+-#[test]
+-fn contention_past_the_round_limit_is_unavailable() {
+-    let store = MemoryStore::new();
+-    let first = record(&[collection("pass", "one")]);
+-    publish(&store, &first);
+-    let (_, _, index) = published(&first);
+-    store.hook(Op::PutMatch, INDEX, APPEND_ROUNDS, move |objects| {
+-        objects.insert(INDEX, index.clone());
+-        None
+-    });
+-
+-    let error = append(&store, &record(&[collection("fail", "two")])).expect_err("contended");
+-
+-    assert!(matches!(&error, EvidenceError::Unavailable(reason) if reason.contains("5 append rounds")), "{error}");
+-    assert_eq!(store.count(Op::PutMatch), APPEND_ROUNDS as usize);
+-    assert_eq!(indexed(&store), first);
+-}
+-
+-#[test]
+-fn a_lost_index_response_is_reconciled_without_a_second_write() {
+-    let store = MemoryStore::new();
+-    let first = record(&[collection("pass", "one")]);
+-    let second = record(&[collection("fail", "two")]);
+-    append(&store, &first).expect("first");
+-    store.hook(Op::PutMatch, INDEX, 1, |_| Some(Fault::LoseResponse(unavailable())));
+-
+-    let receipt = append(&store, &second).expect("reconciled");
+-
+-    assert_eq!(receipt.outcome, AppendOutcome::Merged);
+-    assert_eq!(receipt.rounds, 1);
+-    assert_eq!(store.count(Op::PutMatch), 1, "the committed write is not repeated");
+-    assert_eq!(indexed(&store), first.merge(&second).expect("mergeable"));
+-    assert_eq!(receipt.etag, store.with(|objects| objects.etag(INDEX)).expect("an ETag"));
+-}
+-
+-#[test]
+-fn a_lost_first_index_response_is_reconciled_too() {
+-    let store = MemoryStore::new();
+-    let first = record(&[collection("pass", "one")]);
+-    store.hook(Op::PutCreate, INDEX, 1, |_| Some(Fault::LoseResponse(unavailable())));
+-
+-    let receipt = append(&store, &first).expect("reconciled");
+-
+-    assert_eq!(receipt.outcome, AppendOutcome::Created);
+-    assert_eq!(writes(&store, INDEX), 1);
+-    assert_eq!(indexed(&store), first);
+-}
+-
+-#[test]
+-fn an_index_write_that_never_committed_is_retried_conditionally() {
+-    let store = MemoryStore::new();
+-    let first = record(&[collection("pass", "one")]);
+-    let second = record(&[collection("fail", "two")]);
+-    append(&store, &first).expect("first");
+-    store.hook(Op::PutMatch, INDEX, 1, |_| Some(Fault::Fail(unavailable())));
+-
+-    let receipt = append(&store, &second).expect("retried");
+-
+-    assert_eq!(receipt.rounds, 2);
+-    assert_eq!(store.count(Op::PutMatch), 2);
+-    assert_eq!(store.count(Op::PutCreate) - writes(&store, BLOBS) - writes(&store, REVISIONS), 1, "only the first append created the index");
+-    assert_eq!(indexed(&store), first.merge(&second).expect("mergeable"));
+-}
+-
+-#[test]
+-fn a_lost_revision_response_reconciles_only_the_current_attempt() {
+-    let store = MemoryStore::new();
+-    let first = record(&[collection("pass", "one")]);
+-    store.hook(Op::PutCreate, REVISIONS, 1, |_| Some(Fault::LoseResponse(unavailable())));
+-
+-    let receipt = append(&store, &first).expect("appended");
+-
+-    assert_ne!(receipt.revision, revision_key(&first));
+-    assert_eq!(keys().parse_revision(&receipt.revision).expect("attempt").1.len(), 32);
+-    assert_eq!(writes(&store, REVISIONS), 1, "the revision is written once");
+-    assert_eq!(indexed(&store), first);
+-}
+-
+-#[test]
+-fn a_retry_after_a_crash_before_indexing_creates_a_new_attempt() {
+-    let store = MemoryStore::new();
+-    let first = record(&[collection("pass", "one")]);
+-    store.hook(Op::PutCreate, INDEX, 1, |_| Some(Fault::Fail(EvidenceError::Unauthorized("token revoked".into()))));
+-    append(&store, &first).expect_err("the first attempt stops before the index");
+-
+-    let receipt = append(&store, &first).expect("the retry completes");
+-
+-    assert_eq!(receipt.outcome, AppendOutcome::Created);
+-    let revisions: Vec<String> = store.keys().into_iter().filter(|key| key.starts_with(REVISIONS)).collect();
+-    assert_eq!(revisions.len(), 2);
+-    assert!(revisions.contains(&receipt.revision.0));
+-    assert!(revisions.iter().all(|key| store.bytes(key).expect("revision") == canonical(&first)));
+-    assert_eq!(indexed(&store), first);
+-}
+-
+-struct AttemptClock(AtomicU64);
+-
+-impl Clock for AttemptClock {
+-    fn now(&self) -> SystemTime {
+-        SystemTime::UNIX_EPOCH + Duration::from_secs(self.0.load(Ordering::Relaxed))
+-    }
+-}
+-
+-#[test]
+-fn an_expired_revision_is_never_indexed_even_when_its_bytes_match() {
+-    let store = MemoryStore::new();
+-    let first = record(&[collection("pass", "one")]);
+-    let clock = Arc::new(AttemptClock(AtomicU64::new(1)));
+-    store.hook(Op::PutCreate, REVISIONS, 1, {
+-        let clock = clock.clone();
+-        move |_| {
+-            clock.0.fetch_add(3600, Ordering::Relaxed);
+-            None
+-        }
+-    });
+-
+-    let receipt = ready(append_record_with_clock(
+-        &store, &keys(), &Scope::Main, &inputs(), &first, &Retained::all(), clock.as_ref(),
+-    )).expect("fresh attempt");
+-
+-    assert_eq!(receipt.rounds, 2);
+-    let creates: Vec<_> = store.calls().into_iter()
+-        .filter(|(op, key)| *op == Op::PutCreate && key.starts_with(REVISIONS))
+-        .collect();
+-    assert_eq!(creates.len(), 2);
+-    assert_ne!(creates[0].1, creates[1].1);
+-    assert_eq!(creates[1].1, receipt.revision.0);
+-    assert_eq!(store.bytes(&creates[0].1), store.bytes(&creates[1].1));
+-    assert_eq!(writes(&store, INDEX), 1);
+-    assert_eq!(indexed(&store), first);
+-}
+-
+-#[test]
+-fn replay_of_an_indexed_historical_revision_does_not_republish_its_key() {
+-    let store = MemoryStore::new();
+-    let first = record(&[collection("pass", "one")]);
+-    publish(&store, &first);
+-    let original = store.bytes(INDEX).expect("historic index");
+-    let receipt = append(&store, &first).expect("reconciles historic index");
+-    assert_eq!(receipt.outcome, AppendOutcome::AlreadyPresent);
+-    assert_eq!(receipt.revision, revision_key(&first));
+-    assert_eq!(store.bytes(INDEX), Some(original));
+-    assert_eq!(writes(&store, REVISIONS), 0);
+-    assert_eq!(writes(&store, INDEX), 0);
+-}
+-
+-// --- Limits and blobs -----------------------------------------------------------------
+-
+-/// A collection of `count` observations of about 2 KiB each.
+-fn big_collection(run: &str, count: usize) -> Vec<u8> {
+-    let mut observations: Vec<Value> =
+-        (0..count).map(|index| observation("fail", &format!("{run}-{index}"), 1600)).collect();
+-    observations.sort_by(|left, right| left["observation_id"].as_str().cmp(&right["observation_id"].as_str()));
+-    collection_of(observations).to_string().into_bytes()
+-}
+-
+-#[test]
+-fn a_merge_over_the_revision_limit_fails_before_the_index_is_replaced() {
+-    let store = MemoryStore::new();
+-    let first = record(&[big_collection("one", 60)]);
+-    let second = record(&[big_collection("two", 60)]);
+-    assert!(canonical(&first).len() < RECORD_SIZE_LIMIT && canonical(&second).len() < RECORD_SIZE_LIMIT);
+-    append(&store, &first).expect("first");
+-    let index = store.bytes(INDEX);
+-    let revisions = writes(&store, REVISIONS);
+-
+-    let error = append(&store, &second).expect_err("too large");
+-
+-    assert!(matches!(&error, EvidenceError::RecordFull { reason, .. } if reason.contains("record-too-large")), "{error}");
+-    assert_eq!(store.bytes(INDEX), index);
+-    assert_eq!(writes(&store, REVISIONS), revisions, "no oversized revision is written");
+-    assert_eq!(store.count(Op::PutMatch), 0);
+-}
+-
+-#[test]
+-fn a_blob_deleted_after_the_index_write_is_restored() {
+-    let store = MemoryStore::new();
+-    let blob = format!("rb/{}", blob_key(&sha256(REPORT.as_bytes())));
+-    let deleted = blob.clone();
+-    store.hook(Op::PutCreate, INDEX, 1, move |objects| {
+-        objects.remove(&deleted);
+-        None
+-    });
+-
+-    let receipt = append(&store, &record(&[collection("pass", "one")])).expect("appended");
+-
+-    assert_eq!(receipt.restored, [sha256(REPORT.as_bytes())]);
+-    assert_eq!(store.bytes(&blob).expect("restored"), REPORT.as_bytes());
+-}
+-
+-#[test]
+-fn a_vanished_blob_without_retained_bytes_is_missing_and_the_index_stays() {
+-    let store = MemoryStore::new();
+-    let blob = format!("rb/{}", blob_key(&sha256(REPORT.as_bytes())));
+-    store.hook(Op::PutCreate, INDEX, 1, move |objects| {
+-        objects.remove(&blob);
+-        None
+-    });
+-
+-    let error = append_with(&store, &record(&[collection("pass", "one")]), &Retained::reads(1)).expect_err("unrestorable");
+-
+-    assert!(matches!(&error, EvidenceError::Missing(reason) if reason.contains("no retained bytes")), "{error}");
+-    assert!(store.bytes(INDEX).is_some(), "the index is published and stays");
+-}
+-
+-#[test]
+-fn a_cited_blob_without_retained_bytes_is_invalid_input_and_nothing_is_written() {
+-    let store = MemoryStore::new();
+-
+-    let error = append_with(&store, &record(&[collection("pass", "one")]), &Retained::none()).expect_err("no bytes");
+-
+-    assert!(matches!(error, EvidenceError::InvalidInput(_)), "{error}");
+-    assert!(store.keys().is_empty());
+-}
+-
+-#[test]
+-fn a_record_for_another_scope_is_invalid_input() {
+-    let store = MemoryStore::new();
+-
+-    let error = ready(append_record(
+-        &store,
+-        &keys(),
+-        &Scope::PullRequest(7),
+-        &inputs(),
+-        &record(&[collection("pass", "one")]),
+-        &Retained::all(),
+-    ))
+-    .expect_err("wrong scope");
+-
+-    assert!(matches!(error, EvidenceError::InvalidInput(_)), "{error}");
+-    assert!(store.calls().is_empty());
+-}
+-
+-// --- Distinct errors -----------------------------------------------------------------
+-
+-#[test]
+-fn store_errors_on_the_index_read_propagate_as_they_are() {
+-    type Case = (fn() -> EvidenceError, fn(&EvidenceError) -> bool);
+-    let cases: [Case; 2] = [
+-        (|| EvidenceError::Unauthorized("bad token".into()), |error| matches!(error, EvidenceError::Unauthorized(_))),
+-        (unavailable, |error| matches!(error, EvidenceError::Unavailable(_))),
+-    ];
+-    for (make, expected) in cases {
+-        let store = MemoryStore::new();
+-        store.hook(Op::Get, INDEX, 1, move |_| Some(Fault::Fail(make())));
+-
+-        let error = append(&store, &record(&[collection("pass", "one")])).expect_err("refused");
+-
+-        assert!(expected(&error), "{error}");
+-        assert!(store.bytes(INDEX).is_none());
+-    }
+-}
+-
+-#[test]
+-fn an_unreadable_stored_index_is_malformed() {
+-    let store = MemoryStore::new();
+-    store.insert(INDEX, "{not json");
+-
+-    let error = append(&store, &record(&[collection("pass", "one")])).expect_err("malformed");
+-
+-    assert!(matches!(&error, EvidenceError::Malformed { key, .. } if key == INDEX), "{error}");
+-    assert_eq!(store.bytes(INDEX).expect("kept"), "{not json".as_bytes());
+-}
+-
+-#[test]
+-fn an_index_cannot_read_a_valid_attempt_key_for_another_cell() {
+-    let store = MemoryStore::new();
+-    let first = record(&[collection("pass", "one")]);
+-    let written = append(&store, &first).expect("published");
+-    let mut index = CellIndex::load(&store.bytes(INDEX).expect("index")).expect("valid");
+-    index.revision = index.revision.replace("/alpha/", "/bravo/");
+-    let another_cell = format!("rb/{}", index.revision);
+-    store.insert(&another_cell, store.bytes(&written.revision.0).expect("same revision bytes"));
+-    store.insert(INDEX, index.to_canonical().expect("shaped index"));
+-
+-    let error = ready(evidence_client::recording::read_record(
+-        &store, &keys(), &Scope::Main, &cell(), &inputs(),
+-    )).expect_err("cross-cell citation");
+-
+-    assert!(matches!(error, EvidenceError::Malformed { key, .. } if key == INDEX));
+-    assert!(!store.calls().iter().any(|(op, key)| *op == Op::Get && key == &another_cell));
+-}
+-
+-#[test]
+-fn a_stored_index_of_another_generation_is_incompatible() {
+-    let store = MemoryStore::new();
+-    let first = record(&[collection("pass", "one")]);
+-    let text = canonical(&first);
+-    let index = json!({
+-        "kind": "cell_index", "schema_version": 3,
+-        "revision": revision_key(&first).0.strip_prefix("rb/").expect("segment"),
+-        "sha256": sha256(text.as_bytes()), "bytes": text.len(),
+-    });
+-    store.insert(INDEX, index.to_string());
+-
+-    let error = append(&store, &record(&[collection("fail", "two")])).expect_err("incompatible");
+-
+-    assert!(matches!(&error, EvidenceError::IncompatibleVersion { kind, found, .. } if kind == "cell_index" && found == "3"), "{error}");
+-}
+-
+-#[test]
+-fn an_index_naming_an_absent_revision_is_malformed() {
+-    let store = MemoryStore::new();
+-    let (_, _, index) = published(&record(&[collection("pass", "one")]));
+-    store.insert(INDEX, index);
+-
+-    let error = append(&store, &record(&[collection("fail", "two")])).expect_err("dangling");
+-
+-    assert!(matches!(&error, EvidenceError::Malformed { reason, .. } if reason.contains("absent")), "{error}");
+-}
+-
+-// --- Cell-record generations -----------------------------------------------------------
+-
+-/// `record` at version 2, proving its first observation.
+-fn proven_first(record: &CellRecord) -> CellRecord {
+-    let id = record.groups()[0].observations()[0].id().to_owned();
+-    proven(record, &[id.as_str()])
+-}
+-
+-fn append_as(store: &MemoryStore, record: &CellRecord, generation: u32) -> Result<AppendReceipt, EvidenceError> {
+-    ready(append_record_within(store, &keys(), &Scope::Main, &inputs(), record, &Retained::all(), &SystemClock, generation))
+-}
+-
+-#[test]
+-fn a_v1_append_that_loses_the_race_to_a_v2_record_keeps_its_proof() {
+-    let store = MemoryStore::new();
+-    let first = record(&[collection("pass", "one")]);
+-    let theirs = proven_first(&record(&[collection("fail", "theirs")]));
+-    let ours = record(&[collection("fail", "ours")]);
+-    publish(&store, &first);
+-    let raced = first.merge(&theirs).expect("mergeable");
+-    assert_eq!(raced.generation(), 2);
+-    let (revision, text, index) = published(&raced);
+-    store.hook(Op::PutMatch, INDEX, 1, move |objects| {
+-        objects.insert(&revision, text.clone());
+-        objects.insert(INDEX, index.clone());
+-        None
+-    });
+-
+-    let receipt = append(&store, &ours).expect("appended");
+-
+-    assert_eq!((receipt.outcome, receipt.rounds), (AppendOutcome::Merged, 2));
+-    let now = indexed(&store);
+-    assert_eq!(now.generation(), 2, "the merge keeps the higher generation");
+-    assert_eq!(now.attempt_proofs(), theirs.attempt_proofs(), "the other writer's proof survives");
+-    assert_eq!(observation_count(&now), 3);
+-    assert!(store.bytes(&keys().blob(&listing_blob().sha256).expect("blob key").0).is_some(), "the proof's member blob is stored");
+-}
+-
+-#[test]
+-fn a_v1_only_writer_refuses_an_indexed_v2_record_and_leaves_it() {
+-    let store = MemoryStore::new();
+-    let existing = proven_first(&record(&[collection("pass", "one")]));
+-    publish(&store, &existing);
+-    let index = store.bytes(INDEX);
+-
+-    let error = append_as(&store, &record(&[collection("fail", "ours")]), 1).expect_err("refused");
+-
+-    assert!(
+-        matches!(&error, EvidenceError::IncompatibleVersion { kind, found, supported } if (kind.as_str(), found.as_str(), supported.as_str()) == ("cell_record", "2", "1")),
+-        "{error}"
+-    );
+-    assert_eq!(store.bytes(INDEX), index);
+-    assert_eq!(writes(&store, REVISIONS), 0, "nothing is written past the blobs");
+-    assert_eq!(indexed(&store), existing);
+-}
+-
+-#[test]
+-fn a_v1_only_writer_refuses_a_v2_record_installed_by_a_lost_race() {
+-    let store = MemoryStore::new();
+-    let first = record(&[collection("pass", "one")]);
+-    publish(&store, &first);
+-    let raced = first.merge(&proven_first(&record(&[collection("fail", "theirs")]))).expect("mergeable");
+-    let (revision, text, index) = published(&raced);
+-    store.hook(Op::PutMatch, INDEX, 1, move |objects| {
+-        objects.insert(&revision, text.clone());
+-        objects.insert(INDEX, index.clone());
+-        None
+-    });
+-
+-    let error = append_as(&store, &record(&[collection("fail", "ours")]), 1).expect_err("refused after the reread");
+-
+-    assert!(matches!(error, EvidenceError::IncompatibleVersion { .. }), "{error}");
+-    assert_eq!(indexed(&store), raced, "the version-2 record is never replaced");
+-    assert_eq!(store.count(Op::PutMatch), 1, "the lost race was the only index write");
+-}
+-
+-#[test]
+-fn a_v1_only_writer_refuses_to_write_a_v2_record() {
+-    let store = MemoryStore::new();
+-
+-    let error = append_as(&store, &proven_first(&record(&[collection("pass", "one")])), 1).expect_err("refused");
+-
+-    assert!(matches!(error, EvidenceError::InvalidInput(_)), "{error}");
+-    assert!(store.calls().is_empty(), "nothing is read or written");
+-}
+-
+-#[test]
+-fn a_v2_merge_over_the_revision_limit_keeps_the_existing_record() {
+-    let store = MemoryStore::new();
+-    let first = record(&[big_collection("one", 60)]);
+-    let second = proven_first(&record(&[big_collection("two", 60)]));
+-    assert!(canonical(&second).len() < RECORD_SIZE_LIMIT);
+-    append(&store, &first).expect("first");
+-    let index = store.bytes(INDEX);
+-    let revisions = writes(&store, REVISIONS);
+-
+-    let error = append(&store, &second).expect_err("too large");
+-
+-    assert!(matches!(&error, EvidenceError::RecordFull { reason, .. } if reason.contains("record-too-large")), "{error}");
+-    assert_eq!(store.bytes(INDEX), index, "the existing record stays indexed");
+-    assert_eq!(writes(&store, REVISIONS), revisions);
+-    assert_eq!(indexed(&store).generation(), 1);
+-}
+diff --git a/evidence-client/lib/tests/l1/append_protocol.rs b/evidence-client/lib/tests/l1/append_protocol.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..689e92b4d907f3f9775efc1dfd8fd939e75acf0c
+--- /dev/null
++++ b/evidence-client/lib/tests/l1/append_protocol.rs
+@@ -0,0 +1,856 @@
++//! L1: the append protocol over the conditional in-memory store.
++//!
++//! Interleavings (another writer winning the index race, a lost response, a
++//! blob deleted after the index write) are scripted with `MemoryStore`
++//! hooks, so every race is deterministic. Records are built through the
++//! public contracts, as a producer would build them.
++//!
++//! The module is not named `append`: Windows Defender holds every process
++//! whose command line contains `append:` for about 0.2 s, one at a time, and
++//! nextest names the test on each test process's command line, so 33 such
++//! tests queued for up to 6 s on a native-Windows host.
++
++use std::collections::BTreeMap;
++use std::sync::{Arc, Mutex};
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::time::{Duration, SystemTime};
++
++use async_trait::async_trait;
++use bytes::Bytes;
++use evidence_client::canonical::{load_strict, observation_identity};
++use evidence_client::contracts::{
++    Attachment, Availability, BlobRef, CellIndex, CellRecord, CellRecordHeader, CollectionGroup, Document,
++    RECORD_SIZE_LIMIT, ReferenceKind, blob_key,
++};
++use evidence_client::git_inputs::ObjectId;
++use evidence_client::keys::{InputDescriptor, Keys};
++use evidence_client::storage::ObjectKey;
++use evidence_client::storage::r2::{R2Options, R2Settings, R2Store};
++use evidence_client::storage::append::{
++    APPEND_ROUNDS, AppendOutcome, AppendReceipt, BlobSource, append_record, append_record_with_clock, append_record_within,
++};
++use evidence_client::{CellKey, Clock, EvidenceError, RepositoryContext, Scope, SystemClock};
++use serde_json::{Value, json};
++
++use crate::attempt_proofs::{LISTING, listing_blob, proven};
++use crate::common::memory::{Fault, MemoryStore, Op};
++use crate::common::ready;
++use crate::common::s3_fake::{Reply, S3Fake};
++
++const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
++const TREE: &str = "cccccccccccccccccccccccccccccccccccccccc";
++const REPORT: &str = "<testsuites tests=\"10\"/>";
++const INDEX: &str = "rb/main/alpha/macos-latest/L1/tree-cccccccccccccccccccccccccccccccccccccccc.json";
++const REVISIONS: &str = "rb/revisions/";
++const BLOBS: &str = "rb/blobs/";
++
++// --- Records ------------------------------------------------------------------
++
++fn sha256(bytes: &[u8]) -> String {
++    biscuit_hash::sha256_hash_bytes(bytes)
++}
++
++fn cell() -> CellKey {
++    CellKey { package: "alpha".into(), environment: "macos-latest".into(), gate: "L1".into() }
++}
++
++fn inputs() -> InputDescriptor {
++    InputDescriptor::Tree(ObjectId(TREE.to_owned()))
++}
++
++fn keys() -> Keys {
++    Keys::new(&RepositoryContext::rusty_biscuit())
++}
++
++/// One pre-push observation of `alpha` L1; `run` (and `pad`, a filler in
++/// its producer) keep observations apart.
++fn observation(outcome: &str, run: &str, pad: usize) -> Value {
++    let passed = outcome == "pass";
++    let mut cell = json!({
++        "backends": [], "completion": "complete",
++        "counts": {"errored": 0, "failed": if passed { 0 } else { 1 }, "passed": if passed { 9 } else { 8 }, "skipped": 1, "total": 10},
++        "duration_s": 35, "exit_code": if passed { 0 } else { 100 }, "gate": "L1",
++        "gate_input_identity": "deadbeefcafe", "outcome": outcome, "package": "alpha", "report": "alpha-L1.xml",
++    });
++    if !passed {
++        cell["failed_tests"] = json!(["alpha::tests::broken"]);
++    }
++    let mut observation = json!({
++        "base": "a".repeat(40),
++        "cell": cell,
++        "completion": "complete",
++        "producer": {"host": {"kernel": "Darwin 27.0.0", "os": "MacOS", "report_dir": format!("/evidence/{run}/{}", "p".repeat(pad))}, "kind": "hook"},
++        "reports": [{"bytes": REPORT.len(), "path": "alpha-L1.xml", "sha256": sha256(REPORT.as_bytes()), "store": "host-dir"}],
++        "scope_identity": "0123456789abcdef",
++    });
++    let body = load_strict(observation.to_string().as_bytes(), usize::MAX).expect("loads");
++    observation["observation_id"] = observation_identity(body.as_object().expect("object")).into();
++    observation
++}
++
++fn collection_of(observations: Vec<Value>) -> Value {
++    json!({"schema_version": 3, "environment": "macos-latest", "head": HEAD, "tree": TREE, "observations": observations})
++}
++
++fn collection(outcome: &str, run: &str) -> Vec<u8> {
++    collection_of(vec![observation(outcome, run, 0)]).to_string().into_bytes()
++}
++
++/// How a record's report attachments name their blob.
++#[derive(Clone, Copy, PartialEq)]
++enum Report {
++    /// The report's own bytes.
++    Stored,
++    /// A blob of other bytes, so the attachment differs from a stored one.
++    Other,
++}
++
++const OTHER: &str = "<testsuites tests=\"11\"/>";
++
++fn record_with(originals: &[Vec<u8>], report: Report) -> CellRecord {
++    let mut groups = Vec::new();
++    let mut attachments = Vec::new();
++    for original in originals {
++        let ids: Vec<String> = evidence_client::contracts::parse_collection(original, 1 << 20)
++            .expect("valid")
++            .observation_ids()
++            .map(str::to_owned)
++            .collect();
++        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
++        groups.push(CollectionGroup::from_original(original, &ids).expect("a group"));
++        let content = match report {
++            Report::Stored => REPORT,
++            Report::Other => OTHER,
++        };
++        for id in ids {
++            attachments.push(Attachment {
++                observation_id: id.to_owned(),
++                reference_kind: ReferenceKind::Report,
++                original_reference: "alpha-L1.xml".to_owned(),
++                original_digest: sha256(REPORT.as_bytes()),
++                availability: Availability::Available(BlobRef::of(content.as_bytes())),
++            });
++        }
++    }
++    let header = CellRecordHeader {
++        repository_id: RepositoryContext::rusty_biscuit().repository_id,
++        scope: "main".to_owned(),
++        cell: cell(),
++        inputs: format!("tree-{TREE}"),
++    };
++    CellRecord::new(header, groups, Vec::new(), attachments).expect("a valid record")
++}
++
++fn record(originals: &[Vec<u8>]) -> CellRecord {
++    record_with(originals, Report::Stored)
++}
++
++fn canonical(record: &CellRecord) -> String {
++    record.to_canonical().expect("canonical")
++}
++
++fn revision_key(record: &CellRecord) -> ObjectKey {
++    keys().revision(&Scope::Main, &cell(), &inputs(), &sha256(canonical(record).as_bytes())).expect("revision key")
++}
++
++/// A published revision and its index, as another writer leaves them.
++fn published(record: &CellRecord) -> (String, Bytes, Bytes) {
++    let text = canonical(record);
++    let revision = revision_key(record);
++    let index = CellIndex {
++        revision: revision.0.strip_prefix("rb/").expect("segment").to_owned(),
++        sha256: sha256(text.as_bytes()),
++        bytes: text.len() as u64,
++    };
++    (revision.0, Bytes::from(text), Bytes::from(index.to_canonical().expect("index")))
++}
++
++fn publish(store: &MemoryStore, record: &CellRecord) {
++    let (revision, text, index) = published(record);
++    store.insert(&revision, text);
++    store.insert(INDEX, index);
++}
++
++// --- Retained bytes -------------------------------------------------------------
++
++struct Retained(Mutex<BTreeMap<String, (Bytes, u32)>>);
++
++impl Retained {
++    /// Both report contents, each readable any number of times.
++    fn all() -> Self {
++        Self::reads(u32::MAX)
++    }
++
++    /// Both report contents and the attempt-proof listing, each readable
++    /// `reads` times.
++    fn reads(reads: u32) -> Self {
++        let blobs = [REPORT, OTHER, LISTING].map(|content| (sha256(content.as_bytes()), (Bytes::from(content), reads)));
++        Self(Mutex::new(BTreeMap::from(blobs)))
++    }
++
++    fn none() -> Self {
++        Self(Mutex::new(BTreeMap::new()))
++    }
++}
++
++#[async_trait]
++impl BlobSource for Retained {
++    async fn blob(&self, sha256: &str) -> Result<Option<Bytes>, EvidenceError> {
++        let mut blobs = self.0.lock().expect("lock");
++        Ok(blobs.get_mut(sha256).filter(|(_, reads)| *reads > 0).map(|(bytes, reads)| {
++            *reads -= 1;
++            bytes.clone()
++        }))
++    }
++}
++
++fn append(store: &MemoryStore, record: &CellRecord) -> Result<AppendReceipt, EvidenceError> {
++    append_with(store, record, &Retained::all())
++}
++
++fn append_with(store: &MemoryStore, record: &CellRecord, blobs: &Retained) -> Result<AppendReceipt, EvidenceError> {
++    ready(append_record(store, &keys(), &Scope::Main, &inputs(), record, blobs))
++}
++
++/// The record the index names now.
++fn indexed(store: &MemoryStore) -> CellRecord {
++    let index = CellIndex::load(&store.bytes(INDEX).expect("an index")).expect("a valid index");
++    let revision = store.bytes(&format!("rb/{}", index.revision)).expect("the named revision");
++    index.verify(&revision).expect("the named bytes");
++    CellRecord::load(&revision).expect("a valid revision")
++}
++
++fn observation_count(record: &CellRecord) -> usize {
++    record.groups().iter().map(|group| group.observations().len()).sum()
++}
++
++fn writes(store: &MemoryStore, prefix: &str) -> usize {
++    store
++        .calls()
++        .iter()
++        .filter(|(op, key)| matches!(op, Op::PutCreate | Op::PutMatch) && key.starts_with(prefix))
++        .count()
++}
++
++fn unavailable() -> EvidenceError {
++    EvidenceError::Unavailable("connection reset".to_owned())
++}
++
++// --- First write, re-append, second producer -------------------------------------
++
++#[test]
++fn the_first_append_creates_blob_revision_and_index_in_order() {
++    let store = MemoryStore::new();
++    let first = record(&[collection("pass", "one")]);
++
++    let receipt = append(&store, &first).expect("appended");
++
++    assert_eq!(receipt.outcome, AppendOutcome::Created);
++    assert_eq!(receipt.rounds, 1);
++    assert_eq!(receipt.index, ObjectKey(INDEX.to_owned()));
++    assert_ne!(receipt.revision, revision_key(&first));
++    assert_eq!(keys().parse_revision(&receipt.revision).expect("attempt").1.len(), 32);
++    assert!(receipt.restored.is_empty());
++    assert_eq!(indexed(&store), first);
++    let blob = format!("rb/{}", blob_key(&sha256(REPORT.as_bytes())));
++    assert_eq!(store.bytes(&blob).expect("the blob"), REPORT.as_bytes());
++    let order: Vec<(Op, String)> = store.calls();
++    let expected = [
++        (Op::PutCreate, blob.clone()),
++        (Op::Get, INDEX.to_owned()),
++        (Op::PutCreate, receipt.revision.0.clone()),
++        (Op::PutCreate, INDEX.to_owned()),
++        (Op::Head, blob),
++    ];
++    assert_eq!(order, expected);
++    assert_eq!(receipt.etag, store.with(|objects| objects.etag(INDEX)).expect("an ETag"));
++}
++
++#[test]
++fn an_identical_append_is_already_present_and_writes_no_revision_or_index() {
++    let store = MemoryStore::new();
++    let first = record(&[collection("pass", "one")]);
++    let created = append(&store, &first).expect("appended");
++    let before = (writes(&store, REVISIONS), writes(&store, INDEX));
++
++    let again = append(&store, &first).expect("appended again");
++
++    assert_eq!(again.outcome, AppendOutcome::AlreadyPresent);
++    assert_eq!((again.revision, again.etag), (created.revision, created.etag));
++    assert_eq!((writes(&store, REVISIONS), writes(&store, INDEX)), before);
++}
++
++#[test]
++fn a_second_producer_merges_and_both_observations_survive() {
++    let store = MemoryStore::new();
++    let first = record(&[collection("pass", "one")]);
++    let second = record(&[collection("fail", "two")]);
++    let previous = append(&store, &first).expect("first");
++
++    let receipt = append(&store, &second).expect("second");
++
++    assert_eq!(receipt.outcome, AppendOutcome::Merged);
++    let merged = first.merge(&second).expect("mergeable");
++    assert_ne!(receipt.revision, previous.revision);
++    assert_ne!(receipt.revision, revision_key(&merged));
++    assert_eq!(indexed(&store), merged);
++    assert_eq!(observation_count(&indexed(&store)), 2);
++    assert!(store.bytes(&previous.revision.0).is_some(), "the old revision stays until cleanup");
++    assert_eq!(store.count(Op::PutMatch), 1);
++}
++
++#[test]
++fn append_writes_the_attempt_key_and_exact_index_etag_over_s3() {
++    let fake = S3Fake::start();
++    let store = R2Store::with_options(
++        &R2Settings {
++            endpoint: fake.endpoint(),
++            bucket: "evidence".to_owned(),
++            access_key_id: "AKIDTEST".to_owned(),
++            secret_access_key: "loopback".to_owned(),
++        },
++        R2Options { allow_http: true, ..R2Options::default() },
++    ).expect("S3 client");
++    let first = record(&[collection("pass", "one")]);
++    let (historic_key, historic, index) = published(&first);
++    fake.reply([
++        Reply::put("\"blob\""),
++        Reply::object("\"multipart-7\"", index.to_vec()),
++        Reply::object("\"historic\"", historic.to_vec()),
++        Reply::put("\"revision\""),
++        Reply::put("\"next-index\""),
++        Reply::head("\"blob\"", REPORT.len() as u64),
++    ]);
++    let second = record(&[collection("fail", "two")]);
++    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
++    let receipt = runtime.block_on(append_record(
++        &store, &keys(), &Scope::Main, &inputs(), &second, &Retained::all(),
++    )).expect("append over S3");
++
++    let requests = fake.requests();
++    assert_eq!(requests.len(), 6);
++    assert!(requests[2].path.ends_with(&historic_key));
++    assert_eq!(requests[3].header("if-none-match"), Some("*"));
++    assert!(requests[3].path.ends_with(&receipt.revision.0));
++    assert_eq!(requests[4].header("if-match"), Some("\"multipart-7\""));
++    let next = CellIndex::load(&requests[4].body).expect("published binding");
++    assert_eq!(next.schema_version(), 2);
++    assert_eq!(format!("rb/{}", next.revision), receipt.revision.0);
++    next.verify(&requests[3].body).expect("binding matches the body");
++    assert_eq!(CellRecord::load(&requests[3].body).expect("record"), first.merge(&second).expect("merge"));
++    assert_eq!(receipt.etag.0, "\"next-index\"");
++}
++
++// --- Conflicts --------------------------------------------------------------------
++
++#[test]
++fn the_same_collection_with_different_original_bytes_is_integrity() {
++    let store = MemoryStore::new();
++    let compact = collection("pass", "one");
++    let value: Value = serde_json::from_slice(&compact).expect("json");
++    let pretty = serde_json::to_vec_pretty(&value).expect("pretty");
++    append(&store, &record(&[compact])).expect("first");
++    let index = store.bytes(INDEX);
++
++    let error = append(&store, &record(&[pretty])).expect_err("conflict");
++
++    assert!(matches!(&error, EvidenceError::Integrity(reason) if reason.contains("conflict")), "{error}");
++    assert_eq!(store.bytes(INDEX), index);
++}
++
++#[test]
++fn a_different_attachment_under_an_existing_observation_is_integrity() {
++    let store = MemoryStore::new();
++    let original = collection("pass", "one");
++    append(&store, &record(std::slice::from_ref(&original))).expect("first");
++    let index = store.bytes(INDEX);
++
++    let error = append(&store, &record_with(&[original], Report::Other)).expect_err("conflict");
++
++    assert!(matches!(&error, EvidenceError::Integrity(reason) if reason.contains("conflict")), "{error}");
++    assert_eq!(store.bytes(INDEX), index);
++    assert_eq!(store.count(Op::PutMatch), 0);
++}
++
++#[test]
++fn different_bytes_under_the_merged_revision_key_are_integrity() {
++    let store = MemoryStore::new();
++    let first = record(&[collection("pass", "one")]);
++    let second = record(&[collection("fail", "two")]);
++    append(&store, &first).expect("first");
++    store.hook_key(Op::PutCreate, REVISIONS, 1, |key, objects| {
++        objects.insert(key, "not the revision");
++        None
++    });
++    let index = store.bytes(INDEX);
++
++    let error = append(&store, &second).expect_err("collision");
++
++    assert!(matches!(&error, EvidenceError::Integrity(reason) if reason.contains("different bytes")), "{error}");
++    assert_eq!(store.bytes(INDEX), index);
++}
++
++#[test]
++fn a_stored_blob_with_other_bytes_is_integrity_and_nothing_is_indexed() {
++    let store = MemoryStore::new();
++    store.insert(&format!("rb/{}", blob_key(&sha256(REPORT.as_bytes()))), "tampered");
++
++    let error = append(&store, &record(&[collection("pass", "one")])).expect_err("tampered blob");
++
++    assert!(matches!(&error, EvidenceError::Integrity(reason) if reason.contains("are not blob")), "{error}");
++    assert!(store.bytes(INDEX).is_none());
++    assert_eq!(writes(&store, REVISIONS), 0);
++}
++
++#[test]
++fn an_existing_identical_blob_is_accepted_after_one_streamed_check() {
++    let store = MemoryStore::new();
++    let blob = format!("rb/{}", blob_key(&sha256(REPORT.as_bytes())));
++    store.insert(&blob, REPORT);
++
++    let receipt = append(&store, &record(&[collection("pass", "one")])).expect("appended");
++
++    assert_eq!(receipt.outcome, AppendOutcome::Created);
++    let reads = store.calls().into_iter().filter(|(op, key)| *op == Op::Get && *key == blob).count();
++    assert_eq!(reads, 1);
++}
++
++// --- Races and lost responses -------------------------------------------------------
++
++#[test]
++fn losing_the_index_race_rereads_and_keeps_the_other_append() {
++    let store = MemoryStore::new();
++    let first = record(&[collection("pass", "one")]);
++    let theirs = record(&[collection("fail", "theirs")]);
++    let ours = record(&[collection("fail", "ours")]);
++    publish(&store, &first);
++    let (revision, text, index) = published(&first.merge(&theirs).expect("mergeable"));
++    store.hook(Op::PutMatch, INDEX, 1, move |objects| {
++        objects.insert(&revision, text.clone());
++        objects.insert(INDEX, index.clone());
++        None
++    });
++
++    let receipt = append(&store, &ours).expect("appended");
++
++    assert_eq!(receipt.outcome, AppendOutcome::Merged);
++    assert_eq!(receipt.rounds, 2);
++    let now = indexed(&store);
++    assert_eq!(observation_count(&now), 3, "neither append is lost");
++    assert_eq!(now, first.merge(&theirs).and_then(|both| both.merge(&ours)).expect("mergeable"));
++}
++
++#[test]
++fn contention_past_the_round_limit_is_unavailable() {
++    let store = MemoryStore::new();
++    let first = record(&[collection("pass", "one")]);
++    publish(&store, &first);
++    let (_, _, index) = published(&first);
++    store.hook(Op::PutMatch, INDEX, APPEND_ROUNDS, move |objects| {
++        objects.insert(INDEX, index.clone());
++        None
++    });
++
++    let error = append(&store, &record(&[collection("fail", "two")])).expect_err("contended");
++
++    assert!(matches!(&error, EvidenceError::Unavailable(reason) if reason.contains("5 append rounds")), "{error}");
++    assert_eq!(store.count(Op::PutMatch), APPEND_ROUNDS as usize);
++    assert_eq!(indexed(&store), first);
++}
++
++#[test]
++fn a_lost_index_response_is_reconciled_without_a_second_write() {
++    let store = MemoryStore::new();
++    let first = record(&[collection("pass", "one")]);
++    let second = record(&[collection("fail", "two")]);
++    append(&store, &first).expect("first");
++    store.hook(Op::PutMatch, INDEX, 1, |_| Some(Fault::LoseResponse(unavailable())));
++
++    let receipt = append(&store, &second).expect("reconciled");
++
++    assert_eq!(receipt.outcome, AppendOutcome::Merged);
++    assert_eq!(receipt.rounds, 1);
++    assert_eq!(store.count(Op::PutMatch), 1, "the committed write is not repeated");
++    assert_eq!(indexed(&store), first.merge(&second).expect("mergeable"));
++    assert_eq!(receipt.etag, store.with(|objects| objects.etag(INDEX)).expect("an ETag"));
++}
++
++#[test]
++fn a_lost_first_index_response_is_reconciled_too() {
++    let store = MemoryStore::new();
++    let first = record(&[collection("pass", "one")]);
++    store.hook(Op::PutCreate, INDEX, 1, |_| Some(Fault::LoseResponse(unavailable())));
++
++    let receipt = append(&store, &first).expect("reconciled");
++
++    assert_eq!(receipt.outcome, AppendOutcome::Created);
++    assert_eq!(writes(&store, INDEX), 1);
++    assert_eq!(indexed(&store), first);
++}
++
++#[test]
++fn an_index_write_that_never_committed_is_retried_conditionally() {
++    let store = MemoryStore::new();
++    let first = record(&[collection("pass", "one")]);
++    let second = record(&[collection("fail", "two")]);
++    append(&store, &first).expect("first");
++    store.hook(Op::PutMatch, INDEX, 1, |_| Some(Fault::Fail(unavailable())));
++
++    let receipt = append(&store, &second).expect("retried");
++
++    assert_eq!(receipt.rounds, 2);
++    assert_eq!(store.count(Op::PutMatch), 2);
++    assert_eq!(store.count(Op::PutCreate) - writes(&store, BLOBS) - writes(&store, REVISIONS), 1, "only the first append created the index");
++    assert_eq!(indexed(&store), first.merge(&second).expect("mergeable"));
++}
++
++#[test]
++fn a_lost_revision_response_reconciles_only_the_current_attempt() {
++    let store = MemoryStore::new();
++    let first = record(&[collection("pass", "one")]);
++    store.hook(Op::PutCreate, REVISIONS, 1, |_| Some(Fault::LoseResponse(unavailable())));
++
++    let receipt = append(&store, &first).expect("appended");
++
++    assert_ne!(receipt.revision, revision_key(&first));
++    assert_eq!(keys().parse_revision(&receipt.revision).expect("attempt").1.len(), 32);
++    assert_eq!(writes(&store, REVISIONS), 1, "the revision is written once");
++    assert_eq!(indexed(&store), first);
++}
++
++#[test]
++fn a_retry_after_a_crash_before_indexing_creates_a_new_attempt() {
++    let store = MemoryStore::new();
++    let first = record(&[collection("pass", "one")]);
++    store.hook(Op::PutCreate, INDEX, 1, |_| Some(Fault::Fail(EvidenceError::Unauthorized("token revoked".into()))));
++    append(&store, &first).expect_err("the first attempt stops before the index");
++
++    let receipt = append(&store, &first).expect("the retry completes");
++
++    assert_eq!(receipt.outcome, AppendOutcome::Created);
++    let revisions: Vec<String> = store.keys().into_iter().filter(|key| key.starts_with(REVISIONS)).collect();
++    assert_eq!(revisions.len(), 2);
++    assert!(revisions.contains(&receipt.revision.0));
++    assert!(revisions.iter().all(|key| store.bytes(key).expect("revision") == canonical(&first)));
++    assert_eq!(indexed(&store), first);
++}
++
++struct AttemptClock(AtomicU64);
++
++impl Clock for AttemptClock {
++    fn now(&self) -> SystemTime {
++        SystemTime::UNIX_EPOCH + Duration::from_secs(self.0.load(Ordering::Relaxed))
++    }
++}
++
++#[test]
++fn an_expired_revision_is_never_indexed_even_when_its_bytes_match() {
++    let store = MemoryStore::new();
++    let first = record(&[collection("pass", "one")]);
++    let clock = Arc::new(AttemptClock(AtomicU64::new(1)));
++    store.hook(Op::PutCreate, REVISIONS, 1, {
++        let clock = clock.clone();
++        move |_| {
++            clock.0.fetch_add(3600, Ordering::Relaxed);
++            None
++        }
++    });
++
++    let receipt = ready(append_record_with_clock(
++        &store, &keys(), &Scope::Main, &inputs(), &first, &Retained::all(), clock.as_ref(),
++    )).expect("fresh attempt");
++
++    assert_eq!(receipt.rounds, 2);
++    let creates: Vec<_> = store.calls().into_iter()
++        .filter(|(op, key)| *op == Op::PutCreate && key.starts_with(REVISIONS))
++        .collect();
++    assert_eq!(creates.len(), 2);
++    assert_ne!(creates[0].1, creates[1].1);
++    assert_eq!(creates[1].1, receipt.revision.0);
++    assert_eq!(store.bytes(&creates[0].1), store.bytes(&creates[1].1));
++    assert_eq!(writes(&store, INDEX), 1);
++    assert_eq!(indexed(&store), first);
++}
++
++#[test]
++fn replay_of_an_indexed_historical_revision_does_not_republish_its_key() {
++    let store = MemoryStore::new();
++    let first = record(&[collection("pass", "one")]);
++    publish(&store, &first);
++    let original = store.bytes(INDEX).expect("historic index");
++    let receipt = append(&store, &first).expect("reconciles historic index");
++    assert_eq!(receipt.outcome, AppendOutcome::AlreadyPresent);
++    assert_eq!(receipt.revision, revision_key(&first));
++    assert_eq!(store.bytes(INDEX), Some(original));
++    assert_eq!(writes(&store, REVISIONS), 0);
++    assert_eq!(writes(&store, INDEX), 0);
++}
++
++// --- Limits and blobs -----------------------------------------------------------------
++
++/// A collection of `count` observations of about 2 KiB each.
++fn big_collection(run: &str, count: usize) -> Vec<u8> {
++    let mut observations: Vec<Value> =
++        (0..count).map(|index| observation("fail", &format!("{run}-{index}"), 1600)).collect();
++    observations.sort_by(|left, right| left["observation_id"].as_str().cmp(&right["observation_id"].as_str()));
++    collection_of(observations).to_string().into_bytes()
++}
++
++#[test]
++fn a_merge_over_the_revision_limit_fails_before_the_index_is_replaced() {
++    let store = MemoryStore::new();
++    let first = record(&[big_collection("one", 60)]);
++    let second = record(&[big_collection("two", 60)]);
++    assert!(canonical(&first).len() < RECORD_SIZE_LIMIT && canonical(&second).len() < RECORD_SIZE_LIMIT);
++    append(&store, &first).expect("first");
++    let index = store.bytes(INDEX);
++    let revisions = writes(&store, REVISIONS);
++
++    let error = append(&store, &second).expect_err("too large");
++
++    assert!(matches!(&error, EvidenceError::RecordFull { reason, .. } if reason.contains("record-too-large")), "{error}");
++    assert_eq!(store.bytes(INDEX), index);
++    assert_eq!(writes(&store, REVISIONS), revisions, "no oversized revision is written");
++    assert_eq!(store.count(Op::PutMatch), 0);
++}
++
++#[test]
++fn a_blob_deleted_after_the_index_write_is_restored() {
++    let store = MemoryStore::new();
++    let blob = format!("rb/{}", blob_key(&sha256(REPORT.as_bytes())));
++    let deleted = blob.clone();
++    store.hook(Op::PutCreate, INDEX, 1, move |objects| {
++        objects.remove(&deleted);
++        None
++    });
++
++    let receipt = append(&store, &record(&[collection("pass", "one")])).expect("appended");
++
++    assert_eq!(receipt.restored, [sha256(REPORT.as_bytes())]);
++    assert_eq!(store.bytes(&blob).expect("restored"), REPORT.as_bytes());
++}
++
++#[test]
++fn a_vanished_blob_without_retained_bytes_is_missing_and_the_index_stays() {
++    let store = MemoryStore::new();
++    let blob = format!("rb/{}", blob_key(&sha256(REPORT.as_bytes())));
++    store.hook(Op::PutCreate, INDEX, 1, move |objects| {
++        objects.remove(&blob);
++        None
++    });
++
++    let error = append_with(&store, &record(&[collection("pass", "one")]), &Retained::reads(1)).expect_err("unrestorable");
++
++    assert!(matches!(&error, EvidenceError::Missing(reason) if reason.contains("no retained bytes")), "{error}");
++    assert!(store.bytes(INDEX).is_some(), "the index is published and stays");
++}
++
++#[test]
++fn a_cited_blob_without_retained_bytes_is_invalid_input_and_nothing_is_written() {
++    let store = MemoryStore::new();
++
++    let error = append_with(&store, &record(&[collection("pass", "one")]), &Retained::none()).expect_err("no bytes");
++
++    assert!(matches!(error, EvidenceError::InvalidInput(_)), "{error}");
++    assert!(store.keys().is_empty());
++}
++
++#[test]
++fn a_record_for_another_scope_is_invalid_input() {
++    let store = MemoryStore::new();
++
++    let error = ready(append_record(
++        &store,
++        &keys(),
++        &Scope::PullRequest(7),
++        &inputs(),
++        &record(&[collection("pass", "one")]),
++        &Retained::all(),
++    ))
++    .expect_err("wrong scope");
++
++    assert!(matches!(error, EvidenceError::InvalidInput(_)), "{error}");
++    assert!(store.calls().is_empty());
++}
++
++// --- Distinct errors -----------------------------------------------------------------
++
++#[test]
++fn store_errors_on_the_index_read_propagate_as_they_are() {
++    type Case = (fn() -> EvidenceError, fn(&EvidenceError) -> bool);
++    let cases: [Case; 2] = [
++        (|| EvidenceError::Unauthorized("bad token".into()), |error| matches!(error, EvidenceError::Unauthorized(_))),
++        (unavailable, |error| matches!(error, EvidenceError::Unavailable(_))),
++    ];
++    for (make, expected) in cases {
++        let store = MemoryStore::new();
++        store.hook(Op::Get, INDEX, 1, move |_| Some(Fault::Fail(make())));
++
++        let error = append(&store, &record(&[collection("pass", "one")])).expect_err("refused");
++
++        assert!(expected(&error), "{error}");
++        assert!(store.bytes(INDEX).is_none());
++    }
++}
++
++#[test]
++fn an_unreadable_stored_index_is_malformed() {
++    let store = MemoryStore::new();
++    store.insert(INDEX, "{not json");
++
++    let error = append(&store, &record(&[collection("pass", "one")])).expect_err("malformed");
++
++    assert!(matches!(&error, EvidenceError::Malformed { key, .. } if key == INDEX), "{error}");
++    assert_eq!(store.bytes(INDEX).expect("kept"), "{not json".as_bytes());
++}
++
++#[test]
++fn an_index_cannot_read_a_valid_attempt_key_for_another_cell() {
++    let store = MemoryStore::new();
++    let first = record(&[collection("pass", "one")]);
++    let written = append(&store, &first).expect("published");
++    let mut index = CellIndex::load(&store.bytes(INDEX).expect("index")).expect("valid");
++    index.revision = index.revision.replace("/alpha/", "/bravo/");
++    let another_cell = format!("rb/{}", index.revision);
++    store.insert(&another_cell, store.bytes(&written.revision.0).expect("same revision bytes"));
++    store.insert(INDEX, index.to_canonical().expect("shaped index"));
++
++    let error = ready(evidence_client::recording::read_record(
++        &store, &keys(), &Scope::Main, &cell(), &inputs(),
++    )).expect_err("cross-cell citation");
++
++    assert!(matches!(error, EvidenceError::Malformed { key, .. } if key == INDEX));
++    assert!(!store.calls().iter().any(|(op, key)| *op == Op::Get && key == &another_cell));
++}
++
++#[test]
++fn a_stored_index_of_another_generation_is_incompatible() {
++    let store = MemoryStore::new();
++    let first = record(&[collection("pass", "one")]);
++    let text = canonical(&first);
++    let index = json!({
++        "kind": "cell_index", "schema_version": 3,
++        "revision": revision_key(&first).0.strip_prefix("rb/").expect("segment"),
++        "sha256": sha256(text.as_bytes()), "bytes": text.len(),
++    });
++    store.insert(INDEX, index.to_string());
++
++    let error = append(&store, &record(&[collection("fail", "two")])).expect_err("incompatible");
++
++    assert!(matches!(&error, EvidenceError::IncompatibleVersion { kind, found, .. } if kind == "cell_index" && found == "3"), "{error}");
++}
++
++#[test]
++fn an_index_naming_an_absent_revision_is_malformed() {
++    let store = MemoryStore::new();
++    let (_, _, index) = published(&record(&[collection("pass", "one")]));
++    store.insert(INDEX, index);
++
++    let error = append(&store, &record(&[collection("fail", "two")])).expect_err("dangling");
++
++    assert!(matches!(&error, EvidenceError::Malformed { reason, .. } if reason.contains("absent")), "{error}");
++}
++
++// --- Cell-record generations -----------------------------------------------------------
++
++/// `record` at version 2, proving its first observation.
++fn proven_first(record: &CellRecord) -> CellRecord {
++    let id = record.groups()[0].observations()[0].id().to_owned();
++    proven(record, &[id.as_str()])
++}
++
++fn append_as(store: &MemoryStore, record: &CellRecord, generation: u32) -> Result<AppendReceipt, EvidenceError> {
++    ready(append_record_within(store, &keys(), &Scope::Main, &inputs(), record, &Retained::all(), &SystemClock, generation))
++}
++
++#[test]
++fn a_v1_append_that_loses_the_race_to_a_v2_record_keeps_its_proof() {
++    let store = MemoryStore::new();
++    let first = record(&[collection("pass", "one")]);
++    let theirs = proven_first(&record(&[collection("fail", "theirs")]));
++    let ours = record(&[collection("fail", "ours")]);
++    publish(&store, &first);
++    let raced = first.merge(&theirs).expect("mergeable");
++    assert_eq!(raced.generation(), 2);
++    let (revision, text, index) = published(&raced);
++    store.hook(Op::PutMatch, INDEX, 1, move |objects| {
++        objects.insert(&revision, text.clone());
++        objects.insert(INDEX, index.clone());
++        None
++    });
++
++    let receipt = append(&store, &ours).expect("appended");
++
++    assert_eq!((receipt.outcome, receipt.rounds), (AppendOutcome::Merged, 2));
++    let now = indexed(&store);
++    assert_eq!(now.generation(), 2, "the merge keeps the higher generation");
++    assert_eq!(now.attempt_proofs(), theirs.attempt_proofs(), "the other writer's proof survives");
++    assert_eq!(observation_count(&now), 3);
++    assert!(store.bytes(&keys().blob(&listing_blob().sha256).expect("blob key").0).is_some(), "the proof's member blob is stored");
++}
++
++#[test]
++fn a_v1_only_writer_refuses_an_indexed_v2_record_and_leaves_it() {
++    let store = MemoryStore::new();
++    let existing = proven_first(&record(&[collection("pass", "one")]));
++    publish(&store, &existing);
++    let index = store.bytes(INDEX);
++
++    let error = append_as(&store, &record(&[collection("fail", "ours")]), 1).expect_err("refused");
++
++    assert!(
++        matches!(&error, EvidenceError::IncompatibleVersion { kind, found, supported } if (kind.as_str(), found.as_str(), supported.as_str()) == ("cell_record", "2", "1")),
++        "{error}"
++    );
++    assert_eq!(store.bytes(INDEX), index);
++    assert_eq!(writes(&store, REVISIONS), 0, "nothing is written past the blobs");
++    assert_eq!(indexed(&store), existing);
++}
++
++#[test]
++fn a_v1_only_writer_refuses_a_v2_record_installed_by_a_lost_race() {
++    let store = MemoryStore::new();
++    let first = record(&[collection("pass", "one")]);
++    publish(&store, &first);
++    let raced = first.merge(&proven_first(&record(&[collection("fail", "theirs")]))).expect("mergeable");
++    let (revision, text, index) = published(&raced);
++    store.hook(Op::PutMatch, INDEX, 1, move |objects| {
++        objects.insert(&revision, text.clone());
++        objects.insert(INDEX, index.clone());
++        None
++    });
++
++    let error = append_as(&store, &record(&[collection("fail", "ours")]), 1).expect_err("refused after the reread");
++
++    assert!(matches!(error, EvidenceError::IncompatibleVersion { .. }), "{error}");
++    assert_eq!(indexed(&store), raced, "the version-2 record is never replaced");
++    assert_eq!(store.count(Op::PutMatch), 1, "the lost race was the only index write");
++}
++
++#[test]
++fn a_v1_only_writer_refuses_to_write_a_v2_record() {
++    let store = MemoryStore::new();
++
++    let error = append_as(&store, &proven_first(&record(&[collection("pass", "one")])), 1).expect_err("refused");
++
++    assert!(matches!(error, EvidenceError::InvalidInput(_)), "{error}");
++    assert!(store.calls().is_empty(), "nothing is read or written");
++}
++
++#[test]
++fn a_v2_merge_over_the_revision_limit_keeps_the_existing_record() {
++    let store = MemoryStore::new();
++    let first = record(&[big_collection("one", 60)]);
++    let second = proven_first(&record(&[big_collection("two", 60)]));
++    assert!(canonical(&second).len() < RECORD_SIZE_LIMIT);
++    append(&store, &first).expect("first");
++    let index = store.bytes(INDEX);
++    let revisions = writes(&store, REVISIONS);
++
++    let error = append(&store, &second).expect_err("too large");
++
++    assert!(matches!(&error, EvidenceError::RecordFull { reason, .. } if reason.contains("record-too-large")), "{error}");
++    assert_eq!(store.bytes(INDEX), index, "the existing record stays indexed");
++    assert_eq!(writes(&store, REVISIONS), revisions);
++    assert_eq!(indexed(&store).generation(), 1);
++}
 diff --git a/evidence-client/lib/tests/l1/capture.rs b/evidence-client/lib/tests/l1/capture.rs
-index 5ec8783fc6ea7ee789699d101b89e90bd4db0fa1..fff2ce2fc062bdb12460f8b20321f4ad8f8a7ce2 100644
+index 5ec8783fc6ea7ee789699d101b89e90bd4db0fa1..8a9649a8833d4ef03e1842b28b400fc24f7dbd60 100644
 --- a/evidence-client/lib/tests/l1/capture.rs
 +++ b/evidence-client/lib/tests/l1/capture.rs
-@@ -409,6 +409,46 @@ fn an_edit_inside_the_snapshot_is_caught_after_the_run_and_retained_without_a_pa
+@@ -409,6 +409,56 @@ fn an_edit_inside_the_snapshot_is_caught_after_the_run_and_retained_without_a_pa
      assert_eq!(finished.test, TestOutcome::Passed, "the tests passed; the proof is what refuses it");
  }
  
++/// A committed checkout of `source.txt` and `sparse.txt`, and its head.
++///
 +/// Status skips an assume-unchanged entry, and a skip-worktree entry whose
 +/// file is present, without comparing the file, so a local edit hidden that
-+/// way is reported as a tracked file differing from the index. The clean
-+/// checkout is the control; a sparse checkout's absent skip-worktree path is
-+/// no edit.
-+#[test]
-+fn a_file_the_index_hides_from_status_is_a_tracked_difference() {
++/// way must be reported as a tracked file differing from the index; a sparse
++/// checkout's absent skip-worktree path is no edit. Each case is its own
++/// test: on Windows every `git` start costs tens of milliseconds, and one
++/// inspection runs five.
++fn index_flag_checkout() -> (Dirs, PathBuf, ObjectId) {
 +    let dirs = Dirs::new();
 +    let developer = dirs.path("developer");
-+    let head = ObjectId(repository(&developer));
++    std::fs::create_dir_all(&developer).expect("repo dir");
 +    std::fs::write(developer.join("sparse.txt"), "committed\n").expect("sparse");
-+    git(&developer, &["add", "sparse.txt"]);
-+    git(&developer, &["commit", "-qm", "two"]);
-+    let head_two = ObjectId(git(&developer, &["rev-parse", "HEAD"]));
-+    let modified = |label: &str| {
-+        let facts = GitCheckout.inspect(&developer, &head_two).unwrap_or_else(|error| panic!("{label}: {error}"));
-+        (facts.staged.is_empty(), facts.modified)
-+    };
-+    assert_ne!(head, head_two);
-+    let clean = modified("clean");
++    let head = ObjectId(repository(&developer));
++    (dirs, developer, head)
++}
 +
++/// Whether nothing is staged, and the paths reported as modified.
++fn index_flag_modified(developer: &Path, head: &ObjectId, label: &str) -> (bool, Vec<String>) {
++    let facts = GitCheckout.inspect(developer, head).unwrap_or_else(|error| panic!("{label}: {error}"));
++    (facts.staged.is_empty(), facts.modified)
++}
++
++/// The clean checkout is the control.
++#[test]
++fn an_assume_unchanged_edit_is_a_tracked_difference() {
++    let (_dirs, developer, head) = index_flag_checkout();
++    let clean = index_flag_modified(&developer, &head, "clean");
 +    git(&developer, &["update-index", "--assume-unchanged", "source.txt"]);
 +    std::fs::write(developer.join("source.txt"), "hidden edit\n").expect("edit");
-+    let assume_unchanged = modified("assume-unchanged");
-+    git(&developer, &["update-index", "--no-assume-unchanged", "--skip-worktree", "source.txt"]);
-+    let skip_worktree = modified("skip-worktree");
-+    git(&developer, &["update-index", "--no-skip-worktree", "source.txt"]);
-+    std::fs::write(developer.join("source.txt"), "committed\n").expect("restore");
++    let assume_unchanged = index_flag_modified(&developer, &head, "assume-unchanged");
++    assert_eq!((clean, assume_unchanged), ((true, Vec::new()), (true, vec!["source.txt".to_owned()])));
++}
 +
++#[test]
++fn a_present_skip_worktree_edit_is_a_tracked_difference() {
++    let (_dirs, developer, head) = index_flag_checkout();
++    git(&developer, &["update-index", "--skip-worktree", "source.txt"]);
++    std::fs::write(developer.join("source.txt"), "hidden edit\n").expect("edit");
++    assert_eq!(index_flag_modified(&developer, &head, "skip-worktree"), (true, vec!["source.txt".to_owned()]));
++}
++
++#[test]
++fn an_absent_sparse_skip_worktree_path_is_no_edit() {
++    let (_dirs, developer, head) = index_flag_checkout();
 +    git(&developer, &["update-index", "--skip-worktree", "sparse.txt"]);
 +    std::fs::remove_file(developer.join("sparse.txt")).expect("sparse removal");
-+    let sparse_absent = modified("sparse");
-+
-+    let hidden = (true, vec!["source.txt".to_owned()]);
-+    assert_eq!(
-+        (clean, assume_unchanged, skip_worktree, sparse_absent),
-+        ((true, Vec::new()), hidden.clone(), hidden, (true, Vec::new()))
-+    );
++    assert_eq!(index_flag_modified(&developer, &head, "sparse"), (true, Vec::new()));
 +}
 +
  /// What a staged record rests on, read back from the run root by name: each
  /// report and each proof member the run wrote.
  struct RunFiles(PathBuf);
-@@ -991,7 +1031,7 @@ fn a_companion_bearing_test_cell_qualifies_with_its_companions_and_is_refused_wi
+@@ -991,7 +1041,7 @@ fn a_companion_bearing_test_cell_qualifies_with_its_companions_and_is_refused_wi
  }
  
  /// The two companion records the planner attaches to `test-toolkit`'s
@@ -24369,10 +26330,22 @@ index ceba34a6b67c58034037797a14c18ca3d944d8b5..929c26beba6ccf3e7cb507d26b2c5eff
  fn authority_document_refuses_invalid_fields_with_locations() {
      let cases = [
 diff --git a/evidence-client/lib/tests/l1/differential.rs b/evidence-client/lib/tests/l1/differential.rs
-index e35ab56700977964746627f64f68f9c89d98cfe8..439ae3d8cb700c518c173acf47ae722aad2f240b 100644
+index e35ab56700977964746627f64f68f9c89d98cfe8..e5db37bcfb92b850e6a8b650964849f989b72b48 100644
 --- a/evidence-client/lib/tests/l1/differential.rs
 +++ b/evidence-client/lib/tests/l1/differential.rs
-@@ -638,7 +638,7 @@ fn dimensions(fixture: &Fixture, repository: &Repository, name: &str, rust: &Rus
+@@ -382,8 +382,9 @@ fn decide(fixture: &Fixture, repository: &Repository, name: &str) -> RustDecisio
+         main_tip: ObjectId(head.to_owned()),
+     };
+     let store = Arc::new(MemoryStore::new());
+-    // Staging durability is the pending tests' subject; flushed, it took most of this test's time on macOS.
+-    let staging = PendingStore::open_unflushed(&repository.scratch.join("staging"), &context).expect("staging");
++    // Staging durability and recovery are the pending tests' subject; flushed, staging took most of this
++    // test's time on macOS, and its 140 acknowledgment files about a quarter of it on Windows.
++    let staging = PendingStore::open_unrecoverable(&repository.scratch.join("staging"), &context).expect("staging");
+     let sources =
+         ImportSources { git: git.as_ref(), revisions: &git.inner, reports: &reports, artifacts: &NoArtifacts, pending: None };
+     let outcome = ready(import_notes(&request, &sources, ImportMode::Import { store: store.as_ref(), staging: &staging, authority: evidence_client::migration::Authority::Paused, inventory: None }))
+@@ -638,7 +639,7 @@ fn dimensions(fixture: &Fixture, repository: &Repository, name: &str, rust: &Rus
  }
  
  /// `plan` with each cell the Rust verifier accepts marked reused, as
@@ -24381,6 +26354,252 @@ index e35ab56700977964746627f64f68f9c89d98cfe8..439ae3d8cb700c518c173acf47ae722a
  /// reads.
  fn applied_plan(plan: &Value, states: &BTreeMap<String, CellState>) -> Value {
      let mut applied = plan.clone();
+diff --git a/evidence-client/lib/tests/l1/fixture_corpora.rs b/evidence-client/lib/tests/l1/fixture_corpora.rs
+index 9fdbd2be2b7913542a46bbae3cef3c7fd5524e07..203cf9f38e39faf2784d400670ecefd2c59511bd 100644
+--- a/evidence-client/lib/tests/l1/fixture_corpora.rs
++++ b/evidence-client/lib/tests/l1/fixture_corpora.rs
+@@ -1,19 +1,37 @@
+ //! The frozen corpora are complete: every file a manifest names exists, and
+ //! every file on disk is named, so a partial copy or a stray edit fails here
+ //! instead of weakening the port's comparison.
++//!
++//! The qualification corpus is checked in independently scheduled tests: the
++//! case inventory, [`CASE_SHARDS`] shards of case-file references, and the
++//! graph and snapshot stores. One test reading the whole corpus passed alone
++//! and exceeded the L1 budget in a Windows package run.
+ 
+ use std::collections::BTreeSet;
+ use std::path::Path;
+ 
+ use serde_json::Value;
+ 
++/// Shards of the qualification case files, by manifest index modulo this
++/// count. Each shard has its own `qualification_case_references_resolve_shard_*`
++/// test; `every_qualification_case_belongs_to_exactly_one_shard` checks the
++/// tests cover `0..CASE_SHARDS` and that no shard outgrows [`SHARD_CASE_LIMIT`].
++const CASE_SHARDS: usize = 8;
++const SHARD_CASE_LIMIT: usize = 200;
++
++/// The stores a case file may reference, each a directory of the corpus.
++const STORES: [&str; 5] = ["graphs", "snapshots", "values", "blobs", "objects"];
++
+ fn files_under(root: &Path) -> BTreeSet<String> {
+     let mut found = BTreeSet::new();
+     let mut pending = vec![root.to_path_buf()];
+     while let Some(directory) = pending.pop() {
+         for entry in std::fs::read_dir(&directory).expect("read fixture directory") {
+-            let path = entry.expect("fixture entry").path();
+-            if path.is_dir() {
++            let entry = entry.expect("fixture entry");
++            // The entry's own type needs no extra `stat` per file, which
++            // costs most on Windows.
++            let path = entry.path();
++            if entry.file_type().expect("fixture entry type").is_dir() {
+                 pending.push(path);
+             } else {
+                 let relative = path.strip_prefix(root).expect("under root");
+@@ -25,6 +43,14 @@ fn files_under(root: &Path) -> BTreeSet<String> {
+     found
+ }
+ 
++/// The corpus-relative paths (`store/name`) of every file in `stores`.
++fn store_files(root: &Path, stores: &[&str]) -> BTreeSet<String> {
++    stores
++        .iter()
++        .flat_map(|store| files_under(&root.join(store)).into_iter().map(move |file| format!("{store}/{file}")))
++        .collect()
++}
++
+ fn json(path: &Path) -> Value {
+     let text = std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+     serde_json::from_slice(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+@@ -39,6 +65,39 @@ fn strings<'a>(value: &'a Value, into: &mut Vec<&'a str>) {
+     }
+ }
+ 
++/// The qualification manifest's case list, after checking its generator and
++/// that no case was lost.
++fn qualification_cases(root: &Path) -> Vec<Value> {
++    let mut manifest = json(&root.join("manifest.json"));
++    assert_eq!(manifest["generator"], "evidence-client/tests/fixtures/qualification/capture.py");
++    let Value::Array(cases) = manifest["cases"].take() else { panic!("cases") };
++    assert!(cases.len() >= 1365, "the frozen corpus had 1365 cases, found {}", cases.len());
++    cases
++}
++
++fn assert_resolved(missing: &BTreeSet<String>) {
++    assert!(missing.is_empty(), "referenced but absent: {missing:#?}");
++}
++
++/// Every store reference of the case files in `shard` names a file on disk.
++fn case_shard_resolves(root: &Path, shard: usize) {
++    let cases = qualification_cases(root);
++    let on_disk = store_files(root, &STORES);
++    let mut missing = BTreeSet::new();
++    for case in cases.iter().skip(shard).step_by(CASE_SHARDS) {
++        let case = json(&root.join(case["file"].as_str().expect("file")));
++        let mut references = Vec::new();
++        strings(&case, &mut references);
++        for reference in references {
++            let store = reference.split_once('/').map(|(store, _)| store);
++            if store.is_some_and(|store| STORES.contains(&store)) && !on_disk.contains(reference) {
++                missing.insert(reference.to_owned());
++            }
++        }
++    }
++    assert_resolved(&missing);
++}
++
+ #[test]
+ fn parity_manifest_names_exactly_the_files_on_disk() {
+     let root = biscuit_test_harness::manifest_dir!().parent().expect("area directory").join("tests/fixtures/parity");
+@@ -57,46 +116,115 @@ fn parity_manifest_names_exactly_the_files_on_disk() {
+ }
+ 
+ #[test]
+-fn qualification_cases_and_their_stores_are_complete() {
++fn qualification_manifest_lists_exactly_the_case_files() {
+     let root = biscuit_test_harness::manifest_dir!().parent().expect("area directory").join("tests/fixtures/qualification");
+-    let manifest = json(&root.join("manifest.json"));
+-    assert_eq!(manifest["generator"], "evidence-client/tests/fixtures/qualification/capture.py");
+-
+-    let on_disk = files_under(&root);
+-    let cases = manifest["cases"].as_array().expect("cases");
+-    assert!(cases.len() >= 1365, "the frozen corpus had 1365 cases, found {}", cases.len());
++    let cases = qualification_cases(&root);
+     let listed: BTreeSet<_> = cases.iter().map(|case| case["file"].as_str().expect("file").to_owned()).collect();
+-    let case_files: BTreeSet<_> = on_disk.iter().filter(|path| path.starts_with("cases/")).cloned().collect();
+-    assert_eq!(case_files, listed, "cases/ and the manifest disagree");
++    assert_eq!(store_files(&root, &["cases"]), listed, "cases/ and the manifest disagree");
++}
++
++#[test]
++fn every_qualification_case_belongs_to_exactly_one_shard() {
++    let root = biscuit_test_harness::manifest_dir!().parent().expect("area directory").join("tests/fixtures/qualification");
++    let cases = qualification_cases(&root);
++    assert!(
++        cases.len().div_ceil(CASE_SHARDS) <= SHARD_CASE_LIMIT,
++        "{} cases need more than {CASE_SHARDS} shards of {SHARD_CASE_LIMIT}; add a shard test",
++        cases.len()
++    );
++
++    // Each shard test, as written in this file, and the shard it checks.
++    let mut tests = Vec::new();
++    let mut lines = include_str!("fixture_corpora.rs").lines();
++    while let Some(line) = lines.next() {
++        let Some(named) = line.strip_prefix("fn qualification_case_references_resolve_shard_") else { continue };
++        let named: usize = named.trim_end_matches("() {").parse().expect("shard test index");
++        let call = lines.find(|line| line.contains("case_shard_resolves(&root, ")).expect("shard test body");
++        let checked: usize = call.trim().trim_start_matches("case_shard_resolves(&root, ").trim_end_matches(");").parse().expect("shard");
++        tests.push((named, checked));
++    }
++    let expected: Vec<_> = (0..CASE_SHARDS).map(|shard| (shard, shard)).collect();
++    assert_eq!(tests, expected, "one test per shard, in order, each checking its own shard");
++}
++
++#[test]
++fn qualification_case_references_resolve_shard_0() {
++    let root = biscuit_test_harness::manifest_dir!().parent().expect("area directory").join("tests/fixtures/qualification");
++    case_shard_resolves(&root, 0);
++}
++
++#[test]
++fn qualification_case_references_resolve_shard_1() {
++    let root = biscuit_test_harness::manifest_dir!().parent().expect("area directory").join("tests/fixtures/qualification");
++    case_shard_resolves(&root, 1);
++}
++
++#[test]
++fn qualification_case_references_resolve_shard_2() {
++    let root = biscuit_test_harness::manifest_dir!().parent().expect("area directory").join("tests/fixtures/qualification");
++    case_shard_resolves(&root, 2);
++}
++
++#[test]
++fn qualification_case_references_resolve_shard_3() {
++    let root = biscuit_test_harness::manifest_dir!().parent().expect("area directory").join("tests/fixtures/qualification");
++    case_shard_resolves(&root, 3);
++}
++
++#[test]
++fn qualification_case_references_resolve_shard_4() {
++    let root = biscuit_test_harness::manifest_dir!().parent().expect("area directory").join("tests/fixtures/qualification");
++    case_shard_resolves(&root, 4);
++}
++
++#[test]
++fn qualification_case_references_resolve_shard_5() {
++    let root = biscuit_test_harness::manifest_dir!().parent().expect("area directory").join("tests/fixtures/qualification");
++    case_shard_resolves(&root, 5);
++}
++
++#[test]
++fn qualification_case_references_resolve_shard_6() {
++    let root = biscuit_test_harness::manifest_dir!().parent().expect("area directory").join("tests/fixtures/qualification");
++    case_shard_resolves(&root, 6);
++}
++
++#[test]
++fn qualification_case_references_resolve_shard_7() {
++    let root = biscuit_test_harness::manifest_dir!().parent().expect("area directory").join("tests/fixtures/qualification");
++    case_shard_resolves(&root, 7);
++}
+ 
++#[test]
++fn qualification_graph_objects_resolve() {
++    let root = biscuit_test_harness::manifest_dir!().parent().expect("area directory").join("tests/fixtures/qualification");
++    let objects = store_files(&root, &["objects"]);
+     let mut missing = BTreeSet::new();
+-    let mut require = |path: String| {
+-        if !on_disk.contains(&path) {
+-            missing.insert(path);
+-        }
+-    };
+-    for file in &listed {
+-        let case = json(&root.join(file));
+-        let mut references = Vec::new();
+-        strings(&case, &mut references);
+-        for reference in references {
+-            let store = reference.split_once('/').map(|(store, _)| store);
+-            if matches!(store, Some("graphs" | "snapshots" | "values" | "blobs" | "objects")) {
+-                require(reference.to_owned());
++    for path in store_files(&root, &["graphs"]) {
++        for object in json(&root.join(&path))["objects"].as_array().expect("objects") {
++            let object = format!("objects/{}", object.as_str().expect("object id"));
++            if !objects.contains(&object) {
++                missing.insert(object);
+             }
+         }
+     }
+-    for path in on_disk.iter().filter(|path| path.starts_with("graphs/")) {
+-        for object in json(&root.join(path))["objects"].as_array().expect("objects") {
+-            require(format!("objects/{}", object.as_str().expect("object id")));
+-        }
+-    }
+-    for path in on_disk.iter().filter(|path| path.starts_with("snapshots/")) {
+-        for file in json(&root.join(path))["files"].as_object().expect("files").values() {
++    assert_resolved(&missing);
++}
++
++#[test]
++fn qualification_snapshot_blobs_resolve() {
++    let root = biscuit_test_harness::manifest_dir!().parent().expect("area directory").join("tests/fixtures/qualification");
++    let blobs = store_files(&root, &["blobs"]);
++    let mut missing = BTreeSet::new();
++    for path in store_files(&root, &["snapshots"]) {
++        for file in json(&root.join(&path))["files"].as_object().expect("files").values() {
+             if let Some(digest) = file["sha256"].as_str() {
+-                require(format!("blobs/{digest}"));
++                let blob = format!("blobs/{digest}");
++                if !blobs.contains(&blob) {
++                    missing.insert(blob);
++                }
+             }
+         }
+     }
+-    assert!(missing.is_empty(), "referenced but absent: {missing:#?}");
++    assert_resolved(&missing);
+ }
 diff --git a/evidence-client/lib/tests/l1/generations.rs b/evidence-client/lib/tests/l1/generations.rs
 index 64ab6047b8be043f6cd44c00e4e207c4ab72dabb..a3a4f4aec63ef231fee19366b5cb8d110941178f 100644
 --- a/evidence-client/lib/tests/l1/generations.rs
@@ -24437,7 +26656,7 @@ index c58cb8b45a5540e4e88a48273a2d9756975c433c..8fa7fff1c48576a19c6bec1600619698
  const FULL_PLAN_L1_CELLS: usize = 286;
  const L1_UPLOADS: [&str; 4] = ["junit", "status", "completion", "observation"];
 diff --git a/evidence-client/lib/tests/l1/inbox.rs b/evidence-client/lib/tests/l1/inbox.rs
-index 0e20f55b2b75d5198ccd3e0d1645f1a07e7b18f9..94a8134b869d2fd7d734d8d06d0466687e80df29 100644
+index 0e20f55b2b75d5198ccd3e0d1645f1a07e7b18f9..6db24ddd8afd8314eaf44efe15022ab50737acc7 100644
 --- a/evidence-client/lib/tests/l1/inbox.rs
 +++ b/evidence-client/lib/tests/l1/inbox.rs
 @@ -7,7 +7,9 @@ use async_trait::async_trait;
@@ -24516,7 +26735,120 @@ index 0e20f55b2b75d5198ccd3e0d1645f1a07e7b18f9..94a8134b869d2fd7d734d8d06d046668
      let tree = ready(fixture.git.commit_tree(submission.commit())).unwrap().unwrap();
      let raw = gix::ObjectId::from_bytes_or_panic(&tree.to_raw().unwrap());
      let forged = commit(&fixture.repository, raw, None, "No parent\n");
-@@ -1423,7 +1458,12 @@ fn the_read_path_refuses_a_version_2_submission_that_prepare_would_refuse() {
+@@ -571,7 +606,13 @@ fn a_saved_submission_rejected_before_creating_its_ref_retries_once_the_remote_a
+     assert_eq!(accepted.state, evidence_client::inbox::SubmissionState::Submitted);
+     assert_eq!(saved.remote_tip(), Some(accepted.commit.0.clone()));
+     assert!(saved.state("inbox-created"));
+-    // Replay against the identical ref is idempotent and pushes nothing.
++}
++
++#[test]
++fn an_accepted_saved_submission_replays_against_its_identical_ref_without_pushing() {
++    let saved = Saved::new();
++    let accepted = saved.submit(None).unwrap();
++    // A remote refusing every push proves the replay pushes nothing.
+     saved.refuse_pushes(true);
+     assert_eq!(saved.submit(None).unwrap(), accepted);
+ }
+@@ -600,14 +641,30 @@ fn a_saved_push_with_no_remote_status_stays_refused_until_its_lifetime_is_known(
+     assert!(saved.remote_tip().is_none());
+ }
+ 
+-#[test]
+-fn a_saved_ref_closed_after_creation_recovers_only_through_its_durable_disposition() {
+-    use crate::common::memory::MemoryStore;
+-    use evidence_client::inbox::SubmissionState;
+-    use evidence_client::inbox_transport::InboxRecovery;
+-    use evidence_client::keys::InputDescriptor;
+-    use evidence_client::provenance::{record_ingestion, record_refusal};
++fn closed_forge(accepted: &evidence_client::inbox::SubmitReceipt) -> ClosedForge {
++    ClosedForge { reference: accepted.reference.clone(), commit: accepted.commit.clone(), lifetimes: true }
++}
+ 
++/// A saved submission in the state a real create push followed by the
++/// remote's deletion leaves (the bundle's `inbox-created` record, no ref on
++/// the remote), with that push's receipt. The real round trip is
++/// `a_saved_ref_closed_after_creation_is_refused_without_durable_recovery`;
++/// the disposition tests start from its outcome rather than repeating it,
++/// because each real push costs several Git processes, which made the single
++/// test that held every disposition exceed the L1 budget on Windows.
++fn closed_saved_ref() -> (Saved, evidence_client::inbox::SubmitReceipt) {
++    let saved = Saved::new();
++    std::fs::write(saved.bundle.path().join("inbox-created"), saved.staged.reference()).unwrap();
++    let accepted = evidence_client::inbox::SubmitReceipt {
++        reference: saved.staged.reference().to_owned(),
++        commit: saved.staged.commit().clone(),
++        state: evidence_client::inbox::SubmissionState::Submitted,
++    };
++    (saved, accepted)
++}
++
++#[test]
++fn a_saved_ref_closed_after_creation_is_refused_without_durable_recovery() {
+     let saved = Saved::new();
+     let accepted = saved.submit(None).unwrap();
+     let deletion = std::process::Command::new("git").current_dir(saved.bare.path())
+@@ -617,13 +674,38 @@ fn a_saved_ref_closed_after_creation_recovers_only_through_its_durable_dispositi
+     assert!(closed.contains("was created by an earlier submission"), "{closed}");
+     assert!(closed.contains("durable lifetime acknowledgment"), "{closed}");
+ 
++    // The state the disposition tests start from.
++    let (seam, receipt) = closed_saved_ref();
++    assert_eq!(receipt, accepted);
++    assert_eq!(std::fs::read(seam.bundle.path().join("inbox-created")).unwrap(), std::fs::read(saved.bundle.path().join("inbox-created")).unwrap());
++    assert_eq!(saved.remote_tip(), None);
++}
++
++#[test]
++fn a_saved_ref_closed_after_creation_stays_refused_without_a_durable_disposition() {
++    use crate::common::memory::MemoryStore;
++    use evidence_client::inbox_transport::InboxRecovery;
++
++    let (saved, accepted) = closed_saved_ref();
+     let context = RepositoryContext::rusty_biscuit();
+-    let lifetime = crate::provenance::verify_fixture_inbox(saved.staged.clone()).provenance;
+-    let forge = ClosedForge { reference: accepted.reference.clone(), commit: accepted.commit.clone(), lifetimes: true };
++    let forge = closed_forge(&accepted);
+     let empty = MemoryStore::new();
+     let pending = saved.submit(Some(InboxRecovery { context: &context, forge: &forge, store: &empty })).unwrap_err();
+     assert!(pending.to_string().contains("no unambiguous durable inbox disposition"), "{pending}");
++}
+ 
++#[test]
++fn a_saved_ref_closed_after_ingestion_is_stored_and_never_recreated() {
++    use crate::common::memory::MemoryStore;
++    use evidence_client::inbox::SubmissionState;
++    use evidence_client::inbox_transport::InboxRecovery;
++    use evidence_client::keys::InputDescriptor;
++    use evidence_client::provenance::record_ingestion;
++
++    let (saved, accepted) = closed_saved_ref();
++    let context = RepositoryContext::rusty_biscuit();
++    let lifetime = crate::provenance::verify_fixture_inbox(saved.staged.clone()).provenance;
++    let forge = closed_forge(&accepted);
+     let ingested = MemoryStore::new();
+     let cell = saved.fixture.manifest.cells[0].cell.clone();
+     ready(record_ingestion(&ingested, &context, &lifetime, &[(cell, InputDescriptor::Tree(ObjectId("a".repeat(40))))])).unwrap();
+@@ -631,7 +713,18 @@ fn a_saved_ref_closed_after_creation_recovers_only_through_its_durable_dispositi
+     assert_eq!(stored.state, SubmissionState::Stored);
+     assert_eq!(stored.commit, accepted.commit);
+     assert!(saved.remote_tip().is_none(), "an ingested lifetime is never recreated");
++}
++
++#[test]
++fn a_saved_ref_closed_after_refusal_is_recreated() {
++    use crate::common::memory::MemoryStore;
++    use evidence_client::inbox_transport::InboxRecovery;
++    use evidence_client::provenance::record_refusal;
+ 
++    let (saved, accepted) = closed_saved_ref();
++    let context = RepositoryContext::rusty_biscuit();
++    let lifetime = crate::provenance::verify_fixture_inbox(saved.staged.clone()).provenance;
++    let forge = closed_forge(&accepted);
+     let refused = MemoryStore::new();
+     ready(record_refusal(&refused, &context, &lifetime, 1_796_328_000, "invalid payload")).unwrap();
+     let retried = saved.submit(Some(InboxRecovery { context: &context, forge: &forge, store: &refused })).unwrap();
+@@ -1423,7 +1516,12 @@ fn the_read_path_refuses_a_version_2_submission_that_prepare_would_refuse() {
  
  #[test]
  fn the_public_inbox_admits_only_protocol_member_paths() {
@@ -24530,7 +26862,7 @@ index 0e20f55b2b75d5198ccd3e0d1645f1a07e7b18f9..94a8134b869d2fd7d734d8d06d046668
      let submission = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
      let tree = ready(fixture.git.commit_tree(submission.commit())).unwrap().unwrap();
      let entries = ready(fixture.git.tree(&tree)).unwrap().unwrap();
-@@ -1744,3 +1784,119 @@ fn a_lost_push_acknowledgment_is_submitted_only_when_the_ref_holds_the_same_subm
+@@ -1744,3 +1842,119 @@ fn a_lost_push_acknowledgment_is_submitted_only_when_the_ref_holds_the_same_subm
      let reached = LostAcknowledgment { tip: Mutex::new(None), reaches_remote: true };
      assert_eq!(ready(submit(&reached, &fixture.git, &retry)).unwrap(), *submission.commit());
  }
@@ -24651,17 +26983,18 @@ index 0e20f55b2b75d5198ccd3e0d1645f1a07e7b18f9..94a8134b869d2fd7d734d8d06d046668
 +    assert!(error.to_string().contains("no observation uses"), "{error}");
 +}
 diff --git a/evidence-client/lib/tests/l1/inbox_git.rs b/evidence-client/lib/tests/l1/inbox_git.rs
-index 89165df04135eb691b6e36efa255fa8999872a08..de855422c81134d75a01c85487a8be013475ed20 100644
+index 89165df04135eb691b6e36efa255fa8999872a08..c0e8a0371c328ab58abb1a99b5160749db33dc6e 100644
 --- a/evidence-client/lib/tests/l1/inbox_git.rs
 +++ b/evidence-client/lib/tests/l1/inbox_git.rs
-@@ -13,8 +13,18 @@ fn git(repo: &Path, args: &[&str]) -> String {
+@@ -13,8 +13,29 @@ fn git(repo: &Path, args: &[&str]) -> String {
      String::from_utf8(output.stdout).unwrap().trim().to_owned()
  }
  
 -#[test]
 -fn inbox_git_creation_is_create_only_and_fetch_leaves_tracking_refs_alone() {
-+/// A source with two commits, a bare remote, and a reader, each repository
-+/// pointing its `origin` at the remote.
++/// A source holding two commits, a bare remote, and a reader, each
++/// repository's `origin` the remote, and the inbox ref already on the
++/// remote at `seeded` when given.
 +struct Repositories {
 +    _root: tempfile::TempDir,
 +    source: std::path::PathBuf,
@@ -24671,17 +27004,72 @@ index 89165df04135eb691b6e36efa255fa8999872a08..de855422c81134d75a01c85487a8be01
 +    second: ObjectId,
 +}
 +
-+fn repositories() -> Repositories {
++#[derive(Clone, Copy)]
++enum Seeded {
++    First,
++    Second,
++}
++
++/// A `git` start costs tens of milliseconds on Windows, so the remotes are
++/// written into each `.git/config` directly, the commits come from one
++/// `fast-import` (no author or date from the host), and a seeded inbox ref
++/// is imported into the remote rather than pushed.
++fn repositories(seeded: Option<Seeded>) -> Repositories {
      let root = tempfile::tempdir().unwrap();
      let source = root.path().join("source");
      let remote = root.path().join("remote");
-@@ -33,21 +43,38 @@ fn inbox_git_creation_is_create_only_and_fetch_leaves_tracking_refs_alone() {
-     };
-     let first = commit("one");
-     let second = commit("two");
+@@ -23,31 +44,80 @@ fn inbox_git_creation_is_create_only_and_fetch_leaves_tracking_refs_alone() {
+         std::fs::create_dir(dir).unwrap();
+         git(dir, &["init", mode]);
+     }
++    let origin = format!(
++        "[remote \"origin\"]\n\turl = {}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
++        remote.to_str().unwrap().replace('\\', "\\\\")
++    );
+     for dir in [&source, &reader] {
+-        git(dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
++        let mut config = std::fs::OpenOptions::new().append(true).open(dir.join(".git").join("config")).unwrap();
++        std::io::Write::write_all(&mut config, origin.as_bytes()).unwrap();
+     }
+-    let commit = |message| {
+-        git(&source, &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+-            "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", message]);
+-        ObjectId(git(&source, &["rev-parse", "HEAD"]))
+-    };
+-    let first = commit("one");
+-    let second = commit("two");
 -    let reference = format!("refs/heads/evidence/inbox/{}", "a".repeat(64));
 -    let sender = GitInboxTransport::new(&source, "origin").unwrap();
++    let commits = "commit refs/heads/main\nmark :1\ncommitter Fixture <fixture@example.invalid> 0 +0000\ndata 3\none\n\n\
++        commit refs/heads/main\nmark :2\ncommitter Fixture <fixture@example.invalid> 0 +0000\ndata 3\ntwo\nfrom :1\n\n";
++    let marks = root.path().join("marks");
++    fast_import(&source, commits, Some(&marks));
++    let ids: Vec<ObjectId> = std::fs::read_to_string(&marks)
++        .unwrap()
++        .lines()
++        .map(|line| ObjectId(line.split_once(' ').unwrap().1.to_owned()))
++        .collect();
++    let [first, second] = <[ObjectId; 2]>::try_from(ids).unwrap();
++    if let Some(seeded) = seeded {
++        // The same stream reproduces the same commits, here on the inbox ref.
++        let mut stream = commits.replace("refs/heads/main", &inbox_reference());
++        if let Seeded::First = seeded {
++            stream.push_str(&format!("reset {}\nfrom :1\n\n", inbox_reference()));
++        }
++        fast_import(&remote, &stream, None);
++    }
 +    Repositories { _root: root, source, remote, reader, first, second }
++}
++
++fn fast_import(repo: &Path, stream: &str, marks: Option<&Path>) {
++    let mut command = Command::new("git");
++    command.current_dir(repo).args(["fast-import", "--quiet"]);
++    if let Some(marks) = marks {
++        command.arg(format!("--export-marks={}", marks.display()));
++    }
++    let mut child = command.stdin(std::process::Stdio::piped()).spawn().unwrap();
++    std::io::Write::write_all(&mut child.stdin.take().unwrap(), stream.as_bytes()).unwrap();
++    assert!(child.wait().unwrap().success(), "fast-import");
 +}
 +
 +fn inbox_reference() -> String {
@@ -24689,8 +27077,8 @@ index 89165df04135eb691b6e36efa255fa8999872a08..de855422c81134d75a01c85487a8be01
 +}
 +
 +#[test]
-+fn inbox_git_creation_is_create_only_and_fetch_leaves_tracking_refs_alone() {
-+    let Repositories { source, remote, reader, first, second, .. } = &repositories();
++fn inbox_git_creation_is_create_only() {
++    let Repositories { source, remote, first, second, .. } = &repositories(None);
 +    let reference = inbox_reference();
 +    let sender = GitInboxTransport::new(source, "origin").unwrap();
      assert_eq!(ready(sender.tip(&reference)).unwrap(), None);
@@ -24701,6 +27089,13 @@ index 89165df04135eb691b6e36efa255fa8999872a08..de855422c81134d75a01c85487a8be01
 +    ready(sender.create(&reference, first)).unwrap();
 +    assert!(ready(sender.create(&reference, second)).is_err());
 +    assert!(ready(sender.create("refs/heads/main", second)).is_err());
++    assert_eq!(git(remote, &["rev-parse", &reference]), first.0);
++}
++
++#[test]
++fn inbox_git_fetch_of_a_tip_leaves_tracking_refs_alone() {
++    let Repositories { reader, first, .. } = &repositories(Some(Seeded::First));
++    let reference = inbox_reference();
 +    let receiver = GitInboxTransport::new(reader, "origin").unwrap();
      assert_eq!(ready(receiver.tip(&reference)).unwrap(), Some(first.clone()));
 -    assert_eq!(git(&reader, &["cat-file", "-t", &first.0]), "commit");
@@ -24713,14 +27108,12 @@ index 89165df04135eb691b6e36efa255fa8999872a08..de855422c81134d75a01c85487a8be01
 -    assert!(receiver.delete_exact(&reference, &first, None).is_err());
 -    assert_eq!(git(&remote, &["rev-parse", &reference]), second.0);
 -    receiver.delete_exact(&reference, &second, None).unwrap();
-+    assert_eq!(git(remote, &["rev-parse", &reference]), first.0);
 +}
 +
 +#[test]
 +fn inbox_git_deletion_removes_only_the_exact_tip() {
-+    let Repositories { source, remote, reader, first, second, .. } = &repositories();
++    let Repositories { remote, reader, first, second, .. } = &repositories(Some(Seeded::Second));
 +    let reference = inbox_reference();
-+    git(source, &["push", "-q", "origin", &format!("{}:{reference}", second.0)]);
 +    let receiver = GitInboxTransport::new(reader, "origin").unwrap();
 +    assert!(receiver.delete_exact(&reference, first, None).is_err());
 +    assert_eq!(git(remote, &["rev-parse", &reference]), second.0);
@@ -24780,9 +27173,18 @@ index d08ee670247555555d3a4f69f7f6b1ec233242be..9f348666afc753e7801e4d32b12dff1b
  fn a_pass_is_reused_across_docs_only_commits_and_merges_and_refused_when_an_input_moves() {
      use evidence_client::qualification::{Candidate, CandidateDocument, CommandCandidates, Plan, Source, decide_with};
 diff --git a/evidence-client/lib/tests/l1/main.rs b/evidence-client/lib/tests/l1/main.rs
-index 1c9fdc5a2c1ebe814861b69abd65263a09782b5a..c0884af5ff417ebe8d01b69f97103a26962a49d4 100644
+index 1c9fdc5a2c1ebe814861b69abd65263a09782b5a..2fc7e73f3483537d6d6dd7950b896dcb88af7b6d 100644
 --- a/evidence-client/lib/tests/l1/main.rs
 +++ b/evidence-client/lib/tests/l1/main.rs
+@@ -7,7 +7,7 @@ mod activation;
+ mod advisory;
+ mod anchor_history;
+ mod anchors;
+-mod append;
++mod append_protocol;
+ mod attempt_proofs;
+ mod capture;
+ mod certify_attempt;
 @@ -40,6 +40,8 @@ mod parity;
  mod pending;
  mod plan_contract;
@@ -27037,10 +29439,185 @@ index 69a855dd09398a2575988dc7ec7c3161569d85fe..e248f6dc68c3fafd3706e5b6d0d1fa30
  // Inspection parity
  // ---------------------------------------------------------------------------
 diff --git a/evidence-client/lib/tests/l1/release_comparison.rs b/evidence-client/lib/tests/l1/release_comparison.rs
-index ff35100579570cf5875bbc953baab4d82a51db3b..ab43a6e04410545112eb139690782fb674a7a6d4 100644
+index ff35100579570cf5875bbc953baab4d82a51db3b..99cafd08b66f89b217f978b90bf3ae30560ecd80 100644
 --- a/evidence-client/lib/tests/l1/release_comparison.rs
 +++ b/evidence-client/lib/tests/l1/release_comparison.rs
-@@ -542,19 +542,32 @@ fn comparison_is_ordinary_unless_the_exact_app_account_authored_it() {
+@@ -76,55 +76,116 @@ fn run_git(path: &Path, args: &[&str]) {
+     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+ }
+ 
++/// The fixture repository: a shared, read-only build for most tests, or a
++/// private one for a test that writes to it.
+ struct Repository {
+-    _dir: tempfile::TempDir,
++    _dir: Option<tempfile::TempDir>,
+     path: PathBuf,
+     commits: BTreeMap<String, ObjectId>,
++    trees: BTreeMap<String, String>,
++}
++
++/// Writes `STREAM` into a new repository at `path` and its marks beside it.
++fn build(path: &Path) {
++    std::fs::create_dir(path).expect("repo dir");
++    run_git(path, &["init", "-q"]);
++    let marks: BTreeMap<&str, usize> = STREAM.iter().enumerate().map(|(index, entry)| (entry.0, index + 1)).collect();
++    let mut stream = String::new();
++    for (name, from, merge, changes) in STREAM {
++        stream.push_str(&format!(
++            "commit refs/heads/{name}\nmark :{}\ncommitter Fixture <fixture@example.com> 0 +0000\ndata {}\n{name}\n",
++            marks[name],
++            name.len()
++        ));
++        if let Some(from) = from {
++            stream.push_str(&format!("from :{}\n", marks[from]));
++        }
++        if let Some(merge) = merge {
++            stream.push_str(&format!("merge :{}\n", marks[merge]));
++        }
++        for change in *changes {
++            stream.push_str(change);
++            stream.push('\n');
++        }
++        stream.push('\n');
++    }
++    let mut child = git(path)
++        .args(["fast-import", "--quiet"])
++        .arg(format!("--export-marks={}", path.join("marks").display()))
++        .stdin(Stdio::piped())
++        .spawn()
++        .expect("git fast-import");
++    child.stdin.take().expect("stdin").write_all(stream.as_bytes()).expect("stream");
++    assert!(child.wait().expect("fast-import").success(), "fast-import");
+ }
+ 
+ impl Repository {
+-    fn new() -> Self {
+-        let dir = tempfile::tempdir().expect("temp dir");
+-        let path = dir.path().join("repo");
+-        std::fs::create_dir(&path).expect("repo dir");
+-        run_git(&path, &["init", "-q"]);
+-        let marks: BTreeMap<&str, usize> = STREAM.iter().enumerate().map(|(index, entry)| (entry.0, index + 1)).collect();
+-        let mut stream = String::new();
+-        for (name, from, merge, changes) in STREAM {
+-            stream.push_str(&format!(
+-                "commit refs/heads/{name}\nmark :{}\ncommitter Fixture <fixture@example.com> 0 +0000\ndata {}\n{name}\n",
+-                marks[name],
+-                name.len()
+-            ));
+-            if let Some(from) = from {
+-                stream.push_str(&format!("from :{}\n", marks[from]));
+-            }
+-            if let Some(merge) = merge {
+-                stream.push_str(&format!("merge :{}\n", marks[merge]));
+-            }
+-            for change in *changes {
+-                stream.push_str(change);
+-                stream.push('\n');
++    /// The build every test that only reads the repository shares. Each test
++    /// is its own process, and a `git` start costs tens of milliseconds on
++    /// Windows, so it is built once per build of this test binary (which
++    /// holds `STREAM`), beside the binary, by the first process to take the
++    /// key's lock, and renamed into place; earlier keys' builds are removed.
++    fn shared() -> Self {
++        use std::hash::{Hash as _, Hasher as _};
++        let exe = std::env::current_exe().expect("test binary");
++        let metadata = std::fs::metadata(&exe).expect("test binary metadata");
++        let mut hasher = std::collections::hash_map::DefaultHasher::new();
++        (&exe, metadata.len(), metadata.modified().expect("modification time")).hash(&mut hasher);
++        let key = format!("{:016x}", hasher.finish());
++        let parent = exe.parent().expect("binary directory").join("evidence-client-release-comparison-repositories");
++        let shared = parent.join(&key);
++        if !shared.is_dir() {
++            std::fs::create_dir_all(&parent).expect("shared repository directory");
++            let lock = std::fs::File::create(parent.join(format!("{key}.lock"))).expect("shared repository lock");
++            lock.lock().expect("lock the shared repository");
++            if !shared.is_dir() {
++                let building = tempfile::tempdir_in(&parent).expect("temp dir");
++                build(&building.path().join("repo"));
++                std::fs::rename(building.keep(), &shared).expect("put the shared repository in place");
++                for entry in std::fs::read_dir(&parent).expect("shared repositories").flatten() {
++                    let name = entry.file_name().to_string_lossy().into_owned();
++                    let other = name.get(..16).is_some_and(|prefix| prefix != key);
++                    if other && name.len() == 16 {
++                        let _ = std::fs::remove_dir_all(entry.path());
++                    } else if other && name.len() == 21 && name.ends_with(".lock") {
++                        let _ = std::fs::remove_file(entry.path());
++                    }
++                }
+             }
+-            stream.push('\n');
+         }
+-        let marks_file = path.join("marks");
+-        let mut child = git(&path)
+-            .args(["fast-import", "--quiet"])
+-            .arg(format!("--export-marks={}", marks_file.display()))
+-            .stdin(Stdio::piped())
+-            .spawn()
+-            .expect("git fast-import");
+-        child.stdin.take().expect("stdin").write_all(stream.as_bytes()).expect("stream");
+-        assert!(child.wait().expect("fast-import").success(), "fast-import");
+-        let ids: BTreeMap<String, String> = std::fs::read_to_string(&marks_file)
++        Self::load(None, shared.join("repo"))
++    }
++
++    /// A repository of this test's own, which it may write to.
++    fn private() -> Self {
++        let dir = tempfile::tempdir().expect("temp dir");
++        let path = dir.path().join("repo");
++        build(&path);
++        Self::load(Some(dir), path)
++    }
++
++    fn load(dir: Option<tempfile::TempDir>, path: PathBuf) -> Self {
++        let ids: BTreeMap<String, String> = std::fs::read_to_string(path.join("marks"))
+             .expect("marks")
+             .lines()
+             .filter_map(|line| line.split_once(' '))
+             .map(|(mark, id)| (mark.to_owned(), id.to_owned()))
+             .collect();
+-        let commits = marks.iter().map(|(name, mark)| ((*name).to_owned(), ObjectId(ids[&format!(":{mark}")].clone()))).collect();
+-        Self { _dir: dir, path, commits }
++        let commits: BTreeMap<String, ObjectId> = STREAM
++            .iter()
++            .enumerate()
++            .map(|(index, entry)| (entry.0.to_owned(), ObjectId(ids[&format!(":{}", index + 1)].clone())))
++            .collect();
++        // Read in-process rather than by a `git rev-parse` per tree.
++        let objects = GixObjects::open(&path).expect("open fixture");
++        let trees = commits
++            .iter()
++            .map(|(name, id)| {
++                let tree = ready(evidence_client::GitObjects::commit_tree(&objects, id)).expect("read").expect("a commit");
++                (name.clone(), tree.0)
++            })
++            .collect();
++        Self { _dir: dir, path, commits, trees }
+     }
+ 
+     fn id(&self, name: &str) -> ObjectId {
+@@ -132,8 +193,7 @@ impl Repository {
+     }
+ 
+     fn tree(&self, name: &str) -> String {
+-        let output = git(&self.path).args(["rev-parse", &format!("{}^{{tree}}", self.id(name).0)]).output().expect("rev-parse");
+-        String::from_utf8(output.stdout).expect("hex").trim().to_owned()
++        self.trees[name].clone()
+     }
+ }
+ 
+@@ -230,7 +290,10 @@ struct World {
+ }
+ 
+ fn world() -> World {
+-    let repo = Repository::new();
++    world_over(Repository::shared())
++}
++
++fn world_over(repo: Repository) -> World {
+     let git = GixObjects::open(&repo.path).expect("open fixture");
+     let world = World {
+         repo,
+@@ -542,19 +605,32 @@ fn comparison_is_ordinary_unless_the_exact_app_account_authored_it() {
  
  #[test]
  fn comparison_refuses_a_retargeted_base_or_foreign_repository() {
@@ -27086,6 +29663,29 @@ index ff35100579570cf5875bbc953baab4d82a51db3b..ab43a6e04410545112eb139690782fb6
  }
  
  #[test]
+@@ -798,7 +874,7 @@ fn comparison_push_fetches_an_absent_pull_request_head() {
+ #[test]
+ fn comparison_git_fetch_makes_the_pull_request_head_readable() {
+     // The candidate holds main only; its origin also holds refs/pull/7/head.
+-    let world = world();
++    let world = world_over(Repository::private());
+     run_git(&world.repo.path, &["update-ref", &format!("refs/pull/{PR}/head"), &world.repo.id("P").0]);
+     let candidate = world.repo.path.parent().expect("temp dir").join("candidate");
+     std::fs::create_dir(&candidate).expect("candidate dir");
+diff --git a/evidence-client/lib/tests/l1/replay.rs b/evidence-client/lib/tests/l1/replay.rs
+index 139447e3b41e11fae1fe353546f0b613ab58b271..0de6da2cf064a91dbc94d82b786205cae522f27f 100644
+--- a/evidence-client/lib/tests/l1/replay.rs
++++ b/evidence-client/lib/tests/l1/replay.rs
+@@ -321,7 +321,8 @@ impl Replay {
+         let collected = ready(collect_run(&forge, &context(), git, RUN, Some(number)))
+             .unwrap_or_else(|failure| panic!("attempt {attempt} is not importable: {failure:?}"));
+         let temp = tempfile::tempdir().expect("evidence dir");
+-        let pending = PendingStore::open(&temp.path().join("evidence"), &context()).expect("pending");
++        // Staging durability is the pending tests' subject; flushed, it took most of an attempt's time on macOS.
++        let pending = PendingStore::open_unflushed(&temp.path().join("evidence"), &context()).expect("pending");
+         let mut published = BTreeMap::new();
+         let mut published_ids = BTreeMap::new();
+         for outcome in ready(publish_collected(&collected, &self.client, git, &pending, &temp.path().join("scratch"))) {
 diff --git a/evidence-client/lib/tests/l1/retention.rs b/evidence-client/lib/tests/l1/retention.rs
 index 67c6737b57c57eee9b34146310597c7418938323..687cd9d5bede24c0fde74fb8768b5710315ef615 100644
 --- a/evidence-client/lib/tests/l1/retention.rs

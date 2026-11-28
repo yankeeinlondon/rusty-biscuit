@@ -3,7 +3,7 @@
 This directory holds the two deployment changes of `2026-11-06-rust-ci-planner`
 and their coordinated rollback as patches, the scripts that export and rehearse
 them, and the production checklist. Handoff baseline: `f7cc37c24`. Target: the working tree (HEAD
-`41df3cce5` plus the uncommitted Phase 5 and Phase 6 work), `features/`
+`23da7df11`, where the Phase 5 and Phase 6 work is committed), `features/`
 excluded.
 
 | File | What it is |
@@ -150,14 +150,14 @@ lands the cutover. So the bootstrap carries the **final shipped source of both
 released packages**, while every workflow, hook, and recipe still runs the
 Python planner and the scope note stays live.
 
-### Bootstrap (177 files, tree `147b64ed96…`)
+### Bootstrap (184 files, tree `68f48aa524…`)
 
-`bootstrap.patch`: 177 files, 23621 insertions, 2037 deletions.
+`bootstrap.patch`: 184 files, 24091 insertions, 2148 deletions.
 
 | Area | Files | Content |
 | --- | --- | --- |
 | `ci-planner/**` | 63 | Final library, CLI, build script, tests, fixtures, justfile, README and `docs/`, less the holdback below. Its `lib/src` (including the embedded suite registry), `Cargo.toml` and `build.rs` are byte-identical to the cutover's, so the implementation digest is the cutover's |
-| `evidence-client/**` | 95 | Final library (plan transport, publication, retention over `plans/`; `scope.rs` deleted), CLI (`scope-record`/`scope-verify` removed), tests, fixtures, README and `docs/` (`plan-transport.md` added, `scope.md` deleted) |
+| `evidence-client/**` | 102 | Final library (plan transport, publication, retention over `plans/`; `scope.rs` deleted), CLI (`scope-record`/`scope-verify` removed), tests, fixtures, README and `docs/` (`plan-transport.md` added, `scope.md` deleted) |
 | `.github/actions/setup-ci-planner/`, `scripts/ci/ci_planner_pin.py` | 3 | Setup action and pin tools |
 | Release registration | 6 | `release-plz.toml`, `.github/distribution/rollout.json`, `docs/deployment.yaml`, `scripts/ci/distribution.py`, `scripts/distribution/build.sh`; `APPROVED_RELEASE_SET` in `scripts/ci/release_path.py` (hunk) |
 | Suite registration of `test_setup_ci_planner.py` | 3 | Hunks in `scripts/Cargo.toml`, `scripts/ci/affected_scope.py`, `scripts/ci/test_affected_scope.py` |
@@ -203,7 +203,7 @@ and the whole of `workspace_audit.rs` (a port of the Python suite classes
 running in the bootstrap's `test_affected_scope.py`). No shipped source is held
 back; the export enforces both.
 
-### Cutover (120 files, tree `9028ea7a9c…`)
+### Cutover (120 files, tree `1447db1a57…`)
 
 Everything else in the working tree outside `features/`: every consumer switch
 (workflows, `just/ci-local.just`, the hook, seed, cross-check, release path),
@@ -213,8 +213,8 @@ held-back ci-planner tests, and all documentation outside the two packages. The
 real `.github/ci/ci-planner-pin.json` is not in the patch. Production step 2
 generates it, and it lands with this change.
 
-Rollback (`rollback.patch`, cutover → rollback, tree `5280b67b95…`): 119
-files, 27140 insertions and 7138 deletions; 6 re-added, 14 removed, 99
+Rollback (`rollback.patch`, cutover → rollback, tree `935d47af6e…`): 119
+files, 27143 insertions and 7430 deletions; 6 re-added, 14 removed, 99
 modified. See `rollback.stat`
 and `rollback.files`. It is not `git apply -R cutover.patch`; see "Rollback".
 

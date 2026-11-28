@@ -113,12 +113,21 @@ boot_git apply --cached -R "$HOLDBACK"
 BOOTSTRAP_TREE=$(boot_git write-tree)
 
 # Every line the hunk patch adds must exist in the target state of its file:
-# the working tree, or HEAD for a file the cutover deletes. Otherwise the
+# the working tree, or, for a file the cutover deletes, its last committed
+# content (HEAD while the cutover is uncommitted; once the cutover is
+# committed, the parent of the commit that deleted it). Otherwise the
 # bootstrap would carry a change the cutover then reverts.
 missing=0
 for path in $MIXED_PATHS; do
     target="$work/target"
-    if [ -e "$path" ]; then cp -- "$path" "$target"; else git show "HEAD:$path" >"$target"; fi
+    if [ -e "$path" ]; then
+        cp -- "$path" "$target"
+    elif git cat-file -e "HEAD:$path" 2>/dev/null; then
+        git show "HEAD:$path" >"$target"
+    else
+        deleted_by=$(git rev-list -1 HEAD -- "$path")
+        git show "$deleted_by^:$path" >"$target"
+    fi
     added=$(awk -v want="+++ b/$path" '
         /^\+\+\+ / { on = ($0 == want); next }
         /^diff --git / { on = 0 }

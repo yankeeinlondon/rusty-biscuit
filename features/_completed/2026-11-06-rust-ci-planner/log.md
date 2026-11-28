@@ -4,6 +4,7 @@ feature: 2026-11-06-rust-ci-planner
 implementation_1: '2026-11-26T01:51:09-08:00'
 implementation_2: '2026-11-26T06:09:13-08:00'
 implementation_3: '2026-11-26T07:25:31-08:00'
+implementation_4: '2026-11-26T08:16:44-08:00'
 ---
 
 # Review-cycle log for Rust CI planner
@@ -435,28 +436,28 @@ The isolated timing log also records `_expected_manifest` rejecting `-j` and `cr
 
 | ID      | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
 | ------- | --------------------------------------------------------- | ----------- | -------------------------------- |
-| R4-F1 | Two recorded Windows L1 tests still exceed the runtime budget | pending | |
-| R4-F1.1 | `fixture_corpora::qualification_cases_and_their_stores_are_complete` — full corpus integrity within L1 budget in Windows package run | pending | |
-| R4-F1.2 | `inbox::a_saved_ref_closed_after_creation_recovers_only_through_its_durable_disposition` — all recovery assertions within budget | pending | |
-| R4-F1.3 | `fixture_corpora::parity_manifest_names_exactly_the_files_on_disk` — preserve | pending | |
-| R4-F1.4 | `inbox::a_saved_submission_rejected_before_creating_its_ref_retries_once_the_remote_accepts` — shared `Saved` setup; preserve | pending | |
-| R4-F1.5 | `inbox::a_saved_push_with_no_remote_status_stays_refused_until_its_lifetime_is_known` — preserve | pending | |
-| R4-F1.6 | `inbox::inbox_pending_replay_uses_exact_staged_bytes_and_refuses_replaced_members` — preserve | pending | |
-| R4-F1.7 | Every other test in evidence-client's Windows package runs stays under 5 s | pending | |
-| R4-F1.8 | Sweep-discovered: `differential::differential_main_tip_*` family (5.29–9.51 s in a Windows package run; 2.4–4.0 s alone) within budget with margin | pending | |
-| R4-F1.9 | Sweep-discovered: `append::*` family (9 tests at 5.45–6.05 s in one Windows package run; 1–2 ms bodies) within budget | pending | |
-| R4-F1.10 | Sweep-discovered: `replay::*` (2.4–3.8 s alone on macOS, flushed staging) | pending | |
-| R4-F1.11 | Sweep-discovered: `release_comparison::comparison_refuses_a_stale_base` and `comparison_is_ordinary_unless_the_exact_app_account_authored_it` (4.81–5.80 s in Windows package runs; 5.21 s with only two modules) | pending | |
-| R4-F1.12 | Sweep-discovered: `inbox_git::inbox_git_creation_is_create_only_and_fetch_leaves_tracking_refs_alone` (4.38–5.03 s in Windows package runs) | pending | |
-| R4-F2 | Cross-check sends execution-only options to the test lister | pending | |
-| R4-F2.1 | Shared `_expected_manifest`, native listing: omit execution-only options, keep selection args | pending | |
-| R4-F2.2 | Shared `_expected_manifest`, archive listing: same, execution option retained for run | pending | |
-| R4-F2.3 | Linux native/archive route generation | pending | |
-| R4-F2.4 | macOS native/archive route generation | pending | |
-| R4-F2.5 | Windows native/archive route generation | pending | |
-| R4-F2.6 | WSL2 native/archive route generation | pending | |
-| R4-F2.7 | Implicit build-flag fallback keeps `-j` on direct `nextest run`; no listing | pending | |
-| R4-F2.8 | Failed listing still prevents qualification | pending | |
+| R4-F1 | Two recorded Windows L1 tests still exceed the runtime budget | fixed | every child fixed or clean; two final Windows package runs (1,198 tests each) have no test ≥ 4 s (max 3.45/3.71 s); macOS package run 1,292 passed, none ≥ 5 s |
+| R4-F1.1 | `fixture_corpora::qualification_cases_and_their_stores_are_complete` — full corpus integrity within L1 budget in Windows package run | fixed | replaced by inventory test + 8 index-modulo shard tests + graph/blob store tests + shard guard; Windows package max 1.97/1.20 s (was 5.806 s); mutation checks fail the right tests |
+| R4-F1.2 | `inbox::a_saved_ref_closed_after_creation_recovers_only_through_its_durable_disposition` — all recovery assertions within budget | fixed | split into four disposition tests (one keeps the real push + `update-ref -d` round trip and checks the shared starting state); Windows package max of the four 2.45/2.93 s (was 5.368 s) |
+| R4-F1.3 | `fixture_corpora::parity_manifest_names_exactly_the_files_on_disk` — preserve | clean | unchanged assertions; 0.050–0.055 s in Windows package runs |
+| R4-F1.4 | `inbox::a_saved_submission_rejected_before_creating_its_ref_retries_once_the_remote_accepts` — shared `Saved` setup; preserve | fixed | idempotent-replay half split into `an_accepted_saved_submission_replays_against_its_identical_ref_without_pushing` for margin; 2.90/2.99 s and ≤ 2.35 s in final Windows package runs (was 4.646 s) |
+| R4-F1.5 | `inbox::a_saved_push_with_no_remote_status_stays_refused_until_its_lifetime_is_known` — preserve | clean | unchanged; 1.20–1.35 s in Windows package runs; `Saved::new` is in-process |
+| R4-F1.6 | `inbox::inbox_pending_replay_uses_exact_staged_bytes_and_refuses_replaced_members` — preserve | clean | unchanged; 2.60/2.67 s in final Windows package runs |
+| R4-F1.7 | Every other test in evidence-client's Windows package runs stays under 5 s | fixed | the sweep's new runs found the siblings R4-F1.8–R4-F1.12; after their repair both final package runs have none ≥ 4 s (`/tmp/r4f1-xc-win-final3.log`, `-final4.log`) |
+| R4-F1.8 | Sweep-discovered: `differential::differential_main_tip_*` family (5.29–9.51 s in a Windows package run; 2.4–4.0 s alone) within budget with margin | fixed | redundant product parse/hash and post-rename read-back removed (all verification boundaries kept); tests use test-only `PendingStore::open_unrecoverable`; Windows package max 3.09/2.66 s; macOS 0.72 s |
+| R4-F1.9 | Sweep-discovered: `append::*` family (9 tests at 5.45–6.05 s in one Windows package run; 1–2 ms bodies) within budget | fixed | root cause Defender holding processes whose command line contains `append:`; module renamed `append_protocol`; Windows package max 0.09–0.171 s; fact recorded in the os skill |
+| R4-F1.10 | Sweep-discovered: `replay::*` (2.4–3.8 s alone on macOS, flushed staging) | fixed | tests use `open_unflushed`; macOS 0.11–0.45 s |
+| R4-F1.11 | Sweep-discovered: `release_comparison::comparison_refuses_a_stale_base` and `comparison_is_ordinary_unless_the_exact_app_account_authored_it` (4.81–5.80 s in Windows package runs; 5.21 s with only two modules) | fixed | shared read-only repository built once per binary, gix tree reads; 0.08–0.90 s in final Windows package runs; module max 2.17/2.19 s |
+| R4-F1.12 | Sweep-discovered: `inbox_git::inbox_git_creation_is_create_only_and_fetch_leaves_tracking_refs_alone` (4.38–5.03 s in Windows package runs) | fixed | `.git/config` written directly, `fast-import` seeding, split into creation and fetch tests; 1.58–2.32 s in final Windows package runs |
+| R4-F2 | Cross-check sends execution-only options to the test lister | fixed | every child fixed or clean; shared `_list_drop_run_flags` projection at `_expected_manifest`; `test_completion.py` 81 passed, `test_cross_check.py` passed (orchestrator rerun) |
+| R4-F2.1 | Shared `_expected_manifest`, native listing: omit execution-only options, keep selection args | fixed | `ShippedListingProjectionTests` native separated/joined cases and exact kept/dropped projection; reviewer's reproduction: `-j 1`, `--status-level fail` list the same 735 tests as the control |
+| R4-F2.2 | Shared `_expected_manifest`, archive listing: same, execution option retained for run | fixed | `test_archive_listing_ignores_execution_options` over a real `cargo nextest archive`; `_test` still receives `-j` |
+| R4-F2.3 | Linux native/archive route generation | fixed | `test_execution_options_reach_both_recipes__linux_{native,archive}` (the generated script is unchanged; the recipe boundary drops the options from listing) |
+| R4-F2.4 | macOS native/archive route generation | fixed | `test_execution_options_reach_both_recipes__macos_{native,archive}` |
+| R4-F2.5 | Windows native/archive route generation | fixed | `test_execution_options_reach_both_recipes__windows_{native,archive}` (PowerShell legs) |
+| R4-F2.6 | WSL2 native/archive route generation | fixed | `test_execution_options_reach_both_recipes__wsl_archive`; native WSL2 probe also emits `_expected_manifest … -j 1`, covered by the same recipe; guard `test_every_captured_leg_has_its_own_execution_option_test` |
+| R4-F2.7 | Implicit build-flag fallback keeps `-j` on direct `nextest run`; no listing | clean | `test_the_build_flag_fallback_keeps_execution_options_and_lists_nothing` (bash and PowerShell) |
+| R4-F2.8 | Failed listing still prevents qualification | clean | `test_a_listing_nextest_rejects_still_fails_without_a_manifest`; existing `test_failed_manifest_step_declines__*` and `test_a_test_gate_without_a_manifest_cannot_be_certified` pass |
 - starting the work on 'R4-F2 Cross-check sends execution-only options to the test lister' at 08:17:30
         - defect class: one argument list is forwarded unchanged to two nextest subcommands (`list` and `run`) whose accepted options differ, so options valid only for execution break the listing
         - delegated to a `rust-developer` subagent (foreground); its log items are recorded below when it returns
@@ -490,3 +491,49 @@ The isolated timing log also records `_expected_manifest` rejecting `-j` and `cr
                 - new siblings R4-F1.11 and R4-F1.12 added to the ledger
                 - orchestrator review of product diff (`contracts/cell_record.rs`, `recording.rs`, `pending.rs`): verification boundaries preserved (member digests are rechecked at staging; untrusted reads still verified)
 - starting the work on 'R4-F1.8/R4-F1.11/R4-F1.12 remaining Windows runtime siblings' at 10:27:24
+        - third subagent results (R4-F1.8, R4-F1.11, R4-F1.12, plus a near-budget capture test)
+                - Defender name check: 8 concurrent `l1.exe --exact <word>::<random>` launches take 0.08–0.19 s for `differential`, `release_comparison`, `inbox_git`, `capture`, `anchors`, against 1.93–2.49 s for `append`; the command-line effect is specific to `append:`, so no other module was renamed
+                - R4-F1.8 fixed: Windows phase timing of one main-tip run (2.28 s) put the remaining cost in first reads of about 190 freshly written staging files (0.57 s) and 140 acknowledgment temp files renamed into place (0.37 s alone, 0.63 s under concurrency); the differential tests now open staging with the test-only `PendingStore::open_unrecoverable` (behind `test-fixtures`; the unflushed store whose publish writes no acknowledgment file); production behavior and the per-append acknowledgment protocol are unchanged, and `pending`/`replay` tests still cover acknowledgment persistence; main-tip max 4.66–5.95 s → 3.09/2.66 s in Windows package runs, 0.72 s on macOS
+                - R4-F1.11 fixed: each `world()` built its own repository (`git init` + `git fast-import`) and each `tree()` spawned `git rev-parse`; read-only tests now share one repository built once per test binary (locked, renamed into place, the existing differential/worktree pattern) and read trees in-process with gix; the one writing test (`comparison_git_fetch_makes_the_pull_request_head_readable`) keeps a private copy; the three named tests now take 0.08–0.90 s in Windows package runs
+                - R4-F1.12 fixed: remotes are written straight into `.git/config` and both commits come from one deterministic `fast-import` (about 9 → 4–5 `git` starts); the test split into `inbox_git_creation_is_create_only` and `inbox_git_fetch_of_a_tip_leaves_tracking_refs_alone` with every assertion kept; 1.58–2.32 s in Windows package runs
+                - capture near-budget sibling fixed: `a_file_the_index_hides_from_status_is_a_tracked_difference` (4.53 s, about 31 `git` starts) split into `an_assume_unchanged_edit_is_a_tracked_difference` (keeps the clean control), `a_present_skip_worktree_edit_is_a_tracked_difference`, `an_absent_sparse_skip_worktree_path_is_no_edit` over a single-commit fixture; the fixture-only `assert_ne!(head, head_two)` was removed with the second commit (it checked the fixture, not the code under test); 1.18–1.38 s in Windows package runs
+                - final two Windows package runs (`just cross-check evidence-client --os windows`, `/tmp/r4f1-xc-win-final3.log`, `-final4.log`): 1,198 passed each, none ≥ 5 s and none ≥ 4 s; slowest 3.45 s and 3.71 s (`migration::*`); per-module max differential 3.09/2.66, release_comparison 2.17/2.19, inbox_git 2.32/2.04, capture 1.99/2.10, inbox 2.90/2.99, fixture_corpora 1.97/1.20, append_protocol 0.09/0.11 s; rig CPU during run 1 65–100 %, processor queue 3–25, Defender 3–5.5 cores
+                - new Windows fact added to `.claude/skills/os/windows.md`: reopening a file the process just wrote costs about 3 ms per file, once, under Defender
+                - orchestrator check: `open_unrecoverable` is `#[cfg(feature = "test-fixtures")]`, enabled only by the package's own dev-dependency
+- work completed for 'R4-F1 Two recorded Windows L1 tests still exceed the runtime budget' at 11:28:30 (subagent work; orchestrator gates follow)
+- orchestrator note: while the subagents worked, the author committed the whole working tree (`7c41cf20f`, `5a99129ba`, `23da7df11`, 11:23–11:24), including this cycle's changes and the cutover itself; the working tree was clean afterwards
+        - `export-patches.sh` then failed (`path 'scripts/ci/affected_scope.py' does not exist in 'HEAD'`): its bootstrap-hunk check read a cutover-deleted file's target content from `HEAD`, which assumed the cutover was uncommitted; fixed to read the file from `HEAD` when present, otherwise from the parent of the commit that deleted it
+        - re-exported (exit 0, ordinary index entries unchanged): bootstrap `68f48aa524` (184 files), cutover `1447db1a57` (120), rollback `935d47af6e` (119; 6 re-added, 14 removed, 99 modified); scratch-index replay of baseline+bootstrap, bootstrap+cutover, cutover+rollback, and bootstrap+`rollback-hunks.patch` each reproduce `trees.env`; the cutover tree equals HEAD's tree outside `features/`; `deployment/README.md` target, tree ids and counts updated (`evidence-client/**` 95 → 102)
+- orchestrator gates after the final change (run on the committed tree plus this cycle's later deployment edits; no subagent running)
+        - `just test` in `evidence-client/` (macOS): 1,292 passed, 2 skipped, none at or above 5 s; `just lint`: exit 0; `just check-tier-coverage evidence-client`: no stranded tests
+        - `python3 scripts/ci/test_completion.py`: 81 passed (13.3 s); `python3 scripts/ci/test_cross_check.py`: passed (exit 0)
+        - `just test repo-deps`: 1,169 passed, 1 skipped, none at or above 5 s; `cargo clippy -p repo-deps --all-targets -- -D warnings`: exit 0
+        - a first attempt ran `just test` from `scripts/`, which has no justfile and so ran the root workspace recipe; it was stopped during test listing, and the workspace `just lint` chained after it was stopped too; neither is counted as a result
+        - Windows: the final two `just cross-check evidence-client --os windows` package runs (subagent, after the last evidence-client change) are the cross-OS check; `ci-planner` was not rerun because this cycle changed no file in it
+
+### Completion Report
+
+- outcome: **complete** — elapsed 08:16:44 → 12:36 (about 4 h 20 min)
+- parent findings: total 2 = fixed 2 + already fixed 0 + blocked 0 + unresolved 0 + disputed 0
+        - R4-F1 fixed: R4-F1.1, R4-F1.2, R4-F1.4, R4-F1.7–R4-F1.12 fixed; R4-F1.3, R4-F1.5, R4-F1.6 clean; no row open
+        - R4-F2 fixed: R4-F2.1–R4-F2.6 fixed; R4-F2.7, R4-F2.8 clean; no row open
+- verified repairs
+        - the expected-test listing now drops `nextest run`-only options (thread count, retries, fail-fast, reporter/output and stress options) in native and archive mode while the run keeps them; a genuinely invalid listing still fails and still blocks qualification
+        - evidence-client's Windows package run has no test at or above 4 s in two consecutive runs (from 5–7 over 5 s); the causes were serial corpus decoding, repeated real Git round trips and spawns, redundant product parsing/hashing and post-rename read-back, Defender's per-launch hold on `append:` command lines, and new-file I/O for acknowledgment files in parity tests
+- decisions recorded (none met the worth-the-author's-time test, so `human_review` stays false)
+        - per-append acknowledgment batching was rejected as a crash-recovery protocol change; the differential parity tests instead use the test-only `open_unrecoverable` store, and acknowledgment persistence stays covered by `pending`/`replay` tests
+        - the `append` test module was renamed `append_protocol` rather than asking for a Defender exclusion on the rig (the rename needs no host change and also protects any developer Windows host)
+        - the capture test's fixture-only `assert_ne!(head, head_two)` was removed together with the second commit it checked
+- open findings: none
+- changed files
+        - R4-F2: `just/devops.just`, `scripts/ci/test_completion.py`, `scripts/ci/test_cross_check.py`
+        - R4-F1 tests: `evidence-client/lib/tests/l1/{fixture_corpora,inbox,inbox_git,release_comparison,capture,differential,replay,main}.rs`, `append.rs` → `append_protocol.rs`
+        - R4-F1 product: `evidence-client/lib/src/{recording.rs,pending.rs,contracts/cell_record.rs}`, `evidence-client/lib/Cargo.toml` (feature comment)
+        - docs/skills: `evidence-client/docs/storage.md`, `.claude/skills/os/windows.md`, `.claude/skills/os/SKILL.md`
+        - deployment: `features/2026-11-06-rust-ci-planner/deployment/{export-patches.sh,README.md,bootstrap.patch,cutover.patch,rollback.patch,rollback.files,rollback.stat,trees.env}`
+        - the author committed every code change above in `7c41cf20f`/`5a99129ba`/`23da7df11`; the deployment re-export, `export-patches.sh` fix, this log section and the review metadata are uncommitted
+- final verification commands and results
+        - R4-F1: `just cross-check evidence-client --os windows` ×2 — 1,198 passed each, none ≥ 4 s (max 3.45/3.71 s); `just test` in `evidence-client/` — 1,292 passed, none ≥ 5 s; `just lint` exit 0; tier coverage clean
+        - R4-F2: `test_completion.py` 81 passed; `test_cross_check.py` passed; reviewer's `_expected_manifest` reproduction lists 735 tests with `-j 1` and `--status-level fail`
+        - shared recipe change: `just test repo-deps` 1,169 passed, none ≥ 5 s; repo-deps clippy `-D warnings` clean
+        - deployment: `export-patches.sh` exit 0; four-route scratch replay reproduces `trees.env`

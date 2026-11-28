@@ -1,7 +1,7 @@
- .claude/skills/os/SKILL.md                                                  |     3 +-
+ .claude/skills/os/SKILL.md                                                  |     4 +-
  .claude/skills/os/ci-runners.md                                             |    19 +-
  .claude/skills/os/windows-paths.md                                          |    24 +-
- .claude/skills/os/windows.md                                                |    30 -
+ .claude/skills/os/windows.md                                                |    55 -
  .claude/skills/rust-devops/SKILL.md                                         |    14 +-
  .claude/skills/rust-devops/ci-cd.md                                         |   156 +-
  .claude/skills/rust-testing/test-speed.md                                   |    23 +-
@@ -31,7 +31,7 @@
  docs/testing-strategy.md                                                    |     6 +-
  docs/topics/ci-cd.md                                                        |   190 +-
  just/ci-local.just                                                          |   177 +-
- just/devops.just                                                            |    51 +-
+ just/devops.just                                                            |   125 +-
  just/distribution.just                                                      |     5 +-
  schemas/ci-evidence.yaml                                                    |    27 +-
  scripts/Cargo.toml                                                          |    39 +-
@@ -92,8 +92,8 @@
  scripts/ci/test_ci_local.py                                                 |  1196 ++++------
  scripts/ci/test_ci_planner_launcher.py                                      |   174 --
  scripts/ci/test_companion_suites.py                                         |   344 ---
- scripts/ci/test_completion.py                                               |    56 +-
- scripts/ci/test_cross_check.py                                              |   144 +-
+ scripts/ci/test_completion.py                                               |   201 +-
+ scripts/ci/test_cross_check.py                                              |   194 +-
  scripts/ci/test_diff_scope.py                                               |   155 --
  scripts/ci/test_evidence_client.py                                          |    56 +-
  scripts/ci/test_evidence_reuse.py                                           |    73 +-
@@ -117,4 +117,4 @@
  tools/test-toolkit/README.md                                                |     4 +-
  tools/test-toolkit/src/backend.rs                                           |     4 +-
  tools/test-toolkit/tests/ci_workflow_contracts.rs                           |   665 ++----
- 119 files changed, 27140 insertions(+), 7138 deletions(-)
+ 119 files changed, 27143 insertions(+), 7430 deletions(-)

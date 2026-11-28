@@ -1,8 +1,16 @@
 diff --git a/.claude/skills/os/SKILL.md b/.claude/skills/os/SKILL.md
-index c61d794a93178559011ce85dca27e657164d55b8..6f113f60f2952d574a27cb6fd3af5c0d3beec506 100644
+index f6998fd577e3741d13e52f2f0c40005a74962a7a..6f113f60f2952d574a27cb6fd3af5c0d3beec506 100644
 --- a/.claude/skills/os/SKILL.md
 +++ b/.claude/skills/os/SKILL.md
-@@ -95,7 +95,6 @@ environment's cell and how to record an execution ban.
+@@ -82,7 +82,6 @@ environment's cell and how to record an execution ban.
+ | Red only on Windows, "still checking" or another wait expiring, many small git commands in `GIT_TRACE` | every git process is expensive on Windows; read metadata in-process instead of raising the wait | [windows.md](windows.md#environment-and-processes) |
+ | An L1 test driving Python helpers is over 5 s only on native Windows, though each helper looks cheap | every helper start recompiles its imports without `__pycache__`, `platform` runs WMI, and each `git` child costs ~20–30 ms; count processes, batch `git` reads | [windows.md](windows.md#environment-and-processes) |
+ | `line N: C:\…\x.exe: command not found` from a Bash script on native Windows, though the file exists | Bash runs a command word as a path only when it contains `/`; spell the executable `C:/…/x.exe` | [windows.md](windows.md#environment-and-processes) |
+-| A whole test module is slow only on native Windows (0.2 s alone, then queued 0.2 s apart to 5–6 s in a run) while its bodies take milliseconds | Defender holds a process whose command line contains `append:`, one at a time; nextest names the test there. Rename the module | [windows.md](windows.md#environment-and-processes) |
+ | A Windows test spends about 0.3 s at each stub program's first run | Defender scans every freshly copied `.exe`; hard-link the names to one file | [windows.md](windows.md#environment-and-processes) |
+ | Exit 139 with empty output from a tool inside a Git Bash recipe on native Windows, only under parallel load | a Cygwin program (`C:\cygwin64\bin\jq.exe`) run by MSYS bash; keep Cygwin directories off the fixture `PATH` | [windows.md](windows.md#environment-and-processes) |
+ | A checkout read back as `\r\n` only on native Windows, though the fixture's `git` calls pass `-c core.autocrlf=false` | Git for Windows' system `autocrlf=true` reaches production Git calls; persist it in the fixture's `.git/config` | [windows.md](windows.md#environment-and-processes) |
+@@ -96,7 +95,6 @@ environment's cell and how to record an execution ban.
  | Kitty or Sixel output vanishes only when the Windows program runs over SSH; iTerm2 images and OSC 8 links arrive | the OpenSSH session's system conhost removes APC and DCS and passes OSC | [windows-console.md](windows-console.md#escape-sequences-through-the-windows-openssh-server) |
  | macOS watcher receives events but its target is absent from `lsof` | FSEvents directory watches do not require an open descriptor naming the target | [macos.md](macos.md#finding-filesystem-watchers) |
  | `ErrorKind::NotFound` check misses on Windows only; message shows `os error -2147024894` | a `windows` crate error converted with `io::Error::from` keeps the HRESULT | [windows.md](windows.md#environment-and-processes) |
@@ -10,7 +18,7 @@ index c61d794a93178559011ce85dca27e657164d55b8..6f113f60f2952d574a27cb6fd3af5c0d
  | A per-handle file query hangs only on Windows; `CancelSynchronousIo` returns 1168 | the handle's owner has synchronous I/O pending on that file object | [windows.md](windows.md#inspecting-another-processs-handles) |
  | A test aborts with `0xc0000409`, empty stderr, only on native Windows and only under parallel load | aws-lc's CPU-jitter RNG seeding calls `abort()` on its first random bytes (any aws-lc user, so every reqwest/rustls TLS test); not reqwest's TLS path | [windows.md](windows.md#aws-lc-aborting-the-process-on-its-first-random-bytes-under-load) |
  | A Windows process-module scan takes most of a second, or a hard-linked DLL is missed | `GetModuleFileNameExW` walks the loader list per module; the kernel's mapped name names the first-mapped hard link | [windows.md](windows.md#reading-another-processs-loaded-modules) |
-@@ -165,7 +164,7 @@ environment's cell and how to record an execution ban.
+@@ -166,7 +164,7 @@ environment's cell and how to record an execution ban.
  | [linux.md](linux.md) | Ubuntu hook fixtures, shallow checkouts, `read_dir` order, `LANG=C`, wrap-dependent counts, `sysinfo` threads |
  | [wsl.md](wsl.md) | The archive-mode contract, faithful reproduction on `BUILD_WSL`, provisioning failures (the 403 rate limit, a lost runner), the guest's packages, Level 2 on WSL, the guest's network-share `~/.config`, which red step means what |
  | [windows.md](windows.md) | Environment and processes (handle inheritance, Job Objects, stack size, killing `git`, `python3` alias, batch arguments, Ctrl+C), POSIX tools shadowed on PATH inside recipes, current-directory locks, the `windows-latest` leg, compile evidence from macOS |
@@ -117,10 +125,49 @@ index 90ce26843263056d960a8a6b18d3b08ffae266fb..b1203b4d4f711a10d594cc74e33e2b54
      `C:\Users\…\AppData\Local\Temp\md-fixture-…` path is long enough to push a
      needle such as `trigger-schema` onto the next row. The box keeps its SGR
 diff --git a/.claude/skills/os/windows.md b/.claude/skills/os/windows.md
-index 87b6c4c0511e0fb429249402066a5e870c9ffee4..4aa22ee08de870bb9c8a406d1d106eeb9bb057ca 100644
+index ccf7838dba425dd1e1da6e22b765eaa7846239a2..4aa22ee08de870bb9c8a406d1d106eeb9bb057ca 100644
 --- a/.claude/skills/os/windows.md
 +++ b/.claude/skills/os/windows.md
-@@ -874,29 +874,6 @@ An SSH session on `BUILD_WIN` is elevated (High integrity, SeDebugPrivilege),
+@@ -241,19 +241,6 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
+   The hosted `windows-latest` image disables real-time monitoring, so this
+   host is slower than CI per process. Never change the host's Defender
+   settings; cut processes and fresh files.
+-- **A command line containing `append:` costs about 0.2 s, one process at a
+-  time,** on `build-win` with Defender real-time protection on. The match is
+-  case-insensitive anywhere in the line (`append::x`, `zz::append:1`,
+-  `Append::x`; not `appends::`, `append_protocol::`, `append1`), the result
+-  is cached per exact command line for well under a minute, and the holds
+-  serialize across processes: eight concurrent `l1.exe --exact append::xN`
+-  took 1.37 s against 0.12 s for `anchors::xN`. Nextest puts the test's full
+-  name on each test process's command line, so a test module named `append`
+-  queued its 33 tests to 5.5–6 s in a package run, and delayed the unrelated
+-  tests started behind them. Never name a test module (or any path segment
+-  before `::`) `append`; evidence-client's is `append_protocol`. Probe a
+-  suspect word with `l1.exe --exact <word>::<random>` timed from PowerShell:
+-  a filter that matches no test still pays.
+ - **A test process pays about 0.8 ms for its first open of each existing
+   file** on `build-win` (B: checkout), and pays it again in every new
+   process even when nothing changed: opening the ~9,800 scoped files of the
+@@ -273,18 +260,6 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
+   about either; tracked `.rs` symlinks were once counted as checked unread.
+   `cross-check --os windows` tests a fresh `git worktree add`, so every run
+   is a first open.
+-- **Reopening a file this process just wrote costs about 3 ms per file, once,**
+-  on `build-win` with real-time protection on; later opens in the same
+-  process cost about 0.3 ms. Writing ~190 small files took 0.12 s and the
+-  first read of them back 0.57 s, alone. A new file renamed over an old one
+-  costs about the same each time: 140 acknowledgment writes (a temporary
+-  file, then a rename) took 0.37 s alone and 0.63 s with six such tests at
+-  once. Reading back what was staged on disk is the protocol's own cost,
+-  so count new files rather than reads when a disk-heavy test is slow only
+-  here; evidence-client's differential tests open their staging with
+-  `PendingStore::open_unrecoverable` (`test-fixtures`), which records no
+-  acknowledgment files, and went from 4.2–4.5 s to 3.0–3.2 s in the package
+-  run (2026-11-26).
+ - **A freshly copied executable costs about 0.3 s on its first run** on
+   `build-win-native` (Defender scans it; later runs take about 10 ms). A hard
+   link to a file that has already run costs about 20 ms. A test fixture that
+@@ -899,29 +874,6 @@ An SSH session on `BUILD_WIN` is elevated (High integrity, SeDebugPrivilege),
  so handle and permission results taken over SSH overstate what a normal user
  sees; use a filtered Medium-integrity token or a desktop session.
  
@@ -150,7 +197,7 @@ index 87b6c4c0511e0fb429249402066a5e870c9ffee4..4aa22ee08de870bb9c8a406d1d106eeb
  - **Identity queries on a duplicated disk handle can block indefinitely**
    when the owner has synchronous I/O pending on that file object (for example
    in `LockFileEx`): `GetFileInformationByHandleEx`, `NtQueryInformationFile`,
-@@ -1083,10 +1060,3 @@ into `Vec<u16>`.
+@@ -1108,10 +1060,3 @@ into `Vec<u16>`.
  - A test that needs a command with a side effect cannot use `touch`: Darkmatter runs a command
    without a shell, and the rig has no such program. Copy the `darkmatter-argv-recorder` fixture
    into the fixture `bin` directory, which also records what ran.
@@ -3479,7 +3526,7 @@ index c2a4a547913e692c30fc0619da575a6e544771b2..71577034f5b483ca8e844b5e6f3a9c33
                  passed+=("archive-path-guard ${package}${guard_note}")
              else
 diff --git a/just/devops.just b/just/devops.just
-index 881034b0253972e70d74099fb5feaffa95df115b..50f6736163fccdb6d3bd216ddf2aa98239fb0873 100644
+index 6c8abdcca81cbf4e275800a5c97242976b9f9b97..50f6736163fccdb6d3bd216ddf2aa98239fb0873 100644
 --- a/just/devops.just
 +++ b/just/devops.just
 @@ -97,55 +97,6 @@ _ci_build_for_tests:
@@ -3547,6 +3594,107 @@ index 881034b0253972e70d74099fb5feaffa95df115b..50f6736163fccdb6d3bd216ddf2aa982
  # same `jq`, because the L1, L2, browser, and WSL2 legs must agree exactly about
  # which record a cell belongs to.
  #
+@@ -1676,62 +1627,6 @@ _archive_drop_build_flags *args="":
+         printf '%s\n' "${arg}"
+     done
+ 
+-# Print the arguments that survive a `nextest list` invocation, one per line;
+-# report the dropped ones on stderr.
+-#
+-# Callers forward one argument list to both `_expected_manifest` and `_test`,
+-# but `nextest list` rejects the options only `nextest run` accepts, so a
+-# serialized diagnostic run (`-j 1`) would lose its expected-test manifest.
+-# The set below is `cargo nextest run --help` minus `cargo nextest list --help`
+-# (nextest 0.9.146): runner, stress and reporter options, plus `--rerun`.
+-# `--message-format` is dropped too: run's values (`libtest-json`) are not
+-# list's, and the manifest supplies its own. Selection, feature and archive
+-# inputs, and everything after `--`, are kept.
+-_list_drop_run_flags *args="":
+-    #!/usr/bin/env bash
+-    set -euo pipefail
+-    supplied=({{ args }})
+-    kept=()
+-    dropped=()
+-    skip_next=0
+-    passthrough=0
+-    for arg in ${supplied[@]+"${supplied[@]}"}; do
+-        if (( passthrough == 1 )); then
+-            kept+=("${arg}")
+-            continue
+-        fi
+-        if (( skip_next == 1 )); then
+-            skip_next=0
+-            dropped+=("${arg}")
+-            continue
+-        fi
+-        case "${arg}" in
+-            --)
+-                passthrough=1
+-                kept+=("${arg}")
+-                ;;
+-            -j|-R|--test-threads|--jobs|--rerun|--retries|--flaky-result|--max-fail|--debugger|--tracer|--no-tests|--stress-count|--stress-duration|--failure-output|--success-output|--status-level|--final-status-level|--max-progress-running|--message-format|--message-format-version)
+-                skip_next=1
+-                dropped+=("${arg}")
+-                ;;
+-            -j?*|-R?*|--test-threads=*|--jobs=*|--rerun=*|--retries=*|--flaky-result=*|--max-fail=*|--debugger=*|--tracer=*|--no-tests=*|--stress-count=*|--stress-duration=*|--failure-output=*|--success-output=*|--status-level=*|--final-status-level=*|--max-progress-running=*|--message-format=*|--message-format-version=*)
+-                dropped+=("${arg}")
+-                ;;
+-            --no-run|--fail-fast|--ff|--no-fail-fast|--nff|--no-capture|--no-output-indent|--hide-progress-bar|--no-input-handler)
+-                dropped+=("${arg}")
+-                ;;
+-            *)
+-                kept+=("${arg}")
+-                ;;
+-        esac
+-    done
+-    if (( ${#dropped[@]} > 0 )); then
+-        echo -e "  {{ dim }}listing: dropped run-only option(s) ${dropped[*]} — they apply to the test run, not the listing{{ reset }}" >&2
+-    fi
+-    for arg in ${kept[@]+"${kept[@]}"}; do
+-        printf '%s\n' "${arg}"
+-    done
+-
+ # Run tests with `cargo test` or `cargo nextest run`
+ #
+ # ## Archive mode
+@@ -1964,12 +1859,6 @@ _test pkg *args="": _storage_preflight _stage_junit_reset
+ # `_tier_filter`, the same source the tier recipe reads, so expected and observed
+ # are selected by one expression rather than two that can drift apart.
+ #
+-# `args` are the ones the caller also gives `_test`. The listing receives them
+-# through `_list_drop_run_flags` (and, in archive mode, first through
+-# `_archive_drop_build_flags`), so execution-only options such as `-j 1` reach
+-# the run but not `nextest list`, which rejects them. `selection.test_args`
+-# records them as forwarded.
+-#
+ # Writes `$STAGE/expected-<tier>.json`, where `$STAGE` is the staging directory
+ # `_stage_junit` uses. `environment` comes from `$BISCUIT_CI_ENVIRONMENT` — the
+ # same value the manifest records carry, because expectations are keyed by
+@@ -2107,21 +1996,15 @@ _expected_manifest tier specs *args="":
+ 
+         filter="$(just _tier_filter '{{ tier }}' "${package}")"
+         selection=(-p "${package}")
+-        candidate_args=(${extra[@]+"${extra[@]}"} ${forwarded[@]+"${forwarded[@]}"})
++        list_args=(${extra[@]+"${extra[@]}"} ${forwarded[@]+"${forwarded[@]}"})
+         if (( archive_mode == 1 )); then
+             selection=()
+             filter="package(${package}) & (${filter})"
+-            candidate_args=()
++            list_args=()
+             while IFS= read -r kept_arg; do
+-                candidate_args+=("${kept_arg}")
++                list_args+=("${kept_arg}")
+             done < <(just _archive_drop_build_flags ${extra[@]+"${extra[@]}"} ${forwarded[@]+"${forwarded[@]}"})
+         fi
+-        # The same list reaches `_test`, which keeps its execution options;
+-        # only the listing loses them.
+-        list_args=()
+-        while IFS= read -r kept_arg; do
+-            list_args+=("${kept_arg}")
+-        done < <(just _list_drop_run_flags ${candidate_args[@]+"${candidate_args[@]}"})
+         # One package: the expression actually applied. Several: the tier's own,
+         # because there is no single applied expression to honestly name.
+         if (( ${#entries[@]} == 1 )); then
 diff --git a/just/distribution.just b/just/distribution.just
 index f7a5a128bdf3f2a9bf53193adf3951dc1eaa73fe..b097faf8d8497e8927e682085d53fb00945b579b 100644
 --- a/just/distribution.just
@@ -36284,10 +36432,20 @@ index aeb97d5750bd87240bef86e42dfde6f6a3ac9701..00000000000000000000000000000000
 -if __name__ == "__main__":
 -    unittest.main()
 diff --git a/scripts/ci/test_completion.py b/scripts/ci/test_completion.py
-index ac89678b3871ec8b77f81a5d72c48ba835dcdeb1..14bfe27669ccac4cf3d1f1206b9343d522ae9bff 100644
+index cfe37d46c14263ee70e08956ce1a84d5d2f30ff5..14bfe27669ccac4cf3d1f1206b9343d522ae9bff 100644
 --- a/scripts/ci/test_completion.py
 +++ b/scripts/ci/test_completion.py
-@@ -74,10 +74,12 @@ import subprocess
+@@ -63,9 +63,6 @@ tighten until a shipped expression stops passing it.
+ scratch crate carrying one plain, one `#[ignore]`d, and one tier-marked test,
+ then validates the manifest it produced with the real CLI — the whole path,
+ through the shipped recipe, with nothing hand-written in between.
+-`ShippedListingProjectionTests` lists the same crate natively and from an
+-archive with `nextest run`-only options forwarded, and requires the manifest
+-the option-free listing produces.
+ """
+ 
+ from __future__ import annotations
+@@ -77,10 +74,12 @@ import subprocess
  import sys
  import tempfile
  import unittest
@@ -36300,7 +36458,7 @@ index ac89678b3871ec8b77f81a5d72c48ba835dcdeb1..14bfe27669ccac4cf3d1f1206b9343d5
  import cell_contract  # noqa: E402
  import completion  # noqa: E402
  import schema  # noqa: E402
-@@ -85,9 +87,6 @@ import tool_guard  # noqa: E402
+@@ -88,9 +87,6 @@ import tool_guard  # noqa: E402
  
  ROOT = Path(__file__).resolve().parents[2]
  COMPLETION = ROOT / "scripts" / "ci" / "completion.py"
@@ -36310,7 +36468,7 @@ index ac89678b3871ec8b77f81a5d72c48ba835dcdeb1..14bfe27669ccac4cf3d1f1206b9343d5
  
  VALIDATOR_ORACLE = "the completion validator is not implemented"
  
-@@ -1535,9 +1534,8 @@ class CompletionRecordContractTests(ValidatorHarness):
+@@ -1538,9 +1534,8 @@ class CompletionRecordContractTests(ValidatorHarness):
      detail="The canonical tier expressions come from `just _tier_filter`.",
  )
  class WorkflowBoundaryTests(ValidatorHarness):
@@ -36322,7 +36480,7 @@ index ac89678b3871ec8b77f81a5d72c48ba835dcdeb1..14bfe27669ccac4cf3d1f1206b9343d5
  
      `biscuit-terminal-cli` declares tmux plus three GUI backends. On
      `ubuntu-latest` only tmux is hostable, so the plan's cell requires exactly
-@@ -1552,10 +1550,19 @@ class WorkflowBoundaryTests(ValidatorHarness):
+@@ -1555,10 +1550,19 @@ class WorkflowBoundaryTests(ValidatorHarness):
  
      @classmethod
      def setUpClass(cls) -> None:
@@ -36346,7 +36504,7 @@ index ac89678b3871ec8b77f81a5d72c48ba835dcdeb1..14bfe27669ccac4cf3d1f1206b9343d5
          )
  
      def l2_cell(self) -> dict:
-@@ -1571,7 +1578,7 @@ class WorkflowBoundaryTests(ValidatorHarness):
+@@ -1574,7 +1578,7 @@ class WorkflowBoundaryTests(ValidatorHarness):
      def row_contract(self) -> dict[str, str]:
          rows = [
              row
@@ -36355,7 +36513,152 @@ index ac89678b3871ec8b77f81a5d72c48ba835dcdeb1..14bfe27669ccac4cf3d1f1206b9343d5
              if (row["package"], row["environment"], row["gate"])
              == (self.PACKAGE, self.ENVIRONMENT, "L2")
          ]
-@@ -2064,10 +2071,8 @@ class ShippedRecipeEndToEndTests(unittest.TestCase):
+@@ -2064,155 +2068,11 @@ class ShippedRecipeEndToEndTests(unittest.TestCase):
+         self.assertIn("level2_marked", completed.stderr)
+ 
+ 
+-@tool_guard.requires_tools(
+-    "just",
+-    "cargo",
+-    enforced_by="the repo-deps L1 cell, which provisions the toolchain and `just`",
+-    detail="The listing projection is proved through `just _expected_manifest` over a real crate.",
+-)
+-class ShippedListingProjectionTests(unittest.TestCase):
+-    """Execution-only `nextest run` options never reach `nextest list`.
+-
+-    Cross-check and CI forward one argument list to both `_expected_manifest`
+-    and `_test`; `nextest list` rejects `-j`, `--status-level` and the other
+-    run-only options, so a serialized run once lost its manifest. The scratch
+-    crate is built, and archived, once for the class.
+-    """
+-
+-    @classmethod
+-    def setUpClass(cls) -> None:
+-        cls.root = Path(tempfile.mkdtemp(prefix="completion-projection-"))
+-        cls.addClassCleanup(shutil.rmtree, cls.root, True)
+-        (cls.root / "src").mkdir(parents=True)
+-        (cls.root / "tests").mkdir(parents=True)
+-        (cls.root / "Cargo.toml").write_text(
+-            '[package]\nname = "completion-probe"\nversion = "0.0.0"\n'
+-            'edition = "2021"\npublish = false\n\n[workspace]\n',
+-            encoding="utf-8",
+-        )
+-        (cls.root / "src" / "lib.rs").write_text("", encoding="utf-8")
+-        (cls.root / "tests" / "probe.rs").write_text(SCRATCH_TESTS, encoding="utf-8")
+-        cls.archive = cls.root / "probe.tar.zst"
+-        subprocess.run(
+-            [
+-                "cargo",
+-                "nextest",
+-                "archive",
+-                "--manifest-path",
+-                str(cls.root / "Cargo.toml"),
+-                "--archive-file",
+-                str(cls.archive),
+-            ],
+-            capture_output=True,
+-            text=True,
+-            timeout=900,
+-            cwd=cls.root,
+-            check=True,
+-            env={**os.environ, "NEXTEST_PROFILE": "default"},
+-        )
+-        cls.runs = 0
+-
+-    def list_with(self, *args: str) -> tuple[subprocess.CompletedProcess, dict | None]:
+-        type(self).runs += 1
+-        stage = self.root / f"stage-{self.runs}"
+-        completed = subprocess.run(
+-            ["just", "_expected_manifest", "L1", "completion-probe", *args],
+-            capture_output=True,
+-            text=True,
+-            timeout=300,
+-            cwd=ROOT,
+-            env={
+-                **os.environ,
+-                "BISCUIT_CI_ENVIRONMENT": "ubuntu-latest",
+-                "BISCUIT_JUNIT_WORKSPACE_ROOT": str(self.root),
+-                "BISCUIT_JUNIT_STAGE_DIR": str(stage),
+-                "NEXTEST_PROFILE": "default",
+-            },
+-        )
+-        out = stage / "expected-L1.json"
+-        document = json.loads(out.read_text(encoding="utf-8")) if out.exists() else None
+-        return completed, document
+-
+-    def assert_same_listing(self, base: list[str], extra: list[str]) -> None:
+-        control, expected = self.list_with(*base)
+-        self.assertEqual(0, control.returncode, control.stderr)
+-        completed, document = self.list_with(*base, *extra)
+-        self.assertEqual(0, completed.returncode, f"{extra}: {completed.stderr}")
+-        self.assertEqual(expected["packages"], document["packages"])
+-        self.assertEqual(expected["selection"]["filter"], document["selection"]["filter"])
+-        self.assertEqual(expected["from_archive"], document["from_archive"])
+-        self.assertIn("run-only option(s)", completed.stderr)
+-        # Recorded as forwarded: the run, not the listing, applied them.
+-        self.assertTrue(document["selection"]["test_args"].endswith(" ".join(extra)))
+-
+-    def native(self) -> list[str]:
+-        # Forward slashes: the recipe re-reads its arguments through bash.
+-        return ["--manifest-path", (self.root / "Cargo.toml").as_posix()]
+-
+-    def test_native_listing_ignores_separated_execution_options(self) -> None:
+-        self.assert_same_listing(self.native(), ["-j", "1", "--status-level", "fail"])
+-
+-    def test_native_listing_ignores_joined_execution_options(self) -> None:
+-        self.assert_same_listing(
+-            self.native(), ["-j1", "--test-threads=1", "--no-fail-fast"]
+-        )
+-
+-    def test_archive_listing_ignores_execution_options(self) -> None:
+-        archive = [
+-            "--archive-file",
+-            self.archive.as_posix(),
+-            "--workspace-remap",
+-            self.root.as_posix(),
+-        ]
+-        self.assert_same_listing(archive, ["-j", "1", "--status-level", "fail"])
+-
+-    def test_a_listing_nextest_rejects_still_fails_without_a_manifest(self) -> None:
+-        completed, document = self.list_with(*self.native(), "-j", "1", "--not-a-nextest-option")
+-        self.assertEqual(1, completed.returncode)
+-        self.assertIsNone(document)
+-        self.assertIn("listing completion-probe failed", completed.stderr)
+-
+-    def test_the_projection_keeps_list_options_and_drops_run_options(self) -> None:
+-        supplied = [
+-            "-j", "1", "-j1", "--jobs=2", "--test-threads", "3",
+-            "--status-level", "fail", "--final-status-level=none",
+-            "--no-fail-fast", "--nff", "--retries", "0",
+-            "--message-format", "libtest-json",
+-            "--features", "x", "--run-ignored", "all", "-E", "selected",
+-            "--show-progress", "none", "--partition", "count:1/2", "-P", "ci",
+-            "--", "--skip", "y", "-j", "4",
+-        ]
+-        completed = subprocess.run(
+-            ["just", "_list_drop_run_flags", *supplied],
+-            capture_output=True,
+-            text=True,
+-            timeout=120,
+-            cwd=ROOT,
+-            check=True,
+-        )
+-        self.assertEqual(
+-            [
+-                "--features", "x", "--run-ignored", "all", "-E", "selected",
+-                "--show-progress", "none", "--partition", "count:1/2", "-P", "ci",
+-                "--", "--skip", "y", "-j", "4",
+-            ],
+-            completed.stdout.splitlines(),
+-        )
+-        self.assertIn(
+-            "-j 1 -j1 --jobs=2 --test-threads 3 --status-level fail "
+-            "--final-status-level=none --no-fail-fast --nff --retries 0 "
+-            "--message-format libtest-json",
+-            completed.stderr,
+-        )
+-
+-
  class AuditEndToEndTests(unittest.TestCase):
      """plan → rows → producer artifacts → `ci-rollup rollup --area` → `verdict --area`.
  
@@ -36368,7 +36671,7 @@ index ac89678b3871ec8b77f81a5d72c48ba835dcdeb1..14bfe27669ccac4cf3d1f1206b9343d5
      `cell_contract.py`, each record from the shipped `completion.py`, and the
      judgement from the real `ci-rollup` binary through its normal CLI. One
      fixture per area shape the audit must judge (plan Phase 6, AC3, AC6): all
-@@ -2159,13 +2164,10 @@ class AuditEndToEndTests(unittest.TestCase):
+@@ -2304,13 +2164,10 @@ class AuditEndToEndTests(unittest.TestCase):
      def check_cell(self) -> dict:
          return cell_record(gate="check", target_kinds=["lib", "test"], compile_coverage_from="check")
  
@@ -36383,7 +36686,7 @@ index ac89678b3871ec8b77f81a5d72c48ba835dcdeb1..14bfe27669ccac4cf3d1f1206b9343d5
          )
          path = self.root / "resolved-plan.json"
          path.write_text(json.dumps(plan), encoding="utf-8")
-@@ -2176,7 +2178,7 @@ class AuditEndToEndTests(unittest.TestCase):
+@@ -2321,7 +2178,7 @@ class AuditEndToEndTests(unittest.TestCase):
      # -- the producers -----------------------------------------------------
  
      def rows(self) -> list[dict]:
@@ -36392,7 +36695,7 @@ index ac89678b3871ec8b77f81a5d72c48ba835dcdeb1..14bfe27669ccac4cf3d1f1206b9343d5
          return [row for name in schema.ROW_SET_NAMES for row in document[name]]
  
      def contract(self, row: dict) -> dict[str, str]:
-@@ -2284,7 +2286,7 @@ class AuditEndToEndTests(unittest.TestCase):
+@@ -2429,7 +2286,7 @@ class AuditEndToEndTests(unittest.TestCase):
      # -- the four shapes -----------------------------------------------------
  
      def test_an_all_reused_area_dispatches_nothing_and_is_still_judged(self) -> None:
@@ -36401,7 +36704,7 @@ index ac89678b3871ec8b77f81a5d72c48ba835dcdeb1..14bfe27669ccac4cf3d1f1206b9343d5
          self.assertEqual([], self.rows(), "a reused cell creates no execution row")
          rollup, verdict, output = self.audit("skipped")
          self.assertEqual((0, 0), (rollup, verdict), output)
-@@ -2292,26 +2294,26 @@ class AuditEndToEndTests(unittest.TestCase):
+@@ -2437,26 +2294,26 @@ class AuditEndToEndTests(unittest.TestCase):
          # Judged, not waved through: a reused FAILURE blocks with no producer.
          cell = self.reused_cell()
          cell["evidence"]["outcome"] = "fail"
@@ -36432,7 +36735,7 @@ index ac89678b3871ec8b77f81a5d72c48ba835dcdeb1..14bfe27669ccac4cf3d1f1206b9343d5
          rows = self.rows()
          self.assertEqual(
              {("L1", "ubuntu-latest"), ("check", "ubuntu-latest")},
-@@ -2335,7 +2337,7 @@ class AuditEndToEndTests(unittest.TestCase):
+@@ -2480,7 +2337,7 @@ class AuditEndToEndTests(unittest.TestCase):
          self.assertIn("claudine/ubuntu-latest/check", output)
  
      def test_a_failing_executing_cell_leaves_no_record_and_blocks_once(self) -> None:
@@ -36441,7 +36744,7 @@ index ac89678b3871ec8b77f81a5d72c48ba835dcdeb1..14bfe27669ccac4cf3d1f1206b9343d5
          (row,) = self.rows()
          self.assertEqual(1, self.produce(row, failing=True), "a failed test is not certified")
          self.assertFalse((self.artifacts / "completion-claudine-L1-ubuntu-latest").exists())
-@@ -2348,7 +2350,7 @@ class AuditEndToEndTests(unittest.TestCase):
+@@ -2493,7 +2350,7 @@ class AuditEndToEndTests(unittest.TestCase):
          )
  
      def test_a_skipped_producer_over_executing_cells_is_missing_coverage(self) -> None:
@@ -36451,7 +36754,7 @@ index ac89678b3871ec8b77f81a5d72c48ba835dcdeb1..14bfe27669ccac4cf3d1f1206b9343d5
          _, verdict, output = self.audit("skipped")
          self.assertEqual(2, verdict, output)
 diff --git a/scripts/ci/test_cross_check.py b/scripts/ci/test_cross_check.py
-index a1665f751c595a5668d5c7ae520846924cf91ffd..b74843e3b5340845ee4f60c42284bb13b9ecd50d 100644
+index da28d74c21c4578cb4b4f7f92e13ec9bafec35bb..b74843e3b5340845ee4f60c42284bb13b9ecd50d 100644
 --- a/scripts/ci/test_cross_check.py
 +++ b/scripts/ci/test_cross_check.py
 @@ -35,18 +35,15 @@ from typing import Callable
@@ -36669,7 +36972,58 @@ index a1665f751c595a5668d5c7ae520846924cf91ffd..b74843e3b5340845ee4f60c42284bb13
                  # A missing tool fails rather than skips.
                  self.assertIn("BISCUIT_FRONTEND_REQUIRED=1", remote)
                  runs = remote.index(invocation)
-@@ -1143,34 +1103,6 @@ class CrossCheckShipTests(CrossCheckHarness):
+@@ -1127,50 +1087,6 @@ class CrossCheckShipTests(CrossCheckHarness):
+         windows = self.ship("windows", "--all-features")
+         self.assertNotIn("BISCUIT_CI_BUILD_BIN", windows["remote"])
+ 
+-    def test_the_build_flag_fallback_keeps_execution_options_and_lists_nothing(self) -> None:
+-        for os_name, fallback in (
+-            ("linux", f"cargo nextest run -p '{PACKAGE}' --no-fail-fast --features extra -j 1"),
+-            ("windows", f"cargo nextest run -p '{PACKAGE}' --no-fail-fast '--features' 'extra' '-j' '1'"),
+-        ):
+-            with self.subTest(os=os_name):
+-                run = self.ship(os_name, "--features", "extra", "-j", "1")
+-                self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+-                self.assertIn(fallback, run["remote"])
+-                self.assertNotIn("_expected_manifest", run["remote"])
+-
+-    # -- execution options reach the run, and the listing drops them ----------
+-
+-    @staticmethod
+-    def command_from(remote: str, start: str) -> str:
+-        """The logical command beginning at `start`, continuations joined."""
+-        text = remote[remote.index(start):]
+-        command = []
+-        for line in text.splitlines():
+-            if line.endswith("\\"):
+-                command.append(line[:-1].strip())
+-                continue
+-            command.append(line.strip())
+-            break
+-        return " ".join(command)
+-
+-    def check_leg_forwards_execution_options_to_both_recipes(self, leg: str) -> None:
+-        """The listing and the run receive one argument list; the shared
+-        `_expected_manifest` recipe projects the listing's copy
+-        (`test_completion.ShippedListingProjectionTests`), so the leg itself
+-        must keep forwarding `-j 1` to both. One test per captured leg."""
+-        os_name, mode = leg.split("/")
+-        run = self.ship(os_name, "--mode", mode, "-j", "1")
+-        self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+-        listing = self.command_from(run["remote"], f"just _expected_manifest L1 '{PACKAGE}'")
+-        tier = self.command_from(run["remote"], f"just _test '{PACKAGE}' --no-fail-fast")
+-        listed = listing.split(f"'{PACKAGE}'", 1)[1].strip()
+-        ran = tier.split("--no-fail-fast", 1)[1].strip()
+-        self.assertEqual(ran, listed)
+-        self.assertRegex(ran, r"(^| )'?-j'? '?1'?$")
+-
+-    def test_every_captured_leg_has_its_own_execution_option_test(self) -> None:
+-        assert_rows_have_tests(self, "test_execution_options_reach_both_recipes", CAPTURED_LEGS)
+-
+     def test_the_native_windows_path_reports_its_exit_code_the_same_way(self) -> None:
+         # The escape hatch shares the wrapper, so it shares the hazard.
+         self.assertPowerShellExitIsNotTheFunctionsOutput(
+@@ -1187,34 +1103,6 @@ class CrossCheckShipTests(CrossCheckHarness):
          )
  
  
@@ -36704,6 +37058,19 @@ index a1665f751c595a5668d5c7ae520846924cf91ffd..b74843e3b5340845ee4f60c42284bb13
  class CrossCheckSourceIdentityTests(CrossCheckHarness):
      """The revision every host tests, executed rather than asserted about.
  
+@@ -1500,12 +1388,6 @@ class CrossCheckStaleCloneTests(CrossCheckHarness):
+         self.assertNotIn("Remove-Item", command)
+ 
+ 
+-stamp_row_tests(
+-    CrossCheckShipTests,
+-    "test_execution_options_reach_both_recipes",
+-    CAPTURED_LEGS,
+-    CrossCheckShipTests.check_leg_forwards_execution_options_to_both_recipes,
+-)
+ stamp_row_tests(
+     CrossCheckShipTests,
+     "test_no_bytecode_before_the_first_command",
 diff --git a/scripts/ci/test_diff_scope.py b/scripts/ci/test_diff_scope.py
 deleted file mode 100755
 index 46f78a83ccc32269dc01951e62ba778b578cd6cd..0000000000000000000000000000000000000000
