@@ -262,3 +262,36 @@ pub fn field_accesses(report: &BlastRadiusReport, name: &str) -> Vec<String> {
         })
         .collect()
 }
+
+/// The dangling proof of a removal is withheld when `damaged`, a source the
+/// lookup cannot rule out, parsed with recovery: once with `tail` appended
+/// on disk, and once with it only in the base (the working tree restores
+/// the clean file). `build` commits the clean fixture; `remove` then makes
+/// the change. On disk the file is a reported limited file; a base file is
+/// never listed.
+pub fn assert_damage_withholds_dangling(
+    build: impl Fn() -> Repo,
+    damaged: &str,
+    tail: &str,
+    remove: impl Fn(&Repo),
+    name: &str,
+    expected: &[String],
+) {
+    let repo = build();
+    remove(&repo);
+    let clean = repo.read(damaged);
+    repo.write(damaged, format!("{clean}{tail}"));
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, name), expected, "{damaged} damaged on disk");
+    assert!(limited_files(&report).iter().any(|file| file == damaged), "{damaged}: {:?}", limited_files(&report));
+
+    let repo = build();
+    let clean = repo.read(damaged);
+    repo.write(damaged, format!("{clean}{tail}"));
+    repo.recommit();
+    repo.write(damaged, &clean);
+    remove(&repo);
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, name), expected, "{damaged} damaged in the base");
+    assert!(!limited_files(&report).iter().any(|file| file == damaged), "{damaged}: {:?}", limited_files(&report));
+}

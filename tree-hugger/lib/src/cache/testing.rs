@@ -428,6 +428,9 @@ fn flatten(analysis: &Value) -> Value {
         "reexports": imports["reexports"],
         "import_inventory": imports["import_inventory"],
     });
+    if let Some(recovered) = items.get("parsed_with_recovery") {
+        entry["parsed_with_recovery"] = recovered.clone();
+    }
     if let Some(evidence) = analysis.get("occurrences") {
         entry["occurrences"] = evidence["occurrences"].clone();
         entry["reference_coverage"] = evidence["reference_coverage"].clone();
@@ -501,6 +504,9 @@ fn unflatten(entry: &Value) -> Value {
             "import_inventory": entry["import_inventory"],
         },
     });
+    if let Some(recovered) = entry.get("parsed_with_recovery") {
+        analysis["items"]["parsed_with_recovery"] = recovered.clone();
+    }
     let facet = |items: Vec<Value>, locals: Vec<Value>| {
         let (item_identity, local_identity) = identities.clone().expect("identities of the records");
         json!({ "items": items, "items_identity": item_identity, "locals": locals, "locals_identity": local_identity })

@@ -17,6 +17,7 @@ use jsonc_parser::ast::{ObjectProp, Value as JsonValue};
 use jsonc_parser::common::Ranged;
 
 use super::tree_package::MANIFESTS;
+use crate::analysis::counters::count_manifest_read;
 
 /// A one-based line and column in a manifest's text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +118,8 @@ pub enum ManifestFacts {
 
 /// Classifies `dir` by its first manifest, in the order
 /// [`has_package_manifest`](super::has_package_manifest) checks them.
+/// Only a `Cargo.toml` or `package.json` is read; any other manifest is
+/// [`ManifestFacts::Other`] by its presence (file metadata) alone.
 ///
 /// ## Returns
 ///
@@ -124,8 +127,9 @@ pub enum ManifestFacts {
 ///
 /// ## Errors
 ///
-/// [`ManifestError::Read`] for an unreadable manifest, and
-/// [`ManifestError::Invalid`] for a malformed Cargo or Node manifest.
+/// [`ManifestError::Read`] for a manifest whose metadata cannot be read or
+/// an unreadable Cargo or Node manifest, and [`ManifestError::Invalid`] for
+/// a malformed Cargo or Node manifest.
 pub fn classify_package_root(dir: &Path) -> Result<Option<PackageBoundary>, ManifestError> {
     for name in MANIFESTS {
         let path = dir.join(name);
@@ -139,6 +143,13 @@ pub fn classify_package_root(dir: &Path) -> Result<Option<PackageBoundary>, Mani
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(read_error(error)),
         }
+        // Only these two can be workspace-only; every other manifest is a
+        // presence-only marker, and some (`setup.py`, `Package.swift`) are
+        // also sources, whose one content read belongs to the source pass.
+        if !matches!(*name, "Cargo.toml" | "package.json") {
+            return Ok(Some(PackageBoundary::Package { manifest: path, facts: ManifestFacts::Other }));
+        }
+        count_manifest_read();
         let bytes = std::fs::read(&path).map_err(read_error)?;
         return classify_manifest(&path, &bytes).map(Some);
     }

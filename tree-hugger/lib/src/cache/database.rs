@@ -130,7 +130,9 @@ pub struct DumpSection {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SectionContents {
-    Items { records: Vec<SymbolRecord> },
+    /// `parsed_with_recovery` is the file's parse fact
+    /// ([`crate::shared::FileSymbolIndex::parsed_with_recovery`]).
+    Items { records: Vec<SymbolRecord>, parsed_with_recovery: bool },
     Locals { records: Vec<SymbolRecord> },
     Imports { imports: Vec<ImportRecord>, exports: Vec<ExportRecord>, reexports: Option<ReexportReport> },
     Occurrences { occurrences: Vec<Occurrence>, reference_coverage: Vec<ReferenceCoverage> },
@@ -236,7 +238,9 @@ pub fn dump(path: &Path, source: &SourceFile) -> Result<CacheDump, DumpError> {
         .into_iter()
         .filter_map(|(kind, compressed_bytes, uncompressed_bytes)| {
             let contents = match kind {
-                SectionKind::Items => SectionContents::Items { records: items.take()? },
+                SectionKind::Items => {
+                    SectionContents::Items { records: items.take()?, parsed_with_recovery: index.parsed_with_recovery }
+                }
                 SectionKind::Locals => SectionContents::Locals { records: locals.take()? },
                 SectionKind::Imports => {
                     let (imports, exports, reexports) = imports.take()?;

@@ -25,6 +25,7 @@ use super::resolver::{
 };
 use crate::package::manifest::load_cargo_manifest;
 use crate::shared::{Occurrence, SymbolRecord, SymbolRef, SymbolScope};
+use lookup::SiteScope;
 use crates::Graph;
 use facts::FileFacts;
 
@@ -376,6 +377,84 @@ impl RustResolver {
     }
 }
 
+/// A relation target's written path without generic arguments
+/// (`geo::Shape` in `geo::Shape<u8>`).
+fn relation_segments(target: &SymbolRef) -> Vec<String> {
+    let written = target.name.split('<').next().unwrap_or_default().trim();
+    written.split("::").map(|part| part.trim().to_string()).collect()
+}
+
+/// The in-file qualified name `path`, written in the inline module
+/// `inline`, spells when read structurally (`super::Kid` in `inner` is
+/// `Kid`); `None` for a path that leaves the file (`crate::…`, `Self`).
+fn in_file_path(inline: &[String], path: &[String]) -> Option<String> {
+    let mut at: Vec<&str> = inline.iter().map(String::as_str).collect();
+    let mut rest = path;
+    while let Some((first, tail)) = rest.split_first() {
+        match first.as_str() {
+            "self" => {}
+            "super" => {
+                at.pop()?;
+            }
+            _ => break,
+        }
+        rest = tail;
+    }
+    if rest.is_empty() || rest.iter().any(|segment| matches!(segment.as_str(), "" | "crate" | "self" | "super" | "Self" | "$crate")) {
+        return None;
+    }
+    at.extend(rest.iter().map(String::as_str));
+    Some(at.join("::"))
+}
+
+impl RustResolver {
+    /// The `impl` blocks of `site` that write `record`'s relation to the
+    /// trait `segments`: the block a member is declared in, and each block
+    /// whose self type names the record. A self type is identified by the
+    /// declaration its path resolves to from the block's own position
+    /// (`other::Kid`, `super::Kid`, an imported alias, `Kid<u8>`), never by
+    /// its last segment, so same-named types of other modules keep their
+    /// own impls. When the package cannot route the path (a file in no
+    /// module tree, an unreadable module), the path read within the file
+    /// decides.
+    fn impl_clauses<'f>(
+        &self,
+        file: usize,
+        site: &UseSite<'_>,
+        facts: &'f FileFacts,
+        record: &SymbolRecord,
+        segments: &[String],
+    ) -> Vec<&'f facts::ImplFacts> {
+        let declaration = &record.source.declaration_span;
+        let cx = self.site_cx(file, site, facts);
+        let names_record = |block: &facts::ImplFacts| {
+            let Some(path) = block.self_path.as_deref() else { return false };
+            let lookup = self.across(file, facts, block.span.0, |module| {
+                let scope = SiteScope { facts, byte: block.span.0 };
+                self.conclude(self.resolve_path(&cx, module, path, facts::TYPE, Some(&scope), 0))
+            });
+            match lookup {
+                Lookup::Unique { target, .. } => target.path == site.path && target.qualified_name == record.identity.qualified_name,
+                Lookup::Missing => false,
+                Lookup::Limited(_) => {
+                    let inline = &facts.modules[facts.module_at(block.span.0)].inline;
+                    in_file_path(inline, path).is_some_and(|name| name == record.identity.qualified_name)
+                }
+            }
+        };
+        facts
+            .modules
+            .iter()
+            .flat_map(|module| &module.impls)
+            .filter(|block| block.trait_path.as_deref().is_some_and(|path| path == segments))
+            .filter(|block| {
+                let contains = block.span.0 <= declaration.start_byte && declaration.end_byte <= block.span.1;
+                contains || (record.scope != SymbolScope::Member && names_record(block))
+            })
+            .collect()
+    }
+}
+
 impl PackageResolver for RustResolver {
     fn resolve(&self, site: &UseSite<'_>, occurrence: &Occurrence) -> Lookup {
         let Some(&file) = self.by_path.get(site.path) else { return Lookup::Limited(ResolutionLimit::ModuleNotInTree) };
@@ -401,44 +480,46 @@ impl PackageResolver for RustResolver {
     fn resolve_relation(&self, site: &UseSite<'_>, record: &SymbolRecord, target: &SymbolRef) -> Lookup {
         let Some(&file) = self.by_path.get(site.path) else { return Lookup::Limited(ResolutionLimit::ModuleNotInTree) };
         let Some(syntax) = self.site_syntax(site) else { return Lookup::Limited(ResolutionLimit::UnsupportedForm) };
-        let written = target.name.split('<').next().unwrap_or_default().trim();
-        let segments: Vec<String> = written.split("::").map(|part| part.trim().to_string()).collect();
+        let segments = relation_segments(target);
         if !segments.iter().all(|segment| segment.is_empty() || facts::is_identifier(segment)) {
             return Lookup::Limited(ResolutionLimit::UnsupportedForm);
         }
-        let declaration = &record.source.declaration_span;
         // Where the clause is written: the declaration itself for a
-        // supertrait, else each `impl` block naming the trait for it.
-        let mut bytes: Vec<u32> = Vec::new();
-        let is_trait_record = record.kind == crate::shared::SymbolKindV2::Trait;
-        if is_trait_record {
-            bytes.push(declaration.start_byte);
+        // supertrait, else the one `impl` block whose trait is written at
+        // the target's terminal name. Each block binds the trait from its
+        // own position (its module, its block-scoped imports), so another
+        // impl of the record spelling the trait alike proves nothing here.
+        let byte = if record.kind == crate::shared::SymbolKindV2::Trait {
+            record.source.declaration_span.start_byte
         } else {
-            for module in &syntax.facts.modules {
-                for block in &module.impls {
-                    let names_trait = block.trait_path.as_ref().is_some_and(|path| *path == segments);
-                    let contains = block.span.0 <= declaration.start_byte && declaration.end_byte <= block.span.1;
-                    let for_type = block.self_path.as_ref().and_then(|path| path.last()).is_some_and(|last| *last == record.identity.name);
-                    if names_trait && (contains || for_type) {
-                        bytes.push(block.span.0);
-                    }
-                }
+            let at = target.source_span.as_ref().map(|span| span.start_byte);
+            let block = syntax
+                .facts
+                .modules
+                .iter()
+                .flat_map(|module| &module.impls)
+                .find(|block| block.trait_span.map(|(start, _)| start) == at && block.trait_path.as_deref() == Some(segments.as_slice()));
+            match block {
+                Some(block) => block.span.0,
+                None => return Lookup::Limited(ResolutionLimit::UnsupportedForm),
             }
-        }
+        };
         let cx = self.site_cx(file, site, &syntax.facts);
-        let answers: Vec<Lookup> = bytes
-            .into_iter()
-            .map(|byte| {
-                self.across(file, &syntax.facts, byte, |module| {
-                    self.conclude(self.resolve_path(&cx, module, &segments, facts::TYPE, None, 0))
-                })
-            })
-            .collect();
-        match answers.split_first() {
-            None => Lookup::Limited(ResolutionLimit::UnsupportedForm),
-            Some((first, rest)) if rest.iter().all(|other| other == first) => first.clone(),
-            Some(_) => Lookup::Limited(ResolutionLimit::AmbiguousBinding),
+        self.across(file, &syntax.facts, byte, |module| {
+            let scope = SiteScope { facts: &syntax.facts, byte };
+            self.conclude(self.resolve_path(&cx, module, &segments, facts::TYPE, Some(&scope), 0))
+        })
+    }
+
+    fn relation_clauses(&self, site: &UseSite<'_>, record: &SymbolRecord, target: &SymbolRef) -> Option<Vec<(u32, u32)>> {
+        // A trait writes its supertraits in its own header.
+        if record.kind == crate::shared::SymbolKindV2::Trait {
+            return None;
         }
+        let Some(&file) = self.by_path.get(site.path) else { return Some(Vec::new()) };
+        let Some(syntax) = self.site_syntax(site) else { return Some(Vec::new()) };
+        let segments = relation_segments(target);
+        Some(self.impl_clauses(file, site, &syntax.facts, record, &segments).into_iter().filter_map(|block| block.trait_span).collect())
     }
 
     fn exposed_names(&self, target: &Target) -> Vec<String> {

@@ -4598,3 +4598,104 @@ fn go_and_c_field_uses_round_trip_and_are_checked() {
         ],
     );
 }
+
+/// The parse fact (`parsed_with_recovery`) of every analysis, at revision
+/// 62: stored with the declarations, so a declarations-only hit serves it
+/// equal to an uncached run for a recovered and a clean file, and served
+/// from storage rather than recomputed (an edited stored value is what the
+/// hit returns). Revision 61 stored no such fact; its records fingerprint
+/// keys its analyses apart, so none is ever served as a clean file.
+#[test]
+fn revision_sixty_two_stores_and_serves_the_parse_fact() {
+    let dir = TempDir::new().expect("temp");
+    let query = SymbolQuery::new();
+    for (name, source, recovered) in [("broken.ts", "export function gone() {\n  return 1;\n}\nfunction writing(\n", true), (
+        "clean.ts",
+        "export function gone() {\n  return 1;\n}\n",
+        false,
+    )] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, source).expect("write source");
+        let db = TempDir::new().expect("db");
+        let cache = cache_in(&db);
+        assert_eq!(read(&path).query(&query).expect("uncached").index.parsed_with_recovery, recovered, "{name} uncached");
+        for expected in [CacheLookup::Miss(CacheMiss::Absent), CacheLookup::Hit] {
+            let outcome = cache.query(read(&path), &query).expect("cached query");
+            assert_eq!(outcome.lookup, expected, "{name}");
+            assert_eq!(outcome.result.index.parsed_with_recovery, recovered, "{name} {expected:?}");
+        }
+        let entry_path = only_entry(&db);
+        let mut entry = read_entry(&entry_path);
+        assert_eq!(entry["parsed_with_recovery"], json!(recovered), "{name} stored");
+        entry["parsed_with_recovery"] = json!(!recovered);
+        write_entry(&entry_path, &entry);
+        let outcome = cache.query(read(&path), &query).expect("cached query");
+        assert_eq!(outcome.lookup, CacheLookup::Hit, "{name} edited");
+        assert_eq!(outcome.result.index.parsed_with_recovery, !recovered, "{name}: the stored fact is served");
+
+        let inputs = FingerprintInputs::shipped(ProgrammingLanguage::TypeScript, &path).expect("inputs");
+        let mut revision_sixty_one = inputs.records_fingerprint();
+        assert_eq!(revision_sixty_one.tree_hugger_version, format!("{}+rev.{EXTRACTOR_REVISION}", env!("CARGO_PKG_VERSION")));
+        revision_sixty_one.tree_hugger_version = format!("{}+rev.61", env!("CARGO_PKG_VERSION"));
+        assert_ne!(revision_sixty_one.digest(), inputs.records_fingerprint().digest(), "revision 61 is keyed apart");
+    }
+}
+
+/// A base's `source_span` at revision 63 is the terminal name of its path
+/// (`Shape` in `Geo.Shape<T>`), recorded for every language: stored with
+/// the declarations, so a hit serves it equal to an uncached run, and
+/// served from storage (an edited stored value is what the hit returns).
+/// Revision 62 recorded it for Swift only, as the whole expression; its
+/// records fingerprint keys its analyses apart, so none is ever served.
+#[test]
+fn revision_sixty_three_stores_and_serves_the_terminal_base_span() {
+    let dir = TempDir::new().expect("temp");
+    let path = dir.path().join("kid.ts");
+    let source = "import * as Geo from './api';\nexport class Kid<T extends Geo.Shape<T>> extends Geo.Shape<T> {}\n";
+    std::fs::write(&path, source).expect("write source");
+    let query = SymbolQuery::new();
+    let terminal = |records: &[tree_hugger::SymbolRecord]| {
+        let kid = records.iter().find(|record| record.identity.name == "Kid").expect("Kid");
+        let span = kid.relations.extends[0].source_span.clone().expect("terminal span");
+        (span.start_byte, span.end_byte)
+    };
+    let at = source.rfind("Shape").expect("base") as u32;
+    let uncached = read(&path).query(&query).expect("uncached");
+    assert_eq!(terminal(&uncached.index.symbols), (at, at + 5), "uncached: the base's terminal name, not the constraint");
+    let db = TempDir::new().expect("db");
+    let cache = cache_in(&db);
+    for expected in [CacheLookup::Miss(CacheMiss::Absent), CacheLookup::Hit] {
+        let outcome = cache.query(read(&path), &query).expect("cached query");
+        assert_eq!(outcome.lookup, expected);
+        assert_eq!(terminal(&outcome.result.index.symbols), (at, at + 5), "{expected:?}");
+    }
+    let entry_path = only_entry(&db);
+    let mut entry = read_entry(&entry_path);
+    fn first_base_span(value: &mut Value) -> Option<&mut Value> {
+        match value {
+            Value::Object(map) => {
+                if map.get("extends").and_then(Value::as_array).is_some_and(|bases| !bases.is_empty()) {
+                    return map.get_mut("extends").map(|bases| &mut bases[0]["source_span"]);
+                }
+                map.values_mut().find_map(first_base_span)
+            }
+            Value::Array(items) => items.iter_mut().find_map(first_base_span),
+            _ => None,
+        }
+    }
+    let span = first_base_span(&mut entry).expect("a stored base");
+    assert_eq!((span["start_byte"].clone(), span["end_byte"].clone()), (json!(at), json!(at + 5)), "stored");
+    span["start_byte"] = json!(at - 4);
+    span["end_byte"] = json!(at - 1);
+    write_entry(&entry_path, &entry);
+    let outcome = cache.query(read(&path), &query).expect("cached query");
+    assert_eq!(outcome.lookup, CacheLookup::Hit, "edited");
+    assert_eq!(terminal(&outcome.result.index.symbols), (at - 4, at - 1), "the stored span is served");
+
+    let inputs = FingerprintInputs::shipped(ProgrammingLanguage::TypeScript, &path).expect("inputs");
+    let mut revision_sixty_two = inputs.records_fingerprint();
+    assert_eq!(revision_sixty_two.tree_hugger_version, format!("{}+rev.{EXTRACTOR_REVISION}", env!("CARGO_PKG_VERSION")));
+    assert_eq!(EXTRACTOR_REVISION, "63");
+    revision_sixty_two.tree_hugger_version = format!("{}+rev.62", env!("CARGO_PKG_VERSION"));
+    assert_ne!(revision_sixty_two.digest(), inputs.records_fingerprint().digest(), "revision 62 is keyed apart");
+}

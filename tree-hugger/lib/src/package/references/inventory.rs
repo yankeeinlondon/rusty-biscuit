@@ -8,7 +8,7 @@
 //! leaves out nested packages and independent checkouts. Each source is read
 //! once, and those exact bytes are what every lookup of one report uses.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
@@ -170,7 +170,9 @@ impl PackageInventory {
     /// Walks `scope` and reads each eligible source, taking the outcome of a
     /// path in `captured` (for example every current side a comparison read)
     /// instead of reading it again. A captured path the walk does not list
-    /// is ignored.
+    /// is ignored. A root configuration file the walk lists as a source
+    /// (`Package.swift`) takes its configuration from that same outcome;
+    /// only configuration the walk does not list is read by itself.
     ///
     /// ## Errors
     ///
@@ -190,39 +192,71 @@ impl PackageInventory {
                 (path, reused)
             })
             .collect();
-        let outcomes: Vec<Result<InventoryFile, InaccessibleSource>> = reads
+        let root = scope.root.as_path();
+        // A configuration file the walk lists as a source (`Package.swift`)
+        // is read once, as bytes, and those bytes or that read failure are
+        // also its configuration, so the resolver and the source analysis
+        // see one snapshot even when it is not UTF-8.
+        let config_name = |path: &Path| -> Option<&'static str> {
+            let name = path.file_name()?.to_str()?;
+            (path.parent() == Some(root)).then(|| CONFIG_FILES.iter().copied().find(|config| *config == name)).flatten()
+        };
+        type Outcome = (Result<InventoryFile, InaccessibleSource>, Option<(&'static str, Result<Vec<u8>, String>)>);
+        let outcomes: Vec<Outcome> = reads
             .into_par_iter()
             .map(|(path, reused)| {
+                let config = config_name(&path);
+                let mut shared = None;
                 let source = match reused {
-                    Some(CapturedSource::Source(source)) => Ok(source),
-                    // The walk lists file identities, so the path is its own.
+                    Some(CapturedSource::Source(source)) => {
+                        shared = config.map(|name| (name, Ok(source.source().as_bytes().to_vec())));
+                        Ok(source)
+                    }
                     Some(CapturedSource::Bytes(bytes)) => {
+                        shared = config.map(|name| (name, Ok(bytes.clone())));
+                        // The walk lists file identities, so the path is its own.
                         SourceFile::from_historical_bytes(path.clone(), bytes, None, live_cargo_manifest)
                     }
-                    Some(CapturedSource::Unreadable(message)) => Err(TreeHuggerError::Io {
-                        path: path.clone(),
-                        source: std::io::Error::other(message),
-                    }),
+                    Some(CapturedSource::Unreadable(message)) => {
+                        shared = config.map(|name| (name, Err(message.clone())));
+                        Err(TreeHuggerError::Io { path: path.clone(), source: std::io::Error::other(message) })
+                    }
+                    None if config.is_some() => {
+                        count_inventory_source_read();
+                        match std::fs::read(&path) {
+                            Ok(bytes) => {
+                                shared = config.map(|name| (name, Ok(bytes.clone())));
+                                SourceFile::from_historical_bytes(path.clone(), bytes, None, live_cargo_manifest)
+                            }
+                            Err(error) => {
+                                shared = config.map(|name| (name, Err(error.to_string())));
+                                Err(TreeHuggerError::Io { path: path.clone(), source: error })
+                            }
+                        }
+                    }
                     None => {
                         count_inventory_source_read();
                         SourceFile::read(&path)
                     }
                 };
-                match source {
+                let file = match source {
                     Ok(source) => Ok(InventoryFile { path, source }),
                     Err(error) => Err(InaccessibleSource { path, message: error.to_string() }),
-                }
+                };
+                (file, shared)
             })
             .collect();
         let mut files = Vec::new();
         let mut inaccessible = Vec::new();
-        for outcome in outcomes {
+        let mut supplied = BTreeMap::new();
+        for (outcome, shared) in outcomes {
             match outcome {
                 Ok(file) => files.push(file),
                 Err(error) => inaccessible.push(error),
             }
+            supplied.extend(shared);
         }
-        let config = PackageConfig::read_live(&scope.root);
+        let config = PackageConfig::read_live_with(&scope.root, supplied);
         Ok(Self { scope, files, inaccessible, config })
     }
 

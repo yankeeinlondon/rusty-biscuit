@@ -259,3 +259,25 @@ fn csharp_alias_qualifier_keeps_its_limit() {
     // proof of another type.
     assert_eq!(dependents(&report, "Twice"), ["NameOnly src/App/App.cs#Geo.App.App.Run — Call G::Helper.Twice@6:30 (unsupported_form)"]);
 }
+
+/// R4-F1.5: a recovered source of the namespace might declare the removed
+/// member's class again, on either side.
+#[test]
+fn csharp_recovered_namespace_source_proves_no_dangling_use() {
+    assert_damage_withholds_dangling(
+        || {
+            package(&[
+                (
+                    "src/App/App.cs",
+                    "using Geo.Util;\n\nnamespace Geo.App;\n\npublic class App {\n    public int Run() {\n        return Helper.Twice(1);\n    }\n}\n",
+                ),
+                ("src/Util/Extra.cs", "namespace Geo.Util {\n    public static class Extra {\n    }\n}\n"),
+            ])
+        },
+        "src/Util/Extra.cs",
+        "\nnamespace Geo.Util {\n    public static partial class Helper {\n        public static int Writing(\n",
+        |repo| repo.edit(HELPER_PATH, "        public static int Twice(int x) {\n            return x * 2;\n        }\n", ""),
+        "Twice",
+        &["NameOnly src/App/App.cs#Geo.App.App.Run — Call Helper.Twice@7:23 (incomplete_sources)".to_string()],
+    );
+}

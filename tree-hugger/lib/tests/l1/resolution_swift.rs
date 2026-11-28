@@ -475,3 +475,22 @@ fn swift_nested_go_cargo_node_and_python_packages_are_outside_both_inventories()
         assert_nested_example_excluded(marker, true);
     }
 }
+
+/// R4-F1.5: a recovered source of the module might declare the removed
+/// function again, on either side.
+#[test]
+fn swift_recovered_module_source_proves_no_dangling_use() {
+    assert_damage_withholds_dangling(
+        || {
+            package(&[
+                ("Sources/App/Use.swift", "import Geo\n\nfunc run() -> Int { return add(1, 2) }\n"),
+                ("Sources/Geo/More.swift", "public func more() -> Int { return 1 }\n"),
+            ])
+        },
+        "Sources/Geo/More.swift",
+        "\npublic func writing(\n",
+        |repo| repo.edit("Sources/Geo/Point.swift", "public func add(_ a: Int, _ b: Int) -> Int { return a + b }\n", ""),
+        "add",
+        &["NameOnly Sources/App/Use.swift#run — Call add@3:28 (incomplete_sources)".to_string()],
+    );
+}

@@ -116,6 +116,14 @@ pub struct FileSymbolIndex {
     /// Never serialized, so the index JSON is the same with or without it.
     #[serde(skip)]
     pub comparison: Option<crate::change::ComparisonFacts>,
+    /// Whether the file's syntax tree holds an error or missing node
+    /// anywhere: the parser recovered, so declarations, imports and
+    /// forwarding read from it may be incomplete. Recorded by every
+    /// analysis whatever its capabilities, and stored with the
+    /// declarations, so a package search can judge a source without
+    /// computing its occurrences. Never serialized, like `comparison`.
+    #[serde(skip)]
+    pub parsed_with_recovery: bool,
 }
 
 /// Deterministic stable symbol key used to derive `SymbolId`.

@@ -27,7 +27,7 @@ use specifier::{ExportMatch, Probe};
 use tsconfig::TsConfig;
 
 use super::config::ConfigLimit;
-use super::resolver::{Lookup, PackageResolver, ResolutionLimit, ResolverContext, RouteKind, RouteStep, Target, UseSite};
+use super::resolver::{self, Lookup, PackageResolver, ResolutionLimit, ResolverContext, RouteKind, RouteStep, Target, UseSite};
 use crate::file::source_file::SourceFile;
 use crate::package::manifest::{ExportCondition, NodeExports, load_node_manifest};
 use crate::shared::{
@@ -352,6 +352,7 @@ impl EcmaResolver {
 
     fn export_step(&self, at: usize, name: &str, stack: &mut Vec<(usize, String)>) -> Found {
         let module = &self.modules[at];
+        resolver::consult(&module.path);
         let facts = self.facts_of(&module.source).ok_or(limited(ResolutionLimit::UnsupportedForm))?;
         if facts.unsupported_export {
             return Err(limited(ResolutionLimit::UnsupportedForm));
@@ -512,6 +513,7 @@ impl EcmaResolver {
 
     /// The member `name` of the declaration `owner`.
     fn member_of(&self, cx: &SiteCx<'_>, owner: Target, name: &str, route: Vec<RouteStep>) -> Found {
+        resolver::consult(&owner.path);
         let index = if owner.path == cx.site.path {
             cx.site.index
         } else {
@@ -681,11 +683,39 @@ impl PackageResolver for EcmaResolver {
     fn resolve_relation(&self, site: &UseSite<'_>, record: &SymbolRecord, target: &SymbolRef) -> Lookup {
         let declaration = &record.source.declaration_span;
         let header_end = record.source.body_span.as_ref().map_or(declaration.end_byte, |body| body.start_byte);
-        let written = site.index.occurrences.iter().find(|occurrence| {
-            occurrence.target.name == target.name
-                && occurrence.span.start_byte >= declaration.start_byte
-                && occurrence.span.end_byte <= header_end
-                && target.source_span.as_ref().is_none_or(|span| span.start_byte == occurrence.span.start_byte)
+        let text = site.source.source();
+        let in_header = |occurrence: &&Occurrence| {
+            occurrence.span.start_byte >= declaration.start_byte && occurrence.span.end_byte <= header_end
+        };
+        // The clause's terminal name: the token its record carries.
+        let Some(terminal) = target.source_span.as_ref() else { return Lookup::Limited(ResolutionLimit::UnsupportedForm) };
+        // The path the clause spells, comments, whitespace and type
+        // arguments aside (`Geo.Shape` for `Geo /* docs */ . Shape<T>`).
+        let path = resolver::written_path(&target.name, false);
+        let path = path.split('<').next().unwrap_or_default();
+        // A qualified clause (`extends Geo.Shape`, `implements Geo.Shape`)
+        // is the member of its written receiver, as `Geo.Shape` is anywhere
+        // else; a longer path is a form not modeled.
+        if let Some((receiver, member)) = path.split_once('.') {
+            if member.contains('.') {
+                return Lookup::Limited(ResolutionLimit::UnsupportedForm);
+            }
+            // The receiver is the token the clause writes before its
+            // terminal name, only a `.` (and comments) between them.
+            let Some(receiver) = site.index.occurrences.iter().filter(in_header).find(|occurrence| {
+                occurrence.target.name == receiver
+                    && occurrence.span.end_byte <= terminal.start_byte
+                    && text
+                        .get(occurrence.span.end_byte as usize..terminal.start_byte as usize)
+                        .is_some_and(|gap| resolver::written_path(gap, false) == ".")
+            }) else {
+                return Lookup::Limited(ResolutionLimit::UnsupportedForm);
+            };
+            let found = self.site(site).and_then(|cx| self.member(&cx, Receiver::Identifier(receiver.span.start_byte), member));
+            return lookup(found);
+        }
+        let written = site.index.occurrences.iter().filter(in_header).find(|occurrence| {
+            occurrence.span.start_byte == terminal.start_byte && occurrence.target.name == path
         });
         match written {
             Some(occurrence) => self.resolve(site, occurrence),
@@ -744,5 +774,9 @@ impl PackageResolver for EcmaResolver {
 
     fn config_limits(&self) -> Vec<ConfigLimit> {
         self.limits.clone()
+    }
+
+    fn records_consulted(&self) -> bool {
+        true
     }
 }

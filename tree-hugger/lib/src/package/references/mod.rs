@@ -25,13 +25,17 @@
 //! one is given: a use is `dangling` when nothing binds it now and the base
 //! package bound it uniquely to the removed declaration.
 //!
-//! A side whose sources of a family are not all modeled (one is unreadable,
-//! fails analysis, or parsed only with recovery) cannot prove that nothing
-//! binds a use, and one with an unreadable source cannot prove a target in
-//! another file either. Nor is a target proven through a route that passes
-//! a recovered source, or, beside one, through a route that may not name
-//! every source deciding it. Those lookups are limited
-//! ([`ResolutionLimit::IncompleteSources`]).
+//! The package model records, for each source, whether it parsed only with
+//! recovery anywhere (the parse fact stored with its declarations), so no
+//! proof needs a source's occurrences to judge it. A side with an
+//! unreadable or unanalyzable source of a family proves neither that
+//! nothing binds a use nor a target in another file. A recovered source
+//! limits every answer it could change: when the resolver records the
+//! sources a lookup consulted (ECMAScript and Python), any of those; else
+//! every "nothing binds it" of the family, and every target whose route
+//! may not name each source deciding it. A using file, hop or target file
+//! that parsed with recovery proves no target, on either side. Those
+//! lookups are limited ([`ResolutionLimit::IncompleteSources`]).
 //!
 //! Candidate files come from the inventory's exact bytes: the store's
 //! use-name and import indexes answer which captured files can mention a
@@ -238,10 +242,12 @@ pub struct PackageReferenceReport {
     pub seeds: Vec<SeedDependents>,
     /// Captured files in the scope.
     pub files_searched: usize,
-    /// Files that parsed only with recovery, in path order: candidate files,
-    /// which contribute no evidence, and sources of a searched language
-    /// whose import or forwarding syntax is damaged. Either withholds
-    /// proofs that nothing binds a use (`incomplete_sources`).
+    /// Files that parsed only with recovery, in path order: every source of
+    /// a searched language that did (anywhere in the file, or in forwarding
+    /// syntax the grammar cannot represent), and candidate files of another
+    /// language, which contribute no evidence. Each withholds the proofs it
+    /// could change (`incomplete_sources`). Base files are not listed; a
+    /// base lookup they limit carries `incomplete_sources` on its evidence.
     pub limited_files: Vec<LimitedFile>,
     /// Scope sources that could not be read or analyzed, in path order. One
     /// of a searched language withholds every proof that depends on what it
@@ -341,8 +347,8 @@ pub struct PackageTargets {
     /// [`DependentLimit::ResolverConfigLimited`] when the file's resolver
     /// reported `config_limits`; nothing else applies to one file's calls.
     pub limits: Vec<DependentLimit>,
-    /// Sources of the file's language whose import or forwarding syntax
-    /// parsed only with recovery, in path order.
+    /// Sources of the file's language that parsed only with recovery (no
+    /// target whose lookup they could change is proven), in path order.
     pub limited_files: Vec<LimitedFile>,
     /// Scope sources that could not be read, and those of the file's
     /// language that could not be analyzed, in path order.
@@ -370,7 +376,7 @@ pub fn package_targets(inventory: &PackageInventory, path: &std::path::Path, cac
     if !found.config_limits.is_empty() {
         found.limits.push(DependentLimit::ResolverConfigLimited);
     }
-    found.limited_files = side.damaged;
+    found.limited_files = std::mem::take(&mut side.damaged);
     for file in side.failed {
         if !found.inaccessible.iter().any(|known| known.path == file.path) {
             found.inaccessible.push(file);

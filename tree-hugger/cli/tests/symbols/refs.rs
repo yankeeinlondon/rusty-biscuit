@@ -641,6 +641,129 @@ fn a_recovered_forwarder_proves_no_route_in_either_direction() {
     assert_eq!(outgoing["coverage"]["limited_files"][0]["file"], "src/entry.ts", "{outgoing}");
 }
 
+/// The other branch of a wildcard barrel parsed with recovery, so it may
+/// export a competing `gone`: no incoming row (default or `--callers`) and
+/// no outgoing `resolved_target` is proven through the barrel, and each
+/// direction lists the branch as a limited file.
+#[test]
+fn a_recovered_wildcard_branch_proves_no_route_in_either_direction() {
+    let scratch = wildcard_barrel("export function other() {\n  return 1;\n}\nfunction writing(\n");
+    let incoming = refs_json(&scratch, &["gone", "src/api.ts"]);
+    let listed: Vec<&str> = incoming["files"].as_array().expect("files").iter().map(|file| file["file"].as_str().expect("file")).collect();
+    assert_eq!(listed, ["src/api.ts"], "no proven row in use.ts: {incoming}");
+    assert_eq!(incoming["coverage"]["limited_files"][0]["file"], "src/replacement.ts", "{incoming}");
+
+    let callers = scratch.stdout(&["refs", "gone", "src/api.ts", "--callers"]);
+    assert!(!callers.contains("src/use.ts#run"), "{callers}");
+
+    let outgoing = refs_json(&scratch, &["run", "src/use.ts", "--callees"]);
+    let rows = outgoing["files"][0]["occurrences"].as_array().expect("occurrences");
+    let gone = rows.iter().find(|row| row["target"]["name"] == "gone").unwrap_or_else(|| panic!("no gone row: {outgoing}"));
+    assert!(gone["resolved_target"].is_null(), "{outgoing}");
+    assert_eq!(outgoing["coverage"]["limited_files"][0]["file"], "src/replacement.ts", "{outgoing}");
+}
+
+/// The control: a clean, noncompeting branch proves the call through the
+/// barrel in both directions.
+#[test]
+fn a_clean_wildcard_branch_proves_the_route() {
+    let scratch = wildcard_barrel("export function other() {\n  return 1;\n}\n");
+    let callers = scratch.stdout(&["refs", "gone", "src/api.ts", "--callers"]);
+    assert!(callers.contains("src/use.ts"), "{callers}");
+    let outgoing = refs_json(&scratch, &["run", "src/use.ts", "--callees"]);
+    let rows = outgoing["files"][0]["occurrences"].as_array().expect("occurrences");
+    let gone = rows.iter().find(|row| row["target"]["name"] == "gone").unwrap_or_else(|| panic!("no gone row: {outgoing}"));
+    assert_eq!(gone["resolved_target"]["file"], "src/api.ts", "{outgoing}");
+}
+
+/// `src/use.ts` calls `gone` through `export *` from `src/api.ts` and
+/// `src/replacement.ts` (`replacement`).
+fn wildcard_barrel(replacement: &str) -> Scratch {
+    Scratch::new(&[
+        ("package.json", "{\"name\": \"calc\"}\n"),
+        ("src/api.ts", "export function gone() {\n  return Math.abs(1);\n}\n"),
+        ("src/entry.ts", "export * from './api';\nexport * from './replacement';\n"),
+        ("src/replacement.ts", replacement),
+        ("src/use.ts", "import { gone } from './entry';\n\nexport function run() {\n  return gone();\n}\n"),
+    ])
+}
+
+/// The outgoing targets of `run` judge `src/api.ts` (the target) by the
+/// parse fact stored with its declarations: its stored analysis gains no
+/// occurrences section.
+#[test]
+fn an_outgoing_target_check_stores_no_occurrences_for_the_target() {
+    let scratch = wildcard_barrel("export function other() {\n  return 1;\n}\n");
+    scratch.stdout(&["--json", "functions", "src/api.ts"]);
+    let outgoing = refs_json(&scratch, &["run", "src/use.ts", "--callees"]);
+    let rows = outgoing["files"][0]["occurrences"].as_array().expect("occurrences");
+    let gone = rows.iter().find(|row| row["target"]["name"] == "gone").unwrap_or_else(|| panic!("no gone row: {outgoing}"));
+    assert_eq!(gone["resolved_target"]["file"], "src/api.ts", "{outgoing}");
+    let dump = json_of(&scratch.stdout(&["cache", "dump", "src/api.ts"]));
+    let kinds: Vec<&str> =
+        dump["sections"].as_array().expect("sections").iter().map(|section| section["kind"].as_str().expect("kind")).collect();
+    assert!(!kinds.contains(&"occurrences"), "{kinds:?}");
+    let items = dump["sections"].as_array().expect("sections").iter().find(|section| section["kind"] == "items").expect("items");
+    assert_eq!(items["contents"]["items"]["parsed_with_recovery"], false, "{items}");
+}
+
+/// A caller whose unfinished local may shadow the import, and a target file
+/// holding an unfinished duplicate, prove no outgoing `resolved_target`,
+/// and each is listed as a limited file; the clean pair proves the call.
+#[test]
+fn a_recovered_caller_or_target_proves_no_outgoing_target() {
+    const API: &str = "export function gone() {\n  return 1;\n}\n";
+    const CALLER: &str = "import { gone } from './api';\n\nexport function run() {\n  return gone();\n}\n";
+    let scratch = Scratch::new(&[
+        ("package.json", "{\"name\": \"calc\"}\n"),
+        ("src/api.ts", API),
+        ("src/use.ts", "import { gone } from './api';\n\nexport function run() {\n  return gone();\n  const gone =\n}\n"),
+    ]);
+    let gone_row = |outgoing: &Value| -> Value {
+        let rows = outgoing["files"][0]["occurrences"].as_array().expect("occurrences");
+        rows.iter().find(|row| row["target"]["name"] == "gone").cloned().unwrap_or_else(|| panic!("no gone row: {outgoing}"))
+    };
+    let outgoing = refs_json(&scratch, &["run", "src/use.ts", "--callees"]);
+    assert!(gone_row(&outgoing)["resolved_target"].is_null(), "recovered caller: {outgoing}");
+    assert_eq!(outgoing["coverage"]["limited_files"][0]["file"], "src/use.ts", "{outgoing}");
+
+    let write = |relative: &str, contents: &str| std::fs::write(scratch.repo.path().join(relative), contents).expect("write fixture");
+    write("src/use.ts", CALLER);
+    write("src/api.ts", &format!("{API}export function gone() {{\n"));
+    let outgoing = refs_json(&scratch, &["run", "src/use.ts", "--callees"]);
+    assert!(gone_row(&outgoing)["resolved_target"].is_null(), "recovered target: {outgoing}");
+    assert_eq!(outgoing["coverage"]["limited_files"][0]["file"], "src/api.ts", "{outgoing}");
+
+    write("src/api.ts", API);
+    let outgoing = refs_json(&scratch, &["run", "src/use.ts", "--callees"]);
+    assert_eq!(gone_row(&outgoing)["resolved_target"]["file"], "src/api.ts", "clean: {outgoing}");
+    assert_eq!(outgoing["coverage"]["limited_files"], serde_json::json!([]), "{outgoing}");
+}
+
+/// A base class imported under a local alias is listed under the class
+/// whose clause names it, and `--callers` leaves the clause out.
+#[test]
+fn an_aliased_base_clause_is_owned_by_its_class_and_no_caller() {
+    let scratch = Scratch::new(&[
+        ("package.json", "{\"name\": \"calc\"}\n"),
+        ("src/api.ts", "export class Shape {\n  area(): number {\n    return 1;\n  }\n}\n"),
+        ("src/kid.ts", "import { Shape as GeoShape } from './api';\n\nexport class Kid extends GeoShape {}\n"),
+    ]);
+    let json = refs_json(&scratch, &["Shape", "src/api.ts"]);
+    let kid = json["files"].as_array().expect("files").iter().find(|file| file["file"] == "src/kid.ts").expect("kid.ts");
+    let rows: Vec<(Option<&str>, Option<&str>, Option<&str>)> = kid["resolved"]
+        .as_array()
+        .expect("resolved")
+        .iter()
+        .map(|row| (row["kind"].as_str(), row["written"].as_str(), row["owner"]["qualified_name"].as_str()))
+        .collect();
+    assert!(rows.contains(&(Some("Usage"), Some("GeoShape"), Some("src/kid.ts#Kid"))), "{json}");
+    assert_eq!(rows.iter().filter(|row| row.1 == Some("GeoShape")).count(), 1, "one row for the written site: {json}");
+
+    let callers = refs_json(&scratch, &["Shape", "src/api.ts", "--callers"]);
+    assert!(callers["files"].as_array().expect("files").iter().all(|file| file["file"] != "src/kid.ts"), "{callers}");
+}
+
 /// A second-pass language searches the package's other files: without a
 /// `go.mod` a Go call in the same directory is proven, and so is a C call
 /// through a quoted include; a same-named call the language cannot prove is
@@ -4095,20 +4218,137 @@ fn python_own_file_relations_and_qualified_paths_are_resolved_once() {
     }
 }
 
-/// A Rust `impl Tr for Q` apart from `struct Q` places the relation at the
-/// names `Q` and `t`, which do not write `Tr`: in another file as in the
-/// trait's own, the one row is the written `Tr` the resolver proves.
+/// A Rust `impl Tr for Q` apart from `struct Q` records `Tr` on `Q` and on
+/// `t`, whose names do not write `Tr`: directly or through an alias, the
+/// one row is the written `Tr` of the impl header, owned by `Q`, and
+/// `--callers` lists no call.
 #[test]
-fn a_relation_placed_at_a_declarations_name_is_no_reference() {
+fn a_detached_rust_impl_is_one_row_at_its_written_trait() {
+    for (import, written) in [("use crate::Tr;", "Tr"), ("use crate::Tr as Other;", "Other")] {
+        let other = format!("{import}\n\npub struct Q;\n\nimpl {written} for Q {{\n    fn t(&self) {{}}\n}}\n");
+        let scratch = Scratch::new(&[
+            ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+            ("src/lib.rs", "pub mod other;\npub trait Tr {\n    fn t(&self);\n}\n"),
+            ("src/other.rs", other.as_str()),
+        ]);
+        let json = refs_json(&scratch, &["Tr", "src/**"]);
+        assert_eq!(resolved_rows(&json), [resolved("src/other.rs", written, "5:6", "-")], "{json}");
+        let owner = &json["files"][1]["resolved"][0]["owner"]["qualified_name"];
+        assert_eq!(owner, "src/other.rs#Q", "{json}");
+        let text = scratch.stdout(&["--plain", "refs", "Tr", "src/**"]);
+        assert!(text.contains(&format!("Usage {written} 5:6")), "{text}");
+        assert!(!text.contains("3:12") && !text.contains("6:8"), "{text}");
+        let callers = refs_json(&scratch, &["Tr", "--callers", "src/**"]);
+        assert_eq!(resolved_rows(&callers), Vec::<(String, String, String, String)>::new(), "{callers}");
+    }
+}
+
+/// `impl Tr for crate::q::Q` in a file that declares no `Q`, with two
+/// members: one row at the written `Tr`, code without a declaration owner,
+/// never a member's.
+#[test]
+fn a_member_only_rust_impl_is_one_ownerless_row_at_its_written_trait() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod other;\npub mod q;\npub trait Tr {\n    fn t(&self);\n}\n"),
+        ("src/q.rs", "pub struct Q;\n"),
+        ("src/other.rs", "use crate::Tr;\n\nimpl Tr for crate::q::Q {\n    fn t(&self) {}\n    fn u(&self) {}\n}\n"),
+    ]);
+    let json = refs_json(&scratch, &["Tr", "src/**"]);
+    assert_eq!(resolved_rows(&json), [resolved("src/other.rs", "Tr", "3:6", "-")], "{json}");
+    let other = json["files"].as_array().unwrap().iter().find(|file| file["file"] == "src/other.rs").expect("other.rs");
+    assert_eq!(other["resolved"][0]["owner"], Value::Null, "{json}");
+    let text = scratch.stdout(&["--plain", "refs", "Tr", "src/**"]);
+    assert!(text.contains("Usage Tr 3:6"), "{text}");
+    assert!(!text.contains("4:8") && !text.contains("5:8"), "{text}");
+}
+
+/// A type written in a struct's field list is a row owned by the struct (a
+/// tuple field) or by the field (a named field), not file-level code.
+#[test]
+fn a_field_type_row_is_owned_by_its_declaration() {
     let scratch = Scratch::new(&[
         ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
         ("src/lib.rs", "pub mod other;\npub trait Tr {\n    fn t(&self);\n}\n"),
-        ("src/other.rs", "use crate::Tr;\n\npub struct Q;\n\nimpl Tr for Q {\n    fn t(&self) {}\n}\n"),
+        ("src/other.rs", "use crate::Tr;\n\npub struct Held(pub Box<dyn Tr>);\n\npub struct Named {\n    pub t: Box<dyn Tr>,\n}\n"),
     ]);
     let json = refs_json(&scratch, &["Tr", "src/**"]);
-    assert_eq!(resolved_rows(&json), [resolved("src/other.rs", "Tr", "5:6", "-")], "{json}");
-    let text = scratch.stdout(&["--plain", "refs", "Tr", "src/**"]);
-    assert!(!text.contains("src/other.rs#Q 3:1"), "{text}");
+    let other = json["files"].as_array().unwrap().iter().find(|file| file["file"] == "src/other.rs").expect("other.rs");
+    let owners: Vec<&str> = other["resolved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["owner"]["qualified_name"].as_str().unwrap_or("-"))
+        .collect();
+    assert_eq!(owners, ["src/other.rs#Held", "src/other.rs#Named::t"], "{json}");
+}
+
+/// The trait's own file: a tuple field, a named field, a variant payload,
+/// an impl of a type declared beside the trait and a member-only impl of
+/// another file's type, plus a function parameter.
+const OWN_FILE_SHAPE_RS: &str = "\
+pub mod held;
+pub trait Shape { fn area(&self) {} }
+pub struct Same(pub Box<dyn Shape>);
+pub struct Named { pub s: Box<dyn Shape> }
+pub enum E { V(Box<dyn Shape>) }
+pub struct Kid;
+impl Shape for Kid {}
+impl Shape for held::Held { fn area(&self) {} }
+fn f(k: &dyn Shape) {}
+";
+
+/// Each own-file site as `line:column` with its owner's ID (`-` for code
+/// without a declaration owner).
+fn own_file_owners<'a>(sites: impl Iterator<Item = (&'a Value, &'a Value)>) -> Vec<(String, String)> {
+    let mut owners: Vec<(String, String)> = sites
+        .map(|(span, owner)| {
+            let at = format!("{}:{}", span["start"]["line"], span["start"]["column"]);
+            (at, owner["id"].as_str().unwrap_or("-").to_string())
+        })
+        .collect();
+    owners.sort();
+    owners
+}
+
+/// `hug refs` lists each site of the trait's own file under the owner `hug
+/// blast-radius` gives it, in `--json` and in text: a bodiless declaration
+/// owns the types its fields and payloads write, and `impl Shape for Kid`
+/// is `Kid`'s; `--callers` lists none of these usages.
+#[test]
+fn own_file_rows_have_the_owners_blast_radius_gives_them() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"geo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", OWN_FILE_SHAPE_RS),
+        ("src/held.rs", "pub struct Held;\n"),
+    ]);
+    let json = refs_json(&scratch, &["Shape", "src/lib.rs"]);
+    let own = &json["files"][0];
+    assert_eq!(own["file"], "src/lib.rs", "{json}");
+    let rows = own["occurrences"].as_array().expect("occurrences").iter().map(|row| (&row["span"], &row["owner"]));
+    let resolved = own["resolved"].as_array().expect("resolved").iter().map(|row| (&row["span"], &row["owner"]));
+    let refs = own_file_owners(rows.chain(resolved));
+
+    let blast = json_of(&scratch.stdout(&["blast-radius", "--json", "Shape"]));
+    let shape = blast["changes"].as_array().expect("changes").iter().find(|change| change["name"] == "Shape").expect("Shape");
+    let dependents = shape["dependents"].as_array().expect("dependents");
+    let in_file = dependents.iter().filter(|dependent| dependent["file"] == "src/lib.rs");
+    let blast_owners = own_file_owners(
+        in_file.flat_map(|dependent| dependent["evidence"].as_array().expect("evidence").iter().map(move |site| (&site["span"], &dependent["owner"]))),
+    );
+    assert_eq!(refs, blast_owners, "refs: {json}\nblast: {shape}");
+    assert_eq!(refs.len(), 6, "{json}");
+    let ownerless: Vec<&str> = refs.iter().filter(|(_, owner)| owner == "-").map(|(at, _)| at.as_str()).collect();
+    assert_eq!(ownerless, ["8:6"], "only the member-only impl header is ownerless: {json}");
+
+    let text = scratch.stdout(&["--plain", "refs", "Shape", "src/lib.rs"]);
+    for heading in ["src/lib.rs#Same 3:1", "src/lib.rs#Named::s 4:20", "src/lib.rs#E::V 5:14", "src/lib.rs#Kid 6:1"] {
+        assert!(text.contains(heading), "{heading}: {text}");
+    }
+
+    let callers = refs_json(&scratch, &["Shape", "src/lib.rs", "--callers"]);
+    assert_eq!(callers["files"][0]["occurrences"], serde_json::json!([]), "{callers}");
+    assert_eq!(callers["files"][0]["resolved"], serde_json::json!([]), "{callers}");
 }
 
 /// A `go.mod` with `geo.Add` called from `app/use.go` through its module
@@ -4207,4 +4447,57 @@ fn swift_refs_search_a_swift_package_nested_in_a_node_package() {
         ("web/package.json", "{\"name\": \"web\"}\n"),
         ("web/src/index.js", "export function web() {}\n"),
     ]);
+}
+
+/// A generic constraint and the base it constrains, both spelled `Shape`,
+/// are two rows at their own tokens, each a usage owned by `Kid` (refs
+/// calls a relation a usage); neither is a caller.
+#[test]
+fn a_constrained_base_is_two_usage_rows_at_their_own_tokens_and_no_caller() {
+    let scratch = Scratch::new(&[
+        ("package.json", "{\"name\": \"calc\"}\n"),
+        ("src/api.ts", "export class Shape {\n  area(): number {\n    return 1;\n  }\n}\n"),
+        ("src/kid.ts", "import { Shape } from './api';\n\nexport class Kid<T extends Shape> extends Shape {}\n"),
+    ]);
+    let json = refs_json(&scratch, &["Shape", "src/api.ts"]);
+    let kid = json["files"].as_array().expect("files").iter().find(|file| file["file"] == "src/kid.ts").expect("kid.ts");
+    let rows: Vec<String> = kid["resolved"]
+        .as_array()
+        .expect("resolved")
+        .iter()
+        .filter(|row| row["span"]["start"]["line"] == 3)
+        .map(|row| {
+            format!(
+                "{} {} {}:{} {}",
+                row["kind"].as_str().unwrap_or_default(),
+                row["written"].as_str().unwrap_or_default(),
+                row["span"]["start"]["line"],
+                row["span"]["start"]["column"],
+                row["owner"]["qualified_name"].as_str().unwrap_or("-"),
+            )
+        })
+        .collect();
+    assert_eq!(rows, ["Usage Shape 3:28 src/kid.ts#Kid", "Usage Shape 3:43 src/kid.ts#Kid"], "{json}");
+    let callers = refs_json(&scratch, &["Shape", "src/api.ts", "--callers"]);
+    assert!(callers["files"].as_array().expect("files").iter().all(|file| file["file"] != "src/kid.ts"), "{callers}");
+}
+
+/// A module-qualified Swift conformance (`Kid: Geo.Shape`) is one row, at
+/// the protocol's own name, never at the module qualifier.
+#[test]
+fn a_qualified_swift_conformance_is_one_row_at_its_terminal_name() {
+    let scratch = Scratch::new(&[
+        (
+            "Package.swift",
+            "// swift-tools-version:5.9\nimport PackageDescription\n\nlet package = Package(\n    name: \"Demo\",\n    targets: [.target(name: \"Geo\")]\n)\n",
+        ),
+        ("Sources/Geo/Shape.swift", "public protocol Shape {\n    func area() -> Int\n}\n"),
+        ("Sources/Geo/Kid.swift", "public struct Kid: Geo.Shape {\n    public func area() -> Int { return 1 }\n}\n"),
+    ]);
+    let json = refs_json(&scratch, &["Shape", "Sources/Geo/Shape.swift"]);
+    let rows: Vec<(String, String, String, String)> =
+        resolved_rows(&json).into_iter().filter(|row| row.0 == "Sources/Geo/Kid.swift").collect();
+    assert_eq!(rows, [resolved("Sources/Geo/Kid.swift", "Geo.Shape", "1:24", "-")], "{json}");
+    let text = scratch.stdout(&["--plain", "refs", "Shape", "Sources/Geo/Shape.swift"]);
+    assert!(!text.contains("1:20"), "{text}");
 }

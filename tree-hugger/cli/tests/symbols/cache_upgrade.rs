@@ -1395,8 +1395,11 @@ fn entry_from_extractor_revision_twenty_five_is_not_served_after_mixed_base_read
         language: "c_sharp",
         source: "class Child : External {}\nclass Sentinel {}\n".to_string(),
         sentinel: "Sentinel",
-        probe: |out| go_record(out, "Child")["relations"]["unclassified_bases"].clone(),
-        repaired: serde_json::json!([{ "name": "External" }]),
+        probe: |out| {
+            let bases = go_record(out, "Child")["relations"]["unclassified_bases"].clone();
+            bases.as_array().map_or(Value::Null, |bases| Value::Array(bases.iter().map(|base| base["name"].clone()).collect()))
+        },
+        repaired: serde_json::json!(["External"]),
         stale: Value::Null,
         revert: |snapshot| {
             record_named(snapshot, "Child")["relations"].as_object_mut().expect("relations").remove("unclassified_bases");
@@ -2542,6 +2545,26 @@ fn entry_from_extractor_revision_sixty_is_not_served_after_documentation_becomes
         repaired: Value::from("Its own doc."), stale: Value::from("a stale doc"),
         revert: |snapshot| {
             record_named(snapshot, "documented")["docs"]["raw_doc"] = Value::from("a stale doc");
+        },
+    });
+}
+
+/// Revision 62 recorded a base's `source_span` for Swift only; revision 63
+/// records the terminal name of every base's path (`Shape` in
+/// `Geo.Shape<T>`), where the package search anchors the relation.
+#[test]
+fn entry_from_extractor_revision_sixty_two_is_not_served_after_bases_record_their_terminal_name() {
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "62", key: OldKey::Computed, file: "kid.ts", language: "typescript",
+        source: "export class Kid<T extends Shape> extends Geo.Shape<T> {}
+
+export function Sentinel() {}
+".to_string(),
+        sentinel: "Sentinel",
+        probe: |out| go_record(out, "Kid")["relations"]["extends"][0]["source_span"]["start_byte"].clone(),
+        repaired: Value::from(46), stale: Value::Null,
+        revert: |snapshot| {
+            record_named(snapshot, "Kid")["relations"]["extends"][0].as_object_mut().expect("base").remove("source_span");
         },
     });
 }

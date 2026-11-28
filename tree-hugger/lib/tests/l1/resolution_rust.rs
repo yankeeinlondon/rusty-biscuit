@@ -512,14 +512,8 @@ fn an_impl_of_a_trait_from_another_file_is_resolved() {
     ]);
     repo.edit("src/traits.rs", "pub trait Shape {", "pub trait Shape: Clone {");
     let report = run(repo.path());
-    assert_eq!(
-        dependents(&report, "Shape"),
-        [
-            "Resolved src/square.rs#[1:10] — Usage Shape@5:6",
-            "Resolved src/square.rs#Square — Implements Shape@3:12",
-            "Resolved src/square.rs#Square::area — Implements Shape@6:8",
-        ]
-    );
+    // One site, at the trait the impl header writes, owned by the self type.
+    assert_eq!(dependents(&report, "Shape"), ["Resolved src/square.rs#Square — Implements Shape@5:6"]);
 }
 
 #[test]

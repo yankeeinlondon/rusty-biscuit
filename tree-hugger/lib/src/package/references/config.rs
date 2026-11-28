@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::analysis::counters::count_live_config_read;
 use crate::package::manifest::SourceLocation;
 
 /// The configuration files at a scope root that resolvers interpret.
@@ -42,9 +43,26 @@ impl PackageConfig {
     /// at the first directory holding `.git` (the checkout root), so the
     /// base side, which can read only its tree, sees the same files.
     pub fn read_live(root: &Path) -> Self {
+        Self::read_live_with(root, BTreeMap::new())
+    }
+
+    /// As [`Self::read_live`], taking each root file in `supplied` (by
+    /// name) from the read that already captured it, its bytes or its read
+    /// failure, instead of opening it again. A configuration file that is
+    /// also a source (`Package.swift`) is thereby one snapshot for both.
+    pub(crate) fn read_live_with(root: &Path, mut supplied: BTreeMap<&str, Result<Vec<u8>, String>>) -> Self {
         let mut config = Self::default();
         for name in CONFIG_FILES {
-            config.read_live_file(name, root.join(name));
+            let path = root.join(name);
+            match supplied.remove(name) {
+                Some(Ok(bytes)) => {
+                    config.files.insert(name.to_string(), ConfigFile { path, bytes });
+                }
+                Some(Err(message)) => config.unreadable.push(unreadable(path, &message)),
+                None => {
+                    config.read_live_file(name, path);
+                }
+            }
         }
         let mut dir = root;
         while !config.files.contains_key(GO_WORK) && !dir.join(".git").exists() {
@@ -62,16 +80,12 @@ impl PackageConfig {
         if !path.is_file() {
             return false;
         }
+        count_live_config_read();
         match std::fs::read(&path) {
             Ok(bytes) => {
                 self.files.insert(name.to_string(), ConfigFile { path, bytes });
             }
-            Err(error) => self.unreadable.push(ConfigLimit {
-                path,
-                pointer: String::new(),
-                location: None,
-                reason: format!("cannot be read: {error}"),
-            }),
+            Err(error) => self.unreadable.push(unreadable(path, &error)),
         }
         true
     }
@@ -79,6 +93,10 @@ impl PackageConfig {
     pub fn get(&self, name: &str) -> Option<&ConfigFile> {
         self.files.get(name)
     }
+}
+
+fn unreadable(path: PathBuf, error: &dyn std::fmt::Display) -> ConfigLimit {
+    ConfigLimit { path, pointer: String::new(), location: None, reason: format!("cannot be read: {error}") }
 }
 
 /// A configuration input that limited a resolver: malformed, unreadable, or

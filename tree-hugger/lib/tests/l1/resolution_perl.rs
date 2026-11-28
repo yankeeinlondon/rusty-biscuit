@@ -226,3 +226,22 @@ fn perl_inherited_class_method_call_keeps_its_limit() {
         "NameOnly use.pl#run — Call My::Kid->f@5:21 (unsupported_form)",
     ]);
 }
+
+/// R4-F1.6, Perl: the exporting forwarder keeps its import of the deleted
+/// module but parsed with recovery, on either side.
+#[test]
+fn perl_recovered_forwarder_proves_no_dangling_use() {
+    assert_damage_withholds_dangling(
+        || {
+            package(&[
+                ("lib/Foo/Api.pm", "package Foo::Api;\nuse parent 'Exporter';\nuse Foo::Bar qw(f);\nour @EXPORT = qw(f);\n\n1;\n"),
+                ("use.pl", "use Foo::Api;\n\nsub run {\n    return f();\n}\n"),
+            ])
+        },
+        "lib/Foo/Api.pm",
+        "sub writing {\n",
+        |repo| repo.remove("lib/Foo/Bar.pm"),
+        "f",
+        &["NameOnly use.pl#run — Call f@4:12 (incomplete_sources)".to_string()],
+    );
+}

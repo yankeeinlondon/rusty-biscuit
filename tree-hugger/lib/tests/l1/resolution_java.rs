@@ -199,7 +199,7 @@ fn java_module_declarations_are_limited() {
     repo.edit(HELPER_PATH, "public final class Helper {", "public final class Helper implements java.io.Serializable {");
     let report = run(repo.path());
     assert_eq!(dependents(&report, "Helper"), [
-        "Resolved src/geo/app/App.java#[1:6] — Usage geo.util.Helper@4:14",
+        "Resolved src/geo/app/App.java#geo.app.App.helper — Usage geo.util.Helper@4:14",
         "NameOnly src/module-info.java#[1:5] — Usage geo.util.Helper@3:19 (unsupported_form)",
     ]);
 }
@@ -239,4 +239,26 @@ fn java_unreadable_package_source_proves_no_dangling_use() {
         "NameOnly src/geo/app/App.java#geo.app.App.run — Call Helper.twice@7:23 (incomplete_sources)",
     ]);
     assert_eq!(inaccessible(&report), ["src/geo/util/Extra.java"]);
+}
+
+/// R4-F1.5: a recovered source of the package might declare the removed
+/// member's class again, on either side.
+#[test]
+fn java_recovered_package_source_proves_no_dangling_use() {
+    assert_damage_withholds_dangling(
+        || {
+            package(&[
+                (
+                    "src/geo/app/App.java",
+                    "package geo.app;\n\nimport geo.util.Helper;\n\nclass App {\n    int run() {\n        return Helper.twice(1);\n    }\n}\n",
+                ),
+                ("src/geo/util/Extra.java", "package geo.util;\n\nclass Extra {\n}\n"),
+            ])
+        },
+        "src/geo/util/Extra.java",
+        "\nclass Writing {\n    int writing(\n",
+        |repo| repo.edit(HELPER_PATH, "    public static int twice(int x) {\n        return x * 2;\n    }\n\n", ""),
+        "twice",
+        &["NameOnly src/geo/app/App.java#geo.app.App.run — Call Helper.twice@7:23 (incomplete_sources)".to_string()],
+    );
 }

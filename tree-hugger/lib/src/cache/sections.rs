@@ -40,6 +40,10 @@ pub(crate) struct ItemsSection {
     pub(crate) records: StoredRecordSet,
     /// Strictly ascending positions in the full record list, one per local.
     pub(crate) local_slots: Vec<u32>,
+    /// [`FileSymbolIndex::parsed_with_recovery`]. Absent from a test
+    /// helper's JSON means `false`; the postcard frame always holds it.
+    #[serde(default)]
+    pub(crate) parsed_with_recovery: bool,
 }
 
 /// The sections `coverage` implies.
@@ -82,6 +86,7 @@ pub(crate) fn encode_sections(
             storage::encode(&ItemsSection {
                 records: StoredRecordSet::encode(items.iter().copied(), links)?,
                 local_slots,
+                parsed_with_recovery: index.parsed_with_recovery,
             })?,
         ),
         (SectionKind::Locals, storage::encode(&StoredRecordSet::encode(locals.iter().copied(), links)?)?),
@@ -137,6 +142,8 @@ pub(crate) fn encode_sections(
 #[derive(Debug, Default)]
 pub(crate) struct DecodedSections {
     pub(crate) items: Option<(Vec<SymbolRecord>, Vec<u32>)>,
+    /// The Items section's parse fact; `false` until it is read.
+    pub(crate) parsed_with_recovery: bool,
     pub(crate) locals: Option<Vec<SymbolRecord>>,
     pub(crate) imports: Option<ImportsPart>,
     pub(crate) evidence: Option<EvidencePart>,
@@ -177,6 +184,7 @@ pub(crate) fn decode_section(
                 return Err(DecodeError::new("a local record in the items section"));
             }
             into.items = Some((records, section.local_slots));
+            into.parsed_with_recovery = section.parsed_with_recovery;
         }
         SectionKind::Locals => {
             let records = storage::decode::<StoredRecordSet>(frame)?.decode(binding)?;

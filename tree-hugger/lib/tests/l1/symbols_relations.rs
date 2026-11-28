@@ -784,19 +784,24 @@ fn check_owners(label: &str, extension: &str, source: &str, owners: &[Owner]) ->
     complete
 }
 
-/// Each written target that records a source span (Swift) covers its
-/// written text there.
+/// Each written target's source span covers the terminal name of its path
+/// (`ReviewBase` in `global::ReviewBase` or `ReviewBase<int>`), or, for a
+/// Swift base without a path, its whole written text.
 fn check_written_spans(label: &str, source: &str, index: &FileSymbolIndex, owners: &[Owner]) {
     for owner in owners {
         let record = type_record(index, label, owner.qualified_name);
         let relations = &record.relations;
         for target in relations.extends.iter().chain(&relations.implements).chain(&relations.unclassified_bases) {
             let Some(span) = target.source_span.as_ref() else { continue };
-            assert_eq!(
-                source.get(span.start_byte as usize..span.end_byte as usize),
-                Some(target.name.as_str()),
-                "{label} `{}`: written span",
-                owner.qualified_name
+            let written = source.get(span.start_byte as usize..span.end_byte as usize).unwrap_or_default();
+            let terminal = !written.is_empty()
+                && written.chars().all(|c| c.is_alphanumeric() || c == '_')
+                && target.name.contains(written);
+            assert!(
+                terminal || written == target.name,
+                "{label} `{}`: written span {written:?} of {:?}",
+                owner.qualified_name,
+                target.name
             );
         }
     }

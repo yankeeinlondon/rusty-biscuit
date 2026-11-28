@@ -13,6 +13,8 @@
 //! package-only syntax facts); nothing they compute is persisted. User
 //! contract: `tree-hugger/docs/blast-radius.md`.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -190,9 +192,25 @@ pub(crate) trait PackageResolver: Send + Sync {
     /// occurrence included (proven from the receiver's written type).
     fn resolve(&self, site: &UseSite<'_>, occurrence: &Occurrence) -> Lookup;
 
-    /// The binding of a declaration's written `extends`/`implements` target.
+    /// The binding of a declaration's written `extends`/`implements` target
+    /// at the one clause whose terminal name is `target.source_span`: a
+    /// record that writes the same spelling in several clauses (Rust's
+    /// `impl Shape for Kid` in two modules) has each clause bound from its
+    /// own position.
     fn resolve_relation(&self, _site: &UseSite<'_>, _record: &SymbolRecord, _target: &SymbolRef) -> Lookup {
         Lookup::Limited(ResolutionLimit::UnsupportedForm)
+    }
+
+    /// Where `record`'s relation to `target` is written when the language
+    /// writes it apart from the declaration (Rust's `impl Tr for Q` for
+    /// `struct Q` and for the impl's members): the byte range of the
+    /// written base's terminal name in each such clause whose self type is
+    /// the record itself, by declaration identity rather than by name.
+    /// These add to the target's own `source_span`, which names one clause
+    /// only when equal spellings in several clauses are listed once. `None`
+    /// when the language writes the record's relations in its own header.
+    fn relation_clauses(&self, _site: &UseSite<'_>, _record: &SymbolRecord, _target: &SymbolRef) -> Option<Vec<(u32, u32)>> {
+        None
     }
 
     /// Other names `target` is reachable by in the package (a re-export
@@ -215,6 +233,70 @@ pub(crate) trait PackageResolver: Send + Sync {
     fn config_limits(&self) -> Vec<ConfigLimit> {
         Vec::new()
     }
+
+    /// Whether every lookup reports, through [`consult`], each source whose
+    /// declarations or forwarding it read. Only then can the search judge an
+    /// answer by the sources that decided it rather than by every source of
+    /// the family; a resolver that memoizes answers across lookups, or binds
+    /// through sets it does not enumerate, must leave this `false`.
+    fn records_consulted(&self) -> bool {
+        false
+    }
+}
+
+/// `text` without its comments and whitespace: the path a written clause
+/// spells (`Geo.Shape` for `Geo /* docs */ . Shape`). Block comments and
+/// `//` line comments are the clause syntax of every language with type
+/// relations; Python and PHP also write `#` line comments.
+pub(crate) fn written_path(text: &str, hash_comments: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if rest.starts_with("/*") {
+            rest = rest[2..].find("*/").map_or("", |end| &rest[2 + end + 2..]);
+        } else if rest.starts_with("//") || (hash_comments && c == '#') {
+            rest = rest.find('\n').map_or("", |end| &rest[end..]);
+        } else {
+            if !c.is_whitespace() {
+                out.push(c);
+            }
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out
+}
+
+thread_local! {
+    static CONSULTED: RefCell<Option<BTreeSet<PathBuf>>> = const { RefCell::new(None) };
+}
+
+/// Notes that the running lookup read what the package source at `path`
+/// declares or forwards. A no-op outside [`consulting`].
+pub(crate) fn consult(path: &Path) {
+    CONSULTED.with(|consulted| {
+        if let Some(set) = consulted.borrow_mut().as_mut()
+            && !set.contains(path)
+        {
+            set.insert(path.to_path_buf());
+        }
+    });
+}
+
+/// `lookup`'s answer and the sources it [`consult`]ed. Lookups run on the
+/// calling thread; a nested call's sources are also its caller's.
+pub(crate) fn consulting<T>(lookup: impl FnOnce() -> T) -> (T, BTreeSet<PathBuf>) {
+    let outer = CONSULTED.with(|consulted| consulted.borrow_mut().replace(BTreeSet::new()));
+    let answer = lookup();
+    let found = CONSULTED.with(|consulted| {
+        let mut slot = consulted.borrow_mut();
+        let found = slot.take().unwrap_or_default();
+        *slot = outer.map(|mut outer| {
+            outer.extend(found.iter().cloned());
+            outer
+        });
+        found
+    });
+    (answer, found)
 }
 
 /// A resolver whose configuration could not be used: it proves nothing.

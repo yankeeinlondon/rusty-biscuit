@@ -215,3 +215,22 @@ fn scala_unreadable_package_source_proves_no_dangling_use() {
     assert_eq!(dependents(&report, "add"), ["NameOnly app/Use.scala#demo.app.Use.run — Call add@6:20 (incomplete_sources)"]);
     assert_eq!(inaccessible(&report), ["geo/More.scala"]);
 }
+
+/// R4-F1.5: a recovered source of the package might declare the removed
+/// definition again, on either side.
+#[test]
+fn scala_recovered_package_source_proves_no_dangling_use() {
+    assert_damage_withholds_dangling(
+        || {
+            tree(&[
+                ("app/Use.scala", "package demo.app\n\nimport demo.geo.add\n\nobject Use {\n  def run(): Int = add(1, 2)\n}\n"),
+                ("geo/More.scala", "package demo.geo\n\ndef more(): Int = 1\n"),
+            ])
+        },
+        "geo/More.scala",
+        "\ndef writing(\n",
+        |repo| repo.edit("geo/Geo.scala", "def add(a: Int, b: Int): Int = a + b\n", ""),
+        "add",
+        &["NameOnly app/Use.scala#demo.app.Use.run — Call add@6:20 (incomplete_sources)".to_string()],
+    );
+}

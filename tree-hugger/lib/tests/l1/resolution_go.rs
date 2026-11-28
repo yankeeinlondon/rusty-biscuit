@@ -77,14 +77,14 @@ fn go_exported_alias_preserves_identity() {
     repo.edit("geo/point.go", "const Max = 3", "const Max = 4");
     let report = run(repo.path());
     assert_eq!(dependents(&report, "geo.ID"), [
-        // The file-local occurrences of an alias's right-hand side have no
-        // owner: the whole file is the dependent region.
-        "Resolved api/api.go#[1:8] — Usage geo.ID@5:16",
+        // An alias's right-hand side is the alias declaration's.
+        "Resolved api/api.go#api.Key — Usage geo.ID@5:16",
         "Resolved app/use.go#app.Make — Usage api.Key@5:17, Usage api.Key@5:26",
     ]);
     assert_eq!(route(&report, "geo.ID", "app/use.go", "app.Make"), ["Import app/use.go:3", "Reexport api/api.go:5"]);
     // A value copy is a declaration of its own: only its initializer reads
-    // `Max`.
+    // `Max`. A `var` record spans its name alone, so no declaration encloses
+    // the initializer and it stays file-level code.
     assert_eq!(dependents(&report, "geo.Max"), ["Resolved api/api.go#[1:8] — Usage geo.Max@7:16"]);
 }
 
@@ -495,4 +495,23 @@ fn go_base_invalid_go_mod_withholds_dangling_proof() {
     let report = run(repo.path());
     assert_eq!(dependents(&report, "Add"), ["NameOnly app/use.go#app.Run — Call geo.Add@5:29 (unsupported_config)"]);
     assert_eq!(report_config_limits(&report), ["go.mod go 4:1 go.mod repeats the `go` directive at 4:1"]);
+}
+
+/// R4-F1.5: another source of the package that parsed with recovery might
+/// declare the removed name again, whichever side holds the damage.
+#[test]
+fn go_recovered_package_source_proves_no_dangling_use() {
+    assert_damage_withholds_dangling(
+        || {
+            module(&[
+                ("app/use.go", "package app\n\nimport \"example.com/demo/geo\"\n\nfunc Run() int { return geo.Add(1, 2) }\n"),
+                ("geo/more.go", "package geo\n\nfunc More() int { return 1 }\n"),
+            ])
+        },
+        "geo/more.go",
+        "\nfunc writing(\n",
+        |repo| repo.edit("geo/point.go", "func Add(a, b int) int { return a + b }\n", ""),
+        "Add",
+        &["NameOnly app/use.go#app.Run — Call geo.Add@5:29 (incomplete_sources)".to_string()],
+    );
 }

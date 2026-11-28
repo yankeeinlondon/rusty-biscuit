@@ -4,7 +4,8 @@
 //! or read failure) whether or not the comparison reported the file, reading
 //! only the sources no comparison captured. Counted through
 //! `work_counters` (`current_comparison_captures`, `inventory_source_reads`,
-//! `base_source_reads`); nextest runs each test in its own process.
+//! `base_source_reads`, `live_config_reads`, `manifest_reads`); nextest
+//! runs each test in its own process.
 
 use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroUsize;
@@ -336,4 +337,227 @@ fn a_searched_removal_reads_each_compared_base_blob_once() {
     // configuration by the base inventory.
     assert_eq!(work.base_source_reads, 6);
     assert_eq!(reads(&work), (1, 3));
+}
+
+// ─── Files that are both a source and a manifest ────────────────────────
+//
+// `Package.swift` is a Swift source, a package marker and the Swift
+// resolver's configuration; `setup.py` is a Python source and a marker.
+// Each is read at most once per run: by the comparison when it changed,
+// else by the inventory when a search needs it. Package discovery detects
+// a presence-only marker by metadata, and the live configuration takes a
+// listed source's bytes (`live_config_reads`, `manifest_reads`).
+
+const GEO_MANIFEST: &str =
+    "// swift-tools-version:5.9\nimport PackageDescription\n\nlet package = Package(\n    name: \"Geo\",\n    targets: [.target(name: \"Geo\")]\n)\n";
+const GEO_API: &str = "public func area() -> Int { return 1 }\n";
+const GEO_CALLER: &str = "func run() -> Int { return area() }\n";
+
+fn geo(manifest: &[u8]) -> Repo {
+    Repo::committed(&[
+        ("Package.swift", manifest),
+        ("Sources/Geo/Api.swift", GEO_API.as_bytes()),
+        ("Sources/Geo/Caller.swift", GEO_CALLER.as_bytes()),
+    ])
+}
+
+fn edit_area(repo: &Repo) {
+    repo.write("Sources/Geo/Api.swift", GEO_API.replace("return 1", "return 2"));
+}
+
+/// (comparison captures, inventory reads, live configuration reads,
+/// discovery manifest reads).
+fn all_reads(work: &WorkCounters) -> (u64, u64, u64, u64) {
+    (work.current_comparison_captures, work.inventory_source_reads, work.live_config_reads, work.manifest_reads)
+}
+
+fn skipped(start: &Path) -> BlastRadiusRequest<'_> {
+    let mut request = request(start, CachePolicy::Disabled);
+    request.dependents = DependentSearch::Skip;
+    request
+}
+
+/// Each configuration limit as `file: reason`.
+fn config_limits(report: &BlastRadiusReport) -> Vec<String> {
+    report
+        .coverage
+        .config_limits
+        .iter()
+        .map(|limit| format!("{}: {}", portable_relative(&limit.path, &report.root), limit.reason))
+        .collect()
+}
+
+/// R3-F5.1: an edited `Package.swift` is read once, by the comparison; the
+/// inventory and the resolver's configuration take those bytes, and
+/// discovery reads no marker content. `--count` reads the same once.
+#[test]
+fn an_edited_swift_manifest_is_one_snapshot_for_comparison_inventory_and_config() {
+    let repo = geo(GEO_MANIFEST.as_bytes());
+    edit_area(&repo);
+    repo.write("Package.swift", format!("{GEO_MANIFEST}// a note\n"));
+    let (report, work) = counted(request(repo.path(), CachePolicy::Disabled));
+    assert_eq!(all_reads(&work), (2, 1, 0, 0), "Api and Package.swift compared, Caller by the inventory");
+    assert_eq!(dependents(&report, "area"), ["Resolved Sources/Geo/Caller.swift#run"]);
+    assert!(config_limits(&report).is_empty(), "{:?}", config_limits(&report));
+
+    let (_, work) = counted(skipped(repo.path()));
+    assert_eq!(all_reads(&work), (2, 0, 0, 0));
+}
+
+/// R3-F5.2: an unchanged `Package.swift` is read once by the inventory when
+/// a search needs it, and not at all by a skipped search.
+#[test]
+fn an_unchanged_swift_manifest_is_read_once_when_the_search_needs_it() {
+    let repo = geo(GEO_MANIFEST.as_bytes());
+    edit_area(&repo);
+    let (report, work) = counted(request(repo.path(), CachePolicy::Disabled));
+    assert_eq!(all_reads(&work), (1, 2, 0, 0), "Api compared, Caller and Package.swift by the inventory");
+    assert_eq!(dependents(&report, "area"), ["Resolved Sources/Geo/Caller.swift#run"]);
+
+    let (_, work) = counted(skipped(repo.path()));
+    assert_eq!(all_reads(&work), (1, 0, 0, 0));
+}
+
+/// A `Package.swift` that is not UTF-8 is inaccessible as a source and,
+/// through the same bytes, still the resolver's "is not UTF-8" limit:
+/// whether the comparison read it (edited) or the inventory did
+/// (unchanged).
+#[test]
+fn a_non_utf8_swift_manifest_reaches_the_configuration_limit_through_the_shared_bytes() {
+    let latin1 = [GEO_MANIFEST.as_bytes(), b"// caf\xe9\n"].concat();
+    for edited in [true, false] {
+        let repo = if edited { geo(GEO_MANIFEST.as_bytes()) } else { geo(&latin1) };
+        if edited {
+            repo.write("Package.swift", &latin1);
+        }
+        edit_area(&repo);
+        let (report, work) = counted(request(repo.path(), CachePolicy::Disabled));
+        let expected = if edited { (2, 1, 0, 0) } else { (1, 2, 0, 0) };
+        assert_eq!(all_reads(&work), expected, "edited {edited}");
+        assert_eq!(config_limits(&report), ["Package.swift: is not UTF-8"], "edited {edited}");
+        assert_eq!(relative(&report, report.coverage.inaccessible.iter().map(|file| &file.path)), ["Package.swift"]);
+        assert_eq!(dependents(&report, "area"), ["NameOnly Sources/Geo/Caller.swift#run"], "edited {edited}");
+    }
+}
+
+/// A `Package.swift` the source walk excludes is still configuration, read
+/// once by itself.
+#[test]
+fn an_excluded_swift_manifest_is_read_once_as_configuration() {
+    let repo = geo(GEO_MANIFEST.as_bytes());
+    repo.write(".ignore", "Package.swift\n");
+    edit_area(&repo);
+    let (report, work) = counted(request(repo.path(), CachePolicy::Disabled));
+    assert_eq!(all_reads(&work), (1, 1, 1, 0), "Api compared, Caller by the inventory, the manifest as configuration");
+    assert_eq!(report.coverage.files_searched, 2);
+    assert_eq!(dependents(&report, "area"), ["Resolved Sources/Geo/Caller.swift#run"]);
+}
+
+const SETUP: &str = "from setuptools import setup\n\nsetup(name=\"demo\")\n";
+const MATH: &str = "def add(a, b):\n    return a + b\n";
+const USE_ADD: &str = "from .math import add\n\ndef run():\n    return add(1, 2)\n";
+
+/// R3-F5.3: a `setup.py` package's discovery reads no marker content; an
+/// edited `setup.py` is read once, by the comparison, and an unchanged one
+/// once by the inventory when a search needs it.
+#[test]
+fn a_python_setup_marker_is_found_by_metadata_and_read_once_as_a_source() {
+    for edited in [true, false] {
+        let repo = Repo::committed(&[
+            ("setup.py", SETUP.as_bytes()),
+            ("pkg/__init__.py", b""),
+            ("pkg/math.py", MATH.as_bytes()),
+            ("pkg/use.py", USE_ADD.as_bytes()),
+        ]);
+        repo.write("pkg/math.py", MATH.replace("a + b", "b + a"));
+        if edited {
+            repo.write("setup.py", format!("# a note\n{SETUP}"));
+        }
+        let (report, work) = counted(request(repo.path(), CachePolicy::Disabled));
+        let expected = if edited { (2, 2, 0, 0) } else { (1, 3, 0, 0) };
+        assert_eq!(all_reads(&work), expected, "edited {edited}");
+        assert_eq!(report.coverage.files_searched, 4, "edited {edited}");
+        assert_eq!(dependents(&report, "add"), ["Resolved pkg/use.py#run"], "edited {edited}");
+
+        let (_, work) = counted(skipped(repo.path()));
+        let expected = if edited { (2, 0, 0, 0) } else { (1, 0, 0, 0) };
+        assert_eq!(all_reads(&work), expected, "edited {edited}, skipped");
+    }
+}
+
+/// R3-F5.4: the refs package search (both directions share it) discovers
+/// the selected declaration's package and captures its inventory with the
+/// declaring file's bytes. A Swift or Python marker is not read by
+/// discovery, and `Package.swift` is read once, as a source that is also
+/// the configuration.
+#[test]
+fn the_refs_package_search_reads_each_two_purpose_file_once() {
+    let swift = geo(GEO_MANIFEST.as_bytes());
+    let python = Repo::committed(&[
+        ("setup.py", SETUP.as_bytes()),
+        ("pkg/__init__.py", b""),
+        ("pkg/math.py", MATH.as_bytes()),
+        ("pkg/use.py", USE_ADD.as_bytes()),
+    ]);
+    for (repo, declaring, sources) in [(&swift, "Sources/Geo/Api.swift", 3), (&python, "pkg/math.py", 4)] {
+        let root = tree_hugger::file_identity(repo.path());
+        let path = root.join(declaring);
+        let source = tree_hugger::SourceFile::read(&path).unwrap();
+        let before = work_counters();
+        let scope = PackageScope::discover(path.parent().unwrap(), &root).unwrap();
+        let inventory = PackageInventory::capture(scope, HashMap::from([(path.clone(), source.into())])).unwrap();
+        let work = work_counters().since(before);
+        assert_eq!(inventory.scope.root, root, "{declaring}");
+        assert_eq!(inventory.files.len(), sources, "{declaring}");
+        assert_eq!(all_reads(&work), (0, sources as u64 - 1, 0, 0), "{declaring}");
+    }
+    let root = tree_hugger::file_identity(swift.path());
+    let scope = PackageScope::discover(&root, &root).unwrap();
+    let inventory = PackageInventory::capture(scope, HashMap::new()).unwrap();
+    assert_eq!(inventory.config.get("Package.swift").unwrap().bytes, GEO_MANIFEST.as_bytes());
+}
+
+/// R3-F5.5: the base inventory of a searched removal reads `Package.swift`
+/// once, as a source and its configuration, as the current side does.
+#[test]
+fn a_searched_swift_removal_reads_the_base_manifest_once() {
+    let repo = geo(GEO_MANIFEST.as_bytes());
+    repo.write("Sources/Geo/Api.swift", "public func other() -> Int { return 0 }\n");
+    let (report, work) = counted(request(repo.path(), CachePolicy::Disabled));
+    assert_eq!(work.base_inventory_walks, 1);
+    assert_eq!(work.base_source_reads, 3, "the Api blob by the comparison, then Caller and Package.swift");
+    assert_eq!(all_reads(&work), (1, 2, 0, 0));
+    assert_eq!(dependents(&report, "area"), ["Resolved Sources/Geo/Caller.swift#run"]);
+    let BlastEntry::Symbol(area) = report.entries.iter().find(|entry| matches!(entry, BlastEntry::Symbol(symbol) if symbol.change.name == "area")).unwrap() else {
+        unreachable!()
+    };
+    assert!(area.dependents.as_ref().unwrap().dependents.iter().all(|dependent| dependent.dangling));
+}
+
+/// R3-F5.5: in a Node package `package.json` is no source; discovery reads
+/// it to rule out a workspace root and the configuration reads it once.
+#[test]
+fn a_node_manifest_is_read_by_discovery_and_once_as_configuration() {
+    let repo = edited_package();
+    let (_, work) = counted(request(repo.path(), CachePolicy::Disabled));
+    assert_eq!(all_reads(&work), (4, 1, 1, 1));
+}
+
+/// A captured read failure of `Package.swift` is both its inaccessible
+/// entry and its configuration limit: the configuration does not try again.
+#[test]
+fn a_captured_swift_manifest_read_failure_is_also_its_configuration_limit() {
+    let repo = geo(GEO_MANIFEST.as_bytes());
+    let root = tree_hugger::file_identity(repo.path());
+    let scope = PackageScope::discover(&root, &root).unwrap();
+    let manifest = root.join("Package.swift");
+    let captured = HashMap::from([(manifest.clone(), CapturedSource::Unreadable("permission denied".to_string()))]);
+    let before = work_counters();
+    let inventory = PackageInventory::capture(scope, captured).unwrap();
+    assert_eq!(all_reads(&work_counters().since(before)), (0, 2, 0, 0), "Api and Caller alone");
+    assert_eq!(inventory.inaccessible.iter().map(|file| &file.path).collect::<Vec<_>>(), [&manifest]);
+    assert!(inventory.config.get("Package.swift").is_none());
+    let limits: Vec<(&Path, &str)> =
+        inventory.config.unreadable.iter().map(|limit| (limit.path.as_path(), limit.reason.as_str())).collect();
+    assert_eq!(limits, [(manifest.as_path(), "cannot be read: permission denied")]);
 }

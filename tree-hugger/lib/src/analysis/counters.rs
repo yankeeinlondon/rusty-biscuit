@@ -21,8 +21,11 @@ static BASE_SOURCE_READS: AtomicU64 = AtomicU64::new(0);
 static BASE_INVENTORY_WALKS: AtomicU64 = AtomicU64::new(0);
 static CURRENT_COMPARISON_CAPTURES: AtomicU64 = AtomicU64::new(0);
 static INVENTORY_SOURCE_READS: AtomicU64 = AtomicU64::new(0);
+static LIVE_CONFIG_READS: AtomicU64 = AtomicU64::new(0);
+static MANIFEST_READS: AtomicU64 = AtomicU64::new(0);
 static INDEX_REBUILDS: AtomicU64 = AtomicU64::new(0);
 static NAME_INDEX_FALLBACKS: AtomicU64 = AtomicU64::new(0);
+static PACKAGE_OCCURRENCE_LOADS: AtomicU64 = AtomicU64::new(0);
 
 /// A snapshot of the process-wide work counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -81,9 +84,21 @@ pub struct WorkCounters {
     pub current_comparison_captures: u64,
     /// On-disk sources a package inventory read itself: one per listed path
     /// its caller supplied no capture for (bytes or a read failure). With
-    /// [`Self::current_comparison_captures`], the disk reads of one
+    /// [`Self::current_comparison_captures`], [`Self::live_config_reads`]
+    /// and [`Self::manifest_reads`], the disk content reads of one
     /// blast-radius run.
     pub inventory_source_reads: u64,
+    /// On-disk configuration files (`PackageConfig::read_live`) read by
+    /// themselves: one per file the inventory's source reads did not
+    /// supply. A configuration file the inventory lists as a source
+    /// (`Package.swift`) shares that source's one read and is not counted
+    /// here.
+    pub live_config_reads: u64,
+    /// On-disk manifests whose contents package discovery read to classify
+    /// a directory: only a `Cargo.toml` or `package.json`, whose contents
+    /// decide whether it is workspace-only. Every other manifest is a
+    /// presence-only marker, detected by metadata.
+    pub manifest_reads: u64,
     /// Cache name indexes (projections) rebuilt from a stored analysis's
     /// verified sections because their marker was not trusted: one per
     /// projection per analysis.
@@ -92,6 +107,11 @@ pub struct WorkCounters {
     /// could not answer (no stored analysis, or an untrusted index), so the
     /// file was analyzed rather than excluded by name.
     pub name_index_fallbacks: u64,
+    /// Files a package search loaded with their occurrences (from the cache
+    /// or by analysis): one per search candidate and per file whose
+    /// outgoing targets were asked for, on either side. Judging a target,
+    /// a route hop or a consulted source loads none.
+    pub package_occurrence_loads: u64,
 }
 
 impl WorkCounters {
@@ -112,8 +132,11 @@ impl WorkCounters {
             current_comparison_captures: self.current_comparison_captures
                 - earlier.current_comparison_captures,
             inventory_source_reads: self.inventory_source_reads - earlier.inventory_source_reads,
+            live_config_reads: self.live_config_reads - earlier.live_config_reads,
+            manifest_reads: self.manifest_reads - earlier.manifest_reads,
             index_rebuilds: self.index_rebuilds - earlier.index_rebuilds,
             name_index_fallbacks: self.name_index_fallbacks - earlier.name_index_fallbacks,
+            package_occurrence_loads: self.package_occurrence_loads - earlier.package_occurrence_loads,
         }
     }
 }
@@ -140,8 +163,11 @@ pub fn work_counters() -> WorkCounters {
         base_inventory_walks: BASE_INVENTORY_WALKS.load(Ordering::Relaxed),
         current_comparison_captures: CURRENT_COMPARISON_CAPTURES.load(Ordering::Relaxed),
         inventory_source_reads: INVENTORY_SOURCE_READS.load(Ordering::Relaxed),
+        live_config_reads: LIVE_CONFIG_READS.load(Ordering::Relaxed),
+        manifest_reads: MANIFEST_READS.load(Ordering::Relaxed),
         index_rebuilds: INDEX_REBUILDS.load(Ordering::Relaxed),
         name_index_fallbacks: NAME_INDEX_FALLBACKS.load(Ordering::Relaxed),
+        package_occurrence_loads: PACKAGE_OCCURRENCE_LOADS.load(Ordering::Relaxed),
     }
 }
 
@@ -199,10 +225,22 @@ pub(crate) fn count_inventory_source_read() {
     INVENTORY_SOURCE_READS.fetch_add(1, Ordering::Relaxed);
 }
 
+pub(crate) fn count_live_config_read() {
+    LIVE_CONFIG_READS.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn count_manifest_read() {
+    MANIFEST_READS.fetch_add(1, Ordering::Relaxed);
+}
+
 pub(crate) fn count_index_rebuilds(projections: usize) {
     INDEX_REBUILDS.fetch_add(projections as u64, Ordering::Relaxed);
 }
 
 pub(crate) fn count_name_index_fallbacks(files: usize) {
     NAME_INDEX_FALLBACKS.fetch_add(files as u64, Ordering::Relaxed);
+}
+
+pub(crate) fn count_package_occurrence_loads(files: usize) {
+    PACKAGE_OCCURRENCE_LOADS.fetch_add(files as u64, Ordering::Relaxed);
 }

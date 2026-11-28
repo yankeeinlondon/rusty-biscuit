@@ -187,6 +187,7 @@ fn run_indexed(
         reference_coverage: Vec::new(),
         reexports,
         comparison,
+        parsed_with_recovery: tree_file.root_node().has_error(),
     };
 
     let names = NameIndex::new(&index.symbols);

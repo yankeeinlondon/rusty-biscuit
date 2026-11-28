@@ -927,7 +927,7 @@ pub(super) fn decode_stored(
 /// The index of `source` the decoded sections hold, after every check a
 /// stored analysis must pass.
 fn assemble(coverage: &Coverage, decoded: DecodedSections, source: &SourceFile) -> Result<FileSymbolIndex, CacheMiss> {
-    let DecodedSections { items, locals, imports, evidence, diagnostics, comparison, docs, metrics } = decoded;
+    let DecodedSections { items, parsed_with_recovery, locals, imports, evidence, diagnostics, comparison, docs, metrics } = decoded;
     let (mut items, slots) = items.ok_or(CacheMiss::Inconsistent("no items section"))?;
     let mut locals = locals;
     if let Some(docs) = docs {
@@ -1060,5 +1060,6 @@ fn assemble(coverage: &Coverage, decoded: DecodedSections, source: &SourceFile) 
         reference_coverage,
         reexports,
         comparison,
+        parsed_with_recovery,
     })
 }

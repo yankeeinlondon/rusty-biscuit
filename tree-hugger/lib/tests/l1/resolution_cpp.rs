@@ -287,3 +287,22 @@ fn cpp_uppercase_aliases_keep_their_limit() {
         "NameOnly Extends G::Shape@5:22 (unsupported_form)",
     ]);
 }
+
+/// R4-F1.6, C++: the recovered intermediate header limits a qualified call.
+#[test]
+fn cpp_recovered_intermediate_header_proves_no_dangling_use() {
+    assert_damage_withholds_dangling(
+        || {
+            Repo::committed(&[
+                ("api.hpp", "namespace geo {\ninline int gone() { return 1; }\n}\n"),
+                ("mid.hpp", "#include \"api.hpp\"\n"),
+                ("main.cpp", "#include \"mid.hpp\"\n\nint run() {\n    return geo::gone();\n}\n"),
+            ])
+        },
+        "mid.hpp",
+        "int writing(\n",
+        |repo| repo.remove("api.hpp"),
+        "geo::gone",
+        &["NameOnly main.cpp#run — Call geo::gone@4:17 (incomplete_sources)".to_string()],
+    );
+}

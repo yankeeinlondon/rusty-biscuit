@@ -300,3 +300,27 @@ fn deleted_intermediate_scripts_leave_the_use_dangling() {
         assert_eq!(dependents(&report, "lib_fn"), [format!("Resolved dangling {main}#run — Call lib_fn@3:3")], "{ext}");
     }
 }
+
+/// R4-F1.6, Bash and Zsh: the intermediate script keeps its `source` but
+/// parsed with recovery, on either side.
+#[test]
+fn recovered_intermediate_scripts_prove_no_dangling_use() {
+    for ext in ["sh", "zsh"] {
+        let lib = format!("lib.{ext}");
+        let mid = format!("mid.{ext}");
+        let main = format!("main.{ext}");
+        assert_damage_withholds_dangling(
+            || {
+                scripts((&lib, LIB), &[
+                    (&mid, &format!("source \"@ROOT@/{lib}\"\n")),
+                    (&main, &format!("source \"@ROOT@/{mid}\"\n{USE}")),
+                ])
+            },
+            &mid,
+            "writing() {\n",
+            |repo| repo.remove(&lib),
+            "lib_fn",
+            &[format!("NameOnly {main}#run — Call lib_fn@3:3 (incomplete_sources)")],
+        );
+    }
+}

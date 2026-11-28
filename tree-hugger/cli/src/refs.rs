@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use tree_hugger::package::references::{
-    ConfigLimit, DependentLimit, EvidenceKind, EvidenceSite, InaccessibleSource, LimitedFile, PackageInventory, PackageReferenceRequest,
+    ConfigLimit, DependentLimit, EvidenceKind, InaccessibleSource, LimitedFile, PackageInventory, PackageReferenceRequest,
     PackageScope, PackageTargets, ReferenceSeed, ResolvedTarget, RouteKind, RouteStep, ScopeKind, Tier, package_references, package_targets,
 };
 use tree_hugger::{
@@ -650,9 +650,6 @@ fn search_package(
                     if scan.direction == Direction::Callers && kind != OccurrenceKind::Call {
                         continue;
                     }
-                    if !writes_relation_base(&inventory, &dependent.path, site) {
-                        continue;
-                    }
                     let row = ResolvedRow {
                         kind,
                         written: site.written.clone(),
@@ -711,25 +708,6 @@ fn search_package(
     Some((package, targets, own))
 }
 
-/// Whether a relation site is where its file writes the base, as every
-/// other site is. A relation is placed at its declaration's name when
-/// nothing in the declaration's header writes the base (Rust's
-/// `impl Tr for Q` apart from `struct Q` places `Tr` at `Q`); that is no
-/// written reference, and the written `Tr` is its own site.
-fn writes_relation_base(inventory: &PackageInventory, file: &Path, site: &EvidenceSite) -> bool {
-    if !matches!(site.kind, EvidenceKind::Extends | EvidenceKind::Implements) {
-        return true;
-    }
-    let Some(captured) = inventory.files.iter().find(|captured| captured.path == file) else { return false };
-    let Some(text) = captured.source.source().get(site.span.start_byte as usize..site.span.end_byte as usize) else {
-        return false;
-    };
-    // A Swift base spans its generic arguments (`A<Int>`).
-    let written = text.split(['<', '[']).next().unwrap_or(text).trim();
-    let last = |path: &str| path.rsplit(['.', ':', '\\']).next().unwrap_or(path).to_string();
-    last(written) == last(&site.written)
-}
-
 fn other_file(file: String, language: ProgrammingLanguage, resolved: Vec<ResolvedRow>) -> FileEvidence {
     FileEvidence {
         file,
@@ -776,12 +754,25 @@ fn attach_targets(report: &mut RefsReport, targets: &[(TextSpan, ResolvedTarget)
 /// type relations), each in place of its name-only suggestion. A site is
 /// listed once: a span already among the occurrences or the resolved rows
 /// is skipped.
+///
+/// An occurrence row the package search also lists takes the search's
+/// owner when the two differ, so a site has the owner blast radius gives
+/// it: an ownerless whole-file site inside a bodiless declaration (a field
+/// or tuple-struct type) belongs to that declaration, and a relation clause
+/// to the declaration whose clause it is. The extracted occurrence keeps
+/// its owner; only the report's row changes.
 fn attach_own_resolved(report: &mut RefsReport, own: Vec<ResolvedRow>) {
     let Some(evidence) = &mut report.evidence else { return };
+    let owner_id = |owner: &Option<SymbolRef>| owner.as_ref().and_then(|owner| owner.id.clone());
     for row in own {
-        if evidence.occurrences.iter().any(|listed| listed.occurrence.span == row.span)
-            || evidence.resolved.iter().any(|listed| listed.span == row.span)
-        {
+        if let Some(listed) = evidence.occurrences.iter_mut().find(|listed| listed.occurrence.span == row.span) {
+            if owner_id(&listed.occurrence.owner) != owner_id(&row.owner) {
+                listed.occurrence.owner = row.owner;
+                listed.occurrence.owner_span = row.owner_span;
+            }
+            continue;
+        }
+        if evidence.resolved.iter().any(|listed| listed.span == row.span) {
             continue;
         }
         evidence.name_only_suggestions.retain(|suggestion| suggestion.occurrence.span != row.span);

@@ -47,12 +47,13 @@ pub(super) struct Side<'a> {
     pub resolvers: BTreeMap<ResolverFamily, Box<dyn PackageResolver>>,
     /// How completely each family's sources are modeled.
     coverage: BTreeMap<ResolverFamily, ModelCoverage>,
-    /// Sources of a searched family whose import or forwarding syntax parsed
-    /// only with recovery, in path order.
+    /// Sources of a searched family that parsed only with recovery
+    /// (anywhere in the file, as the package model's parse fact records, or
+    /// in forwarding syntax the grammar cannot represent), in path order.
     pub damaged: Vec<LimitedFile>,
     /// Every source known to have parsed only with recovery: `damaged`, and
-    /// the search candidates limited by a parse error. A route through one
-    /// proves nothing.
+    /// the search candidates of another family limited by a parse error. A
+    /// lookup that consulted one proves nothing.
     recovered: BTreeSet<PathBuf>,
     /// Sources of a searched family that were read but could not be
     /// analyzed, in path order.
@@ -77,17 +78,19 @@ enum ModelCoverage {
     Unavailable,
 }
 
-/// Whether the file's import or forwarding syntax parsed only with
-/// recovery (or uses syntax the grammar cannot represent), as its re-export
-/// report records.
-fn forwarding_damaged(index: &FileSymbolIndex) -> bool {
-    index.reexports.as_ref().is_some_and(|report| {
-        report
-            .coverage
-            .limits
-            .iter()
-            .any(|limit| matches!(limit.reason, ReexportLimitReason::ParseError | ReexportLimitReason::GrammarGap))
-    })
+/// Whether the package model cannot vouch for the file's declarations and
+/// forwarding: its syntax tree parsed only with recovery anywhere
+/// ([`FileSymbolIndex::parsed_with_recovery`]), or its re-export report
+/// records forwarding syntax the grammar cannot represent.
+fn model_damaged(index: &FileSymbolIndex) -> bool {
+    index.parsed_with_recovery
+        || index.reexports.as_ref().is_some_and(|report| {
+            report
+                .coverage
+                .limits
+                .iter()
+                .any(|limit| matches!(limit.reason, ReexportLimitReason::ParseError | ReexportLimitReason::GrammarGap))
+        })
 }
 
 fn model_query() -> SymbolQuery {
@@ -104,6 +107,9 @@ fn full_query() -> SymbolQuery {
 }
 
 fn analyze(file: &InventoryFile, cache: CachePolicy<'_>, query: &SymbolQuery) -> Analysis {
+    if query.requires(Capability::Occurrences) {
+        crate::analysis::counters::count_package_occurrence_loads(1);
+    }
     let source = file.source.clone();
     let result = match cache {
         CachePolicy::Use(cache) => cache.query(source, query).map(|cached| cached.result),
@@ -169,7 +175,7 @@ impl<'a> Side<'a> {
                     side.failed.push(InaccessibleSource { path: path.clone(), message: message.clone() });
                     side.degrade(ResolverFamily::of(language), ModelCoverage::Unavailable);
                 }
-                Ok(analyzed) if forwarding_damaged(&analyzed.index) => {
+                Ok(analyzed) if model_damaged(&analyzed.index) => {
                     side.damaged.push(LimitedFile { path: path.clone(), reasons: vec![LimitReason::ParseError] });
                     side.recover(path, language);
                 }
@@ -212,31 +218,74 @@ impl<'a> Side<'a> {
         self.coverage.get(&ResolverFamily::of(language)).copied().unwrap_or_default()
     }
 
+    /// The lookup `resolve` makes with this side's resolver for a reference
+    /// in the file at `path`, as far as this side's model proves it (see
+    /// [`Side::trusted`]). A resolver that [records the sources it
+    /// consulted](PackageResolver::records_consulted) has its answer judged
+    /// by those; any other by its family's coverage.
+    fn judged(
+        &self,
+        resolver: &dyn PackageResolver,
+        path: &Path,
+        language: ProgrammingLanguage,
+        resolve: impl FnOnce(&dyn PackageResolver) -> Lookup,
+    ) -> Lookup {
+        if resolver.records_consulted() {
+            let (lookup, consulted) = resolver::consulting(|| resolve(resolver));
+            self.trusted(lookup, path, language, Some(&consulted))
+        } else {
+            self.trusted(resolve(resolver), path, language, None)
+        }
+    }
+
     /// `lookup` of a reference in the file at `path` as far as this side's
     /// model proves it: an answer that depends on a source the model lacks,
     /// or holds only in part, is limited.
     ///
-    /// A recovered tree can omit the competing binding being written, so
-    /// a target is no proof when its route passes through a recovered
-    /// source (the using file, a forwarding hop, or the target's own file),
-    /// or when the route may not name every source that decided it (see
-    /// [`Side::route_isolates`]).
-    fn trusted(&self, lookup: Lookup, path: &Path, language: ProgrammingLanguage) -> Lookup {
+    /// A recovered tree can omit the binding a lookup was looking for, or a
+    /// competing one, so neither "no target" nor "this target" is a proof
+    /// when a source that decided it parsed with recovery. Which sources
+    /// decided it is known when the resolver recorded them (`consulted`):
+    /// every module whose declarations or forwarding it read, wildcard
+    /// branches and redirected forwarders included. Otherwise a "no target"
+    /// answer holds only while every source of the family is modeled
+    /// completely, and a target only when the using file holds it or its
+    /// route names every source that can change it (see
+    /// [`Side::route_isolates`]). In every case the using file, the target's
+    /// file and each hop must have parsed cleanly.
+    fn trusted(&self, lookup: Lookup, path: &Path, language: ProgrammingLanguage, consulted: Option<&BTreeSet<PathBuf>>) -> Lookup {
         let coverage = self.coverage(language);
+        let clean = |files: &[&Path]| {
+            !files.iter().any(|file| self.parsed_with_recovery(file))
+                && consulted.is_none_or(|consulted| !consulted.iter().any(|file| self.parsed_with_recovery(file)))
+        };
         let proven = match &lookup {
-            Lookup::Missing => coverage == ModelCoverage::Complete,
-            Lookup::Unique { target, route } => match coverage {
-                ModelCoverage::Complete => true,
-                ModelCoverage::Unavailable => target.path == path,
-                ModelCoverage::Recovered => {
-                    let mut touched = [path, target.path.as_path()].into_iter().chain(route.iter().map(|step| step.path.as_path()));
-                    !touched.any(|hop| self.recovered.contains(hop))
-                        && (target.path == path || self.route_isolates(language, target, route))
-                }
+            Lookup::Missing => match coverage {
+                ModelCoverage::Complete => clean(&[path]),
+                ModelCoverage::Recovered => consulted.is_some() && clean(&[path]),
+                ModelCoverage::Unavailable => false,
             },
+            Lookup::Unique { target, route } => {
+                let modeled = match coverage {
+                    ModelCoverage::Complete => true,
+                    ModelCoverage::Unavailable => target.path == path,
+                    ModelCoverage::Recovered => target.path == path || self.route_isolates(language, target, route),
+                };
+                let touched: Vec<&Path> =
+                    [path, target.path.as_path()].into_iter().chain(route.iter().map(|step| step.path.as_path())).collect();
+                modeled && clean(&touched)
+            }
             Lookup::Limited(_) => true,
         };
         if proven { lookup } else { Lookup::Limited(ResolutionLimit::IncompleteSources) }
+    }
+
+    /// Whether the side's source at `path` parsed only with recovery
+    /// anywhere in the file, as the package model (or, for a search
+    /// candidate of another family, its occurrence analysis) records. Never
+    /// analyzes anything. A path the side does not hold is not.
+    fn parsed_with_recovery(&self, path: &Path) -> bool {
+        self.recovered.contains(path)
     }
 
     /// Whether a cross-file route names every source that can change its
@@ -390,15 +439,8 @@ pub(super) fn search_level(current: &mut Side<'_>, base: Option<&Side<'_>>, seed
         if !mentions(seeds, language, |key| used.contains(key)) && !loader_mentions(seeds, file, used.contains(MODULE_LOADER)) {
             continue;
         }
-        let mut reasons: Vec<LimitReason> = index
-            .reference_coverage
-            .iter()
-            .flat_map(|region| region.reasons.iter().copied())
-            .filter(|reason| *reason == LimitReason::ParseError)
-            .collect();
-        reasons.dedup();
-        if !reasons.is_empty() {
-            result.limited.push(LimitedFile { path: file.path.clone(), reasons });
+        if index.parsed_with_recovery {
+            result.limited.push(LimitedFile { path: file.path.clone(), reasons: vec![LimitReason::ParseError] });
             current.recover(&file.path, language);
             continue;
         }
@@ -454,8 +496,13 @@ enum Settled {
     Excluded,
 }
 
-fn settle_lookup(cx: &FileCx<'_>, seed: &LevelSeed, lookup: Lookup, base_lookup: impl FnOnce() -> Option<Lookup>) -> Settled {
-    let lookup = cx.current.trusted(lookup, cx.path, cx.index.language);
+fn settle_lookup(
+    cx: &FileCx<'_>,
+    seed: &LevelSeed,
+    resolver: &dyn PackageResolver,
+    resolve: impl Fn(&dyn PackageResolver) -> Lookup,
+) -> Settled {
+    let lookup = cx.current.judged(resolver, cx.path, cx.index.language, &resolve);
     let target = seed.target();
     let same_file = cx.path == seed.seed.file;
     let tier = if same_file { Tier::Established } else { Tier::Resolved };
@@ -466,7 +513,7 @@ fn settle_lookup(cx: &FileCx<'_>, seed: &LevelSeed, lookup: Lookup, base_lookup:
         Lookup::Missing if seed.seed.id.is_some() => Settled::Excluded,
         // A removed seed: nothing binds the use now. It is dangling when the
         // base package binds it uniquely to the removed declaration.
-        Lookup::Missing => match base_lookup() {
+        Lookup::Missing => match base_lookup(cx, &resolve) {
             None => Settled::Unproven(None),
             Some(Lookup::Unique { target: found, route }) if found == target => Settled::Proven { tier, route },
             Some(Lookup::Limited(limit)) => Settled::Unproven(Some(limit)),
@@ -482,7 +529,7 @@ fn base_lookup(cx: &FileCx<'_>, resolve: impl FnOnce(&dyn PackageResolver) -> Lo
     if !side.contains(cx.path) {
         return Some(Lookup::Limited(ResolutionLimit::ModuleNotInTree));
     }
-    Some(side.trusted(resolve(resolver), cx.path, cx.index.language))
+    Some(side.judged(resolver, cx.path, cx.index.language, resolve))
 }
 
 fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
@@ -528,18 +575,28 @@ fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
     };
 
     // Relations first: a relation and an occurrence at one site are one
-    // piece of evidence, owned by the declaration whose clause it is.
-    for record in &cx.index.symbols {
+    // piece of evidence, owned by the declaration whose clause it is. A
+    // clause shared by a type and its members (Rust's `impl Tr for Q`
+    // records `Tr` on `Q` and on each member) is the type's: members come
+    // after every other record, and the first relation at a site keeps it.
+    // The terminal names of the clauses proven to bind the seed.
+    let mut proven_terminals: Vec<TextSpan> = Vec::new();
+    let records = cx.index.symbols.iter().filter(|record| record.scope != SymbolScope::Member);
+    let members = cx.index.symbols.iter().filter(|record| record.scope == SymbolScope::Member);
+    for record in records.chain(members) {
         let relations = [(EvidenceKind::Extends, &record.relations.extends), (EvidenceKind::Implements, &record.relations.implements)];
         for (kind, targets) in relations {
             for target in targets {
-                // A qualified base (`math.Point`, `geo::Shape`,
-                // `App\Shape`) is looked up by its last segment; the resolver
-                // proves which declaration the path names.
-                let looked_up = last_segment(&target.name);
+                // A base is identified by the terminal name it writes
+                // (`Shape` in `geo::Shape<u8>` or `Geo /* c */ . Shape`);
+                // the resolver proves which declaration the path names.
+                let looked_up = terminal_name(cx, target);
                 let key = name_identity::key(language, looked_up);
+                // The same local aliases as the occurrences below: a base
+                // written `GeoShape` after `import { Shape as GeoShape }`.
+                let by_alias = aliases.contains(key.as_ref());
                 let by_exposed = exposed.contains(key.as_ref());
-                if key != seed_key && !by_exposed {
+                if key != seed_key && !by_exposed && !by_alias {
                     continue;
                 }
                 let file_local = match (&target.id, own_file) {
@@ -547,45 +604,62 @@ fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
                     (Some(_), _) => None,
                     (None, _) => Some(Tier::NameOnly),
                 };
+                eprintln!("DBG rel {} {:?} {:?}", record.identity.qualified_name, target, file_local);
                 let Some(file_local) = file_local else { continue };
                 let written = target.qualified_name.clone().unwrap_or_else(|| target.name.clone());
-                let (tier, route, limit) = match file_local {
-                    Tier::NameOnly => match cx.resolver {
-                        Some(resolver) => {
-                            let lookup = resolver.resolve_relation(cx.site, record, target);
-                            let base = || base_lookup(cx, |base| base.resolve_relation(cx.site, record, target));
-                            match settle_lookup(cx, seed, lookup, base) {
-                                Settled::Proven { tier, route } => (tier, route, None),
-                                Settled::Excluded => continue,
-                                Settled::Unproven(limit) => (Tier::NameOnly, Vec::new(), limit),
+                for span in relation_spans(cx, target, looked_up, record) {
+                    let occurrence = written_occurrence(language, &span, looked_up, &cx.index.occurrences);
+                    let (tier, route, limit) = match file_local {
+                        Tier::NameOnly => match cx.resolver {
+                            Some(resolver) => {
+                                let resolve = |resolver: &dyn PackageResolver| {
+                                    relation_lookup(resolver, cx.site, record, target, occurrence)
+                                };
+                                eprintln!("DBG lookup {:?} {:?}", span, resolve(resolver));
+                                match settle_lookup(cx, seed, resolver, resolve) {
+                                    Settled::Proven { tier, route } => (tier, route, None),
+                                    Settled::Excluded => continue,
+                                    Settled::Unproven(limit) => (Tier::NameOnly, Vec::new(), limit),
+                                }
                             }
-                        }
-                        None => (Tier::NameOnly, Vec::new(), None),
-                    },
-                    tier => (tier, Vec::new(), None),
-                };
-                // A written qualifier excludes only what no resolver limited:
-                // a limit says the name may reach the seed by a route the
-                // resolver cannot follow (PHP's `class_alias`).
-                if tier == Tier::NameOnly && (by_exposed || (limit.is_none() && qualifier_excludes(reference, &written))) {
-                    continue;
+                            None => (Tier::NameOnly, Vec::new(), None),
+                        },
+                        tier => (tier, Vec::new(), None),
+                    };
+                    // A written qualifier excludes only what no resolver limited:
+                    // a limit says the name may reach the seed by a route the
+                    // resolver cannot follow (PHP's `class_alias`).
+                    // Only a proof follows an alias, as for an occurrence.
+                    if tier == Tier::NameOnly
+                        && (by_exposed
+                            || (by_alias && key != seed_key)
+                            || (limit.is_none() && qualifier_excludes(reference, &written)))
+                    {
+                        continue;
+                    }
+                    // A member's clause written outside the member (the
+                    // header of `impl Tr for other::Q`, whose type this
+                    // file does not declare) is the header's code, not the
+                    // member's: it has one site whatever the impl holds.
+                    let header = (record.scope == SymbolScope::Member && !within(&span, &record.source.declaration_span))
+                        .then_some(occurrence)
+                        .flatten();
+                    let (owner, owner_seed, region) = match header {
+                        Some(occurrence) => attribute(cx, occurrence.owner.as_ref(), &occurrence.owner_span, &span),
+                        None => owned_by(cx, record),
+                    };
+                    if tier != Tier::NameOnly {
+                        proven_terminals.push(span.clone());
+                    }
+                    push(out, RawSite {
+                        tier,
+                        path: cx.path.to_path_buf(),
+                        owner,
+                        owner_seed,
+                        region,
+                        site: EvidenceSite { kind, written: written.clone(), span, route, limit, field_access: None },
+                    });
                 }
-                let Some(span) = relation_span(language, target, looked_up, record, &cx.index.occurrences) else { continue };
-                let owner_ref = SymbolRef {
-                    id: Some(record.id.clone()),
-                    name: record.identity.name.clone(),
-                    qualified_name: None,
-                    source_span: None,
-                };
-                let (owner, owner_seed, region) = attribute(cx, Some(&owner_ref), &record.source.declaration_span);
-                push(out, RawSite {
-                    tier,
-                    path: cx.path.to_path_buf(),
-                    owner,
-                    owner_seed,
-                    region,
-                    site: EvidenceSite { kind, written, span, route, limit, field_access: None },
-                });
             }
         }
     }
@@ -611,9 +685,7 @@ fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
         let (tier, route, limit) = match file_local {
             Tier::NameOnly => match cx.resolver {
                 Some(resolver) => {
-                    let lookup = resolver.resolve(cx.site, occurrence);
-                    let base = || base_lookup(cx, |base| base.resolve(cx.site, occurrence));
-                    match settle_lookup(cx, seed, lookup, base) {
+                    match settle_lookup(cx, seed, resolver, |resolver| resolver.resolve(cx.site, occurrence)) {
                         Settled::Proven { tier, route } => (tier, route, None),
                         Settled::Excluded => continue,
                         Settled::Unproven(limit) => (Tier::NameOnly, Vec::new(), limit),
@@ -638,11 +710,12 @@ fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
                 || (limit.is_none() && qualifier_excludes(reference, &written))
                 || receiver_excludes(reference, language, occurrence, &written)
                 || qualifies_another(reference, occurrence, &written, &cx.index.occurrences)
+                || qualifies_proven_clause(cx, occurrence, &proven_terminals)
             {
                 continue;
             }
         }
-        let (owner, owner_seed, region) = attribute(cx, occurrence.owner.as_ref(), &occurrence.owner_span);
+        let (owner, owner_seed, region) = attribute(cx, occurrence.owner.as_ref(), &occurrence.owner_span, &occurrence.span);
         let kind = match occurrence.kind {
             OccurrenceKind::Call => EvidenceKind::Call,
             OccurrenceKind::Usage => EvidenceKind::Usage,
@@ -665,9 +738,7 @@ fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
         }
         let (tier, route, limit) = match cx.resolver {
             Some(resolver) => {
-                let lookup = resolver.resolve(cx.site, occurrence);
-                let base = || base_lookup(cx, |base| base.resolve(cx.site, occurrence));
-                match settle_lookup(cx, seed, lookup, base) {
+                match settle_lookup(cx, seed, resolver, |resolver| resolver.resolve(cx.site, occurrence)) {
                     Settled::Proven { tier, route } => (tier, route, None),
                     Settled::Excluded => continue,
                     Settled::Unproven(limit) => (Tier::NameOnly, Vec::new(), limit),
@@ -676,7 +747,7 @@ fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
             None => (Tier::NameOnly, Vec::new(), None),
         };
         let written = written_field(language, occurrence, field);
-        let (owner, owner_seed, region) = attribute(cx, occurrence.owner.as_ref(), &occurrence.owner_span);
+        let (owner, owner_seed, region) = attribute(cx, occurrence.owner.as_ref(), &occurrence.owner_span, &occurrence.span);
         push(out, RawSite {
             tier,
             path: cx.path.to_path_buf(),
@@ -769,31 +840,77 @@ fn loader_mentions(seeds: &[LevelSeed], file: &InventoryFile, calls_loader: bool
     })
 }
 
-/// Where a relation's written target is: its own span, else the same-named
-/// occurrence inside the declaration's header (before its body), else the
-/// declaration's name.
-fn relation_span(
-    language: ProgrammingLanguage,
-    target: &SymbolRef,
-    looked_up: &str,
-    record: &SymbolRecord,
-    occurrences: &[Occurrence],
-) -> Option<TextSpan> {
-    if let Some(span) = &target.source_span {
-        return Some(span.clone());
-    }
-    let declaration = &record.source.declaration_span;
-    let header_end = record.source.body_span.as_ref().map_or(declaration.end_byte, |body| body.start_byte);
+/// Where a relation's written target is: the terminal name its record
+/// carries (`source_span`), plus, for a clause the language writes apart
+/// from the declaration, the same-named occurrence at the terminal name of
+/// each clause the resolver locates (Rust writes one trait in several
+/// `impl` blocks, whose equal spellings the record lists once). Empty when
+/// nothing locates the written base: a relation is evidence only where the
+/// source writes its base, and neither another same-spelled token of the
+/// header (a generic constraint, a qualifier) nor the declaration's own
+/// name stands in for it.
+fn relation_spans(cx: &FileCx<'_>, target: &SymbolRef, looked_up: &str, record: &SymbolRecord) -> Vec<TextSpan> {
+    let language = cx.index.language;
     let key = name_identity::key(language, looked_up);
-    occurrences
-        .iter()
-        .find(|occurrence| {
-            occurrence.span.start_byte >= declaration.start_byte
-                && occurrence.span.end_byte <= header_end
+    let mut spans: Vec<TextSpan> = target.source_span.iter().cloned().collect();
+    let clauses = cx.resolver.and_then(|resolver| resolver.relation_clauses(cx.site, record, target)).unwrap_or_default();
+    for (start, end) in clauses {
+        let written = cx.index.occurrences.iter().find(|occurrence| {
+            occurrence.span.start_byte == start
+                && occurrence.span.end_byte == end
                 && name_identity::key(language, &occurrence.target.name) == key
-        })
-        .map(|occurrence| occurrence.span.clone())
-        .or_else(|| record.source.name_span.clone())
+        });
+        if let Some(occurrence) = written
+            && !spans.iter().any(|span| span.start_byte == occurrence.span.start_byte)
+        {
+            spans.push(occurrence.span.clone());
+        }
+    }
+    spans
+}
+
+/// The name a relation's target is identified by: the source text at its
+/// recorded terminal name, else (a base without a path, which no
+/// occurrence writes) the last segment of its written text.
+fn terminal_name<'s>(cx: &FileCx<'s>, target: &'s SymbolRef) -> &'s str {
+    target
+        .source_span
+        .as_ref()
+        .and_then(|span| cx.site.source.source().get(span.start_byte as usize..span.end_byte as usize))
+        .unwrap_or_else(|| last_segment(&target.name))
+}
+
+/// The occurrence that writes a relation's target at `span`: the same token,
+/// so its ordinary lookup is the clause's.
+fn written_occurrence<'o>(
+    language: ProgrammingLanguage,
+    span: &TextSpan,
+    looked_up: &str,
+    occurrences: &'o [Occurrence],
+) -> Option<&'o Occurrence> {
+    let key = name_identity::key(language, looked_up);
+    occurrences.iter().find(|occurrence| {
+        occurrence.field_use.is_none()
+            && occurrence.span.start_byte == span.start_byte
+            && name_identity::key(language, &occurrence.target.name) == key
+    })
+}
+
+/// A relation's lookup. A resolver that does not model the clause's form
+/// (Scala, Swift, or a form its relation rule skips) answers with the
+/// binding it proves for the written token, so the site keeps its relation
+/// kind and owner; every other answer, a limit included, is the clause's.
+fn relation_lookup(
+    resolver: &dyn PackageResolver,
+    site: &UseSite<'_>,
+    record: &SymbolRecord,
+    target: &SymbolRef,
+    written: Option<&Occurrence>,
+) -> Lookup {
+    match (resolver.resolve_relation(site, record, target), written) {
+        (Lookup::Limited(ResolutionLimit::UnsupportedForm), Some(occurrence)) => resolver.resolve(site, occurrence),
+        (lookup, _) => lookup,
+    }
 }
 
 /// The file-local tier of a same-named occurrence, or `None` when its file
@@ -897,6 +1014,24 @@ fn qualifies_another(seed: &ReferenceSeed, occurrence: &Occurrence, written: &st
     })
 }
 
+/// Whether `occurrence` is a qualifier of a clause whose terminal name is
+/// proven to bind the seed (the first `Shape` of `extends Shape.Shape`):
+/// only a path (`.`, `::`, `\` and names, comments aside) separates it
+/// from that name. Such a qualifier names the seed's namespace, package or
+/// module, never the seed, so its unproven use is no evidence.
+fn qualifies_proven_clause(cx: &FileCx<'_>, occurrence: &Occurrence, terminals: &[TextSpan]) -> bool {
+    let text = cx.site.source.source();
+    let hash_comments = matches!(cx.index.language, ProgrammingLanguage::Python | ProgrammingLanguage::Php);
+    terminals.iter().any(|terminal| {
+        occurrence.span.end_byte <= terminal.start_byte
+            && text.get(occurrence.span.end_byte as usize..terminal.start_byte as usize).is_some_and(|gap| {
+                let gap = super::resolver::written_path(gap, hash_comments);
+                gap.ends_with(['.', ':', '\\'])
+                    && gap.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.' | ':' | '\\'))
+            })
+    })
+}
+
 fn is_container_kind(kind: SymbolKindV2) -> bool {
     matches!(
         kind,
@@ -911,18 +1046,56 @@ fn is_container_kind(kind: SymbolKindV2) -> bool {
     )
 }
 
-/// The innermost item or member owning a reference, as a dependent owner
-/// and as a seed for a deeper search, and its span; or the ownerless
-/// region's span.
+/// The innermost item or member owning a reference at `span`, as a
+/// dependent owner and as a seed for a deeper search, and its span; or the
+/// ownerless region's span.
+///
+/// An occurrence's owner is a callable with a body; file-level code has
+/// none. There, the reference belongs to the innermost declaration whose
+/// span encloses it (a field's or variant's type, a property annotation, a
+/// constant's initializer, a bodiless signature), never to a module or
+/// namespace, whose body is file-level code; with no such declaration (an
+/// `impl` header) it stays the file's. Other ownerless regions (closures,
+/// initializers whose ownership is unknown) keep their region.
 fn attribute(
     cx: &FileCx<'_>,
     owner: Option<&SymbolRef>,
     owner_span: &TextSpan,
+    span: &TextSpan,
 ) -> (Option<DependentOwner>, Option<ReferenceSeed>, TextSpan) {
-    let Some(record) = owner.and_then(|owner| owner.id.as_ref()).and_then(|id| cx.records.get(id).copied()) else {
-        return (None, None, owner_span.clone());
+    let record = match owner {
+        Some(owner) => owner.id.as_ref().and_then(|id| cx.records.get(id).copied()),
+        None if is_file_region(cx, owner_span) => enclosing_declaration(cx, span),
+        None => None,
     };
-    owned_by(cx, record)
+    match record {
+        Some(record) => owned_by(cx, record),
+        None => (None, None, owner_span.clone()),
+    }
+}
+
+fn within(inner: &TextSpan, outer: &TextSpan) -> bool {
+    inner.start_byte >= outer.start_byte && inner.end_byte <= outer.end_byte
+}
+
+/// Whether `span` is the region of the whole file: it starts the file and
+/// encloses every other region.
+fn is_file_region(cx: &FileCx<'_>, span: &TextSpan) -> bool {
+    span.start_byte == 0 && cx.index.reference_coverage.iter().all(|region| region.span.end_byte <= span.end_byte)
+}
+
+/// The innermost item or member declaration enclosing `span`, modules and
+/// namespaces excepted.
+fn enclosing_declaration<'r>(cx: &FileCx<'r>, span: &TextSpan) -> Option<&'r SymbolRecord> {
+    cx.index
+        .symbols
+        .iter()
+        .filter(|record| {
+            record.scope != SymbolScope::Local
+                && !matches!(record.kind, SymbolKindV2::Module | SymbolKindV2::Namespace)
+                && within(span, &record.source.declaration_span)
+        })
+        .min_by_key(|record| record.source.declaration_span.end_byte - record.source.declaration_span.start_byte)
 }
 
 fn owned_by<'r>(cx: &FileCx<'r>, mut record: &'r SymbolRecord) -> (Option<DependentOwner>, Option<ReferenceSeed>, TextSpan) {
@@ -1029,9 +1202,15 @@ pub(super) fn limits(seed: &ReferenceSeed, current: &Side<'_>) -> Vec<DependentL
 }
 
 /// The package declaration each occurrence of the file at `path` binds to,
-/// where a resolver proves one: by occurrence span.
+/// where a resolver proves one: by occurrence span. A file that parsed with
+/// recovery anywhere proves no target (the incoming search's candidate
+/// rule) and is one of [`Side::damaged`]. Only the file at `path` is
+/// analyzed with occurrences.
 pub(super) fn file_targets(side: &mut Side<'_>, path: &Path) -> Vec<(TextSpan, super::ResolvedTarget)> {
     let Some(file) = side.by_path.get(path).copied() else { return Vec::new() };
+    if side.parsed_with_recovery(path) {
+        return Vec::new();
+    }
     side.analyze_full(&[file]);
     let analysis = side.full.get(path).cloned().expect("analyzed above");
     let Ok(analyzed) = analysis.as_ref() else { return Vec::new() };
@@ -1049,7 +1228,8 @@ pub(super) fn file_targets(side: &mut Side<'_>, path: &Path) -> Vec<(TextSpan, s
         {
             continue;
         }
-        let Lookup::Unique { target, route } = side.trusted(resolver.resolve(&site, occurrence), path, index.language) else { continue };
+        let lookup = side.judged(resolver, path, index.language, |resolver| resolver.resolve(&site, occurrence));
+        let Lookup::Unique { target, route } = lookup else { continue };
         let record = side.models.get(&target.path).and_then(|analysis| analysis.as_ref().as_ref().ok()).and_then(|analyzed| {
             analyzed.index.symbols.iter().find(|record| record.identity.qualified_name == target.qualified_name)
         });

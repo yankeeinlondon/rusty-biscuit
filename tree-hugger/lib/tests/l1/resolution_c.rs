@@ -271,3 +271,24 @@ fn c_field_uses_carry_their_role() {
     ]);
     assert_eq!(field_accesses(&report, "Counter.origin"), ["c->origin@4:36 Read"]);
 }
+
+/// R4-F1.6: the intermediate header keeps its include but parsed with
+/// recovery; the current lookup's "no target" is no proof, and the base
+/// route through it proves nothing either.
+#[test]
+fn c_recovered_intermediate_header_proves_no_dangling_use() {
+    assert_damage_withholds_dangling(
+        || {
+            Repo::committed(&[
+                ("api.h", "static inline int gone(void) { return 1; }\n"),
+                ("mid.h", "#include \"api.h\"\n"),
+                ("main.c", "#include \"mid.h\"\n\nint run(void) {\n    return gone();\n}\n"),
+            ])
+        },
+        "mid.h",
+        "int writing(\n",
+        |repo| repo.remove("api.h"),
+        "gone",
+        &["NameOnly main.c#run — Call gone@4:12 (incomplete_sources)".to_string()],
+    );
+}

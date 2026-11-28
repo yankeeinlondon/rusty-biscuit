@@ -240,3 +240,18 @@ fn php_class_alias_under_another_name_keeps_its_limit() {
         "NameOnly src/Aliased/Run.php#App\\Aliased\\aliased — Call Alias::twice@8:19 (unsupported_form)",
     ]);
 }
+
+/// R4-F1.5: a recovered source of the namespace might declare the removed
+/// function again, on either side.
+#[test]
+fn php_recovered_namespace_source_proves_no_dangling_use() {
+    let run_php = "<?php\nnamespace App\\App;\n\nuse function App\\Util\\double;\n\nfunction run()\n{\n    return double(2);\n}\n";
+    assert_damage_withholds_dangling(
+        || package(&[("src/App/Run.php", run_php), ("src/Util/Extra.php", "<?php\nnamespace App\\Util;\n\nconst EXTRA = 1;\n")]),
+        "src/Util/Extra.php",
+        "\nfunction writing(\n",
+        |repo| repo.edit(HELPER_PATH, "function double($x)\n{\n    return $x + $x;\n}\n\n", ""),
+        "double",
+        &["NameOnly src/App/Run.php#App\\App\\run — Call double@8:12 (incomplete_sources)".to_string()],
+    );
+}

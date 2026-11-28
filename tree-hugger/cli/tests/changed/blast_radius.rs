@@ -427,6 +427,209 @@ fn an_unreadable_forwarder_is_a_file_error_and_no_dangling_proof() {
     );
 }
 
+/// A caller whose base version parsed only with recovery outside any
+/// import proves no dangling use of the function the working tree removed,
+/// though the working tree fixed the caller: its evidence is limited.
+#[test]
+fn a_recovered_base_caller_is_no_dangling_proof() {
+    const CALLER: &str = "import { gone } from './api';\n\nexport function main(): number {\n  return gone();\n}\n";
+    let repo = Repo::committed(&[
+        ("package.json", "{\"name\": \"app\"}\n"),
+        ("src/api.ts", "export function gone(): number {\n  return 1;\n}\n\nexport const kept = 1;\n"),
+        ("src/caller.ts", &format!("{CALLER}function writing(\n")),
+    ]);
+    repo.write("src/api.ts", "export const kept = 1;\n");
+    repo.write("src/caller.ts", CALLER);
+    let report = json_of(&String::from_utf8(repo.hug(&["blast-radius", "--no-cache", "--json"]).stdout).unwrap());
+    let removed = report["changes"].as_array().unwrap().iter().find(|change| change["name"] == "gone").expect("the removal");
+    let caller = &removed["dependents"][0];
+    assert_eq!(
+        (caller["tier"].as_str(), caller["dangling"].as_bool(), caller["evidence"][0]["limit"].as_str()),
+        (Some("name_only"), Some(false), Some("incomplete_sources")),
+        "{removed}"
+    );
+}
+
+/// A base class imported under a local alias is the `extends` relation of
+/// the class whose clause it is, in every output, and the search reaches
+/// that class's users at depth two.
+#[test]
+fn an_aliased_base_clause_is_a_relation_of_its_class_at_depth_two() {
+    let repo = Repo::committed(&[
+        ("package.json", "{\"name\": \"app\"}\n"),
+        ("src/api.ts", "export class Shape {\n  area(): number {\n    return 1;\n  }\n}\n"),
+        ("src/kid.ts", "import { Shape as GeoShape } from './api';\n\nexport class Kid extends GeoShape {}\n"),
+        ("src/build.ts", "import { Kid } from './kid';\n\nexport function build(): Kid {\n  return new Kid();\n}\n"),
+    ]);
+    repo.write("src/api.ts", "/** A shape. */\nexport class Shape {\n  area(): number {\n    return 1;\n  }\n}\n");
+    let report = repo.json(&["blast-radius", "--no-cache", "--json", "--depth", "2", "Shape"]);
+    let shape = report["changes"].as_array().unwrap().iter().find(|change| change["name"] == "Shape").expect("Shape");
+    let dependents: Vec<String> = shape["dependents"]
+        .as_array()
+        .expect("dependents")
+        .iter()
+        .map(|dependent| {
+            let site = &dependent["evidence"][0];
+            format!("{} @{} {} {}", dependent["owner"]["qualified_name"], dependent["distance"], site["kind"], site["written"])
+        })
+        .collect();
+    assert_eq!(dependents, [r#""Kid" @1 "extends" "GeoShape""#, r#""build" @2 "usage" "Kid""#], "{shape}");
+
+    let plain = repo.stdout(&["blast-radius", "--no-cache", "--plain", "--depth", "2", "Shape"]);
+    assert!(plain.contains("src/kid.ts#Kid 3:8 — Extends GeoShape 3:26"), "{plain}");
+    assert!(plain.contains("src/build.ts#build 3:8 (2 steps) — Usage Kid 3:26, Call Kid 4:14"), "{plain}");
+    let lines = repo.stdout(&["blast-radius", "--no-cache", "--jsonl", "--depth", "2", "Shape"]);
+    assert!(lines.contains("\"kind\":\"extends\",\"written\":\"GeoShape\""), "{lines}");
+}
+
+/// A base whose generic constraint also names it: the constraint is a
+/// usage and the relation is at the declared base, the same sites in
+/// `--json`, `--jsonl` and the listing, for the modified base and, once it
+/// is removed, for the dangling one; depth two follows `Kid` alone.
+#[test]
+fn a_constrained_base_is_one_relation_at_its_clause_in_every_projection() {
+    let repo = Repo::committed(&[
+        ("package.json", "{\"name\": \"app\"}\n"),
+        ("src/api.ts", "export class Shape {\n  area(): number {\n    return 1;\n  }\n}\n"),
+        ("src/kid.ts", "import { Shape } from './api';\n\nexport class Kid<T extends Shape> extends Shape {}\n"),
+        ("src/build.ts", "import { Kid } from './kid';\n\nexport function build(): Kid {\n  return new Kid();\n}\n"),
+    ]);
+    repo.write("src/api.ts", "/** A shape. */\nexport class Shape {\n  area(): number {\n    return 1;\n  }\n}\n");
+    let expected = [
+        "@1 src/kid.ts Kid usage 3:28",
+        "@1 src/kid.ts Kid extends 3:43",
+        "@2 src/build.ts build usage 3:26",
+        "@2 src/build.ts build call 4:14",
+    ];
+    let report = repo.json(&["blast-radius", "--no-cache", "--json", "--depth", "2", "Shape"]);
+    let shape = report["changes"].as_array().unwrap().iter().find(|change| change["name"] == "Shape").expect("Shape");
+    assert_eq!(evidence_sites(&shape["dependents"]), expected, "{shape}");
+    let lines = repo.stdout(&["blast-radius", "--no-cache", "--jsonl", "--depth", "2", "Shape"]);
+    let line = lines.lines().map(json_of).find(|line| line["change"]["name"] == "Shape").expect("Shape line");
+    assert_eq!(evidence_sites(&line["change"]["dependents"]), expected, "{lines}");
+    let plain = repo.stdout(&["blast-radius", "--no-cache", "--plain", "--depth", "2", "Shape"]);
+    assert!(plain.contains("src/kid.ts#Kid 3:8 — Usage Shape 3:28, Extends Shape 3:43"), "{plain}");
+
+    repo.write("src/api.ts", "export const unrelated = 1;\n");
+    let report = repo.json(&["blast-radius", "--no-cache", "--json", "Shape"]);
+    let shape = report["changes"].as_array().unwrap().iter().find(|change| change["name"] == "Shape").expect("Shape");
+    assert_eq!(evidence_sites(&shape["dependents"]), ["@1 src/kid.ts Kid usage 3:28", "@1 src/kid.ts Kid extends 3:43"], "{shape}");
+    let lines = repo.stdout(&["blast-radius", "--no-cache", "--jsonl", "Shape"]);
+    let line = lines.lines().map(json_of).find(|line| line["change"]["name"] == "Shape").expect("Shape line");
+    assert_eq!(
+        evidence_sites(&line["change"]["dependents"]),
+        ["@1 src/kid.ts Kid usage 3:28", "@1 src/kid.ts Kid extends 3:43"],
+        "{lines}"
+    );
+    let plain = repo.stdout(&["blast-radius", "--no-cache", "--plain", "Shape"]);
+    assert!(plain.contains("Usage Shape 3:28, Extends Shape 3:43"), "{plain}");
+}
+
+/// Every evidence site of `dependents` as `distance file owner kind line:column`.
+fn evidence_sites(dependents: &Value) -> Vec<String> {
+    let mut sites: Vec<String> = Vec::new();
+    for dependent in dependents.as_array().expect("dependents") {
+        for site in dependent["evidence"].as_array().expect("evidence") {
+            sites.push(format!(
+                "@{} {} {} {} {}:{}",
+                dependent["distance"],
+                dependent["file"].as_str().unwrap_or_default(),
+                dependent["owner"]["qualified_name"].as_str().unwrap_or("-"),
+                site["kind"].as_str().unwrap_or_default(),
+                site["span"]["start"]["line"],
+                site["span"]["start"]["column"],
+            ));
+        }
+    }
+    sites
+}
+
+/// A Rust `impl Shape for Kid` apart from `pub struct Kid;` is one
+/// `implements` at the trait the impl header writes, owned by `Kid`, never
+/// at the names `Kid` or `area`, which do not write it. `--json`,
+/// `--jsonl` and the listing show the same sites, and depth two follows
+/// `Kid` from that site alone.
+#[test]
+fn a_detached_rust_impl_is_one_site_in_every_projection() {
+    let child = "use crate::api::Shape;\n\npub struct Kid;\n\nimpl Shape for Kid {\n    fn area(&self) -> u32 {\n        1\n    }\n}\n";
+    let repo = Repo::committed(&[
+        ("Cargo.toml", CARGO),
+        ("src/lib.rs", "pub mod api;\npub mod build;\npub mod child;\n"),
+        ("src/api.rs", "pub trait Shape {\n    fn area(&self) -> u32;\n}\n"),
+        ("src/child.rs", child),
+        ("src/build.rs", "use crate::child::Kid;\n\npub fn build() -> Kid {\n    Kid\n}\n"),
+    ]);
+    repo.write("src/api.rs", "/// A shape.\npub trait Shape {\n    fn area(&self) -> u32;\n}\n");
+    let expected = [
+        "@1 src/child.rs Kid implements 5:6",
+        "@2 src/build.rs build usage 3:19",
+        "@2 src/build.rs build usage 4:5",
+        "@2 src/child.rs - usage 5:16",
+    ];
+    let report = repo.json(&["blast-radius", "--no-cache", "--json", "--depth", "2", "Shape"]);
+    let shape = report["changes"].as_array().unwrap().iter().find(|change| change["name"] == "Shape").expect("Shape");
+    assert_eq!(evidence_sites(&shape["dependents"]), expected, "{shape}");
+    let lines = repo.stdout(&["blast-radius", "--no-cache", "--jsonl", "--depth", "2", "Shape"]);
+    let line = lines.lines().map(json_of).find(|line| line["change"]["name"] == "Shape").expect("Shape line");
+    assert_eq!(evidence_sites(&line["change"]["dependents"]), expected, "{lines}");
+    let plain = repo.stdout(&["blast-radius", "--no-cache", "--plain", "--depth", "2", "Shape"]);
+    let rows: Vec<&str> = plain.lines().filter(|row| row.starts_with("      - ")).collect();
+    assert_eq!(rows, [
+        "      - src/child.rs#Kid 3:1 — Implements Shape 5:6",
+        "      - src/build.rs#build 3:1 (2 steps) — Usage Kid 3:19, Usage Kid 4:5",
+        "      - src/child.rs code without a declaration owner [1:1–10:1] (2 steps) — Usage Kid 5:16",
+    ], "{plain}");
+}
+
+/// A type written in a tuple struct's field list is `Held`'s code, not
+/// file-level code, so `--depth 2` goes on to the users of `Held`.
+#[test]
+fn a_field_type_is_owned_by_its_struct_and_reaches_its_users_at_depth_two() {
+    let repo = Repo::committed(&[
+        ("Cargo.toml", CARGO),
+        ("src/lib.rs", "pub mod api;\npub mod build;\npub mod holder;\n"),
+        ("src/api.rs", "pub trait Shape {\n    fn area(&self) -> u32;\n}\n"),
+        ("src/holder.rs", "use crate::api::Shape;\n\npub struct Held(pub Box<dyn Shape>);\n"),
+        ("src/build.rs", "use crate::holder::Held;\n\npub fn keep(held: Held) -> Held {\n    held\n}\n"),
+    ]);
+    repo.write("src/api.rs", "/// A shape.\npub trait Shape {\n    fn area(&self) -> u32;\n}\n");
+    let report = repo.json(&["blast-radius", "--no-cache", "--json", "--depth", "2", "Shape"]);
+    let shape = report["changes"].as_array().unwrap().iter().find(|change| change["name"] == "Shape").expect("Shape");
+    assert_eq!(
+        evidence_sites(&shape["dependents"]),
+        ["@1 src/holder.rs Held usage 3:29", "@2 src/build.rs keep usage 3:19", "@2 src/build.rs keep usage 3:28"],
+        "{shape}"
+    );
+    let plain = repo.stdout(&["blast-radius", "--no-cache", "--plain", "--depth", "2", "Shape"]);
+    let rows: Vec<&str> = plain.lines().filter(|row| row.starts_with("      - ")).collect();
+    assert_eq!(rows, [
+        "      - src/holder.rs#Held 3:1 — Usage Shape 3:29",
+        "      - src/build.rs#keep 3:1 (2 steps) — Usage Held 3:19, Usage Held 3:28",
+    ], "{plain}");
+}
+
+/// `impl Shape for crate::holder::Kid` with two members, in a file that
+/// declares no `Kid`: the trait the header writes is one `implements` site,
+/// code without a declaration owner, never a member's.
+#[test]
+fn a_member_only_rust_impl_is_one_ownerless_implements_site() {
+    let shapes = "use crate::api::Shape;\n\nimpl Shape for crate::holder::Kid {\n    fn area(&self) -> u32 {\n        1\n    }\n    fn side(&self) -> u32 {\n        2\n    }\n}\n";
+    let repo = Repo::committed(&[
+        ("Cargo.toml", CARGO),
+        ("src/lib.rs", "pub mod api;\npub mod holder;\npub mod shapes;\n"),
+        ("src/api.rs", "pub trait Shape {\n    fn area(&self) -> u32;\n}\n"),
+        ("src/holder.rs", "pub struct Kid;\n"),
+        ("src/shapes.rs", shapes),
+    ]);
+    repo.write("src/api.rs", "/// A shape.\npub trait Shape {\n    fn area(&self) -> u32;\n}\n");
+    let report = repo.json(&["blast-radius", "--no-cache", "--json", "--depth", "2", "Shape"]);
+    let shape = report["changes"].as_array().unwrap().iter().find(|change| change["name"] == "Shape").expect("Shape");
+    assert_eq!(evidence_sites(&shape["dependents"]), ["@1 src/shapes.rs - implements 3:6"], "{shape}");
+    let plain = repo.stdout(&["blast-radius", "--no-cache", "--plain", "Shape"]);
+    let rows: Vec<&str> = plain.lines().filter(|row| row.starts_with("      - ")).collect();
+    assert_eq!(rows, ["      - src/shapes.rs code without a declaration owner [1:1–11:1] — Implements Shape 3:6"], "{plain}");
+}
+
 /// Package configuration the resolver cannot use is reported once, located,
 /// and the uses that depend on it stay name-only with `unsupported_config`;
 /// a relative import in the same file is still proven.
@@ -1008,19 +1211,11 @@ fn fallback_lines(output: &std::process::Output) -> Vec<String> {
 /// A database that opens and then fails every lookup: each output mode
 /// reports the fallback once under `--verbose` and not otherwise, with the
 /// uncached stdout and exit status.
-#[test]
-fn an_unusable_database_is_reported_once_under_verbose_in_every_mode() {
+fn assert_unusable_database_is_reported_once_under_verbose(mode: &[&'static str]) {
     let repo = parse_package();
     edit_signature(&repo);
     std::fs::write(crate::db_in(repo.temp.path()), "not a database").unwrap();
-    let modes: [&[&str]; 5] = [
-        &["--json"],
-        &["--jsonl"],
-        &["--count"],
-        &["--no-dependents", "--plain"],
-        &["--plain"],
-    ];
-    for mode in modes {
+    {
         let args = |extra: &[&'static str]| [&["blast-radius"][..], mode, extra].concat();
         let uncached = repo.hug(&args(&["--no-cache", "--verbose"]));
         assert!(uncached.status.success(), "{mode:?}");
@@ -1039,6 +1234,20 @@ fn an_unusable_database_is_reported_once_under_verbose_in_every_mode() {
         }
     }
 }
+
+// One test per output mode so nextest spreads the spawns across cores.
+#[test]
+fn an_unusable_database_is_reported_once_under_verbose_in_json() { assert_unusable_database_is_reported_once_under_verbose(&["--json"]); }
+#[test]
+fn an_unusable_database_is_reported_once_under_verbose_in_jsonl() { assert_unusable_database_is_reported_once_under_verbose(&["--jsonl"]); }
+#[test]
+fn an_unusable_database_is_reported_once_under_verbose_in_count() { assert_unusable_database_is_reported_once_under_verbose(&["--count"]); }
+#[test]
+fn an_unusable_database_is_reported_once_under_verbose_without_dependents() {
+    assert_unusable_database_is_reported_once_under_verbose(&["--no-dependents", "--plain"]);
+}
+#[test]
+fn an_unusable_database_is_reported_once_under_verbose_in_plain() { assert_unusable_database_is_reported_once_under_verbose(&["--plain"]); }
 
 /// Every cause the store refuses keeps its own reason in the fallback line.
 #[test]
@@ -1137,9 +1346,10 @@ type DependentRow<'a> = (&'a str, &'a str, Vec<(&'a str, &'a str)>);
 /// `established` dependent with the call as evidence, in every language
 /// whose resolver proves the receiver, and `hug refs --callers` lists the
 /// same call as its one resolved row.
-#[test]
-fn a_same_file_typed_method_caller_is_established() {
-    for TypedCall { language, files, file, edit: (before, after), method, written } in TYPED_CALLS {
+fn assert_same_file_typed_method_caller_is_established(language: &str) {
+    let rows: Vec<&TypedCall> = TYPED_CALLS.iter().filter(|call| call.language == language).collect();
+    assert_eq!(rows.len(), 1, "one `TYPED_CALLS` row for {language}");
+    for TypedCall { language, files, file, edit: (before, after), method, written } in rows {
         let repo = Repo::committed(files);
         let source = files.iter().find(|(path, _)| path == file).expect("source").1;
         repo.write(file, &source.replacen(before, after, 1));
@@ -1171,6 +1381,24 @@ fn a_same_file_typed_method_caller_is_established() {
         assert_eq!(resolved[0]["written"], *written, "{language}: {callers}");
         assert_eq!(callers["files"][0]["name_only_suggestions"], serde_json::json!([]), "{language}: {callers}");
     }
+}
+
+// One test per `TYPED_CALLS` row so nextest spreads the repositories and
+// spawns across cores; the guard keeps a new row from going untested.
+#[test]
+fn a_same_file_typed_method_caller_is_established_rust() { assert_same_file_typed_method_caller_is_established("rust"); }
+#[test]
+fn a_same_file_typed_method_caller_is_established_go() { assert_same_file_typed_method_caller_is_established("go"); }
+#[test]
+fn a_same_file_typed_method_caller_is_established_python() { assert_same_file_typed_method_caller_is_established("python"); }
+#[test]
+fn a_same_file_typed_method_caller_is_established_typescript() { assert_same_file_typed_method_caller_is_established("typescript"); }
+#[test]
+fn a_same_file_typed_method_caller_is_established_cpp() { assert_same_file_typed_method_caller_is_established("cpp"); }
+#[test]
+fn every_typed_call_row_has_its_own_test() {
+    let languages: Vec<&str> = TYPED_CALLS.iter().map(|call| call.language).collect();
+    assert_eq!(languages, ["rust", "go", "python", "typescript", "cpp"]);
 }
 
 const GEO_MANIFEST: &str =

@@ -116,6 +116,7 @@ fn test_in_process_cache_symbol_index_hit_miss() {
             reference_coverage: Vec::new(),
             reexports: None,
             comparison: None,
+            parsed_with_recovery: false,
         },
     );
 

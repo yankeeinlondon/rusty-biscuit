@@ -133,6 +133,9 @@ pub(super) struct ImplFacts {
     pub self_path: Option<Vec<String>>,
     /// The implemented trait's path without generic arguments.
     pub trait_path: Option<Vec<String>>,
+    /// The terminal name of the trait as written in the impl header
+    /// (`Shape` in `geo::Shape<u8>`): where the impl's relation is written.
+    pub trait_span: Option<(u32, u32)>,
     pub span: (u32, u32),
     pub members: Vec<Member>,
     pub cfg: bool,
@@ -277,6 +280,10 @@ fn module_items(list: Node<'_>, at: usize, source: &str, facts: &mut FileFacts) 
                 facts.modules[at].impls.push(ImplFacts {
                     self_path: segments("type"),
                     trait_path: segments("trait"),
+                    trait_span: node
+                        .child_by_field_name("trait")
+                        .and_then(crate::file::extract::relations::terminal_name)
+                        .map(|name| (name.start_byte() as u32, name.end_byte() as u32)),
                     span: (node.start_byte() as u32, node.end_byte() as u32),
                     members: node.child_by_field_name("body").map(|body| assoc_members(body, source)).unwrap_or_default(),
                     cfg,

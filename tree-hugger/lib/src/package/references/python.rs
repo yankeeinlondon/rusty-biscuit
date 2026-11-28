@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use facts::{AllNames, Binding, BindingKind, Facts, Import, ImportForm, Receiver, ScopeKind, Written, dotted};
 
-use super::resolver::{Lookup, PackageResolver, ResolutionLimit, ResolverContext, RouteKind, RouteStep, Target, UseSite};
+use super::resolver::{self, Lookup, PackageResolver, ResolutionLimit, ResolverContext, RouteKind, RouteStep, Target, UseSite};
 use crate::file::source_file::SourceFile;
 use crate::shared::{FileSymbolIndex, Occurrence, SymbolKindV2, SymbolRecord, SymbolRef, SymbolScope};
 
@@ -173,7 +173,10 @@ impl PackageResolver for PythonResolver {
     }
 
     fn resolve_relation(&self, site: &UseSite<'_>, record: &SymbolRecord, target: &SymbolRef) -> Lookup {
-        let written = target.qualified_name.as_deref().unwrap_or(&target.name);
+        // The base's path as written, comments, whitespace and a
+        // subscript aside (`Shape` for `Shape[int]`).
+        let written = super::resolver::written_path(target.qualified_name.as_deref().unwrap_or(&target.name), true);
+        let written = written.split('[').next().unwrap_or_default();
         let name = written.rsplit('.').next().unwrap_or(written).to_string();
         // A class header is evaluated in the scope around the class.
         self.lookup(site, record.source.declaration_span.start_byte as usize, written, &name)
@@ -209,6 +212,10 @@ impl PackageResolver for PythonResolver {
             }
         }
         names.into_iter().collect()
+    }
+
+    fn records_consulted(&self) -> bool {
+        true
     }
 }
 
@@ -261,6 +268,7 @@ impl Walk<'_> {
     }
 
     fn facts(&self, path: &Path) -> Res<Arc<Facts>> {
+        resolver::consult(path);
         if let Some((site, facts)) = &self.site
             && site.path == path
         {
@@ -270,6 +278,7 @@ impl Walk<'_> {
     }
 
     fn kinds(&self, path: &Path, qualified: &str) -> Vec<SymbolKindV2> {
+        resolver::consult(path);
         if let Some((site, _)) = &self.site
             && site.path == path
         {

@@ -28,7 +28,12 @@ pub(crate) struct WrittenBase {
     pub(crate) text: String,
     /// Its path, when the expression is a name.
     pub(crate) path: Option<BasePath>,
-    /// Swift evidence distinguishing header bases from extension additions.
+    /// Where the base is written: the span of its path's terminal name
+    /// (`Shape` in `geo.Shape<T>`, in `Shape.Shape` and in
+    /// `Geo /* c */ . Shape`), so the package search anchors and identifies
+    /// the relation by that token alone; a Swift base without a path keeps
+    /// its whole expression, which distinguishes header bases from extension
+    /// additions. `None` for another base without a path.
     pub(crate) source_span: Option<TextSpan>,
     /// Restores written order when independently classified lists are merged.
     pub(crate) start_byte: usize,
@@ -111,13 +116,47 @@ pub(crate) fn declared_bases(name: Node<'_>, language: ProgrammingLanguage, sour
 /// A base whose text is `node`'s source text.
 pub(crate) fn written_base(node: Node<'_>, language: ProgrammingLanguage, source: &str) -> Option<WrittenBase> {
     let text = node.utf8_text(source.as_bytes()).ok()?.trim();
+    let path = base_path(node, language, source);
+    let source_span = match &path {
+        Some(_) => terminal_name(node).map(text_span_for_node),
+        None => (language == ProgrammingLanguage::Swift).then(|| text_span_for_node(node)),
+    };
     (!text.is_empty()).then(|| WrittenBase {
         text: text.to_string(),
-        path: base_path(node, language, source),
-        source_span: (language == ProgrammingLanguage::Swift).then(|| text_span_for_node(node)),
+        path,
+        source_span,
         start_byte: node.start_byte(),
         builtin_spelling: false,
     })
+}
+
+/// The leaf naming the last segment of a written path: the node whose text
+/// [`collect_segments`] pushes last (`Shape` in `geo::Shape<u8>`, in
+/// `\Shape\Shape` and in `Shape.Shape[int]`). Walks the same node kinds.
+pub(crate) fn terminal_name(node: Node<'_>) -> Option<Node<'_>> {
+    match node.kind() {
+        "identifier" | "simple_identifier" | "type_identifier" | "name" | "property_identifier" | "namespace_identifier"
+        | "package_identifier" | "crate" | "self" | "super" => Some(node),
+        "generic_type" | "generic_name" | "template_type" | "subscript" => terminal_name(
+            node.child_by_field_name("type")
+                .or_else(|| node.child_by_field_name("name"))
+                .or_else(|| node.child_by_field_name("value"))
+                .or_else(|| node.named_child(0))?,
+        ),
+        "scoped_type_identifier" | "scoped_identifier" | "member_expression" | "nested_type_identifier"
+        | "qualified_name" | "alias_qualified_name" | "namespace_name" | "qualified_identifier" | "attribute"
+        | "qualified_type" | "user_type" | "stable_type_identifier" | "stable_identifier" | "nested_identifier" => {
+            let mut cursor = node.walk();
+            let children: Vec<Node<'_>> = node
+                .named_children(&mut cursor)
+                .filter(|child| {
+                    !matches!(child.kind(), "type_arguments" | "type_argument_list" | "template_argument_list" | "comment")
+                })
+                .collect();
+            children.into_iter().next_back().and_then(terminal_name)
+        }
+        _ => None,
+    }
 }
 
 /// The path of a written type or name expression, generic arguments
@@ -501,10 +540,12 @@ fn extends_clause_bases(clause: Node<'_>, language: ProgrammingLanguage, source:
 
 fn base_spanning(value: Node<'_>, end: usize, language: ProgrammingLanguage, source: &str) -> Option<WrittenBase> {
     let text = source.get(value.start_byte()..end)?.trim();
+    let path = base_path(value, language, source);
+    let source_span = path.as_ref().and_then(|_| terminal_name(value)).map(text_span_for_node);
     (!text.is_empty()).then(|| WrittenBase {
         text: text.to_string(),
-        path: base_path(value, language, source),
-        source_span: None,
+        path,
+        source_span,
         start_byte: value.start_byte(),
         builtin_spelling: false,
     })
