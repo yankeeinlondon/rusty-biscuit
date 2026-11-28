@@ -25,7 +25,7 @@ use crate::contracts::{
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, gate_input_identity};
 use crate::keys::{CellKey, InputDescriptor, Keys, RepositoryContext, Scope, branch_digest};
-use crate::qualification::{Plan, input_descriptors};
+use crate::qualification::{Plan, input_descriptors, maintenance_gate_identity};
 use crate::retention::scan::list_all;
 use crate::storage::append::{AppendReceipt, BlobSource, append_record};
 use crate::retention::reverify_plan;
@@ -575,8 +575,8 @@ struct Promoter<'a> {
     keys: &'a Keys,
     context: &'a RepositoryContext,
     request: &'a PromotionRequest,
-    /// Gate-input identities computed this promotion, by head, package, gate.
-    identities: HashMap<(String, String, String), InputIdentity>,
+    /// Gate-input identities computed this promotion, by head and cell.
+    identities: HashMap<(String, CellKey), InputIdentity>,
 }
 
 impl Promoter<'_> {
@@ -807,7 +807,9 @@ impl Promoter<'_> {
     /// Whether an original group observed at `head` (root tree `tree`) was
     /// tested against the inputs `inputs` names at the promoted head. An
     /// identity is recomputed at the original head with the promoted plan's
-    /// closure; the stored key is never taken as that comparison.
+    /// cell: a maintenance-bearing cell's [`maintenance_gate_identity`],
+    /// otherwise its closure's; the stored key is never taken as that
+    /// comparison.
     async fn compare(
         &mut self,
         inputs: &InputDescriptor,
@@ -821,15 +823,26 @@ impl Promoter<'_> {
                 Ok(matches(expected.0 == tree))
             }
             InputDescriptor::Identity(expected) => {
-                let Some(paths) = self.request.plan().input_paths(&cell.package, &cell.gate) else {
+                let plan = self.request.plan();
+                let maintenance = plan.cell(cell).filter(|planned| planned.maintenance_bearing());
+                let paths = plan.input_paths(&cell.package, &cell.gate);
+                if maintenance.is_none() && paths.is_none() {
                     return Ok(ContextOutcome::InputsUnproved);
-                };
-                let cache = (head.to_owned(), cell.package.clone(), cell.gate.clone());
+                }
+                // A maintenance identity binds the environment, so the cache
+                // is keyed by it too.
+                let cache = (head.to_owned(), cell.clone());
                 let identity = match self.identities.get(&cache) {
                     Some(identity) => identity.clone(),
                     None => {
-                        let identity =
-                            gate_input_identity(self.git, &ObjectId(head.to_owned()), &paths, Some(&cell.gate)).await?;
+                        let original = ObjectId(head.to_owned());
+                        let identity = match (maintenance, paths) {
+                            (Some(planned), _) => maintenance_gate_identity(self.git, plan, planned, &original)
+                                .await?
+                                .expect("a maintenance-bearing cell has a maintenance identity"),
+                            (None, Some(paths)) => gate_input_identity(self.git, &original, &paths, Some(&cell.gate)).await?,
+                            (None, None) => unreachable!("refused above"),
+                        };
                         self.identities.insert(cache, identity.clone());
                         identity
                     }

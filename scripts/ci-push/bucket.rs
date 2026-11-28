@@ -6,7 +6,8 @@
 //! current-thread runtime that lives for one push. The authority decides
 //! which path every later step takes (`evidence-client/docs/cutover.md`):
 //! `notes` keeps the Python Git-note helpers, `paused` reuses and uploads
-//! nothing, and `r2` uses only the library. Under `r2` the activation
+//! nothing, and `r2` uses only the library. Validation receipts are recorded
+//! through the library under every authority. Under `r2` the activation
 //! (`evidence-client/docs/cutover.md#activate-the-attempt-proof-generations`)
 //! selects the generations written, or refuses credit and new writes.
 
@@ -19,6 +20,8 @@ use evidence_client::pending::{PendingBundle, PendingStore};
 use evidence_client::recording::NativeFiles;
 use evidence_client::keys::CellKey;
 use evidence_client::recording::capture::{self, ActualBuild, FinishRequest, Finished, LocalCommand, Session};
+use evidence_client::recording::staged::{self, ReceiptContext, ReceiptHost};
+use evidence_client::canonical::canonical;
 use evidence_client::{
     EvidenceError, GitObjects, ObjectStore, RepositoryContext, VerificationRequest, VerificationResult,
 };
@@ -114,6 +117,18 @@ impl Bucket {
         let inspector = session.checkout_inspector();
         self.runtime()?
             .block_on(capture::finish(request, inspector, git.as_ref(), &NativeFiles, &pending))
+    }
+
+    /// The version-2 validation receipt of the reports staged under `stage`
+    /// (`recording::staged::record_cells`, what `evidence-client
+    /// record-cells` records), bound to `context` and naming `host`, as the
+    /// canonical bytes and a newline.
+    pub(super) fn hook_receipt(
+        &mut self, session: &mut dyn PushSession, context: &ReceiptContext<'_>, host: &ReceiptHost, stage: &Path,
+    ) -> Result<Vec<u8>, EvidenceError> {
+        let git = self.git(session)?;
+        let receipt = self.runtime()?.block_on(staged::record_cells(git.as_ref(), context, host, stage, None))?;
+        Ok(format!("{}\n", canonical(&receipt)).into_bytes())
     }
 
     /// The command observation of a lint or check the gates ran in

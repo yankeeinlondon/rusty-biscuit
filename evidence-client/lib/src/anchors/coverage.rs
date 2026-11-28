@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::client::EvidenceClient;
 use crate::contracts::ContractCell;
+use crate::plan_contract::coverage::proven_components;
 use crate::error::EvidenceError;
 use crate::git_inputs::ObjectId;
 use crate::keys::{CellKey, Scope};
@@ -53,19 +54,23 @@ pub fn coverage_delta(
     selected: &BTreeSet<CellRef>,
     blocked: &BTreeMap<CellRef, String>,
 ) -> CoverageDelta {
-    let held: BTreeMap<CellRef, &str> = covered
-        .into_iter()
-        .flatten()
-        .map(|cell| (CellRef::new(&cell.package, &cell.gate), cell.contract.as_str()))
-        .collect();
+    let held: BTreeMap<CellRef, &ContractCell> =
+        covered.into_iter().flatten().map(|cell| (CellRef::new(&cell.package, &cell.gate), cell)).collect();
     let mut delta = CoverageDelta::default();
-    let need: BTreeMap<CellRef, &str> =
-        required.iter().map(|cell| (CellRef::new(&cell.package, &cell.gate), cell.contract.as_str())).collect();
+    let need: BTreeMap<CellRef, &ContractCell> =
+        required.iter().map(|cell| (CellRef::new(&cell.package, &cell.gate), cell)).collect();
     for (cell, contract) in need {
         if selected.contains(&cell) {
             continue;
         }
-        if held.get(&cell) != Some(&contract) {
+        // A component-bearing cell is covered only when every component is.
+        let proven = held.get(&cell).is_some_and(|held| match &contract.components {
+            None => held.contract == contract.contract,
+            Some(required) => {
+                proven_components(&held.contract, held.components.as_ref(), required).len() == required.len()
+            }
+        });
+        if !proven {
             delta.policy_delta.push(cell);
         } else if let Some(reason) = blocked.get(&cell) {
             delta.reopened.push((cell, reason.clone()));

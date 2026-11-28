@@ -13,9 +13,9 @@ use crate::contracts::{CONTROL_DOCUMENT_LIMIT, Document, MEMBER_LIMIT, PROOF_GEN
 use crate::error::EvidenceError;
 use crate::git_inputs::{CommitFields, GitObjects, GixObjects, ObjectId, ObjectKind, RawTreeEntry};
 use crate::hosted::{ARCHIVE_LIMIT, MEMBER_COUNT_LIMIT};
-use crate::keys::CellKey;
 use crate::pending::{MemberRef, PendingBundle, SourceContext};
 use crate::plan_contract::transport::SelectionClaim;
+use crate::recording::public_staging::PublicListings;
 
 pub use manifest::{FIRST_SUBMISSION_GENERATION, InboxCell, InboxManifest, InboxSelection, PROOF_SUBMISSION_GENERATION, REF_PREFIX};
 pub(crate) use payload::safe_metadata as public_metadata;
@@ -207,7 +207,7 @@ async fn collect_tree(
 
 /// Stage the safe, previously recorded bytes of the bundle in Git objects.
 pub async fn prepare(git: &GixObjects, bundle: &PendingBundle) -> Result<ValidatedSubmission, EvidenceError> {
-    prepare_with_listings(git, bundle, &BTreeMap::new()).await
+    prepare_with_listings(git, bundle, &PublicListings::default()).await
 }
 
 /// Stage a pending bundle with explicit selected listings for hook cells.
@@ -216,14 +216,16 @@ pub async fn prepare(git: &GixObjects, bundle: &PendingBundle) -> Result<Validat
 ///
 /// The submission is version 1 unless a staged record is a version-2 cell
 /// record; it is then version 2 with the union of the records' attempt
-/// proofs, whose bytes travel as attachments.
+/// proofs, whose bytes travel as attachments, and those proofs cite each
+/// case listing. A version-1 submission has no proof to cite one, so each
+/// cell with a supplied case listing names it in its manifest cell.
 ///
 /// # Errors
 ///
 /// As [`prepare_members`]; an `Integrity` error when two records hold
 /// different proofs of one observation.
 pub async fn prepare_with_listings(
-    git: &GixObjects, bundle: &PendingBundle, listings: &BTreeMap<CellKey, Vec<u8>>,
+    git: &GixObjects, bundle: &PendingBundle, listings: &PublicListings,
 ) -> Result<ValidatedSubmission, EvidenceError> {
     let pending = bundle.manifest();
     let mut collections = BTreeMap::from([(pending.collection.clone(), None)]);
@@ -232,8 +234,8 @@ pub async fn prepare_with_listings(
     let mut attempt_proofs: Option<BTreeMap<_, _>> = None;
     let mut collection_bytes = pending.collection.bytes;
     for target in &pending.targets {
-        let listing = listings.get(&target.cell).map(|bytes| MemberRef::of(bytes));
-        if let Some((reference, bytes)) = listing.as_ref().zip(listings.get(&target.cell)) {
+        let listing = listings.selected.get(&target.cell).map(|bytes| MemberRef::of(bytes));
+        if let Some((reference, bytes)) = listing.as_ref().zip(listings.selected.get(&target.cell)) {
             attachments.insert(reference.clone(), Some(bytes.as_slice()));
         }
         let record = bundle.record(target)?;
@@ -264,7 +266,16 @@ pub async fn prepare_with_listings(
                 attachments.entry(member).or_insert(None);
             }
         }
-        cells.push(InboxCell { cell: target.cell.clone(), inputs: target.inputs.clone(), expected_listing: listing });
+        cells.push(InboxCell { cell: target.cell.clone(), inputs: target.inputs.clone(), expected_listing: listing, case_listing: None });
+    }
+    if attempt_proofs.is_none() {
+        for cell in &mut cells {
+            if let Some(bytes) = listings.cases.get(&cell.cell) {
+                let reference = MemberRef::of(bytes);
+                attachments.insert(reference.clone(), Some(bytes.as_slice()));
+                cell.case_listing = Some(reference);
+            }
+        }
     }
     let environment = cells.first().ok_or_else(|| invalid("a submission must have planned cells"))?.cell.environment.clone();
     cells.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));

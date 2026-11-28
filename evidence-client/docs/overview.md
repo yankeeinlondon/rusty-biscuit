@@ -80,10 +80,10 @@ must also show it ran the way the plan requires: a clean, isolated checkout,
 the environment's OS, architecture, and build settings, and a native run or
 a verified archive as the environment admits. The plan's policy then
 applies: a check that compiles unchanged dependents always runs; in a
-version 11 plan a lint or check is skipped through its own proven command
-run, and any other check also through its package's native L1; in a version
-10 plan lint and a cell running companion suites always run, and a check is
-skipped only through its passing L1. Finally every version read is checked
+version 11 or 13 plan a lint or check is skipped through its own proven
+command run, and any other check also through its package's native L1; in a
+version 10 or 12 plan lint and a cell running an ordinary companion suite
+always run, and a check is skipped only through its passing L1. Finally every version read is checked
 again, and the evaluation reruns if evidence changed while it was read.
 
 ```mermaid
@@ -129,8 +129,8 @@ Commands whose callers already depend on other codes, such as
 
 `evidence_client::contracts` lists every document generation the client
 accepts. The existing ones (collection 3, receipt 2 with legacy receipt 1,
-scope receipt 1 (retired: advertised as history, read by no command), certification 1, expected listing 2, completion 1, resolved
-plan 10 and 11 with historical 7, 8, and 9 still read, results 5) are owned by `scripts/ci/schema.py`
+scope receipt 1 (retired: advertised as history, read by no command), certification 2 with 1 still read, expected listing 2, completion 1, resolved
+plan 10 through 13 with historical 7, 8, and 9 still read, results 5) are owned by `scripts/ci/schema.py`
 and `scripts/ci-rollup.rs`, and the `l1` suite fails if the tables disagree.
 The documents introduced for R2 storage started at version 1; the
 attempt-proof generations moved the cell record, the inbox submission, and

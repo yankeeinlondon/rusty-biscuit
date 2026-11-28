@@ -12,6 +12,14 @@
 //! `attempt-proof-member` attachment of the same observation, so blob
 //! retention, release pinning, and availability work as for any other
 //! reference. Field rules are in `evidence-client/docs/contracts.md`.
+//!
+//! A proof is either Rust-bearing or toolchain-free. A Rust-bearing proof
+//! records the compiler (`tools.rust`), the target (`platform.target`), and
+//! the build settings (`build`). A toolchain-free proof records none of the
+//! three: the attempt built and ran no Rust, as when a companion-only cell's
+//! Bash suites are its whole work. Which one a cell needs is the plan's
+//! decision, never the proof's: the verifier admits a toolchain-free proof
+//! only for a companion-only cell (`qualification::execution`).
 
 use crate::canonical::{Json, Object, Problem, child_pointer};
 use crate::keys::CellKey;
@@ -181,7 +189,9 @@ pub struct Platform {
     /// Only `linux` can be WSL2.
     pub wsl2: bool,
     pub architecture: String,
-    pub target: String,
+    /// The target triple of the binaries that ran; `None` exactly on a
+    /// toolchain-free proof.
+    pub target: Option<String>,
 }
 
 /// A tool other than the Rust toolchain and nextest.
@@ -193,7 +203,8 @@ pub struct ToolVersion {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tools {
-    pub rust: String,
+    /// The compiler release; `None` exactly on a toolchain-free proof.
+    pub rust: Option<String>,
     /// Required on a test proof; absent when the attempt ran no nextest.
     pub nextest: Option<String>,
     /// Sorted by name, unique, never `rust` or `nextest`.
@@ -242,9 +253,19 @@ pub struct ExecutionProof {
     pub mode: ExecutionMode,
     pub platform: Platform,
     pub tools: Tools,
-    pub build: BuildSettings,
+    /// `None` exactly on a toolchain-free proof.
+    pub build: Option<BuildSettings>,
     /// Present exactly in [`ExecutionMode::Archive`].
     pub archive: Option<ArchiveProof>,
+}
+
+impl ExecutionProof {
+    /// Whether the proof records no compiler, target, or build: the attempt
+    /// built and ran no Rust. [`AttemptProof::problems`] refuses a proof
+    /// that records only some of the three.
+    pub fn toolchain_free(&self) -> bool {
+        self.tools.rust.is_none() && self.platform.target.is_none() && self.build.is_none()
+    }
 }
 
 /// What the attempt was asked to run.
@@ -339,15 +360,29 @@ impl AttemptProof {
             push(&["execution", "platform", "wsl2"], "is true only on linux");
         }
         let identities = [
-            (&["execution", "platform", "architecture"][..], &platform.architecture),
-            (&["execution", "platform", "target"], &platform.target),
-            (&["execution", "tools", "rust"], &execution.tools.rust),
-            (&["execution", "build", "profile"], &execution.build.profile),
-            (&["execution", "build", "linker"], &execution.build.linker),
+            (&["execution", "platform", "architecture"][..], Some(&platform.architecture)),
+            (&["execution", "platform", "target"], platform.target.as_ref()),
+            (&["execution", "tools", "rust"], execution.tools.rust.as_ref()),
+            (&["execution", "build", "profile"], execution.build.as_ref().map(|build| &build.profile)),
+            (&["execution", "build", "linker"], execution.build.as_ref().map(|build| &build.linker)),
         ];
         for (path, value) in identities {
-            if value.is_empty() {
+            if value.is_some_and(String::is_empty) {
                 push(path, "must be a non-empty string");
+            }
+        }
+        let recorded = [platform.target.is_some(), execution.tools.rust.is_some(), execution.build.is_some()];
+        if recorded.contains(&true) && recorded.contains(&false) {
+            push(
+                &["execution"],
+                "records platform.target, tools.rust, and build together or not at all: a toolchain-free attempt has none of them",
+            );
+        } else if execution.toolchain_free() {
+            if execution.mode != ExecutionMode::Native {
+                push(&["execution", "mode"], "is native on a toolchain-free proof: an attempt that built nothing consumed no archive");
+            }
+            if execution.tools.nextest.is_some() {
+                push(&["execution", "tools", "nextest"], "is absent on a toolchain-free proof: it ran no nextest");
             }
         }
         if execution.tools.nextest.as_deref() == Some("") {
@@ -364,12 +399,13 @@ impl AttemptProof {
                 "must be sorted by name without duplicates, name and version every tool, and leave rust and nextest to their own fields",
             );
         }
-        let build = &execution.build;
-        if !strictly_sorted(&build.features) || build.flags.iter().any(String::is_empty) {
-            push(&["execution", "build"], "needs sorted, unique features and non-empty flags");
-        }
-        if !super::original::is_sha256(&build.config_sha256) {
-            push(&["execution", "build", "config_sha256"], "must be a SHA-256 digest");
+        if let Some(build) = &execution.build {
+            if !strictly_sorted(&build.features) || build.flags.iter().any(String::is_empty) {
+                push(&["execution", "build"], "needs sorted, unique features and non-empty flags");
+            }
+            if !super::original::is_sha256(&build.config_sha256) {
+                push(&["execution", "build", "config_sha256"], "must be a SHA-256 digest");
+            }
         }
         match (execution.mode, &execution.archive) {
             (ExecutionMode::Archive, None) => problems.push(problem(
@@ -603,7 +639,7 @@ fn read_execution(value: &Json, pointer: &str) -> Result<ExecutionProof, Vec<Pro
                 let os = fields.required("os", one_of(OPERATING_SYSTEMS));
                 let wsl2 = fields.required("wsl2", boolean);
                 let architecture = fields.required("architecture", string);
-                let target = fields.required("target", string);
+                let target = fields.optional("target", string);
                 Some(Platform {
                     os: os?,
                     wsl2: wsl2?,
@@ -614,7 +650,7 @@ fn read_execution(value: &Json, pointer: &str) -> Result<ExecutionProof, Vec<Pro
         });
         let tools = fields.required("tools", |value, pointer| {
             nested(value, pointer, "tools", |fields| {
-                let rust = fields.required("rust", string);
+                let rust = fields.optional("rust", string);
                 let nextest = fields.optional("nextest", string);
                 let others = fields.required("others", |value, pointer| {
                     array(value, pointer, |value, pointer| {
@@ -635,7 +671,7 @@ fn read_execution(value: &Json, pointer: &str) -> Result<ExecutionProof, Vec<Pro
                 })
             })
         });
-        let build = fields.required("build", |value, pointer| {
+        let build = fields.optional("build", |value, pointer| {
             nested(value, pointer, "build", |fields| {
                 let profile = fields.required("profile", string);
                 let features = fields.required("features", sorted_strings);
@@ -796,11 +832,15 @@ fn execution_json(execution: &ExecutionProof) -> Json {
     platform_object
         .insert("os", Json::string(&platform.os))
         .insert("wsl2", Json::Bool(platform.wsl2))
-        .insert("architecture", Json::string(&platform.architecture))
-        .insert("target", Json::string(&platform.target));
+        .insert("architecture", Json::string(&platform.architecture));
+    if let Some(target) = &platform.target {
+        platform_object.insert("target", Json::string(target));
+    }
     let tools = &execution.tools;
     let mut tools_object = Object::new();
-    tools_object.insert("rust", Json::string(&tools.rust));
+    if let Some(rust) = &tools.rust {
+        tools_object.insert("rust", Json::string(rust));
+    }
     if let Some(nextest) = &tools.nextest {
         tools_object.insert("nextest", Json::string(nextest));
     }
@@ -820,20 +860,21 @@ fn execution_json(execution: &ExecutionProof) -> Json {
                 .collect(),
         ),
     );
-    let build = &execution.build;
-    let mut build_object = Object::new();
-    build_object
-        .insert("profile", Json::string(&build.profile))
-        .insert("features", string_array(&build.features))
-        .insert("flags", string_array(&build.flags))
-        .insert("config_sha256", Json::string(&build.config_sha256))
-        .insert("linker", Json::string(&build.linker));
     let mut object = Object::new();
     object
         .insert("mode", execution.mode.as_str())
         .insert("platform", platform_object)
-        .insert("tools", tools_object)
-        .insert("build", build_object);
+        .insert("tools", tools_object);
+    if let Some(build) = &execution.build {
+        let mut build_object = Object::new();
+        build_object
+            .insert("profile", Json::string(&build.profile))
+            .insert("features", string_array(&build.features))
+            .insert("flags", string_array(&build.flags))
+            .insert("config_sha256", Json::string(&build.config_sha256))
+            .insert("linker", Json::string(&build.linker));
+        object.insert("build", build_object);
+    }
     if let Some(archive) = &execution.archive {
         let mut archive_object = Object::new();
         archive_object

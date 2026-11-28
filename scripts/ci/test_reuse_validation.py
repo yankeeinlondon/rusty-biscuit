@@ -343,7 +343,7 @@ class NightlyAnchorTests(unittest.TestCase):
                 run_id = int(endpoint.split("/runs/")[1].split("/")[0])
                 name = endpoint.split("name=")[1].split("&")[0]
                 for (rid, environment), _ in certifications.items():
-                    if rid == run_id and name.startswith(f"ci-coverage-v1-{environment}-"):
+                    if rid == run_id and name.startswith(f"ci-coverage-v{schema.CERTIFICATION_SCHEMA_VERSION}-{environment}-"):
                         index = [WINDOWS, WSL2, LINUX].index(environment) + 1
                         return {"artifacts": [{"name": name, "expired": False, "id": rid * 100 + index}]}
                 return {"artifacts": []}
@@ -730,7 +730,7 @@ class CertificationTests(unittest.TestCase):
             )
         self.assertEqual([], schema.validate_certification(document))
         self.assertEqual((21, 2, True), (document["run_id"], document["attempt"], document["certified"]))
-        self.assertTrue(written[0]["name"].startswith(f"ci-coverage-v1-{WSL2}-{'e' * 40}-"))
+        self.assertTrue(written[0]["name"].startswith(f"ci-coverage-v{schema.CERTIFICATION_SCHEMA_VERSION}-{WSL2}-{'e' * 40}-"))
 
 
 class AuditJobNameTests(unittest.TestCase):

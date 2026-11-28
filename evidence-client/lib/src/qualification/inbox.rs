@@ -426,9 +426,10 @@ pub async fn persist_inbox(
             return Err(EvidenceError::Integrity("inbox observations or proof disappeared after append".to_owned()));
         }
     }
-    // Hook listings are bound by the manifest rather than the original
-    // observation ID. Preserve their exact bytes before closing the source.
-    for listing in manifest.cells.iter().filter_map(|cell| cell.expected_listing.as_ref())
+    // Hook listings, selected and (in version 1) case listings, are bound by
+    // the manifest rather than the original observation ID. Preserve their
+    // exact bytes before closing the source.
+    for listing in manifest.cells.iter().flat_map(|cell| cell.expected_listing.iter().chain(&cell.case_listing))
         .map(|member| &member.sha256).collect::<BTreeSet<_>>()
     {
         let key = keys.blob(listing)?;

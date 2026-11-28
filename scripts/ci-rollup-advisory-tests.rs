@@ -254,18 +254,19 @@ fn the_pr_source_head_is_current_stale_or_unverified_and_labeled_apart_from_the_
     assert!(malformed.contains("**unverified**"), "{malformed}");
 }
 
-/// A version 10 plan states no requirements: with no evidence flag the report
-/// is the one it always was; with one, a single line says why there is none.
+/// A default-generation (version 12) plan states no requirements: with no
+/// evidence flag the report is the one it always was; with one, a single line
+/// says why there is none.
 #[test]
-fn a_version_10_plan_has_no_advisory() {
+fn a_default_generation_plan_has_no_advisory() {
     let plan: ResolvedPlan = serde_json::from_str(PLAIN_FIXTURE).unwrap();
     let before = render_report(Some(&plan), &[]);
     let plain = summarize_with("advisory-v10-plain", PLAIN_FIXTURE, None, &[]);
-    assert_eq!(plain, before, "no evidence flag leaves a version 10 report unchanged");
+    assert_eq!(plain, before, "no evidence flag leaves a version 12 report unchanged");
 
     let flagged = summarize_with("advisory-v10-flagged", PLAIN_FIXTURE, Some(ADVISORY_FIXTURE), &[]);
     assert!(
-        flagged.contains("A version 10 plan states no reporting requirements, so this run has no evidence advisory."),
+        flagged.contains("A version 12 plan states no reporting requirements, so this run has no evidence advisory."),
         "{flagged}"
     );
     assert!(!flagged.contains("| environment | dispatched |"), "{flagged}");

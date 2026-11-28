@@ -117,7 +117,7 @@ Options:
   --constraints DIR              execution-constraint store; forbidden environments are
                                  resolved to prohibited cells
   --resolved-plan                print the resolved plan instead of the legacy document
-  --plan-generation VERSION      resolved plan generation to write: 10 (default) or 11
+  --plan-generation VERSION      resolved plan generation to write: 12 (default), 13, 10, or 11
   --plan-out FILE                also write the canonical resolved plan here
   --arguments-file FILE          read the diff's NUL-delimited argument tail from FILE
   --deleted PATH                 a path the diff reports as removed; repeatable
@@ -156,7 +156,7 @@ Options:
   --failure-decision FILE        verified post-merge failures of this exact plan's decision
   --blocking-evidence FILE       the verifier's sorted blocking dispositions
   --resolved-plan                print the resolved plan instead of the legacy document
-  --plan-generation VERSION      the generation the carried plan must be: 10 or 11
+  --plan-generation VERSION      the generation the carried plan must be: 10, 11, 12, or 13
   --plan-out FILE                also write the canonical resolved plan here
   -h, --help                     print this help
 ";

@@ -117,9 +117,18 @@ fn py_str(value: &Json) -> String {
     }
 }
 
+/// Whether `cell` executes Cargo tests from an archive: an executing L1, L2,
+/// or browser cell that is not `companions_only`.
+pub fn consumes_archive(cell: &Object) -> Result<bool> {
+    Ok(str_field(cell, "execution")? == "execute"
+        && BUILD_GATES.contains(&str_field(cell, "gate")?)
+        && !cell.get("companions_only").is_some_and(truthy))
+}
+
 /// `(cell index, producer)` for every executing test-gate cell, in cell order
 /// (`archive_demand`): the cell consumes the archive of the producer that
-/// declares its environment in `executes`.
+/// declares its environment in `executes`. A companion-only cell runs no
+/// Cargo test and demands none.
 ///
 /// # Errors
 ///
@@ -127,7 +136,7 @@ fn py_str(value: &Json) -> String {
 pub fn archive_demand(cells: &[Object], environments: &[Object]) -> Result<Vec<(usize, String)>> {
     let mut demand = Vec::new();
     for (index, cell) in cells.iter().enumerate() {
-        if str_field(cell, "execution")? == "execute" && BUILD_GATES.contains(&str_field(cell, "gate")?) {
+        if consumes_archive(cell)? {
             demand.push((index, producer_of(environments, str_field(cell, "environment")?)?));
         }
     }
@@ -295,8 +304,9 @@ pub fn requirement_row(cell: &Object, package: &Object, environment: &Object) ->
         companions.push(str_field(entry, "name")?.to_owned());
     }
     companions.sort();
+    let companions_only = cell.get("companions_only").is_some_and(truthy);
     let mut coverage = crate::obj! {
-        "mode" => reporting_mode(gate, capability(environment, "archive_only")?),
+        "mode" => reporting_mode(gate, capability(environment, "archive_only")?, companions_only),
         "target_kinds" => field(cell, "target_kinds")?.clone(),
         "features" => field(package, "test_args")?.clone(),
         "invocation" => crate::obj! {
@@ -306,7 +316,7 @@ pub fn requirement_row(cell: &Object, package: &Object, environment: &Object) ->
         "companions" => strings(&companions),
         "gap" => cell.get("gap").cloned().unwrap_or(Json::Null),
     };
-    if BUILD_GATES.contains(&gate) {
+    if BUILD_GATES.contains(&gate) && !companions_only {
         coverage.insert("profile", CI_PROFILE);
     }
     if gate == "L2" {
@@ -318,8 +328,11 @@ pub fn requirement_row(cell: &Object, package: &Object, environment: &Object) ->
     if let Some(filter) = cell.get("test_filter") {
         coverage.insert("test_filter", filter.clone());
     }
-    if cell.get("companions_only").is_some_and(truthy) {
+    if companions_only {
         coverage.insert("companions_only", true);
+    }
+    if let Some(cargo_gap) = cell.get("cargo_gap") {
+        coverage.insert("cargo_gap", cargo_gap.clone());
     }
     Ok(crate::obj! {
         "package" => field(cell, "package")?.clone(),
@@ -388,8 +401,7 @@ pub fn reporting_only_records(dispatch: &[Object], wide: &[Object], deferred_cel
 pub fn prune_build_records(builds: &[Object], cells: &mut [Object]) -> Result<Vec<Object>> {
     let mut demanded: Vec<(Json, Vec<Consumer>)> = Vec::new();
     for cell in cells.iter_mut() {
-        let executes = str_field(cell, "execution")? == "execute" && BUILD_GATES.contains(&str_field(cell, "gate")?);
-        if !executes {
+        if !consumes_archive(cell)? {
             cell.remove("build");
             continue;
         }

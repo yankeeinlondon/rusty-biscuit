@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::canonical::{Json, Object, Problem, load_strict};
 use crate::contracts::{
-    AttemptProof, COLLECTION_SIZE_LIMIT, CommandObservation, Document, FAILURE_DETAIL_LIMIT, MEMBER_LIMIT, Observation,
+    AttemptProof, COLLECTION_SIZE_LIMIT, CommandObservation, Document, MEMBER_LIMIT, Observation,
     ProofCell, ProofSubject, Selection, subject_problems,
 };
 use crate::error::EvidenceError;
@@ -13,7 +13,8 @@ use crate::recording::public_proof::{
     fixed_name, project_public_command, project_public_companions, project_public_completion, project_public_listing, public_filter,
     read_listing, relative_name, validate_public_report,
 };
-use crate::recording::staged::junit_counts;
+use crate::qualification::maintenance::{self, CaseListing};
+use crate::recording::staged::PublicCounts;
 
 use crate::plan_contract::transport::SelectionClaim;
 use crate::plan_publication::check_selection;
@@ -45,9 +46,9 @@ pub(super) fn validate(manifest: &InboxManifest, members: &BTreeMap<String, Vec<
             let candidates = bind_cells(manifest, &cell, None, Some(&body.gate_input_identity), &mut bound)?;
             if (body.repository_id, body.head.as_str(), body.tree.as_str(), body.environment.as_str())
                 != (manifest.source.repository_id, manifest.source.head.0.as_str(), manifest.source.tree.0.as_str(), manifest.environment.as_str())
-                || candidates.iter().any(|candidate| candidate.expected_listing.is_some())
+                || candidates.iter().any(|candidate| candidate.expected_listing.is_some() || candidate.case_listing.is_some())
             {
-                return Err(invalid(format!("{path}: command observation has the wrong context or an unexpected test listing")));
+                return Err(invalid(format!("{path}: command observation has the wrong context or an unexpected test or case listing")));
             }
             proof.command(&command)?;
             subjects.cited.insert(command.id().to_owned(), std::mem::take(&mut proof.current));
@@ -243,16 +244,59 @@ impl<'a> ProofMembers<'a> {
     ) -> Result<(), EvidenceError> {
         let mut binding = ProofCell::of(observation.value(), &manifest.environment, &manifest.source.head.0);
         let declared = candidates[0].expected_listing.as_ref();
-        if candidates.iter().any(|cell| cell.expected_listing.as_ref() != declared) {
-            return Err(invalid("one test observation is bound to conflicting selected listings"));
+        let declared_cases = candidates[0].case_listing.as_ref();
+        if candidates.iter().any(|cell| cell.expected_listing.as_ref() != declared || cell.case_listing.as_ref() != declared_cases) {
+            return Err(invalid("one test observation is bound to conflicting selected or case listings"));
         }
+        let (package, gate) = (observation.package(), observation.gate());
+        let results_path = maintenance::results_path(package, gate);
+        let reports = observation.reports();
+        let (case_reports, cargo_reports): (Vec<_>, Vec<_>) = reports.iter().partition(|report| report.path == results_path);
+        let maintenance_report = field(observation.cell(), "report").is_some_and(maintenance::is_maintenance_report);
+        if cargo_reports.iter().any(|report| maintenance::is_maintenance_report(&report.path))
+            || (!case_reports.is_empty() && field(observation.cell(), "report") != Some(results_path.as_str()))
+            || (maintenance_report && field(observation.cell(), "report") != Some(results_path.as_str()))
+        {
+            return Err(invalid(format!(
+                "the observation of {package}/{gate} cites case results that are not its own cell's {results_path}"
+            )));
+        }
+        if maintenance_report && !reports.is_empty() && case_reports.is_empty() {
+            return Err(invalid(format!("the maintenance observation of {package}/{gate} does not cite its case results {results_path}")));
+        }
+        let case_only_proof = observation.proof().is_some_and(|proof| {
+            !proof.contains("nextest_version") && !proof.contains("target") && proof.contains("expected_listing_digest")
+        });
+        if case_only_proof && !maintenance_report {
+            return Err(invalid("a case-only proof belongs to a maintenance observation only"));
+        }
+        if declared_cases.is_some() {
+            // A hook observation never carries a proof, so this also
+            // keeps a proof's listing from being bound twice.
+            let refusal = if observation.producer_kind() != "hook" {
+                Some("only a hook observation uses a manifest case listing")
+            } else if !maintenance_report || case_reports.is_empty() {
+                Some("a manifest case listing belongs to an observation that cites its maintenance case results")
+            } else {
+                None
+            };
+            if let Some(refusal) = refusal {
+                return Err(invalid(format!("the observation of {package}/{gate}: {refusal}")));
+            }
+        }
+        let mut case_listing = None;
         let listing = match observation.proof() {
             Some(proof) => {
                 if declared.is_some() {
                     return Err(invalid("a test observation with proof also names a hook-only listing"));
                 }
                 let digest = field(proof, "expected_listing_digest").ok_or_else(|| invalid("the listing digest is missing"))?;
-                Some(self.take(digest)?)
+                if case_only_proof {
+                    case_listing = Some(self.take(digest)?);
+                    None
+                } else {
+                    Some(self.take(digest)?)
+                }
             }
             None if observation.producer_kind() == "hook" => declared.map(|member| self.take(&member.sha256)).transpose()?,
             None if declared.is_some() => return Err(invalid("only a hook observation uses a manifest listing")),
@@ -269,11 +313,9 @@ impl<'a> ProofMembers<'a> {
             }
         }
         let selected = listing.map(|bytes| read_listing(bytes, observation.package()).map(|(_, names)| names)).transpose()?;
-        let reports = observation.reports();
         let mut reported = BTreeSet::new();
-        let mut counts = [0_i64; 5];
+        let mut tally = PublicCounts::default();
         let mut covered = BTreeSet::new();
-        let mut failing = Vec::new();
         for report in &reports {
             if !relative_name(&report.path) || !covered.insert(report.path.as_str()) {
                 return Err(invalid("the observation contains an unsafe or repeated report path"));
@@ -282,13 +324,37 @@ impl<'a> ProofMembers<'a> {
             if Some(bytes.len() as u64) != report.bytes {
                 return Err(invalid("a report length differs from its original observation"));
             }
+            if report.path == results_path {
+                // A maintenance cell's case results travel unchanged; the
+                // case listing its proof cites (or, in version 1, its
+                // manifest cell names) is what names their suites and cases.
+                let listing_name = maintenance::listing_path(package, gate);
+                if case_listing.is_none() {
+                    let digest = match declared_cases {
+                        Some(member) => &member.sha256,
+                        None => &manifest.attempt_proofs.as_ref().and_then(|proofs| proofs.get(observation.id()))
+                            .and_then(|proof| proof.coverage.references.iter().find(|reference| reference.name == listing_name))
+                            .ok_or_else(|| invalid(format!(
+                                "the case results of {package}/{gate} need the case listing {listing_name}, cited by the \
+                                 observation's attempt proof or, in a version-1 submission, named by its manifest cell"
+                            )))?.sha256,
+                    };
+                    case_listing = Some(self.take(digest)?);
+                }
+                let cell = CellKey { package: package.to_owned(), environment: manifest.environment.clone(), gate: gate.to_owned() };
+                let listed = maintenance::read_case_listing(case_listing.expect("found above"), &cell, &listing_name)?;
+                if !public_case_listing(&listed) {
+                    return Err(invalid(format!("{listing_name} holds a suite, case, or recipe outside its public form")));
+                }
+                tally.add_cases(&listed.read_results(bytes, &results_path)?);
+                continue;
+            }
             let expected = selected.as_ref().ok_or_else(|| invalid("a public JUnit report needs the selected listing for its cell"))?;
             reported.extend(validate_public_report(bytes, expected)?);
-            let measured = junit_counts(bytes).ok_or_else(|| invalid("a projected JUnit report is malformed"))?;
-            for (total, amount) in counts.iter_mut().zip([measured.total, measured.passed, measured.failed, measured.skipped, measured.errored]) {
-                *total += amount;
-            }
-            failing.extend(measured.failing);
+            tally.add_junit(bytes).ok_or_else(|| invalid("a projected JUnit report is malformed"))?;
+        }
+        if case_only_proof && case_reports.is_empty() && !reports.is_empty() {
+            return Err(invalid("a case-only proof needs its case results"));
         }
         if let Some(proof) = observation.proof()
             && let Some(digest) = field(proof, "completion_record_digest")
@@ -305,6 +371,7 @@ impl<'a> ProofMembers<'a> {
                 return Err(invalid("the completion record does not cite exactly the observation's reports"));
             }
         }
+        let counts = tally.counts;
         let observed = observation.cell().get("counts").and_then(Json::as_object);
         if !["total", "passed", "failed", "skipped", "errored"].into_iter().zip(counts).all(|(name, count)| {
             observed.and_then(|value| value.get(name)).and_then(Json::as_u64) == Some(count as u64)
@@ -315,13 +382,15 @@ impl<'a> ProofMembers<'a> {
             if counts[2] > 0 || counts[4] > 0 {
                 return Err(invalid("a passing observation cites a failed test"));
             }
-            if reports.is_empty() || selected.as_ref() != Some(&reported) {
+            // A Cargo half, which a selected listing or a JUnit report
+            // declares, must report its entire listing; a companion-only
+            // cell's whole work is its case results.
+            let cargo = selected.is_some() || !cargo_reports.is_empty();
+            if (cargo && (cargo_reports.is_empty() || selected.as_ref() != Some(&reported))) || (!cargo && case_reports.is_empty()) {
                 return Err(invalid("a complete pass must report the entire selected test listing"));
             }
         }
-        failing.sort();
-        let truncated = failing.len() > FAILURE_DETAIL_LIMIT;
-        failing.truncate(FAILURE_DETAIL_LIMIT);
+        let (failing, truncated) = tally.failing();
         let recorded = observation.cell().get("failed_tests").and_then(Json::as_array).unwrap_or(&[]);
         let recorded = recorded.iter().map(Json::as_str);
         if !recorded.eq(failing.iter().map(|name| Some(name.as_str())))
@@ -434,27 +503,50 @@ fn companion_record(proof: &AttemptProof, name: &str, bytes: &[u8]) -> bool {
 fn public_proof(proof: &AttemptProof) -> bool {
     let execution = &proof.execution;
     let coverage = &proof.coverage;
-    let platform = [&execution.platform.architecture, &execution.platform.target, &execution.build.profile, &execution.build.linker];
-    let tools = std::iter::once(&execution.tools.rust).chain(&execution.tools.nextest)
+    let build = execution.build.as_ref();
+    let platform = std::iter::once(&execution.platform.architecture)
+        .chain(&execution.platform.target)
+        .chain(build.into_iter().flat_map(|build| [&build.profile, &build.linker]));
+    let tools = execution.tools.rust.iter().chain(&execution.tools.nextest)
         .chain(execution.tools.others.iter().flat_map(|tool| [&tool.name, &tool.version]));
     let selection: Vec<&String> = match &coverage.selection {
         Selection::Tests { filter, listing } => {
             if filter.as_deref().is_some_and(|filter| !public_filter(filter)) {
                 return false;
             }
-            vec![listing]
+            // A companion-only cell's listing keeps its stage path.
+            if relative_name(listing) && listing.contains('/') {
+                Vec::new()
+            } else {
+                vec![listing]
+            }
         }
         Selection::Command { argv, target_kinds } => argv.iter().chain(target_kinds).collect(),
     };
     let archive = execution.archive.as_ref().map(|archive| &archive.build_key);
-    platform.into_iter().chain(tools).chain(&execution.build.flags).chain(selection).chain(archive)
+    let flags = build.into_iter().flat_map(|build| &build.flags);
+    platform.chain(tools).chain(flags).chain(selection).chain(archive)
         .all(|value| public_token(value))
-        && execution.build.features.iter().all(|feature| public_features(feature))
+        && build.into_iter().flat_map(|build| &build.features).all(|feature| public_features(feature))
         && coverage.backends.iter().all(|backend| fixed_name(backend))
         && coverage.companions.iter().all(|companion| {
             fixed_name(&companion.name) && companion.references.iter().all(|name| relative_name(name))
         })
         && coverage.references.iter().all(|reference| relative_name(&reference.name))
+}
+
+/// Whether every suite name, case name, and recipe of `listing` is public:
+/// names are fixed tokens, and a recipe is a repository-relative command
+/// with no home marker, variable expansion, quoting, or parent step.
+fn public_case_listing(listing: &CaseListing) -> bool {
+    let recipe = |recipe: &str| {
+        recipe.len() <= 256 && !recipe.starts_with('/') && !recipe.contains("..")
+            && recipe.bytes().all(|byte| byte.is_ascii_alphanumeric() || b" ._+-:,@=()/".contains(&byte))
+    };
+    listing.suites.iter().all(|suite| {
+        fixed_name(&suite.name) && recipe(&suite.recipe)
+            && suite.cases.iter().flatten().all(|case| fixed_name(case))
+    })
 }
 
 /// Printable ASCII without path separators, a home marker, variable

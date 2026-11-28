@@ -42,7 +42,9 @@ name: Package checks
 # per package — see docs/kache-strategy.md for why the kache rustc-wrapper was
 # removed from CI. Only `check` and `lint` have a cache here: a test tier
 # consumes a verified archive, so it installs no toolchain and has nothing to
-# cache.
+# cache. A companion-only row (the contract's `cargo_work` empty) consumes no
+# archive either: it runs its registered Bash check with checkout, Bash, and
+# the stdlib runner and completion tools, and skips every Cargo step.
 #
 # A PRODUCER PROVES ITSELF. A failed gate command fails its job, and so does a
 # producer that ran fewer tests than it expected to: `_expected_manifest` lists
@@ -561,6 +563,14 @@ jobs:
         if: ${{ inputs.measure-compiler-work }}
         shell: bash
         run: echo "epoch=$(date +%s)" >>"$GITHUB_OUTPUT"
+      # Every event, unlike the measurement above: the reference point for the
+      # status's `bootstrap_seconds`, which separates the shared setup (checkout,
+      # `just`, the plan download, the contract, and any tool the row needs)
+      # from the companion suites' own time on a row with no Cargo work.
+      - name: Mark the bootstrap start
+        id: bootstrap
+        shell: bash
+        run: echo "epoch=$(date +%s)" >>"$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.tested-revision }}
@@ -600,11 +610,20 @@ jobs:
       # reach it at once, which corrupted rustup's download directory on run
       # 35326800778. Install it once, up front, where the plan says the package
       # declares `requires-toolchain` AND the environment claims
-      # `cargo_toolchain`. Every other cell stays toolchain-free.
+      # `cargo_toolchain`. Every other cell stays toolchain-free, and so does
+      # a row with no Cargo work (`cargo_work` empty), which the contract
+      # answers with an empty `requires_toolchain`.
       - name: Set up the pinned Rust toolchain
         if: ${{ steps.cell.outputs.requires_toolchain == 'true' }}
         run: rustup show
+      # THE BASH-ONLY ROUTE. A companion-only row (`cargo_work` empty: a
+      # registered maintenance check and nothing else) needs checkout, Bash,
+      # and the stdlib runner and completion tools. Every step that serves the
+      # Rust gate (native libraries, nextest, the build status and archive,
+      # sidecars, the expected listing, the gate itself) is gated on the
+      # contract, never on a package or runner name.
       - name: Install native prerequisites
+        if: ${{ steps.cell.outputs.cargo_work == 'true' }}
         shell: bash
         env:
           NATIVE: ${{ steps.cell.outputs.native_packages }}
@@ -774,6 +793,7 @@ jobs:
           set -euo pipefail
           pnpm install --frozen-lockfile
       - name: Install cargo-nextest
+        if: ${{ steps.cell.outputs.requires_nextest == 'true' }}
         uses: taiki-e/install-action@nextest
       # The owner's per-record outcome, before its archive is touched. This
       # download alone may fail: an absent status is a finding the check below
@@ -837,6 +857,7 @@ jobs:
       # (darkmatter's `md`), and named explicitly for the ones with their own
       # binding.
       - name: Provision the verified build sidecars
+        if: ${{ steps.cell.outputs.consumes_archive == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -867,6 +888,7 @@ jobs:
       # whole point: expected and observed come from ONE selection.
       - name: List this cell's expected tests
         id: expected
+        if: ${{ steps.cell.outputs.cargo_work == 'true' }}
         shell: bash
         env:
           BISCUIT_CI_ENVIRONMENT: ${{ matrix.environment }}
@@ -936,6 +958,7 @@ jobs:
           GATE: ${{ matrix.gate }}
           TEST_FILTER: ${{ steps.cell.outputs.test_filter }}
           CONSUMES_ARCHIVE: ${{ steps.cell.outputs.consumes_archive }}
+          CARGO_WORK: ${{ steps.cell.outputs.cargo_work }}
           BUILD_ARTIFACT: ${{ steps.cell.outputs.build_artifact }}
         run: |
           set -euo pipefail
@@ -979,6 +1002,10 @@ jobs:
               --rustflags "$(jq -r '.rustflags' <<<"$build")" --cargo-config "$(jq -c '.cargo_config' <<<"$build")"
               --linker "$(jq -r '.linker' <<<"$build")")
             observe+=(--tools-only)
+          elif [[ "$CARGO_WORK" != true ]]; then
+            # A Bash-only row has no compiler to observe, and asking would
+            # make the runner install the pinned toolchain to answer.
+            observe+=(--tools-only)
           fi
           observed="$(evidence-client capture observe "${observe[@]}")"
           {
@@ -992,6 +1019,7 @@ jobs:
       # lives in one place rather than in three near-identical jobs.
       - name: Run planned tests
         id: gate
+        if: ${{ steps.cell.outputs.cargo_work == 'true' }}
         shell: bash
         env:
           # COMMAND-SCOPED. The wrapper is bound to this step alone and to no
@@ -1137,6 +1165,12 @@ jobs:
       # cell, and `--plan` runs exactly those records. It records one
       # outcome, one count, and one command duration PER SUITE, so one
       # suite's success can never stand in for a suite that never ran.
+      #
+      # A `maintenance` attachment's case listing and results are staged under
+      # the cell's JUnit root (`companions/<gate>/<package>/`), which the
+      # upload below carries and `completion.py` and the rollup read. On a
+      # Bash-only row this step IS the cell's work; on a mixed row it runs
+      # beside the Rust gate and either one failing fails the cell.
       - name: Run companion test suites
         id: companion
         if: ${{ !cancelled() && steps.cell.outputs.companion_suites != '[]' }}
@@ -1153,25 +1187,37 @@ jobs:
           # contract; declaring it twice is the price of resolving the cell in
           # a step.
           BISCUIT_FRONTEND_REQUIRED: ${{ steps.cell.outputs.requires_node == 'true' && '1' || '' }}
+          MAINTENANCE: ${{ steps.cell.outputs.maintenance }}
           # The host tools this step provisions, declared so a guard that
           # cannot find one FAILS here instead of skipping green. `just` is
           # installed above; `jq`, Bash >= 4.4, and a Cargo the gate command
           # already ran come with the environments the registry attaches these
           # suites to. Declared on the step, not the job: a declaration set
-          # anywhere else never reaches the suite's process.
-          BISCUIT_REQUIRE_CARGO: "1"
+          # anywhere else never reaches the suite's process. A row with no Cargo
+          # work ran no Cargo, so it requires none.
+          BISCUIT_REQUIRE_CARGO: ${{ steps.cell.outputs.cargo_work == 'true' && '1' || '' }}
           BISCUIT_REQUIRE_JUST: "1"
           BISCUIT_REQUIRE_JQ: "1"
           BISCUIT_REQUIRE_BASH: "1"
         run: |
           set -euo pipefail
+          stage=()
+          if [ "$MAINTENANCE" = true ]; then
+            stage=(--stage target/nextest/ci-reports)
+          fi
+          started="$(date +%s)"
+          echo "started=$started" >>"$GITHUB_OUTPUT"
+          status=0
           python3 scripts/ci/companion_suites.py \
             --suites "$COMPANION_SUITES" \
             --environment "$ENVIRONMENT" \
             --gate "$GATE" \
             --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
             --package "$PACKAGE" \
-            --out "$RUNNER_TEMP/companions.json"
+            ${stage[@]+"${stage[@]}"} \
+            --out "$RUNNER_TEMP/companions.json" || status=$?
+          echo "seconds=$(( $(date +%s) - started ))" >>"$GITHUB_OUTPUT"
+          exit "$status"
       # Per-package/environment/gate JUnit. The artifact name carries the
       # ENVIRONMENT, not the runner label, so a WSL leg (which runs on
       # windows-latest) can never collide with, or be merged into, the native
@@ -1182,7 +1228,9 @@ jobs:
       # staging tree carries one XML per invocation plus `manifest.jsonl`, and
       # the manifest — not this artifact's name — is what gives each record
       # its {package, environment, gate} identity. It also carries this cell's
-      # `expected-<gate>.json`, which is what `completion.py` compares against.
+      # `expected-<gate>.json`, which is what `completion.py` compares against,
+      # and any staged maintenance case report under `companions/`, which is
+      # all a Bash-only row's artifact holds.
       - name: Upload JUnit
         if: ${{ !cancelled() && steps.cell.outputs.junit_artifact != '' }}
         uses: actions/upload-artifact@v6
@@ -1205,6 +1253,7 @@ jobs:
           GATE: ${{ steps.gate.outcome }}
           COMPANION: ${{ steps.companion.outcome }}
           COMPANIONS_FILE: ${{ runner.temp }}/companions.json
+          CARGO_WORK: ${{ steps.cell.outputs.cargo_work }}
           BUILD_KEY: ${{ steps.cell.outputs.build_key }}
           BUILD_PRODUCER: ${{ steps.cell.outputs.build_producer }}
           BUILD_DIGEST: ${{ steps.verified.outputs.digest }}
@@ -1218,6 +1267,11 @@ jobs:
              "verify_seconds":${{ steps.verified.outputs.verify_seconds || 0 }},
              "extract_ms":${{ steps.verified.outputs.extract_ms || 0 }},
              "execute_seconds":${{ steps.gate.outputs.seconds || 0 }}}
+          # A Bash-only row's two stages instead: the shared bootstrap (job
+          # start to the first companion command) and the suites themselves.
+          BOOTSTRAP_EPOCH: ${{ steps.bootstrap.outputs.epoch }}
+          COMPANION_STARTED: ${{ steps.companion.outputs.started }}
+          COMPANION_SECONDS: ${{ steps.companion.outputs.seconds }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/status"
@@ -1227,7 +1281,23 @@ jobs:
           # `always()` and is the cell's only evidence, so instrumentation must
           # not be able to lose it.
           timings="${TIMINGS:-}"
-          if ! printf '%s' "$timings" | jq -e 'type == "object"' >/dev/null 2>&1; then
+          count() {
+            case "${1:-}" in
+              ''|*[!0-9]*) return 1 ;;
+              *) echo "$1" ;;
+            esac
+          }
+          if [ "$CARGO_WORK" != true ]; then
+            # No transfer, verification, extraction, or gate happened, so
+            # those stages are absent rather than zero.
+            timings='{}'
+            if started="$(count "${COMPANION_STARTED:-}")" && epoch="$(count "${BOOTSTRAP_EPOCH:-}")"; then
+              timings="$(jq -cn --argjson seconds "$(( started - epoch ))" '{bootstrap_seconds: $seconds}')"
+            fi
+            if seconds="$(count "${COMPANION_SECONDS:-}")"; then
+              timings="$(jq -c --argjson seconds "$seconds" '. + {companion_seconds: $seconds}' <<<"$timings")"
+            fi
+          elif ! printf '%s' "$timings" | jq -e 'type == "object"' >/dev/null 2>&1; then
             timings='{}'
           fi
           # `result` is the CELL's conclusion, not the job's (see the header).
@@ -1235,6 +1305,15 @@ jobs:
           if [ "$result" = "success" ] && { [ "$GATE" = "failure" ] || [ "$COMPANION" = "failure" ]; }; then
             result=failure
             echo "::error title=${PACKAGE} ${JOB} (${ENVIRONMENT}) failed::${JOB} tests: ${GATE}; companion suites: ${COMPANION}."
+          fi
+          # INVARIANT, Bash-only row: the companions ARE the cell, so only
+          # their `success` passes. The skipped Rust gate carries no
+          # information either way.
+          companion_uncovered=""
+          if [ "$result" = "success" ] && [ "$CARGO_WORK" != true ] && [ "$COMPANION" != "success" ]; then
+            result=failure
+            companion_uncovered=1
+            echo "::error title=${PACKAGE} ${JOB} (${ENVIRONMENT}) failed::companion suites: ${COMPANION}. This row runs no Rust gate, so a companion that did not succeed leaves it with no evidence."
           fi
           # Every DECLARED companion suite records its own outcome, counts, and
           # command duration, not only on failure: a SKIPPED companion leaves no
@@ -1245,7 +1324,9 @@ jobs:
             companions="$(cat "$COMPANIONS_FILE")"
           fi
           detail=""
-          if [ "$COMPANION" = "failure" ]; then
+          if [ -n "$companion_uncovered" ]; then
+            detail="companion suite(s) produced no success evidence (${COMPANION}); this row runs no Rust gate, so nothing else covers them"
+          elif [ "$COMPANION" = "failure" ]; then
             failed="$(jq -r '[to_entries[] | select(.value.outcome != "success") | .key] | join(", ")' <<<"$companions")"
             detail="companion suite(s) ${failed:-unreported} FAILED; the Rust JUnit report does not cover them"
           fi
@@ -1313,15 +1394,25 @@ jobs:
       # may excuse, and writes the completion record only when every check
       # holds. It runs after the diagnostic uploads so a refusal still leaves
       # the JUnit and status artifacts behind to read.
+      #
+      # A Bash-only row has no nextest listing: its staged case listing and
+      # results are its whole proof. A mixed row is proven only when both the
+      # listing comparison and the staged case results hold.
       - name: Verify all expected results reported
         id: completion
         shell: bash
+        env:
+          CARGO_WORK: ${{ steps.cell.outputs.cargo_work }}
         run: |
           set -euo pipefail
+          expected=()
+          if [ "$CARGO_WORK" = true ]; then
+            expected=(--expected-manifest "target/nextest/ci-reports/expected-${{ matrix.gate }}.json")
+          fi
           python3 scripts/ci/completion.py \
             --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
             --cell '${{ steps.cell.outputs.cell }}' \
-            --expected-manifest "target/nextest/ci-reports/expected-${{ matrix.gate }}.json" \
+            ${expected[@]+"${expected[@]}"} \
             --artifacts target/nextest/ci-reports \
             --companions "$RUNNER_TEMP/companions.json" \
             --backend-proofs target/nextest/ci-reports/backend-proofs.json \
@@ -1367,7 +1458,8 @@ jobs:
         shell: bash
         env:
           CELL: ${{ steps.cell.outputs.cell }}
-          GATE_OUTCOME: ${{ steps.gate.outcome }}
+          # A Bash-only row's gate is its companion step.
+          GATE_OUTCOME: ${{ steps.cell.outputs.cargo_work == 'true' && steps.gate.outcome || steps.companion.outcome }}
         run: |
           set -euo pipefail
           python3 scripts/ci/hosted_observations.py emit \
@@ -1392,7 +1484,8 @@ jobs:
         shell: bash
         env:
           CELL: ${{ steps.cell.outputs.cell }}
-          GATE_OUTCOME: ${{ steps.gate.outcome }}
+          # A Bash-only row's gate is its companion step.
+          GATE_OUTCOME: ${{ steps.cell.outputs.cargo_work == 'true' && steps.gate.outcome || steps.companion.outcome }}
           CAPTURED: ${{ steps.capture.outcome }}
         run: |
           set -euo pipefail
@@ -1444,6 +1537,12 @@ jobs:
         if: ${{ inputs.measure-compiler-work }}
         shell: bash
         run: echo "epoch=$(date +%s)" >>"$GITHUB_OUTPUT"
+      # Every event: the reference point for a Bash-only row's
+      # `bootstrap_seconds`, as in the `test` job.
+      - name: Mark the bootstrap start
+        id: bootstrap
+        shell: bash
+        run: echo "epoch=$(date +%s)" >>"$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.tested-revision }}
@@ -1466,7 +1565,14 @@ jobs:
             --row "$ROW" \
             --head '${{ inputs.tested-revision }}' \
             --github-output "$GITHUB_OUTPUT"
+      # THE BASH-ONLY ROUTE. A lint row whose every attachment is a
+      # maintenance syntax check (`cargo_work` empty) installs no native
+      # library, toolchain, or Cargo cache and runs no Clippy: checkout, Bash,
+      # and the stdlib runner and completion tools are its whole job. A
+      # guard-only row still compiles and runs the archive-path guard, so it
+      # keeps every Cargo step and its nextest install.
       - name: Install native prerequisites
+        if: ${{ steps.cell.outputs.cargo_work == 'true' }}
         shell: bash
         env:
           NATIVE: ${{ steps.cell.outputs.native_packages }}
@@ -1481,6 +1587,7 @@ jobs:
           fi
       # clippy + rustfmt come from rust-toolchain.toml (the single authority).
       - name: Set up the pinned Rust toolchain
+        if: ${{ steps.cell.outputs.cargo_work == 'true' }}
         run: rustup show
       - name: Read the pinned Zed extension packager record
         if: ${{ contains(fromJSON(steps.cell.outputs.runner_tools), 'zed-extension') }}
@@ -1521,6 +1628,7 @@ jobs:
           "$tool" --help >/dev/null
           echo "$tool_dir" >>"$GITHUB_PATH"
       - uses: Swatinem/rust-cache@v2
+        if: ${{ steps.cell.outputs.cargo_work == 'true' }}
         with:
           workspaces: ". -> target"
           shared-key: package-ci-${{ matrix.package }}-lint-${{ matrix.environment }}
@@ -1577,6 +1685,7 @@ jobs:
         env:
           CELL: ${{ steps.cell.outputs.cell }}
           ENVIRONMENT: ${{ matrix.environment }}
+          CARGO_WORK: ${{ steps.cell.outputs.cargo_work }}
           ZED_EXTENSION_SHA: ${{ steps.zed-extension-pin.outputs.zed_commit }}
         run: |
           set -euo pipefail
@@ -1597,13 +1706,16 @@ jobs:
           # is the pinned commit its provisioning step verified.
           given=()
           if [[ -n "$ZED_EXTENSION_SHA" ]]; then given=(--tool "zed-extension=$ZED_EXTENSION_SHA"); fi
+          # A Bash-only row has no compiler to observe, and asking would make
+          # the runner install the pinned toolchain to answer.
+          if [[ "$CARGO_WORK" != true ]]; then given+=(--tools-only); fi
           observed="$(evidence-client capture observe --plan "$plan" --cell "$CELL" \
             --checkout "$GITHUB_WORKSPACE" --profile dev ${given[@]+"${given[@]}"})"
           {
             printf '%s\n' --capture-staging "$capture/staging" --capture-session "$session"
-            jq -r '"--rust", .rust, "--target", .target, "--profile", .profile, "--rustflags", .rustflags,
-              "--cargo-config", (.cargo_config | tojson), "--linker", .linker,
-              (.tools[] | "--tool", "\(.name)=\(.version)")' <<<"$observed"
+            jq -r 'if has("rust") then "--rust", .rust, "--target", .target, "--profile", .profile,
+              "--rustflags", .rustflags, "--cargo-config", (.cargo_config | tojson), "--linker", .linker
+              else empty end, (.tools[] | "--tool", "\(.name)=\(.version)")' <<<"$observed"
           } >"$capture/facts"
       # Gate commands. Their outcomes are both producer and cell outcomes.
       #
@@ -1724,14 +1836,18 @@ jobs:
       # fails on the runner with "no such command: `nextest`" — and only there:
       # every developer host has nextest, so the local hook cannot catch it and
       # reports the ubuntu-latest execution as outstanding instead. Gated on the
-      # guard being attached, so a lint cell without it does not pay the install.
+      # contract's `requires_nextest`, which is set exactly when the guard is
+      # attached, so a lint cell without it does not pay the install.
       - name: Install cargo-nextest (archive-path guard)
-        if: ${{ !cancelled() && contains(fromJSON(steps.cell.outputs.companion_suites), 'archive-path-guard') }}
+        if: ${{ !cancelled() && steps.cell.outputs.requires_nextest == 'true' }}
         uses: taiki-e/install-action@nextest
       # The lint half of this package's companion suites — only the suites that
       # declare a `lint_recipe` in the registry, which is why a package whose
       # companions are test-only leaves this step with nothing to run instead
       # of a lint cell expecting evidence nobody produces.
+      #
+      # A `maintenance` syntax check stages its result under the cell's JUnit
+      # root, as in the `test` job, and the upload below carries it.
       - name: Run companion lint suites
         id: companion
         if: ${{ !cancelled() && steps.cell.outputs.companion_suites != '[]' }}
@@ -1743,15 +1859,36 @@ jobs:
           # The lint half of the same capability: `lint-frontend` must fail
           # rather than self-skip on the cell that provisioned pnpm.
           BISCUIT_FRONTEND_REQUIRED: ${{ steps.cell.outputs.requires_node == 'true' && '1' || '' }}
+          MAINTENANCE: ${{ steps.cell.outputs.maintenance }}
         run: |
           set -euo pipefail
+          stage=()
+          if [ "$MAINTENANCE" = true ]; then
+            stage=(--stage target/nextest/ci-reports)
+          fi
+          started="$(date +%s)"
+          echo "started=$started" >>"$GITHUB_OUTPUT"
+          status=0
           python3 scripts/ci/companion_suites.py \
             --suites "$COMPANION_SUITES" \
             --environment "$ENVIRONMENT" \
             --gate lint \
             --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
             --package "$PACKAGE" \
-            --out "$RUNNER_TEMP/companions.json"
+            ${stage[@]+"${stage[@]}"} \
+            --out "$RUNNER_TEMP/companions.json" || status=$?
+          echo "seconds=$(( $(date +%s) - started ))" >>"$GITHUB_OUTPUT"
+          exit "$status"
+      # A lint cell otherwise uploads no JUnit. A staged maintenance result is
+      # the exception: the rollup finds it only inside the cell's
+      # `junit-<package>-lint-<environment>` artifact.
+      - name: Upload the staged companion reports
+        if: ${{ !cancelled() && steps.cell.outputs.maintenance == 'true' && steps.cell.outputs.junit_artifact != '' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.cell.outputs.junit_artifact }}
+          path: target/nextest/ci-reports
+          if-no-files-found: ignore
       # `lint` emits no JUnit, so this artifact is the sole basis for its
       # rollup cell — and the reason `ci-baseline.toml` can carry
       # `tier = "lint"` entries at all. The name carries no environment: lint
@@ -1770,6 +1907,10 @@ jobs:
           COMPANION: ${{ steps.companion.outcome }}
           COMPANIONS_ONLY: ${{ steps.cell.outputs.companions_only }}
           COMPANIONS_FILE: ${{ runner.temp }}/companions.json
+          CARGO_WORK: ${{ steps.cell.outputs.cargo_work }}
+          BOOTSTRAP_EPOCH: ${{ steps.bootstrap.outputs.epoch }}
+          COMPANION_STARTED: ${{ steps.companion.outputs.started }}
+          COMPANION_SECONDS: ${{ steps.companion.outputs.seconds }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/status"
@@ -1817,6 +1958,23 @@ jobs:
           # RECORDED duration is emitted exactly as the step measured it,
           # fraction included — `0.4` is a fast clippy run, and only the absent
           # field means "not recorded".
+          # A Bash-only row reports its shared bootstrap apart from its suites'
+          # own time; a measurement it could not take is absent.
+          timings='{}'
+          count() {
+            case "${1:-}" in
+              ''|*[!0-9]*) return 1 ;;
+              *) echo "$1" ;;
+            esac
+          }
+          if [ "$CARGO_WORK" != true ]; then
+            if started="$(count "${COMPANION_STARTED:-}")" && epoch="$(count "${BOOTSTRAP_EPOCH:-}")"; then
+              timings="$(jq -cn --argjson seconds "$(( started - epoch ))" '{bootstrap_seconds: $seconds}')"
+            fi
+            if seconds="$(count "${COMPANION_SECONDS:-}")"; then
+              timings="$(jq -c --argjson seconds "$seconds" '. + {companion_seconds: $seconds}' <<<"$timings")"
+            fi
+          fi
           jq -nc \
             --arg package "$PACKAGE" \
             --arg job "$JOB" \
@@ -1825,10 +1983,12 @@ jobs:
             --arg detail "$detail" \
             --arg duration "$GATE_DURATION" \
             --argjson companions "$companions" \
+            --argjson timings "$timings" \
             '{package: $package, job: $job, environment: $environment, result: $result}
              + (if $detail == "" then {} else {detail: $detail} end)
              + (if $duration == "" then {} else {duration_s: ($duration | tonumber)} end)
-             + (if ($companions | length) == 0 then {} else {companions: $companions} end)' \
+             + (if ($companions | length) == 0 then {} else {companions: $companions} end)
+             + (if $timings == {} then {} else {timings: $timings} end)' \
             >"$RUNNER_TEMP/status/status.json"
       # EVERY EVENT. The status's name carries no attempt, so a rerun attempt
       # (a scoped `main` retry, or a pull request's rerun of failed jobs)
@@ -1867,7 +2027,9 @@ jobs:
           path: ${{ runner.temp }}/status
       # A lint cell drives no nextest, so it publishes no expected listing and
       # `completion.py` certifies it on the gate's own outcome, its companions,
-      # and the cell's binding.
+      # and the cell's binding. `--artifacts` is the staging root the companion
+      # step wrote, where a maintenance syntax check's staged result is read
+      # and cited.
       - name: Verify all expected results reported
         id: completion
         shell: bash
@@ -1876,7 +2038,7 @@ jobs:
           python3 scripts/ci/completion.py \
             --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
             --cell '${{ steps.cell.outputs.cell }}' \
-            --artifacts ci-artifacts \
+            --artifacts target/nextest/ci-reports \
             --companions "$RUNNER_TEMP/companions.json" \
             --target '${{ steps.cell.outputs.target }}' \
             --run "$GITHUB_RUN_ID" \

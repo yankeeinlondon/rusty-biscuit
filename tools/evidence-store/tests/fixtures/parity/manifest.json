@@ -135,13 +135,13 @@
         "collection-hosted-fail.json",
         "collection-hosted-fail.canonical"
       ],
-      "identity": "9b4c38fd5ef0ddf0ac54e291b0bbd64d6fa5a36747f1832057d895bbba1734eb",
+      "identity": "79a5849992183b95da01cf3f8a6012de099914c0ea7880b0f31b86f335fd1c99",
       "input": "collection-hosted-fail.json",
       "kind": "collection",
       "name": "collection-hosted-fail",
       "note": "A hosted fail observation (artifact report store, workflow/run_id/attempt).",
       "observation_ids": [
-        "018e45746aa59b96f8cb79fc026981e826fca4dbb3f1ca28e6cbcd9f9d8b0939"
+        "9a6e5bf857e27d3e8be60b0ed5773e911137ccdaa6aef0d6854afcf789f8a54d"
       ],
       "problems": [],
       "source": "hosted_observations.build_observation + observation_notes.collection_of"
@@ -152,13 +152,13 @@
         "collection-hosted-pass.json",
         "collection-hosted-pass.canonical"
       ],
-      "identity": "418b0ded98d456b1ff44dcd8156217e653ae2174ae4f6fa958e7dcd4957d8a23",
+      "identity": "894310e49d7d83b896c5afa443f8d16ecc7982cfd659e5633cd783f875f9fbb4",
       "input": "collection-hosted-pass.json",
       "kind": "collection",
       "name": "collection-hosted-pass",
       "note": "A hosted pass observation (artifact report store, workflow/run_id/attempt).",
       "observation_ids": [
-        "ab64ccb17b3c622384f37b3d3b3bda80073e7bc13f9f71508b26ca9b32d5b298"
+        "7296b834764b5e302cc8e3a89b57ad1028c6034f28e186b8439a64a9e35bd1d7"
       ],
       "problems": [],
       "source": "hosted_observations.build_observation + observation_notes.collection_of"

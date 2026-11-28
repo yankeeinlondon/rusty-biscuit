@@ -122,13 +122,13 @@ fn plan(environments: &[&str]) -> Vec<u8> {
 
 /// The inbox fixture's proof made to satisfy the native Windows contract.
 pub(crate) fn qualify_on_windows(proof: &mut AttemptProof) {
-    proof.execution.tools.rust = crate::execution::TOOLCHAIN.to_owned();
+    proof.execution.tools.rust = Some(crate::execution::TOOLCHAIN.to_owned());
     let platform = &mut proof.execution.platform;
     platform.os = "windows".to_owned();
     platform.wsl2 = false;
     platform.architecture = "x86_64".to_owned();
-    platform.target = "x86_64-pc-windows-msvc".to_owned();
-    let build = &mut proof.execution.build;
+    platform.target = Some("x86_64-pc-windows-msvc".to_owned());
+    let build = proof.execution.build.as_mut().expect("a Rust-bearing proof");
     build.profile = "test".to_owned();
     build.features = Vec::new();
     build.flags = Vec::new();
@@ -420,8 +420,8 @@ fn proven_record(fixture: &Fixture, durable: &CellRecord, header: CellRecordHead
     let (os, wsl2, architecture, target, linker) = crate::execution::platform_of(&header.cell.environment);
     let platform = &mut proof.execution.platform;
     (platform.os, platform.wsl2, platform.architecture, platform.target) =
-        (os.to_owned(), wsl2, architecture.to_owned(), target.to_owned());
-    proof.execution.build.linker = linker.to_owned();
+        (os.to_owned(), wsl2, architecture.to_owned(), Some(target.to_owned()));
+    proof.execution.build.as_mut().unwrap().linker = linker.to_owned();
     if wsl2 {
         proof.execution.mode = ExecutionMode::Archive;
         proof.execution.archive = Some(ArchiveProof {

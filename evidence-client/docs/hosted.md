@@ -67,6 +67,20 @@ A cell earns **no** envelope when:
 | a `success` has no completion record, or one for another cell, run, or attempt | a pass must be proven complete |
 | a `success` whose report records a failure, or a `failure` whose report records none | the outcome would be contradictory or not attributable to a test |
 | the staged report is missing, unreadable, or the cell is partial | there is nothing to cite |
+| a maintenance-bearing cell stages no case results (`companions/<gate>/<package>/companions.json`), or results that do not match the plan | its maintenance checks are unproved, whatever Cargo or Bash exited with |
+
+A maintenance-bearing cell (see
+[Maintenance cells](qualification.md#maintenance-cells)) cites its staged
+case results among its reports, after any nextest report, and its cell's
+`report` names them. Its proof depends on what the cell runs:
+
+| Cell | `proof` |
+| --- | --- |
+| ordinary or mixed (Cargo plus cases) | `nextest_version` and `target` together, the nextest `expected_listing_digest`, and the `completion_record_digest`; the completion record must name a nextest version |
+| companion-only (cases, no Cargo) | no `nextest_version` or `target`; `expected_listing_digest` is the digest of the staged case listing `companions/<gate>/<package>/companions-expected.json`, and the completion record needs no nextest version |
+
+Import retains whichever listing the proof names, so both shapes keep their
+listing and completion bytes.
 
 `--workflow` takes `GITHUB_WORKFLOW_REF` (`owner/repo/.github/workflows/ci.yml@ref`)
 and records only the path, `.github/workflows/ci.yml`. `--host-os` and
@@ -129,7 +143,20 @@ failed finishes a **failing** proof, which is kept like a passing one. When
 the capture cannot finish (for example the checkout changed), the envelope
 is still written, without a proof, and the reason is printed as a
 `::warning` annotation: the observation is never lost to its proof, though
-under a version-11 plan a pass without one is unproved.
+under a version-11 or version-13 plan a pass without one is unproved.
+
+A **companion-only** cell (a Bash-only row: cases, no Cargo) gets a
+[toolchain-free](contracts.md#attempt-proofs) attempt proof. It ran no Rust
+toolchain, target, or nextest, so its producer passes only
+`--capture-staging`, `--capture-session`, and its runner tools (`--tool`).
+`--rust`, `--target`, `--profile`, and `--linker` are given together or not
+at all. The proof's selection names the staged case listing
+(`companions/<gate>/<package>/companions-expected.json`) as its expected
+listing, and its companions cite the staged case results. It still binds the
+cell's platform (including WSL2), checkout, and cases, so a Bash-only row
+on WSL2 is proved by the guest's native run of those cases and by nothing
+else. Qualification refuses the same proof for any cell with Cargo work
+(`execution-build`).
 
 The emitter refuses a proof that does not fit its envelope:
 
@@ -138,7 +165,9 @@ The emitter refuses a proof that does not fit its envelope:
   one-observation collection the envelope holds, because the run's own
   collection does not exist until import;
 - each reference names a top-level file of the cell's `junit-` artifact
-  (`junit-{package}-{gate}-{environment}/{name}`), its completion record
+  (`junit-{package}-{gate}-{environment}/{name}`), exactly one of its two
+  staged case files (`junit-…/companions/<gate>/<package>/companions-expected.json`
+  or `…/companions.json`, the only nested members admitted), its completion record
   (`completion-{package}-{gate}-{environment}/completion.json`), or its
   producer status (`status-…/status.json`, which is what a companion suite's
   outcome cites), and the staged bytes must have the recorded digest and

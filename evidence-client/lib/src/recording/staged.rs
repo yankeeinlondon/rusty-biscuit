@@ -2,6 +2,8 @@
 //! reads it: the JUnit staging manifest (`manifest.jsonl`), the backend
 //! files beside it, and each staged JUnit report, turned into the cells of a
 //! version-2 receipt (`receipt_cell`, `record_cells`, `record_cross_check`).
+//! A maintenance-bearing cell also reads its plan-bound case results
+//! ([`maintenance_cell`]); a companion-only one has no manifest record.
 //!
 //! Two readers are stricter than the Python on purpose
 //! (`evidence-client/docs/input-validation.md`): a malformed manifest or
@@ -14,10 +16,11 @@ use std::path::Path;
 
 use crate::canonical::python::{Infinity, float_repr};
 use crate::canonical::{Json, Number, Object, canonical, identity, load_strict};
-use crate::contracts::{FAILURE_DETAIL_LIMIT, MEMBER_LIMIT, RECEIPT_SCHEMA_VERSION, validate_receipt};
+use crate::contracts::{CARGO_REPORTS, FAILURE_DETAIL_LIMIT, MEMBER_LIMIT, RECEIPT_SCHEMA_VERSION, validate_receipt};
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, gate_input_identity};
-use crate::qualification::Plan;
+use crate::qualification::maintenance::{self, read_case_results, recorded_identity};
+use crate::qualification::{Plan, PlannedCell};
 
 pub use super::public_proof::{
     LOCAL_COMMAND_WORKFLOW, companion_record_name, project_public_command, project_public_companions, project_public_completion,
@@ -247,6 +250,12 @@ pub struct JunitCounts {
 /// `local_evidence.junit_counts`: `None` for a report that is not
 /// well-formed XML (a DTD, an entity declaration, a duplicate attribute,
 /// trailing content) or whose count attributes are not integers.
+///
+/// Every `testsuite` counts, a nextest `@setup-script:` suite included, so
+/// a receipt cell measured from an original report describes that report.
+/// The public JUnit projection drops setup suites, and
+/// [`super::public_staging::project_hook`] recounts a public cell from its
+/// projected reports with [`PublicCounts`].
 pub fn junit_counts(bytes: &[u8]) -> Option<JunitCounts> {
     let text = std::str::from_utf8(bytes).ok()?;
     let document = roxmltree::Document::parse(text).ok()?;
@@ -288,6 +297,49 @@ pub fn junit_counts(bytes: &[u8]) -> Option<JunitCounts> {
         }
     }
     Some(counts)
+}
+
+/// The counts and failing names an observation must record for the public
+/// reports it cites: the one tally the inbox checks a submission against
+/// and the hook projection writes into a public receipt cell. A mixed
+/// cell's case results and its projected JUnit reports each count once.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PublicCounts {
+    /// `total`, `passed`, `failed`, `skipped`, `errored`, in that order.
+    pub counts: [i64; 5],
+    failing: Vec<String>,
+}
+
+impl PublicCounts {
+    /// Adds a public JUnit report ([`junit_counts`]); `None` when it is
+    /// malformed.
+    pub fn add_junit(&mut self, bytes: &[u8]) -> Option<()> {
+        let measured = junit_counts(bytes)?;
+        let amounts = [measured.total, measured.passed, measured.failed, measured.skipped, measured.errored];
+        for (total, amount) in self.counts.iter_mut().zip(amounts) {
+            *total += amount;
+        }
+        self.failing.extend(measured.failing);
+        Some(())
+    }
+
+    /// Adds a maintenance cell's case results, which skip and error nothing.
+    pub fn add_cases(&mut self, results: &maintenance::CaseResults) {
+        for (total, amount) in self.counts.iter_mut().zip([results.total, results.passed, results.failed, 0, 0]) {
+            *total += amount as i64;
+        }
+        self.failing.extend(results.failing.iter().cloned());
+    }
+
+    /// The sorted failing names, at most [`FAILURE_DETAIL_LIMIT`] of them,
+    /// and whether more were cut.
+    pub fn failing(&self) -> (Vec<String>, bool) {
+        let mut failing = self.failing.clone();
+        failing.sort();
+        let truncated = failing.len() > FAILURE_DETAIL_LIMIT;
+        failing.truncate(FAILURE_DETAIL_LIMIT);
+        (failing, truncated)
+    }
 }
 
 fn integer(value: i64) -> Json {
@@ -384,8 +436,167 @@ pub async fn receipt_cell(
     Ok(cell)
 }
 
+/// A maintenance-bearing cell measured from its staged case results
+/// ([`maintenance::results_path`]), folded into `cargo`, the Rust half's
+/// receipt cell of a mixed cell (`None` for a companion-only cell).
+///
+/// Counts and failing names are the union of both halves (a failing case
+/// is `<suite>::<case>`), `report` names the staged results, and
+/// `gate_input_identity` is the cell's
+/// [`crate::qualification::maintenance_gate_identity`]. Absent results
+/// leave the cell `partial` (and, alone, failing); the second value says
+/// whether they were staged.
+///
+/// # Errors
+///
+/// `InvalidInput` for staged results that do not match the plan cell
+/// ([`read_case_results`]), or an identity that cannot be read at `head`.
+pub async fn maintenance_cell(
+    git: &dyn GitObjects,
+    plan: &Plan,
+    planned: &PlannedCell,
+    head: &ObjectId,
+    stage: &Path,
+    cargo: Option<Object>,
+) -> Result<(Object, bool), EvidenceError> {
+    let (package, gate) = (planned.cell.package.as_str(), planned.cell.gate.as_str());
+    let report = maintenance::results_path(package, gate);
+    let results = match read_optional(&stage.join(&report))? {
+        Some(bytes) => Some(read_case_results(&bytes, planned, &report)?),
+        None => None,
+    };
+    let field = |cell: &Option<Object>, name: &str| cell.as_ref().and_then(|cell| cell.get(name)).cloned();
+    let text = |cell: &Option<Object>, name: &str| field(cell, name).and_then(|value| value.as_str().map(str::to_owned));
+    let cargo_count = |name: &str| {
+        cargo
+            .as_ref()
+            .and_then(|cell| cell.get("counts"))
+            .and_then(Json::as_object)
+            .and_then(|counts| counts.get(name))
+            .cloned()
+            .unwrap_or(Json::uint(0))
+    };
+    let case_counts = results.as_ref().map_or([0; 5], |results| [results.total, results.passed, results.failed, 0, 0]);
+    let mut counts = Object::new();
+    for (name, cases) in COUNT_FIELDS.iter().zip(case_counts) {
+        counts.insert(name, sum([cargo_count(name), Json::uint(cases)].into_iter()));
+    }
+    let cargo_complete = cargo.is_none() || text(&cargo, "completion").as_deref() == Some("complete");
+    let completion = if cargo_complete && results.is_some() { "complete" } else { "partial" };
+    let cases_failed = results.as_ref().is_none_or(|results| !results.passed_all());
+    let cargo_failed = text(&cargo, "outcome").as_deref() == Some("fail");
+    let outcome = if cargo_failed || cases_failed { "fail" } else { "pass" };
+    let cargo_exit = field(&cargo, "exit_code").filter(|code| code.as_number().is_some_and(|number| number.lexeme() != "0"));
+    let exit_code = cargo_exit.unwrap_or_else(|| Json::uint(u64::from(cases_failed)));
+    let mut durations: Vec<Json> = field(&cargo, "duration_s").into_iter().collect();
+    durations.extend(results.iter().flat_map(|results| results.durations.iter().cloned()));
+    let duration = if durations.is_empty() { Json::uint(0) } else { sum(durations.into_iter()) };
+    let mut failing: BTreeSet<String> = cargo
+        .as_ref()
+        .and_then(|cell| cell.get("failed_tests"))
+        .and_then(Json::as_array)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| name.as_str().map(str::to_owned))
+        .collect();
+    failing.extend(results.iter().flat_map(|results| results.failing.iter().cloned()));
+    let truncated = cargo.as_ref().and_then(|cell| cell.get("failure_detail_truncated")) == Some(&Json::Bool(true));
+    let mut cell = cargo.clone().unwrap_or_default().without("failed_tests").without("failure_detail_truncated");
+    cell.insert("package", package)
+        .insert("gate", gate)
+        .insert("outcome", outcome)
+        .insert("exit_code", exit_code)
+        .insert("completion", completion)
+        .insert("counts", counts)
+        .insert("duration_s", duration)
+        .insert("gate_input_identity", Json::string(&recorded_identity(git, plan, planned, head).await?))
+        .insert("backends", field(&cargo, "backends").unwrap_or(Json::Array(Vec::new())))
+        .insert("report", Json::string(&report));
+    let mut failing: Vec<String> = failing.into_iter().collect();
+    if truncated || failing.len() > FAILURE_DETAIL_LIMIT {
+        failing.truncate(FAILURE_DETAIL_LIMIT);
+        cell.insert("failed_tests", strings(&failing)).insert("failure_detail_truncated", Json::Bool(true));
+    } else if !failing.is_empty() {
+        cell.insert("failed_tests", strings(&failing));
+    }
+    Ok((cell, results.is_some()))
+}
+
+/// The plan's maintenance-bearing cell for `{package, environment, gate}`.
+fn maintenance_cell_of<'a>(plan: &'a Plan, package: &str, environment: &str, gate: &str) -> Option<&'a PlannedCell> {
+    plan.cells().iter().find(|planned| {
+        planned.cell.package == package
+            && planned.cell.environment == environment
+            && planned.cell.gate == gate
+            && planned.maintenance_bearing()
+    })
+}
+
 pub(crate) fn strings(items: &[String]) -> Json {
     Json::Array(items.iter().map(|item| Json::string(item)).collect())
+}
+
+/// `platform.system()` and `f"{system} {release}"`, as the Python hosts
+/// described themselves. A Python-seeded note and a hook note of the same run
+/// must agree byte for byte, and the kernel label feeds the observation ID.
+pub fn host_description() -> (String, String) {
+    let system = match std::env::consts::OS {
+        "macos" => "Darwin",
+        "linux" => "Linux",
+        "windows" => "Windows",
+        other => other,
+    }
+    .to_owned();
+    let kernel = match release() {
+        Some(release) if !release.is_empty() => format!("{system} {release}"),
+        _ => system.clone(),
+    };
+    (system, kernel)
+}
+
+#[cfg(not(windows))]
+fn release() -> Option<String> {
+    std::process::Command::new("uname")
+        .arg("-r")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Python's `platform.release()` on a Windows client: `11` from build 22000,
+/// otherwise `10`. A server edition (Python names it by year, and the table
+/// varies by Python version) or an unreadable build reports no release.
+#[cfg(windows)]
+fn release() -> Option<String> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::core::{HSTRING, PCWSTR};
+
+    let value = |name: &str| -> Option<String> {
+        let key = HSTRING::from(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+        let name = HSTRING::from(name);
+        let mut buffer = [0u16; 64];
+        let mut bytes = u32::try_from(std::mem::size_of_val(&buffer)).ok()?;
+        // SAFETY: `buffer` outlives the call and `bytes` holds its size in bytes.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), RRF_RT_REG_SZ, None,
+                Some(buffer.as_mut_ptr().cast()), Some(&mut bytes),
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let units = (bytes as usize / 2).min(buffer.len());
+        let text = String::from_utf16_lossy(&buffer[..units]);
+        Some(text.trim_end_matches('\0').to_owned())
+    };
+    if value("InstallationType")?.eq_ignore_ascii_case("server") {
+        return None;
+    }
+    let build: u32 = value("CurrentBuildNumber")?.trim().parse().ok()?;
+    Some(if build >= 22000 { "11" } else { "10" }.to_owned())
 }
 
 /// The host a receipt names: OS, kernel, and where its reports are kept.
@@ -445,14 +656,15 @@ pub fn assemble_receipt(context: &ReceiptContext<'_>, host: &ReceiptHost, cells:
 /// `local_evidence.record_cells`: the version-2 receipt of a finished hook
 /// run whose reports `host.report_dir` already retains. `prior` is a
 /// compatible same-head receipt whose cells this run did not execute are
-/// carried forward.
+/// carried forward. A mixed cell's [`CARGO_REPORTS`] names its nextest
+/// report beside its case results.
 ///
 /// # Errors
 ///
 /// `InvalidInput` when the run staged no recordable gate, a manifest or
 /// backend file is malformed, the prior receipt is invalid or from another
-/// context, a complete cell's report is not retained, or the receipt would
-/// not validate.
+/// context, a complete cell's report (or nextest report) is not retained,
+/// or the receipt would not validate.
 pub async fn record_cells(
     git: &dyn GitObjects,
     context: &ReceiptContext<'_>,
@@ -463,6 +675,7 @@ pub async fn record_cells(
     let proven = executed_backends(stage)?;
     let required = required_backends(stage)?;
     let mut cells = Vec::new();
+    let mut recorded = BTreeSet::new();
     for record in staged_records(stage)? {
         let mut cell = receipt_cell(git, &record, stage, context.plan, context.head, &proven, &required).await?;
         let narrowed = context
@@ -474,7 +687,34 @@ pub async fn record_cells(
         if let Some(filter) = narrowed {
             cell.insert("test_filter", Json::string(&filter));
         }
+        if let Some(planned) = maintenance_cell_of(context.plan, &record.package, context.environment, &record.tier) {
+            cell = maintenance_cell(git, context.plan, planned, context.head, stage, Some(cell)).await?.0;
+            // A mixed cell's `report` is its case results; the receipt
+            // still names the nextest report, which its observation cites
+            // beside them, as a hosted mixed observation does.
+            if !record.xml.is_empty() {
+                cell.insert(CARGO_REPORTS, strings(std::slice::from_ref(&record.xml)));
+            }
+        }
+        recorded.insert((record.package.clone(), record.tier.clone()));
         cells.push(cell);
+    }
+    // A companion-only cell stages no manifest record: the plan names it,
+    // and the runner's listing (written before any case runs) or results
+    // say this run performed it.
+    for planned in context.plan.cells() {
+        let (package, gate) = (&planned.cell.package, &planned.cell.gate);
+        let performed = planned.companions_only
+            && planned.executes
+            && planned.maintenance_bearing()
+            && planned.cell.environment == context.environment
+            && RECORDABLE_GATES.contains(&gate.as_str())
+            && !recorded.contains(&(package.clone(), gate.clone()))
+            && (stage.join(maintenance::listing_path(package, gate)).is_file()
+                || stage.join(maintenance::results_path(package, gate)).is_file());
+        if performed {
+            cells.push(maintenance_cell(git, context.plan, planned, context.head, stage, None).await?.0);
+        }
     }
     if cells.is_empty() {
         return Err(invalid(format!(
@@ -492,11 +732,14 @@ pub async fn record_cells(
         let cell = cell.as_object().expect("a valid receipt's cells are objects");
         if cell.get("completion").and_then(Json::as_str) == Some("complete") {
             let report = cell.get("report").and_then(Json::as_str).unwrap_or_default();
-            if !retained.join(report).is_file() {
-                return Err(invalid(format!(
-                    "{} does not retain {report}; a receipt must not name reports that are not there",
-                    host.report_dir
-                )));
+            let cargo = cell.get(CARGO_REPORTS).and_then(Json::as_array).unwrap_or_default();
+            for report in cargo.iter().filter_map(Json::as_str).chain([report]) {
+                if !retained.join(report).is_file() {
+                    return Err(invalid(format!(
+                        "{} does not retain {report}; a receipt must not name reports that are not there",
+                        host.report_dir
+                    )));
+                }
             }
         }
     }

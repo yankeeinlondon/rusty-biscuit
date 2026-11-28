@@ -1423,12 +1423,12 @@ fn a_command_proof_is_compared_with_its_planned_toolchain_profile_flags_and_link
 
     type Edit = fn(&mut evidence_client::contracts::AttemptProof);
     let cases: [(&str, Edit); 5] = [
-        ("execution-toolchain", |proof| proof.execution.tools.rust = "1.90.0".to_owned()),
+        ("execution-toolchain", |proof| proof.execution.tools.rust = Some("1.90.0".to_owned())),
         // The test profile is the test cells' build, not `cargo check`'s.
-        ("execution-build", |proof| proof.execution.build.profile = "test".to_owned()),
-        ("execution-build", |proof| proof.execution.build.linker = "lld".to_owned()),
-        ("execution-build", |proof| proof.execution.build.flags = vec!["-Copt-level=3".to_owned()]),
-        ("execution-build", |proof| proof.execution.build.config_sha256 = "f".repeat(64)),
+        ("execution-build", |proof| proof.execution.build.as_mut().unwrap().profile = "test".to_owned()),
+        ("execution-build", |proof| proof.execution.build.as_mut().unwrap().linker = "lld".to_owned()),
+        ("execution-build", |proof| proof.execution.build.as_mut().unwrap().flags = vec!["-Copt-level=3".to_owned()]),
+        ("execution-build", |proof| proof.execution.build.as_mut().unwrap().config_sha256 = "f".repeat(64)),
     ];
     for (code, edit) in cases {
         let mut proof = control.clone();

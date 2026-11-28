@@ -6,10 +6,10 @@ is also their validator.
 
 | Document | Version | Written by | Read by |
 |---|---|---|---|
-| Resolved plan | 10 | `ci-planner select --resolved-plan` and `ci-planner resolve` (the pinned planner in CI, `scripts/ci/ci-planner.sh` locally) | `ci.yml`, `ci-rollup`, `just ci-local --plan`, the pre-push hook |
+| Resolved plan | 12 | `ci-planner select --resolved-plan` and `ci-planner resolve` (the pinned planner in CI, `scripts/ci/ci-planner.sh` locally) | `ci.yml`, `ci-rollup`, `just ci-local --plan`, the pre-push hook |
 | Validation receipt | 2 | the pre-push hook, `scripts/cross-check.sh` | `scripts/ci/local_evidence.py`, the planner, `ci-rollup` |
 | Observation collection | 3 | the pre-push hook and `scripts/cross-check.sh`, through `scripts/ci/observation_notes.py` | `scripts/ci/local_evidence.py`, the planner, `ci-rollup` |
-| Coverage certification | 1 | protected ingestion: `evidence-ingest.yml`'s `certify` job, through `evidence-client anchors certify` | the anchor store and `evidence-client anchors read`, the planner (`--anchors`) |
+| Coverage certification | 2 | protected ingestion: `evidence-ingest.yml`'s `certify` job, through `evidence-client anchors certify` | the anchor store and `evidence-client anchors read`, the planner (`--anchors`) |
 | Scope receipt | 1 (retired) | nothing; the pre-push hook once wrote it (`local_evidence.py scope-record`) | nothing live; the readers remain for existing notes |
 | Expected manifest | 2 | `just _expected_manifest`, on the execution target | `scripts/ci/completion.py` |
 | Completion record | 1 | `scripts/ci/completion.py`, on success only | the area's `ci-rollup verdict` |
@@ -61,7 +61,7 @@ catalog documents the current format; it does not replace the runtime validator.
 >
 > A third document, the rollup's own `ci-results.json`, is **not** defined here:
 > it is Rust-owned by `scripts/ci-rollup.rs` and is at `schema_version: 5`,
-> versioned independently of the plan's 10, the receipt's 2, and the baseline's
+> versioned independently of the plan's 12, the receipt's 2, and the baseline's
 > 3. The plan fields that tool reads are asserted against `contract.json` by
 > `plan_fields_match_the_frozen_contract`, so renaming one breaks a test rather
 > than silently dropping a field serde never recognized.
@@ -178,11 +178,13 @@ own tests or backend.
 - `cells[]` — one record per `{package, environment, gate}`, carrying
   `execution` (what will happen), `origin` (where the result comes from),
   `state` (what is true now), `reusable` (whether any local receipt may ever
-  satisfy it — false for `check` and for the L1 host a companion suite needs),
-  the target kinds covered, which gate supplied the compile coverage, and a
-  selection reason. An optional `companions_only` on a `lint` cell says the
-  cell's required work is its companions and not the package's own Clippy —
-  the shape a guard-only selection takes, where nothing selected the package.
+  satisfy it — false for `check` and for the L1 host an ordinary companion
+  suite needs; true for an L1 cell whose only companions are maintenance
+  attachments), the target kinds covered, which gate supplied the compile
+  coverage, and a selection reason. An optional `companions_only` on a
+  `lint` cell says the cell's required work is its companions and not the
+  package's own Clippy — the shape a guard-only or script-only selection
+  takes, where nothing selected the package's Rust code.
   An executing test cell also carries the `profile` its
   nextest selection runs under — the same answer its expected-test listing and
   its gate command both read — and `requires_node` where that cell provisions
@@ -198,6 +200,34 @@ own tests or backend.
   filter, from any host, satisfies it
   ([`docs/cicd/test-inputs.md`](../../../docs/cicd/test-inputs.md)). Optional;
   absent means the whole tier.
+- **Checks-only L1 cells and maintenance attachments — versions 12 and 13
+  only.** A registered maintenance suite (today `sweep`, owned by
+  `repo-deps`, for `scripts/sweep.sh`) runs focused Bash checks instead of
+  its owner's Rust gates when only its script or fixtures change. Its
+  companion record on the owner's cell carries `maintenance`, which has
+  exactly two members: `inputs`, the sorted, canonical repository paths its
+  result is bound to (at least one), and `cases`, the sorted, unique
+  lowercase case IDs an L1 run must report (none on lint, at least one on
+  L1). The record also needs a nonblank `recipe`, which runs once per case:
+
+  ```json
+  {"name": "sweep", "recipe": "bash scripts/sweep-tests.sh", "environment": "macos-latest",
+   "counts": null, "counts_reason": "a maintenance suite reports one result per listed case",
+   "maintenance": {"cases": ["configuration_invalid_floor", "…", "space_query_failed"],
+                   "inputs": [".github/workflows/_package-ci.yml", "…", "scripts/sweep.sh"]}}
+  ```
+
+  An L1 cell with `companions_only: true` is a **checks-only** L1 cell: it
+  runs its companions and no Cargo work, so it carries no `profile`,
+  `test_filter`, `build`, or `backends`, and its `target_kinds` is empty.
+  An L1 cell with attachments and Cargo work is a **mixed** cell; it must
+  prove both. A checks-only L1 may also carry `cargo_gap`: a governed,
+  unexpired capability gap (`{governed: true, capability, owner, reason,
+  policy, expiry}`) for the owner's Cargo half on that environment, such as
+  WSL2 on a full run, so the Bash cases still run beside it. `cargo_gap`
+  rides only on a checks-only L1 (executing or not), never beside `gap`.
+  The results such a cell stages are described in
+  [recording](../../../evidence-client/docs/recording.md#checks-only-and-mixed-cells).
 - A `known-failure` cell (`execution: omit`, origin `local` or `prior-local`,
   `reusable: true`) is a verified failure observed off this run: it launches
   no producer, keeps its area's audit, and rolls up as `FAIL`. Its
@@ -247,21 +277,40 @@ own tests or backend.
   [`docs/cicd/release-planning.md`](../../../docs/cicd/release-planning.md).
 
 - `reporting_environments[]`, `reporting_requirements[]`,
-  `fresh_output_guards[]` — **version 11 only** (and historical 9), and each
+  `fresh_output_guards[]` — **versions 11 and 13 only** (and historical 9), and each
   required there even when empty (see [Plan generations](#plan-generations)
   below).
-- `reporting_only: true` on a package record — **version 11 only** (and
+- `reporting_only: true` on a package record — **versions 11 and 13 only** (and
   historical 9): the package has requirement rows in an environment the event
   does not dispatch, and no cell. Its area need not be in `areas`, and the scope projection leaves it out.
 
 ### Plan generations
 
-The planner writes version 10 by default. It writes version 11 only when
-asked explicitly (`ci-planner select --plan-generation 11`), and every caller asks only when the
+The planner writes version 12 by default. It writes version 13 only when
+asked explicitly (`ci-planner select --plan-generation 13`), and every caller asks only when the
 evidence activation (`python3 scripts/ci/evidence_client.py activation`) is
-`active`. Every current reader reads both, so the planner can be switched
-without stranding a pinned reader. The version is read before any other field,
-and must be the JSON integer itself: `"11"`, `11.0`, and `true` are refused.
+`active`. Every current reader reads 10, 11, 12, and 13, so the planner can be
+switched without stranding a pinned reader. The version is read before any
+other field, and must be the JSON integer itself: `"13"`, `13.0`, and `true`
+are refused.
+
+Versions 12 and 13 are versions 10 and 11 plus the maintenance shapes, and
+nothing else: a companion-only L1 cell or requirement row
+(`companions_only: true` on an L1 gate), a `maintenance` member on a
+companion record, a cell's or row's `cargo_gap`, and a coverage anchor's
+`component_coverage` and required-cell `components`. The planner still writes
+10 or 11 when asked (`--plan-generation 10` or `11`), and a plan of either is
+byte-identical to what that generation always produced. Every generation
+before 12, historical ones included, refuses a maintenance shape by
+generation, before the field set, at the record that carries it:
+
+```text
+malformed-receipt: resolved plan version 10 cell sniff/ubuntu-latest/L1 carries companions_only, which only versions 12 and 13 define
+```
+
+A companion-only *lint* cell is as old as version 7 and is not a maintenance
+shape. Below, "version 10" covers 10 and 12, and "version 11" covers 11 and
+13, except where a rule names the maintenance shapes.
 
 Versions 7, 8, and 9 are **historical only**. A current reader refuses them by
 version, before it checks a single field. Only the readers of stored plans,
@@ -273,7 +322,8 @@ reporting arrays below with the same meaning; 7 and 8 carry none.
 
 Version 11 is version 10 plus three top-level arrays. A version-10 plan, or a
 historical 7 or 8, that carries any of them is refused, and so is a version-11
-or historical-9 plan missing one. An empty array states "none". A version-10,
+or historical-9 plan missing one. The refusal names the generation's own
+reporting partner: 11 for a version-10 plan, 13 for a version-12 one. An empty array states "none". A version-10,
 -8, or -7 plan's reporting and fresh-output guard facts are *unknown*, never
 empty.
 
@@ -284,11 +334,13 @@ empty.
 | `fresh_output_guards` | `{producer, native}`: an archive producer that compiles `schematic-gen`, and that package's native prerequisites there (sorted) | by `producer`, unique |
 
 `coverage` is `{mode, target_kinds, features, invocation: {check_args,
-runner_tools}, companions, gap}`, plus `profile` on a test gate,
+runner_tools}, companions, gap}`, plus `profile` on a test gate (not a companion-only row),
 `test_filter` on a narrowed L1 row, `backends` on an L2 row, `dependents` on a
-check row, and `companions_only: true` on a lint row whose work is its
-companions. `mode` follows from the gate and the environment's `archive_only`
-capability: `native` for a gate that builds no archive, otherwise `archive`
+check row, `companions_only: true` on a lint row (or, in version 13, an L1
+row) whose work is its companions, and, in version 13, `cargo_gap` beside a
+companion-only L1 row. `mode` follows from the gate and the environment's
+`archive_only` capability: `native` for a gate that builds no archive or a
+companion-only row, otherwise `archive`
 where the environment only runs archives and `native-or-archive` elsewhere.
 `gap` is null or the cell's governance record; `governed: true` is an accepted
 gap, never a pass.
@@ -331,8 +383,9 @@ How the planner fills the arrays:
   check that compiles dependents and any cell carrying `archive-path-guard`.
   Version 10 keeps the older rules: lint is never reusable, and a check is
   satisfied by its package's L1.
-- **Generation mismatch.** `--apply-to … --plan-generation 11` on a
-  version-10 plan, or the reverse, fails with `scope-schema:`. The caller then resolves a fresh plan.
+- **Generation mismatch.** `--apply-to … --plan-generation 13` on a
+  version-12 plan, or any other pair of different generations, fails with
+  `scope-schema:`. The caller then resolves a fresh plan.
 
 A reader that needs the fresh-output guard selection from a version-10 plan,
 or a historical 7 or 8, does not treat it as "no guards". The planner's `fresh_output_guard_demand` selects
@@ -481,6 +534,12 @@ one the receipt stored: a stored identity is an unverified claim by the host
 that wrote it, and both trees are present locally, so the comparison can be made
 instead of believed. The stored value remains as provenance.
 
+A mixed maintenance cell (a nextest selection plus maintenance cases) names
+its case results as `report` and its JUnit reports in the optional
+`cargo_reports`, a non-empty list of other paths. The field exists only on
+the receipt: the observation adapted from it cites every `cargo_reports`
+path and then `report`, and its `cell` omits the field.
+
 A gate that produced no report is recorded `partial`. It has an exit code and
 nothing to attribute it to, so it is published (the run happened) and refused
 for reuse (`incomplete-run`), rather than being made unpublishable or silently
@@ -511,7 +570,7 @@ immutable:
 | `retry_of` | Optional. The id of an observation of the **same cell in the same collection** that this one replaces. Absent declares no retry; `null` is malformed. Time is never used to order runs, nor is the order observations are published: a rig leg names the observation that existed when it started, and a hosted re-run attempt names the earlier attempt of the same run. |
 | `producer` | `{kind, host{os, kernel, label?, report_dir?}, workflow?, run_id?, attempt?, seed_id?}`. Kinds: `hook`, `rig`, `hosted`, `seed`. A `hosted` producer names `workflow`, `run_id`, `attempt`; a `seed` producer names `seed_id`. |
 | `base`, `scope_identity`, `completion` | As in the version-2 receipt. |
-| `cell` | A version-2 receipt cell, unchanged. |
+| `cell` | A version-2 receipt cell, unchanged except that `cargo_reports` is left out (its paths are cited in `reports[]`). |
 | `proof` | `{nextest_version, target, expected_listing_digest, completion_record_digest}`. Required for `rig`, `hosted`, and `seed`; forbidden for `hook`, which proves through the report counts in its cell. A **failing** observation may omit `proof`, and a failing one that carries it may omit `completion_record_digest`: `completion.py` refuses a run with a failing test, so a completed failure has no record to cite, and it still blocks reuse. A passing observation cites all four. For a `rig` or `seed` observation the two digests name `<package>-<gate>.expected.json` and `<package>-<gate>.completion.json` inside `producer.host.report_dir`, which a reader on that host rechecks byte for byte (another host's directory is accepted with its provenance). |
 | `reports[]` | `{path, sha256, bytes, store}` with `store` `host-dir` (under `producer.host.report_dir`) or `artifact`. A complete cell's own `report` must be cited. |
 | `features` | Optional. The isolated feature arguments the run used, verbatim; absent means none. The verifier refuses an observation whose `features` differ from the plan build's, so every producer records them: `rig` and `hosted` from the plan's build, `hook` from each package's plan `test_args`, which `just ci-local` passes to `_test` and `_test_l2` verbatim. A `hook` observation published before 2026-10-13 carries none and can satisfy only a cell planned without features. |
@@ -551,12 +610,12 @@ OS-independent — and bound to the exact `{base, head, tree}`. It carries two
 documents: `plan`, the canonical resolved plan exactly as `--plan-out` writes
 it, and `scope`, the legacy `scope.json` projection `ci.yml` still fans out
 from; `plan_schema_version` names the plan's version so a plan migration is
-refused as `scope-schema` rather than parsed. A receipt carries a version-10 or
--11 plan, and `plan_schema_version` must equal the carried plan's own
+refused as `scope-schema` rather than parsed. A receipt carries a version-10,
+-11, -12, or -13 plan, and `plan_schema_version` must equal the carried plan's own
 `schema_version`. The version is checked first: a receipt carrying any other
 version, including the historical 8 or 9, is a `scope-schema` miss, and CI
 resolves one fresh plan rather than upgrading the receipt in place. A reader
-that needs reporting facts also treats a version-10 receipt as a
+that needs reporting facts also treats a version-10 or -12 receipt as a
 `scope-schema` miss and plans again, rather than replaying a plan that cannot
 answer. `validate_scope_receipt` checks
 structure only — that the carried plan validates and names the receipt's base
@@ -756,13 +815,15 @@ so an unreadable input is never reported as an invented test failure.
 
 Protected ingestion builds one certification per environment a scoped `main`
 request (a push or a main re-check) schedules, named
-`ci-coverage-v1-<environment>-<head>-<policy16>`, from what that exact attempt
+`ci-coverage-v2-<environment>-<head>-<policy16>`, from what that exact attempt
 observed (see
 [certify each environment](../../../docs/cicd/evidence-ingestion.md#certify-each-environment)).
 `evidence-client anchors certify` writes it under its `--out` directory, and an
 environment whose certification is complete stores it in its anchor. The
 retired scheduled nightly wrote the first ones, with event `schedule`, and they
-stay readable. `<policy16>` is the leading digits of
+stay readable. The document is at version 2; a stored version-1
+certification (named `ci-coverage-v1-…`) is still read as history, and only
+version 2 admits [coverage components](#coverage-components). `<policy16>` is the leading digits of
 `schema.policy_digest`, the identity of the environment's name and scheduling
 events, so a run certified under a different schedule policy is a different
 name and is simply absent. The document (`certification.json`) is
@@ -774,15 +835,16 @@ requirement of the environment was met in the attempt, and `audits` counts the
 area slices it needed and those that were valid; `covered_cells` is what the environment is
 proven for after the run (executed and reused cells plus the cells its anchor
 covered that the plan did not reselect), and accepted gaps cover nothing. Each
-covered cell is `{package, gate, contract}`, distinct by `{package, gate}`;
-`contract` is the 64-hex coverage contract the plan recorded for that cell. A
+covered cell is `{package, gate, contract}`, plus `components` for a
+maintenance-bearing cell, distinct by `{package, gate}`; `contract` is the
+64-hex coverage contract the plan recorded for that cell. A
 cell the plan records no contract for, or one narrowed by a `test_filter`, is
 never certified: the writer refuses to build the document, as it does for an
 anchor that both inherits and reopens one cell. A reopened cell is covered only
 as this run executed it. `anchors_used[]` entries are the plan's anchors
-without `required_cells`, `inherited_probe`, and the source's
-`certification_sha256` and `plan_sha256` (`schema.certification_anchor`), so the
-version-1 shape is unchanged.
+without `required_cells`, `inherited_probe`, `component_coverage`, and the
+source's `certification_sha256` and `plan_sha256`
+(`schema.certification_anchor`), so they keep the shape version 1 gave them.
 
 The coverage contract (the planner's `coverage_contract`) is the identity of
 what one cell must prove beyond its name: target kinds, test filter, companion
@@ -797,11 +859,12 @@ The resolved plan's optional `coverage_anchors[]` (present on a plan that
 anchors environments, such as a scoped push or re-check; the plan version does
 not move) holds, per environment, `{environment, mode, anchor, reason,
 source{kind, run_id, head, certification_sha256, plan_sha256}, policy_delta[],
-inherited_cells[], reopened_cells[], required_cells[], inherited_probe}`. `mode` is `incremental` (an `anchor` commit) or `full`
+inherited_cells[], reopened_cells[], required_cells[], inherited_probe,
+component_coverage?}`. `mode` is `incremental` (an `anchor` commit) or `full`
 (`anchor` null); `reason` is one of the coded values in `schema.ANCHOR_REASONS`
 and must agree with `mode` and `source.kind`. `required_cells` is
-`{package, gate, contract}` for every pending cell current policy requires of
-the environment; every `policy_delta`, `inherited_cells`, and `reopened_cells`
+`{package, gate, contract, components?}` for every pending cell current
+policy requires of the environment; every `policy_delta`, `inherited_cells`, and `reopened_cells`
 entry names one of them. A cell is inherited only when the anchor's
 certification covered it with the same contract and published evidence does
 not contradict it; a cell it did not cover, or covered under another contract,
@@ -836,6 +899,39 @@ were amended into versions 10 and 11 without a bump:
 
 A row without them still loads, but its inherited cells cannot be verified,
 so its environment does not advance until a newer plan supplies them.
+
+### Coverage components
+
+A cell that carries a maintenance attachment proves two things that can
+change independently: its owner's ordinary work and the attached script
+checks. Its coverage entry (in `required_cells`, an anchor input's
+`covered_cells`, or a certification's `covered_cells`) therefore carries
+`components`, a map from `ordinary` and `maintenance` to a 64-hex digest,
+and its `contract` is the SHA-256 of that map's canonical JSON. Every other
+cell keeps the single whole-cell digest.
+
+- `ordinary` is the legacy coverage contract of the cell with its
+  maintenance companions removed, so it equals the whole-cell digest a
+  certification recorded before the attachment existed, and that older
+  digest proves this component alone.
+- `maintenance` hashes the attachment records (name, recipe, cases, the
+  environments the registration names, and input paths) together with the
+  LF-normalized content of every input file, so editing the script, its
+  fixtures, or any bound input reopens it. No older entry can prove it: an
+  anchor certified before the checks existed does not cover them.
+- A checks-only cell (including one beside a `cargo_gap`) carries only
+  `maintenance`.
+
+Versions 12 and 13 add `component_coverage` to a coverage-anchor row that
+has a component-bearing required cell: one `{package, gate, selected,
+inherited}` entry per such cell, where `selected` holds the component
+digests this plan's own cell runs and `inherited` those the anchor lends.
+No component is in both, every named component belongs to the required
+cell, and an inherited digest must equal the required one. Certification
+covers the cell only when each required component is inherited or selected
+by a cell that does that work, so a checks-only or narrowed run never
+proves `ordinary`. How the planner and the certifier use the split:
+[coverage anchors](../../../evidence-client/docs/anchors.md#coverage-components).
 
 ## Attempt-bound run documents
 

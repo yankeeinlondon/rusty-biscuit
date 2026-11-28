@@ -25,7 +25,7 @@ use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, Unproved, gate_input_identity};
 use crate::keys::CellKey;
 
-use super::execution::{Expectation, test_refusal};
+use super::execution::{Expectation, companion_only_refusal, test_refusal};
 use super::lineage::HostedRun;
 use super::plan::Plan;
 
@@ -417,24 +417,29 @@ pub async fn resolve(
     let mut rejections = reader.rejections;
 
     let mut identities: HashMap<(ObjectId, Vec<String>, String), InputIdentity> = HashMap::new();
+    let mut maintenance: HashMap<CellKey, Option<InputIdentity>> = HashMap::new();
     let mut by_key: BTreeMap<CellKey, Vec<(usize, String, Option<String>)>> = BTreeMap::new();
     for (index, entry) in entries.iter().enumerate() {
         for (key, narrowed) in plan_keys(entry, plan, wanted) {
             let label = format!("{}/{}/{}", key.package, key.environment, key.gate);
             let exact = entry.exact_tree == head_tree.0;
-            let (origin, refusal) = qualification(
-                entry,
-                &key,
-                narrowed,
-                exact,
-                plan,
-                head,
-                &label,
-                git,
-                availability,
-                &mut identities,
-            )
-            .await?;
+            let expected = match maintenance.get(&key) {
+                Some(expected) => expected.clone(),
+                None => {
+                    let planned = plan.cell(&key).expect("plan keys are plan cells");
+                    let computed = super::maintenance_gate_identity(git, plan, planned, head).await?;
+                    maintenance.insert(key.clone(), computed.clone());
+                    computed
+                }
+            };
+            let (origin, refusal) = match maintenance_refusal(entry, &key, expected.as_ref(), exact, &label) {
+                Some(refused) => refused,
+                None if expected.is_some() => qualify_proof(entry, &key, exact, plan, &label, availability),
+                None => {
+                    qualification(entry, &key, narrowed, exact, plan, head, &label, git, availability, &mut identities)
+                        .await?
+                }
+            };
             by_key.entry(key).or_default().push((index, origin, refusal));
         }
     }
@@ -1102,6 +1107,102 @@ async fn qualification(
     Ok((origin.to_owned(), None))
 }
 
+/// Rule 9's binding of an entry to a cell, before its proof is judged:
+/// `Some((origin, refusal))` when the entry and the cell disagree about
+/// maintenance, `None` when the ordinary rules (no maintenance on either
+/// side) or [`qualify_proof`] (an accepted binding) decide it.
+///
+/// `expected` is the cell's [`super::maintenance_gate_identity`] at the
+/// head; `None` means the plan asks for ordinary work only. A maintenance
+/// result never stands in for ordinary work, an ordinary result never for a
+/// maintenance cell, and a maintenance result proves only its own
+/// environment and its recorded identity, even on the exact tree. A
+/// narrowed maintenance cell additionally needs the exact tree (its filter
+/// was matched by [`plan_keys`]).
+fn maintenance_refusal(
+    entry: &Entry,
+    key: &CellKey,
+    expected: Option<&InputIdentity>,
+    exact: bool,
+    label: &str,
+) -> Option<(String, Option<String>)> {
+    let commit9 = prefix(&entry.commit.0, 9);
+    let origin = if exact { "local" } else { "prior-local" }.to_owned();
+    let report = entry.text("report");
+    let recorded_maintenance = super::maintenance::is_maintenance_report(report);
+    let refuse = |reason: String| Some((origin.clone(), Some(reason)));
+    let Some(expected) = expected else {
+        return recorded_maintenance.then(|| {
+            (
+                origin.clone(),
+                Some(format!(
+                    "maintenance-mismatch: {label} was tested on {commit9} by a maintenance run ({}), and the plan's \
+                     cell asks for ordinary work that it does not prove",
+                    repr_string(&JsonString::from(report))
+                )),
+            )
+        });
+    };
+    if !recorded_maintenance {
+        return refuse(format!(
+            "maintenance-unproved: {label} was tested on {commit9} without its maintenance case results, so it \
+             proves none of the cell's maintenance checks"
+        ));
+    }
+    if entry.environment != key.environment {
+        return refuse(format!(
+            "maintenance-host: {label} is proved only by a run on {}, and this result ran on {}",
+            key.environment, entry.environment
+        ));
+    }
+    if entry.is_narrowed() && !exact {
+        return refuse(format!(
+            "gate-inputs-changed: {label} was narrowed to its test inputs on {commit9}, and a narrowed run proves \
+             only its exact tree"
+        ));
+    }
+    match expected {
+        InputIdentity::Proved(expected) if entry.text("gate_input_identity") == expected => None,
+        InputIdentity::Proved(_) => refuse(format!(
+            "gate-inputs-changed: {label} was tested on {commit9} with maintenance inputs or an invocation that \
+             differ from this head's plan"
+        )),
+        InputIdentity::Unproved(why) => {
+            let detail = match why {
+                Unproved::MissingObject(id) => format!("Git object {} is not available here", prefix(&id.0, 9)),
+                Unproved::UndecodableJustSource(path) => format!("{path} is not UTF-8"),
+            };
+            refuse(format!(
+                "equivalence-unproved: {label} was tested on {commit9}, and its maintenance inputs cannot be read \
+                 at this head: {detail}"
+            ))
+        }
+    }
+}
+
+/// The observation and execution checks every bound entry passes.
+fn qualify_proof(
+    entry: &Entry,
+    key: &CellKey,
+    exact: bool,
+    plan: &Plan,
+    label: &str,
+    availability: &dyn Availability,
+) -> (String, Option<String>) {
+    let origin = if exact { "local" } else { "prior-local" }.to_owned();
+    if let Some(observation) = &entry.observation
+        && let Some(refusal) = observation_refusal(observation, key, plan, label)
+    {
+        return (origin, Some(refusal));
+    }
+    if entry.text("outcome") == "pass"
+        && let Some(refusal) = execution_refusal(entry, key, plan, label, availability)
+    {
+        return (origin, Some(refusal));
+    }
+    (origin, None)
+}
+
 /// Why a passing entry's execution does not prove `key`, or `None`.
 ///
 /// With an attempt proof, the proof is compared with the plan
@@ -1146,6 +1247,9 @@ fn execution_refusal(
         Retained::Verified => true,
         Retained::Unchecked | Retained::Unretained { .. } | Retained::Unretrievable => false,
     };
+    if planned.companions_only {
+        return companion_only_refusal(proof, &expectation, &available);
+    }
     test_refusal(proof, &expectation, &available)
 }
 

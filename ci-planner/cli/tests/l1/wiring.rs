@@ -69,8 +69,8 @@ fn compatibility_prints_the_versioned_report() {
     assert!(stdout.ends_with('\n') && stdout.lines().count() == 1, "{stdout}");
     let report = PlannerCompatibility::load(stdout.trim_end().as_bytes()).expect("a compatibility report");
     assert_eq!(report.planner_version, env!("CARGO_PKG_VERSION"));
-    assert_eq!(report.plan_write, [10, 11]);
-    assert_eq!(report.plan_default_write, 10);
+    assert_eq!(report.plan_write, [12, 13]);
+    assert_eq!(report.plan_default_write, 12);
     assert_eq!(report.implementation_sha256, ci_planner::context::IMPLEMENTATION_SHA256);
     assert_eq!(report.to_canonical().expect("canonical"), stdout.trim_end(), "printed as its canonical text");
     let output = ci_planner(&["compatibility"]);
@@ -777,6 +777,48 @@ fn apply_refuses_a_passing_decision_for_another_head() {
         &output,
         1,
         &format!("evidence-binding: the verification is of head {decided}, not the context's {planned}"),
+        &plan,
+    );
+}
+
+/// A maintenance registration whose record the checkout carries but no
+/// package claims refuses `select` before any plan is written, naming the
+/// suite and its registered owner.
+#[test]
+fn select_refuses_an_unclaimed_maintenance_registration_and_writes_no_plan() {
+    let repository = tempfile::tempdir().expect("a repository");
+    let (base, head) = planning_repository(repository.path());
+    let root = repository.path();
+    write(root, "Cargo.toml", "[workspace]\nresolver = \"3\"\nmembers = [\"alpha\"]\n");
+    std::fs::create_dir_all(root.join("alpha/src")).expect("create alpha/src");
+    write(&root.join("alpha"), "Cargo.toml", "[package]\nname = \"alpha-core\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+    write(&root.join("alpha/src"), "lib.rs", "");
+    let record = root.join(ci_planner::maintenance::sweep::SWEEP.record_path);
+    std::fs::create_dir_all(record.parent().expect("a parent")).expect("create the record's directory");
+    std::fs::write(&record, "// fixture\n").expect("write the record");
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let plan = scratch.path().join("plan.json");
+    let output = ci_planner(&[
+        "select",
+        "--repo",
+        path(root),
+        "--base",
+        &base,
+        "--head",
+        &head,
+        "--event",
+        "pull_request",
+        "--resolved-plan",
+        "--plan-out",
+        path(&plan),
+        "--",
+        "a.txt",
+    ]);
+    assert_refused(
+        &output,
+        1,
+        "the suite registrations are not claimed as registered: maintenance suite 'sweep' is registered to \
+         'repo-deps' but no package declares it",
         &plan,
     );
 }

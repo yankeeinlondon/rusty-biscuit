@@ -407,8 +407,6 @@ pub struct Evidence {
     pub main: git2::Oid,
     behaviors: RefCell<Map<String, Value>>,
     extra_path: RefCell<Vec<PathBuf>>,
-    /// The recipe's self-test suites, once the harness is staged.
-    self_test_suites: RefCell<Vec<String>>,
     /// How many [`Evidence::helpers`] runs have started.
     helper_runs: std::cell::Cell<usize>,
 }
@@ -521,7 +519,6 @@ impl Evidence {
             main,
             behaviors: RefCell::new(behaviors),
             extra_path: RefCell::new(Vec::new()),
-            self_test_suites: RefCell::new(Vec::new()),
             helper_runs: std::cell::Cell::new(0),
         };
         fixture.write_behaviors();
@@ -962,8 +959,8 @@ impl Evidence {
     }
 
     /// The `ci-local` harness (`stage_ci_local_harness`): the real recipe
-    /// imported by a harness justfile, the real `constraints.py`, no-op
-    /// self-test suites, and a planner launcher that logs `ci-local …` (to
+    /// imported by a harness justfile, the real `constraints.py`, and a
+    /// planner launcher that logs `ci-local …` (to
     /// [`RECIPE_PLANNER_LOG`]) and answers only `carried project --plan FILE`,
     /// through a `ci-push-test-tool` copy installed as `ci-planner`.
     /// `recipe` is the path of the repository's `just/ci-local.just`,
@@ -988,21 +985,6 @@ impl Evidence {
         let helpers = biscuit_test_harness::manifest_dir!().join("ci");
         let constraints = std::fs::read_to_string(helpers.join("constraints.py")).unwrap();
         write(&harness, "scripts/ci/constraints.py", &constraints);
-        // The recipe's self-test loop: no-op stubs, read from the recipe itself
-        // so a suite joining the loop cannot leave the harness behind.
-        let suites = text
-            .lines()
-            .find_map(|line| {
-                line.trim()
-                    .strip_prefix("for suite in ")
-                    .and_then(|rest| rest.strip_suffix("; do"))
-                    .filter(|list| list.starts_with("test_"))
-            })
-            .unwrap_or_else(|| panic!("no self-test suite list in {}", recipe.display()));
-        for suite in suites.split_whitespace() {
-            write(&harness, &format!("scripts/ci/{suite}"), "");
-        }
-        *self.self_test_suites.borrow_mut() = suites.split_whitespace().map(str::to_owned).collect();
         // The recipe runs the planner through `scripts/ci/ci-planner.sh`; a
         // test has no built `ci-planner`, so the stand-in logs the call,
         // refuses anything but the projection of a fed plan, and projects
@@ -1031,23 +1013,11 @@ impl Evidence {
     }
 
     /// A stub interpreter's behavior, for a `ci-push-test-tool` installed
-    /// with [`Self::add_stub`]: after `prefix`, each of the recipe's
-    /// self-test suites (no-ops in the harness) exits 0 without starting
-    /// Python, and anything else runs under the real Python; without
-    /// `prefix` it fails with 96, so a dropped prefix cannot pass unnoticed.
-    /// Call after [`Self::stage_ci_local_harness`].
+    /// with [`Self::add_stub`]: after `prefix` it runs the real Python;
+    /// without `prefix` it fails with 96, so a dropped prefix cannot pass
+    /// unnoticed.
     pub fn interpreter_stub(&self, prefix: &[&str]) -> Value {
-        let suites = self.self_test_suites.borrow();
-        assert!(!suites.is_empty(), "stage the ci-local harness first");
-        let mut dispatch: Vec<Value> = suites
-            .iter()
-            .map(|suite| {
-                let mut args: Vec<String> = prefix.iter().map(|arg| (*arg).to_owned()).collect();
-                args.push(format!("scripts/ci/{suite}"));
-                json!({ "args": args, "behavior": { "exit": 0 } })
-            })
-            .collect();
-        dispatch.push(json!({ "args": prefix, "behavior": { "delegate": { "program": self.python } } }));
+        let dispatch = vec![json!({ "args": prefix, "behavior": { "delegate": { "program": self.python } } })];
         json!({
             "dispatch": dispatch,
             "stderr": "fixture interpreter: the interpreter prefix is missing\n",
@@ -1399,11 +1369,12 @@ impl Evidence {
 
     /// Records `outcome` as the validation evidence a hook push of `head`
     /// (reviewed against `base` for `event`) leaves, without a push: the
-    /// reports retained under the evidence root, then the evidence helpers
-    /// `ci-push` runs after its gates, with the arguments it gives them —
+    /// reports retained under the evidence root, then the Python recorder
     /// `local_evidence.py record-cells` over the checkout planner's plan and
-    /// `observation_notes.py publish-receipt` to `origin`.
-    /// `seeded_evidence_is_what_a_hook_push_records` pins the equivalence.
+    /// `observation_notes.py publish-receipt` to `origin`. `ci-push` records
+    /// the receipt in-process with the evidence client's recorder instead;
+    /// `seeded_evidence_is_what_a_hook_push_records` pins that both write the
+    /// same note for ordinary Cargo cells.
     pub fn record_evidence(&self, event: &str, base: git2::Oid, head: git2::Oid, outcome: &GateOutcome) {
         self.record_runs(&[(event, base, head, outcome)]);
     }

@@ -70,14 +70,14 @@ pub(crate) fn platform_of(environment: &str) -> (&'static str, bool, &'static st
 /// it consumed a verified archive.
 pub(crate) fn qualifying(record: &CellRecord, id: &str) -> AttemptProof {
     let mut proof = proof_of(record, id);
-    proof.execution.tools.rust = TOOLCHAIN.to_owned();
+    proof.execution.tools.rust = Some(TOOLCHAIN.to_owned());
     let (os, wsl2, architecture, target, linker) = platform_of(&proof.binding.cell.environment);
     let platform = &mut proof.execution.platform;
     platform.os = os.to_owned();
     platform.wsl2 = wsl2;
     platform.architecture = architecture.to_owned();
-    platform.target = target.to_owned();
-    let build = &mut proof.execution.build;
+    platform.target = Some(target.to_owned());
+    let build = proof.execution.build.as_mut().expect("a Rust-bearing proof");
     build.profile = "test".to_owned();
     build.features = Vec::new();
     build.flags = Vec::new();
@@ -288,13 +288,13 @@ fn each_execution_mismatch_is_refused_with_its_own_reason() {
         ("ubuntu-latest", "execution-platform", Box::new(|proof| proof.execution.platform.os = "macos".into())),
         ("ubuntu-latest", "execution-platform", Box::new(|proof| proof.execution.platform.wsl2 = true)),
         ("macos-latest", "execution-platform", Box::new(|proof| proof.execution.platform.architecture = "x86_64".into())),
-        ("ubuntu-latest", "execution-platform", Box::new(|proof| proof.execution.platform.target = "aarch64-unknown-linux-gnu".into())),
+        ("ubuntu-latest", "execution-platform", Box::new(|proof| proof.execution.platform.target = Some("aarch64-unknown-linux-gnu".into()))),
         ("ubuntu-latest", "execution-tools", Box::new(|proof| proof.execution.tools.nextest = None)),
-        ("ubuntu-latest", "execution-build", Box::new(|proof| proof.execution.build.profile = "release".into())),
-        ("ubuntu-latest", "execution-build", Box::new(|proof| proof.execution.build.flags = vec!["-Copt-level=3".into()])),
-        ("ubuntu-latest", "execution-build", Box::new(|proof| proof.execution.build.config_sha256 = "f".repeat(64))),
-        ("windows-latest", "execution-build", Box::new(|proof| proof.execution.build.linker = "lld-link".into())),
-        ("ubuntu-latest", "execution-features", Box::new(|proof| proof.execution.build.features = vec!["serde".into()])),
+        ("ubuntu-latest", "execution-build", Box::new(|proof| proof.execution.build.as_mut().unwrap().profile = "release".into())),
+        ("ubuntu-latest", "execution-build", Box::new(|proof| proof.execution.build.as_mut().unwrap().flags = vec!["-Copt-level=3".into()])),
+        ("ubuntu-latest", "execution-build", Box::new(|proof| proof.execution.build.as_mut().unwrap().config_sha256 = "f".repeat(64))),
+        ("windows-latest", "execution-build", Box::new(|proof| proof.execution.build.as_mut().unwrap().linker = "lld-link".into())),
+        ("ubuntu-latest", "execution-features", Box::new(|proof| proof.execution.build.as_mut().unwrap().features = vec!["serde".into()])),
         (
             "ubuntu-latest",
             "execution-filter",
@@ -519,9 +519,9 @@ pub(crate) fn command_proof(target: &CellKey, target_kinds: &[&str]) -> AttemptP
     proof.execution.tools.nextest = None;
     // `cargo check` and `cargo clippy` build `dev`; the planned lint adds its
     // warning flags.
-    proof.execution.build.profile = observe::COMMAND_PROFILE.to_owned();
+    proof.execution.build.as_mut().unwrap().profile = observe::COMMAND_PROFILE.to_owned();
     if target.gate == "lint" {
-        proof.execution.build.flags = observe::LINT_FLAGS.iter().map(|flag| (*flag).to_owned()).collect();
+        proof.execution.build.as_mut().unwrap().flags = observe::LINT_FLAGS.iter().map(|flag| (*flag).to_owned()).collect();
     }
     proof.coverage.selection = Selection::Command {
         argv: vec!["just".to_owned(), target.gate.clone()],
@@ -724,9 +724,9 @@ fn retries_order_attempts_only_through_valid_links_or_ancestry() {
 fn the_compiler_is_compared_with_the_committed_toolchain() {
     for environment in ["ubuntu-latest", "windows-latest", "macos-latest", "wsl2-ubuntu"] {
         let target = cell(environment, "L1");
-        let spelled = judged(environment, |proof| proof.execution.tools.rust = format!("rustc {TOOLCHAIN} (0123abcd 2026-10-01)"));
+        let spelled = judged(environment, |proof| proof.execution.tools.rust = Some(format!("rustc {TOOLCHAIN} (0123abcd 2026-10-01)")));
         assert_eq!(state(&spelled, &target), CellState::Accepted, "`rustc --version` names the same release: {spelled:?}");
-        let overridden = judged(environment, |proof| proof.execution.tools.rust = "1.90.0".into());
+        let overridden = judged(environment, |proof| proof.execution.tools.rust = Some("1.90.0".into()));
         assert_ne!(state(&overridden, &target), CellState::Accepted, "{environment}");
         assert!(
             reasons(&overridden, &target).iter().any(|reason| reason.starts_with("execution-toolchain: ") && reason.contains("\"1.90.0\"")),
@@ -737,7 +737,7 @@ fn the_compiler_is_compared_with_the_committed_toolchain() {
 
     // A version-10 plan states no toolchain; its proofs keep their standing.
     let document = collection("ubuntu-latest", "pass", None);
-    let older = proof_for(&document, "ubuntu-latest", |proof| proof.execution.tools.rust = "1.90.0".into());
+    let older = proof_for(&document, "ubuntu-latest", |proof| proof.execution.tools.rust = Some("1.90.0".into()));
     let unstated = plan(json!([l1("ubuntu-latest")]), |plan| {
         plan.as_object_mut().expect("object").remove("rust_toolchain");
     });
@@ -866,7 +866,7 @@ fn a_hook_observation_of_its_own_environment_qualifies_and_an_override_does_not(
         let (_, _, _, target, _) = platform_of(environment);
         let observed = observe_build(checkout, target, "test", &Host(Vec::new())).expect("observed");
         let result = judged(environment, |proof| {
-            let build = &mut proof.execution.build;
+            let build = proof.execution.build.as_mut().expect("a Rust-bearing proof");
             build.profile = observed.build.profile.clone();
             build.flags = observed.build.flags.clone();
             build.config_sha256 = observed.build.config_sha256.clone();
@@ -876,7 +876,7 @@ fn a_hook_observation_of_its_own_environment_qualifies_and_an_override_does_not(
 
         let linker = format!("CARGO_TARGET_{}_LINKER", target.to_ascii_uppercase().replace('-', "_"));
         let overridden = observe_build(checkout, target, "test", &Host(vec![(linker, "clang".into())])).expect("observed");
-        let result = judged(environment, |proof| proof.execution.build.linker = overridden.build.linker.clone());
+        let result = judged(environment, |proof| proof.execution.build.as_mut().unwrap().linker = overridden.build.linker.clone());
         assert!(
             reasons(&result, &cell(environment, "L1")).iter().any(|reason| reason.starts_with("execution-build: ")),
             "{environment}: {result:?}"

@@ -4,8 +4,9 @@
 //!
 //! The fake planner answers with a fixture plan of the revision it is asked
 //! about, the Python helpers answer the way the real ones do on success
-//! (`verify` accepts nothing, `record-cells` prints a receipt), and each
-//! failure is injected one step at a time. Evidence application, the
+//! (`verify` accepts nothing, `publish-receipt` publishes), the gates stage
+//! what `just ci-local` stages, and each failure is injected one step at a
+//! time. The validation receipt is recorded by the real recorder. Evidence application, the
 //! planning context, and the selection claim run for real, over the frozen
 //! environments table each reviewed tree carries.
 
@@ -35,6 +36,7 @@ use crate::ci_push::{
 pub(super) const MACOS_EXECUTING: &str = include_str!("../../ci/fixtures/pre-push/plans/plan-macos-executing.json");
 pub(super) const WSL_EXECUTING: &str = include_str!("../../ci/fixtures/pre-push/plans/plan-wsl-executing.json");
 pub(super) const WSL_REUSED: &str = include_str!("../../ci/fixtures/pre-push/plans/plan-wsl-reused.json");
+pub(super) const MACOS_COMPANION_ONLY: &str = include_str!("../../ci/fixtures/pre-push/plans/plan-macos-companion-only.json");
 pub(super) const WSL_ABSENT: &str = include_str!("../../ci/fixtures/pre-push/plans/plan-wsl-absent.json");
 pub(super) const TWO_OPEN: &str = include_str!("../../ci/fixtures/pre-push/pull-requests/two-open.json");
 pub(super) const NONE_OPEN: &str = include_str!("../../ci/fixtures/pre-push/pull-requests/none.json");
@@ -135,6 +137,16 @@ pub(super) struct Gates {
     pub(super) lint: bool,
     /// The plan the gates write in place of [`MACOS_EXECUTING`].
     pub(super) plan_document: Option<&'static str>,
+    /// The gates staged a maintenance attachment's case results, as a
+    /// companion-only cell does in place of a nextest report.
+    pub(super) maintenance: bool,
+    /// The manifest the gates stage in place of `alpha`'s one L1 record.
+    pub(super) manifest_text: Option<&'static str>,
+    /// Under `maintenance`, whether every staged case passed.
+    pub(super) cases_pass: bool,
+    /// Under `maintenance`, the runner staged its case listing and stopped
+    /// before writing results.
+    pub(super) results_missing: bool,
 }
 
 impl Default for Gates {
@@ -152,7 +164,36 @@ impl Default for Gates {
             build_env: "{}",
             lint: false,
             plan_document: None,
+            maintenance: false,
+            manifest_text: None,
+            cases_pass: true,
+            results_missing: false,
         }
+    }
+}
+
+/// The case listing and results the companion runner stages for `alpha`'s
+/// maintenance-bearing `macos-latest` L1 cell of `plan`: its `sweep` suite's
+/// two cases, the second failing unless `pass`.
+fn stage_cases(reports: &Path, plan: &str, pass: bool) {
+    use evidence_client::qualification::maintenance::{listing_path, results_path};
+    let cell = evidence_client::CellKey { package: "alpha".into(), environment: "macos-latest".into(), gate: "L1".into() };
+    let plan = evidence_client::qualification::Plan::from_bytes(plan.as_bytes(), "plan").unwrap();
+    let identity = plan.cell(&cell).expect("a maintenance-bearing alpha cell").companions[0].identity.clone();
+    let label = "alpha/macos-latest/L1";
+    let second = if pass { "pass" } else { "fail" };
+    let listing = serde_json::json!({"cell": label, "suites": {"sweep": {
+        "identity": identity, "recipe": "bash scripts/sweep-tests.sh", "cases": ["space_above_floor", "space_at_floor"],
+    }}});
+    let results = serde_json::json!({"sweep": {
+        "cell": label, "identity": identity, "outcome": if pass { "success" } else { "failure" }, "duration_s": 0.5,
+        "counts": {"total": 2, "passed": if pass { 2 } else { 1 }, "failed": usize::from(!pass), "skipped": 0, "errored": 0},
+        "cases": {"space_above_floor": {"outcome": "pass", "duration_s": 0.25}, "space_at_floor": {"outcome": second, "duration_s": 0.25}},
+    }});
+    for (member, value) in [(listing_path("alpha", "L1"), listing), (results_path("alpha", "L1"), results)] {
+        let path = reports.join(member);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("{value}\n")).unwrap();
     }
 }
 
@@ -232,9 +273,13 @@ pub(super) struct Fake {
     pub(super) pin: PinReading,
     /// The generations the client advertises; this build's by default.
     pub(super) runtime: Capabilities,
-    /// `record-cells` prints a valid version-2 receipt of the staged
-    /// reports instead of a stub.
-    pub(super) valid_receipt: bool,
+    /// Under proof staging, the gates also stage `alpha`'s selected test
+    /// listing, as `just ci-local` does.
+    pub(super) public_listing: bool,
+    /// The receipt each `publish-receipt` was handed.
+    pub(super) published: Vec<Vec<u8>>,
+    /// The raw plan each `verify` was handed.
+    pub(super) verified_plans: Vec<Vec<u8>>,
     pub(super) inbox_attempts: usize,
     pub(super) inbox_failure: bool,
     /// Every reviewed plan, as rendered.
@@ -291,7 +336,9 @@ impl Fake {
             authority: super::bucket::reading("notes"),
             pin: PinReading::Absent,
             runtime: Capabilities::runtime(),
-            valid_receipt: false,
+            public_listing: false,
+            published: Vec::new(),
+            verified_plans: Vec::new(),
             inbox_attempts: 0,
             inbox_failure: false,
             reviewed: Vec::new(),
@@ -355,6 +402,12 @@ impl Fake {
     pub(super) fn reviewed_field(&self, field: &str) -> serde_json::Value {
         let plan: serde_json::Value = serde_json::from_slice(&self.reviewed[0]).unwrap();
         plan[field].clone()
+    }
+
+    /// The one receipt `publish-receipt` was handed.
+    pub(super) fn published_receipt(&self) -> serde_json::Value {
+        let [receipt] = self.published.as_slice() else { panic!("{} receipts were published", self.published.len()) };
+        serde_json::from_slice(receipt).unwrap()
     }
 
     pub(super) fn python_args(&self, label: &str) -> Vec<Vec<String>> {
@@ -451,8 +504,10 @@ pub(super) fn fixture_plan(
 #[test]
 fn every_fixture_plan_meets_the_contract_in_every_generation() {
     let today = evidence_client::plan_contract::PolicyDate::new(2026, 11, 10).unwrap();
-    for fixture in [MACOS_EXECUTING, WSL_EXECUTING, WSL_REUSED, WSL_ABSENT] {
-        for plan_generation in [None, Some(11)] {
+    // A maintenance attachment exists from generation 12 on.
+    let fixtures = [(MACOS_EXECUTING, 11), (MACOS_COMPANION_ONLY, 13), (WSL_EXECUTING, 11), (WSL_REUSED, 11), (WSL_ABSENT, 11)];
+    for (fixture, reporting) in fixtures {
+        for plan_generation in [None, Some(reporting)] {
             let request = ci_planner::SelectRequest {
                 base: MAIN_TIP.to_owned(),
                 head: HEAD.to_owned(),
@@ -575,7 +630,6 @@ impl PushSession for Fake {
         });
         let step = match (script.as_str(), args[1].as_str()) {
             ("local_evidence.py", "verify") => "verify",
-            ("local_evidence.py", "record-cells") => "record-cells",
             ("observation_notes.py", "publish-receipt") => "publish-receipt",
             other => panic!("unexpected helper {other:?}"),
         };
@@ -592,12 +646,14 @@ impl PushSession for Fake {
         }
         let stdout: Vec<u8> = match step {
             "verify" => {
+                self.verified_plans.push(std::fs::read(value(&args, "--plan")).unwrap());
                 std::fs::write(value(&args, "--rejections"), "[]").unwrap();
                 b"[]\n".to_vec()
             }
-            "record-cells" if self.valid_receipt => super::bucket::receipt(&args),
-            "record-cells" => b"{\"cells\": [{}, {}]}\n".to_vec(),
-            _ => Vec::new(),
+            _ => {
+                self.published.push(std::fs::read(value(&args, "--receipt")).unwrap());
+                Vec::new()
+            }
         };
         Ok(exited(0, stdout, ""))
     }
@@ -682,7 +738,7 @@ impl PushSession for Fake {
         if gates.tree_dirtied {
             self.checkout.dirty_after.store(true, Ordering::SeqCst);
         }
-        if variables.contains_key("BISCUIT_CI_STAGE_PUBLIC_PROOF") && self.valid_receipt {
+        if variables.contains_key("BISCUIT_CI_STAGE_PUBLIC_PROOF") && self.public_listing {
             let directory = reports.join("public-listings").join("L1");
             std::fs::create_dir_all(&directory).unwrap();
             std::fs::write(directory.join("alpha.json"), r#"{
@@ -717,7 +773,23 @@ impl PushSession for Fake {
             .unwrap();
         }
         if gates.manifest {
-            std::fs::write(reports.join("manifest.jsonl"), "{\"cell\": \"alpha\"}\n").unwrap();
+            let manifest = gates.manifest_text.map_or_else(
+                || {
+                    format!(
+                        "{{\"tier\":\"L1\",\"package\":\"alpha\",\"xml\":\"alpha-L1.xml\",\"exit_code\":{},\"environment\":\"macos-latest\",\"duration_s\":3}}\n",
+                        gates.code
+                    )
+                },
+                str::to_owned,
+            );
+            std::fs::write(reports.join("manifest.jsonl"), manifest).unwrap();
+        }
+        if gates.maintenance {
+            stage_cases(&reports, gates.plan_document.unwrap_or(MACOS_EXECUTING), gates.cases_pass);
+            if gates.results_missing {
+                let results = evidence_client::qualification::maintenance::results_path("alpha", "L1");
+                std::fs::remove_file(reports.join(results)).unwrap();
+            }
         }
         if gates.plan {
             std::fs::write(&variables["BISCUIT_CI_PLAN_OUT"], gates.plan_document.unwrap_or(MACOS_EXECUTING)).unwrap();
@@ -1588,7 +1660,7 @@ fn a_checkout_that_changes_before_the_gates_replans_and_publishes_no_validation(
     assert!(!gate_variables(&fake).contains_key("BISCUIT_CI_PLAN_IN"), "the gates replan");
     assert_eq!(outcome.gates.as_ref().unwrap().plan_in, None);
     assert_eq!(outcome.validation, Some(Validation::Withheld(reason)));
-    assert!(fake.python_args("local_evidence.py record-cells").is_empty());
+    assert!(fake.published.is_empty());
 }
 
 fn gate_variables(fake: &Fake) -> HashMap<String, String> {
@@ -1609,18 +1681,20 @@ fn a_clean_head_feeds_its_reviewed_plan_to_the_gates_and_publishes_validation() 
         assert!(variables.contains_key(name), "{name}");
     }
     // The receipt is recorded against the same context's raw plan and base.
-    let record = &fake.python_args("local_evidence.py record-cells")[0];
-    let raw = value(&fake.python_args("local_evidence.py verify")[0], "--plan").to_owned();
-    assert_eq!(value(record, "--plan"), raw);
-    assert_eq!(value(record, "--base"), MAIN_TIP);
-    assert_eq!(value(record, "--environment"), "macos-latest");
+    let receipt = fake.published_receipt();
+    let raw = evidence_client::canonical::load_strict(&fake.verified_plans[0], usize::MAX).unwrap();
+    let scope_identity = evidence_client::canonical::identity(&evidence_client::canonical::canonical(&raw));
+    assert_eq!(receipt["scope_identity"], scope_identity.as_str());
+    assert_eq!((receipt["base"].as_str(), receipt["head"].as_str(), receipt["tree"].as_str()), (Some(MAIN_TIP), Some(HEAD), Some(TREE)));
+    assert_eq!(receipt["environment"], "macos-latest");
     let report_dir = fake.evidence_root().join(HEAD).join("macos-latest");
-    assert_eq!(value(record, "--report-dir"), report_dir.to_string_lossy());
+    assert_eq!(receipt["host"]["report_dir"], report_dir.to_string_lossy().as_ref());
+    assert_eq!(receipt["cells"][0]["report"], "alpha-L1.xml");
     assert_eq!(
         outcome.validation,
         Some(Validation::Published {
             environment: "macos-latest".to_owned(),
-            cells: Some(2),
+            cells: Some(1),
             report_dir: report_dir.clone(),
         })
     );
@@ -1646,7 +1720,7 @@ fn an_override_or_dirty_checkout_replans_and_publishes_no_validation(
         assert_eq!(selectors, ["alpha", "beta"]);
     }
     assert_eq!(outcome.validation, Some(Validation::Withheld(reason)));
-    assert!(fake.python_args("local_evidence.py record-cells").is_empty());
+    assert!(fake.published.is_empty());
     // The override narrows the gates only, never the review.
     assert_eq!(fake.selections().len(), 1);
     assert!(fake.selections()[0].1.environments.is_empty() && fake.selections()[0].1.files == ["kept.rs"]);
@@ -1675,7 +1749,7 @@ fn a_strict_failure_publishes_its_complete_evidence_then_blocks() {
     assert_eq!(fake.python_args("observation_notes.py publish-receipt").len(), 1);
     assert!(matches!(outcome.validation, Some(Validation::Published { .. })));
     // Publication comes before the verdict.
-    let published = outcome.diagnostics.iter().position(|diagnostic| matches!(diagnostic, Diagnostic::Info(text) if text.starts_with("Published 2"))).unwrap();
+    let published = outcome.diagnostics.iter().position(|diagnostic| matches!(diagnostic, Diagnostic::Info(text) if text.starts_with("Published 1"))).unwrap();
     let verdict = outcome.diagnostics.iter().position(|diagnostic| matches!(diagnostic, Diagnostic::Blocked(_))).unwrap();
     assert!(published < verdict);
 }
@@ -1703,7 +1777,7 @@ fn an_interrupted_run_blocks_even_in_warn_and_withholds_validation(#[case] gates
         assert_eq!(outcome.exit_code, exit_code, "{mode}");
         assert_eq!(blocked(&outcome), &BlockReason::Interrupted { exit_code });
         assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::Interrupted)));
-        assert!(fake.python_args("local_evidence.py record-cells").is_empty());
+        assert!(fake.published.is_empty());
         assert!(!fake.evidence_root().exists(), "nothing is retained for an interrupted run");
     }
 }
@@ -1718,8 +1792,49 @@ fn a_run_that_is_not_the_outgoing_trees_withholds_validation(#[case] gates: Gate
     let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
     assert_eq!(outcome.exit_code, 0);
     assert_eq!(outcome.validation, Some(Validation::Withheld(reason)));
-    assert!(fake.python_args("local_evidence.py record-cells").is_empty());
+    assert!(fake.published.is_empty());
     assert!(fake.emitted.iter().any(|line| line.starts_with("No validation receipt:")));
+}
+
+/// A companion-only cell runs no nextest and stages no manifest record: its
+/// staged case results are the run, and the receipt names them. A failing
+/// case is published as the cell's failure.
+#[rstest]
+#[case::passing(true, "pass")]
+#[case::failing(false, "fail")]
+fn a_companion_only_run_is_recorded_from_its_case_results(#[case] pass: bool, #[case] outcome: &str) {
+    let mut fake = Fake::new();
+    fake.plans.insert(id(HEAD), MACOS_COMPANION_ONLY);
+    fake.gates = Gates {
+        manifest: false, report: None, maintenance: true, cases_pass: pass, plan_document: Some(MACOS_COMPANION_ONLY),
+        ..Gates::default()
+    };
+    let (pushed, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
+    assert!(matches!(pushed.validation, Some(Validation::Published { cells: Some(1), .. })), "{:#?}", pushed.diagnostics);
+    let receipt = fake.published_receipt();
+    let cell = &receipt["cells"][0];
+    assert_eq!(cell["report"], "companions/L1/alpha/companions.json");
+    assert_eq!((cell["outcome"].as_str(), cell["completion"].as_str()), (Some(outcome), Some("complete")));
+    assert_eq!(cell["counts"]["total"], 2);
+    assert!(cell.get("cargo_reports").is_none(), "a companion-only cell has no nextest report");
+    let retained = fake.evidence_root().join(HEAD).join("macos-latest").join("companions/L1/alpha/companions.json");
+    assert!(retained.is_file(), "the case results are retained before the receipt names them");
+}
+
+/// The case listing alone (the runner stopped before writing results)
+/// records the companion-only cell `partial` and failing.
+#[test]
+fn a_companion_only_run_without_case_results_is_recorded_partial() {
+    let mut fake = Fake::new();
+    fake.plans.insert(id(HEAD), MACOS_COMPANION_ONLY);
+    fake.gates = Gates {
+        manifest: false, report: None, maintenance: true, plan_document: Some(MACOS_COMPANION_ONLY), ..Gates::default()
+    };
+    fake.gates.results_missing = true;
+    let (pushed, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
+    assert!(matches!(pushed.validation, Some(Validation::Published { cells: Some(1), .. })), "{:#?}", pushed.diagnostics);
+    let cell = &fake.published_receipt()["cells"][0];
+    assert_eq!((cell["outcome"].as_str(), cell["completion"].as_str()), (Some("fail"), Some("partial")));
 }
 
 #[test]
@@ -1763,7 +1878,7 @@ fn reports_that_cannot_be_retained_publish_no_receipt_and_stay_readable() {
     let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
     assert_eq!(outcome.exit_code, 0);
     assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::ReportRetentionFailed)));
-    assert!(fake.python_args("local_evidence.py record-cells").is_empty());
+    assert!(fake.published.is_empty());
     let kept = fake
         .emitted
         .iter()
@@ -1777,7 +1892,6 @@ fn reports_that_cannot_be_retained_publish_no_receipt_and_stay_readable() {
 #[rstest]
 #[case::recorded_locally(("publish-receipt", 1, 4), "RecordedLocally")]
 #[case::publish_failed(("publish-receipt", 1, 2), "PublishFailed")]
-#[case::record_refused(("record-cells", 1, 1), "RecordFailed")]
 fn a_publication_failure_is_advisory_and_keeps_the_reports(
     #[case] fail: (&'static str, usize, i32),
     #[case] expected: &str,
@@ -1789,6 +1903,25 @@ fn a_publication_failure_is_advisory_and_keeps_the_reports(
     let validation = format!("{:?}", outcome.validation.unwrap());
     assert!(validation.starts_with(expected), "{validation}");
     assert!(fake.evidence_root().join(HEAD).join("macos-latest").join("alpha-L1.xml").is_file());
+}
+
+/// The recorder refuses a staging manifest it cannot read: no receipt is
+/// published, the advisory names the refusal, and the reports stay retained.
+#[test]
+fn a_refused_recording_is_advisory_and_keeps_the_reports() {
+    let mut fake = Fake::new();
+    fake.gates.manifest_text = Some("{\"cell\": \"alpha\"}\n");
+    let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
+    assert_eq!(outcome.exit_code, 0);
+    let report_dir = fake.evidence_root().join(HEAD).join("macos-latest");
+    assert_eq!(outcome.validation, Some(Validation::RecordFailed { report_dir: report_dir.clone() }));
+    assert!(fake.published.is_empty());
+    assert!(
+        fake.emitted.iter().any(|line| line.contains("record-cells refused the staged reports") && line.contains("tier is absent")),
+        "{:#?}",
+        fake.emitted
+    );
+    assert!(report_dir.join("alpha-L1.xml").is_file());
 }
 
 #[test]

@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use crate::canonical::python::repr_string;
 use crate::canonical::{Json, JsonString, Object, canonical, identity};
 
+use super::coverage::{entry_components, read_component_coverage};
 use super::fields::{
     ANCHOR_INPUT_ENTRY_FIELDS, ANCHOR_INPUT_FIELDS, ANCHOR_INPUT_SCHEMA_VERSION, ANCHOR_MODES, ANCHOR_REASON_SHAPES,
     ANCHOR_REASONS, ANCHOR_SOURCE_DIGESTS, ANCHOR_SOURCE_KINDS, BUILD_FIELDS, CELL_FIELDS,
@@ -35,7 +36,8 @@ pub(super) fn contract_cells(where_: &str, cells: Option<&Json>) -> Vec<String> 
     let mut keys: HashSet<(&JsonString, &JsonString)> = HashSet::new();
     for cell in cells {
         let well_formed = cell.as_object().filter(|cell| {
-            key_set_is(cell, &["package", "gate", "contract"])
+            (key_set_is(cell, &["package", "gate", "contract"])
+                || key_set_is(cell, &["package", "gate", "contract", "components"]))
                 && nonempty_str(cell.get("package"))
                 && is_in(cell.get("gate"), GATES)
                 && hex(cell.get("contract"), 64, 64)
@@ -50,6 +52,11 @@ pub(super) fn contract_cells(where_: &str, cells: Option<&Json>) -> Vec<String> 
         let (Some(package), Some(gate)) = (text(cell.get("package")), text(cell.get("gate"))) else {
             continue;
         };
+        let label = format!("{where_} {}/{}", package.to_string_lossy(), gate.to_string_lossy());
+        if let Err(problem) = entry_components(&label, cell) {
+            problems.push(problem);
+            return problems;
+        }
         if !keys.insert((package, gate)) {
             problems.push(format!(
                 "malformed-receipt: {where_} repeats {}/{}",
@@ -167,6 +174,9 @@ pub(super) fn coverage_anchor(
         let required_valid = required_shape.is_empty();
         problems.extend(required_shape);
         if let Some(required) = array(required).filter(|_| required_valid) {
+            if declares("component_coverage") {
+                problems.extend(component_coverage(where_, entry, required));
+            }
             let known: Vec<_> = required.iter().filter_map(Json::as_object).map(cell_key).collect();
             for field in ["policy_delta", "inherited_cells", "reopened_cells"] {
                 let absent = array(entry.get(field)).is_some_and(|cells| {
@@ -181,6 +191,25 @@ pub(super) fn coverage_anchor(
         }
     }
     problems
+}
+
+/// `schema._component_coverage`: the row's `component_coverage` read
+/// against its validated `required_cells`.
+fn component_coverage(where_: &str, entry: &Object, required: &[Json]) -> Vec<String> {
+    let mut components = std::collections::BTreeMap::new();
+    for cell in required.iter().filter_map(Json::as_object) {
+        let key = (
+            text(cell.get("package")).map(|name| name.to_string_lossy()).unwrap_or_default(),
+            text(cell.get("gate")).map(|name| name.to_string_lossy()).unwrap_or_default(),
+        );
+        if let Ok(Some(map)) = entry_components(where_, cell) {
+            components.insert(key, map);
+        }
+    }
+    match read_component_coverage(&format!("{where_} component_coverage"), entry.get("component_coverage"), &components) {
+        Ok(_) => Vec::new(),
+        Err(problem) => vec![problem],
+    }
 }
 
 /// `schema._source_digests`.

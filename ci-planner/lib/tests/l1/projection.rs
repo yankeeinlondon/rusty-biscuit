@@ -11,6 +11,7 @@ use ci_planner::projection::{
     ROW_SET_NAMES, area_records, area_slug, attach_rows, build_owner_matrix, build_slices,
     classify_preflight, enforce_output_budgets, estimate_jobs, fresh_output_guard_demand,
     guard_owner_accounting, legacy_scope_document, outcome_fields, project_workflow, row_sets,
+    runs_cargo,
 };
 use ci_planner::tables::{AREA_ROW_SET_BUDGET, MATRIX_LIMIT, TOTAL_ROW_SET_BUDGET};
 use evidence_client::plan_contract::{PolicyDate, load_document};
@@ -586,6 +587,84 @@ fn a_lint_cell_preflights_no_producer() {
     assert_eq!(os, ["macos-latest", "ubuntu-latest"]);
 }
 
+/// `cell` as a `companions_only` cell carrying `companions`, each a
+/// maintenance attachment when its flag is set.
+fn companion_only(mut cell: Object, companions: &[(&str, bool)]) -> Object {
+    cell.insert("companions_only", true);
+    let records: Vec<Json> = companions
+        .iter()
+        .map(|(name, maintenance)| {
+            let attachment = if *maintenance {
+                r#","maintenance":{"cases":[],"inputs":["scripts/sweep.sh"]}"#
+            } else {
+                ""
+            };
+            load(&format!(r#"{{"name":"{name}","recipe":"r"{attachment}}}"#))
+        })
+        .collect();
+    cell.insert("companions", records);
+    cell
+}
+
+#[test]
+fn only_a_cell_with_cargo_work_runs_cargo() {
+    let sweep = [("sweep", true)];
+    assert!(runs_cargo(&cell("a", "a", "ubuntu-latest", "L1", "execute")));
+    assert!(runs_cargo(&cell("a", "a", "ubuntu-latest", "lint", "execute")));
+    assert!(!runs_cargo(&companion_only(cell("a", "a", "macos-latest", "L1", "execute"), &sweep)));
+    assert!(!runs_cargo(&companion_only(cell("a", "a", "ubuntu-latest", "lint", "execute"), &sweep)));
+    // The archive-path guard compiles and runs a nextest binary.
+    assert!(runs_cargo(&companion_only(
+        cell("a", "a", "ubuntu-latest", "lint", "execute"),
+        &[("archive-path-guard", false)]
+    )));
+    assert!(runs_cargo(&companion_only(
+        cell("a", "a", "ubuntu-latest", "lint", "execute"),
+        &[("archive-path-guard", false), ("sweep", true)]
+    )));
+}
+
+#[test]
+fn a_companion_only_test_cell_preflights_neither_its_runner_nor_a_producer() {
+    let sweep = [("sweep", true)];
+    let cells = vec![
+        companion_only(cell("a", "a", "macos-latest", "L1", "execute"), &sweep),
+        companion_only(cell("a", "a", "wsl2-ubuntu", "L1", "execute"), &sweep),
+    ];
+    let (class, os, _) = classify_preflight(&cells, &gating(), false, &environments()).unwrap();
+    assert_eq!(class, "package");
+    assert_eq!(os, ["ubuntu-latest"], "a Bash-only row verifies no Rust toolchain anywhere");
+}
+
+#[test]
+fn a_guard_only_lint_cell_keeps_its_preflight_and_a_maintenance_only_one_drops_it() {
+    let guard = vec![companion_only(
+        cell("a", "a", "macos-latest", "lint", "execute"),
+        &[("archive-path-guard", false)],
+    )];
+    let (_, os, _) = classify_preflight(&guard, &gating(), false, &environments()).unwrap();
+    assert_eq!(os, ["macos-latest", "ubuntu-latest"]);
+    let maintenance = vec![companion_only(
+        cell("a", "a", "macos-latest", "lint", "execute"),
+        &[("sweep", true)],
+    )];
+    let (_, os, _) = classify_preflight(&maintenance, &gating(), false, &environments()).unwrap();
+    assert_eq!(os, ["ubuntu-latest"]);
+}
+
+#[test]
+fn estimate_jobs_counts_one_job_for_a_companion_only_guest_cell() {
+    let cells = vec![
+        companion_only(cell("a", "a", "wsl2-ubuntu", "L1", "execute"), &[("sweep", true)]),
+        cell("b", "b", "wsl2-ubuntu", "L1", "execute"),
+    ];
+    assert_eq!(
+        estimate_jobs(&cells, &environments()).unwrap(),
+        1 + 2,
+        "the Bash-only guest needs no Linux archive builder"
+    );
+}
+
 #[test]
 fn a_full_scope_request_preflights_every_scheduled_runner() {
     let (class, os, reason) = classify_preflight(&[], &[], true, &environments()).unwrap();
@@ -870,12 +949,37 @@ fn an_older_plan_without_schematic_cells_schedules_no_guard() {
 }
 
 #[test]
+fn an_older_plan_demands_no_guard_for_a_companion_only_schematic_cell() {
+    let mut plan = older(10);
+    let cells: Vec<Json> = plan
+        .get("cells")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            let cell = entry.as_object().unwrap().clone();
+            if cell.get("package").unwrap().as_str() == Some("schematic-gen") {
+                Json::Object(companion_only(cell, &[("sweep", true)]))
+            } else {
+                Json::Object(cell)
+            }
+        })
+        .collect();
+    plan.insert("cells", cells);
+    assert!(
+        fresh_output_guard_demand(&plan).unwrap().is_empty(),
+        "a companion-only cell compiles nothing on any producer"
+    );
+}
+
+#[test]
 fn an_unknown_generation_states_no_guard_rule() {
     let mut plan = reporting_fixture();
-    plan.insert("schema_version", 12u64);
+    plan.insert("schema_version", 14u64);
     assert_eq!(
         runtime(fresh_output_guard_demand(&plan).unwrap_err()),
-        "resolved plan version 12 states no fresh-output guard rule"
+        "resolved plan version 14 states no fresh-output guard rule"
     );
     plan.insert("schema_version", "11");
     assert_eq!(

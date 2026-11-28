@@ -15,6 +15,7 @@ import functools
 import json
 import os
 import subprocess
+import unittest
 from pathlib import Path
 
 from tool_guard import require_tools
@@ -55,3 +56,17 @@ def real_planner(*, enforced_by: str) -> Path:
         detail="Set BISCUIT_CI_PLANNER to a built ci-planner to run it without Cargo.",
     )
     return _built()
+
+
+def warm(*, enforced_by: str) -> None:
+    """Build the planner in a class's `setUpClass`, so the one-time
+    `cargo build` is never charged to whichever test first asks for it.
+
+    A host that would skip leaves each test to skip on its own call, so the
+    class's tests that need no planner still run; under
+    `BISCUIT_REQUIRE_CARGO` the setup fails as such a test would.
+    """
+    try:
+        real_planner(enforced_by=enforced_by)
+    except unittest.SkipTest:
+        pass

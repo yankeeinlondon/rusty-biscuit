@@ -128,14 +128,17 @@ plan.json: /cells/0/environment: invalid-plan: must be one of ubuntu-latest, win
 Fields qualification does not read are ignored, so a plan that grows new
 fields stays readable.
 
-The reader accepts resolved-plan versions 7 through 11. The planner writes
-10, or 11 when the [activation](cutover.md#activate-the-attempt-proof-generations)
-is `active`; 11 is 10 plus the reporting arrays. Versions 7, 8, and 9 are
+The reader accepts resolved-plan versions 7 through 13. The planner writes
+12, or 13 when the [activation](cutover.md#activate-the-attempt-proof-generations)
+is `active`, and 10 or 11 only when asked; 11 is 10 plus the reporting arrays,
+and 12 and 13 are 10 and 11 plus the maintenance shapes (companion-only L1
+cells, `maintenance` attachments, `cargo_gap`, and component coverage), which
+every earlier generation refuses. Versions 7, 8, and 9 are
 historical: they appear only in stored plans and still carry the retired
 `archive_guard` member, which nothing here interprets. Historical 9 carries
 the reporting arrays, so it reads like 11, and 7 and 8 read like 10. Below,
-"a version-11 plan" includes historical 9, and "a version-10 plan" includes
-7 and 8. See [schema versions](../../docs/cicd/schema-versions.md) for the
+"a version-11 plan" includes 13 and historical 9, and "a version-10 plan"
+includes 12, 7, and 8. See [schema versions](../../docs/cicd/schema-versions.md) for the
 full history.
 
 | Field | Rule |
@@ -704,6 +707,85 @@ working.
 | `inbox-unavailable`, `durable-evidence-unavailable` | a source could not be read in full |
 | `inbox-pending` | an inbox submission's tested source has not landed in an eligible scope yet (a diagnostic; the submission is not a candidate) |
 | `freshness-exhausted` | a source changed in every round |
+| `maintenance-mismatch` | a maintenance result was offered for a cell that asks for ordinary work only |
+| `maintenance-unproved` | a maintenance cell was offered a result without its case results (for example an older owner L1) |
+| `maintenance-host` | a maintenance result ran on another environment than the cell's |
+
+## Maintenance cells
+
+A cell is *maintenance-bearing* when one of its companion records carries a
+`maintenance` attachment, such as the `sweep` suite's Bash cases. Such a
+cell may be *companion-only* (`companions_only: true`: it runs the
+attached cases and nothing else) or *mixed* (Cargo work plus the attached
+cases in one cell).
+
+**One identity.** Every producer records, and every reader verifies, the
+same `gate_input_identity` for a maintenance-bearing cell:
+`qualification::maintenance_gate_identity`. It is the SHA-256 of a
+canonical JSON document tagged `maintenance-gate-input/v1` that holds the
+cell's environment and gate, its mode (`companions-only` or `mixed`), a
+narrowed cell's filter, each attachment's record identity (so its recipe,
+cases, and input list) paired with the committed content of exactly its
+declared input paths, and, for a mixed cell, the ordinary Cargo gate-input
+identity (or `tree-<tree>` when the plan declares no closure). Changing the
+script, the fixture runner, the shared companion runner, or the registration
+record changes the identity, so earlier evidence misses.
+
+**What a maintenance receipt looks like.** Its `report` names the cell's
+staged case results, `companions/<gate>/<package>/companions.json` under the
+stage. Counts come from the cases (added to the nextest counts in a mixed
+cell), a failing case is named `<suite>::<case>` in `failed_tests`, and a
+cell whose case results are missing is `partial`.
+
+```json
+{"package": "repo-deps", "gate": "L1", "outcome": "pass", "completion": "complete",
+ "report": "companions/L1/repo-deps/companions.json",
+ "counts": {"total": 14, "passed": 14, "failed": 0, "skipped": 0, "errored": 0},
+ "gate_input_identity": "<maintenance identity>", "...": "..."}
+```
+
+**How reuse is decided.**
+
+| Evidence offered | Plan cell | Decision |
+| --- | --- | --- |
+| a maintenance result from the same environment whose recorded identity equals the head's | maintenance-bearing, `reusable: true` | qualifies, on the exact tree or a later one |
+| a maintenance result whose recorded identity differs (inputs or invocation changed), even on the exact tree | maintenance-bearing | `gate-inputs-changed` |
+| a maintenance result from another environment, narrowed or not | maintenance-bearing | `maintenance-host`; a maintenance key is looked up only in the cell's own environment |
+| an ordinary result (an older owner L1, or a run without case results) | maintenance-bearing | `maintenance-unproved` |
+| a maintenance result | ordinary work only, including after the registration is removed | `maintenance-mismatch` |
+| any | mixed and also running an ordinary companion | `not-reusable` |
+| a narrowed mixed result | narrowed mixed | only on the exact tree with the exact filter |
+
+A companion-only L1 never stands in for a `check` (`check-not-covered`): it
+compiles nothing. Document-only narrowed cells keep their cross-host,
+exact-tree route. A scheduled lint carrying a maintenance attachment, such
+as the sweep syntax lint, always executes; release readiness
+(`CommandPolicy::Release`) may reuse a passing command observation of it
+whose invocation matches and whose recorded identity equals the head's.
+Under a version-11 plan a companion-only attempt proof is held to its
+checkout, platform, selection, and companions, never to a toolchain or
+nextest. Its selection must be `kind: tests` with the cell's planned filter
+(`execution-filter` otherwise). Such a proof is usually
+[toolchain-free](contracts.md#attempt-proofs). When it does record a
+target, that target must be the environment's. A toolchain-free proof
+offered for a cell with Cargo work is `execution-build`, because nothing in
+it shows the cell's Rust build.
+
+**Reading a version-13 maintenance plan.** A requirement row's `coverage`
+follows its cell:
+
+| Row | `mode` | `profile` | Also allowed |
+| --- | --- | --- | --- |
+| companion-only L1 (`companions_only: true`, non-empty `companions`) | `native` | absent | `cargo_gap` |
+| companion-only lint | `native` | absent | none |
+| any other test gate | from the gate and environment | required | none |
+
+`cargo_gap` is the governed gap on the cell's Cargo half (for example
+Cargo L1 on WSL2). It is allowed only beside a companion-only L1 row whose
+`gap` is null, must be a complete governed record, and must name the same
+gap as its cell. A null `cargo_gap`, one on any other row, or one beside a
+`gap` is `invalid-plan`. Version 12 has no requirement rows, so only its
+cells carry these shapes.
 
 ## Readiness of lint and check commands
 

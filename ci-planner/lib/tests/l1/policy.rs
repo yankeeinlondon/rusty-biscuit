@@ -19,7 +19,7 @@ use ci_planner::policy::{
     applicable_skip_entries, archive_producers, backend_hostable, build_contract, capability, capability_gap,
     companion_counts_problems, companion_records, just_sources, load_environments, load_sidecars, load_skip_policy,
     lockfile_digest, native_environments, package_area, package_ci_policy, producer_of, release_eligible_packages,
-    rust_channel, validate_expiry, validate_package_ci, validate_sidecars, validate_suite_registry,
+    ownership_problems, rust_channel, validate_expiry, validate_package_ci, validate_sidecars, validate_suite_registry,
 };
 use ci_planner::tables::{self, BASELINE_POLICY_PATH, SIDECAR_TABLE, suite_registry};
 use evidence_client::plan_contract::PolicyDate;
@@ -1612,18 +1612,6 @@ fn suites_every_registered_python_suite_names_a_shipped_file() {
 }
 
 #[test]
-fn suites_the_shipped_registry_validates_against_its_own_owners() {
-    let mut claims: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (name, entry) in companion_entries() {
-        claims
-            .entry(entry.str_of("owner").expect("an owner").to_owned())
-            .or_default()
-            .push(name);
-    }
-    assert_eq!(validate_suite_registry(suite_registry(), &claims), Vec::<String>::new());
-}
-
-#[test]
 fn suites_a_suite_declared_by_someone_other_than_its_owner_fails_validation() {
     let problems = validate_suite_registry(suite_registry(), &declarations(&[("repo-deps", &["homelab-frontend"])]));
     assert!(problems.contains(
@@ -1635,7 +1623,7 @@ fn suites_a_suite_declared_by_someone_other_than_its_owner_fails_validation() {
 fn suites_an_unknown_suite_kind_fails_validation() {
     let problems = validate_suite_registry(&mutated("homelab-frontend", r#"{"kind": "typescript"}"#), &homelab_claims());
     assert!(problems.contains(
-        &"suite 'homelab-frontend' declares kind 'typescript'; the vocabulary is closed: ['cargo', 'companion']"
+        &"suite 'homelab-frontend' declares kind 'typescript'; the vocabulary is closed: ['cargo', 'companion', 'maintenance']"
             .to_owned()
     ));
 }
@@ -1680,7 +1668,7 @@ fn suites_a_missing_kind_and_environment_are_named_as_python_none_and_empty() {
     assert_eq!(
         problems,
         [
-            "suite 'bare' declares kind None; the vocabulary is closed: ['cargo', 'companion']",
+            "suite 'bare' declares kind None; the vocabulary is closed: ['cargo', 'companion', 'maintenance']",
             "cargo suite 'bare' declares environment ''; a cargo suite runs wherever its owner's policy places its \
              cells, spelled '*'",
         ]
@@ -1878,6 +1866,172 @@ fn corpus_every_registered_owner_is_a_workspace_member_and_claims_its_suites() {
         }
     }
     assert_eq!(validate_suite_registry(&declared, &claims), Vec::<String>::new());
+}
+
+/// The shipped registry judged against the workspace manifests' real
+/// `companion-suites` claims, as planning judges it: every registered
+/// companion and maintenance suite is claimed exactly once, by its owner.
+#[test]
+fn suites_the_shipped_registry_validates_against_the_workspace_manifests_claims() {
+    let repo = biscuit_test_harness::manifest_dir!().join("../..");
+    let fixtures = biscuit_test_harness::manifest_dir!().join("../tests/fixtures/reference");
+    let policy = corpus_policy(&repo, &fixtures.join("cases/dispatch-full/case.json"), &fixtures.join("blobs"));
+    let problems = ownership_problems(&policy, &FsWorkspace::new(&repo)).expect("stat the checkout");
+    assert_eq!(problems, Vec::<String>::new());
+}
+
+/// The whole shipped registry against the `companion-suites` the
+/// repository's claiming manifests declare now, read by literal path so an
+/// edit to any of them reschedules this test: every companion and
+/// maintenance suite is claimed exactly once, by its registered owner.
+#[test]
+fn suites_the_whole_shipped_registry_validates_against_the_repository_manifests() {
+    let manifests = [
+        std::fs::read_to_string(biscuit_test_harness::manifest_dir!().join("../../scripts/Cargo.toml")),
+        std::fs::read_to_string(biscuit_test_harness::manifest_dir!().join("../../tools/test-toolkit/Cargo.toml")),
+        std::fs::read_to_string(biscuit_test_harness::manifest_dir!().join("../../homelab/server/Cargo.toml")),
+    ];
+    let mut claims: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for manifest in manifests {
+        let table: toml::Value = toml::from_str(&manifest.expect("a claiming manifest")).expect("TOML");
+        let name = table.get("package").and_then(|package| package.get("name")).and_then(toml::Value::as_str);
+        let suites: Vec<String> = ["package", "metadata", "ci", "tests", "companion-suites"]
+            .iter()
+            .try_fold(&table, |value, key| value.get(key))
+            .and_then(toml::Value::as_array)
+            .expect("a companion-suites list")
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        claims.insert(name.expect("a package name").to_owned(), suites);
+    }
+    let owners: BTreeSet<&str> =
+        suite_registry().iter().filter_map(|(_, entry)| entry.as_object()?.str_of("owner")).collect();
+    let read: BTreeSet<&str> = claims.keys().map(String::as_str).collect();
+    assert_eq!(owners, read, "every registered owner's manifest is read here");
+    assert_eq!(validate_suite_registry(suite_registry(), &claims), Vec::<String>::new());
+}
+
+// ---------------------------------------------------------------------------
+// Suite ownership at the planning boundary: `calculate_scope` over an
+// in-memory checkout
+// ---------------------------------------------------------------------------
+
+mod ownership {
+    use ci_planner::PlanError;
+    use ci_planner::doc::ObjectExt;
+    use ci_planner::selection::scope::ScopeInputs;
+
+    use crate::selection::scope::{
+        DISTRIBUTION_RECIPE, Fixture, Member, cell, inputs, member, read, registered_companions, suite_list,
+    };
+
+    const REFUSAL: &str = "the suite registrations are not claimed as registered: ";
+    const SUITE: &str = "test_schema.py";
+    const OWNER_SOURCE: &str = "scripts/src/lib.rs";
+
+    fn claiming(name: &'static str, directory: &'static str, claims: &[String]) -> Member {
+        member(name, directory, &["lib", "bin", "test"])
+            .ci(&format!(r#"{{"tests": {{"tiers": ["L1"], "companion-suites": {}}}}}"#, suite_list(claims)))
+    }
+
+    /// `repo-deps` claiming every companion the registry gives it, except
+    /// those in `except`.
+    fn repo_deps_without(except: &[&str]) -> Member {
+        let claims: Vec<String> = registered_companions("repo-deps").into_iter().filter(|name| !except.contains(&name.as_str())).collect();
+        claiming("repo-deps", "scripts", &claims)
+    }
+
+    /// A checkout of `members` holding the root recipe the `distribution`
+    /// suite names.
+    fn registered(members: &[Member]) -> Fixture {
+        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let (path, recipe) = DISTRIBUTION_RECIPE;
+        Fixture::new(&table, members).file(path, recipe)
+    }
+
+    /// A diff, a full run, and a release plan of every member.
+    fn every_mode(members: &[Member]) -> Vec<(&'static str, ScopeInputs)> {
+        let names: Vec<String> = members.iter().map(|member| member.name.to_owned()).collect();
+        let mut full = inputs(&[], Some("push"));
+        full.force_all = true;
+        let release = ScopeInputs {
+            release_packages: Some(names.clone()),
+            release_eligible: names.into_iter().collect(),
+            ..inputs(&[], None)
+        };
+        vec![("diff", inputs(&[OWNER_SOURCE], Some("pull_request"))), ("full run", full), ("release readiness", release)]
+    }
+
+    #[track_caller]
+    fn refused_everywhere(members: &[Member], expected: &str) {
+        let fixture = registered(members);
+        for (label, scope) in every_mode(members) {
+            match fixture.scope(&scope) {
+                Err(PlanError::Runtime(message)) => {
+                    assert!(message.starts_with(REFUSAL), "{label}: {message}");
+                    assert!(message.contains(expected), "{label}: {message}");
+                }
+                other => panic!("{label}: expected a refusal naming {expected:?}, got {other:?}"),
+            }
+        }
+    }
+
+    fn companion_names(cell: &ci_planner::doc::Object) -> Vec<String> {
+        cell.array_of("companions")
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|companion| companion.as_object()?.str_of("name").map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn every_suite_claimed_once_by_its_owner_plans_every_mode() {
+        let members = [repo_deps_without(&[]), member("alpha-core", "alpha/lib", &["lib"])];
+        let fixture = registered(&members);
+        for (label, scope) in every_mode(&members) {
+            assert!(fixture.scope(&scope).is_ok(), "{label}: {:?}", fixture.scope(&scope).err());
+        }
+        let plan = fixture.plan(&inputs(&[OWNER_SOURCE], Some("pull_request")));
+        let l1 = cell(&plan, "repo-deps", "ubuntu-latest", "L1").expect("the owner's L1 cell");
+        assert!(companion_names(l1).contains(&SUITE.to_owned()), "{l1:?}");
+    }
+
+    #[test]
+    fn a_suite_its_present_owner_does_not_claim_refuses_every_plan() {
+        refused_everywhere(
+            &[repo_deps_without(&[SUITE])],
+            "companion suite 'test_schema.py' is registered to 'repo-deps' but no package declares it",
+        );
+    }
+
+    #[test]
+    fn a_suite_claimed_by_another_package_refuses_every_plan_naming_both() {
+        refused_everywhere(
+            &[repo_deps_without(&[SUITE]), claiming("alpha-core", "alpha/lib", &[SUITE.to_owned()])],
+            "suite 'test_schema.py' is declared by 'alpha-core' but registered to 'repo-deps'",
+        );
+    }
+
+    #[test]
+    fn a_suite_claimed_twice_refuses_every_plan_naming_each_claimant() {
+        refused_everywhere(
+            &[repo_deps_without(&[]), claiming("alpha-core", "alpha/lib", &[SUITE.to_owned()])],
+            "suite 'test_schema.py' is declared by ['alpha-core', 'repo-deps']",
+        );
+    }
+
+    /// A checkout without a suite's owner models part of the repository: the
+    /// unclaimed suite is not judged there.
+    #[test]
+    fn an_unclaimed_suite_whose_owner_is_absent_is_not_judged() {
+        let members = [member("alpha-core", "alpha/lib", &["lib"])];
+        let fixture = registered(&members);
+        for (label, scope) in every_mode(&members) {
+            assert!(fixture.scope(&scope).is_ok(), "{label}: {:?}", fixture.scope(&scope).err());
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

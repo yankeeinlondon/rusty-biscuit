@@ -223,32 +223,7 @@ pub(crate) fn rev_parse(repo: &Path, name: &str, kind: &str) -> Result<ObjectId,
     Ok(ObjectId(text))
 }
 
-/// `platform.system()` and `f"{system} {release}"`, as the Python hosts
-/// described themselves. Windows reports no release here.
-pub(crate) fn host_description() -> (String, String) {
-    let system = match std::env::consts::OS {
-        "macos" => "Darwin",
-        "linux" => "Linux",
-        "windows" => "Windows",
-        other => other,
-    }
-    .to_owned();
-    let release = if cfg!(windows) {
-        None
-    } else {
-        std::process::Command::new("uname")
-            .arg("-r")
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    };
-    let kernel = match release {
-        Some(release) if !release.is_empty() => format!("{system} {release}"),
-        _ => system.clone(),
-    };
-    (system, kernel)
-}
+pub(crate) use evidence_client::recording::staged::host_description;
 
 fn home() -> Option<PathBuf> {
     std::env::home_dir()
@@ -673,8 +648,8 @@ fn captured_facts(
             short(&tree.0)
         )));
     }
-    let same_capture = (&later.plan_sha256, &later.head, &later.tree, &later.cells, later.mode, &later.filter)
-        == (&document.plan_sha256, &document.head, &document.tree, &document.cells, document.mode, &document.filter)
+    let same_capture = (&later.plan_sha256, &later.head, &later.tree, &later.cells, later.mode, &later.filters)
+        == (&document.plan_sha256, &document.head, &document.tree, &document.cells, document.mode, &document.filters)
         && (&later.features, &later.predecessors, later.isolation, &later.checkout, &later.outputs, &later.host)
             == (&document.features, &document.predecessors, document.isolation, &document.checkout, &document.outputs, &document.host);
     if !same_capture {
@@ -888,7 +863,7 @@ async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Publis
 
     let chain = match &args.retry_of {
         Some(predecessor) => {
-            carried_chain(&context, &scope, &cell, &head, &tree, predecessor, captured.document.filter.as_deref()).await
+            carried_chain(&context, &scope, &cell, &head, &tree, predecessor, captured.document.filter(&cell)).await
         }
         None => None,
     };
@@ -901,7 +876,7 @@ async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Publis
     let finished = async {
         std::fs::create_dir_all(&retained).map_err(|error| Declined(format!("{}: {error}", retained.display())))?;
         let stage = RigStage { plan_value: &plan_value, plan: &plan, planned, git: &git, head: &head, base: &base, tree: &tree, retained: &retained };
-        let staged = stage_rig(args, inputs, &stage, captured.document.filter.as_deref(), chain.as_ref()).await?;
+        let staged = stage_rig(args, inputs, &stage, captured.document.filter(&cell), chain.as_ref()).await?;
         let Some(nextest) = staged.nextest.clone() else {
             return Err(Declined("the expected manifest names no nextest version, so the run's tools are unknown".to_owned()));
         };
@@ -926,7 +901,7 @@ async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Publis
             commands: Vec::new(),
             run_root,
             outcome: AttemptOutcome::Completed,
-            tools: Tools { rust, nextest: Some(nextest), others: observed.map(|observation| observation.tools).unwrap_or_default() },
+            tools: Tools { rust: Some(rust), nextest: Some(nextest), others: observed.map(|observation| observation.tools).unwrap_or_default() },
             build,
             archive,
             companions,
@@ -1353,7 +1328,7 @@ mod tests {
             checkout: temp.join("checkout"),
             isolation: Isolation::DisposableCheckout,
             predecessors: Vec::new(),
-            filter: None,
+            filters: Default::default(),
             features: None,
             outputs: vec!["target".into()],
             staging: temp.join("capture"),

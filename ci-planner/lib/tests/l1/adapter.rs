@@ -65,6 +65,8 @@ fn select_request() -> SelectRequest {
         head: HEAD.to_owned(),
         event: Some("pull_request".to_owned()),
         files: vec![CHANGED.to_owned()],
+        // The generation the corpus case's frozen plan was written at.
+        plan_generation: Some(evidence_client::plan_contract::PREDECESSOR_PLAN_SCHEMA_VERSION),
         ..SelectRequest::default()
     }
 }

@@ -47,21 +47,21 @@ fn an_older_pin_keeps_the_planner_arguments_and_version_1_records_even_when_this
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
     assert!(advised(&fake, "Evidence generations: legacy (pin-not-capable)"), "{:#?}", fake.emitted);
     assert_eq!(requested_generations(&fake), [None]);
-    assert_eq!(reviewed_generation(&fake), 10);
+    assert_eq!(reviewed_generation(&fake), 12);
     let versions = record_versions(&fake);
     assert!(!versions.is_empty() && versions.iter().all(|version| *version == 1), "{versions:?}");
     assert_eq!(fake.inbox_attempts, 1);
 }
 
 #[test]
-fn an_enabling_pin_routes_plan_generation_11_and_stages_version_2_records() {
+fn an_enabling_pin_routes_plan_generation_13_and_stages_version_2_records() {
     let mut fake = bucket_fake(&MemoryStore::with_state("r2"));
     fake.pin = capable_pin();
     let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
     assert!(advised(&fake, "Evidence generations: active (enabled)"), "{:#?}", fake.emitted);
-    assert_eq!(requested_generations(&fake), [Some(11)]);
-    assert_eq!(reviewed_generation(&fake), 11);
+    assert_eq!(requested_generations(&fake), [Some(13)]);
+    assert_eq!(reviewed_generation(&fake), 13);
     let versions = record_versions(&fake);
     assert!(!versions.is_empty() && versions.iter().all(|version| *version == 2), "{versions:?}");
     assert_eq!(fake.inbox_attempts, 1);

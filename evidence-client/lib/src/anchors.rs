@@ -2,8 +2,8 @@
 //! `rb/anchors/<environment>.json`, read by the planner and advanced after a
 //! certified run.
 //!
-//! An anchor is an [`AnchorEnvelope`]: the run's unchanged version-1
-//! certification, the content-addressed plan it was decided against, and the
+//! An anchor is an [`AnchorEnvelope`]: the run's version-2 (or historical
+//! version-1) certification, the content-addressed plan it was decided against, and the
 //! evidence that qualified its covered cells. It advances by conditional
 //! write only to an equal or descendant head; a missing, invalid, or
 //! unreadable anchor, or one the head does not descend from, resolves to
@@ -161,9 +161,13 @@ impl AnchorResolution {
 }
 
 /// A covered cell in the member order `nightly-anchors` printed it: as read
-/// back from the canonical (key-sorted) certification.
+/// back from the canonical (key-sorted) certification, `components` first
+/// when a version-2 entry carries them.
 fn stored_contract_json(cell: &crate::contracts::ContractCell) -> Json {
     let mut object = Object::new();
+    if let Some(components) = &cell.components {
+        object.insert("components", certify::components_json(components));
+    }
     object
         .insert("contract", Json::string(&cell.contract))
         .insert("gate", Json::string(&cell.gate))

@@ -1,6 +1,6 @@
 //! L1 coverage of the public proof and immutable Git inbox boundaries.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}};
 
 use async_trait::async_trait;
@@ -91,7 +91,7 @@ impl Fixture {
         Self::in_environment(ENVIRONMENT)
     }
 
-    fn in_environment(environment: &str) -> Self {
+    pub(crate) fn in_environment(environment: &str) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let repository = gix::init_bare(temp.path()).unwrap();
         let tree = repository.write_object(gix::objs::Tree::empty()).unwrap().detach();
@@ -106,7 +106,7 @@ impl Fixture {
         let cell = CellKey { package: "queue".to_owned(), environment: environment.clone(), gate: "L1".to_owned() };
         Self { _temp: temp, repository, git, manifest: InboxManifest {
             source: source.clone(), environment, collections: Vec::new(), attachments: Vec::new(),
-            cells: vec![InboxCell { cell, inputs: format!("tree-{}", source.tree.0), expected_listing: None }],
+            cells: vec![InboxCell { cell, inputs: format!("tree-{}", source.tree.0), expected_listing: None, case_listing: None }],
             attempt_proofs: None, selection: None,
         }, members: BTreeMap::new() }
     }
@@ -431,7 +431,10 @@ fn inbox_pending_replay_uses_exact_staged_bytes_and_refuses_replaced_members() {
         run_root: dirs.run,
     };
     let recorded = ready(record(&request, &fixture.git, &NativeFiles, &pending)).unwrap();
-    let extra = BTreeMap::from([(cell.clone(), fixture.members[&format!("blobs/sha256/{}", listing.sha256)].clone())]);
+    let extra = evidence_client::recording::public_staging::PublicListings {
+        selected: BTreeMap::from([(cell.clone(), fixture.members[&format!("blobs/sha256/{}", listing.sha256)].clone())]),
+        ..Default::default()
+    };
     let staged = ready(prepare_with_listings(&fixture.git, &recorded.bundle, &extra)).unwrap();
     assert_eq!(staged.manifest(), &fixture.manifest);
     assert_eq!(staged.collection(&original.sha256), Some(request.collection.as_slice()));
@@ -500,7 +503,10 @@ impl Saved {
             run_root: dirs.run.clone(),
         };
         let bundle = ready(record(&request, &fixture.git, &NativeFiles, &pending)).unwrap().bundle;
-        let extra = BTreeMap::from([(cell, fixture.members[&format!("blobs/sha256/{}", listing.sha256)].clone())]);
+        let extra = evidence_client::recording::public_staging::PublicListings {
+            selected: BTreeMap::from([(cell, fixture.members[&format!("blobs/sha256/{}", listing.sha256)].clone())]),
+            ..Default::default()
+        };
         save_listings(bundle.path(), &extra).unwrap();
         let staged = ready(prepare_with_listings(&fixture.git, &bundle, &extra)).unwrap();
         let bare = tempfile::tempdir().unwrap();
@@ -1470,11 +1476,11 @@ fn an_inbox_proof_must_supplement_an_observation_and_carry_only_public_values() 
     let tampered = refuse(&edit_proof(|proof| proof.coverage.references[0].bytes += 1));
     assert!(tampered.contains("not a member its observation carries"), "{tampered}");
     for private in [
-        edit_proof(|proof| proof.execution.build.linker = "/usr/bin/cc".to_owned()),
-        edit_proof(|proof| proof.execution.build.flags = vec!["-L/home/someone/lib".to_owned()]),
-        edit_proof(|proof| proof.execution.tools.rust = "$HOME".to_owned()),
-        edit_proof(|proof| proof.execution.build.flags = vec!["GITHUB_TOKEN=credential-shaped-fixture".to_owned()]),
-        edit_proof(|proof| proof.execution.platform.target = "C:\\Users\\someone".to_owned()),
+        edit_proof(|proof| proof.execution.build.as_mut().unwrap().linker = "/usr/bin/cc".to_owned()),
+        edit_proof(|proof| proof.execution.build.as_mut().unwrap().flags = vec!["-L/home/someone/lib".to_owned()]),
+        edit_proof(|proof| proof.execution.tools.rust = Some("$HOME".to_owned())),
+        edit_proof(|proof| proof.execution.build.as_mut().unwrap().flags = vec!["GITHUB_TOKEN=credential-shaped-fixture".to_owned()]),
+        edit_proof(|proof| proof.execution.platform.target = Some("C:\\Users\\someone".to_owned())),
     ] {
         let error = refuse(&private);
         assert!(error.contains("outside its public projection"), "{error}");
@@ -1684,7 +1690,7 @@ fn an_inbox_command_observation_claiming_a_ci_workflow_run_is_refused() {
         ]);
         fixture.manifest.cells = vec![InboxCell {
             cell: CellKey { package: "alpha".to_owned(), environment: "ubuntu-latest".to_owned(), gate: "check".to_owned() },
-            inputs: format!("tree-{}", source.tree.0), expected_listing: None,
+            inputs: format!("tree-{}", source.tree.0), expected_listing: None, case_listing: None,
         }];
         fixture.manifest.collections = vec![MemberRef::of(&collection)];
         fixture.manifest.attachments = vec![MemberRef::of(&status)];
@@ -1728,7 +1734,7 @@ fn command_submission(fixture: &mut Fixture, proven: bool) -> (evidence_client::
         (format!("blobs/sha256/{}", MemberRef::of(&staged.status).sha256), staged.status.clone()),
         (format!("blobs/sha256/{}", MemberRef::of(&completion).sha256), completion.clone()),
     ]);
-    fixture.manifest.cells = vec![InboxCell { cell: cell.clone(), inputs: format!("tree-{}", source.tree.0), expected_listing: None }];
+    fixture.manifest.cells = vec![InboxCell { cell: cell.clone(), inputs: format!("tree-{}", source.tree.0), expected_listing: None, case_listing: None }];
     fixture.manifest.collections = vec![MemberRef::of(&collection)];
     fixture.manifest.attachments = attachments;
     fixture.manifest.attempt_proofs = proven.then(|| {
@@ -1957,4 +1963,1037 @@ fn selection_payloads_that_do_not_match_their_submission_are_refused_before_tran
     fixture.members.insert(format!("blobs/sha256/{}", MemberRef::of(&extra).sha256), extra);
     let error = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap_err();
     assert!(error.to_string().contains("no observation uses"), "{error}");
+}
+
+/// Maintenance-bearing hook submissions: a cell's staged case listing and
+/// case results travel unchanged as public members, read by the strict
+/// maintenance readers and bound to the observation and its attempt proof
+/// (version 2) or its manifest cell (version 1).
+mod maintenance {
+    use super::*;
+    use evidence_client::contracts::{AttemptProof, CompanionActivity, ExecutionMode, OriginalContext, Selection, SupplementalRef};
+    use evidence_client::qualification::maintenance::{listing_path, results_path};
+    use evidence_client::recording::public_staging::project_hook;
+    use evidence_client::recording::staged::{companion_record_name, project_public_companions};
+
+    const UBUNTU: &str = "ubuntu-latest";
+    const CASES: [&str; 2] = ["one", "two"];
+
+    fn sweep_record(environment: &str) -> Value {
+        json!({
+            "name": "sweep", "recipe": "bash scripts/sweep-tests.sh", "environment": environment, "counts": null,
+            "counts_reason": "a maintenance suite reports one result per listed case",
+            "maintenance": {"cases": CASES, "inputs": ["scripts/sweep.sh"]},
+        })
+    }
+
+    /// A version-13 plan whose only cell is queue's companion-only L1 on
+    /// `environment`, as the planner writes a sweep-only change.
+    fn plan_on(environment: &str, head: &ObjectId) -> evidence_client::qualification::Plan {
+        let mut environments = crate::execution::environments().as_array().unwrap().clone();
+        environments.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
+        let plan = json!({
+            "schema_version": 13, "head": head.0, "base": "a".repeat(40), "packages": [{"package": "queue"}],
+            "cells": [{
+                "package": "queue", "environment": environment, "gate": "L1", "reusable": true, "execution": "execute",
+                "companions_only": true, "target_kinds": [], "companions": [sweep_record(environment)],
+            }],
+            "environments": environments.clone(), "reporting_environments": environments,
+            "reporting_requirements": [{
+                "package": "queue", "area": "queue", "environment": environment, "gate": "L1",
+                "coverage": {
+                    "mode": "native", "target_kinds": [], "features": "", "companions": ["sweep"], "gap": null,
+                    "companions_only": true, "invocation": {"check_args": "-p queue", "runner_tools": []},
+                },
+            }],
+            "fresh_output_guards": [], "rust_toolchain": crate::execution::TOOLCHAIN,
+        });
+        evidence_client::qualification::Plan::from_bytes(plan.to_string().as_bytes(), "plan").unwrap()
+    }
+
+    /// The staged case listing and results the companion runner writes for
+    /// `cell`, whose suite record has `identity`.
+    fn case_files(cell: &CellKey, identity: &str) -> (Vec<u8>, Vec<u8>) {
+        let label = format!("{}/{}/{}", cell.package, cell.environment, cell.gate);
+        let listing = json!({"cell": label, "suites": {"sweep": {"identity": identity, "recipe": "bash scripts/sweep-tests.sh", "cases": CASES}}});
+        let results = json!({"sweep": {
+            "cell": label, "identity": identity, "outcome": "success", "duration_s": 0.5,
+            "counts": {"total": 2, "passed": 2, "failed": 0, "skipped": 0, "errored": 0},
+            "cases": {"one": {"outcome": "pass", "duration_s": 0.25}, "two": {"outcome": "pass", "duration_s": 0.25}},
+        }});
+        (format!("{listing}\n").into_bytes(), serde_json::to_vec_pretty(&results).unwrap())
+    }
+
+    /// The bytes `project_hook` publishes for a companion-only cell whose
+    /// runner staged `listing` and `results`.
+    fn hook_projection(listing: &[u8], results: &[u8], head: &ObjectId) -> (Vec<u8>, Vec<u8>) {
+        let temp = tempfile::tempdir().unwrap();
+        let (private, public) = (temp.path().join("private"), temp.path().join("public"));
+        for (member, bytes) in [(listing_path("queue", "L1"), listing), (results_path("queue", "L1"), results)] {
+            std::fs::create_dir_all(private.join(&member).parent().unwrap()).unwrap();
+            std::fs::write(private.join(&member), bytes).unwrap();
+        }
+        let receipt = lossless(&json!({"environment": UBUNTU, "head": head.0, "cells": [
+            {"package": "queue", "gate": "L1", "completion": "complete", "report": results_path("queue", "L1")},
+        ]}));
+        let (_, listings) = project_hook(&receipt, &private, &public).unwrap();
+        assert!(listings.selected.is_empty(), "a companion-only cell has no nextest listing");
+        let read = |member: String| std::fs::read(public.join(member)).unwrap();
+        (read(listing_path("queue", "L1")), read(results_path("queue", "L1")))
+    }
+
+    /// What a maintenance submission is built from; each refusal test
+    /// changes one part and rebuilds every digest from it.
+    struct Parts {
+        listing: Vec<u8>,
+        results: Vec<u8>,
+        /// The Cargo half of a mixed cell: its projected JUnit report and
+        /// selected listing.
+        cargo: Option<(Vec<u8>, Vec<u8>)>,
+        /// The case results path the observation cites.
+        results_path: String,
+        /// The observation cites its case results.
+        cite_results: bool,
+        /// The attempt proof (or, assembled as version 1, the manifest
+        /// cell) cites the case listing.
+        cite_listing: bool,
+        /// The observation's `cell.report`, when not its case results.
+        report: Option<String>,
+        identity: String,
+        /// A last edit to the recorded observation, before its ID.
+        observe: fn(&mut Value),
+    }
+
+    fn submission_parts(fixture: &Fixture, mixed: bool) -> Parts {
+        let head = fixture.manifest.source.head.clone();
+        let plan = plan_on(UBUNTU, &head);
+        let planned = plan.cell(&fixture.manifest.cells[0].cell).unwrap();
+        let identity = match ready(evidence_client::qualification::maintenance_gate_identity(&fixture.git, &plan, planned, &head)).unwrap() {
+            Some(evidence_client::git_inputs::InputIdentity::Proved(identity)) => identity,
+            other => panic!("the fixture's maintenance identity: {other:?}"),
+        };
+        let (listing, results) = case_files(&fixture.manifest.cells[0].cell, &planned.companions[0].identity);
+        let (listing, results) = hook_projection(&listing, &results, &head);
+        let cargo = mixed.then(|| {
+            let mut raw: Value = serde_json::from_slice(include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json")).unwrap();
+            raw["environment"] = json!(UBUNTU);
+            raw["target"] = json!("x86_64-unknown-linux-gnu");
+            let binding = ProofCell {
+                environment: UBUNTU.to_owned(), head: head.0.clone(), target: "x86_64-unknown-linux-gnu".to_owned(),
+                producer_kind: "hook".to_owned(), run_id: None, attempt: None, ..proof_cell()
+            };
+            let listing = project_public_listing(&serde_json::to_vec(&raw).unwrap(), &binding).unwrap();
+            let report = project_public_junit(include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml"), &listing, "queue").unwrap();
+            (report, listing)
+        });
+        Parts { listing, results, cargo, results_path: results_path("queue", "L1"), cite_results: true, cite_listing: true, report: None, identity, observe: |_| {} }
+    }
+
+    fn fixture() -> Fixture {
+        Fixture::in_environment(UBUNTU)
+    }
+
+    /// `fixture` as a version-2 submission of `parts`: one hook observation
+    /// of queue's L1 and its toolchain-free (companion-only) or Rust
+    /// (mixed) attempt proof.
+    fn assemble(fixture: &mut Fixture, parts: &Parts) {
+        let member = |fixture: &mut Fixture, bytes: &[u8]| {
+            let reference = MemberRef::of(bytes);
+            fixture.members.insert(format!("blobs/sha256/{}", reference.sha256), bytes.to_vec());
+            fixture.manifest.attachments.push(reference.clone());
+            reference
+        };
+        fixture.manifest.attachments.clear();
+        fixture.members.retain(|path, _| !path.starts_with("blobs/"));
+        let mut reports = Vec::new();
+        let (mut total, mut passed) = (0, 0);
+        if let Some((report, listing)) = &parts.cargo {
+            let reference = member(fixture, report);
+            reports.push(json!({"bytes": reference.bytes, "path": "queue-L1.xml", "sha256": reference.sha256, "store": "host-dir"}));
+            let listing = member(fixture, listing);
+            fixture.manifest.cells[0].expected_listing = Some(listing);
+            (total, passed) = (82, 82);
+        } else {
+            fixture.manifest.cells[0].expected_listing = None;
+        }
+        if parts.cite_results {
+            let reference = member(fixture, &parts.results);
+            reports.push(json!({"bytes": reference.bytes, "path": parts.results_path, "sha256": reference.sha256, "store": "host-dir"}));
+            (total, passed) = (total + 2, passed + 2);
+        }
+        let listing = member(fixture, &parts.listing);
+        let companion_name = companion_record_name("queue", "L1", UBUNTU);
+        let companion = project_public_companions(br#"{"sweep":{"outcome":"success","duration_s":2}}"#).unwrap();
+        let companion_ref = member(fixture, &companion);
+        fixture.manifest.attachments.sort();
+        fixture.manifest.attachments.dedup();
+
+        let mut recorded = observation(&Observed { path: &parts.results_path, identity: &parts.identity, ..Observed::new("queue", "pass", b"") });
+        recorded["producer"]["host"] = json!({"os": "Linux", "kernel": "public-inbox", "report_dir": "reports"});
+        recorded["cell"]["counts"] = json!({"total": total, "passed": passed, "failed": 0, "skipped": 0, "errored": 0});
+        recorded["reports"] = Value::Array(reports);
+        if let Some(report) = &parts.report {
+            recorded["cell"]["report"] = json!(report);
+        }
+        (parts.observe)(&mut recorded);
+        let id = observation_identity(lossless(&recorded).as_object().unwrap());
+        recorded["observation_id"] = id.clone().into();
+        let collection = json!({
+            "schema_version": 3, "environment": UBUNTU, "head": fixture.manifest.source.head.0,
+            "tree": fixture.manifest.source.tree.0, "observations": [recorded],
+        });
+        let bytes = canonical(&lossless(&collection)).into_bytes();
+        let collection_ref = MemberRef::of(&bytes);
+        fixture.members.retain(|path, _| !path.starts_with("collections/"));
+        fixture.members.insert(format!("collections/{}", collection_ref.sha256), bytes);
+        fixture.manifest.collections = vec![collection_ref.clone()];
+
+        let source = &fixture.manifest.source;
+        let mut proof = crate::attempt_proofs::sample_proof();
+        proof.binding.cell = fixture.manifest.cells[0].cell.clone();
+        proof.binding.head = source.head.0.clone();
+        proof.binding.tree = source.tree.0.clone();
+        proof.binding.original = OriginalContext::Collection(collection_ref.sha256);
+        let mut references = vec![SupplementalRef { name: companion_name.clone(), sha256: companion_ref.sha256, bytes: companion_ref.bytes }];
+        if parts.cite_listing {
+            references.push(SupplementalRef { name: listing_path("queue", "L1"), sha256: listing.sha256, bytes: listing.bytes });
+        }
+        let selected = match &fixture.manifest.cells[0].expected_listing {
+            Some(selected) => {
+                references.push(SupplementalRef { name: "expected-L1.json".to_owned(), sha256: selected.sha256.clone(), bytes: selected.bytes });
+                "expected-L1.json".to_owned()
+            }
+            None => {
+                let execution = &mut proof.execution;
+                (execution.tools.rust, execution.tools.nextest, execution.platform.target, execution.build) = (None, None, None, None);
+                listing_path("queue", "L1")
+            }
+        };
+        let execution = &mut proof.execution;
+        execution.mode = ExecutionMode::Native;
+        execution.archive = None;
+        (execution.platform.os, execution.platform.wsl2, execution.platform.architecture) = ("linux".to_owned(), false, "x86_64".to_owned());
+        references.sort_by(|left, right| left.name.cmp(&right.name));
+        proof.coverage.selection = Selection::Tests { filter: None, listing: selected };
+        proof.coverage.backends = Vec::new();
+        proof.coverage.companions = vec![CompanionActivity { name: "sweep".to_owned(), outcome: "pass".to_owned(), references: vec![companion_name] }];
+        proof.coverage.references = references;
+        fixture.manifest.attempt_proofs = Some(BTreeMap::from([(id, proof)]));
+    }
+
+    /// `fixture` as the version-1 submission a legacy hook run writes of
+    /// `parts`: no attempt proof, so the manifest cell names the case
+    /// listing (when `parts.cite_listing`), and only the members the
+    /// observation and its cell bind remain.
+    fn assemble_legacy(fixture: &mut Fixture, parts: &Parts) {
+        assemble(fixture, parts);
+        fixture.manifest.attempt_proofs = None;
+        let listing = MemberRef::of(&parts.listing);
+        let collection: Value = serde_json::from_slice(&fixture.members[&format!("collections/{}", fixture.manifest.collections[0].sha256)]).unwrap();
+        let mut kept: BTreeSet<String> = collection["observations"][0]["reports"].as_array().unwrap().iter()
+            .map(|report| report["sha256"].as_str().unwrap().to_owned()).collect();
+        kept.extend(fixture.manifest.cells[0].expected_listing.iter().map(|member| member.sha256.clone()));
+        if parts.cite_listing {
+            kept.insert(listing.sha256.clone());
+            fixture.manifest.cells[0].case_listing = Some(listing);
+        }
+        fixture.manifest.attachments.retain(|member| kept.contains(&member.sha256));
+        fixture.members.retain(|path, _| path.strip_prefix("blobs/sha256/").is_none_or(|digest| kept.contains(digest)));
+    }
+
+    fn submit_legacy(fixture: &mut Fixture, parts: &Parts) -> Result<evidence_client::inbox::ValidatedSubmission, String> {
+        assemble_legacy(fixture, parts);
+        ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).map_err(|error| error.to_string())
+    }
+
+    /// The manifest cell's `case_listing` is read strictly: absent is the
+    /// only optional form, and every other shape is refused at its pointer.
+    #[test]
+    fn a_legacy_case_listing_member_of_the_wrong_shape_is_refused_at_its_pointer() {
+        let parts = submission_parts(&fixture(), false);
+        let mut fixture = fixture();
+        let submission = submit_legacy(&mut fixture, &parts).expect("control: a legacy companion-only submission");
+        let read = ready(validate(&fixture.git, fixture.manifest.source.repository_id, submission.reference(), submission.commit())).unwrap();
+        assert_eq!(read.manifest(), &fixture.manifest, "the case listing reads back through the inbox's own reader");
+        let good: Value = serde_json::from_slice(read.member("manifest.json").unwrap()).unwrap();
+        assert_eq!(good["schema_version"], 1);
+        let load = |edit: &dyn Fn(&mut Value)| {
+            let mut candidate = good.clone();
+            edit(&mut candidate);
+            InboxManifest::load(candidate.to_string().as_bytes()).map_err(|error| error.to_string())
+        };
+        assert!(load(&|_| {}).is_ok());
+        assert!(load(&|value| { value["cells"][0].as_object_mut().unwrap().remove("case_listing"); }).is_ok(), "absent reads");
+        let at = "/cells/0/case_listing";
+        let cases: [ManifestCase; 8] = [
+            ("null", at, Box::new(|value| value["cells"][0]["case_listing"] = Value::Null)),
+            ("a string", at, Box::new(|value| value["cells"][0]["case_listing"] = json!("companions-expected.json"))),
+            ("an array", at, Box::new(|value| value["cells"][0]["case_listing"] = json!([]))),
+            ("a missing digest", "/cells/0/case_listing/sha256", Box::new(|value| {
+                value["cells"][0]["case_listing"].as_object_mut().unwrap().remove("sha256");
+            })),
+            ("a string size", "/cells/0/case_listing/bytes", Box::new(|value| value["cells"][0]["case_listing"]["bytes"] = json!("12"))),
+            ("an unknown field", "name", Box::new(|value| value["cells"][0]["case_listing"]["name"] = json!("companions-expected.json"))),
+            ("a member that is not an attachment", at, Box::new(|value| {
+                value["cells"][0]["case_listing"] = json!({"sha256": "b".repeat(64), "bytes": 12});
+            })),
+            ("a version-2 submission", at, Box::new(|value| {
+                (value["schema_version"], value["attempt_proofs"]) = (json!(2), json!({}));
+            })),
+        ];
+        for (name, pointer, edit) in &cases {
+            let error = load(edit.as_ref()).expect_err(name);
+            assert!(error.contains(pointer), "{name}: {error}");
+        }
+    }
+
+    /// A manifest case listing binds exactly a legacy hook observation's own
+    /// case results; every other use refuses the whole submission.
+    #[test]
+    fn a_legacy_case_listing_outside_its_binding_is_refused() {
+        let good = || submission_parts(&fixture(), false);
+        submit_legacy(&mut fixture(), &submission_parts(&fixture(), true)).expect("control: a legacy mixed submission");
+        let cases: Vec<(&str, Parts, &str)> = vec![
+            ("an absent case listing", Parts { cite_listing: false, ..good() }, "named by its manifest cell"),
+            // A producer other than the hook must carry a proof, which binds
+            // its own listing.
+            ("a case listing of a proving producer", Parts { observe: |value| {
+                value["producer"]["kind"] = json!("rig");
+                value["proof"] = json!({"expected_listing_digest": "a".repeat(64), "completion_record_digest": "a".repeat(64)});
+            }, ..good() }, "only a hook observation uses a manifest case listing"),
+            ("the case results named as the case listing", Parts { listing: good().results, ..good() }, "companions-expected.json"),
+        ];
+        for (why, parts, expected) in cases {
+            let error = submit_legacy(&mut fixture(), &parts).err().unwrap_or_else(|| panic!("{why}: admitted"));
+            assert!(error.contains(expected), "{why}: {error}");
+        }
+
+        // The selected listing named again as the case listing.
+        let mut mixed = fixture();
+        assemble_legacy(&mut mixed, &submission_parts(&fixture(), true));
+        mixed.manifest.cells[0].case_listing = mixed.manifest.cells[0].expected_listing.clone();
+        let error = ready(prepare_members(&mixed.git, &mixed.manifest, mixed.members.clone())).unwrap_err().to_string();
+        assert!(error.contains("must differ from the selected listing"), "{error}");
+
+        // A plain Cargo cell naming a case listing.
+        let mut plain = Fixture::new();
+        plain.add_proof(
+            include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml"),
+            include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json"),
+        );
+        let listing = MemberRef::of(&good_listing());
+        plain.members.insert(format!("blobs/sha256/{}", listing.sha256), good_listing());
+        plain.manifest.attachments.push(listing.clone());
+        plain.manifest.attachments.sort();
+        plain.manifest.cells[0].case_listing = Some(listing);
+        let error = ready(prepare_members(&plain.git, &plain.manifest, plain.members.clone())).unwrap_err().to_string();
+        assert!(error.contains("cites its maintenance case results"), "{error}");
+    }
+
+    fn submit(parts: &Parts) -> Result<(Fixture, evidence_client::inbox::ValidatedSubmission), String> {
+        let mut fixture = fixture();
+        assemble(&mut fixture, parts);
+        let submission = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).map_err(|error| error.to_string())?;
+        Ok((fixture, submission))
+    }
+
+    fn proof_mut(fixture: &mut Fixture) -> &mut AttemptProof {
+        fixture.manifest.attempt_proofs.as_mut().unwrap().values_mut().next().unwrap()
+    }
+
+    #[test]
+    fn a_companion_only_hook_submission_carries_its_case_files_and_reads_back() {
+        let parts = submission_parts(&fixture(), false);
+        let (fixture, submission) = submit(&parts).expect("a companion-only cell's case files are public members");
+        let read = ready(validate(&fixture.git, fixture.manifest.source.repository_id, submission.reference(), submission.commit())).unwrap();
+        assert_eq!(read.attachment(&MemberRef::of(&parts.results).sha256), Some(parts.results.as_slice()), "copied byte for byte");
+        assert_eq!(read.attachment(&MemberRef::of(&parts.listing).sha256), Some(parts.listing.as_slice()));
+    }
+
+    #[test]
+    fn a_mixed_hook_submission_carries_its_junit_report_and_its_case_files() {
+        let parts = submission_parts(&fixture(), true);
+        submit(&parts).expect("each report is read by its own reader");
+
+        // The Cargo half is still judged as a Cargo report: without its
+        // JUnit report the pass does not report its selected listing.
+        let hook_shaped = Parts { cargo: parts.cargo.clone().map(|(_, listing)| (Vec::new(), listing)), ..submission_parts(&fixture(), true) };
+        let mut fixture = fixture();
+        assemble(&mut fixture, &hook_shaped);
+        let collection = fixture.manifest.collections[0].sha256.clone();
+        let mut document: Value = serde_json::from_slice(&fixture.members[&format!("collections/{collection}")]).unwrap();
+        let observation = &mut document["observations"][0];
+        observation["reports"].as_array_mut().unwrap().remove(0);
+        observation["cell"]["counts"] = json!({"total": 84, "passed": 84, "failed": 0, "skipped": 0, "errored": 0});
+        let body = lossless(observation).as_object().unwrap().clone();
+        let id = observation_identity(&body);
+        observation["observation_id"] = id.clone().into();
+        let bytes = canonical(&lossless(&document)).into_bytes();
+        let reference = MemberRef::of(&bytes);
+        fixture.members.retain(|path, _| !path.starts_with("collections/"));
+        fixture.members.insert(format!("collections/{}", reference.sha256), bytes);
+        fixture.manifest.collections = vec![reference.clone()];
+        let empty = MemberRef::of(b"");
+        fixture.manifest.attachments.retain(|member| member != &empty);
+        fixture.members.remove(&format!("blobs/sha256/{}", empty.sha256));
+        let mut proof = fixture.manifest.attempt_proofs.take().unwrap().into_values().next().unwrap();
+        proof.binding.original = OriginalContext::Collection(reference.sha256);
+        fixture.manifest.attempt_proofs = Some(BTreeMap::from([(id, proof)]));
+        let error = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap_err().to_string();
+        assert!(error.contains("observation counts do not match") || error.contains("entire selected test listing"), "{error}");
+    }
+
+    /// Every way a maintenance member leaves its contract refuses the whole
+    /// submission before any object is written.
+    #[test]
+    fn maintenance_members_outside_their_contract_are_refused() {
+        let good = || submission_parts(&fixture(), false);
+        let edit_results = |edit: &dyn Fn(&mut Value)| {
+            let mut parts = good();
+            let mut value: Value = serde_json::from_slice(&parts.results).unwrap();
+            edit(&mut value);
+            parts.results = serde_json::to_vec(&value).unwrap();
+            parts
+        };
+        let with_results = |text: &str| Parts { results: text.as_bytes().to_vec(), ..good() };
+        let duplicated = String::from_utf8(good().results).unwrap().replacen("\"sweep\": {", "\"sweep\": {\n    \"outcome\": \"success\",", 1);
+        let trailing = format!("{}\n{{}}", String::from_utf8(good().results).unwrap());
+        let cases: Vec<(&str, Parts, &str)> = vec![
+            ("an extra field in a case result", edit_results(&|value| value["sweep"]["cases"]["one"]["host"] = json!("builder-7")), "is not a field of a case result"),
+            ("an extra field in a suite result", edit_results(&|value| value["sweep"]["log"] = json!("/home/me/run.log")), "is not a field of a maintenance result"),
+            ("a case the listing does not name", edit_results(&|value| value["sweep"]["cases"]["three"] = json!({"outcome": "pass", "duration_s": 0})), "is not a case the plan lists"),
+            ("a suite the listing does not attach", edit_results(&|value| value["other"] = json!({"outcome": "failure", "reason": "/home/me"})), "is not a maintenance suite the case listing attaches"),
+            ("a duplicate key", with_results(&duplicated), "is not strict JSON"),
+            ("trailing content", with_results(&trailing), "is not strict JSON"),
+            ("a JUnit report in place of the case results", with_results("<testsuites/>"), "is not strict JSON"),
+            ("a mixed cell's missing case listing", Parts { cite_listing: false, ..submission_parts(&fixture(), true) }, "need the case listing"),
+            ("a nextest listing in place of the case listing", Parts {
+                listing: include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json").to_vec(), ..good()
+            }, "must be an object with exactly cell and suites"),
+            ("a case listing of another cell", Parts {
+                listing: String::from_utf8(good().listing).unwrap().replace("queue/ubuntu-latest/L1", "queue/macos-latest/L1").into_bytes(), ..good()
+            }, "/cell must be"),
+            ("a private recipe", Parts {
+                listing: String::from_utf8(good().listing).unwrap().replace("bash scripts/sweep-tests.sh", "bash $HOME/sweep-tests.sh").into_bytes(), ..good()
+            }, "outside its public form"),
+            ("another cell's case results", Parts { results_path: results_path("other", "L1"), ..good() }, "not its own cell's"),
+        ];
+        for (why, parts, expected) in cases {
+            let error = submit(&parts).err().unwrap_or_else(|| panic!("{why}: admitted"));
+            assert!(error.contains(expected), "{why}: {error}");
+        }
+
+        // Bytes changed after the manifest digested them.
+        let mut fixture = fixture();
+        assemble(&mut fixture, &good());
+        let path = format!("blobs/sha256/{}", MemberRef::of(&good().results).sha256);
+        fixture.members.get_mut(&path).unwrap()[0] ^= 1;
+        let error = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap_err().to_string();
+        assert!(error.contains("does not match its digest"), "{error}");
+    }
+
+    /// A case listing cited by the proof of a cell whose observation cites
+    /// no case results is not a member its observation carries.
+    #[test]
+    fn a_case_file_on_a_cell_without_case_results_is_refused() {
+        // A mixed cell whose observation names its JUnit report as its
+        // report, yet also cites case results.
+        let parts = Parts { report: Some("queue-L1.xml".to_owned()), ..submission_parts(&fixture(), true) };
+        let error = submit(&parts).err().expect("refused");
+        assert!(error.contains("not its own cell's"), "{error}");
+
+        // A plain JUnit cell whose proof also cites a case listing.
+        let mut plain = proven_fixture();
+        let listing = MemberRef::of(&good_listing());
+        plain.members.insert(format!("blobs/sha256/{}", listing.sha256), good_listing());
+        plain.manifest.attachments.push(listing.clone());
+        plain.manifest.attachments.sort();
+        let proof = proof_mut(&mut plain);
+        proof.coverage.references.push(SupplementalRef { name: listing_path("queue", "L1"), sha256: listing.sha256, bytes: listing.bytes });
+        proof.coverage.references.sort_by(|left, right| left.name.cmp(&right.name));
+        let error = ready(prepare_members(&plain.git, &plain.manifest, plain.members.clone())).unwrap_err().to_string();
+        assert!(error.contains("not a member its observation carries"), "{error}");
+    }
+
+    fn good_listing() -> Vec<u8> {
+        submission_parts(&fixture(), false).listing
+    }
+
+    /// The admitted companion-only submission qualifies through the shared
+    /// verifier on its own environment, and nowhere else.
+    #[test]
+    fn an_admitted_companion_only_submission_qualifies_only_on_its_own_environment() {
+        use evidence_client::qualification::{InboxRound, Outcome, evaluate_sources};
+        let decide = |fixture: &Fixture, submission: evidence_client::inbox::ValidatedSubmission, environment: &str| {
+            let head = fixture.manifest.source.head.clone();
+            let legacy = decision_request(head.clone(), None);
+            let request = evidence_client::VerificationRequest::every_cell(
+                legacy.context().clone(), legacy.scope().clone(), head.clone(), plan_on(environment, &head),
+            ).unwrap();
+            let store = crate::common::memory::MemoryStore::new();
+            let inbox = InboxRounds(Mutex::new([InboxRound {
+                verified: vec![crate::provenance::verify_fixture_inbox(submission)], ..InboxRound::default()
+            }].into()));
+            ready(evaluate_sources(
+                request.context(), &fixture.git, &SourceForge::at(Some(head)), Some(&store as &dyn evidence_client::ObjectStore),
+                &request, Some(&inbox),
+            )).unwrap()
+        };
+        let (fixture, submission) = submit(&submission_parts(&fixture(), false)).unwrap();
+        let read = decide(&fixture, submission.clone(), UBUNTU);
+        assert_eq!(outcome(&read), (Outcome::Passed, None), "{:?}", read.rejections);
+        assert_eq!(read.accepted().count(), 1);
+        let elsewhere = decide(&fixture, submission, "macos-latest");
+        assert_eq!(elsewhere.accepted().count(), 0, "{:?}", elsewhere.rejections);
+
+        // A proof of another platform is refused by the execution verifier.
+        let mut fixture = Fixture::in_environment(UBUNTU);
+        assemble(&mut fixture, &submission_parts(&Fixture::in_environment(UBUNTU), false));
+        proof_mut(&mut fixture).execution.platform.os = "macos".to_owned();
+        proof_mut(&mut fixture).execution.platform.architecture = "aarch64".to_owned();
+        let submission = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
+        let refused = decide(&fixture, submission, UBUNTU);
+        assert_eq!(refused.accepted().count(), 0);
+        assert!(refused.rejections.iter().any(|reason| reason.contains("execution-platform")), "{:?}", refused.rejections);
+    }
+
+    // --- A hook run end to end ---------------------------------------------------
+
+    /// The plan and capture generation a hook run writes: an active client's
+    /// version-13 plan with attempt proofs, or the supported legacy
+    /// version-12 plan with version-1 cell records.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Writes {
+        Active,
+        Legacy,
+    }
+
+    /// The planned shape of the hook's queue L1 cell.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Shape {
+        /// An ordinary Cargo cell: a whole-tier nextest selection and no
+        /// maintenance attachment.
+        Cargo,
+        CompanionOnly,
+        /// A whole-tier nextest selection beside the maintenance attachment.
+        Mixed,
+        /// A narrowed reader (a changed test input) beside the attachment.
+        NarrowedMixed,
+    }
+
+    impl Shape {
+        fn cargo(self) -> bool {
+            self != Shape::CompanionOnly
+        }
+
+        fn filter(self) -> Option<&'static str> {
+            (self == Shape::NarrowedMixed).then_some("binary_id(queue::l1)")
+        }
+    }
+
+    /// A version-13 plan whose only cell is queue's L1 on `environment`, of
+    /// `shape`.
+    fn hook_plan(environment: &str, head: &ObjectId, shape: Shape, writes: Writes) -> Value {
+        let mut environments = crate::execution::environments().as_array().unwrap().clone();
+        environments.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
+        let (mut cell, mut coverage) = (
+            json!({
+                "package": "queue", "environment": environment, "gate": "L1", "reusable": true, "execution": "execute",
+                "companions": if shape == Shape::Cargo { json!([]) } else { json!([sweep_record(environment)]) },
+            }),
+            json!({
+                "mode": "native", "features": "", "companions": if shape == Shape::Cargo { json!([]) } else { json!(["sweep"]) },
+                "gap": null, "invocation": {"check_args": "-p queue", "runner_tools": []},
+            }),
+        );
+        if shape.cargo() {
+            (cell["target_kinds"], cell["profile"]) = (json!(["lib", "test"]), json!("ci"));
+            (coverage["target_kinds"], coverage["profile"], coverage["mode"]) = (json!(["lib", "test"]), json!("ci"), json!("native-or-archive"));
+            if let Some(filter) = shape.filter() {
+                (cell["test_filter"], coverage["test_filter"]) = (json!(filter), json!(filter));
+            }
+        } else {
+            (cell["target_kinds"], cell["companions_only"]) = (json!([]), json!(true));
+            (coverage["target_kinds"], coverage["companions_only"]) = (json!([]), json!(true));
+        }
+        let mut plan = json!({
+            "schema_version": 13, "head": head.0, "base": "a".repeat(40), "packages": [{"package": "queue"}],
+            "cells": [cell], "environments": environments.clone(), "reporting_environments": environments,
+            "reporting_requirements": [{"package": "queue", "area": "queue", "environment": environment, "gate": "L1", "coverage": coverage}],
+            "fresh_output_guards": [], "rust_toolchain": crate::execution::TOOLCHAIN,
+        });
+        if writes == Writes::Legacy {
+            let plan = plan.as_object_mut().unwrap();
+            plan.insert("schema_version".into(), json!(12));
+            for reporting in ["reporting_environments", "reporting_requirements", "fresh_output_guards"] {
+                plan.remove(reporting);
+            }
+        }
+        plan
+    }
+
+    /// The fixture's clean checkout of its source commit.
+    struct Clean(ObjectId, ObjectId);
+
+    impl evidence_client::recording::capture::CheckoutInspector for Clean {
+        fn inspect(&self, _: &std::path::Path, _: &ObjectId) -> Result<evidence_client::recording::capture::CheckoutFacts, EvidenceError> {
+            Ok(evidence_client::recording::capture::CheckoutFacts {
+                head: Some(self.0.clone()), tree: Some(self.1.clone()), expected_tree: Some(self.1.clone()), linked: true,
+                ..Default::default()
+            })
+        }
+    }
+
+    struct Linux;
+
+    impl evidence_client::recording::capture::HostFacts for Linux {
+        fn platform(&self) -> Result<evidence_client::recording::capture::HostPlatform, EvidenceError> {
+            evidence_client::recording::capture::HostPlatform::new("linux", false, "x86_64")
+        }
+    }
+
+    /// The shipped 82-test nextest report of queue's L1, with the successful
+    /// `@setup-script:exec-preflight` suite every macOS run now writes
+    /// (`.config/nextest.toml`) when `setup`, in nextest's own shape: the
+    /// root's `tests` counts it, as `target/nextest/*/test-results.xml` do.
+    fn queue_report(setup: bool) -> Vec<u8> {
+        let report = std::str::from_utf8(include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml")).unwrap();
+        if !setup {
+            return report.as_bytes().to_vec();
+        }
+        let root = "<testsuites name=\"nextest-run\" tests=\"82\"";
+        assert!(report.contains(root), "the fixture's root counts 82 tests");
+        let suite = r#"<testsuite name="queue" "#;
+        let preflight = concat!(
+            r#"<testsuite name="@setup-script:exec-preflight" tests="1" skipped="0" errors="0" failures="0">"#,
+            "\n        <properties>\n",
+            r#"            <property name="command" value="sh"/>"#,
+            "\n        </properties>\n",
+            r#"        <testcase name="exec-preflight" classname="@setup-script:exec-preflight" timestamp="2026-11-27T06:45:26.780-08:00" time="0.150">"#,
+            "\n            <system-out>(stdout not captured)</system-out>\n            <system-err>(stderr not captured)</system-err>\n",
+            "        </testcase>\n    </testsuite>\n    ",
+        );
+        report.replacen(root, "<testsuites name=\"nextest-run\" tests=\"83\"", 1)
+            .replacen(suite, &format!("{preflight}{suite}"), 1)
+            .into_bytes()
+    }
+
+    /// One `ci-push` run of queue's L1 on ubuntu, through every producer
+    /// step the hook takes: `record_cells` over the staged reports,
+    /// `project_hook`, the receipt adapter, and the capture's `finish`, whose
+    /// pending bundle the inbox then prepares and validates. With `setup`,
+    /// the nextest report carries a setup suite.
+    fn hook_submission(shape: Shape, writes: Writes, setup: bool) -> (Fixture, evidence_client::inbox::ValidatedSubmission, Value) {
+        use evidence_client::contracts::{AdapterOptions, Isolation, Tools, adapt_receipt_with};
+        use evidence_client::inbox::prepare_with_listings;
+        use evidence_client::keys::branch_digest;
+        use evidence_client::pending::PendingStore;
+        use evidence_client::qualification::{Plan, ProofFile};
+        use evidence_client::recording::capture::{self, ActualBuild, AttemptOutcome, BeginRequest, FinishRequest, ProofWrites};
+        use evidence_client::recording::public_staging::{PublicReports, listing_path as staged_listing, load_listings, save_listings};
+        use evidence_client::recording::staged::{ReceiptContext, ReceiptHost, record_cells};
+        use evidence_client::recording::NativeFiles;
+
+        let fixture = fixture();
+        let (head, tree) = (fixture.manifest.source.head.clone(), fixture.manifest.source.tree.clone());
+        let plan_value = hook_plan(UBUNTU, &head, shape, writes);
+        let plan_bytes = serde_json::to_vec(&plan_value).unwrap();
+        let plan = Plan::from_bytes(&plan_bytes, "plan").unwrap();
+        let cell = fixture.manifest.cells[0].cell.clone();
+        let temp = tempfile::tempdir().unwrap();
+        let write = |path: std::path::PathBuf, bytes: &[u8]| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        };
+        // The reports the gates staged, already retained where the receipt
+        // names them.
+        let private = temp.path().join("reports");
+        let listing = (shape != Shape::Cargo).then(|| {
+            let (listing, results) = case_files(&cell, &plan.cell(&cell).unwrap().companions[0].identity);
+            write(private.join(listing_path("queue", "L1")), &listing);
+            write(private.join(results_path("queue", "L1")), &results);
+            listing
+        });
+        if shape.cargo() {
+            let mut selected: Value = serde_json::from_slice(include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json")).unwrap();
+            (selected["environment"], selected["target"]) = (json!(UBUNTU), json!("x86_64-unknown-linux-gnu"));
+            write(staged_listing(&private, &cell).unwrap(), &serde_json::to_vec(&selected).unwrap());
+            write(private.join("L1/queue.xml"), &queue_report(setup));
+            let record = json!({"tier": "L1", "package": "queue", "xml": "L1/queue.xml", "exit_code": 0, "environment": UBUNTU, "duration_s": 2});
+            write(private.join("manifest.jsonl"), format!("{record}\n").as_bytes());
+        }
+
+        let value = lossless(&plan_value);
+        let base = ObjectId("a".repeat(40));
+        let context = ReceiptContext {
+            plan_value: &value, plan: &plan, environment: UBUNTU, base: &base, head: &head, tree: &tree, completion: "complete",
+        };
+        let host = ReceiptHost { os: "Linux".to_owned(), kernel: "Linux 6.8".to_owned(), report_dir: private.display().to_string() };
+        let receipt = ready(record_cells(&fixture.git, &context, &host, &private, None)).unwrap();
+        let receipt_value: Value = serde_json::from_str(&canonical(&receipt)).unwrap();
+
+        let public = temp.path().join("public");
+        let (projected, listings) = evidence_client::recording::public_staging::project_hook(&receipt, &private, &public).unwrap();
+        for (listed, bytes) in &listings.selected {
+            write(public.join(ProofFile::ExpectedListing.name(&listed.package, &listed.gate)), bytes);
+        }
+        let adapted = adapt_receipt_with(&projected, &PublicReports(public.clone()), &AdapterOptions::default()).unwrap();
+
+        let checkout = Clean(head.clone(), tree.clone());
+        let begin = BeginRequest {
+            plan: plan_bytes, cells: vec![cell.clone()], mode: evidence_client::contracts::ExecutionMode::Native,
+            checkout: temp.path().join("checkout"), isolation: Isolation::DisposableCheckout, predecessors: Vec::new(),
+            // As the hook does: each cell's planned filter, from the plan
+            // the gates ran.
+            filters: plan.cell(&cell).unwrap().test_filter.clone().map(|filter| (cell.clone(), filter)).into_iter().collect(),
+            features: None, outputs: vec!["target".into()], staging: temp.path().join("staging"),
+        };
+        std::fs::create_dir_all(&begin.checkout).unwrap();
+        let session = capture::begin(&begin, &checkout, &Linux).unwrap();
+        let companions = if shape == Shape::Cargo {
+            Vec::new()
+        } else {
+            let (companions, (name, record)) =
+                capture::local_companions(&session, &cell, br#"{"sweep":{"outcome":"success","duration_s":2}}"#).unwrap();
+            write(public.join(name), &record);
+            companions
+        };
+        let request = FinishRequest {
+            staging: session.staging().to_path_buf(), session: session.id().to_owned(), context: RepositoryContext::rusty_biscuit(),
+            scope: evidence_client::Scope::Branch { digest: branch_digest(fixture.manifest.source.repository_id, "unpushed") },
+            reference: "refs/heads/unpushed".to_owned(), collection: Some(adapted.canonical.into_bytes()), commands: Vec::new(),
+            run_root: public, outcome: AttemptOutcome::Completed,
+            tools: Tools { rust: Some(crate::execution::TOOLCHAIN.to_owned()), nextest: Some("0.9.100".to_owned()), others: Vec::new() },
+            build: ActualBuild {
+                target: "x86_64-unknown-linux-gnu".into(), profile: "test".into(), flags: Vec::new(),
+                config_sha256: capture::cargo_config_identity(&evidence_client::canonical::Json::Array(Vec::new())).unwrap(),
+                linker: "cc".into(),
+            },
+            archive: None, companions, retried: Vec::new(),
+            writes: match writes { Writes::Active => ProofWrites::AttemptProof, Writes::Legacy => ProofWrites::Legacy },
+        };
+        let pending = PendingStore::open(&temp.path().join("evidence"), &RepositoryContext::rusty_biscuit()).unwrap();
+        let finished = ready(capture::finish(&request, &checkout, &fixture.git, &NativeFiles, &pending)).unwrap();
+        assert!(finished.reusable && finished.unproved.is_empty(), "{:?}", finished.unproved);
+        save_listings(finished.bundle.path(), &listings).unwrap();
+        // `inbox submit` prepares from what the bundle kept, not from memory.
+        let kept = load_listings(&finished.bundle).unwrap();
+        assert_eq!(kept, listings);
+        assert_eq!(kept.cases.keys().collect::<Vec<_>>(), listing.iter().map(|_| &cell).collect::<Vec<_>>(), "the bundle keeps the case listing");
+        let submission = ready(prepare_with_listings(&fixture.git, &finished.bundle, &kept)).expect("the inbox admits the hook's bundle");
+        let bound = &submission.manifest().cells[0];
+        match writes {
+            Writes::Active => {
+                assert!(submission.manifest().attempt_proofs.is_some() && bound.case_listing.is_none(), "the attempt proof cites the case listing");
+            }
+            Writes::Legacy => {
+                assert!(submission.manifest().attempt_proofs.is_none(), "a legacy submission is version 1");
+                assert_eq!(bound.case_listing, listing.as_deref().map(MemberRef::of), "its manifest cell names the case listing");
+            }
+        }
+        (fixture, submission, receipt_value)
+    }
+
+    /// `evaluate_sources` over the open inbox holding `submission`, for the
+    /// plan's queue L1 cell on `environment`.
+    fn evaluate_hook(
+        fixture: &Fixture, submission: evidence_client::inbox::ValidatedSubmission, environment: &str, shape: Shape, writes: Writes,
+    )
+        -> evidence_client::VerificationResult
+    {
+        use evidence_client::qualification::{InboxRound, Plan, evaluate_sources};
+        let head = fixture.manifest.source.head.clone();
+        let legacy = decision_request(head.clone(), None);
+        let plan = Plan::from_bytes(&serde_json::to_vec(&hook_plan(environment, &head, shape, writes)).unwrap(), "plan").unwrap();
+        let request = evidence_client::VerificationRequest::every_cell(legacy.context().clone(), legacy.scope().clone(), head.clone(), plan).unwrap();
+        let store = crate::common::memory::MemoryStore::new();
+        let inbox = InboxRounds(Mutex::new([InboxRound {
+            verified: vec![crate::provenance::verify_fixture_inbox(submission)], ..InboxRound::default()
+        }].into()));
+        ready(evaluate_sources(
+            request.context(), &fixture.git, &SourceForge::at(Some(head)), Some(&store as &dyn evidence_client::ObjectStore),
+            &request, Some(&inbox),
+        )).unwrap()
+    }
+
+    /// Protected ingestion of `submission` into a durable store, whose
+    /// record then qualifies the plan's queue L1 cell on its own environment
+    /// with no open inbox.
+    fn ingested_qualifies(fixture: &Fixture, submission: evidence_client::inbox::ValidatedSubmission, shape: Shape, writes: Writes) {
+        use evidence_client::qualification::{Outcome, Plan, evaluate_sources, persist_inbox};
+        let head = fixture.manifest.source.head.clone();
+        let legacy = decision_request(head.clone(), None);
+        let store = crate::common::memory::MemoryStore::new();
+        ready(persist_inbox(legacy.context(), &store, legacy.scope(), &crate::provenance::verify_fixture_inbox(submission)))
+            .expect("ingestion stores every bound member");
+        for (environment, accepted) in [(UBUNTU, 1), ("macos-latest", 0)] {
+            let plan = Plan::from_bytes(&serde_json::to_vec(&hook_plan(environment, &head, shape, writes)).unwrap(), "plan").unwrap();
+            let request = evidence_client::VerificationRequest::every_cell(legacy.context().clone(), legacy.scope().clone(), head.clone(), plan).unwrap();
+            let result = ready(evaluate_sources(
+                request.context(), &fixture.git, &SourceForge::at(Some(head.clone())), Some(&store as &dyn evidence_client::ObjectStore),
+                &request, None,
+            )).unwrap();
+            assert_eq!(result.accepted().count(), accepted, "{environment}: {:?}", result.rejections);
+            if accepted == 1 {
+                assert_eq!(outcome(&result), (Outcome::Passed, None));
+            }
+        }
+    }
+
+    /// What the hook records for a companion-only cell under `writes` is
+    /// admitted by the inbox and qualifies on its own environment only.
+    fn companion_only_cell_qualifies_on_its_environment(writes: Writes) {
+        use evidence_client::qualification::Outcome;
+        let (fixture, submission, receipt) = hook_submission(Shape::CompanionOnly, writes, false);
+        assert_eq!(receipt["cells"][0]["report"], results_path("queue", "L1"));
+        assert!(receipt["cells"][0].get("cargo_reports").is_none());
+        let read = ready(validate(&fixture.git, fixture.manifest.source.repository_id, submission.reference(), submission.commit())).unwrap();
+        assert!(read.manifest().cells.iter().all(|cell| cell.cell.package == "queue" && cell.cell.environment == UBUNTU), "{:?}", read.manifest().cells);
+        let qualified = evaluate_hook(&fixture, submission.clone(), UBUNTU, Shape::CompanionOnly, writes);
+        assert_eq!(outcome(&qualified), (Outcome::Passed, None), "{:?}", qualified.rejections);
+        assert_eq!(qualified.accepted().count(), 1);
+        let elsewhere = evaluate_hook(&fixture, submission.clone(), "macos-latest", Shape::CompanionOnly, writes);
+        assert_eq!(elsewhere.accepted().count(), 0, "{:?}", elsewhere.rejections);
+        ingested_qualifies(&fixture, submission, Shape::CompanionOnly, writes);
+    }
+
+    /// The submission's only observation.
+    fn hook_observation(submission: &evidence_client::inbox::ValidatedSubmission) -> Value {
+        let manifest = submission.manifest();
+        let collection: Value = serde_json::from_slice(submission.collection(&manifest.collections[0].sha256).unwrap()).unwrap();
+        collection["observations"][0].clone()
+    }
+
+    /// The counts a passing observation of `total` tests and cases records.
+    fn passing_counts(total: u64) -> Value {
+        json!({"total": total, "passed": total, "failed": 0, "skipped": 0, "errored": 0})
+    }
+
+    /// An ordinary Cargo cell's hook run under `writes`: with `setup`, its
+    /// private receipt counts the setup suite as nextest reported it, while
+    /// its public observation counts exactly the 82 tests its public report
+    /// carries, so the inbox admits the pass and it qualifies on its own
+    /// environment only.
+    fn cargo_cell_counts_its_public_report_and_qualifies(writes: Writes, setup: bool) {
+        use evidence_client::qualification::Outcome;
+        let (fixture, submission, receipt) = hook_submission(Shape::Cargo, writes, setup);
+        let cell = &receipt["cells"][0];
+        assert_eq!(cell["report"], "L1/queue.xml");
+        assert_eq!(cell["counts"], passing_counts(82 + u64::from(setup)), "the private receipt counts the original report");
+        let observation = hook_observation(&submission);
+        assert_eq!(observation["cell"]["counts"], passing_counts(82), "the public cell counts its public report");
+        let cited: Vec<&str> = observation["reports"].as_array().unwrap().iter().map(|report| report["path"].as_str().unwrap()).collect();
+        assert_eq!(cited, ["L1/queue.xml"]);
+        let qualified = evaluate_hook(&fixture, submission.clone(), UBUNTU, Shape::Cargo, writes);
+        assert_eq!(outcome(&qualified), (Outcome::Passed, None), "{:?}", qualified.rejections);
+        assert_eq!(qualified.accepted().count(), 1);
+        let elsewhere = evaluate_hook(&fixture, submission.clone(), "macos-latest", Shape::Cargo, writes);
+        assert_eq!(elsewhere.accepted().count(), 0, "{:?}", elsewhere.rejections);
+        ingested_qualifies(&fixture, submission, Shape::Cargo, writes);
+    }
+
+    /// A mixed cell's receipt names its nextest report beside its case
+    /// results; under `writes` its observation cites both, as a hosted one
+    /// does, so the inbox admits its pass and it qualifies on its own
+    /// environment only. A narrowed one carries its planned filter. With
+    /// `setup`, the private receipt counts the setup suite and the public
+    /// observation counts the 82 public tests and 2 cases once each.
+    fn mixed_cell_cites_both_reports_and_qualifies_on_its_environment(shape: Shape, writes: Writes, setup: bool) {
+        use evidence_client::qualification::Outcome;
+        let (fixture, submission, receipt) = hook_submission(shape, writes, setup);
+        let cell = &receipt["cells"][0];
+        assert_eq!(cell["report"], results_path("queue", "L1"));
+        assert_eq!(cell["cargo_reports"], json!(["L1/queue.xml"]));
+        assert_eq!(cell["counts"]["total"], 84 + u64::from(setup), "82 nextest tests, 2 cases, and any setup suite");
+        let observation = &hook_observation(&submission);
+        assert_eq!(observation["cell"]["counts"], passing_counts(84), "82 public tests and 2 cases");
+        let cited: Vec<&str> = observation["reports"].as_array().unwrap().iter().map(|report| report["path"].as_str().unwrap()).collect();
+        assert_eq!(cited, ["L1/queue.xml", results_path("queue", "L1").as_str()]);
+        assert!(observation["cell"].get("cargo_reports").is_none(), "the observation's cell is a hosted cell's shape");
+        assert_eq!(observation["cell"].get("test_filter").and_then(Value::as_str), shape.filter());
+        let qualified = evaluate_hook(&fixture, submission.clone(), UBUNTU, shape, writes);
+        assert_eq!(outcome(&qualified), (Outcome::Passed, None), "{:?}", qualified.rejections);
+        assert_eq!(qualified.accepted().count(), 1);
+        let elsewhere = evaluate_hook(&fixture, submission.clone(), "macos-latest", shape, writes);
+        assert_eq!(elsewhere.accepted().count(), 0, "{:?}", elsewhere.rejections);
+        ingested_qualifies(&fixture, submission, shape, writes);
+    }
+
+    #[test]
+    fn a_hook_recorded_companion_only_cell_is_admitted_and_qualifies_on_its_environment() {
+        companion_only_cell_qualifies_on_its_environment(Writes::Active);
+    }
+
+    #[test]
+    fn a_hook_recorded_mixed_cell_cites_both_reports_and_qualifies_on_its_environment() {
+        mixed_cell_cites_both_reports_and_qualifies_on_its_environment(Shape::Mixed, Writes::Active, false);
+    }
+
+    /// A narrowed reader beside the attachment: the hook binds the cell's
+    /// planned filter, so its proof states that selection and qualifies.
+    #[test]
+    fn a_hook_recorded_narrowed_mixed_cell_carries_its_filter_and_qualifies_on_its_environment() {
+        mixed_cell_cites_both_reports_and_qualifies_on_its_environment(Shape::NarrowedMixed, Writes::Active, false);
+    }
+
+    /// A version-12 plan's hook run writes version-1 records with no attempt
+    /// proof, so its manifest cell names the case listing itself.
+    #[test]
+    fn a_legacy_hook_recorded_companion_only_cell_is_admitted_and_qualifies_on_its_environment() {
+        companion_only_cell_qualifies_on_its_environment(Writes::Legacy);
+    }
+
+    #[test]
+    fn a_legacy_hook_recorded_mixed_cell_cites_both_reports_and_qualifies_on_its_environment() {
+        mixed_cell_cites_both_reports_and_qualifies_on_its_environment(Shape::Mixed, Writes::Legacy, false);
+    }
+
+    #[test]
+    fn a_legacy_hook_recorded_narrowed_mixed_cell_carries_its_filter_and_qualifies_on_its_environment() {
+        mixed_cell_cites_both_reports_and_qualifies_on_its_environment(Shape::NarrowedMixed, Writes::Legacy, false);
+    }
+
+    // --- A setup-bearing nextest report ------------------------------------------
+    //
+    // Every macOS run's report carries a successful setup suite, which the
+    // public projection drops; each public cell counts what it publishes.
+    // `hook_submission` asserts the legacy runs write version-1 records with
+    // no attempt proof.
+
+    #[test]
+    fn a_hook_recorded_cargo_cell_is_admitted_and_qualifies_on_its_environment() {
+        cargo_cell_counts_its_public_report_and_qualifies(Writes::Active, false);
+    }
+
+    #[test]
+    fn a_hook_recorded_cargo_cell_with_a_setup_suite_counts_its_public_report() {
+        cargo_cell_counts_its_public_report_and_qualifies(Writes::Active, true);
+    }
+
+    #[test]
+    fn a_legacy_hook_recorded_cargo_cell_with_a_setup_suite_counts_its_public_report() {
+        cargo_cell_counts_its_public_report_and_qualifies(Writes::Legacy, true);
+    }
+
+    #[test]
+    fn a_hook_recorded_mixed_cell_with_a_setup_suite_counts_its_public_reports() {
+        mixed_cell_cites_both_reports_and_qualifies_on_its_environment(Shape::Mixed, Writes::Active, true);
+    }
+
+    #[test]
+    fn a_hook_recorded_narrowed_mixed_cell_with_a_setup_suite_counts_its_public_reports() {
+        mixed_cell_cites_both_reports_and_qualifies_on_its_environment(Shape::NarrowedMixed, Writes::Active, true);
+    }
+
+    #[test]
+    fn a_legacy_hook_recorded_mixed_cell_with_a_setup_suite_counts_its_public_reports() {
+        mixed_cell_cites_both_reports_and_qualifies_on_its_environment(Shape::Mixed, Writes::Legacy, true);
+    }
+
+    #[test]
+    fn a_legacy_hook_recorded_narrowed_mixed_cell_with_a_setup_suite_counts_its_public_reports() {
+        mixed_cell_cites_both_reports_and_qualifies_on_its_environment(Shape::NarrowedMixed, Writes::Legacy, true);
+    }
+
+    /// `project_hook` over queue's L1 staged with `report` as its nextest
+    /// report and a receipt cell `cell`; a cell whose `report` is its case
+    /// results also has them and its case listing staged. Returns the
+    /// projected receipt cell and the published report.
+    fn project_queue(report: &[u8], cell: Value) -> Result<(Value, Vec<u8>), EvidenceError> {
+        use evidence_client::recording::public_staging::listing_path as staged_listing;
+        let temp = tempfile::tempdir().unwrap();
+        let (private, public) = (temp.path().join("private"), temp.path().join("public"));
+        let write = |path: std::path::PathBuf, bytes: &[u8]| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        };
+        let key = CellKey { package: "queue".to_owned(), environment: UBUNTU.to_owned(), gate: "L1".to_owned() };
+        let (listing, results) = case_files(&key, &"b".repeat(64));
+        write(private.join(listing_path("queue", "L1")), &listing);
+        write(private.join(results_path("queue", "L1")), &results);
+        let mut selected: Value = serde_json::from_slice(include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json")).unwrap();
+        (selected["environment"], selected["target"]) = (json!(UBUNTU), json!("x86_64-unknown-linux-gnu"));
+        write(staged_listing(&private, &key).unwrap(), &serde_json::to_vec(&selected).unwrap());
+        write(private.join("L1/queue.xml"), report);
+        let receipt = lossless(&json!({"environment": UBUNTU, "head": "c".repeat(40), "cells": [cell]}));
+        let (projected, _) = project_hook(&receipt, &private, &public)?;
+        let projected: Value = serde_json::from_str(&canonical(&projected)).unwrap();
+        Ok((projected["cells"][0].clone(), std::fs::read(public.join("L1/queue.xml")).unwrap()))
+    }
+
+    /// A complete mixed receipt cell of queue's L1 naming `cargo_reports`
+    /// (absent when `None`), counted from the private report.
+    fn mixed_cell(cargo_reports: Option<Value>) -> Value {
+        let mut cell = json!({
+            "package": "queue", "gate": "L1", "completion": "complete", "outcome": "pass",
+            "report": results_path("queue", "L1"), "counts": passing_counts(85),
+        });
+        if let Some(reports) = cargo_reports {
+            cell["cargo_reports"] = reports;
+        }
+        cell
+    }
+
+    /// The public cell's counts and failing names are the inbox's tally of
+    /// its public reports, never the private receipt's.
+    fn assert_counts_its_public_reports(cell: &Value, report: &[u8], cases: u64) {
+        let measured = junit_counts(report).expect("a public report");
+        let total = u64::try_from(measured.total).unwrap() + cases;
+        assert_eq!(cell["counts"]["total"], total, "{cell}");
+        assert_eq!(cell["counts"]["failed"], u64::try_from(measured.failed).unwrap(), "{cell}");
+        let failing: Vec<&str> = cell.get("failed_tests").and_then(Value::as_array).map_or_else(Vec::new, |names| {
+            names.iter().map(|name| name.as_str().unwrap()).collect()
+        });
+        assert_eq!(failing, measured.failing, "{cell}");
+    }
+
+    #[test]
+    fn a_hook_projection_recounts_a_mixed_cell_from_its_public_reports() {
+        let (cell, report) = project_queue(&queue_report(true), mixed_cell(Some(json!(["L1/queue.xml"])))).unwrap();
+        assert_eq!(cell["counts"], passing_counts(84), "82 public tests and 2 cases, each once");
+        assert_counts_its_public_reports(&cell, &report, 2);
+        assert!(!String::from_utf8(report).unwrap().contains("@setup-script"), "setup output stays private");
+    }
+
+    /// `cargo_reports` is load-bearing: absent is a companion-only cell, but a
+    /// present field that is not a list of report paths is refused where it
+    /// is, never read as empty or shortened.
+    #[test]
+    fn a_hook_projection_refuses_cargo_reports_that_are_not_a_list_of_report_paths() {
+        let report = queue_report(true);
+        for (reports, refusal) in [
+            (json!("L1/queue.xml"), "/cells/0/cargo_reports must be a list of report paths"),
+            (json!(["L1/queue.xml", 7]), "/cells/0/cargo_reports/1 must be a nonblank report path"),
+            (json!([]), "/cells/0/cargo_reports must name at least one report"),
+        ] {
+            let error = project_queue(&report, mixed_cell(Some(reports.clone()))).unwrap_err();
+            assert!(matches!(error, EvidenceError::InvalidInput(_)) && error.to_string().contains(refusal), "{reports}: {error}");
+        }
+    }
+
+    /// A failing case is named from the public report, and a setup suite's
+    /// failure, which the public report drops, is never named; a failing cell
+    /// whose only failure was its setup script cannot be published.
+    #[test]
+    fn a_hook_projection_names_only_public_failures() {
+        let failed_setup = String::from_utf8(queue_report(true)).unwrap()
+            .replacen(r#"tests="1" skipped="0" errors="0" failures="0""#, r#"tests="1" skipped="0" errors="0" failures="1""#, 1)
+            .replacen("<system-out>(stdout not captured)</system-out>", r#"<failure type="setup script failure"/>"#, 1);
+        let cargo = |outcome: &str, failed_tests: &[&str]| json!({
+            "package": "queue", "gate": "L1", "completion": "complete", "outcome": outcome, "report": "L1/queue.xml",
+            "counts": {"total": 83, "passed": 82, "failed": 1, "skipped": 0, "errored": 0}, "failed_tests": failed_tests,
+        });
+        let setup_name = "@setup-script:exec-preflight::exec-preflight";
+        let error = project_queue(failed_setup.as_bytes(), cargo("fail", &[setup_name])).unwrap_err();
+        assert!(error.to_string().contains("public reports name no failing test"), "{error}");
+
+        let case = r#"<testcase name="executor::tests::executor_can_clear_task_pane_id" classname="queue" timestamp="2026-11-11T19:36:05.158+00:00" time="0.021"/>"#;
+        let failing = failed_setup
+            .replacen(r#"<testsuite name="queue" tests="78" skipped="0" errors="0" failures="0">"#, r#"<testsuite name="queue" tests="78" skipped="0" errors="0" failures="1">"#, 1)
+            .replacen(case, &case.replace("/>", "><failure/></testcase>"), 1);
+        let (cell, report) = project_queue(failing.as_bytes(), cargo("fail", &[setup_name, "queue::executor::tests::executor_can_clear_task_pane_id"])).unwrap();
+        assert_eq!(cell["counts"], json!({"total": 82, "passed": 81, "failed": 1, "skipped": 0, "errored": 0}));
+        assert_eq!(cell["failed_tests"], json!(["queue::executor::tests::executor_can_clear_task_pane_id"]));
+        assert_counts_its_public_reports(&cell, &report, 0);
+    }
 }

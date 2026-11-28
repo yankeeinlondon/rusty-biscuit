@@ -22,6 +22,7 @@ import {
   type JsonValue,
 } from "./json.ts";
 import {
+  CARGO_REPORTS,
   COLLECTION_SCHEMA_VERSION,
   COMPLETIONS,
   ENVIRONMENTS,
@@ -442,6 +443,29 @@ export function receiptCellProblems(entry: JsonValue | undefined, environment: J
 // --- Receipt ----------------------------------------------------------------
 
 /** `validate_receipt`: every reason `document` is not a valid version-2 receipt. */
+/**
+ * `_cargo_reports_problems`: a receipt cell's optional `CARGO_REPORTS`, and
+ * the cell without it, which is the observation cell the adapter writes and
+ * is checked as one.
+ */
+function cargoReportsProblems(entry: JsonValue, pointer: string): [ContractProblem[], JsonValue] {
+  if (!isJsonObject(entry) || !Object.hasOwn(entry, CARGO_REPORTS)) return [[], entry];
+  const reports = entry[CARGO_REPORTS];
+  const wellFormed =
+    Array.isArray(reports) &&
+    reports.length > 0 &&
+    reports.every((path) => typeof path === "string" && path !== "" && path !== memberOf(entry, "report"));
+  const problems = wellFormed
+    ? []
+    : [
+        problem(
+          childPointer(pointer, CARGO_REPORTS),
+          `malformed-receipt: receipt cell ${CARGO_REPORTS} must be a non-empty list of report paths other than its report`,
+        ),
+      ];
+  return [problems, Object.fromEntries(objectKeys(entry).filter((key) => key !== CARGO_REPORTS).map((key) => [key, entry[key] as JsonValue]))];
+}
+
 export function validateReceipt(document: JsonValue): ContractProblem[] {
   if (!isJsonObject(document) || !Object.hasOwn(document, "schema_version")) {
     return keys("receipt", document, RECEIPT_FIELDS, "");
@@ -485,7 +509,9 @@ export function validateReceipt(document: JsonValue): ContractProblem[] {
   const seen = new Map<string, JsonObject>();
   cells.forEach((entry, index) => {
     const pointer = childPointer("/cells", index);
-    problems.push(...receiptCellProblems(entry, environment, pointer));
+    const [reportsProblems, cell] = cargoReportsProblems(entry, pointer);
+    problems.push(...reportsProblems);
+    problems.push(...receiptCellProblems(cell, environment, pointer));
     if (!isJsonObject(entry) || !Object.hasOwn(entry, "package") || !Object.hasOwn(entry, "gate")) return;
     const pkg = entry["package"] as JsonValue;
     const gate = entry["gate"] as JsonValue;

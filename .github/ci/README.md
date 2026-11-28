@@ -141,7 +141,7 @@ than a property of GitHub's empty-matrix handling.
 `scope` reads the evidence client's activation decision once, before it plans,
 against `main`'s committed client pin. Its outputs `plan_generation`,
 `evidence_proof`, `evidence_credit`, `evidence_writes`, `activation_state`, and
-`activation_reason` carry that one answer: generation 11 is passed to the
+`activation_reason` carry that one answer: generation 13 is passed to the
 planner and the overlay only when the decision is
 `active`; `evidence_proof` becomes every producer's `evidence-proof` input
 through `area-ci`; `evidence_writes` becomes every producer's required
@@ -180,7 +180,7 @@ as such, and each cell's literal `ci` / `local` / `prior-local` origin. A
 measurement it does not have renders as `not recorded` with the reason — never
 as `0`. There is no `cicd` origin, and `check` and `lint` remain CI-origin.
 
-With a version 11 plan, Mode 1 also renders the scope job's
+With a reporting-generation plan (version 13, or its predecessor 11), Mode 1 also renders the scope job's
 `ci-evidence-advisory` artifact through `ci-rollup summarize
 --evidence-advisory`: per reporting environment the required count and the
 verifier's six outcome counts, each evidence source's availability, the
@@ -233,6 +233,12 @@ The one exception is a file compiled code reads: embedded into shipped code it
 is that package's source, and read by a test it schedules one narrowed
 `{package, ubuntu-latest, L1}` cell, which an exact-tree local run from any host
 may satisfy. See [`docs/cicd/test-inputs.md`](../../docs/cicd/test-inputs.md).
+
+A registered maintenance script works the other way round: it is not its
+directory owner's source, so a change to `scripts/sweep.sh` plans only the
+sweep's Bash checks, as checks-only (`companions_only`) `repo-deps` cells with
+no build, Clippy, or nextest, and the owner's Rust work is not selected. See
+[registered maintenance scripts](../../docs/cicd/test-inputs.md#registered-maintenance-scripts).
 
 Source classification is path based: `build.rs` and package-owned files with a
 known programming or web-source extension select their owning package. A gate
@@ -348,9 +354,10 @@ planner applies that set to the plan in hand (`ci-planner apply` with
 `--accepted-cells`); an accepted cell has its *execution* omitted and stays a
 *cell* with local origin, so the rollup expects a local-origin result for it
 rather than reporting MISSING — the PR #76 regression. A cell records whether
-a receipt may ever satisfy it (`reusable`): the L1 host a companion suite
-needs, and a `check` cell that compiles unchanged dependents, are never reused,
-whatever a receipt claims. Any other `check` cell has no receipt of its own and
+a receipt may ever satisfy it (`reusable`): the L1 host a registry companion
+suite needs, and a `check` cell that compiles unchanged dependents, are never
+reused, whatever a receipt claims. A cell whose only companions are
+maintenance checks stays reusable, from evidence of its own environment only. Any other `check` cell has no receipt of its own and
 is satisfied only by the package's passing L1 on the same environment.
 
 A receipt from an **older head** is accepted only when the cell's *gate-input
@@ -650,7 +657,7 @@ would silently exempt a package and miss its first test.
 | `l1-include-slow` | bool | `false` | keep `slow_` tests inside the L1 selection (darkmatter's contract) |
 | `runner-tools` | string[] | `[]` | closed vocabulary of RUNTIME facilities the consumer provisions: `ai-provider-stubs`, `node-22`, `pnpm-10`, `l2-serial`, `neovim`, `zed-extension` |
 | `l2-serial-reason` | string | — | why the L2 tier must run serially; required with the `l2-serial` runner tool and rejected without it |
-| `companion-suites` | string[] | `[]` | non-Cargo suites this package owns; the closed vocabulary is the companion half of the planner's suite registry (`ci-planner/lib/src/tables/suite_registry.json`) |
+| `companion-suites` | string[] | `[]` | non-Cargo suites this package owns; the closed vocabulary is the companion half of the planner's suite registry (`ci-planner/lib/src/tables/suite_registry.json`) plus the maintenance registrations compiled into the planner (`ci-planner/lib/src/maintenance/`), each of which is in force only while its owner names it here |
 | `archive-includes` | string[] | `[]` | build outputs the producer must add to this package's archive, relative to the profile output directory |
 | `sidecars` | string[] | `[]` | named build sidecars from [`sidecars.json`](sidecars.json) — another package's binaries, compiled by the producer |
 | `source-inputs` | string[] | `[]` | another package's source files this package's tests execute or read, by exact repository path; a change to one adds a narrowed `ubuntu-latest` L1 cell for the tests that spell it. Must exist, be source, and lie outside this package. See [`docs/cicd/test-inputs.md`](../../docs/cicd/test-inputs.md) |
@@ -830,6 +837,15 @@ companion suite, and one suite's success can never cover another's: every
 declared suite is answered for separately, an unreported suite fails its cell,
 and an outcome for a suite the cell never declared fails it as a mis-wired
 producer.
+
+A **maintenance check** (the `sweep` suite) is a companion with a different
+shape. It is registered in the planner rather than in the JSON table, may run
+on several environments, and is selected by exact changes to the script it
+covers rather than by its owner's source. Its L1 gate reports one result per
+registered case, and `companion_suites.py --stage` writes the cell's case
+listing and results under `companions/<gate>/<package>/` in the cell's report
+directory, where completion reads them. See
+[registered maintenance scripts](../../docs/cicd/test-inputs.md#registered-maintenance-scripts).
 
 ### Exclusions must be owned
 
@@ -1485,9 +1501,19 @@ gate, so a change to CI's own tooling reaches CI as an ordinary package job.
 The planner's suite registry, `ci-planner/lib/src/tables/suite_registry.json`
 (read by `ci-planner` and `companion_suites.py`), is the one
 declaration site: suite name → owner, canonical recipe, environment, kind (`cargo` or `companion`), and how
-that suite reports counts. `validate_suite_registry` rejects an unknown,
+that suite reports counts. The planner merges its compiled maintenance
+registrations (`ci-planner/lib/src/maintenance/`) into the same registry as
+`kind: "maintenance"` entries. `validate_suite_registry` rejects an unknown,
 unowned, doubly-owned, recipe-less, or undeclared suite, and a companion that
-neither reports counts nor says why it cannot. "Recipe-less" means *neither*
+neither reports counts nor says why it cannot. The planner runs that
+ownership audit against every package's real `companion-suites` claims before
+every plan, for companion and maintenance entries alike: a suite that is
+unclaimed, claimed by another package, or claimed twice refuses planning,
+naming the suite and packages, and no plan is written. An unclaimed companion
+is judged whenever its owner is a workspace member (an unclaimed maintenance
+entry, when the checkout holds its record file), so only a checkout without
+the owner, or one that predates the maintenance record, is not refused for
+it. "Recipe-less" means *neither*
 half: a lint-only companion is the deliberate shape of a source-policy scan.
 
 ### The archive-path guard

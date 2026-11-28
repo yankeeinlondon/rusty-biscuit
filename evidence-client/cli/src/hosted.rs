@@ -100,31 +100,33 @@ pub struct EmitArgs {
 
 /// The capture a version-2 producer finishes: the session `capture begin`
 /// bound before the gate and the facts of the attempt as it ran. Every
-/// field is `capture finish`'s.
+/// field is `capture finish`'s. The Rust facts (`--rust`, `--target`,
+/// `--profile`, `--linker`) travel together or not at all: a Bash-only row
+/// runs no toolchain and passes none of them.
 #[derive(Args, Debug)]
 pub struct CaptureFacts {
     /// The staging directory `capture begin` created.
-    #[arg(long, value_name = "DIR", requires_all = ["capture_session", "rust", "target", "profile", "linker"])]
+    #[arg(long, value_name = "DIR", requires = "capture_session")]
     capture_staging: Option<PathBuf>,
     /// The session identity `capture begin` printed.
     #[arg(long, value_name = "ID", requires = "capture_staging")]
     capture_session: Option<String>,
-    #[arg(long, requires = "capture_staging")]
+    #[arg(long, requires_all = ["capture_staging", "target", "profile", "linker"])]
     rust: Option<String>,
     #[arg(long, requires = "capture_staging")]
     nextest: Option<String>,
     /// Another runner tool as NAME=VERSION; repeat for each.
     #[arg(long = "tool", value_name = "NAME=VERSION", requires = "capture_staging")]
     tools: Vec<String>,
-    #[arg(long, requires = "capture_staging")]
+    #[arg(long, requires = "rust")]
     target: Option<String>,
-    #[arg(long, requires = "capture_staging")]
+    #[arg(long, requires = "rust")]
     profile: Option<String>,
     #[arg(long, default_value = "", allow_hyphen_values = true)]
     rustflags: String,
     #[arg(long, default_value = "[]")]
     cargo_config: String,
-    #[arg(long, requires = "capture_staging")]
+    #[arg(long, requires = "rust")]
     linker: Option<String>,
     #[arg(long, requires_all = ["archive_sha256", "archive_verdict", "capture_staging"])]
     archive_build_key: Option<String>,
@@ -321,7 +323,7 @@ fn hosted_capture(facts: &CaptureFacts) -> Result<Option<HostedCapture>, Evidenc
     Ok(Some(HostedCapture {
         staging: staging.clone(),
         session: session.clone(),
-        tools: Tools { rust: text(&facts.rust), nextest: facts.nextest.clone(), others },
+        tools: Tools { rust: facts.rust.clone().filter(|rust| !rust.is_empty()), nextest: facts.nextest.clone(), others },
         build: ActualBuild {
             target: text(&facts.target),
             profile: text(&facts.profile),

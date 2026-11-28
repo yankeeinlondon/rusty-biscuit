@@ -169,7 +169,7 @@ deliberately narrow:
   Admission reads main's tip when the job starts. An explicit `full`
   dispatch plans the selected revision in full. Under R2, protected
   preplanning ingests the inbox and promotes durable evidence. The canonical
-  plan (version 10, or 11 when active) reads independent anchors and carries
+  plan (version 12, or 13 when active) reads independent anchors and carries
   an unresolved verified failure as an omitted `known-failure` cell that
   still fails its audit; `ci-planner apply --blocking-evidence` records the typed
   failure or conflict (`blocking_evidence`) on the cell it governs.
@@ -230,6 +230,34 @@ deliberately narrow:
   *source* is scanned the same way only for a package that lists it in
   `[package.metadata.ci.tests] source-inputs` (test-toolkit's kache suites
   declare the two `repo-deps` kache scripts they execute).
+- **A registered maintenance script selects its checks, not its owner.** A
+  `.sh` file under a package directory is that package's source; registering
+  it (a `MaintenanceSuite` in `ci-planner/lib/src/maintenance/<name>.rs`,
+  listed in `maintenance::SUITES`, and claimed by name in the owner's
+  `companion-suites`) removes it from directory ownership. Its exact
+  `scripts` and `record_path` (old rename paths included) then plan only
+  checks-only (`companions_only`) cells of the owner: one `lint` command and
+  one `L1` gate that runs `<recipe> <case>` once per exact case ID, on the
+  registered environments the event schedules — no build, Clippy, nextest,
+  archive, dependents, or unrelated companions. `sweep` is the example:
+  `bash -n` on Ubuntu, every case in `sweep.rs`'s `CASES` on Ubuntu, macOS, and WSL2, never Windows;
+  a sweep-only pull request is 3 cells and 0 builds, a push 4. Owner source
+  keeps full gates with the checks attached (one cell per key); a narrowed
+  reader of the same key merges into the checks-only cell; a governed WSL2
+  Cargo gap turns that L1 into checks-only with `cargo_gap`. A registration
+  that applies to the snapshot (its `record_path` is there, or some package
+  claims it) and is unclaimed, claimed by a non-owner, or claimed twice
+  refuses every plan of that snapshot with `validate_suite_registry`'s
+  located message (`policy::ownership_problems`, which judges ordinary
+  companion claims the same way); a snapshot with
+  neither predates it and plans the script broadly. A
+  missing bound input (script deleted or renamed while its registration
+  survives) refuses every plan of that snapshot by path, so retire the
+  registration and the claim in the same change. Results live under
+  `<stage>/companions/<gate>/<package>/` (`companions-expected.json` first,
+  then `companions.json`); completion needs a `pass` for exactly every
+  planned case. Rules, examples, and evidence:
+  [registered maintenance scripts](../../../docs/cicd/test-inputs.md#registered-maintenance-scripts).
 - A package not built yet declares `[package.metadata.ci.tests]
   unimplemented = "<why>"`. While a scan of its own source finds no test it
   gets no test cell (zero tests fail `completion-expected-empty`); the first
@@ -239,7 +267,9 @@ deliberately narrow:
 - CI's own inputs are the exception, because CI's own suites now have owners.
   The planner's suite registry (`ci-planner/lib/src/tables/suite_registry.json`)
   declares every suite's owner,
-  canonical recipe, environment, and kind (`cargo` or `companion`);
+  canonical recipe, environment, and kind (`cargo`, `companion`, or
+  `maintenance`, the last merged in from the compiled maintenance
+  registrations);
   `SUITE_OWNER_PREFIXES` / `SUITE_OWNER_PATHS` map the inputs those suites read
   to that owner. `.github/ci/**` and `scripts/Cargo.toml` select `repo-deps`;
   `.github/workflows/**`, `tools/test-audit/**`, `pnpm-lock.yaml`,
@@ -364,7 +394,7 @@ it before bumping any version, and record the bump there in the same change;
 a constant.
 
 The `archive_guard` scan scope and the `deleted` half of the change inventory
-were added together (version 5). The scope is gone from versions 10 and 11:
+were added together (version 5). The scope is gone from version 10 on (10–13):
 the guard now always scans the full eligible tree, so the plan decides only
 whether it runs, through the lint cell's `archive-path-guard` companion.
 Historical 7, 8, and 9 still carry the member, which no reader interprets.
@@ -486,7 +516,7 @@ changing it:
   `capture::finish` under `paused`/`r2`. The generation is the activation's
   (`evidence_client::activation::github_activation`, read with the authority
   in `Bucket::read`): only `active` stages version-2 records and hands
-  `--plan-generation 11` to the planner and the evidence overlay; `refused` verifies
+  `--plan-generation 13` to the planner and the evidence overlay; `refused` verifies
   nothing and withholds the receipt (`ActivationRefused`). A bare
   `just ci-local` on a clean committed branch with `origin` re-enters this
   path by feeding `.githooks/pre-push` (strict) the update line its push
@@ -497,7 +527,16 @@ changing it:
   suites (not the archive-path guard, which has its own step) into
   `reports/companions/{pkg}-{gate}.json`, lints with `-D warnings`, and
   writes `reports/commands/{pkg}-{gate}/{status,argv,completion}.json`
-  (`completion.py --run $BISCUIT_CI_RUN_ID --attempt 1`). A bound capture
+  (`completion.py --run $BISCUIT_CI_RUN_ID --attempt 1`). A maintenance
+  attachment (Bash, e.g. `sweep`) is different: it runs in every plan-driven
+  run, only for an executing cell of the host's environment, through
+  `companion_suites.py --stage <reports>` into
+  `reports/companions/{gate}/{pkg}/`, and a failed or missing result fails
+  the gate. A companion-only cell runs no Cargo work and its `completion.py`
+  verdict is the gate; a narrowed reader sharing the cell gets one combined
+  verdict under proof staging. Other environments' attachments print as
+  OUTSTANDING. Staged case results count as a recordable report for the
+  hook (`EmptyManifest` needs neither a manifest nor them). A bound capture
   passes `--install-node`, so `companion_suites.py` runs `pnpm install
   --frozen-lockfile` once in the private worktree before a Node suite
   (never in the author's checkout); a missing pnpm or failed install
@@ -605,7 +644,10 @@ semantics:
   in for another OS, for Level 3, or for a companion suite it did not execute.
   The one exception is a narrowed test-input cell, satisfied by an exact-tree
   run carrying the same filter from any host
-  ([`docs/cicd/test-inputs.md`](../../../docs/cicd/test-inputs.md)).
+  ([`docs/cicd/test-inputs.md`](../../../docs/cicd/test-inputs.md)). A
+  maintenance check's Bash result gets no such exception: it proves only its
+  own environment (a WSL2 run proves the WSL2 cell), is bound to the content
+  of its registration's inputs, and never supplies compile coverage.
 - Once the activation is `active`, the environment is the one the attempt
   proof shows the run had, never the producer kind or host: the verifier
   compares the proof's Sniff platform (OS, WSL2, architecture, target),
@@ -622,7 +664,7 @@ semantics:
   observe`, the hosted jobs' `capture observe` step) reads the compiler,
   flags, linker, Cargo configuration, and runner tools through
   `evidence_client::recording::observe`, and the verifier compares them
-  through the same table: the compiler with the version-11 plan's
+  through the same table: the compiler with the reporting-generation (13 or 11) plan's
   `rust_toolchain` (`execution-toolchain`), a lint or check proof with the
   `dev` profile and, for lint, the environment's flags plus `observe::LINT_FLAGS`,
   which must stay equal to the lint job's `RUSTFLAGS` in `_package-ci.yml`
@@ -797,7 +839,8 @@ Two rules the presentation depends on, both cheap to break:
   it by title, and a contract test pins them together. Phase 6's renaming broke all six
   producer labels at once and nothing turned red, because every fixture spelled
   the names by hand. `test_runner_loss.py` now derives them from the shipped
-  workflows instead, and runs in `just ci-local`'s self-test loop.
+  workflows instead, and runs wherever a planned cell attaches it as a
+  companion.
 - Advisory jobs carry `continue-on-error: true`. `ci-gate` folds
   `needs.*.result`, and `continue-on-error` turns a failed job's result into
   `success` for that fold, so it is exactly what keeps a reporting job out of
@@ -1206,11 +1249,16 @@ and executed by
 `scripts/ci/companion_suites.py` from the `Run companion test suites` step of
 `_package-ci.yml`'s `test` job (and `Run companion lint suites` in `lint`, for a
 suite declaring a `lint_recipe`). A registered suite must also be named in its
-owner's `companion-suites` manifest list, or `validate_suite_registry` refuses
-the plan — registration alone schedules nothing.
+owner's `companion-suites` manifest list — registration alone schedules
+nothing. Before every plan, `policy::ownership_problems` runs
+`validate_suite_registry` over the real claims: a companion that is
+unclaimed (judged when its owner is a member or anything claims it),
+claimed by a non-owner, or
+claimed twice refuses every plan with a located message naming the suite and
+packages. Add or retire a suite's registration and its claim in one change.
 
-`repo-deps` owns the thirteen `scripts/ci/test_*.py` planner contracts plus
-`artifact-publisher`; the unit tests of its Rust binaries (`ci-rollup`, `ci-plan`,
+`repo-deps` owns the twenty-eight `scripts/ci/test_*.py` planner contracts plus
+`artifact-publisher` and `distribution`; the unit tests of its Rust binaries (`ci-rollup`, `ci-plan`,
 `ci-build`, `drift`, `feature-attribution`) run in its own `repo-deps-l1`
 cell. `test-toolkit` owns
 `ci_workflow_contracts` (`test-toolkit-l1`), `test-audit-typecheck`,
@@ -1249,7 +1297,7 @@ identity cannot represent a repository-wide scan.
 anchor group on its own, so one group can compile or report a package that
 another group, or a reopened or policy-delta cell (`apply_policy_delta`),
 selects. `reconcile_selected_dependents` runs once on the final selection,
-before any generation-11 projection: a package holding a record leaves
+before any reporting-generation (13 or 11) projection: a package holding a record leaves
 `reverse_dependencies`, every `dependent_seam`, and every check cell's
 `dependents`. Where an Ubuntu check cell really compiled it, its own Ubuntu
 lint cell (Clippy over its declared kinds) takes that compile over: an
@@ -1354,11 +1402,11 @@ Three rules when adding a Python suite to the registry:
   itself. The retired `test_build_key.py` paid ~14–26s for that `cargo run`,
   against 0.1s beside a built binary.
 
-The `just ci-local` self-test list is spelled out in `just/ci-local.just` and
-twice in `scripts/ci/test_ci_local.py`; editing the recipe alone produces ten
-failures — the fixtures stub each suite by name. `ci-push`'s end-to-end
-fixture (`scripts/ci-push/integration/evidence_fixture.rs`) reads the list from
-the recipe itself, so it follows without an edit.
+`just ci-local` runs no CI suite of its own: a registered suite runs only as a
+companion of a planned cell, so a change no cell attaches it to (a sweep-only
+edit, say) runs none. The two local-only suites no registry carries,
+`test_consolidation.py` and `test_evidence_index.py`, run through
+`just test-ci-local-only`.
 
 Measurements: `reviews/2026-09-15-python-test-code/spike-3-results.md` and
 `spike-4-results.md`.
@@ -1472,7 +1520,7 @@ per-environment test counts and durations including machine-recorded companion
 counts, the Linux-only `ci` lint **command** duration labeled as such, and each
 cell's literal `ci` / `local` / `prior-local` origin. An unavailable measurement
 renders as `not recorded` with its reason — never `0`. There is no `cicd`
-origin literal, and `check` and `lint` stay CI-origin. A version 11 plan also
+origin literal, and `check` and `lint` stay CI-origin. A reporting-generation plan (13, or 11) also
 gets `## Evidence coverage (advisory)`: per reporting environment (on a pull
 request, the deferred Windows and WSL2 cells too) the required count and the
 verifier's six outcome counts, read from the `ci-evidence-advisory` artifact
@@ -1650,10 +1698,10 @@ behavior of the publisher, re-run attempts that repeat an artifact name.
 **Activation read.** The scope job's `Decide the evidence generations` step
 runs `evidence_client.py activation --authority A [--pin <main's pin>]
 --github-output` once, before planning (off r2 it launches no client and
-answers `legacy`). Its outputs are the only source of `--plan-generation 11`
+answers `legacy`). Its outputs are the only source of `--plan-generation 13`
 (planner and evidence overlay), of `evidence_proof`, and of the
 credit guard that skips every verifier; the r2 verifier writes the advisory
-only for a written version 11 plan, uploaded by a separate best-effort step,
+only for a written version 13 plan, uploaded by a separate best-effort step,
 and the bound overlay requires one decision per selection cell, never the raw
 `accepted` list. `ci-reporting` passes `--evidence-advisory`,
 `--evidence-authority`, `--evidence-unavailable`, `--pr-admitted-head`, and

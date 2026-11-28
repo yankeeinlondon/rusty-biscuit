@@ -19,7 +19,11 @@
 //!   still the certification the plan was built on (both digests, run, and
 //!   head), that certification covers it under the same contract, and the
 //!   row's `inherited_probe` shows no durable qualified failure or conflict
-//!   superseding it;
+//!   superseding it. A maintenance-bearing cell's contract is its component
+//!   map: the anchor must prove every component the row inherits (a legacy
+//!   whole-cell digest proves `ordinary` alone), and a planned cell that
+//!   inherits some components (`component_coverage`) needs the same bound
+//!   anchor for those;
 //! - **executed**: the area's attempt-bound result slice proves it whole, its
 //!   producer status and every build it consumed are bound successes with
 //!   matching digests, and, when evidence may stand in for it, a durable
@@ -47,6 +51,7 @@ use crate::contracts::{
 };
 use crate::error::EvidenceError;
 use crate::git_inputs::ObjectId;
+use crate::plan_contract::coverage::{ComponentDigests, entry_components, proven_components, read_component_coverage};
 use crate::hosted::{self, ArtifactFacts, IngestFailure, RunArtifacts, RunFacts, status_artifact};
 use crate::keys::{CellKey, Scope};
 use crate::qualification::{PLAN_SIZE_LIMIT, Plan, VerificationRequest};
@@ -516,7 +521,12 @@ struct Row<'a> {
     anchor: Option<String>,
     source: &'a Object,
     required: BTreeMap<Pair, String>,
+    /// The component maps of the row's maintenance-bearing required cells.
+    components: BTreeMap<Pair, ComponentDigests>,
     inherited: BTreeSet<Pair>,
+    /// Components a planned cell inherits from the anchor, by cell: the
+    /// cell runs the rest.
+    partial: BTreeMap<Pair, ComponentDigests>,
     /// `None` when the row carries no `inherited_probe` (a historical plan).
     probe: Option<&'a Json>,
 }
@@ -552,6 +562,7 @@ fn read_row<'a>(row: &'a Object, environment: &str) -> Result<Row<'a>, String> {
     };
     let source = row.get("source").and_then(Json::as_object).ok_or_else(|| fail("/source must be an object".to_owned()))?;
     let mut required = BTreeMap::new();
+    let mut components = BTreeMap::new();
     for (index, cell) in objects(row.get("required_cells"), "/required_cells").map_err(fail)?.into_iter().enumerate() {
         let pointer = format!("/required_cells/{index}");
         let key = pair_of(cell, &pointer).map_err(fail)?;
@@ -560,6 +571,9 @@ fn read_row<'a>(row: &'a Object, environment: &str) -> Result<Row<'a>, String> {
             .and_then(Json::as_str)
             .filter(|text| !text.is_empty())
             .ok_or_else(|| fail(format!("{pointer}/contract must be a non-empty string")))?;
+        if let Some(map) = entry_components(&pointer, cell).map_err(fail)? {
+            components.insert(key.clone(), map);
+        }
         if required.insert(key, contract.to_owned()).is_some() {
             return Err(fail(format!("{pointer} repeats a required cell")));
         }
@@ -576,7 +590,13 @@ fn read_row<'a>(row: &'a Object, environment: &str) -> Result<Row<'a>, String> {
         Some(Json::Null) => return Err(fail("/inherited_probe is null; a plan that has no probe omits it".to_owned())),
         Some(value) => Some(value),
     };
-    Ok(Row { mode: mode.to_owned(), anchor, source, required, inherited, probe })
+    let coverage = read_component_coverage("/component_coverage", row.get("component_coverage"), &components).map_err(fail)?;
+    let partial = coverage
+        .into_iter()
+        .filter(|(key, entry)| !inherited.contains(key) && !entry.inherited.is_empty())
+        .map(|(key, entry)| (key, entry.inherited))
+        .collect();
+    Ok(Row { mode: mode.to_owned(), anchor, source, required, components, inherited, partial, probe })
 }
 
 /// A source digest: `None` when absent (a historical plan) or `null`.
@@ -944,7 +964,10 @@ impl EvidenceClient {
                     } else if cell.state == "accepted-gap" {
                         self.judge_gap(artifacts, cell, key, &mut judgment).await;
                     } else if cell.execution == "execute" {
-                        if cell.narrowed {
+                        // A component-bearing cell may be narrowed: its
+                        // ordinary component then comes from the anchor,
+                        // which certification checks.
+                        if cell.narrowed && !row.components.contains_key(key) {
                             judgment.block(key, "is narrowed by a test filter; it cannot satisfy a whole-cell requirement".to_owned());
                         }
                         self.judge_execution(artifacts, root, cell, key, &mut judgment).await;
@@ -969,7 +992,10 @@ impl EvidenceClient {
         if let Some(known) = row.inherited.iter().find(|key| !row.required.contains_key(*key)) {
             judgment.block(known, "is inherited but not required by the row".to_owned());
         }
-        if !row.inherited.is_empty() {
+        if let Some(planless) = row.partial.keys().find(|key| !cells.contains_key(*key)) {
+            judgment.block(planless, "inherits only some components but has no plan cell to run the rest".to_owned());
+        }
+        if !row.inherited.is_empty() || !row.partial.is_empty() {
             self.judge_inherited(&row, current.as_deref(), attempt, environment, &mut judgment).await?;
         }
         if !judgment.durable.is_empty() {
@@ -1198,7 +1224,7 @@ impl EvidenceClient {
         judgment: &mut Judgment,
     ) -> Result<(), EvidenceError> {
         let block_all = |judgment: &mut Judgment, reason: String| {
-            for key in &row.inherited {
+            for key in row.inherited.iter().chain(row.partial.keys()) {
                 judgment.block(key, reason.clone());
             }
         };
@@ -1229,16 +1255,22 @@ impl EvidenceClient {
             block_all(judgment, format!("the anchor it inherits from has moved; the current anchor is run {} at {}", anchored.certification.run_id, anchored.head.0));
             return Ok(());
         }
-        for key in &row.inherited {
-            let contract = &row.required[key];
-            let covered = anchored
-                .certification
-                .covered_cells
-                .iter()
-                .any(|cell| cell.package == key.0 && cell.gate == key.1 && &cell.contract == contract);
+        for key in row.inherited.iter().chain(row.partial.keys()) {
+            let held = anchored.certification.covered_cells.iter().find(|cell| cell.package == key.0 && cell.gate == key.1);
+            // What the anchor must prove: the whole-cell contract, every
+            // required component of a wholly inherited cell, or the
+            // components a planned cell inherits.
+            let needed = row.partial.get(key).or_else(|| row.components.get(key));
+            let covered = held.is_some_and(|held| match needed {
+                None => held.contract == row.required[key],
+                Some(needed) => proven_components(&held.contract, held.components.as_ref(), needed).len() == needed.len(),
+            });
             if !covered {
                 judgment.block(key, "its source certification does not cover it under the same contract".to_owned());
             }
+        }
+        if row.inherited.is_empty() {
+            return Ok(());
         }
         let Some(probe) = row.probe else {
             block_all(judgment, "the row has no inherited_probe, so no current failure can be ruled out".to_owned());

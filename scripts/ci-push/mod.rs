@@ -317,7 +317,7 @@ impl fmt::Display for WithholdReason {
                 "the local run wrote no plan, so what it ran cannot be tied to the outgoing tree"
             }
             WithholdReason::EmptyManifest => {
-                "the run staged no L1/L2 report: every recordable cell was already covered by prior evidence, or none was planned for this host"
+                "the run staged no L1/L2 report and no maintenance check result: every recordable cell was already covered by prior evidence, or none was planned for this host"
             }
             WithholdReason::Incomplete => {
                 "a process outside the gates still held their output when they ended, so the run is not known to be complete"

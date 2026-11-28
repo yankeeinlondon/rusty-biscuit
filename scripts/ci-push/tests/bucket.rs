@@ -14,7 +14,6 @@ use std::task::{Context, Poll};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use evidence_client::canonical::{canonical, identity, load_strict};
 use evidence_client::git_inputs::{GitObjects, ObjectId, RawTreeEntry};
 use evidence_client::keys::branch_digest;
 use evidence_client::storage::{ETag, ListPage, ObjectBody, ObjectKey, ObjectMeta, ObjectStore, PutOutcome};
@@ -24,7 +23,7 @@ use serde_json::json;
 
 use super::orchestration::{
     BASE_TIP, ELSEWHERE, Fake, HEAD, MAIN_TIP, OTHER, TREE, WSL_EXECUTING, blocked, feature, id, main_push, push,
-    record, value,
+    record,
 };
 use crate::ci_push::{BlockReason, Diagnostic, EvidenceStore, Validation, WithholdReason};
 
@@ -55,36 +54,6 @@ impl GitObjects for FakeGit {
     async fn is_ancestor(&self, ancestor: &ObjectId, descendant: &ObjectId) -> Result<Option<bool>, EvidenceError> {
         Ok((known(ancestor) && known(descendant)).then_some(true))
     }
-}
-
-/// The valid version-2 receipt `record-cells` prints for the staged report:
-/// one passing `alpha` L1 cell, bound to the plan it was handed.
-pub(super) fn receipt(args: &[String]) -> Vec<u8> {
-    let plan = std::fs::read(value(args, "--plan")).unwrap();
-    let scope_identity = identity(&canonical(&load_strict(&plan, usize::MAX).unwrap()));
-    let receipt = json!({
-        "schema_version": 2,
-        "environment": value(args, "--environment"),
-        "base": value(args, "--base"),
-        "head": value(args, "--head"),
-        "tree": TREE,
-        "scope_identity": scope_identity,
-        "completion": "complete",
-        "host": {"os": "MacOS", "kernel": "Darwin 27.0.0", "report_dir": value(args, "--report-dir")},
-        "cells": [{
-            "package": "alpha",
-            "gate": "L1",
-            "outcome": "pass",
-            "exit_code": 0,
-            "completion": "complete",
-            "counts": {"total": 1, "passed": 1, "failed": 0, "skipped": 0, "errored": 0},
-            "duration_s": 3,
-            "gate_input_identity": "deadbeefcafe",
-            "backends": [],
-            "report": "alpha-L1.xml",
-        }],
-    });
-    format!("{receipt}\n").into_bytes()
 }
 
 /// An in-memory bucket that can fail its reads or writes.
@@ -216,14 +185,14 @@ impl ObjectStore for MemoryStore {
     }
 }
 
-/// A fake that pushes this repository's `feature` branch with a valid
-/// receipt and a countable report, against `store`.
+/// A fake that pushes this repository's `feature` branch with a countable
+/// report and its selected test listing, against `store`.
 pub(super) fn bucket_fake(store: &Arc<MemoryStore>) -> Fake {
     let mut fake = Fake::new();
     fake.url = Some(THIS_REPOSITORY.to_owned());
     fake.store = EvidenceStore::Configured(Arc::clone(store) as Arc<dyn ObjectStore>);
     fake.authority = reading(store.authority.unwrap_or("notes"));
-    fake.valid_receipt = true;
+    fake.public_listing = true;
     fake.gates.report = Some(("alpha-L1.xml", REPORT));
     fake
 }
@@ -346,7 +315,7 @@ fn r2_withholds_a_push_to_main_and_writes_nothing() {
     let (outcome, fake) = push(bucket_fake(&store), "strict", None, &main_push(MAIN_TIP));
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
     assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::MainDestination)));
-    assert!(fake.python_args("local_evidence.py record-cells").is_empty());
+    assert!(fake.published.is_empty());
     assert!(pending_bundles(&fake).is_empty());
     assert!(store.writes().is_empty());
     // A push to main reads main's scope only.
@@ -368,21 +337,23 @@ fn r2_withholds_a_push_to_another_repository() {
 
 #[rstest]
 #[case::inbox_transport_failure(true, true, "RecordedLocally", 1)]
-#[case::receipt_unreadable(false, false, "RecordFailed", 0)]
+#[case::receipt_unrecordable(false, false, "RecordFailed", 0)]
 fn r2_publication_failures_are_advisory_and_keep_the_reports(
     #[case] transport_fails: bool,
-    #[case] valid_receipt: bool,
+    #[case] recordable: bool,
     #[case] expected: &str,
     #[case] bundles: usize,
 ) {
     let store = MemoryStore::with_state("r2");
     let mut fake = bucket_fake(&store);
     fake.inbox_failure = transport_fails;
-    fake.valid_receipt = valid_receipt;
+    if !recordable {
+        fake.gates.manifest_text = Some("{\"cell\": \"alpha\"}\n");
+    }
     let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
     assert_eq!(fake.gate_calls().len(), 1);
-    assert_eq!(fake.inbox_attempts, usize::from(valid_receipt));
+    assert_eq!(fake.inbox_attempts, usize::from(recordable));
     let validation = format!("{:?}", outcome.validation.unwrap());
     assert!(validation.starts_with(expected), "{validation}");
     assert_eq!(pending_bundles(&fake).len(), bundles);

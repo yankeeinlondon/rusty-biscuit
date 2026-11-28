@@ -5,15 +5,17 @@
 use std::collections::BTreeSet;
 
 use evidence_client::plan_contract::{
-    HISTORICAL_PLAN_SCHEMA_VERSIONS, HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION,
-    REPORTING_PLAN_SCHEMA_VERSION, RESOLVED_PLAN_SCHEMA_VERSION,
+    HISTORICAL_PLAN_SCHEMA_VERSIONS, HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION, PREDECESSOR_PLAN_SCHEMA_VERSION,
+    REPORTING_PLAN_SCHEMA_VERSIONS, RESOLVED_PLAN_SCHEMA_VERSION,
 };
 
 use crate::doc::{Json, Object, compact, strings};
 use crate::error::{PlanError, Result};
 use crate::policy::{archive_producers, producer_of};
 
-use super::{BUILD_GATES, FRESH_OUTPUT_PACKAGE, array, field, objects, py_repr, str_field};
+use super::{
+    BUILD_GATES, FRESH_OUTPUT_PACKAGE, array, field, objects, py_repr, runs_cargo, str_field,
+};
 
 /// The plan's build records an owner job produces (`archive_builds`): those
 /// whose `producer` declares a producer contract, which for a valid plan is
@@ -229,12 +231,13 @@ pub fn guard_owner_accounting(plan: &Object) -> Result<Object> {
 /// The `{producer, native}` owners that must run Schematic's fresh-output
 /// guard (`fresh_output_guard_demand`).
 ///
-/// A reporting generation (11, or historical 9) states the selection in
-/// `fresh_output_guards`, read as given. Generation 10 and historical 7 and 8
-/// do not, and their `builds` are pruned by reuse, so the answer is
+/// A reporting generation (11 or 13, or historical 9) states the selection
+/// in `fresh_output_guards`, read as given. Generations 10 and 12 and
+/// historical 7 and 8 do not, and their `builds` are pruned by reuse, so the answer is
 /// conservative: the producer of every environment where the plan carries a
-/// `schematic-gen` test-tier cell, whatever its execution, sorted, each with
-/// the package's `native` list for that producer.
+/// `schematic-gen` test-tier cell that runs Cargo work ([`runs_cargo`]),
+/// whatever its execution, sorted, each with the package's `native` list for
+/// that producer. A companion-only cell compiles nothing on any producer.
 ///
 /// # Errors
 ///
@@ -243,7 +246,7 @@ pub fn guard_owner_accounting(plan: &Object) -> Result<Object> {
 pub fn fresh_output_guard_demand(plan: &Object) -> Result<Vec<Object>> {
     let version = plan.get("schema_version");
     let is = |expected: u32| version.and_then(Json::as_u64) == Some(u64::from(expected));
-    if is(REPORTING_PLAN_SCHEMA_VERSION) || is(HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION) {
+    if REPORTING_PLAN_SCHEMA_VERSIONS.iter().any(|version| is(*version)) || is(HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION) {
         let mut demand = Vec::new();
         for entry in objects(array(plan, "fresh_output_guards")?, "fresh_output_guards")? {
             let mut stated = Object::new();
@@ -254,6 +257,7 @@ pub fn fresh_output_guard_demand(plan: &Object) -> Result<Vec<Object>> {
         return Ok(demand);
     }
     let known = is(RESOLVED_PLAN_SCHEMA_VERSION)
+        || is(PREDECESSOR_PLAN_SCHEMA_VERSION)
         || HISTORICAL_PLAN_SCHEMA_VERSIONS
             .iter()
             .any(|version| is(*version));
@@ -280,6 +284,7 @@ pub fn fresh_output_guard_demand(plan: &Object) -> Result<Vec<Object>> {
     for cell in objects(array(plan, "cells")?, "cells")? {
         if str_field(&cell, "package")? == FRESH_OUTPUT_PACKAGE
             && BUILD_GATES.contains(&str_field(&cell, "gate")?)
+            && runs_cargo(&cell)
         {
             producers.insert(producer_of(
                 &environments,

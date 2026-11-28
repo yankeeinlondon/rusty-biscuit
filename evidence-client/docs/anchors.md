@@ -21,8 +21,8 @@ certification or anything under `rb/anchors/` or
 
 Some background terms:
 
-- A **certification** is the version-1 document protected ingestion builds
-  for each environment one attempt of a scoped `main` request planned: a
+- A **certification** is the version-2 document protected ingestion builds
+  (version 1 is still read as history) for each environment one attempt of a scoped `main` request planned: a
   push (`event` `push`) or a main re-check (`workflow_dispatch`). Stored
   certifications of the retired nightly carry `schedule`, which
   `CERTIFICATION_EVENTS` still admits so they stay readable. It lists the
@@ -83,10 +83,10 @@ every environment, even after another is blocked or its write fails.
 | `certify_attempt(source, attempt, table)` | judge and, where complete, advance every environment the `push` event schedules | `AttemptReport { scoped_request, environments }`; its `to_json()` is `outcome.json` |
 | `advance_anchor(request)` | record a finished run's certification | `AdvanceReport { outcome, history }`: `outcome` is `Created`, `Advanced`, `Unchanged`, or `Refused(why)`; `history` lists the durable certifications it could not store |
 | `cited_certification(citation, environment, head)` | check the certification a plan's coverage anchor cites, after the anchor may have moved | `Verified` (with its covered cells), `Unverified(why)`, or `Unavailable` |
-| `certification_document_for(plan, environment, run, event, table, audits, gate_passed)` | build the certification an environment earns; `gate_passed` is whether every requirement was met (`certification_document` is the historical `schedule` form) | the version-1 certification JSON |
+| `certification_document_for(plan, environment, run, event, table, audits, gate_passed)` | build the certification an environment earns; `gate_passed` is whether every requirement was met (`certification_document` is the historical `schedule` form) | the version-2 certification JSON |
 | `certify_run(plan, source, run, event, table, jobs, gate_passed)` | the legacy fixture form: every certification of a run from its plan and final gate result | `CertificationArtifact { environment, name, certified, bytes }` each |
 | `run_jobs(api, repo, run_id)` / `count_audits(jobs, required)` | read a finished run's jobs and count its passed audit jobs (the legacy form) | the jobs / `(required, passed)` |
-| `certification_name(environment, head, digest)` | name the artifact a certification is uploaded as | `ci-coverage-v1-<environment>-<head>-<digest[..16]>` |
+| `certification_name(environment, head, digest)` | name the artifact a certification is uploaded as | `ci-coverage-v2-<environment>-<head>-<digest[..16]>` |
 | `EnvironmentPolicy::table(bytes, source)` | read `.github/ci/environments.json` | one policy (name, events) per row |
 | `coverage_delta(...)` / `plan_coverage(request)` | decide which required cells the anchor still covers | `CoverageDelta { policy_delta, inherited, reopened }` |
 | `reuse::check_validation(...)` | decide whether a push to `main` reuses its pull request's run (no workflow calls it) | `Validation { run_id, reason }` |
@@ -119,8 +119,9 @@ certification, so the envelope keeps the proof itself:
   observation that qualified it on `main` at the head. Inherited cells
   cite none: they rest on the previous anchor. A cell evidence can never
   stand in for (lint, a check that compiles unchanged dependents, a cell
-  running companion suites) cites none either; the run's audits are its
-  proof.
+  running an ordinary companion suite) cites none either; the run's audits
+  are its proof. A cell whose only companions are maintenance attachments is
+  reusable, so it cites its observation like any test cell.
 
 A stored envelope loads only when its certification parses, is certified
 with every audit passed, names the envelope's environment and head, and
@@ -141,8 +142,8 @@ Protected ingestion certifies one exact attempt of a scoped `main` request
    further or written. The `ci-gate` result is never read.
 2. **`certify_attempt`** judges every environment the `push` event
    schedules, in table order, each on its own. The environment's one
-   coverage-anchor row lists its whole-cell requirements
-   (`required_cells`), and each needs exactly one classification:
+   coverage-anchor row lists its requirements (`required_cells`), and each
+   needs exactly one classification:
 
    - **inherited**: the row lends it, the current anchor is still the one
      the plan recorded (`source.certification_sha256`, `source.plan_sha256`,
@@ -157,9 +158,11 @@ Protected ingestion certifies one exact attempt of a scoped `main` request
    - **accepted gap**: the slice says `accepted-gap`; it covers nothing.
 
    A narrowed cell's `proven-narrowed` never satisfies a whole-cell
-   requirement, and a `known-failure` cell always blocks. An environment
-   with every requirement met goes through `advance_anchor`; any other is
-   `Blocked` and nothing is written for it.
+   requirement, and a `known-failure` cell always blocks. A requirement
+   with [coverage components](#coverage-components) is met only when each
+   component is proven by this attempt's cell or inherited from the anchor.
+   An environment with every requirement met goes through `advance_anchor`;
+   any other is `Blocked` and nothing is written for it.
 
 Every artifact is read through its `binding.json` and the attempt's job
 listing: an earlier attempt's upload counts only when its producer job was
@@ -173,8 +176,8 @@ ambiguous and count as neither.
 | `Blocked` | an unmet requirement, a plan row that is missing, repeated, or malformed, or a certification that could not be built |
 | `Error` | an evaluation or write error; the other environments are still attempted |
 
-The certification stays at version 1: `anchors_used` is the plan's
-coverage anchor without `required_cells`, `inherited_probe`, and the two
+In the certification, `anchors_used` is the plan's coverage anchor without
+`required_cells`, `inherited_probe`, `component_coverage`, and the two
 source digests, and `advance_anchor` reproduces the certification with the
 same projection. A plan written before `inherited_probe` and the digests
 existed still loads, but its inherited cells block. The operator view of
@@ -287,7 +290,7 @@ flowchart TD
 | Check | Fails as |
 |---|---|
 | the bytes hash to the cited `certification_sha256` | `DigestMismatch` |
-| they parse as a version-1 certification (and fit the control-document limit) | `Invalid` |
+| they parse as a version-1 or version-2 certification (and fit the control-document limit) | `Invalid` |
 | it binds to the environment's policy: environment, workflow, event, `environments_digest`, policy version | `Binding(problems)` |
 | it is certified with every audit passed | `NotCertified` |
 | a plan is stored under the cited `plan_sha256` and hashes to it | `PlanMissing`, or `Invalid` for tampered bytes |
@@ -346,6 +349,76 @@ evidence could not be read: inheriting it would assume no failure exists.
 A cell with no evidence at all stays inherited, because the anchor's
 certification proved it. A reopened cell is covered afterwards only by the
 new run's own result.
+
+### Coverage components
+
+Some cells carry a **maintenance attachment**: registered Bash checks for
+a repository script, such as the `sweep` cases for `scripts/sweep.sh` on
+`repo-deps`' L1 cells. Such a cell proves two separable things, its owner's
+ordinary Cargo work and the script's checks, so its coverage is recorded as
+two **components** instead of one whole-cell digest. A change to the script
+alone can then rerun just the checks, and an anchor certified before the
+checks existed cannot vouch for them.
+
+| Component | Digest over | Changes when |
+|---|---|---|
+| `ordinary` | the legacy coverage contract of the cell with its maintenance companions removed | anything the cell's whole-cell contract covers changes |
+| `maintenance` | SHA-256 of the canonical `{domain: "coverage-maintenance/v1", package, environment, gate, attachments}`, each attachment `{name, recipe, cases, environments, inputs: {paths, identity}}` sorted by name, where `identity` hashes the LF-normalized content of every input file | the script, its fixture runner, any bound input, the case list, the recipe, or where the checks are registered to run |
+
+A required or covered entry for such a cell carries `components`, and its
+`contract` is the SHA-256 of the canonical component map. Every other cell
+keeps the one-digest shape it always had:
+
+```json
+{"package": "repo-deps", "gate": "L1", "contract": "<sha256 of the map below>",
+ "components": {"maintenance": "<64 hex>", "ordinary": "<64 hex>"}}
+```
+
+A cell that runs only the checks (a checks-only L1, including the one
+standing beside a governed `cargo_gap` on WSL2) carries only `maintenance`.
+
+**How an anchor proves a component.** A covered entry with `components`
+proves each component whose digest it records. A legacy whole-cell entry
+proves `ordinary` alone, and only when its digest equals today's ordinary
+digest, which it does for an unchanged cell because the ordinary digest is
+computed exactly as the whole-cell digest was before the attachment
+existed. It never proves `maintenance`, so an old full-L1 anchor cannot
+certify newly added script checks. A cell is inherited only when every
+component is proven.
+
+**What the planner does with a partly proven cell.** The diff's own
+selection runs as usual. Otherwise, when `ordinary` is proven and
+`maintenance` is not, it schedules a focused checks-only cell. When
+`ordinary` is not proven it schedules the full gate, and a focused cell the
+diff selected is widened to it as anchor policy debt. Evidence that blocks
+an inherited component reopens the whole cell. The plan's coverage-anchor
+row records the split in `component_coverage`, one entry per
+component-bearing required cell:
+
+```json
+{"package": "repo-deps", "gate": "L1",
+ "selected": {"maintenance": "<64 hex>"}, "inherited": {"ordinary": "<64 hex>"}}
+```
+
+`selected` holds the digests this plan's own cell runs, `inherited` the
+ones the anchor lends; a component is never in both, and an inherited
+digest must be the required one.
+
+**How certification checks it.** `certification_document_for` covers a
+component-bearing cell only when each required component is either
+inherited under the required digest or selected under it by a cell of this
+run that actually does that work. A checks-only cell or a cell narrowed by
+a `test_filter` never does the ordinary work, so a focused run never proves
+the ordinary component. A missing component refuses the certification
+instead of writing a partial one:
+
+```text
+repo-deps/L1 on macos-latest has no proof of its ordinary component: this run's cell does not carry it under the required digest and the anchor does not cover it; it cannot be certified as covered
+```
+
+Component entries were introduced with certification version 2. A version-1
+certification holds whole-cell entries only and is still read; a version-1
+document that carries `components` is refused.
 
 ## Whole-run reuse
 

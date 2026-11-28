@@ -141,7 +141,7 @@ will do:
 
 ```bash
 python3 scripts/ci/evidence_client.py activation
-# {"authority":"r2","credit":true,...,"plan_generation":10,"proof_writes":"legacy","reason":"pin-absent","state":"legacy","writes":true}
+# {"authority":"r2","credit":true,...,"plan_generation":12,"proof_writes":"legacy","reason":"pin-absent","state":"legacy","writes":true}
 ```
 
 The decision is made from two things read at the same canonical `main`
@@ -171,8 +171,8 @@ unknown, so the work runs, earns no credit, and records nothing.
 
 | State | Pre-push hook, `just cross-check`, `just ci-seed`, `just ci-local --plan`, hosted CI |
 | --- | --- |
-| `legacy` | Plan generation 10 and version-1 records: no new flag is passed. |
-| `active` | `--plan-generation 11` for the planner and the `--apply-to` overlay, version-2 records (`--proof-writes attempt-proof` for a rig leg). |
+| `legacy` | Plan generation 12 (the default) and version-1 records: no new flag is passed. |
+| `active` | `--plan-generation 13` for the planner and the `--apply-to` overlay, version-2 records (`--proof-writes attempt-proof` for a rig leg). |
 | `refused` | Nothing is verified, so every planned cell runs; nothing is recorded or published, and the reason is printed. The gates' exit status is unchanged. Release admission refuses instead, because readiness is read from evidence. |
 
 Only canonical main's pin can select `active`: building a branch whose client

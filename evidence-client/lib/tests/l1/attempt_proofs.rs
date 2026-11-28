@@ -94,20 +94,20 @@ pub(crate) fn proof_of(record: &CellRecord, id: &str) -> AttemptProof {
                 os: os.to_owned(),
                 wsl2: false,
                 architecture: "aarch64".to_owned(),
-                target: "aarch64-apple-darwin".to_owned(),
+                target: Some("aarch64-apple-darwin".to_owned()),
             },
             tools: Tools {
-                rust: "1.91.0".to_owned(),
+                rust: Some("1.91.0".to_owned()),
                 nextest,
                 others: vec![ToolVersion { name: "just".to_owned(), version: "1.40.0".to_owned() }],
             },
-            build: BuildSettings {
+            build: Some(BuildSettings {
                 profile: "dev".to_owned(),
                 features: vec!["serde".to_owned()],
                 flags: vec!["-Dwarnings".to_owned()],
                 config_sha256: "f".repeat(64),
                 linker: "cc".to_owned(),
-            },
+            }),
             archive: None,
         },
         coverage: CoverageProof {
@@ -485,6 +485,28 @@ const FIELD_CASES: &[Case] = &[
     ("config-digest-empty", &[Set("$P/execution/build/config_sha256", r#""""#)], &[("invalid-field", "$P/execution/build/config_sha256")]),
     ("linker-empty", &[Set("$P/execution/build/linker", r#""""#)], &[("invalid-field", "$P/execution/build/linker")]),
     ("profile-absent", &[Remove("$P/execution/build/profile")], &[("missing-field", "$P/execution/build/profile")]),
+    (
+        "toolchain-free",
+        &[Remove("$P/execution/platform/target"), Remove("$P/execution/tools/rust"), Remove("$P/execution/tools/nextest"), Remove("$P/execution/build")],
+        &[],
+    ),
+    (
+        "toolchain-free-with-nextest",
+        &[Remove("$P/execution/platform/target"), Remove("$P/execution/tools/rust"), Remove("$P/execution/build")],
+        &[("invalid-field", "$P/execution/tools/nextest")],
+    ),
+    (
+        "toolchain-free-from-an-archive",
+        &[
+            Remove("$P/execution/platform/target"), Remove("$P/execution/tools/rust"), Remove("$P/execution/tools/nextest"),
+            Remove("$P/execution/build"), Set("$P/execution/mode", r#""archive""#), Set("$P/execution/archive", ARCHIVE),
+        ],
+        &[("invalid-field", "$P/execution/mode")],
+    ),
+    ("rust-absent-alone", &[Remove("$P/execution/tools/rust")], &[("invalid-field", "$P/execution")]),
+    ("target-absent-alone", &[Remove("$P/execution/platform/target")], &[("invalid-field", "$P/execution")]),
+    ("build-absent-alone", &[Remove("$P/execution/build")], &[("invalid-field", "$P/execution")]),
+    ("build-null", &[Set("$P/execution/build", "null")], &[("null-field", "$P/execution/build")]),
     ("coverage-empty", &[Set("$P/coverage", "{}")], &[("missing-field", "$P/coverage/selection")]),
     ("backends-empty", &[Set("$P/coverage/backends", "[]")], &[]),
     ("backends-null", &[Set("$P/coverage/backends", "null")], &[("null-field", "$P/coverage/backends")]),
@@ -618,7 +640,7 @@ fn merge_dedupes_equal_proof_and_refuses_a_conflicting_one() {
         assert_eq!(merged, v2);
     }
     let mut other = proof_of(&v1, PASS);
-    other.execution.tools.rust = "1.92.0".to_owned();
+    other.execution.tools.rust = Some("1.92.0".to_owned());
     let conflicting = with_proofs(&v1, vec![(PASS.to_owned(), other)]);
     let error = v2.merge(&conflicting).expect_err("two proofs of one attempt");
     assert_eq!(error.problems()[0].code, "integrity", "{error:?}");

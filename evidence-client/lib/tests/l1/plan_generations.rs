@@ -1,5 +1,5 @@
 //! `Plan::from_bytes` across plan generations: the reporting arrays of
-//! version 11 and historical 9 are known, a version 7, 8, or 10 plan's are
+//! versions 11 and 13 and historical 9 are known, a version 7, 8, 10, or 12 plan's are
 //! unknown, and every other generation or shape is refused at its location.
 //! One edit to the valid fixture per case.
 
@@ -14,9 +14,14 @@ fn v11() -> Value {
         .expect("the fixture is JSON")
 }
 
+/// The pre-push fixture, written at the current generation 12, as the
+/// predecessor version-10 plan it also is.
 fn v10() -> Value {
-    serde_json::from_str(include_str!("../../../../scripts/ci/fixtures/pre-push/plans/plan-wsl-executing.json"))
-        .expect("the fixture is JSON")
+    let mut plan: Value =
+        serde_json::from_str(include_str!("../../../../scripts/ci/fixtures/pre-push/plans/plan-wsl-executing.json"))
+            .expect("the fixture is JSON");
+    plan["schema_version"] = json!(10);
+    plan
 }
 
 fn read(plan: &Value) -> Result<Plan, EvidenceError> {
@@ -94,7 +99,7 @@ fn the_reporting_arrays_are_required_in_version_11_and_refused_in_version_10() {
         let mut plan = v11();
         plan.as_object_mut().unwrap().remove(name);
         let message = refused(&plan, &format!("/{name}"));
-        assert!(message.contains("is required in a version 9 or 11 plan"), "{message}");
+        assert!(message.contains("is required in a version 9, 11, or 13 plan"), "{message}");
         let mut older = v10();
         older[name] = json!([]);
         let message = refused(&older, &format!("/{name}"));
@@ -279,7 +284,8 @@ fn only_an_integer_known_generation_is_read() {
     for (version, expected) in [
         (json!(11), Some(PlanGeneration::V11)),
         (json!(9), Some(PlanGeneration::V9)),
-        (json!(12), None),
+        (json!(13), Some(PlanGeneration::V13)),
+        (json!(14), None),
         (json!("11"), None),
         (json!(true), None),
         (Value::Null, None),
@@ -341,4 +347,124 @@ fn the_strict_loader_refuses_each_extension_and_names_the_input() {
             other => panic!("expected a refusal, got {other:?}"),
         }
     }
+}
+
+// --- version 13: companion-only L1 rows and their Cargo gap -----------------
+
+const CARGO_GAP: &str = r#"{"capability": "cargo_toolchain", "expiry": "2099-12-31", "governed": true, "owner": "@example", "policy": ".github/ci/environments.json", "reason": "the guest runs no Cargo"}"#;
+
+/// [`v11`] at version 13 with alpha's ubuntu-latest L1 a companion-only
+/// cell (row and cell agree), and delta's reporting-only WSL2 L1 row a
+/// companion-only row beside its governed Cargo gap, as the planner writes
+/// a maintenance check that runs natively in the guest.
+fn v13_companion_only() -> Value {
+    let mut plan = v11();
+    plan["schema_version"] = json!(13);
+    let cell = index_of(&plan, "cells", |cell| {
+        cell["package"] == "alpha" && cell["environment"] == "ubuntu-latest" && cell["gate"] == "L1"
+    });
+    let cell = plan["cells"][cell].as_object_mut().unwrap();
+    for name in ["build", "profile", "test_filter"] {
+        cell.remove(name);
+    }
+    cell.insert("companions_only".into(), json!(true));
+    cell.insert("target_kinds".into(), json!([]));
+    cell.insert(
+        "companions".into(),
+        json!([{"name": "sweep", "maintenance": {"cases": ["one"], "inputs": ["scripts/sweep.sh"]}}]),
+    );
+    for (package, environment, gap) in [("alpha", "ubuntu-latest", None), ("delta", "wsl2-ubuntu", Some(CARGO_GAP))] {
+        let coverage = row(&mut plan, package, environment, "L1")["coverage"].as_object_mut().unwrap();
+        for name in ["profile", "test_filter"] {
+            coverage.remove(name);
+        }
+        coverage.insert("mode".into(), json!("native"));
+        coverage.insert("companions_only".into(), json!(true));
+        coverage.insert("companions".into(), json!(["sweep"]));
+        coverage.insert("target_kinds".into(), json!([]));
+        if let Some(gap) = gap {
+            coverage.insert("cargo_gap".into(), serde_json::from_str(gap).unwrap());
+        }
+    }
+    plan
+}
+
+#[test]
+fn a_version_13_companion_only_l1_row_reads_natively_without_a_profile_beside_its_cargo_gap() {
+    let plan = read(&v13_companion_only()).expect("the planner's companion-only shapes are valid");
+    assert_eq!(plan.generation(), PlanGeneration::V13);
+    let ReportingFacts::Known(reporting) = plan.reporting() else { panic!("a version 13 plan states its requirements") };
+    let find = |package: &str, environment: &str| {
+        reporting
+            .requirements()
+            .iter()
+            .find(|row| row.cell.package == package && row.cell.environment == environment && row.cell.gate == "L1")
+            .expect("the row")
+    };
+    let ubuntu = find("alpha", "ubuntu-latest");
+    assert!(ubuntu.coverage.companions_only, "{ubuntu:?}");
+    assert_eq!((ubuntu.coverage.mode, ubuntu.coverage.profile.as_deref()), (CoverageMode::Native, None));
+    assert_eq!(ubuntu.coverage.cargo_gap, None);
+    let wsl2 = find("delta", "wsl2-ubuntu");
+    assert_eq!(wsl2.coverage.mode, CoverageMode::Native, "Bash runs in the guest; no archive is asked of it");
+    assert!(wsl2.coverage.cargo_gap.as_ref().is_some_and(|gap| gap.governed), "{wsl2:?}");
+    assert!(!wsl2.accepted_gap(), "the Cargo gap is not the row's own gap: its Bash work is still required");
+    // A plain Cargo row keeps its archive contract on WSL2 and its profile.
+    let cargo = find("schematic-gen", "wsl2-ubuntu");
+    assert_eq!((cargo.coverage.mode, cargo.coverage.profile.as_deref()), (CoverageMode::Archive, Some("ci")));
+    assert_eq!(CoverageMode::required("L1", true, true), CoverageMode::Native);
+    assert_eq!(CoverageMode::required("L1", true, false), CoverageMode::Archive);
+    assert_eq!(CoverageMode::required("lint", true, false), CoverageMode::Native);
+}
+
+#[test]
+fn a_version_13_reader_still_refuses_invalid_companion_only_and_cargo_gap_shapes() {
+    let cases: [(&str, &str, Edit); 9] = [
+        ("a companion-only row that keeps a profile", "/coverage/profile", |plan, _| {
+            row(plan, "delta", "wsl2-ubuntu", "L1")["coverage"]["profile"] = json!("ci");
+        }),
+        ("a Cargo row without its profile", "/coverage/profile", |plan, _| {
+            row(plan, "schematic-gen", "wsl2-ubuntu", "L1")["coverage"].as_object_mut().unwrap().remove("profile");
+        }),
+        ("a Cargo row on WSL2 asking for native execution", "/coverage/mode", |plan, _| {
+            row(plan, "schematic-gen", "wsl2-ubuntu", "L1")["coverage"]["mode"] = json!("native");
+        }),
+        ("a companion-only row asking for an archive", "/coverage/mode", |plan, _| {
+            row(plan, "delta", "wsl2-ubuntu", "L1")["coverage"]["mode"] = json!("archive");
+        }),
+        ("companions_only on an L2-like gate", "/coverage/companions_only", |plan, _| {
+            let coverage = &mut row(plan, "gamma", "ubuntu-latest", "browser")["coverage"];
+            coverage["companions_only"] = json!(true);
+            coverage["companions"] = json!(["sweep"]);
+        }),
+        ("a Cargo gap beside a Cargo row", "/coverage/cargo_gap", |plan, _| {
+            row(plan, "schematic-gen", "wsl2-ubuntu", "L1")["coverage"]["cargo_gap"] = serde_json::from_str(CARGO_GAP).unwrap();
+        }),
+        ("a null Cargo gap", "/coverage/cargo_gap", |plan, _| {
+            row(plan, "delta", "wsl2-ubuntu", "L1")["coverage"]["cargo_gap"] = Value::Null;
+        }),
+        ("an ungoverned Cargo gap", "/coverage/cargo_gap", |plan, _| {
+            row(plan, "delta", "wsl2-ubuntu", "L1")["coverage"]["cargo_gap"]["governed"] = json!(false);
+        }),
+        ("a Cargo gap beside a whole-row gap", "/coverage/cargo_gap", |plan, _| {
+            let coverage = &mut row(plan, "delta", "wsl2-ubuntu", "L1")["coverage"];
+            coverage["gap"] = serde_json::from_str(CARGO_GAP).unwrap();
+        }),
+    ];
+    for (case, suffix, edit) in cases {
+        let mut plan = v13_companion_only();
+        edit(&mut plan, "");
+        let message = match read(&plan) {
+            Err(EvidenceError::InvalidInput(message)) => message,
+            other => panic!("{case}: expected a refusal, got {other:?}"),
+        };
+        assert!(message.contains(&format!("{suffix}: invalid-plan: ")), "{case}: {message}");
+    }
+    // The dispatch cell and its row must agree on the Cargo gap.
+    let mut plan = v13_companion_only();
+    let cell = index_of(&plan, "cells", |cell| {
+        cell["package"] == "alpha" && cell["environment"] == "ubuntu-latest" && cell["gate"] == "L1"
+    });
+    plan["cells"][cell]["cargo_gap"] = serde_json::from_str(CARGO_GAP).unwrap();
+    refused(&plan, &format!("/cells/{cell}/cargo_gap"));
 }

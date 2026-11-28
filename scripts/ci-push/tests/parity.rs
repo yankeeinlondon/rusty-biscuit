@@ -13,7 +13,7 @@ use rstest::rstest;
 
 use super::orchestration::{
     BASE_TIP, Call, Fake, GITHUB, HEAD, MAIN_TIP, OTHER, WSL_EXECUTING, ZERO, blocked, feature, id,
-    line, main_push, problem, push, push_with, record, value,
+    line, main_push, problem, push, push_with, record,
 };
 use super::bucket::THIS_REPOSITORY;
 use crate::ci_push::{BlockReason, Diagnostic, PushMode, ReviewStatus, SelectionPublication};
@@ -474,5 +474,5 @@ fn each_update_is_reviewed_against_its_own_pull_requests_base() {
     // gates' input, and the validation receipt.
     let plan_in = outcome.gates.as_ref().unwrap().plan_in.clone().unwrap();
     assert!(plan_in.ends_with(std::path::Path::new("context-1").join("review.json")), "{plan_in:?}");
-    assert_eq!(value(&fake.python_args("local_evidence.py record-cells")[0], "--base"), MAIN_TIP);
+    assert_eq!(fake.published_receipt()["base"], MAIN_TIP);
 }

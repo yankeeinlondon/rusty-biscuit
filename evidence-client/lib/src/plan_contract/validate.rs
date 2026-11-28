@@ -33,8 +33,9 @@ use super::support::{
     r, sha, shape, st, str_list, strings, text, truthy,
 };
 use super::{
-    HISTORICAL_PLAN_SCHEMA_VERSIONS, HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION, PolicyDate,
-    READABLE_PLAN_SCHEMA_VERSIONS, REPORTING_PLAN_SCHEMA_VERSION, RESOLVED_PLAN_SCHEMA_VERSION,
+    HISTORICAL_PLAN_SCHEMA_VERSIONS, HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION, MAINTENANCE_PLAN_SCHEMA_VERSIONS,
+    PREDECESSOR_PLAN_SCHEMA_VERSION, PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION, PolicyDate,
+    READABLE_PLAN_SCHEMA_VERSIONS, RESOLVED_PLAN_SCHEMA_VERSION, is_reporting_generation, reporting_partner,
 };
 
 /// Every reason `document` is not a valid resolved plan, or an empty list.
@@ -65,8 +66,10 @@ pub fn validate_resolved_plan(document: &Json, today: PolicyDate, historical: bo
             listed.join(", ")
         )];
     }
-    let reporting_generation = is_version(version, REPORTING_PLAN_SCHEMA_VERSION)
+    let generation = readable.iter().copied().find(|known| is_version(version, *known));
+    let reporting_generation = generation.is_some_and(is_reporting_generation)
         || (historical && is_version(version, HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION));
+    let partner = reporting_partner(generation.unwrap_or(PREDECESSOR_PLAN_SCHEMA_VERSION));
     let stored = historical && HISTORICAL_PLAN_SCHEMA_VERSIONS.iter().any(|known| is_version(version, *known));
     if let Some(root) = root
         && version.is_some()
@@ -79,11 +82,20 @@ pub fn validate_resolved_plan(document: &Json, today: PolicyDate, historical: bo
             .collect();
         if !carried.is_empty() {
             return vec![format!(
-                "malformed-receipt: resolved plan version {} carries {}, which only version \
-                 {REPORTING_PLAN_SCHEMA_VERSION} defines",
+                "malformed-receipt: resolved plan version {} carries {}, which only version {partner} defines",
                 r(version),
                 carried.join(", ")
             )];
+        }
+    }
+    if let (Some(root), Some(generation)) = (root, generation)
+        && !MAINTENANCE_PLAN_SCHEMA_VERSIONS.contains(&generation)
+    {
+        // Named before the field check, for the same reason: an older
+        // generation carrying a maintenance shape is a mislabeled newer plan.
+        let carried = super::maintenance::generation_problems(root, generation);
+        if !carried.is_empty() {
+            return carried;
         }
     }
 
@@ -159,7 +171,7 @@ pub fn validate_resolved_plan(document: &Json, today: PolicyDate, historical: bo
             continue;
         }
         packages.insert(name, entry);
-        problems.extend(package_record(name, entry, &areas, reporting_generation, no_environments));
+        problems.extend(package_record(name, entry, &areas, reporting_generation, partner, no_environments));
     }
 
     let environments_named = array(document.get("environments")).is_some_and(|environments| {
@@ -225,7 +237,7 @@ pub fn validate_resolved_plan(document: &Json, today: PolicyDate, historical: bo
             ));
             continue;
         }
-        problems.extend(cell_record(entry, &packages, version, stored));
+        problems.extend(cell_record(entry, &packages, version, stored, today));
     }
 
     problems.extend(build_records(document, &packages));
@@ -304,6 +316,7 @@ fn package_record(
     entry: &Object,
     areas: &PyDict<'_>,
     reporting_generation: bool,
+    partner: u32,
     no_environments: bool,
 ) -> Vec<String> {
     let mut problems = Vec::new();
@@ -312,8 +325,7 @@ fn package_record(
     if entry.contains("reporting_only") {
         if !reporting_generation {
             problems.push(format!(
-                "malformed-receipt: package {plain} is reporting_only, which only a version \
-                 {REPORTING_PLAN_SCHEMA_VERSION} plan defines"
+                "malformed-receipt: package {plain} is reporting_only, which only a version {partner} plan defines"
             ));
         } else if !is_true(entry.get("reporting_only")) {
             problems.push(format!("malformed-receipt: package {plain} reporting_only is present only as true"));
@@ -410,7 +422,7 @@ fn dependent_seam(package: &str, seam: Option<&Json>) -> Vec<String> {
 }
 
 /// The per-cell rules of the cell loop.
-fn cell_record(entry: &Object, packages: &PyDict<'_>, version: Option<&Json>, stored: bool) -> Vec<String> {
+fn cell_record(entry: &Object, packages: &PyDict<'_>, version: Option<&Json>, stored: bool, today: PolicyDate) -> Vec<String> {
     let mut problems = Vec::new();
     let label = format!(
         "cell {}/{}/{}",
@@ -456,10 +468,11 @@ fn cell_record(entry: &Object, packages: &PyDict<'_>, version: Option<&Json>, st
     if stored && entry.contains("blocking_evidence") {
         problems.push(format!(
             "malformed-receipt: {label} carries blocking_evidence, which only versions \
-             {RESOLVED_PLAN_SCHEMA_VERSION} and {REPORTING_PLAN_SCHEMA_VERSION} define"
+             {PREDECESSOR_PLAN_SCHEMA_VERSION} and {PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION} define"
         ));
     }
     problems.extend(cell_consistency(&label, entry));
+    problems.extend(super::maintenance::cell_problems(&label, entry, today));
     problems
 }
 

@@ -14,7 +14,7 @@ use crate::canonical::{
     Json, Object, Problem, canonical, child_pointer, identity, index_pointer, observation_identity,
 };
 
-use super::original::{COLLECTION_SCHEMA_VERSION, collection_problems, validate_receipt};
+use super::original::{CARGO_REPORTS, COLLECTION_SCHEMA_VERSION, collection_problems, validate_receipt};
 use super::proofs::MEMBER_LIMIT;
 
 /// Why a report could not be read. `directory` is `report_dir` as the reader
@@ -143,7 +143,8 @@ pub const UNRETAINED_REPORT_SHA256: &str =
 /// # Errors
 ///
 /// Every receipt problem; otherwise every unreadable report (code
-/// `report-unavailable`, at `/cells/{i}/report`); otherwise every problem the
+/// `report-unavailable`, at `/cells/{i}/report` or
+/// `/cells/{i}/cargo_reports`); otherwise every problem the
 /// resulting collection would have, located on the receipt.
 pub fn adapt_receipt(
     receipt: &Json,
@@ -216,45 +217,62 @@ fn adapt(
     for (index, cell) in cells.iter().enumerate() {
         let cell_object = cell.as_object().expect("a valid receipt cell is an object");
         let mut reports = Vec::new();
+        let mut unreadable_cell = false;
         if cell_object.get("completion").and_then(Json::as_str) == Some("complete") {
-            let path = cell_object
+            let report = cell_object
                 .get("report")
                 .and_then(Json::as_str)
                 .unwrap_or_default();
-            match reader.read(report_dir, path) {
-                Err(_) if retain_unreadable => {
-                    let mut reference = Object::new();
-                    reference
-                        .insert("path", path)
-                        .insert("sha256", UNRETAINED_REPORT_SHA256)
-                        .insert("bytes", Json::uint(0))
-                        .insert("store", "host-dir");
-                    reports.push(Json::Object(reference));
-                }
-                Err(failure) => {
-                    unreadable.push(Problem::new(
-                        "report-unavailable",
-                        &child_pointer(&index_pointer("/cells", index), "report"),
-                        format!(
-                            "{} does not retain {path}: {}",
-                            failure.directory, failure.message
-                        ),
-                    ));
-                    continue;
-                }
-                Ok(content) => {
-                    let mut reference = Object::new();
-                    reference
-                        .insert("path", path)
-                        .insert(
-                            "sha256",
-                            Json::string(&biscuit_hash::sha256_hash_bytes(&content)),
-                        )
-                        .insert("bytes", Json::uint(content.len() as u64))
-                        .insert("store", "host-dir");
-                    reports.push(Json::Object(reference));
+            // A mixed cell cites its nextest reports before its case
+            // results, in the order a hosted mixed observation does.
+            let cargo = cell_object
+                .get(CARGO_REPORTS)
+                .and_then(Json::as_array)
+                .unwrap_or_default();
+            for (path, field) in cargo
+                .iter()
+                .filter_map(Json::as_str)
+                .map(|path| (path, CARGO_REPORTS))
+                .chain([(report, "report")])
+            {
+                match reader.read(report_dir, path) {
+                    Err(_) if retain_unreadable => {
+                        let mut reference = Object::new();
+                        reference
+                            .insert("path", path)
+                            .insert("sha256", UNRETAINED_REPORT_SHA256)
+                            .insert("bytes", Json::uint(0))
+                            .insert("store", "host-dir");
+                        reports.push(Json::Object(reference));
+                    }
+                    Err(failure) => {
+                        unreadable.push(Problem::new(
+                            "report-unavailable",
+                            &child_pointer(&index_pointer("/cells", index), field),
+                            format!(
+                                "{} does not retain {path}: {}",
+                                failure.directory, failure.message
+                            ),
+                        ));
+                        unreadable_cell = true;
+                    }
+                    Ok(content) => {
+                        let mut reference = Object::new();
+                        reference
+                            .insert("path", path)
+                            .insert(
+                                "sha256",
+                                Json::string(&biscuit_hash::sha256_hash_bytes(&content)),
+                            )
+                            .insert("bytes", Json::uint(content.len() as u64))
+                            .insert("store", "host-dir");
+                        reports.push(Json::Object(reference));
+                    }
                 }
             }
+        }
+        if unreadable_cell {
+            continue;
         }
         let mut producer = Object::new();
         producer
@@ -268,7 +286,7 @@ fn adapt(
             .insert("base", member("base"))
             .insert("scope_identity", member("scope_identity"))
             .insert("completion", member("completion"))
-            .insert("cell", cell.clone())
+            .insert("cell", Json::Object(cell_object.without(CARGO_REPORTS)))
             .insert("reports", Json::Array(reports));
         if let Some(proof) = &options.proof {
             body.insert("proof", proof.clone());

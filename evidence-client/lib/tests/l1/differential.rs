@@ -632,7 +632,11 @@ fn dimensions(fixture: &Fixture, repository: &Repository, name: &str, rust: &Rus
         let plan_json = load_strict(applied.to_string().as_bytes(), PLAN_SIZE_LIMIT).expect("applied plan");
         for (environment, document) in certifications {
             let built = certification_document(&plan_json, environment, &run, &table, audits, true).expect("certification");
-            insert(certified, environment.clone(), Some(without_plan_identity(document)), Some(without_plan_identity(&to_value(&built))));
+            // The Python wrote certification version 1; the current writer
+            // emits the same document under the current generation.
+            let mut python = without_plan_identity(document);
+            python["schema_version"] = json!(evidence_client::contracts::CERTIFICATION_SCHEMA_VERSION);
+            insert(certified, environment.clone(), Some(python), Some(without_plan_identity(&to_value(&built))));
         }
     }
     out

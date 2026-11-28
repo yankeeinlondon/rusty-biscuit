@@ -9,7 +9,7 @@ use crate::error::{PlanError, Result};
 use crate::policy::{capability, producer_of};
 use crate::tables::{EXECUTION_PATH, SCOPE_HOST_OS};
 
-use super::{BUILD_GATES, field, str_field};
+use super::{BUILD_GATES, field, runs_cargo, str_field};
 
 fn executes(cell: &Object) -> Result<bool> {
     Ok(field(cell, "execution")?.as_str() == Some("execute"))
@@ -22,8 +22,11 @@ fn executes(cell: &Object) -> Result<bool> {
 /// gating packages the class is `package` and the matrix is the scope host,
 /// the runner of each executing cell's environment, and, for a test tier, the
 /// runner of the producer compiling its archive (an environment no producer
-/// claims adds none). With no gating package the class is `documentation` and
-/// the matrix is empty, which the workflow reads as "skip preflight".
+/// claims adds none). A cell that runs no Cargo work ([`runs_cargo`]: a
+/// Bash-only maintenance row) adds neither, because preflight verifies the
+/// Rust toolchain, nextest, and Cargo metadata that row never uses. With no
+/// gating package the class is `documentation` and the matrix is empty, which
+/// the workflow reads as "skip preflight".
 ///
 /// # Errors
 ///
@@ -57,7 +60,7 @@ pub fn classify_preflight(
         let runner = |name: &str| runner_of.get(name).copied().unwrap_or(name).to_owned();
         let mut os_set = BTreeSet::from([SCOPE_HOST_OS.to_owned()]);
         for cell in cells {
-            if !executes(cell)? {
+            if !executes(cell)? || !runs_cargo(cell) {
                 continue;
             }
             let environment = str_field(cell, "environment")?;
@@ -87,8 +90,9 @@ pub fn classify_preflight(
 
 /// The expanded job-count estimate for the package fan-out (`estimate_jobs`):
 /// each executing cell counts one job, two on an `archive_only` environment
-/// (the Linux archive builder plus the guest). An estimate only; the enforced
-/// limit is the gating-package count.
+/// (the Linux archive builder plus the guest) unless the cell runs no Cargo
+/// work ([`runs_cargo`]), which builds nothing and is the guest alone. An
+/// estimate only; the enforced limit is the gating-package count.
 ///
 /// # Errors
 ///
@@ -103,7 +107,7 @@ pub fn estimate_jobs(cells: &[Object], environments: &[Object]) -> Result<u64> {
     let mut jobs = 0;
     for cell in cells {
         if executes(cell)? {
-            jobs += if archive_only.contains(str_field(cell, "environment")?) {
+            jobs += if archive_only.contains(str_field(cell, "environment")?) && runs_cargo(cell) {
                 2
             } else {
                 1

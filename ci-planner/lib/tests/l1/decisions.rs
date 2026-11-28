@@ -131,7 +131,7 @@ mod selections {
 
     #[test]
     fn an_unreadable_generation_is_refused_before_any_field() {
-        let text = String::from_utf8(DARKMATTER.to_vec()).unwrap().replace("\"schema_version\":10", "\"schema_version\":12");
+        let text = String::from_utf8(DARKMATTER.to_vec()).unwrap().replace("\"schema_version\":10", "\"schema_version\":14");
         assert!(refusal(validate_selection(text.as_bytes(), today())).contains("schema-version"));
     }
 

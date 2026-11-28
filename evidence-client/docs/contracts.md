@@ -334,6 +334,23 @@ These rules apply to every key and proof:
   mode and refused in native mode. `platform.wsl2` can be true only when `platform.os` is
   `linux`. A test observation's proof must name `tools.nextest`.
   `tools.others` is sorted by name and never names `rust` or `nextest`.
+- **Toolchain-free proofs.** `platform.target`, `tools.rust`, and `build`
+  are present together or absent together; one without the others is
+  `invalid-field` at `…/execution`. A proof that omits all three is
+  *toolchain-free*: it records an attempt that ran no Rust toolchain, such
+  as a Bash-only maintenance cell's cases. It must be `native` and name no
+  `tools.nextest`, and that includes a test observation's proof.
+  Qualification accepts a toolchain-free proof only for a cell whose plan
+  says its work is companions alone; see
+  [Maintenance cells](qualification.md#maintenance-cells).
+
+  ```json
+  "execution": {
+    "mode": "native",
+    "platform": {"os": "linux", "wsl2": true, "architecture": "x86_64"},
+    "tools": {"others": [{"name": "jq", "version": "1.7.1"}]}
+  }
+  ```
 - **Coverage.** A test observation's `selection` is `kind: tests`, with the
   name of the reference holding the expected test listing and an optional
   `filter`. A command observation's is `kind: command`, with the exact `argv`
@@ -451,7 +468,7 @@ binds no cells and records the durably published selection instead. See
 ## ci-evidence-advisory
 
 The advisory document (`kind: "ci-evidence-advisory"`, `schema_version: 1`)
-says what one evaluation found for every requirement of a version-11 (or historical version-9) plan.
+says what one evaluation found for every requirement of a version-11 or version-13 (or historical version-9) plan.
 `evidence-client verify --advisory FILE` writes it, and
 `qualification::Advisory::from_bytes` reads it back. It is built only from
 the validated result, and every reason is a code, so no error text, path,
@@ -496,5 +513,5 @@ problem is reported at its JSON pointer with the code `invalid-advisory`.
 | `outcomes[].reason` | `null` for `passed`; otherwise a code of lowercase letters, digits, and hyphens |
 
 Refs, keys, and ETags are refused unless they are plain spellings, so the
-writer refuses a result that would carry anything else. A version 10 plan,
-or a historical version 7 or 8 one, states no requirements, so it has no advisory.
+writer refuses a result that would carry anything else. A version 10 or 12
+plan, or a historical version 7 or 8 one, states no requirements, so it has no advisory.

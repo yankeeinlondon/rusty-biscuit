@@ -66,7 +66,7 @@ same main commit:
 
 - the authority (above) is `r2`;
 - the committed pin, `.github/ci/evidence-client-pin.json`, carries a
-  compatibility document that advertises `resolved-plan` 11 under `existing`,
+  compatibility document that advertises `resolved-plan` 13 under `existing`,
   and `cell_record` 2, `attempt_proof` 1, `inbox_submission` 2, and
   `hosted_observation_envelope` 2 under `introduced`.
 

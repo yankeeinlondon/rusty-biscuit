@@ -229,6 +229,25 @@ unconditional cap, `SWEEP_MAX_SIZE` for the pressure cap, and `SWEEP_MIN_FREE_GI
 for the free-space floor. These are sweep-time limits; builds can exceed them
 between sweeps.
 
+The floor is a whole number of GiB, read as base 10. Leading zeros are allowed
+and do not mean octal (`SWEEP_MIN_FREE_GIB=010` is 10 GiB), and an omitted or
+empty value means 100. The range is 0 to 8796093022207 GiB, the largest floor
+whose KiB value fits Bash's signed 64-bit arithmetic. Anything else (a sign, a
+unit, a fraction, or a larger number) stops the script with exit code 2 before
+any pass runs:
+
+```text
+$ SWEEP_MIN_FREE_GIB=50G scripts/sweep.sh
+SWEEP_MIN_FREE_GIB must be an integer from 0 to 8796093022207, got: 50G
+```
+
+When free space cannot be read, the sweep keeps going and applies the tighter
+120 GB pressure cap, logging
+`[capacity] free space unavailable -- applying maxsize backstop`. That happens
+when `df` fails (its output is then ignored even if it printed a number) and
+when the free-space figure it reports is not plain digits within Bash's signed
+64-bit range (for example `+5` or `1e12`).
+
 **Pass 5 — out-of-tree orphans (added 2026-08-02).** Runs once for the host, not per root:
 
 ```bash

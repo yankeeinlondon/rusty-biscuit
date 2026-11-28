@@ -1,4 +1,4 @@
-//! The version-11 (and historical 9) reporting rules of `schema.py`:
+//! The reporting rules of versions 11 and 13 (and historical 9) of `schema.py`:
 //! `_reporting_only_dispatch`, `_reporting`, `_reporting_coverage`,
 //! `_cell_against_requirement`, `reporting_mode`, and
 //! `plan_generation_problem`, ported.
@@ -17,12 +17,13 @@ use super::support::{
     PyDict, array, contains, eq, is, is_true, is_version, member, nonblank_str, nonempty_str, object, py_iter,
     r, rs, shape, st, str_list, strings, text,
 };
-use super::{READABLE_PLAN_SCHEMA_VERSIONS, REPORTING_PLAN_SCHEMA_VERSION};
+use super::{READABLE_PLAN_SCHEMA_VERSIONS, is_reporting_generation, reporting_partner};
 
 /// The execution mode a requirement row's gate and environment demand
-/// (`schema.reporting_mode`).
-pub fn reporting_mode(gate: &str, archive_only: bool) -> &'static str {
-    if !BUILD_GATES.contains(&gate) {
+/// (`schema.reporting_mode`). A companion-only row runs its companions on
+/// the environment itself, never from an archive.
+pub fn reporting_mode(gate: &str, archive_only: bool, companions_only: bool) -> &'static str {
+    if !BUILD_GATES.contains(&gate) || companions_only {
         "native"
     } else if archive_only {
         "archive"
@@ -39,15 +40,17 @@ pub fn plan_generation_problem(document: &Json) -> Option<String> {
         return Some("unknown-schema-version: the resolved plan is not an object".to_owned());
     };
     let version = document.get("schema_version");
-    if !READABLE_PLAN_SCHEMA_VERSIONS.iter().any(|known| is_version(version, *known)) {
+    let Some(generation) = READABLE_PLAN_SCHEMA_VERSIONS.iter().copied().find(|known| is_version(version, *known))
+    else {
         let listed: Vec<String> = READABLE_PLAN_SCHEMA_VERSIONS.iter().map(u32::to_string).collect();
         return Some(format!(
             "unknown-schema-version: resolved plan is version {}, this tool reads {}",
             r(version),
-            listed.join(" and ")
+            listed.join(", ")
         ));
-    }
-    let reporting = is_version(version, REPORTING_PLAN_SCHEMA_VERSION);
+    };
+    let reporting = is_reporting_generation(generation);
+    let partner = reporting_partner(generation);
     let version = st(version);
     for (name, _) in REPORTING_PLAN_FIELDS {
         if reporting && array(document.get(name)).is_none() {
@@ -55,8 +58,8 @@ pub fn plan_generation_problem(document: &Json) -> Option<String> {
         }
         if !reporting && document.contains(name) {
             return Some(format!(
-                "malformed-receipt: resolved plan version {version} carries '{name}', which only version \
-                 {REPORTING_PLAN_SCHEMA_VERSION} defines"
+                "malformed-receipt: resolved plan version {version} carries '{name}', which only version {partner} \
+                 defines"
             ));
         }
     }
@@ -420,7 +423,7 @@ fn reporting_coverage(label: &str, entry: &Object, package: Option<&Object>, rec
                 "malformed-receipt: {label} names an environment record with no boolean archive_only capability"
             )),
             Some(archive_only) => {
-                let required = reporting_mode(gate, archive_only);
+                let required = reporting_mode(gate, archive_only, is_true(coverage.get("companions_only")));
                 if !is(mode, required) {
                     problems.push(format!(
                         "malformed-receipt: {label} mode is {}; its gate and environment require {}",
@@ -470,8 +473,9 @@ fn reporting_coverage(label: &str, entry: &Object, package: Option<&Object>, rec
             problems.push(format!("malformed-receipt: {label} invocation differs from its package record"));
         }
     }
+    let companions_only = is_true(coverage.get("companions_only"));
     for (name, applies) in [
-        ("profile", BUILD_GATES.contains(&gate)),
+        ("profile", BUILD_GATES.contains(&gate) && !companions_only),
         ("backends", gate == "L2"),
         ("dependents", gate == "check"),
     ] {
@@ -515,12 +519,18 @@ fn reporting_coverage(label: &str, entry: &Object, package: Option<&Object>, rec
         }
     }
     if coverage.contains("companions_only")
-        && (!is_true(coverage.get("companions_only"))
-            || gate != "lint"
+        && (!companions_only
+            || !matches!(gate, "lint" | "L1")
             || !super::support::truthy(coverage.get("companions")))
     {
         problems.push(format!(
-            "malformed-receipt: {label} companions_only is present only as true, on a lint row that names companions"
+            "malformed-receipt: {label} companions_only is present only as true, on a lint or L1 row that names \
+             companions"
+        ));
+    }
+    if coverage.contains("cargo_gap") && !(companions_only && gate == "L1") {
+        problems.push(format!(
+            "malformed-receipt: {label} carries cargo_gap, which only a companion-only L1 row stands beside"
         ));
     }
     problems
@@ -553,6 +563,7 @@ fn cell_against_requirement(label: &str, cell: &Object, coverage: Option<&Json>)
     });
     differs("companions", names.as_ref(), coverage.get("companions"));
     differs("companions_only", cell.get("companions_only"), coverage.get("companions_only"));
+    differs("cargo_gap", cell.get("cargo_gap"), coverage.get("cargo_gap"));
     differs("gap", cell.get("gap"), coverage.get("gap"));
     if is(cell.get("gate"), "check") {
         differs("dependents", Some(cell.get("dependents").unwrap_or(&empty)), coverage.get("dependents"));

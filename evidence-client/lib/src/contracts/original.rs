@@ -37,6 +37,11 @@ pub const GATES: &[&str] = &["lint", "check", "L1", "L2", "browser"];
 pub const COMPLETIONS: &[&str] = &["complete", "interrupted", "partial"];
 pub const OUTCOMES: &[&str] = &["pass", "fail"];
 pub const PRODUCER_KINDS: &[&str] = &["hook", "rig", "hosted", "seed"];
+/// The optional receipt-cell field naming a mixed cell's nextest reports,
+/// whose `report` is its maintenance case results. The adapter cites each
+/// beside `report` and leaves the field out of the observation's cell, so a
+/// local mixed observation has a hosted one's shape.
+pub const CARGO_REPORTS: &str = "cargo_reports";
 /// Where an observation's report bytes originally lived.
 pub const REPORT_STORES: &[&str] = &["host-dir", "artifact"];
 pub const FAILURE_DETAIL_LIMIT: usize = 20;
@@ -111,6 +116,23 @@ const OBSERVATION_PROOF_FIELDS: Fields = &[
     ("expected_listing_digest", true),
     ("completion_record_digest", false),
 ];
+/// A companion-only cell's proof: its case listing and completion record,
+/// with none of the Cargo provenance (`nextest_version`, `target`) a Rust
+/// proof carries together.
+const CASE_ONLY_PROOF_FIELDS: Fields = &[
+    ("expected_listing_digest", true),
+    ("completion_record_digest", false),
+];
+
+/// Whether `proof` takes the case-only shape: no `nextest_version` or
+/// `target`, and a listing digest. Any other proof is judged as a Rust proof,
+/// so every historically reported problem is unchanged.
+fn is_case_only_proof(proof: &Json) -> bool {
+    proof.as_object().is_some_and(|proof| {
+        !proof.contains("nextest_version") && !proof.contains("target") && proof.contains("expected_listing_digest")
+    })
+}
+
 const OBSERVATION_REPORT_FIELDS: Fields = &[
     ("path", true),
     ("sha256", true),
@@ -490,6 +512,34 @@ pub fn receipt_cell_problems(
     problems
 }
 
+/// `_cargo_reports_problems`: a receipt cell's optional [`CARGO_REPORTS`],
+/// and the cell without it, which is the observation cell its adapter
+/// writes and is checked as one.
+fn cargo_reports_problems(entry: &Json, pointer: &str) -> (Vec<Problem>, Json) {
+    let Some(object) = entry.as_object() else {
+        return (Vec::new(), entry.clone());
+    };
+    let Some(reports) = object.get(CARGO_REPORTS) else {
+        return (Vec::new(), entry.clone());
+    };
+    let well_formed = reports.as_array().is_some_and(|items| {
+        !items.is_empty()
+            && items.iter().all(|item| item.as_json_string().is_some_and(|path| !path.is_empty()))
+            && items.iter().all(|item| Some(item) != object.get("report"))
+    });
+    let problems = if well_formed {
+        Vec::new()
+    } else {
+        vec![Problem::coded(
+            &child_pointer(pointer, CARGO_REPORTS),
+            format!(
+                "malformed-receipt: receipt cell {CARGO_REPORTS} must be a non-empty list of report paths other than its report"
+            ),
+        )]
+    };
+    (problems, Json::Object(object.without(CARGO_REPORTS)))
+}
+
 /// `validate_receipt`: every reason `document` is not a valid version-2
 /// receipt.
 pub fn validate_receipt(document: &Json) -> Vec<Problem> {
@@ -581,7 +631,9 @@ pub fn validate_receipt(document: &Json) -> Vec<Problem> {
     let mut seen: HashMap<(String, String), &Object> = HashMap::new();
     for (index, entry) in cells.iter().enumerate() {
         let pointer = index_pointer("/cells", index);
-        problems.extend(receipt_cell_problems(Some(entry), environment, &pointer));
+        let (entry_problems, cell) = cargo_reports_problems(entry, &pointer);
+        problems.extend(entry_problems);
+        problems.extend(receipt_cell_problems(Some(&cell), environment, &pointer));
         let Some(cell) = entry
             .as_object()
             .filter(|cell| cell.contains("package") && cell.contains("gate"))
@@ -817,7 +869,7 @@ pub(crate) fn observation_problems(
         problems.extend(keys(
             &format!("{label} proof"),
             Some(proof),
-            OBSERVATION_PROOF_FIELDS,
+            if is_case_only_proof(proof) { CASE_ONLY_PROOF_FIELDS } else { OBSERVATION_PROOF_FIELDS },
             &at("proof"),
             "malformed-receipt",
         ));

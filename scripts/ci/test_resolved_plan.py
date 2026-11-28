@@ -479,8 +479,19 @@ class SuiteOwnershipCorpusTests(PlannerFixture):
         )
 
     def test_every_declared_companion_is_registered_to_its_declarer(self) -> None:
+        # A maintenance registration is compiled into the planner rather than
+        # listed in the JSON table; the planner attaching it, with its
+        # `maintenance` record, to the declarer's own cells is its registration.
+        attached: dict[str, set[str]] = {}
+        for cell in self.plan(force_all=True)["cells"]:
+            for companion in cell.get("companions", []):
+                if "maintenance" in companion:
+                    attached.setdefault(companion["name"], set()).add(cell["package"])
         for package, suites in sorted(declared_companions().items()):
             for suite in suites:
+                if suite not in SUITE_REGISTRY and suite in attached:
+                    self.assertEqual({package}, attached[suite], f"maintenance suite '{suite}' attaches elsewhere")
+                    continue
                 entry = SUITE_REGISTRY.get(suite, {})
                 self.assertEqual(
                     package,
@@ -2347,6 +2358,8 @@ class CellContractTests(PlannerFixture):
         self.assertEqual(cell["build"], published["build_key"])
         self.assertTrue(published["build_artifact"])
         self.assertEqual("true", published["consumes_archive"])
+        self.assertEqual("true", published["cargo_work"])
+        self.assertEqual("true", published["requires_nextest"])
 
     def test_the_result_artifact_names_are_derived_once(self) -> None:
         plan = self.workspace_plan
@@ -2524,6 +2537,81 @@ class CellContractTests(PlannerFixture):
         self.assertEqual(1, code)
         self.assert_refused("cell-contract-build", stderr, published)
 
+    # --- the Bash-only route: explicit Cargo and archive decisions ----------
+
+    def row_of(self, plan: dict, package: str, environment: str, gate: str) -> dict:
+        """The dispatch row the planner derived for one cell."""
+        for document in plan["rows"].values():
+            for name in ("test", "check", "lint", "wsl"):
+                for row in document[name]:
+                    if (row["package"], row["environment"], row["gate"]) == (package, environment, gate):
+                        return row
+        raise AssertionError(f"the plan dispatches no row {package}/{environment}/{gate}")
+
+    def assert_bash_only(self, published: dict) -> None:
+        """A row with no Cargo work: no toolchain, archive, nextest, or native library."""
+        for name in ("cargo_work", "requires_toolchain", "requires_nextest", "consumes_archive",
+                     "build_key", "build_producer", "build_artifact", "profile"):
+            self.assertEqual("", published[name], name)
+        self.assertEqual("[]", published["native_packages"])
+        self.assertEqual("[]", published["target_kinds"])
+        self.assertEqual("true", published["companions_only"])
+        self.assertEqual("true", published["maintenance"])
+        self.assertEqual('["sweep"]', published["companion_suites"])
+
+    def test_a_companion_only_test_row_names_no_cargo_work(self) -> None:
+        plan = self.plan("scripts/sweep.sh", event="push")
+        self.assertEqual([], plan["builds"])
+        for environment in ("ubuntu-latest", "macos-latest"):
+            with self.subTest(environment=environment):
+                code, published, stderr = self.run_tool(plan, self.row_of(plan, "repo-deps", environment, "L1"))
+                self.assertEqual(0, code, stderr)
+                self.assert_bash_only(published)
+
+    def test_a_companion_only_wsl2_row_needs_no_build_and_no_producer(self) -> None:
+        plan = self.plan("scripts/sweep.sh", event="push")
+        row = self.row_of(plan, "repo-deps", "wsl2-ubuntu", "L1")
+        self.assertIn(row, plan["rows"]["root"]["wsl"], "the guest's Bash row stays a WSL2 row")
+        code, published, stderr = self.run_tool(plan, row)
+        self.assertEqual(0, code, stderr)
+        self.assert_bash_only(published)
+        self.assertEqual("", published["target"], "no archive, so no producer's target")
+        self.assertEqual("status-repo-deps-L1-wsl2-ubuntu", published["status_artifact"])
+
+    def test_a_maintenance_only_lint_row_needs_no_toolchain(self) -> None:
+        plan = self.plan("scripts/sweep.sh", event="push")
+        code, published, stderr = self.run_tool(plan, self.row_of(plan, "repo-deps", "ubuntu-latest", "lint"))
+        self.assertEqual(0, code, stderr)
+        self.assert_bash_only(published)
+
+    def test_a_mixed_row_keeps_its_cargo_work_beside_the_attachment(self) -> None:
+        plan = self.plan("scripts/sweep.sh", "scripts/lib.rs", event="push")
+        code, published, stderr = self.run_tool(plan, self.row_of(plan, "repo-deps", "ubuntu-latest", "L1"))
+        self.assertEqual(0, code, stderr)
+        for name in ("cargo_work", "requires_nextest", "consumes_archive", "maintenance", "requires_toolchain"):
+            self.assertEqual("true", published[name], name)
+        self.assertEqual("", published["companions_only"])
+        self.assertTrue(published["build_key"])
+        self.assertIn("sweep", json.loads(published["companion_suites"]))
+        # The guest's half of the same change is Bash-only under its Cargo gap.
+        wsl = next(cell for cell in plan["cells"] if (cell["package"], cell["environment"], cell["gate"])
+                   == ("repo-deps", "wsl2-ubuntu", "L1"))
+        self.assertIn("cargo_gap", wsl)
+        code, published, stderr = self.run_tool(plan, self.row_of(plan, "repo-deps", "wsl2-ubuntu", "L1"))
+        self.assertEqual(0, code, stderr)
+        self.assert_bash_only(published)
+
+    def test_a_guard_only_lint_row_keeps_its_nextest_and_toolchain(self) -> None:
+        plan = self.plan("claudine/lib/src/lib.rs", event="pull_request")
+        row = self.row_of(plan, "test-toolkit", "ubuntu-latest", "lint")
+        code, published, stderr = self.run_tool(plan, row)
+        self.assertEqual(0, code, stderr)
+        self.assertEqual("true", published["companions_only"])
+        self.assertIn(ARCHIVE_GUARD_SUITE, json.loads(published["companion_suites"]))
+        self.assertEqual("true", published["cargo_work"], "the guard compiles and runs a nextest binary")
+        self.assertEqual("true", published["requires_nextest"])
+        self.assertEqual("", published["maintenance"])
+
     def test_the_contract_is_appended_and_is_byte_identical_on_a_rerun(self) -> None:
         # The tool appends to `$GITHUB_OUTPUT`, which a job may already have
         # written to. Two runs of the same row must publish the same bytes, or
@@ -2547,7 +2635,7 @@ class ArchiveGuardCorpusTests(PlannerFixture):
 
     def test_the_registered_guard_is_owned_and_declared_by_test_toolkit(self) -> None:
         # The registry's own validation of this entry is the Rust planner's
-        # (`policy::suites_the_shipped_registry_validates_against_its_own_owners`).
+        # (`policy::suites_the_shipped_registry_validates_against_the_workspace_manifests_claims`).
         entry = SUITE_REGISTRY[ARCHIVE_GUARD_SUITE]
         self.assertEqual("test-toolkit", entry["owner"])
         self.assertIn(

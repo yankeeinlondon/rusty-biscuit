@@ -57,6 +57,11 @@ pub(super) const COMPANIONS_DIRECTORY: &str = "companions";
 /// Written by the gates when they were interrupted after staging reports.
 pub(super) const INTERRUPTED_MARKER: &str = "interrupted";
 const MANIFEST: &str = "manifest.jsonl";
+/// The case listing (written before any case runs) and the case results the
+/// companion runner stages for a maintenance attachment, under
+/// `COMPANIONS_DIRECTORY/<gate>/<package>/` (`qualification::maintenance`'s
+/// `listing_path` and `results_path`).
+const MAINTENANCE_FILES: [&str; 2] = ["companions-expected.json", "companions.json"];
 /// Overrides the durable evidence root (default `<home>/.rusty-biscuit/ci-evidence`).
 pub const EVIDENCE_DIRECTORY_VARIABLE: &str = "BISCUIT_CI_EVIDENCE_DIR";
 
@@ -255,47 +260,20 @@ pub(super) fn publish_validation(
         return false;
     }
 
-    // No prior receipt is fed to record-cells: the note is a collection of
-    // observations, and `observation_notes.py` unions this run into it after
-    // fetching the remote ref itself.
-    let prior = staging.join("prior-receipt.json");
+    // No prior receipt is merged: the note is a collection of observations,
+    // and `observation_notes.py` unions this run into it after fetching the
+    // remote ref itself.
     let receipt = staging.join("receipt.json");
     let scripts = flow.session.root().join("scripts").join("ci");
     let checkout = flow.session.root().to_path_buf();
-    let base = first.base.to_string();
-    let record: Vec<OsString> = vec![
-        scripts.join("local_evidence.py").into(),
-        "record-cells".into(),
-        "--plan".into(),
-        first.raw_plan.clone().into(),
-        "--stage".into(),
-        reports.clone().into(),
-        "--base".into(),
-        base.into(),
-        "--head".into(),
-        review.head.to_string().into(),
-        "--environment".into(),
-        environment.clone().into(),
-        "--report-dir".into(),
-        report_dir.clone().into(),
-        "--prior-receipt".into(),
-        prior.clone().into(),
-    ];
-    let recorded = std::fs::write(&prior, b"")
-        .map_err(|error| HelperError::failed(format!("cannot write {}: {error}", prior.display())))
-        .and_then(|()| flow.helper(&checkout, &record))
-        .and_then(|recorded| {
-            std::fs::write(&receipt, &recorded.stdout)
-                .map(|()| recorded)
-                .map_err(|error| HelperError::failed(format!("cannot write {}: {error}", receipt.display())))
-        });
+    let recorded = record_receipt(flow, review, first, &environment, &report_dir, &reports).and_then(|bytes| {
+        std::fs::write(&receipt, &bytes)
+            .map(|()| bytes)
+            .map_err(|error| format!("cannot write {}: {error}", receipt.display()))
+    });
     let recorded = match recorded {
         Ok(recorded) => recorded,
-        Err(error) => {
-            let detail = match error {
-                HelperError::Interrupted(code) => format!("it was interrupted (exit {code})"),
-                HelperError::Failed { detail, .. } => detail,
-            };
+        Err(detail) => {
             flow.say(Diagnostic::Advisory(format!(
                 "No validation receipt for {head}: record-cells refused the staged reports. {detail}"
             )));
@@ -303,12 +281,12 @@ pub(super) fn publish_validation(
             return true;
         }
     };
-    let cells = serde_json::from_slice::<serde_json::Value>(&recorded.stdout)
+    let cells = serde_json::from_slice::<serde_json::Value>(&recorded)
         .ok()
         .and_then(|receipt| receipt.get("cells").and_then(|cells| cells.as_array()).map(Vec::len));
     if authority != Authority::Notes {
         let receipt = Receipt {
-            bytes: &recorded.stdout,
+            bytes: &recorded,
             cells,
             environment,
             report_dir,
@@ -371,6 +349,39 @@ pub(super) fn publish_validation(
     true
 }
 
+/// The version-2 receipt of the run staged under `reports`, recorded
+/// in-process by the evidence client's recorder (the one `evidence-client
+/// record-cells` runs) against HEAD's first context: its raw plan and base,
+/// this environment, and `report_dir`, which already retains the reports.
+fn record_receipt(
+    flow: &mut Flow<'_, '_>, review: &PushReview, first: &FirstContext, environment: &str, report_dir: &Path,
+    reports: &Path,
+) -> Result<Vec<u8>, String> {
+    use evidence_client::canonical::load_strict;
+    use evidence_client::git_inputs::ObjectId as Commit;
+    use evidence_client::qualification::{PLAN_SIZE_LIMIT, Plan};
+    use evidence_client::recording::staged::{ReceiptContext, ReceiptHost, host_description};
+
+    let path = &first.raw_plan;
+    let bytes = std::fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let value = load_strict(&bytes, PLAN_SIZE_LIMIT).map_err(|problem| format!("{}: {problem}", path.display()))?;
+    let plan = Plan::from_value(&value, &path.display().to_string()).map_err(|error| error.to_string())?;
+    let tree = flow.session.tree_of(review.head).map_err(|error| error.to_string())?;
+    let (base, head, tree) = (Commit(first.base.to_string()), Commit(review.head.to_string()), Commit(tree.to_string()));
+    let context = ReceiptContext {
+        plan_value: &value,
+        plan: &plan,
+        environment,
+        base: &base,
+        head: &head,
+        tree: &tree,
+        completion: "complete",
+    };
+    let (os, kernel) = host_description();
+    let host = ReceiptHost { os, kernel, report_dir: report_dir.display().to_string() };
+    flow.bucket.hook_receipt(&mut *flow.session, &context, &host, reports).map_err(|error| error.to_string())
+}
+
 /// Why the bucket path has no verified destination for this run. A
 /// pre-push run records the pushed branch's scope of this repository: a
 /// push to `main` has no scope yet, because `origin/main` cannot reach the
@@ -393,8 +404,8 @@ struct Run<'a> {
     reports: &'a Path,
 }
 
-/// A validation receipt `record-cells` wrote, with the facts publication
-/// reports.
+/// A validation receipt [`record_receipt`] wrote, with the facts
+/// publication reports.
 struct Receipt<'a> {
     bytes: &'a [u8],
     cells: Option<usize>,
@@ -491,7 +502,7 @@ fn stage_bundle(
 /// run root, so a test observation's proof cites the listing the gates ran
 /// with; `save_listings` keeps the bundle's own copy.
 fn place_listings(run_root: &Path, listings: &public_staging::PublicListings) -> Result<(), String> {
-    for (cell, bytes) in listings {
+    for (cell, bytes) in &listings.selected {
         let path = run_root.join(ProofFile::ExpectedListing.name(&cell.package, &cell.gate));
         std::fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
     }
@@ -677,10 +688,27 @@ fn withhold_reason(
     if !nonempty(&staging.join(GATE_PLAN_FILE)) {
         return Some(WithholdReason::NoLocalPlan);
     }
-    if !nonempty(&reports.join(MANIFEST)) {
+    if !nonempty(&reports.join(MANIFEST)) && !staged_maintenance_result(&reports) {
         return Some(WithholdReason::EmptyManifest);
     }
     None
+}
+
+/// Whether the gates staged a maintenance attachment's case listing or case
+/// results (`companions/<gate>/<package>/`), the whole report of a
+/// companion-only cell, which runs no nextest and stages no manifest record.
+/// A listing without results is a run that proves nothing, recorded as such.
+fn staged_maintenance_result(reports: &Path) -> bool {
+    let Ok(gates) = std::fs::read_dir(reports.join(COMPANIONS_DIRECTORY)) else {
+        return false;
+    };
+    gates.flatten().filter(|gate| gate.path().is_dir()).any(|gate| {
+        std::fs::read_dir(gate.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|package| MAINTENANCE_FILES.iter().any(|file| nonempty(&package.path().join(file))))
+    })
 }
 
 fn withhold(flow: &mut Flow<'_, '_>, reason: WithholdReason) -> bool {

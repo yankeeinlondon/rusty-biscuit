@@ -18,11 +18,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use ci_planner::PlanError;
-use ci_planner::doc::{Json, Object, compact, identity};
+use ci_planner::doc::{Json, Object, ObjectExt, compact, identity};
 use ci_planner::host::{Entry, EntryKind, Output, Tools, Workspace};
 use ci_planner::request::{ArgumentInputs, Request, Surface, parse_legacy_argv};
 use evidence_client::canonical::load_strict;
-use evidence_client::plan_contract::{PolicyDate, canonical_plan};
+use evidence_client::plan_contract::{PREDECESSOR_PLAN_SCHEMA_VERSION, PolicyDate, canonical_plan};
 
 const CASE_LIMIT: usize = 64 * 1024 * 1024;
 const BUILD_KEY_ARGV: [&str; 2] = ["{ci-build}", "key"];
@@ -165,6 +165,28 @@ fn the_retired_suite_amendment_removes_only_the_retired_suites() {
 }
 
 #[test]
+fn the_later_suite_amendment_claims_each_later_suite_once_and_strips_it_from_the_comparison() {
+    let mut metadata = load(
+        br#"{"packages":[{"name":"repo-deps","metadata":{"ci":{"tests":{"companion-suites":["test_seed.py","test_diff_scope.py"]}}}},{"name":"sniff","metadata":null}]}"#,
+    );
+    with_later_claims(&mut metadata);
+    let claims = metadata.as_object().and_then(|root| root.array_of("packages")).and_then(|packages| packages[0].as_object())
+        .and_then(|package| package.object_of("metadata")?.object_of("ci")?.object_of("tests")?.strings_of("companion-suites"))
+        .expect("the claims");
+    let claims: Vec<&str> = claims.iter().map(String::as_str).collect();
+    assert_eq!(claims.iter().filter(|claim| **claim == "test_diff_scope.py").count(), 1);
+    assert!(LATER_COMPANION_SUITES.iter().all(|suite| claims.contains(suite)), "{claims:?}");
+    assert_eq!(claims[0], "test_seed.py");
+
+    let frozen = br#"{"cells":[{"package":"repo-deps","contract":"a","companions":[{"name":"test_seed.py"}]}]}
+"#;
+    let actual = br#"{"cells":[{"package":"repo-deps","contract":"b","companions":[{"name":"test_diff_scope.py"},{"name":"test_seed.py"}]}]}
+"#;
+    let (frozen, actual) = comparable(frozen.to_vec(), actual.to_vec());
+    assert_eq!(frozen, actual);
+}
+
+#[test]
 fn a_difference_names_the_first_differing_pointer() {
     let frozen = br#"{"a":[1,{"b":"x"}],"c":true}"#;
     assert_eq!(difference(frozen, frozen, true), None);
@@ -201,7 +223,8 @@ fn replay(corpus: &Path, name: &str) {
         .map(|part| replay.unfold_path(part.as_str().expect("argv is text")))
         .collect();
     let today = PolicyDate::parse(text(&case, "policy_date")).expect("policy_date");
-    let result = parse_legacy_argv(&argv, Surface::Legacy, today, &replay).and_then(|invocation| {
+    let result = parse_legacy_argv(&argv, Surface::Legacy, today, &replay).and_then(|mut invocation| {
+        frozen_default_generation(&mut invocation.request);
         let outcome = match &invocation.request {
             Request::Select(request) => ci_planner::select(request, &replay, &replay),
             Request::Apply(request) => ci_planner::apply_carried_evidence(request),
@@ -427,6 +450,18 @@ impl Replay {
     }
 }
 
+/// The corpus was frozen while the planner's default generation was
+/// [`PREDECESSOR_PLAN_SCHEMA_VERSION`], so a selection that names none
+/// replays under that generation: the frozen plans carry no maintenance
+/// shape, so they are exactly what that generation still writes. A carried
+/// plan already fixes its own generation, and an explicit
+/// `--plan-generation` is replayed as given.
+fn frozen_default_generation(request: &mut Request) {
+    if let Request::Select(request) = request {
+        request.plan_generation.get_or_insert(PREDECESSOR_PLAN_SCHEMA_VERSION);
+    }
+}
+
 /// Appended to every frozen `release-plz.toml`. The corpus was frozen before
 /// `ci-planner-cli` joined the release allowlist, and the planner requires
 /// the enabled set to equal the current allowlist exactly, so without it every
@@ -442,13 +477,60 @@ const RELEASE_ALLOWLIST_AMENDMENT: &str = "\n[[package]]\nname = \"ci-planner-cl
 /// other byte of a case is still compared.
 const RETIRED_COMPANION_SUITES: [&str; 2] = ["test_affected_scope.py", "test_build_key.py"];
 
+/// `repo-deps` companions registered after the earliest case was frozen.
+/// Planning refuses a snapshot whose present owner leaves a registered
+/// companion unclaimed, so the replay claims each one the frozen metadata
+/// lacks, explicitly, and strips them from the plan and stdout it compares,
+/// as it strips the retired suites. A newly registered `repo-deps` companion
+/// joins this list.
+const LATER_COMPANION_SUITES: [&str; 11] = [
+    "test_artifact_binding.py",
+    "test_artifact_dirs.py",
+    "test_ci_planner_launcher.py",
+    "test_companion_suites.py",
+    "test_diff_scope.py",
+    "test_evidence_cutover.py",
+    "test_evidence_retirement.py",
+    "test_permission_scope.py",
+    "test_post_merge_report.py",
+    "test_release_path.py",
+    "test_setup_ci_planner.py",
+];
+
 fn is_retired_suite(value: &Json) -> bool {
     let name = match value {
         Json::String(_) => value.as_str(),
         Json::Object(object) => object.get("name").and_then(Json::as_str),
         _ => None,
     };
-    name.is_some_and(|name| RETIRED_COMPANION_SUITES.contains(&name))
+    name.is_some_and(|name| RETIRED_COMPANION_SUITES.contains(&name) || LATER_COMPANION_SUITES.contains(&name))
+}
+
+/// The frozen `cargo metadata` with `repo-deps` claiming every
+/// [`LATER_COMPANION_SUITES`] entry it does not already claim.
+fn with_later_claims(metadata: &mut Json) {
+    let packages = metadata.as_object_mut().and_then(|root| root.get_mut("packages")).and_then(Json::as_array_mut);
+    for package in packages.into_iter().flatten() {
+        let Some(package) = package.as_object_mut() else { continue };
+        if package.get("name").and_then(Json::as_str) != Some("repo-deps") {
+            continue;
+        }
+        let claims = package
+            .get_mut("metadata")
+            .and_then(Json::as_object_mut)
+            .and_then(|metadata| metadata.get_mut("ci"))
+            .and_then(Json::as_object_mut)
+            .and_then(|ci| ci.get_mut("tests"))
+            .and_then(Json::as_object_mut)
+            .and_then(|tests| tests.get_mut("companion-suites"))
+            .and_then(Json::as_array_mut)
+            .expect("the frozen repo-deps metadata declares companion-suites");
+        for suite in LATER_COMPANION_SUITES {
+            if !claims.iter().any(|claim| claim.as_str() == Some(suite)) {
+                claims.push(Json::from(suite));
+            }
+        }
+    }
 }
 
 /// `value` with every retired suite (a name, or a record carrying that name)
@@ -462,6 +544,15 @@ fn without_retired_suites(value: &mut Json) {
         Json::Object(object) => object.iter_mut().for_each(|(_, member)| without_retired_suites(member)),
         _ => {}
     }
+}
+
+/// Every case was recorded before any compiled maintenance registration
+/// existed, so its checkout held no registration record; the reference never
+/// stat'ed one because it had none to ask about. The planner asks whether a
+/// snapshot carries each record before judging that registration's
+/// ownership, and for a frozen case the answer is `Missing`.
+fn predates_registration(path: &str) -> Option<EntryKind> {
+    ci_planner::maintenance::SUITES.iter().any(|suite| suite.record_path == path).then_some(EntryKind::Missing)
 }
 
 /// The frozen manifest text with each retired suite's list line removed.
@@ -509,9 +600,19 @@ fn amended(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// `frozen` and `actual`, both amended when the frozen one names a retired
-/// suite, and both unchanged otherwise.
+/// suite or the actual one a later suite, and both unchanged otherwise.
 fn comparable(frozen: Vec<u8>, actual: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
-    if names_retired_suite(&frozen) { (amended(&frozen), amended(&actual)) } else { (frozen, actual) }
+    if names_retired_suite(&frozen) || names_later_suite(&actual) {
+        (amended(&frozen), amended(&actual))
+    } else {
+        (frozen, actual)
+    }
+}
+
+/// Whether a document the planner wrote names a [`LATER_COMPANION_SUITES`]
+/// entry.
+fn names_later_suite(actual: &[u8]) -> bool {
+    LATER_COMPANION_SUITES.iter().any(|suite| actual.windows(suite.len()).any(|window| window == suite.as_bytes()))
 }
 
 impl Workspace for Replay {
@@ -573,7 +674,7 @@ impl Workspace for Replay {
     }
 
     fn kind(&self, path: &str) -> ci_planner::error::Result<EntryKind> {
-        Ok(self.known_kind(path).unwrap_or_else(|| {
+        Ok(self.known_kind(path).or_else(|| predates_registration(path)).unwrap_or_else(|| {
             self.note(format!("unrecorded stat: {path}"));
             EntryKind::Missing
         }))
@@ -593,6 +694,7 @@ impl Tools for Replay {
         if output.status == 0 {
             let mut metadata = load(&output.stdout);
             without_retired_suites(&mut metadata);
+            with_later_claims(&mut metadata);
             output.stdout = compact(&metadata).into_bytes();
         }
         Ok(output)

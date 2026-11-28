@@ -32,7 +32,7 @@ pub use package::{
     just_sources, load_sidecars, missing_tier_sidecars, package_ci_policy, validate_archive_includes, validate_native_map,
     validate_package_ci, validate_sidecars, validate_source_inputs,
 };
-pub use suites::{companion_counts_problems, validate_suite_registry};
+pub use suites::{companion_counts_problems, ownership_problems, validate_suite_registry};
 pub use toolchain::{lockfile_digest, package_area, release_eligible_packages, rust_channel};
 
 use evidence_client::plan_contract::PolicyDate;
@@ -152,7 +152,9 @@ pub fn producer_of(environments: &[Object], execution: &str) -> Result<String> {
 /// lint gate only through its `lint_recipe`. Each record carries `name`,
 /// `recipe` (the command for this gate), `environment`, and `counts`; with
 /// no counts strategy it carries `counts_reason`, otherwise `counts_args`. A
-/// lint half never expects counts: a linter has no test cardinality.
+/// lint half never expects counts: a linter has no test cardinality. A
+/// maintenance suite attaches to each gate and environment it registers, with
+/// [`crate::maintenance::companion_record`]'s shape.
 pub fn companion_records(names: &[String], environment: &str, gate: &str) -> Vec<Object> {
     let command_field = if gate == "lint" { "lint_recipe" } else { "recipe" };
     let unique: std::collections::BTreeSet<&str> = names.iter().map(String::as_str).collect();
@@ -162,6 +164,14 @@ pub fn companion_records(names: &[String], environment: &str, gate: &str) -> Vec
         let Some(entry) = registry.get(name).and_then(Json::as_object) else {
             continue;
         };
+        if entry.str_of("kind") == Some(crate::maintenance::MAINTENANCE_KIND) {
+            if let Some(record) =
+                crate::maintenance::suite(name).and_then(|suite| crate::maintenance::companion_record(suite, environment, gate))
+            {
+                records.push(record);
+            }
+            continue;
+        }
         if entry.str_of("kind") != Some("companion") || entry.str_of("environment") != Some(environment) {
             continue;
         }

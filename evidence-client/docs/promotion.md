@@ -133,8 +133,11 @@ requested cell `missing`. The next promotion starts after it.
 
 For each requested cell, promotion computes the same input keys a reader at
 *H* would probe (`qualification::input_descriptors`): the gate-input
-identity when the plan declares the package's inputs, and the exact tree. A
-narrowed key is probed in all four environments, as a reader probes it.
+identity when the plan declares the package's inputs (for a cell carrying a
+registered maintenance check, its maintenance identity over the check's
+declared inputs instead; see [qualification.md](qualification.md)), and the
+exact tree. A narrowed key is probed in all four environments, as a reader
+probes it.
 
 Each key is read in every covered same-repository pull request's
 `prs/<number>/` and in its source branch's `branches/<digest>/`. The branch
@@ -155,7 +158,7 @@ with *H*'s plan:
 
 | Key | Compared | Outcome |
 | --- | --- | --- |
-| gate-input identity | identity recomputed at the group's head | `promoted`, `inputs-differ`, or `inputs-unproved` (a Git object is missing) |
+| gate-input identity | the same identity (closure or maintenance) recomputed at the group's head | `promoted`, `inputs-differ`, or `inputs-unproved` (a Git object is missing) |
 | `tree-<tree>`, narrowed | the group's tree | `promoted` or `inputs-differ` |
 
 Only `promoted` groups are copied. A record whose producer's key no longer
@@ -171,6 +174,10 @@ P1 (alpha v2) ──squash──> M1 (alpha v2)    identity equal: promoted
 P3 (alpha v1, beta v3) ──rebase──> M3 (alpha v2, beta v3)
                                            beta promoted, alpha missing
 ```
+
+A maintenance result promotes the same way: a sweep check whose declared
+inputs are equal at the pull request's head and at *H* is promoted under its
+maintenance identity even when the two trees differ.
 
 Promoted groups keep their original collection ID, head, tree, observations,
 and retry links byte for byte. Promotion never writes an observation, so it

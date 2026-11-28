@@ -8,6 +8,8 @@
 //! changed after `begin` no longer has that identity and is refused. Field
 //! rules are in `evidence-client/docs/recording.md#the-session-document`.
 
+use std::collections::BTreeMap;
+
 use crate::canonical::{Json, Object, Problem, canonical, child_pointer, load_strict};
 use crate::contracts::{
     CONTROL_DOCUMENT_LIMIT, CheckOutcome, CheckoutChecks, DocumentError, ENVIRONMENTS, ExecutionMode,
@@ -63,7 +65,7 @@ pub enum SmokeCode {
     SharedCheckout,
     /// A checkout claimed as a private snapshot is not a linked worktree.
     IsolationUnavailable,
-    /// The filter is not exactly the planner-narrowed filter of every cell.
+    /// A cell's filter is not exactly its planner-narrowed filter.
     FilterMismatch,
     /// Cargo feature arguments other than the plan's.
     FeatureOverride,
@@ -130,7 +132,9 @@ pub struct SessionDocument {
     /// Every selected cell; all of one environment.
     pub cells: Vec<CellKey>,
     pub mode: ExecutionMode,
-    pub filter: Option<String>,
+    /// The test filter each selected cell's run applied, by cell; a cell
+    /// absent from it ran its whole tier. Every key is one of `cells`.
+    pub filters: BTreeMap<CellKey, String>,
     /// Cargo feature arguments overriding the plan's (`""` is the default
     /// features); absent when the plan's are used.
     pub features: Option<String>,
@@ -174,8 +178,23 @@ fn boolean(value: &Json, pointer: &str) -> Result<bool, Vec<Problem>> {
 }
 
 impl SessionDocument {
+    /// The test filter `cell`'s run applied; `None` for its whole tier.
+    pub fn filter(&self, cell: &CellKey) -> Option<&str> {
+        self.filters.get(cell).map(String::as_str)
+    }
+
+    /// The one filter every cell ran, when they share one. Such a session
+    /// is written in the top-level form, byte for byte what every earlier
+    /// writer wrote, so a single-cell producer's session (hosted, rig) and
+    /// a pinned reader of it are unaffected by per-cell selections.
+    fn shared_filter(&self) -> Option<&str> {
+        let first = self.filter(self.cells.first()?)?;
+        self.cells.iter().all(|cell| self.filter(cell) == Some(first)).then_some(first)
+    }
+
     /// Canonical text; its SHA-256 is the session identity.
     pub fn to_canonical(&self) -> String {
+        let shared = self.shared_filter();
         let mut cells = Vec::new();
         for cell in &self.cells {
             let mut object = Object::new();
@@ -183,6 +202,11 @@ impl SessionDocument {
                 .insert("package", Json::string(&cell.package))
                 .insert("environment", Json::string(&cell.environment))
                 .insert("gate", Json::string(&cell.gate));
+            if shared.is_none()
+                && let Some(filter) = self.filter(cell)
+            {
+                object.insert("filter", Json::string(filter));
+            }
             cells.push(Json::Object(object));
         }
         let mut before = Object::new();
@@ -218,7 +242,7 @@ impl SessionDocument {
             .insert("before", before)
             .insert("host", host)
             .insert("smoke", Json::Array(smoke));
-        if let Some(filter) = &self.filter {
+        if let Some(filter) = shared {
             object.insert("filter", Json::string(filter));
         }
         if let Some(features) = &self.features {
@@ -271,8 +295,8 @@ impl SessionDocument {
         if self.cells.iter().any(|cell| cell.environment != self.cells[0].environment) {
             push("cells", "must all be of one environment");
         }
-        if self.filter.as_deref() == Some("") {
-            push("filter", "must be a non-empty string");
+        if self.filters.keys().any(|cell| !self.cells.contains(cell)) {
+            push("cells", "must hold every cell a filter names");
         }
         if self.host.wsl2 && self.host.os != "linux" {
             push("host", "is WSL2 only on linux");
@@ -284,12 +308,15 @@ impl SessionDocument {
     }
 }
 
-fn read_cell(value: &Json, pointer: &str) -> Result<CellKey, Vec<Problem>> {
+/// A selected cell and its own filter, present only when the cells' filters
+/// differ.
+fn read_cell(value: &Json, pointer: &str) -> Result<(CellKey, Option<String>), Vec<Problem>> {
     nested(value, pointer, "cell", |fields| {
         let package = fields.required("package", string);
         let environment = fields.required("environment", one_of(ENVIRONMENTS));
         let gate = fields.required("gate", one_of(GATES));
-        Some(CellKey { package: package?, environment: environment?, gate: gate? })
+        let filter = fields.optional("filter", string);
+        Some((CellKey { package: package?, environment: environment?, gate: gate? }, filter?))
     })
 }
 
@@ -346,13 +373,30 @@ fn read_body(fields: &mut Fields<'_>) -> Option<SessionDocument> {
     let before = fields.required("before", read_checks);
     let host = fields.required("host", read_host);
     let smoke = fields.required("smoke", |value, pointer| array(value, pointer, read_smoke));
+    let selected: Vec<(CellKey, Option<String>)> = cells?;
+    let filter: Option<String> = filter?;
+    let per_cell = selected.iter().any(|(_, own)| own.is_some());
+    if per_cell && (filter.is_some() || selected.iter().all(|(_, own)| own == &selected[0].1)) {
+        // One form per selection: a shared filter is only ever top level,
+        // so a session has exactly one canonical spelling.
+        fields.problem(
+            "cells",
+            "invalid-field",
+            "must carry a per-cell filter only when the cells' filters differ, and never beside a top-level filter",
+        );
+        return None;
+    }
+    let filters = selected
+        .iter()
+        .filter_map(|(cell, own)| own.clone().or_else(|| filter.clone()).map(|filter| (cell.clone(), filter)))
+        .collect();
     Some(SessionDocument {
         plan_sha256: plan_sha256?,
         head: head?,
         tree: tree?,
-        cells: cells?,
+        cells: selected.into_iter().map(|(cell, _)| cell).collect(),
         mode: if mode? == "archive" { ExecutionMode::Archive } else { ExecutionMode::Native },
-        filter: filter?,
+        filters,
         features: features?,
         predecessors: predecessors?,
         isolation: match isolation?.as_str() {

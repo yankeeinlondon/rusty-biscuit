@@ -383,7 +383,9 @@ fn kache_has_a_single_version_floor() {
         ".github/kache-min-version must hold the single minimum kache version"
     );
 
-    let justfile = read("justfile");
+    let justfile = fs::read_to_string(repo_root().join("justfile"))
+        .expect("read the root justfile")
+        .replace("\r\n", "\n");
     assert!(
         justfile.contains(".github/kache-min-version"),
         "root justfile must read KACHE_MIN_VERSION from the single authority file"
@@ -399,10 +401,10 @@ fn kache_has_a_single_version_floor() {
 }
 
 /// The root justfile plus every file it `import`s — the full recipe surface a
-/// recipe could activate from.
-fn justfile_corpus() -> Vec<String> {
-    let root = read("justfile");
-    let mut corpus = vec![root.clone()];
+/// recipe could activate from. The caller reads the root text, so the CI
+/// test-input index attributes that read to the calling test.
+fn justfile_corpus(root: &str) -> Vec<String> {
+    let mut corpus = vec![root.to_owned()];
     for line in root.lines() {
         if let Some(rest) = line.strip_prefix("import \"")
             && let Some(path) = rest.strip_suffix('"')
@@ -428,7 +430,9 @@ fn justfile_corpus() -> Vec<String> {
 /// builds this fix exists to prevent.
 #[test]
 fn init_owns_the_kache_host_setup_through_the_ensure_step() {
-    let justfile = read("justfile");
+    let justfile = fs::read_to_string(repo_root().join("justfile"))
+        .expect("read the root justfile")
+        .replace("\r\n", "\n");
     assert!(
         justfile.contains("    just _ensure-kache\n"),
         "`just init` must run the `_ensure-kache` step"
@@ -444,7 +448,7 @@ fn init_owns_the_kache_host_setup_through_the_ensure_step() {
 
     // No recipe — in the root justfile or any file it imports — may activate
     // kache by hand.
-    for source in justfile_corpus() {
+    for source in justfile_corpus(&justfile) {
         for line in source.lines() {
             let cmd = line.trim_start();
             assert!(
@@ -1043,7 +1047,9 @@ fn packages_declaring_native_deps_are_provisioned_from_the_closure() {
         !repo_root().join(".github/actions/install-native").exists(),
         "the install-native composite must stay retired; `just _ensure-native-libs` is the one installer"
     );
-    let justfile = read("justfile");
+    let justfile = fs::read_to_string(repo_root().join("justfile"))
+        .expect("read the root justfile")
+        .replace("\r\n", "\n");
     assert!(
         justfile.contains("_ensure-native-libs"),
         "the native-libs recipe must exist"
@@ -4587,13 +4593,24 @@ fn junit_uploads_carry_the_whole_staging_directory_and_its_manifest() {
         );
     }
     let package_ci = workflow("_package-ci.yml");
-    // One native test job over all three tiers, so one upload — and it
+    // One native test job over all three tiers, so one test upload — and it
     // publishes the whole staging directory, `manifest.jsonl` and this cell's
-    // `expected-<gate>.json` included.
+    // `expected-<gate>.json` included. The lint job's one upload of the same
+    // root carries a maintenance syntax check's staged result, and only then.
     assert_eq!(
         package_ci.matches("path: target/nextest/ci-reports").count(),
-        1,
-        "the native test upload must publish the whole staging directory"
+        2,
+        "the native test upload, and the lint job's staged maintenance upload, \
+         each publish the whole staging directory"
+    );
+    let lint_upload = steps(&job_block("_package-ci.yml", "  lint:"))
+        .into_iter()
+        .find(|step| step.contains("path: target/nextest/ci-reports"))
+        .expect("the lint job uploads its staged maintenance results");
+    assert!(
+        lint_upload.contains("steps.cell.outputs.maintenance == 'true'")
+            && lint_upload.contains("name: ${{ steps.cell.outputs.junit_artifact }}"),
+        "the lint upload runs only for a maintenance attachment, under the cell's JUnit name"
     );
     assert!(
         package_ci.contains("--artifacts target/nextest/ci-reports"),
@@ -5566,7 +5583,9 @@ fn the_bootstrap_report_names_cancellation_instead_of_denying_a_failure() {
 
 #[test]
 fn just_commit_is_deterministic_under_ci() {
-    let justfile = read("justfile");
+    let justfile = fs::read_to_string(repo_root().join("justfile"))
+        .expect("read the root justfile")
+        .replace("\r\n", "\n");
     let recipe: String = justfile
         .lines()
         .skip_while(|line| !line.starts_with("commit *args="))
@@ -7223,8 +7242,15 @@ fn every_tool_guard_declaration_is_set_by_the_job_that_enforces_it() {
         let step = step_containing(&job, &format!("scripts/ci/{suite}"));
         for tool in *tools {
             let variable = format!("BISCUIT_REQUIRE_{tool}");
+            // Cargo is declared exactly where the row ran Cargo work: a
+            // Bash-only companion row provisions no Cargo, so declaring it
+            // present there would be the false declaration this guards.
+            let conditional = *tool == "CARGO"
+                && step.contains(&format!(
+                    "{variable}: ${{{{ steps.cell.outputs.cargo_work == 'true' && '1' || '' }}}}"
+                ));
             assert!(
-                step.contains(&format!("{variable}: \"1\"")),
+                step.contains(&format!("{variable}: \"1\"")) || conditional,
                 "{file}'s `{}` job runs {suite} and provisions {tool}, so that step \
                  must set {variable} — without it the guard skips and reports a green \
                  cell that verified nothing",
@@ -7363,6 +7389,26 @@ fn the_wsl_leg_provisions_jq_and_forwards_the_slow_test_contract() {
         2,
         wsl.matches("export BISCUIT_L1_INCLUDE_SLOW=").count(),
         "the listing and the gate must select from one slow-test contract"
+    );
+}
+
+#[test]
+fn the_wsl_guest_runs_and_lists_the_narrowing_its_capture_records() {
+    let steps = steps(&job_block("_wsl-ci.yml", "  wsl:"));
+    let narrow = "export BISCUIT_TEST_NARROW='${{ steps.cell.outputs.test_filter }}'";
+    for name in ["List this cell's expected tests", "Run Level 1 tests from the archive"] {
+        let step = step_named(&steps, name).unwrap_or_else(|| panic!("_wsl-ci.yml must define `{name}`"));
+        assert!(
+            step_script(step).contains(narrow),
+            "`{name}` must apply the cell's planned narrowing: the capture records it as the \
+             run's selection, so a guest run of the whole tier would prove a selection it never ran"
+        );
+    }
+    let capture = step_named(&steps, "Begin this cell's attempt capture in the guest")
+        .expect("_wsl-ci.yml must begin its attempt capture in a named step");
+    assert!(
+        step_env(capture).contains(&("TEST_FILTER".to_owned(), "${{ steps.cell.outputs.test_filter }}".to_owned())),
+        "the capture's `--filter` must come from the same planned output the guest runs"
     );
 }
 
@@ -13087,7 +13133,9 @@ fn distribution_tools_are_pinned_by_version_and_digest() {
 /// CI, in a temporary environment holding exactly the pinned requirements.
 #[test]
 fn distribution_suites_run_through_the_registered_companion_recipe() {
-    let root_justfile = read("justfile");
+    let root_justfile = fs::read_to_string(repo_root().join("justfile"))
+        .expect("read the root justfile")
+        .replace("\r\n", "\n");
     assert!(root_justfile.contains("\nimport \"./just/distribution.just\"\n"), "the root justfile imports the distribution recipes");
     let recipes = read("just/distribution.just");
     let test_recipe = recipes.split_once("\ndistribution-test ").expect("distribution-test is defined").1;
@@ -14167,7 +14215,7 @@ fn the_scope_job_decides_activation_once_before_planning() {
     );
 }
 
-/// Generation 11 reaches every planner command (context, resolve, and the
+/// Generation 13 reaches every planner command (context, resolve, and the
 /// overlay) only through the activation output; otherwise no flag is passed
 /// at all.
 #[test]
@@ -14181,7 +14229,7 @@ fn the_plan_generation_reaches_every_scope_tool_only_through_activation() {
         "the flag is spelled once, in the activation-guarded assignment:\n{calculate}"
     );
     assert!(calculate.contains(
-        "if [[ \"${PLAN_GENERATION:-}\" == \"11\" ]]; then\n            generation_args=(--plan-generation \"$PLAN_GENERATION\")\n          fi"
+        "if [[ \"${PLAN_GENERATION:-}\" == \"13\" ]]; then\n            generation_args=(--plan-generation \"$PLAN_GENERATION\")\n          fi"
     ));
     for reader in [
         r#"request_args=("${context_args[@]}" --repo "$GITHUB_WORKSPACE" "${release_args[@]}" "${generation_args[@]}""#,
@@ -14223,7 +14271,7 @@ fn the_promotion_plan_takes_its_generation_from_the_activation() {
     assert!(promotion.contains("PLAN_GENERATION: ${{ steps.activation.outputs.plan_generation }}"));
     assert_eq!(1, promotion.matches("--plan-generation").count(), "{promotion}");
     assert!(promotion.contains(
-        "if [[ \"${PLAN_GENERATION:-}\" == \"11\" ]]; then\n            generation_args=(--plan-generation \"$PLAN_GENERATION\")\n          fi"
+        "if [[ \"${PLAN_GENERATION:-}\" == \"13\" ]]; then\n            generation_args=(--plan-generation \"$PLAN_GENERATION\")\n          fi"
     ));
     assert!(promotion.contains(r#""$BISCUIT_CI_PLANNER" select --all --resolved-plan "${generation_args[@]}""#));
     assert!(!promotion.contains("affected_scope.py"), "the promotion plan comes from the pinned planner");
@@ -14247,7 +14295,7 @@ fn refused_evidence_credit_runs_no_verifier() {
     assert!(calculate.contains("EVIDENCE_CREDIT: ${{ steps.activation.outputs.evidence_credit }}"));
 }
 
-/// The advisory rides on the r2 verification of a generation 11 plan, is
+/// The advisory rides on the r2 verification of a generation 13 plan, is
 /// uploaded by its own best-effort step, and the overlay takes the client's
 /// whole decision, which the planner binds to the selection, never a raw
 /// accepted list.
@@ -14256,7 +14304,7 @@ fn the_evidence_advisory_is_a_separate_best_effort_upload() {
     let (scope, _, plan) = scope_steps();
     let calculate = executable_lines(&scope[plan]);
     assert!(calculate.contains(
-        "if jq -e '.schema_version == 11' resolved-plan.json >/dev/null 2>&1; then\n                advisory_args=(--advisory evidence-advisory.json)"
+        "if jq -e '.schema_version == 13' resolved-plan.json >/dev/null 2>&1; then\n                advisory_args=(--advisory evidence-advisory.json)"
     ));
     assert!(
         calculate.contains("--verification evidence-decision.json --scope \"$scope_label\")")
@@ -15575,7 +15623,7 @@ fn the_python_planner_and_its_helpers_are_retired() {
             }
         }
     }
-    let mut recipes = vec![read("justfile")];
+    let mut recipes = vec![fs::read_to_string(repo_root().join("justfile")).expect("read the root justfile")];
     for entry in fs::read_dir(root.join("just")).expect("read just/") {
         let path = entry.expect("just/ entry").path();
         if path.extension().is_some_and(|extension| extension == "just") {
@@ -15726,4 +15774,272 @@ fn the_scope_job_hands_over_its_pristine_selection_only_on_push() {
         let uploads = executable_lines(&workflow(&file)).matches("name: ci-pristine-selection-").count();
         assert_eq!(uploads, usize::from(file == "ci.yml"), "{file}: the scope job is the one uploader");
     }
+}
+
+// ---------------------------------------------------------------------------
+// The Bash-only route: a companion-only row (`cargo_work` empty) runs its
+// registered maintenance check with no Cargo work at all, and a mixed row runs
+// both components before one completion verdict.
+// ---------------------------------------------------------------------------
+
+const CARGO_WORK: &str = "steps.cell.outputs.cargo_work == 'true'";
+const CONSUMES_ARCHIVE: &str = "steps.cell.outputs.consumes_archive == 'true'";
+const REQUIRES_NEXTEST: &str = "steps.cell.outputs.requires_nextest == 'true'";
+
+/// The named step of `all`, or a panic naming the job it is missing from.
+fn required_step<'a>(all: &'a [String], context: &str, name: &str) -> &'a String {
+    step_named(all, name).unwrap_or_else(|| panic!("{context} must define `{name}`"))
+}
+
+/// Each `(step, gate)` pair: the step runs only under that projected output.
+#[track_caller]
+fn assert_gated(all: &[String], context: &str, gated: &[(&str, &str)]) {
+    for (name, gate) in gated {
+        let condition = step_condition(required_step(all, context, name));
+        assert!(
+            condition.contains(gate),
+            "{context}: `{name}` must run only where the contract says `{gate}`, found `if: {condition}`"
+        );
+    }
+}
+
+#[test]
+fn a_bash_only_test_row_skips_every_cargo_step() {
+    let all = steps(&job_block("_package-ci.yml", "  test:"));
+    let context = "_package-ci.yml test";
+    assert_gated(
+        &all,
+        context,
+        &[
+            ("Set up the pinned Rust toolchain", "steps.cell.outputs.requires_toolchain == 'true'"),
+            ("Install native prerequisites", CARGO_WORK),
+            ("Install cargo-nextest", REQUIRES_NEXTEST),
+            ("Download this cell's build status", CONSUMES_ARCHIVE),
+            ("Check this cell's build status", CONSUMES_ARCHIVE),
+            ("Mark the build transfer start", CONSUMES_ARCHIVE),
+            ("Download this cell's build", CONSUMES_ARCHIVE),
+            ("Verify this cell's build", CONSUMES_ARCHIVE),
+            ("Provision the verified build sidecars", CONSUMES_ARCHIVE),
+            ("List this cell's expected tests", CARGO_WORK),
+            ("Run planned tests", CARGO_WORK),
+        ],
+    );
+    // What a Bash-only row still runs: checkout, the plan, its contract, and
+    // the companion runner, none of them gated on Cargo work.
+    for name in [
+        "Download the resolved execution plan",
+        "Resolve this cell's execution contract",
+        "Run companion test suites",
+    ] {
+        let condition = step_condition(required_step(&all, context, name));
+        assert!(
+            !condition.contains("cargo_work"),
+            "{context}: `{name}` serves both routes: `if: {condition}`"
+        );
+    }
+    let companion = required_step(&all, context, "Run companion test suites");
+    assert!(
+        companion.contains("BISCUIT_REQUIRE_CARGO: ${{ steps.cell.outputs.cargo_work == 'true' && '1' || '' }}"),
+        "a Bash-only row provisions no Cargo, so it must not declare one present"
+    );
+}
+
+#[test]
+fn a_bash_only_lint_row_installs_no_rust_toolchain_and_a_guard_row_keeps_nextest() {
+    let all = steps(&job_block("_package-ci.yml", "  lint:"));
+    let context = "_package-ci.yml lint";
+    assert_gated(
+        &all,
+        context,
+        &[
+            ("Install native prerequisites", CARGO_WORK),
+            ("Set up the pinned Rust toolchain", CARGO_WORK),
+            ("Install cargo-nextest (archive-path guard)", REQUIRES_NEXTEST),
+            ("Lint source", "steps.cell.outputs.companions_only != 'true'"),
+        ],
+    );
+    let cache = all
+        .iter()
+        .find(|step| step.contains("uses: Swatinem/rust-cache@v2"))
+        .expect("the lint job restores its Cargo cache");
+    assert!(
+        step_condition(cache).contains(CARGO_WORK),
+        "{context}: a Bash-only row restores no Cargo cache"
+    );
+    let capture = required_step(&all, context, "Begin this cell's attempt capture");
+    assert!(
+        run_script(capture).contains(r#"if [[ "$CARGO_WORK" != true ]]; then given+=(--tools-only); fi"#),
+        "{context}: a Bash-only capture observes no compiler"
+    );
+}
+
+#[test]
+fn the_companion_runner_stages_maintenance_results_under_the_junit_root() {
+    for (header, name) in [("  test:", "Run companion test suites"), ("  lint:", "Run companion lint suites")] {
+        let all = steps(&job_block("_package-ci.yml", header));
+        let step = required_step(&all, header, name);
+        assert!(
+            step.contains("MAINTENANCE: ${{ steps.cell.outputs.maintenance }}")
+                && run_script(step).contains("stage=(--stage target/nextest/ci-reports)")
+                && run_script(step).contains(r#"${stage[@]+"${stage[@]}"}"#),
+            "{header}: a maintenance attachment stages its case results under the JUnit root"
+        );
+    }
+    // The lint job uploads that root under the cell's JUnit name, where the
+    // rollup looks for the staged result, and validates it in place.
+    let lint = steps(&job_block("_package-ci.yml", "  lint:"));
+    let upload = required_step(&lint, "lint", "Upload the staged companion reports");
+    assert!(upload.contains("name: ${{ steps.cell.outputs.junit_artifact }}"));
+    assert!(run_script(required_step(&lint, "lint", "Verify all expected results reported"))
+        .contains("--artifacts target/nextest/ci-reports"));
+
+    let wsl = steps(&job_block("_wsl-ci.yml", "  wsl:"));
+    let step = required_step(&wsl, "_wsl-ci.yml wsl", "Run companion suites in the guest");
+    let script = run_script(step);
+    assert!(step.contains("shell: wsl-bash {0}"), "the guest's companions run in the guest");
+    assert!(
+        script.contains("exec runuser -u biscuit --"),
+        "the guest's companions run as the unprivileged user, as the archive gate does"
+    );
+    assert!(
+        script.contains(r#"stage=(--stage "$guest_root/target/nextest/ci-reports")"#)
+            && script.contains("--plan '${{ env.GUEST_BUILD }}/resolved-plan.json'")
+            && script.contains("--environment wsl2-ubuntu"),
+        "the guest stages its results under the guest's JUnit root, from the admitted plan"
+    );
+    assert!(
+        step_condition(step).contains("!cancelled()") && !step_condition(step).contains("cargo_work"),
+        "the guest's companions run on both routes, whatever the archive gate did"
+    );
+    let position = |name: &str| {
+        wsl.iter()
+            .position(|step| step.starts_with(&format!("      - name: {name}\n")))
+            .unwrap_or_else(|| panic!("_wsl-ci.yml must define `{name}`"))
+    };
+    assert!(
+        position("Run Level 1 tests from the archive") < position("Run companion suites in the guest")
+            && position("Run companion suites in the guest") < position("Stage the JUnit reports for upload"),
+        "both components are staged before the reports cross back to the host"
+    );
+}
+
+#[test]
+fn both_routes_publish_status_and_completion_and_fold_each_component() {
+    for (file, header, gate) in [("_package-ci.yml", "  test:", "GATE"), ("_wsl-ci.yml", "  wsl:", "L1")] {
+        let all = steps(&job_block(file, header));
+        let context = format!("{file}{}", header.trim_end_matches(':'));
+        let status = required_step(&all, &context, "Record producer status");
+        assert_eq!(step_condition(status), "${{ always() }}", "{context}: the status records both routes");
+        let script = run_script(status);
+        assert!(
+            script.contains(&format!(r#"[ "${gate}" = "failure" ] || [ "$COMPANION" = "failure" ]"#)),
+            "{context}: a mixed row fails when either component fails"
+        );
+        assert!(
+            script.contains(r#"[ "$CARGO_WORK" != true ] && [ "$COMPANION" != "success" ]"#),
+            "{context}: a Bash-only row passes only on its companions' success"
+        );
+        for name in ["Upload producer status", "Verify all expected results reported", "Upload this cell's completion record"] {
+            let condition = step_condition(required_step(&all, &context, name));
+            assert!(
+                !condition.contains("cargo_work") && !condition.contains("consumes_archive"),
+                "{context}: `{name}` is armed for both routes: `if: {condition}`"
+            );
+        }
+        let completion = run_script(required_step(&all, &context, "Verify all expected results reported"));
+        assert!(
+            completion.contains(r#"${expected[@]+"${expected[@]}"}"#) && !completion.contains("    --expected-manifest"),
+            "{context}: the nextest listing is required exactly when the row ran Cargo work"
+        );
+        for observation in all.iter().filter(|step| step.contains("--gate-outcome \"$GATE_OUTCOME\"")) {
+            assert!(
+                observation.contains("cargo_work == 'true' &&") && observation.contains("|| steps.companion.outcome }}"),
+                "{context}: a Bash-only row's observation reports its companion step as the gate:\n{observation}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_bash_only_row_reports_its_bootstrap_apart_from_its_suites() {
+    for (file, header) in [("_package-ci.yml", "  test:"), ("_package-ci.yml", "  lint:"), ("_wsl-ci.yml", "  wsl:")] {
+        let job = job_block(file, header);
+        let all = steps(&job);
+        let mark = required_step(&all, header, "Mark the bootstrap start");
+        assert!(
+            step_condition(mark).is_empty() && mark.contains("id: bootstrap"),
+            "{file}{header}: the bootstrap clock starts on every event"
+        );
+        let status = run_script(required_step(&all, header, "Record producer status"));
+        for field in ["bootstrap_seconds", "companion_seconds"] {
+            assert!(status.contains(field), "{file}{header}: the status must report `{field}`");
+        }
+    }
+}
+
+#[test]
+fn the_wsl_leg_conditions_its_archive_setup_on_projected_need() {
+    let all = steps(&job_block("_wsl-ci.yml", "  wsl:"));
+    let context = "_wsl-ci.yml wsl";
+    assert_gated(
+        &all,
+        context,
+        &[
+            ("Download this cell's build status", CONSUMES_ARCHIVE),
+            ("Check this cell's build status", CONSUMES_ARCHIVE),
+            ("Mark the build transfer start", CONSUMES_ARCHIVE),
+            ("Download this cell's build", CONSUMES_ARCHIVE),
+            ("Read the producer's manifest", CONSUMES_ARCHIVE),
+            ("Verify the build in the guest", CONSUMES_ARCHIVE),
+            ("Census the Windows host before extraction", CONSUMES_ARCHIVE),
+            ("Census the guest before the archive is extracted", CONSUMES_ARCHIVE),
+            ("Install just and cargo-nextest in the guest", CARGO_WORK),
+            ("Install native prerequisites in the guest", CARGO_WORK),
+            ("List this cell's expected tests", CARGO_WORK),
+            ("Run Level 1 tests from the archive", CARGO_WORK),
+        ],
+    );
+    // The guest itself, the source, and the admitted plan serve both routes.
+    for name in [
+        "Resolve this cell's execution contract",
+        "Boot the guest and verify it is WSL2",
+        "Install guest packages",
+        "Create the unprivileged test user",
+        "Place the source and the build in the guest",
+    ] {
+        assert!(
+            step_condition(required_step(&all, context, name)).is_empty(),
+            "{context}: `{name}` runs on every row"
+        );
+    }
+    let place = run_script(required_step(&all, context, "Place the source and the build in the guest"));
+    assert!(
+        place.contains("if [ '${{ steps.cell.outputs.consumes_archive }}' = true ]; then")
+            && place.contains(r#"cp "$workspace/ci-resolved-plan/resolved-plan.json""#),
+        "{context}: the build is copied only when one was downloaded; the plan always is"
+    );
+    let status = run_script(required_step(&all, context, "Record producer status"));
+    assert!(
+        status.contains(r#"elif [ "$CONSUMES_ARCHIVE" = true ] && [ "$VERIFIED" != "success" ]; then"#),
+        "{context}: a row with no archive is never reported as a refused verification"
+    );
+}
+
+#[test]
+fn a_run_without_builds_still_dispatches_its_wsl_rows() {
+    let build = job_block("ci.yml", "  build:");
+    assert!(
+        build.contains("needs.scope.outputs.has_build_owners == 'true'"),
+        "a plan with no build record schedules no owner"
+    );
+    let area = job_block("ci.yml", "  area-ci:");
+    assert!(
+        area.contains("needs: [scope, preflight, build]") && area.contains("!cancelled()"),
+        "a skipped build job must not skip the area fan-out"
+    );
+    let wsl = job_block("_package-ci.yml", "  wsl2:");
+    assert!(
+        !wsl.contains("    needs:") && wsl.contains("if: ${{ inputs.wsl-rows != '[]' }}"),
+        "the WSL2 dispatch waits on nothing and runs whenever the area has WSL2 rows"
+    );
 }

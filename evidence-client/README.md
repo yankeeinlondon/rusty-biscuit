@@ -44,7 +44,7 @@ $ evidence-client compatibility
 $ evidence-client operator cutover --output json
 {"authority":"notes","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","kind":"cutover_reading","reason":"Bootstrap and migration staging","repository_id":1131837348,"schema_version":1,"source":"canonical_main"}
 $ evidence-client activation --authority notes
-{"authority":"notes","credit":true,"detail":"the evidence authority is notes, so the previous generations stay in use","envelope_version":1,"plan_generation":10,"proof_writes":"legacy","reason":"authority-notes","state":"legacy","writes":true}
+{"authority":"notes","credit":true,"detail":"the evidence authority is notes, so the previous generations stay in use","envelope_version":1,"plan_generation":12,"proof_writes":"legacy","reason":"authority-notes","state":"legacy","writes":true}
 ```
 
 On GitHub Actions, a push to `main` or a main re-check recovers hosted

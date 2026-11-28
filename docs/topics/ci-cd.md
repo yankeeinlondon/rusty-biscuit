@@ -50,7 +50,11 @@ starts or just before the gates (or whose HEAD or status cannot then be read), o
 `RUSTY_BISCUIT_PRE_PUSH_AREAS` override, replans from the working tree for wider feedback and
 publishes no validation outcomes. The committed selection submission stays independent of that validation.
 A docs-only push gates nothing unless a test reads a changed document, in which
-case it runs that test alone ([test inputs](../cicd/test-inputs.md)). Before any gate, the hook reviews every branch update
+case it runs that test alone ([test inputs](../cicd/test-inputs.md)). A push that changes only a
+registered maintenance script (for example `scripts/sweep.sh`) runs that script's Bash checks and no
+Clippy, Cargo, or nextest ([maintenance checks](#maintenance-checks-from-a-changed-script-to-proof)): the hook runs the checks planned for this host's environment, lists the
+ones planned for other environments as outstanding, and fails when a check fails or leaves no
+result. CI's own Python suites run only where a planned cell attaches them. Before any gate, the hook reviews every branch update
 the push carries, in order — each revision's COMMITTED tree (its own planner, manifests, and
 policy, in a temporary worktree unless the checkout, re-read just before the tree is chosen, is
 clean at that revision; a file kept out of `git status` with `git update-index --assume-unchanged`
@@ -283,7 +287,7 @@ A verifier or overlay that fails prints a warning with its message, and the prev
 as it was planned, with no reused cell. Under
 `r2` the preview also reads the
 [activation decision](#which-evidence-generations-a-run-uses) from canonical main, as the hook
-does: it plans generation 11 only when the decision is `active`, and when the decision is `refused`
+does: it plans generation 13 only when the decision is `active`, and when the decision is `refused`
 or cannot be read it runs no verifier and says why, for example:
 
 ```text
@@ -529,7 +533,7 @@ test cell's proof cites the public listing of the tests the gates selected,
 which the hook places beside the public reports as
 `<package>-<gate>.expected.json`; an observation left without a proof is
 printed as a `capture: unproved:` line, and earns no reuse under a
-version-11 plan. The hook stages no lint or check
+reporting-generation plan (version 13, or its predecessor 11). The hook stages no lint or check
 observation: the public inbox admits a command observation only from the
 hosted `ci.yml` workflow. A withheld or failed
 publication never blocks the push, and it never changes the gates' exit
@@ -829,11 +833,11 @@ cannot switch itself over):
 
 ```mermaid
 flowchart TD
-    A{Authority} -->|notes or paused| L["legacy: plan 10, no client launched"]
+    A{Authority} -->|notes or paused| L["legacy: plan 12, no client launched"]
     A -->|r2| D["evidence-client activation --authority r2 --pin (main's pin)"]
-    D -->|legacy| L2[plan 10, legacy capture]
-    D -->|active| G[plan 11, attempt-proof capture, advisory written]
-    D -->|refused| R[plan 10, no evidence credited, nothing new written]
+    D -->|legacy| L2[plan 12, legacy capture]
+    D -->|active| G[plan 13, attempt-proof capture, advisory written]
+    D -->|refused| R[plan 12, no evidence credited, nothing new written]
     D -->|command missing or failed, main pins a client| R2["refused (client-unavailable)"]
     D -->|command missing or failed, main pins nothing| L3["legacy (client-unavailable)"]
 ```
@@ -851,7 +855,7 @@ The step publishes these scope job outputs:
 
 | Output | Values | Used for |
 |---|---|---|
-| `plan_generation` | `10` or `11` | `11` adds `--plan-generation 11` to the planner and the evidence overlay; `10` passes no flag |
+| `plan_generation` | `12` or `13` | `13` adds `--plan-generation 13` to the planner and the evidence overlay; `12` passes no flag |
 | `evidence_proof` | `legacy` or `attempt-proof` | the `evidence-proof` input of every producer workflow |
 | `evidence_credit` | `true` or `false` | `false` runs no verifier, so every planned cell executes |
 | `evidence_writes` | `true` or `false` | the `evidence-writes` input of every producer workflow, and the refusal marker below; `false` when the decision is `refused` |
@@ -860,7 +864,7 @@ The step publishes these scope job outputs:
 The scope summary shows the decision in one row, for example:
 
 ```text
-| evidence activation | legacy (pin-not-capable), plan generation 10: canonical main's pin does not advertise … |
+| evidence activation | legacy (pin-not-capable), plan generation 12: canonical main's pin does not advertise … |
 | evidence advisory | unavailable (plan-generation-8) |
 ```
 
@@ -913,7 +917,7 @@ follows the answer the same way:
 
 | Caller | How it reads the decision | What the decision changes |
 |---|---|---|
-| `promote` job in `ci.yml` | its own **Decide the evidence generations** step (it plans before the scope job exists) | `--plan-generation 11` for the promotion plan only when active; recovery, inbox ingestion, and promotion each run only when its `evidence_writes` is `true` |
+| `promote` job in `ci.yml` | its own **Decide the evidence generations** step (it plans before the scope job exists) | `--plan-generation 13` for the promotion plan only when active; recovery, inbox ingestion, and promotion each run only when its `evidence_writes` is `true` |
 | `just ci-local --plan` | under `r2`, `evidence_client.py activation`, once per preview | the preview plan's generation; when refused or unreadable, no reuse is previewed |
 | pre-push hook (`ci-push`) | in process, with the authority, from one read of canonical main | the planner and overlay generation, version 2 records when active; when refused, nothing is verified, staged, or published, and the gates' result is unchanged |
 | `just cross-check` | `evidence_client.py activation`, once per run | the planner generation and `publish-receipt --kind rig --proof-writes`; when refused or unreadable, no leg is published |
@@ -1098,7 +1102,7 @@ hostable subset of the package's `l2_backends`: the producer requires exactly th
 verify` writes `backend-proofs.json` beside its evidence, and `completion.py` reads both from the same
 staging tree. The planner refuses, whole and before dispatch, a
 row set over 256 jobs, an area's rows over 16 KB, or all rows together over 512 KiB. These
-changes are carried by every later plan generation, including the current 10 and 11; see
+changes are carried by every later plan generation, including the current 12 and 13; see
 [schema versions](../cicd/schema-versions.md).
 
 Each job's displayed name, and which parts of it come from the row, is described under
@@ -1453,9 +1457,9 @@ of it, must produce the same plan for the same request.
 | Concern | Rule | What you see in the plan |
 | --- | --- | --- |
 | Event scheduling | Only environments the event schedules own cells. A pull request plans Linux and macOS; a push to `main` or a manual run plans all four; the `ci:all-os` label (`--all-environments`) plans all four for a pull request. An environment kept only to build archives for another owns no cells. A caller's event name is not proof that its work passed. | `environments`, `deferred_environments`, `proven_environments`, `producing_environments` |
-| Changed inputs | A changed file selects the package that owns it as source, a package whose shipped code embeds it, and, narrowed to exactly those tests, a package whose tests read it ([details](../cicd/test-inputs.md)). A manifest, the lockfile, a document, or a Just recipe is never a blanket trigger for the workspace. Files under the internal `prompts/` folders select nothing. | `packages[].selection_reason`, `change_inventory` |
+| Changed inputs | A changed file selects the package that owns it as source, a package whose shipped code embeds it, and, narrowed to exactly those tests, a package whose tests read it ([details](../cicd/test-inputs.md)). A registered maintenance script selects only its registered checks, as checks-only cells of its owner ([below](#maintenance-checks-from-a-changed-script-to-proof)). A manifest, the lockfile, a document, or a Just recipe is never a blanket trigger for the workspace. Files under the internal `prompts/` folders select nothing. | `packages[].selection_reason`, `change_inventory`, `cells[].companions_only` |
 | Dependencies | An unchanged package that depends directly on a changed one is reported by name and compiled inside the changed package's Linux `check` cell. It gets no cells and no area of its own, and that check never reuses package-only evidence. Ordinary dependencies and transitive dependents are not selected. | `reverse_dependencies`, a `check` cell's `dependents` and `reusable: false` |
-| Compile and test coverage | Declared target kinds, features, L2 backends, companion suites, and native prerequisites decide each cell's work. Every executing test cell names one build, compiled by its native producer. A passing L1 can satisfy a `check` cell on the same environment, but never the reverse. A reused cell stays in the plan with its proof. | `cells[].target_kinds`, `compile_coverage_from`, `builds`, `accepted_evidence` |
+| Compile and test coverage | Declared target kinds, features, L2 backends, companion suites, and native prerequisites decide each cell's work. Every executing test cell that runs Cargo tests names one build, compiled by its native producer; a checks-only cell names none. A passing L1 can satisfy a `check` cell on the same environment, but never the reverse. A reused cell stays in the plan with its proof. | `cells[].target_kinds`, `compile_coverage_from`, `builds`, `accepted_evidence` |
 | Post-merge coverage | Each scheduled environment is planned from the diff since its own certified anchor, or in full when it has none. A changed coverage contract selects the cell again, and a qualifying failure or conflict reopens an inherited cell. | `coverage_anchors`, `required_cells`, `inherited_cells`, `reopened_cells` |
 | Gaps and skips | A governed capability gap is its own state, never a pass. The plan snapshots the skip baseline it was evaluated against. A missing report is still missing proof, even when a skip approval names the test. | `policy_gaps`, `skip_policy` |
 | Constraints | A host's execution bans apply after evidence, to work it still owes. They are never published as shared scheduling policy. | `prohibited_cells` |
@@ -1471,6 +1475,52 @@ consumer `beta-app`, and change only `alpha/lib/src/lib.rs`:
   `proven_environments`. Windows and WSL2 run L1, and Linux appears only in
   `producing_environments` as WSL2's archive producer. No Linux `check` cell is planned, because
   Linux owns no cells on that push.
+
+#### Maintenance checks: from a changed script to proof
+
+A shell script inside a package directory is that package's source, so editing it would select the
+package's Clippy, Rust tests, and companion suites even though none of them runs the script. A
+script registered as a **maintenance script** selects its own checks instead. `scripts/sweep.sh`
+is the one registered today: its owner is `repo-deps`, its lint check is `bash -n` on
+`ubuntu-latest`, and its L1 check runs each registered fixture case in its own process on `ubuntu-latest`,
+`macos-latest`, and `wsl2-ubuntu`. How to register a script, and the exact trigger, deletion,
+result, and evidence rules, are in
+[registered maintenance scripts](../cicd/test-inputs.md#registered-maintenance-scripts).
+
+```mermaid
+flowchart TD
+    change["changed path<br/>scripts/sweep.sh"] --> reg{"exact trigger of a registration<br/>its owner claims?"}
+    reg -->|no| ordinary["ordinary ownership:<br/>the directory owner's full gates"]
+    reg -->|yes| cells["checks-only cells of the owner,<br/>one per registered environment<br/>the event schedules"]
+    cells --> runner["runner writes companions-expected.json,<br/>runs each planned case,<br/>writes companions.json"]
+    runner --> complete{"every planned case<br/>reported pass?"}
+    complete -->|no| fail["no completion record:<br/>the producer fails"]
+    complete -->|yes| record["completion record citing<br/>companions/{gate}/{package}/companions.json"]
+    record --> evidence["evidence for that environment only,<br/>bound to the checks' input files"]
+    evidence --> coverage["coverage anchor component<br/>for that environment"]
+```
+
+What the plan holds for a change to `scripts/sweep.sh` alone:
+
+| Event | Cells | Builds |
+|---|---|---|
+| pull request | `repo-deps` lint on Linux (`bash -n`), L1 on Linux and macOS (every registered case on each), all checks-only | none |
+| push to `main` | the same plus L1 on WSL2 | none |
+
+A checks-only cell (`companions_only: true`) carries no build, Clippy, nextest, or target kinds,
+so its hosted row installs no Rust toolchain. When the owner is selected for its own work, such as
+a change to `scripts/lib.rs`, it keeps its full gates and the checks are attached to the same
+cells, so each `{package, environment, gate}` is still one cell. Where the owner's Cargo tests are
+a governed capability gap (`repo-deps` on WSL2), its L1 cell there is checks-only and carries
+`cargo_gap`, so the Bash cases still run.
+
+A Bash result proves only the environment it ran in: a WSL2 run proves the WSL2 cell, and a macOS
+run never stands in for Linux. That differs from a narrowed document-reader cell, which any host's
+exact-tree run with the same filter satisfies. A checks-only result never supplies compile
+coverage. For post-merge certification, the checks are a separate coverage component of the
+owner's cell, whose digest covers the content of every file the checks are bound to, so editing
+the script reopens that component alone. If the owner's Rust coverage is not yet certified on that
+environment, its full gate is planned as well.
 
 #### Check a planner change against the frozen corpus
 
@@ -1611,7 +1661,7 @@ so no reused test result can stand in for them.
 Which owners run the guard is decided before evidence is applied. Each row in `build_owners`
 carries `fresh_output_guard: true` when the plan would compile `schematic-gen` for an environment
 that producer serves, even if every `schematic-gen` test there was then reused and its archive
-dropped. A plan that does not state its guard selection (generation 10, and the historical 7 and 8) selects every
+dropped. A plan that does not state its guard selection (generations 12 and 10, and the historical 7 and 8) selects every
 producer that serves an environment with a `schematic-gen` test cell, whatever that cell's state.
 That gives three kinds of owner:
 
@@ -1728,7 +1778,9 @@ target before the gate (`just _expected_manifest`, after provisioning, because l
 binaries); after the gate, `scripts/ci/completion.py` compares that listing with the job's reports
 as identities, not counts, and writes a completion record only when they agree. The job uploads it
 as `completion-<package>-<gate>-<environment>`, and a failed upload fails the job. Check and lint
-jobs write one too. A missing or malformed report, an absent expected test, an unexpected or
+jobs write one too. A cell carrying [maintenance checks](#maintenance-checks-from-a-changed-script-to-proof)
+is held to their case listing as well: every planned case must report `pass`, and a checks-only cell,
+which runs no nextest, is judged on that listing alone. A missing or malformed report, an absent expected test, an unexpected or
 duplicate identity, an unapproved skip, a failed companion suite, or an unproven required backend
 leaves no record.
 
@@ -2024,8 +2076,8 @@ reason, never as `0`. There is no `cicd` origin.
 #### Evidence coverage in the run report
 
 The run report also answers a second question: for every cell the plan
-*requires* on each environment, what evidence exists? Only a version 11 plan
-states those requirements, including the ones on environments this event does
+*requires* on each environment, what evidence exists? Only a reporting-generation
+plan (version 13, or its predecessor 11) states those requirements, including the ones on environments this event does
 not dispatch. The scope job's verifier types one outcome per requirement and
 writes a `ci-evidence-advisory` artifact (contract:
 [`evidence-client/docs/contracts.md`](../../evidence-client/docs/contracts.md#ci-evidence-advisory)).
@@ -2100,7 +2152,7 @@ plan after the scope job's evidence overlay rewrote it, so its bytes are not
 the ones the verifier hashed. The overlay never adds or removes a cell, so the
 exact requirement set is what ties the advisory to the plan.
 
-A version 10 plan states no requirements. With no evidence flag its report is
+A version 12 or 10 plan states no requirements. With no evidence flag its report is
 unchanged; with one, the section is a single line saying the plan states no
 reporting requirements.
 

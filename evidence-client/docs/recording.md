@@ -90,8 +90,9 @@ pending and is reported as local only, never as published; see
 ## From a staged hook run to a collection
 
 The pre-push hook does not write a collection itself. It leaves a
-**staging directory** and `evidence-client record-cells` turns that into
-one (`recording::staged`):
+**staging directory** and `staged::record_cells` turns that into one: the
+hook calls it in-process, and `evidence-client record-cells` is the same
+recorder on the command line (`recording::staged`):
 
 ```text
 <stage>/
@@ -121,11 +122,118 @@ skipped:
 3. The receipt is adapted to a version-3 collection
    (`contracts::adapt_receipt_with`) and recorded as above.
 
+Before adapting, the hook stages a **public projection** of the receipt's
+reports (`public_staging::project_hook`) and records from it, keeping the
+private originals. A Cargo cell's JUnit report and selected test listing
+are projected to their public fields. A maintenance-bearing cell's case
+results (`companions.json`) and case listing are copied unchanged, because
+they hold only the plan's case names, outcomes, durations, and identities.
+A checks-only cell has no nextest listing to project. The hook keeps the
+case listing in the pending bundle with the selected listings
+(`public_staging::save_listings`). An active client's attempt proof cites
+it; a legacy client writes no attempt proof, so the version-1 inbox
+submission names it in the manifest cell instead (see
+[inbox](inbox.md#maintenance-case-files)). A mixed cell's JUnit report
+is projected like a Cargo cell's, so its observation cites both reports, the
+way a hosted mixed observation does. When the projection fails, the hook
+prints why and records from the private reports.
+
+The projection also drops report entries that are not selected tests,
+such as the `@setup-script:exec-preflight` suite nextest writes into every
+macOS report. The private receipt still counts them, because
+`junit_counts` (and Python's `local_evidence.junit_counts`) counts every
+suite of the original report. So each projected cell's `counts`,
+`failed_tests`, and `failure_detail_truncated` are recounted from the
+public reports, with the same tally the inbox checks them against
+(`staged::PublicCounts`). A mixed cell's cases count once, read through
+its case listing:
+
+| Cell | Private receipt `counts.total` | Public `counts.total` |
+| --- | --- | --- |
+| Cargo, 82 tests plus a setup suite | 83 | 82 |
+| Mixed, 82 tests, 2 cases, a setup suite | 85 | 84 |
+| Companion-only, 2 cases | 2 | 2 (copied unchanged) |
+
+The projection fails, so the hook records from the private reports, when
+a mixed cell has no case listing, when `cargo_reports` is present but is
+not a non-empty list of report paths, and when a failing cell's public
+reports name no failing test (only its setup script failed).
+
 A rig leg (`publish-receipt --kind rig`) builds a one-cell receipt the same
 way with `staged::rig_receipt`, after the leg's captured facts (the remote
 capture's before and after sessions) have ruled out another cell, plan, or
 tree, a smoke capture (such as a filter other than the plan's narrowing of
 the cell), and a checkout that changed during the run.
+
+### Checks-only and mixed cells
+
+Some cells run registered **maintenance checks**: focused Bash cases for a
+repository script (for example the `sweep` cases for `scripts/sweep.sh`),
+attached to a companion record as `maintenance` in the plan. A
+**checks-only** L1 cell (`companions_only: true`) runs those cases and no
+Cargo build at all; a **mixed** cell runs them beside its ordinary nextest
+selection. The case runner stages its results beside the JUnit reports:
+
+```text
+<stage>/
+└── companions/L1/repo-deps/
+    ├── companions-expected.json   the planned cases, written before any case runs
+    └── companions.json            one entry per suite, written when the run ends
+```
+
+An L1 entry in `companions.json` names its `cell` and the plan record's
+`identity` (the SHA-256 of the canonical companion record exactly as the
+plan carries it), and holds `counts` and one `cases` entry per planned case:
+
+```json
+{"sweep":{"cell":"repo-deps/macos-latest/L1","identity":"9f2c…","outcome":"success",
+  "counts":{"total":14,"passed":14,"failed":0,"skipped":0,"errored":0},
+  "cases":{"space_above_floor":{"outcome":"pass","duration_s":0.41}}}}
+```
+
+The recorder (`staged::maintenance_cell`) turns those results into the
+cell's receipt entry:
+
+- **A checks-only cell has no `manifest.jsonl` record.** The recorder finds
+  it from the plan instead: every executing checks-only L1 cell of the
+  receipt's environment whose `companions-expected.json` or
+  `companions.json` is staged. A run that staged neither did not perform the
+  cell, and records nothing for it.
+- Its `report` is `companions/L1/<package>/companions.json`, its counts come
+  from the cases, and each failing case is listed in `failed_tests` as
+  `<suite>::<case>` (for example `sweep::space_malformed`).
+- **A mixed cell** keeps its manifest record and its `test_filter`. Its
+  counts, durations, and failing names are the nextest report's and the
+  cases' added together, it passes only when both halves pass, and its
+  `report` names `companions.json`. Its receipt entry also lists its JUnit
+  report in `cargo_reports` (for example `["L1/repo-deps.xml"]`). That field
+  exists only on a receipt: the adapter cites each `cargo_reports` path
+  before `report`, and leaves the field out of the observation's `cell`, so
+  the observation has the same shape a hosted mixed observation has.
+- Either kind records the cell's maintenance identity as its
+  `gate_input_identity` (see
+  [qualification](qualification.md)), never the ordinary closure identity.
+- **Missing results** (the listing was staged, `companions.json` was not)
+  leave the cell `partial` and failing: the run happened, and it proves
+  nothing.
+- **Malformed results** stop recording with an error that names the file
+  and the first bad member, and no receipt is written. Results are malformed
+  when they are not strict JSON, a planned suite is absent, `cell` or
+  `identity` is not the plan's, the case set is not exactly the planned
+  cases, a case's `outcome` is not `pass` or `fail` or its `duration_s` is
+  not a non-negative number, `counts` disagree with the case outcomes, or an
+  entry or case holds a field the runner never writes (an entry: `outcome`,
+  `duration_s`, `cell`, `identity`, `counts`, `cases`, or `reason` on lint; a
+  case: `outcome` and `duration_s`):
+
+```text
+companions/L1/repo-deps/companions.json: /sweep/cases/space_malformed is absent; the plan lists this case
+```
+
+A checks-only `lint` cell (the `bash -n` syntax check) is not a receipt
+tier; its `companions.json` entry carries no counts or cases, only the
+reason `a syntax check reports no test count`, and the cell is proved by its
+completion record like any other lint.
 
 ## Recording `lint` and `check` results
 
@@ -308,7 +416,7 @@ let session = capture::begin(&BeginRequest {
     checkout: snapshot_dir,           // absolute top level of the checkout the run reads
     isolation: Isolation::PrivateSnapshot,
     predecessors: Vec::new(),         // observation IDs this attempt retries
-    filter: None,                     // the run's test filter, if any
+    filters: BTreeMap::new(),         // each narrowed cell's test filter; absent: the whole tier
     features: None,                   // Cargo feature arguments overriding the plan's
     outputs: vec!["target".into()],   // where ignored build output is expected
     staging,                          // new, absolute, outside the checkout
@@ -318,9 +426,28 @@ for line in session.preflight() {
 }
 ```
 
+`filters` binds each cell's actual selection, so one run may hold cells
+selected differently: a narrowed reader (a cell the planner limited to the
+tests that read a changed file) beside whole-tier cells. Each cell's proof
+records its own entry, and the verifier compares it with that cell's planned
+`test_filter`. The pre-push hook copies every selected cell's `test_filter`
+from the reviewed plan, the same one `just ci-local` applies to that cell's
+run; `capture begin --filter EXPR` applies one filter to every cell it names.
+For a plan that narrows `beta`'s L1 to `test(=reads_the_fixture)`:
+
+```rust,ignore
+filters: BTreeMap::from([(beta_l1, "test(=reads_the_fixture)".to_owned())]),
+// cells: [alpha_l1, beta_l1] -> alpha's proof: the whole tier; beta's: its filter
+```
+
+Binding `alpha_l1` to that filter as well, or leaving `beta_l1` out, makes
+the run smoke with `filter-mismatch` naming that cell, and its proof states
+what ran, so the verifier refuses it with `execution-filter`.
+
 `begin` writes nothing until the request is valid. It refuses (as
 `InvalidInput`, exit 2 on the command line) a cell the plan does not hold,
-cells of more than one environment, an archive run of `lint` or `check` or
+cells of more than one environment, an empty filter or a filter for a cell it
+does not select, an archive run of `lint` or `check` or
 with a feature override, an output path that is absolute, contains `..`, or
 is `.`, a staging directory that exists or lies inside the checkout, and a
 checkout that is not a Git top level or does not hold the plan's `head`.
@@ -371,7 +498,7 @@ proves a pass.
 | `dirty-checkout` | a before check failed (the detail names the paths) |
 | `shared-checkout` | `Isolation::Shared`: matching status checks are not isolation |
 | `isolation-unavailable` | a checkout named as a private snapshot is not a linked worktree |
-| `filter-mismatch` | the filter is not exactly the planner-narrowed filter of every selected cell |
+| `filter-mismatch` | a selected cell's filter is not exactly its planner-narrowed filter (the detail names the cell) |
 | `feature-override` | feature arguments other than the plan's |
 | `native-on-archive-only` | a native run of a test cell on an archive-only environment |
 | `contract-unknown` | the plan has no execution contract for the environment |
@@ -432,7 +559,7 @@ let finished = capture::finish(&FinishRequest {
     commands,                         // CommandCapture { observation, argv, build } for lint/check
     run_root,                         // where the run's relative references resolve
     outcome: AttemptOutcome::Completed,
-    tools,                            // rust, nextest (required with a collection), others
+    tools,                            // rust, nextest (required with a Cargo collection), others
     build,                            // ActualBuild: target, profile, flags, config_sha256, linker
     archive: None,                    // Some(ArchiveProof) exactly in archive mode
     companions,                       // CompanionOutcome per companion activity and its reports
@@ -464,8 +591,19 @@ checks; its execution part the session's mode and host facts plus the
 tools, build settings, and archive verdict given to `finish`, with the
 features the run used (the override, or the plan's); its coverage the
 filter, the expected listing `{package}-{gate}.expected.json`, the
-backends the observation records, and the companion activities. A test
-observation with no expected listing in the run root gets no proof, and
+backends the observation records, and the companion activities.
+
+A checks-only L1 observation (a Bash-only maintenance cell) ran no Rust
+toolchain, so its proof is [toolchain-free](contracts.md#attempt-proofs):
+`native`, with no target, no `rust` or `nextest`, no build settings, and no
+archive, whatever `tools` and `build` were given to `finish`. Its expected
+listing is the staged case listing `companions/L1/<package>/companions-expected.json`
+instead of a nextest listing, and it needs no nextest version. A mixed
+cell's proof records its Rust build as usual. `begin` binds a checks-only
+cell natively even on an environment whose Cargo work runs only from an
+archive (WSL2), because it has no Cargo work there.
+
+A test observation with no expected listing in the run root gets no proof, and
 `finished.unproved` says so. So does every planned companion suite of a
 proved cell that the run recorded no activity of, or whose activity did not
 pass: an adapter that ran only the Rust suite (the native Windows rig leg,
@@ -481,8 +619,8 @@ any other, so they stay visible and replayable; none can prove a pass.
 `finished.reusable` is true only for a reusable session whose attempt
 completed with every after check passing and every observation proved, so
 an attempt with any `finished.unproved` line is never reported reusable. Its
-staged record carries no proof for that observation, which a version-11 plan
-leaves unproved (`execution-unproved`): a run whose listing step failed
+staged record carries no proof for that observation, which a version-11 or
+version-13 plan leaves unproved (`execution-unproved`): a run whose listing step failed
 never earns reuse, however its checkout was isolated.
 
 ### Observing the execution
@@ -578,9 +716,10 @@ strict loader: a duplicate key, trailing content, an unknown field, or
 | `kind`, `schema_version` | `capture_session` and the integer 1; another version is incompatible |
 | `plan_sha256` | SHA-256 of `plan.json` beside it |
 | `head`, `tree` | full Git object IDs |
-| `cells` | non-empty list of `{package, environment, gate}`, sorted, unique, one environment |
+| `cells` | non-empty list of `{package, environment, gate, filter?}`, sorted, unique, one environment |
 | `mode` | `native` or `archive` |
-| `filter` | optional non-empty string |
+| `filter` | optional non-empty string: the filter every selected cell ran; present only when all of them ran the same one |
+| `cells[].filter` | optional non-empty string: that cell's own filter; present only when the cells' filters differ, and never beside a top-level `filter` |
 | `features` | optional string; `""` is the default features |
 | `predecessors` | sorted, unique SHA-256 observation IDs; may be empty |
 | `isolation` | `private-snapshot`, `disposable-checkout`, or `shared` |

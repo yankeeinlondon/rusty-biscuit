@@ -25,6 +25,11 @@ pub struct InboxCell {
     /// The producer's selected listing for a hook cell. Other producers cite
     /// a listing in their original observation proof instead.
     pub expected_listing: Option<MemberRef>,
+    /// A version-1 hook cell's staged case listing, which its maintenance
+    /// case results are read against. A version-1 record has no attempt
+    /// proof to cite it, so the manifest binds it; a version-2 submission's
+    /// attempt proof cites it instead, and the member is then refused.
+    pub case_listing: Option<MemberRef>,
 }
 
 impl InboxCell {
@@ -44,7 +49,8 @@ impl InboxCell {
             })?;
             let inputs = fields.required("inputs", string)?;
             let expected_listing = fields.optional("expected_listing", MemberRef::read)?;
-            Some(Self { cell, inputs, expected_listing })
+            let case_listing = fields.optional("case_listing", MemberRef::read)?;
+            Some(Self { cell, inputs, expected_listing, case_listing })
         })
     }
 
@@ -57,6 +63,9 @@ impl InboxCell {
         value.insert("cell", cell).insert("inputs", self.inputs.as_str());
         if let Some(listing) = &self.expected_listing {
             value.insert("expected_listing", listing.to_json());
+        }
+        if let Some(listing) = &self.case_listing {
+            value.insert("case_listing", listing.to_json());
         }
         Json::Object(value)
     }
@@ -207,6 +216,12 @@ impl Document for InboxManifest {
                 None => false,
             }, &format!("{at}/inputs"), "must be an input descriptor of the tested tree or a gate-input identity");
             require(cell.expected_listing.as_ref().is_none_or(|listing| self.attachments.binary_search(listing).is_ok()), &format!("{at}/expected_listing"), "must name an exact attachment");
+            if let Some(listing) = &cell.case_listing {
+                let at = format!("{at}/case_listing");
+                require(self.attempt_proofs.is_none(), &at, "is a version-1 member; a version-2 submission's attempt proof cites the case listing");
+                require(self.attachments.binary_search(listing).is_ok(), &at, "must name an exact attachment");
+                require(cell.expected_listing.as_ref() != Some(listing), &at, "must differ from the selected listing");
+            }
         }
         require(self.selection.is_some() || !self.collections.is_empty(), "/collections", "must contain original evidence");
         require(self.collections.len().saturating_add(self.attachments.len()) < MEMBER_COUNT_LIMIT,

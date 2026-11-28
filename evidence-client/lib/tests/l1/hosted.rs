@@ -1174,7 +1174,7 @@ fn an_equal_duplicate_hosted_proof_collapses_and_a_conflicting_one_is_rejected()
     assert_eq!((observations(&collected), collected.groups[0].attempt_proofs.len()), (1, 1));
 
     let mut other = hosted_proof();
-    other.execution.tools.rust = "1.92.0".to_owned();
+    other.execution.tools.rust = Some("1.92.0".to_owned());
     let conflicting = emit_v2(Some(&other)).expect("v2");
     let collected = collect(&observing(vec![("a.json", v2), ("b.json", conflicting)]), None).expect("collected");
     assert!(collected.rejected.iter().any(|reason| reason.contains("differs from another envelope's")), "{:?}", collected.rejected);
@@ -1185,7 +1185,7 @@ fn an_equal_duplicate_hosted_proof_collapses_and_a_conflicting_one_is_rejected()
 
 use evidence_client::contracts::{
     ArchiveProof, ArchiveVerdict, CellRecord, CheckOutcome, Document as _, ExecutionMode, Isolation, OriginalContext,
-    ReferenceKind, Tools,
+    ReferenceKind, Selection, ToolVersion, Tools,
 };
 use evidence_client::hosted::{
     ATTEMPT_PROOF_FILE, CommandProofRequest, attempt_proof_artifact, HostedCapture, captured_command_proof, captured_test_proof, proof_document,
@@ -1262,7 +1262,7 @@ impl Attempt {
             checkout: temp.path().join("checkout"),
             isolation: Isolation::DisposableCheckout,
             predecessors: Vec::new(),
-            filter: None,
+            filters: Default::default(),
             features: None,
             outputs: vec!["target".into()],
             staging: temp.path().join("staging"),
@@ -1271,7 +1271,7 @@ impl Attempt {
         let capture = HostedCapture {
             staging: session.staging().to_path_buf(),
             session: session.id().to_owned(),
-            tools: Tools { rust: "rustc 1.97.1".into(), nextest: (gate == "L1").then(|| "0.9.100".into()), others: Vec::new() },
+            tools: Tools { rust: Some("rustc 1.97.1".into()), nextest: (gate == "L1").then(|| "0.9.100".into()), others: Vec::new() },
             build: ActualBuild {
                 target: "x86_64-unknown-linux-gnu".into(),
                 profile: "test".into(),
@@ -1381,7 +1381,12 @@ fn stored_record(store: &MemoryStore, environment: &str, gate: &str) -> CellReco
 
 /// `main`'s decision of alpha's L1 on `environment`, and its reasons.
 fn decided(store: Arc<MemoryStore>, environment: &str) -> (CellState, Option<ExecutionMode>, Vec<String>) {
-    let request = VerificationRequest::every_cell(RepositoryContext::rusty_biscuit(), Scope::Main, ObjectId(HEAD.to_owned()), parsed_plan(&proof_plan()))
+    decided_in(store, environment, &proof_plan())
+}
+
+/// [`decided`] against `plan`.
+fn decided_in(store: Arc<MemoryStore>, environment: &str, plan: &[u8]) -> (CellState, Option<ExecutionMode>, Vec<String>) {
+    let request = VerificationRequest::every_cell(RepositoryContext::rusty_biscuit(), Scope::Main, ObjectId(HEAD.to_owned()), parsed_plan(plan))
         .expect("request");
     let result = ready(client(store).evaluate(&request)).expect("evaluates");
     let wanted = CellKey { package: "alpha".into(), environment: environment.into(), gate: "L1".into() };
@@ -1497,6 +1502,430 @@ fn a_failed_gate_records_a_retained_failing_proof() {
     let id = &collected.groups[0].observation_ids[0];
     assert_eq!(record.generation(), 2);
     assert!(record.attempt_proofs().contains_key(id), "the failing observation keeps its proof");
+}
+
+// --- a companion-only (Bash-only) cell ---------------------------------------
+
+const CASE_LISTING: &str = "companions/L1/alpha/companions-expected.json";
+const CASE_RESULTS: &str = "companions/L1/alpha/companions.json";
+
+/// The companion record of alpha's `sweep` check on `environment`, with
+/// its attachment's `cases`.
+fn sweep_record(environment: &str, cases: &[&str]) -> Value {
+    json!({
+        "name": "sweep", "recipe": "bash scripts/sweep-tests.sh", "environment": environment, "counts": null,
+        "counts_reason": "a maintenance suite reports one result per listed case",
+        "maintenance": {"cases": cases, "inputs": ["scripts/sweep.sh"]},
+    })
+}
+
+/// A version-13 plan whose two cells are alpha's companion-only L1 on
+/// ubuntu-latest and on WSL2, each running the registered `sweep` check
+/// with `cases` and no Cargo work, as the planner writes a sweep-only push:
+/// native requirement rows with no profile, beside the four environment
+/// contracts and the committed toolchain.
+fn companion_plan_with(cases: &[&str]) -> Vec<u8> {
+    let mut environments = crate::execution::environments().as_array().expect("environments").clone();
+    environments.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
+    let on = [("ubuntu-latest"), (WSL2)];
+    let cells: Vec<Value> = on
+        .iter()
+        .map(|environment| {
+            json!({
+                "package": "alpha", "environment": environment, "gate": "L1", "reusable": true, "execution": "execute",
+                "companions_only": true, "target_kinds": [], "companions": [sweep_record(environment, cases)],
+            })
+        })
+        .collect();
+    let requirements: Vec<Value> = on
+        .iter()
+        .map(|environment| {
+            json!({
+                "package": "alpha", "area": "alpha", "environment": environment, "gate": "L1",
+                "coverage": {
+                    "mode": "native", "target_kinds": [], "features": "", "companions": ["sweep"], "gap": null,
+                    "companions_only": true, "invocation": {"check_args": "-p alpha", "runner_tools": []},
+                },
+            })
+        })
+        .collect();
+    let plan = json!({
+        "schema_version": 13, "head": HEAD, "base": "a".repeat(40), "packages": [{"package": "alpha"}],
+        "cells": cells, "environments": environments.clone(), "reporting_environments": environments,
+        "reporting_requirements": requirements, "fresh_output_guards": [],
+        "rust_toolchain": crate::execution::TOOLCHAIN,
+    });
+    serde_json::to_vec(&plan).expect("plan")
+}
+
+fn companion_plan() -> Vec<u8> {
+    companion_plan_with(&["one", "two"])
+}
+
+/// A Bash-only row's attempt on `environment`: captured with `--mode
+/// native` and only the tools `capture observe --tools-only` reports (no
+/// compiler, target, or nextest), its case listing and results staged, its
+/// completion record (no nextest version) and status written.
+struct CompanionAttempt {
+    temp: tempfile::TempDir,
+    environment: &'static str,
+    capture: HostedCapture,
+    listing: Vec<u8>,
+    results: Vec<u8>,
+    completion: Vec<u8>,
+    status: Vec<u8>,
+    head: ObjectId,
+}
+
+impl CompanionAttempt {
+    fn begin() -> Self {
+        Self::on("ubuntu-latest")
+    }
+
+    fn on(environment: &'static str) -> Self {
+        let temp = tempfile::tempdir().expect("attempt");
+        std::fs::create_dir_all(temp.path().join("checkout")).expect("checkout");
+        let key = CellKey { package: "alpha".into(), environment: environment.into(), gate: "L1".into() };
+        let request = BeginRequest {
+            plan: companion_plan(),
+            cells: vec![key.clone()],
+            mode: ExecutionMode::Native,
+            checkout: temp.path().join("checkout"),
+            isolation: Isolation::DisposableCheckout,
+            predecessors: Vec::new(),
+            filters: Default::default(),
+            features: None,
+            outputs: vec!["target".into()],
+            staging: temp.path().join("staging"),
+        };
+        let session = capture::begin(&request, &Clean, &Linux(environment == WSL2)).expect("a Bash-only cell binds");
+        assert!(session.reusable(), "a native Bash-only session is not refused on WSL2: {:?}", session.preflight());
+        let capture = HostedCapture {
+            staging: session.staging().to_path_buf(),
+            session: session.id().to_owned(),
+            tools: Tools { rust: None, nextest: None, others: vec![ToolVersion { name: "jq".into(), version: "1.7.1".into() }] },
+            build: ActualBuild {
+                target: String::new(),
+                profile: String::new(),
+                flags: Vec::new(),
+                config_sha256: capture::cargo_config_identity(&Json::Array(Vec::new())).expect("identity"),
+                linker: String::new(),
+            },
+            archive: None,
+        };
+        let identity = parsed_plan(&companion_plan()).cell(&key).expect("planned").companions[0].identity.clone();
+        let cell = format!("alpha/{environment}/L1");
+        let listing = serde_json::to_vec(&json!({"cell": cell, "suites": {"sweep": {
+            "identity": identity, "recipe": "bash scripts/sweep-tests.sh", "cases": ["one", "two"]}}}))
+        .expect("listing");
+        let results = serde_json::to_vec(&json!({"sweep": {
+            "cell": cell, "identity": identity, "outcome": "success", "duration_s": 0.5,
+            "counts": {"total": 2, "passed": 2, "failed": 0, "skipped": 0, "errored": 0},
+            "cases": {"one": {"outcome": "pass", "duration_s": 0.25}, "two": {"outcome": "pass", "duration_s": 0.25}},
+        }}))
+        .expect("results");
+        let mut record: Value = serde_json::from_slice(&completion("L1", &[CASE_RESULTS])).expect("record");
+        record["environment"] = json!(environment);
+        record.as_object_mut().expect("record").remove("nextest_version");
+        let completion = serde_json::to_vec_pretty(&record).expect("record");
+        let status = serde_json::to_vec(&json!({
+            "package": "alpha", "job": "L1", "environment": environment, "result": "success",
+            "companions": {"sweep": {"outcome": "success", "duration_s": 0.5}},
+        }))
+        .expect("status");
+        let attempt = Self { temp, environment, capture, listing, results, completion, status, head: ObjectId(HEAD.to_owned()) };
+        attempt.write_status(&attempt.status.clone());
+        for (relative, bytes) in [
+            (format!("stage/{CASE_LISTING}"), &attempt.listing),
+            (format!("stage/{CASE_RESULTS}"), &attempt.results),
+            ("completion.json".to_owned(), &attempt.completion),
+        ] {
+            let path = attempt.temp.path().join(relative);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+            std::fs::write(path, bytes).expect("write");
+        }
+        attempt
+    }
+
+    /// Replaces the producer status the capture and the upload read.
+    fn write_status(&self, bytes: &[u8]) {
+        std::fs::write(self.temp.path().join("status.json"), bytes).expect("status");
+    }
+
+    fn cell(&self) -> String {
+        format!("alpha/{}/L1", self.environment)
+    }
+
+    /// `hosted emit --envelope-version 2` with the capture's facts: the
+    /// envelope carrying the proof as `edit` leaves it, the proof the
+    /// capture recorded, and why the capture recorded none.
+    fn emit_with(
+        &self,
+        edit: impl FnOnce(&mut Option<evidence_client::contracts::AttemptProof>),
+    ) -> (Vec<u8>, Option<evidence_client::contracts::AttemptProof>, Vec<String>) {
+        let plan = companion_plan();
+        let (stage, completion, status) =
+            (self.temp.path().join("stage"), self.temp.path().join("completion.json"), self.temp.path().join("status.json"));
+        let run = Attempt::run();
+        let cell = self.cell();
+        let request = EmitRequest {
+            plan: &plan,
+            cell: &cell,
+            stage: &stage,
+            completion: Some(&completion),
+            status: Some(&status),
+            gate_outcome: "success",
+            run: &run,
+            checkout: &self.head,
+        };
+        let captured = ready(captured_test_proof(&request, &MainHistory::reachable(), &self.capture, &Clean)).expect("captured");
+        let mut carried = captured.proof.clone();
+        edit(&mut carried);
+        let envelope = ready(build_envelope_with(&request, &MainHistory::reachable(), EnvelopeGeneration::V2 { attempt_proof: carried.as_ref() }))
+            .expect("an envelope");
+        (envelope, captured.proof, captured.unproved)
+    }
+
+    fn emit(&self) -> (Vec<u8>, Option<evidence_client::contracts::AttemptProof>, Vec<String>) {
+        self.emit_with(|_| {})
+    }
+
+    /// `main`'s run whose only cell is this attempt's; its junit artifact
+    /// holds the staged `members` of the case listing and results.
+    fn run_with(&self, envelope: Vec<u8>, members: &[&str]) -> Scenario {
+        let environment = self.environment;
+        let mut scenario = on_branch(scenario(), "push", "main");
+        let owned = |pairs: &[(&str, &[u8])]| pairs.iter().map(|(name, bytes)| ((*name).to_owned(), bytes.to_vec())).collect::<Members>();
+        let status = std::fs::read(self.temp.path().join("status.json")).expect("status");
+        let staged: Vec<(&str, &[u8])> = [(CASE_LISTING, self.listing.as_slice()), (CASE_RESULTS, self.results.as_slice())]
+            .into_iter()
+            .filter(|(name, _)| members.contains(name))
+            .collect();
+        scenario.artifacts = vec![
+            ("ci-resolved-plan".to_owned(), owned(&[("resolved-plan.json", &companion_plan())])),
+            (format!("observation-alpha-L1-{environment}"), owned(&[("observation.json", &envelope)])),
+            (format!("junit-alpha-L1-{environment}"), owned(&staged)),
+            (format!("completion-alpha-L1-{environment}"), owned(&[("completion.json", &self.completion)])),
+            (format!("status-alpha-L1-{environment}"), owned(&[("status.json", &status)])),
+        ];
+        scenario
+    }
+
+    fn run_of(&self, envelope: Vec<u8>) -> Scenario {
+        self.run_with(envelope, &[CASE_LISTING, CASE_RESULTS])
+    }
+
+    /// The version-13 decision of this attempt's cell after its run is
+    /// collected and published, against `plan`.
+    fn decided(&self, envelope: Vec<u8>, plan: &[u8]) -> (CellState, Option<ExecutionMode>, Vec<String>) {
+        let collected = collect_main(&self.run_of(envelope));
+        assert_eq!(collected.rejected, Vec::<String>::new());
+        decided_in(publish(&collected), self.environment, plan)
+    }
+}
+
+#[test]
+fn a_bash_only_cell_earns_a_toolchain_free_attempt_proof_that_qualifies_under_version_13() {
+    for environment in ["ubuntu-latest", WSL2] {
+        let attempt = CompanionAttempt::on(environment);
+        let (envelope, proof, unproved) = attempt.emit();
+        assert_eq!(unproved, Vec::<String>::new(), "{environment}");
+        let proof = proof.expect("a Bash-only cell's attempt is proved");
+        let execution = &proof.execution;
+        assert!(execution.toolchain_free(), "{environment}: {execution:?}");
+        assert_eq!((execution.mode, execution.tools.nextest.as_deref(), execution.archive.as_ref()), (ExecutionMode::Native, None, None));
+        assert_eq!(execution.platform.wsl2, environment == WSL2, "the proof keeps the host it ran on");
+        let listing = format!("junit-alpha-L1-{environment}/{CASE_LISTING}");
+        assert!(
+            matches!(&proof.coverage.selection, evidence_client::contracts::Selection::Tests { filter: None, listing: named } if *named == listing),
+            "{environment}: {:?}",
+            proof.coverage.selection
+        );
+        assert!(proof.coverage.references.iter().any(|reference| reference.name == listing), "the case listing is cited");
+        assert_eq!(proof.coverage.companions.iter().map(|companion| (companion.name.as_str(), companion.outcome.as_str())).collect::<Vec<_>>(), [("sweep", "pass")]);
+        let document: Value = serde_json::from_slice(&envelope).expect("envelope");
+        assert_eq!(document["observation"]["proof"]["expected_listing_digest"], json!(biscuit_hash::sha256_hash_bytes(&attempt.listing)));
+        assert_eq!(document["observation"]["reports"][0]["path"], json!(CASE_RESULTS));
+
+        // Emitted, stored, then qualified on its own environment.
+        let collected = collect_main(&attempt.run_of(envelope.clone()));
+        assert_eq!(collected.rejected, Vec::<String>::new(), "{environment}");
+        let id = collected.groups[0].observation_ids[0].clone();
+        let store = publish(&collected);
+        let revisions: Vec<String> = store
+            .keys()
+            .into_iter()
+            .filter(|key| key.starts_with(&format!("rb/revisions/main/alpha/{environment}/L1/")))
+            .collect();
+        assert!(!revisions.is_empty(), "{environment}");
+        for key in &revisions {
+            let record = CellRecord::load(&store.bytes(key).expect("the revision")).expect("a cell record");
+            assert_eq!(record.generation(), 2, "{key}");
+            assert!(record.attempt_proof(&id).is_some_and(|stored| stored.execution.toolchain_free()), "{key}");
+        }
+        let state = decided_in(store, environment, &companion_plan());
+        assert_eq!((state.0, state.1), (CellState::Accepted, Some(ExecutionMode::Native)), "{environment}: {state:?}");
+    }
+}
+
+type ProofEdit = fn(&mut evidence_client::contracts::AttemptProof);
+
+/// Each edit is applied to a passing Bash-only proof on `environment`, which
+/// must then be refused with a reason starting with `code`.
+fn assert_refused_after(edits: &[(&'static str, &str, ProofEdit)]) {
+    let plan = companion_plan();
+    for &(environment, code, edit) in edits {
+        let attempt = CompanionAttempt::on(environment);
+        let (envelope, _, _) = attempt.emit_with(|proof| edit(proof.as_mut().expect("proved")));
+        let state = attempt.decided(envelope, &plan);
+        assert_ne!(state.0, CellState::Accepted, "{environment} {code}: {state:?}");
+        assert!(state.2.iter().any(|reason| reason.starts_with(code)), "{environment} {code}: {state:?}");
+    }
+}
+
+#[test]
+fn a_bash_only_proof_still_binds_its_platform() {
+    assert_refused_after(&[
+        (WSL2, "execution-platform", |proof| proof.execution.platform.wsl2 = false),
+        ("ubuntu-latest", "execution-platform", |proof| proof.execution.platform.os = "macos".into()),
+    ]);
+}
+
+#[test]
+fn a_bash_only_proof_still_binds_its_checkout_and_selection() {
+    use evidence_client::contracts::CheckOutcome as Check;
+    assert_refused_after(&[
+        ("ubuntu-latest", "execution-checkout", |proof| proof.checkout.after.tracked = Check::Fail),
+        ("ubuntu-latest", "execution-filter", |proof| {
+            if let evidence_client::contracts::Selection::Tests { filter, .. } = &mut proof.coverage.selection {
+                *filter = Some("test(=one)".into());
+            }
+        }),
+    ]);
+}
+
+#[test]
+fn a_bash_only_cell_without_its_proof_its_check_or_its_cases_is_not_proved() {
+    let plan = companion_plan();
+    // Without an attempt proof a reporting plan still proves nothing.
+    let attempt = CompanionAttempt::begin();
+    let (envelope, _, _) = attempt.emit_with(|proof| *proof = None);
+    let state = attempt.decided(envelope, &plan);
+    assert_ne!(state.0, CellState::Accepted, "{state:?}");
+    assert!(state.2.iter().any(|reason| reason.contains("carries no attempt proof")), "{state:?}");
+
+    // A status that records no run of the planned check proves no companion.
+    let attempt = CompanionAttempt::begin();
+    attempt.write_status(&serde_json::to_vec(&json!({
+        "package": "alpha", "job": "L1", "environment": "ubuntu-latest", "result": "success",
+    })).expect("status"));
+    let (envelope, proof, unproved) = attempt.emit();
+    assert!(unproved.iter().any(|reason| reason.contains("sweep")), "{unproved:?}");
+    assert!(proof.is_some_and(|proof| proof.coverage.companions.is_empty()));
+    let state = attempt.decided(envelope, &plan);
+    assert!(state.2.iter().any(|reason| reason.starts_with("execution-companions")), "{state:?}");
+
+    // A plan whose attachment names other cases is not what this run proved.
+    let attempt = CompanionAttempt::begin();
+    let (envelope, _, _) = attempt.emit();
+    let state = attempt.decided(envelope, &companion_plan_with(&["one", "three"]));
+    assert_ne!(state.0, CellState::Accepted, "{state:?}");
+
+}
+
+#[test]
+fn a_bash_only_upload_missing_its_case_listing_is_refused_at_import() {
+    let attempt = CompanionAttempt::begin();
+    let (envelope, _, _) = attempt.emit();
+    let collected = collect_main(&attempt.run_with(envelope, &[CASE_RESULTS]));
+    assert!(!collected.rejected.is_empty(), "{collected:?}");
+    assert_eq!(observations(&collected), 0);
+}
+
+#[test]
+fn a_toolchain_free_proof_never_proves_a_cell_with_cargo_work() {
+    let attempt = Attempt::begin("ubuntu-latest", "L1", ExecutionMode::Native, None, true);
+    let plan = proof_plan();
+    let stage = attempt.path("stage");
+    let completion = attempt.path("completion.json");
+    let run = Attempt::run();
+    let request = EmitRequest {
+        plan: &plan,
+        cell: "alpha/ubuntu-latest/L1",
+        stage: &stage,
+        completion: Some(&completion),
+        status: None,
+        gate_outcome: "success",
+        run: &run,
+        checkout: &ObjectId(HEAD.to_owned()),
+    };
+    let captured = ready(captured_test_proof(&request, &MainHistory::reachable(), &attempt.capture, &Clean)).expect("captured");
+    let mut proof = captured.proof.expect("proved");
+    proof.execution.tools.rust = None;
+    proof.execution.tools.nextest = None;
+    proof.execution.platform.target = None;
+    proof.execution.build = None;
+    let envelope = ready(build_envelope_with(&request, &MainHistory::reachable(), EnvelopeGeneration::V2 { attempt_proof: Some(&proof) }))
+        .expect("a toolchain-free proof is a valid proof");
+    let state = decided(publish(&collect_main(&attempt.run_of(envelope))), "ubuntu-latest");
+    assert_ne!(state.0, CellState::Accepted, "{state:?}");
+    assert!(state.2.iter().any(|reason| reason.contains("records no Rust toolchain")), "{state:?}");
+}
+
+#[test]
+fn a_hosted_proof_cites_no_nested_member_but_the_staged_case_files() {
+    // A passing proof whose listing reference is renamed to `name`, with the
+    // listing's bytes staged there: admitted exactly when `name` is a
+    // member of this cell's artifacts.
+    let attempt = Attempt::begin("ubuntu-latest", "L1", ExecutionMode::Native, None, true);
+    let (_, proof) = attempt.emit();
+    let proof = proof.expect("proved");
+    let plan = proof_plan();
+    let stage = attempt.path("stage");
+    for directory in ["companions/L1/alpha", "companions/L1/beta"] {
+        std::fs::create_dir_all(stage.join(directory)).expect("directory");
+    }
+    for member in [CASE_LISTING, CASE_RESULTS, "companions/L1/beta/companions-expected.json", "companions/L1/alpha/other.json"] {
+        std::fs::write(stage.join(member), EXPECTED).expect("listing bytes");
+    }
+    let completion = attempt.path("completion.json");
+    let run = Attempt::run();
+    let request = EmitRequest {
+        plan: &plan,
+        cell: "alpha/ubuntu-latest/L1",
+        stage: &stage,
+        completion: Some(&completion),
+        status: None,
+        gate_outcome: "success",
+        run: &run,
+        checkout: &ObjectId(HEAD.to_owned()),
+    };
+    let emitted = |name: &str| {
+        let mut renamed = proof.clone();
+        renamed.coverage.references[0].name = name.to_owned();
+        renamed.coverage.selection = Selection::Tests { filter: None, listing: name.to_owned() };
+        ready(build_envelope_with(&request, &MainHistory::reachable(), EnvelopeGeneration::V2 { attempt_proof: Some(&renamed) }))
+    };
+    for admitted in [
+        LISTING_MEMBER.to_owned(),
+        format!("junit-alpha-L1-ubuntu-latest/{CASE_LISTING}"),
+        format!("junit-alpha-L1-ubuntu-latest/{CASE_RESULTS}"),
+    ] {
+        emitted(&admitted).unwrap_or_else(|error| panic!("{admitted}: {error}"));
+    }
+    for forged in [
+        format!("junit-alpha-L1-ubuntu-latest/companions/L1/alpha/../alpha/{}", "companions.json"),
+        format!("junit-alpha-L1-ubuntu-latest/./{CASE_LISTING}"),
+        format!("junit-alpha-L1-ubuntu-latest//{CASE_LISTING}"),
+        "junit-alpha-L1-ubuntu-latest/companions/L1/beta/companions-expected.json".to_owned(),
+        "junit-alpha-L1-ubuntu-latest/companions/L1/alpha/other.json".to_owned(),
+        "junit-alpha-L1-ubuntu-latest/companions/lint/alpha/companions.json".to_owned(),
+        format!("junit-alpha-lint-ubuntu-latest/{CASE_LISTING}"),
+        format!("completion-alpha-L1-ubuntu-latest/{CASE_LISTING}"),
+    ] {
+        let error = emitted(&forged).expect_err(&forged);
+        assert!(error.to_string().contains("not a member of this cell's artifacts"), "{forged}: {error}");
+    }
 }
 
 #[test]
@@ -1983,4 +2412,32 @@ fn a_repeated_unsuffixed_plan_no_binding_of_the_attempt_tells_apart_is_refused()
         }
     }
     assert!(refused(&collect(&unbound, None).expect("collected")).contains("cannot be told apart"));
+}
+
+#[test]
+fn a_hook_projection_publishes_a_bash_only_cells_case_files_and_still_needs_a_cargo_cells_listing() {
+    use evidence_client::recording::public_staging::project_hook;
+    let temp = tempfile::tempdir().expect("reports");
+    let (private, public) = (temp.path().join("private"), temp.path().join("public"));
+    let attempt = CompanionAttempt::begin();
+    for (member, bytes) in [(CASE_LISTING, &attempt.listing), (CASE_RESULTS, &attempt.results)] {
+        let path = private.join(member);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+        std::fs::write(path, bytes).expect("member");
+    }
+    let receipt = |report: &str| {
+        lossless(&json!({"environment": "ubuntu-latest", "head": HEAD, "cells": [
+            {"package": "alpha", "gate": "L1", "completion": "complete", "report": report},
+        ]}))
+    };
+    let (_, listings) = project_hook(&receipt(CASE_RESULTS), &private, &public).expect("a Bash-only cell projects");
+    assert!(listings.selected.is_empty(), "a companion-only cell ran no nextest, so it has no test listing");
+    assert_eq!(listings.cases.values().collect::<Vec<_>>(), [&attempt.listing], "the bundle keeps the case listing for its submission");
+    for (member, bytes) in [(CASE_LISTING, &attempt.listing), (CASE_RESULTS, &attempt.results)] {
+        assert_eq!(&std::fs::read(public.join(member)).expect("published"), bytes, "{member} is copied unchanged");
+    }
+    // A Cargo report still needs the runner's listing.
+    std::fs::create_dir_all(private.join("L1")).expect("directory");
+    std::fs::write(private.join("L1/alpha.xml"), REPORT).expect("report");
+    assert!(project_hook(&receipt("L1/alpha.xml"), &private, &temp.path().join("other")).is_err());
 }

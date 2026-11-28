@@ -43,6 +43,11 @@ fn the_plan_generation_written_and_the_generation_read_match_schema_py() {
     let schema = include_str!("../../../../scripts/ci/schema.py");
     assert_eq!(contracts::RESOLVED_PLAN_SCHEMA_VERSION, assigned(schema, "RESOLVED_PLAN_SCHEMA_VERSION"));
     assert_eq!(contracts::REPORTING_PLAN_SCHEMA_VERSION, assigned(schema, "REPORTING_PLAN_SCHEMA_VERSION"));
+    assert_eq!(contracts::PREDECESSOR_PLAN_SCHEMA_VERSION, assigned(schema, "PREDECESSOR_PLAN_SCHEMA_VERSION"));
+    assert_eq!(
+        contracts::PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION,
+        assigned(schema, "PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION")
+    );
     assert_eq!(version("resolved-plan"), contracts::REPORTING_PLAN_SCHEMA_VERSION);
     const { assert!(contracts::RESOLVED_PLAN_SCHEMA_VERSION < contracts::REPORTING_PLAN_SCHEMA_VERSION) };
 }
@@ -61,8 +66,18 @@ fn the_historical_plan_generations_match_the_frozen_contract() {
     assert_eq!(plan["historical_reporting_schema_version"], contracts::HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION);
     assert_eq!(plan["historical_document"], serde_json::json!({"archive_guard": true}));
     assert_eq!(plan["readable_schema_versions"], serde_json::json!([
+        contracts::PREDECESSOR_PLAN_SCHEMA_VERSION, contracts::PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION,
         contracts::RESOLVED_PLAN_SCHEMA_VERSION, contracts::REPORTING_PLAN_SCHEMA_VERSION
     ]));
+    let readable: Vec<u64> = evidence_client::plan_contract::READABLE_PLAN_SCHEMA_VERSIONS.iter().copied().map(u64::from).collect();
+    assert_eq!(plan["readable_schema_versions"], serde_json::json!(readable));
+    let reporting: Vec<u64> = evidence_client::plan_contract::REPORTING_PLAN_SCHEMA_VERSIONS.iter().copied().map(u64::from).collect();
+    assert_eq!(plan["reporting_schema_versions"], serde_json::json!(reporting));
+    let maintenance: Vec<u64> =
+        evidence_client::plan_contract::MAINTENANCE_PLAN_SCHEMA_VERSIONS.iter().copied().map(u64::from).collect();
+    assert_eq!(plan["maintenance_schema_versions"], serde_json::json!(maintenance));
+    assert_eq!(plan["predecessor_schema_version"], contracts::PREDECESSOR_PLAN_SCHEMA_VERSION);
+    assert_eq!(plan["predecessor_reporting_schema_version"], contracts::PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION);
     assert!(plan["document"].get("archive_guard").is_none(), "the current generations retired the scan scope");
 }
 

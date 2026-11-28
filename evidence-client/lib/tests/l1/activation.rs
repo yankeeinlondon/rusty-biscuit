@@ -208,7 +208,7 @@ fn a_capable_pin_refuses_a_runtime_missing_or_mismatching_any_required_generatio
 #[test]
 fn the_required_set_is_plan_rule_fifteen_and_this_build_advertises_it() {
     let named: Vec<_> = required().map(|(section, generation)| (section, generation.kind, generation.version)).collect();
-    assert_eq!(named, [("existing", "resolved-plan", 11), ("introduced", "cell_record", 2),
+    assert_eq!(named, [("existing", "resolved-plan", 13), ("introduced", "cell_record", 2),
                        ("introduced", "attempt_proof", 1), ("introduced", "inbox_submission", 2),
                        ("introduced", "hosted_observation_envelope", 2)]);
     assert_eq!(Capabilities::runtime().missing(), Vec::<String>::new());

@@ -605,6 +605,70 @@ fn a_rebase_merge_promotes_only_the_cells_whose_inputs_still_match() {
     assert!(main_record(&world, "alpha", &identity(&world, "alpha", M3)).is_none());
 }
 
+/// [`plan_bytes`] with `beta`'s macOS L1 a companion-only cell whose one
+/// maintenance attachment declares `inputs`.
+fn maintenance_plan_bytes(inputs: &[&str]) -> Vec<u8> {
+    let mut plan: Value = serde_json::from_slice(&plan_bytes()).expect("plan");
+    plan["cells"][1] = json!({
+        "package": "beta", "environment": MACOS, "gate": "L1", "reusable": true, "execution": "execute",
+        "companions_only": true, "target_kinds": [],
+        "companions": [{
+            "name": "sweep", "recipe": "bash scripts/sweep-tests.sh", "environment": MACOS, "counts": null,
+            "counts_reason": "a maintenance suite reports one result per listed case",
+            "maintenance": {"cases": ["space_at_floor"], "inputs": inputs},
+        }],
+    });
+    plan.to_string().into_bytes()
+}
+
+/// The input keys a writer at `head` records `beta` under for `plan`.
+fn maintenance_descriptors(world: &World, plan: &[u8], head: u64) -> Vec<InputDescriptor> {
+    let plan = Plan::from_bytes(plan, "plan.json").expect("a valid plan");
+    let planned = plan.cell(&cell("beta")).expect("a plan cell");
+    assert!(planned.maintenance_bearing());
+    let tree = ObjectId(world.repo.tree(head));
+    ready(input_descriptors(world.repo.as_ref(), &plan, planned, &ObjectId(id(head)), &tree)).expect("descriptors")
+}
+
+#[test]
+fn a_rebase_merge_promotes_a_maintenance_result_by_its_maintenance_identity() {
+    // `beta/lib.rs` is the same at P3 and M3, the trees differ, and the
+    // ordinary closure identity is not what a maintenance cell records.
+    let plan = maintenance_plan_bytes(&["beta/lib.rs"]);
+    let world = world(vec![merged(3, P3, M3, "feature-3")]);
+    let at_pull = maintenance_descriptors(&world, &plan, P3);
+    let InputDescriptor::Identity(claimed) = &at_pull[0] else { panic!("{at_pull:?}") };
+    assert_ne!(InputDescriptor::Identity(claimed.clone()), identity(&world, "beta", P3), "domain-tagged, not the closure's");
+    let pass = collection(&world, P3, vec![observation("beta", "pass", "pr3", None, claimed)]);
+    for inputs in &at_pull {
+        publish(&world, &branch("feature-3"), "beta", inputs, std::slice::from_ref(&pass));
+    }
+
+    let request = PromotionRequest::every_cell(context(), ObjectId(id(M3)), &plan, "plan.json").expect("a valid request");
+    let boundary = ready(world.client.promote(&request)).expect("promotion completes");
+
+    let at_head = maintenance_descriptors(&world, &plan, M3);
+    assert_eq!(at_head[0], at_pull[0], "the declared input is unchanged, so the key is too");
+    assert!(outcomes(&boundary).contains(&("beta".into(), CellOutcome::Promoted)), "{boundary:?}");
+    let beta = main_record(&world, "beta", &at_head[0]).expect("promoted by its maintenance identity");
+    assert_eq!(beta.groups()[0].head(), id(P3));
+    assert!(main_record(&world, "beta", &at_head[1]).is_none(), "M3's tree differs from P3's");
+
+    // An attachment that also declares the README (r0 at P3, r2 at M3)
+    // keys M3's lookup elsewhere: nothing is promoted.
+    let plan = maintenance_plan_bytes(&["README", "beta/lib.rs"]);
+    let changed = self::world(vec![merged(3, P3, M3, "feature-3")]);
+    let at_pull = maintenance_descriptors(&changed, &plan, P3);
+    let InputDescriptor::Identity(claimed) = &at_pull[0] else { panic!("{at_pull:?}") };
+    let pass = collection(&changed, P3, vec![observation("beta", "pass", "pr3", None, claimed)]);
+    for inputs in &at_pull {
+        publish(&changed, &branch("feature-3"), "beta", inputs, std::slice::from_ref(&pass));
+    }
+    let request = PromotionRequest::every_cell(context(), ObjectId(id(M3)), &plan, "plan.json").expect("a valid request");
+    let boundary = ready(changed.client.promote(&request)).expect("promotion completes");
+    assert!(outcomes(&boundary).contains(&("beta".into(), CellOutcome::Missing)), "{boundary:?}");
+}
+
 #[test]
 fn only_groups_whose_committed_inputs_match_the_head_are_promoted() {
     let world = world(vec![merged(1, P1, M1, "refs/heads/feature-1")]);

@@ -26,11 +26,26 @@ set -euo pipefail
 time_days="${SWEEP_TIME_DAYS:-14}"
 max_size="${SWEEP_MAX_SIZE:-120GB}"
 hard_max_size="${SWEEP_HARD_MAX_SIZE:-200GB}"
-min_free_gib="${SWEEP_MIN_FREE_GIB:-100}"
 incremental_max_kb=$(( ${SWEEP_INCREMENTAL_MAX_GIB:-15} * 1024 * 1024 ))
 
-if [[ ! "$min_free_gib" =~ ^[0-9]+$ ]]; then
-    echo "SWEEP_MIN_FREE_GIB must be a non-negative integer, got: $min_free_gib" >&2
+# Prints $1 without leading zeros, failing unless it is a base-10 integer no
+# greater than $2 (itself without leading zeros). Bash arithmetic reads a
+# leading 0 as octal, and a value past its signed 64-bit range wraps silently,
+# so both are settled on the digit string before any arithmetic sees it.
+canonical_decimal() {
+    local value="$1" max="$2"
+    [[ "$value" =~ ^[0-9]+$ ]] || return 1
+    value="${value#"${value%%[!0]*}"}"
+    value="${value:-0}"
+    if (( ${#value} > ${#max} )) || { (( ${#value} == ${#max} )) && [[ "$value" > "$max" ]]; }; then
+        return 1
+    fi
+    printf '%s\n' "$value"
+}
+
+# The ceiling keeps the floor's KiB value inside Bash's signed 64-bit range.
+if ! min_free_gib="$(canonical_decimal "${SWEEP_MIN_FREE_GIB:-100}" 8796093022207)"; then
+    echo "SWEEP_MIN_FREE_GIB must be an integer from 0 to 8796093022207, got: ${SWEEP_MIN_FREE_GIB}" >&2
     exit 2
 fi
 min_free_kb=$(( min_free_gib * 1024 * 1024 ))
@@ -86,15 +101,21 @@ for root in "${roots[@]}"; do
 
     # Bound target growth even on roomy volumes; reserve the tighter cap for
     # disk pressure because eviction can discard reusable dependencies.
-    free_kb="$(df -Pk "$root" 2>/dev/null | awk 'END { print $4 }')"
-    if [[ "$free_kb" =~ ^[0-9]+$ ]] && (( free_kb >= min_free_kb )); then
+    # A failed df can still print a plausible figure, so its output counts
+    # only when the process succeeded; anything else falls to the backstop.
+    free_kb=""
+    if df_out="$(df -Pk "$root" 2>/dev/null)"; then
+        free_kb="$(canonical_decimal "$(printf '%s\n' "$df_out" | awk 'END { print $4 }')" 9223372036854775807)" \
+            || free_kb=""
+    fi
+    if [[ -n "$free_kb" ]] && (( free_kb >= min_free_kb )); then
         awk -v f="$free_kb" -v m="$min_free_kb" 'BEGIN {
             printf "[capacity] %.1f GiB free >= %.1f GiB floor -- applying unconditional cap\n",
                    f / 1048576, m / 1048576
         }'
         cargo sweep -r --maxsize "$hard_max_size" "$root"
     else
-        if [[ ! "$free_kb" =~ ^[0-9]+$ ]]; then
+        if [[ -z "$free_kb" ]]; then
             echo "[capacity] free space unavailable -- applying maxsize backstop" >&2
         else
             awk -v f="$free_kb" -v m="$min_free_kb" 'BEGIN {
@@ -123,13 +144,15 @@ orphan_days="${SWEEP_ORPHAN_DAYS:-$time_days}"
 IFS=: read -r -a orphan_dirs <<< "${SWEEP_ORPHAN_DIRS:-${XDG_CACHE_HOME:-$HOME/.cache}}"
 
 # A target dir that a root or the environment actively points at is not an
-# orphan even when it sits inside a scanned location.
+# orphan even when it sits inside a scanned location. Every path captured from
+# cd clears CDPATH: a cd resolved through CDPATH also prints its destination,
+# and that extra line would make a protected path miss its comparison below.
 protected=()
 for root in "${roots[@]}"; do
-    [[ -d "$root" ]] && protected+=("$(cd "$root" && pwd -P)")
+    [[ -d "$root" ]] && protected+=("$(CDPATH='' cd -- "$root" && pwd -P)")
 done
 if [[ -n "${CARGO_TARGET_DIR:-}" && -d "${CARGO_TARGET_DIR}" ]]; then
-    protected+=("$(cd "$CARGO_TARGET_DIR" && pwd -P)")
+    protected+=("$(CDPATH='' cd -- "$CARGO_TARGET_DIR" && pwd -P)")
 fi
 
 for orphan_dir in "${orphan_dirs[@]}"; do
@@ -139,7 +162,7 @@ for orphan_dir in "${orphan_dirs[@]}"; do
     while IFS= read -r tag; do
         grep -qi 'created by cargo' "$tag" 2> /dev/null || continue
         candidate=$(dirname "$tag")
-        resolved=$(cd "$candidate" 2> /dev/null && pwd -P) || continue
+        resolved=$(CDPATH='' cd -- "$candidate" 2> /dev/null && pwd -P) || continue
 
         skip=""
         for guarded in "${protected[@]}"; do

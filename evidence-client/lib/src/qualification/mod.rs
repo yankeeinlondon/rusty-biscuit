@@ -15,6 +15,7 @@ mod inbox;
 
 mod lineage;
 mod lookup;
+pub mod maintenance;
 mod plan;
 mod resolve;
 
@@ -41,7 +42,10 @@ pub(crate) use lineage::HostedRun;
 pub use lookup::{FRESHNESS_ROUNDS, ObservedCells, RetainedRecord, VerifiedBytes, evaluate_sources, input_descriptors};
 pub(crate) use lookup::{evaluate, observe};
 pub(crate) use execution::feature_list;
-pub use plan::{PLAN_SIZE_LIMIT, Plan, PlanGeneration, PlannedBuild, PlannedCell, PlannedCompanion, ReportingFacts};
+pub use maintenance::{MAINTENANCE_IDENTITY_DOMAIN, maintenance_gate_identity};
+pub use plan::{
+    MaintenanceAttachment, PLAN_SIZE_LIMIT, Plan, PlanGeneration, PlannedBuild, PlannedCell, PlannedCompanion, ReportingFacts,
+};
 pub use plan::environment::ExecutionContract;
 pub use plan::reporting::{
     Coverage, CoverageGap, CoverageMode, FreshOutputGuard, Reporting, ReportingEnvironment, Requirement,
@@ -729,6 +733,10 @@ fn command_decision(
         return refuse(reasons, Some(format!("missing-receipt: {label} has no qualifying passing command evidence")), None);
     }
     let l1 = CellKey { gate: "L1".to_owned(), ..cell.clone() };
+    if let Some(reason) = companion_only_l1(request.plan(), &l1, &label) {
+        reasons.push(reason);
+        return refuse(reasons, None, None);
+    }
     let Some(l1_evidence) = resolution.accepted.iter().find(|accepted| accepted.cell == l1 && accepted.test_filter.is_none())
     else {
         reasons.push(format!(
@@ -862,6 +870,9 @@ fn decision(request: &VerificationRequest, cell: &CellKey, resolution: &Resoluti
             gate: "L1".to_owned(),
             ..cell.clone()
         };
+        if let Some(reason) = companion_only_l1(request.plan(), &l1, &label) {
+            return refuse(reason, CellState::Missing);
+        }
         let covering = resolution
             .accepted
             .iter()
@@ -911,6 +922,22 @@ fn decision(request: &VerificationRequest, cell: &CellKey, resolution: &Resoluti
             CellState::Missing
         };
         return refuse(not_reusable(&label), state);
+    }
+    if planned.maintenance_bearing() && planned.has_ordinary_companion() {
+        let state = if blocker.is_some() { CellState::Rejected } else { CellState::Missing };
+        let names: Vec<&str> = planned
+            .companions
+            .iter()
+            .filter(|companion| companion.maintenance.is_none())
+            .map(|companion| companion.name.as_str())
+            .collect();
+        return refuse(
+            format!(
+                "not-reusable: {label} also runs companion suite(s) {}, which no recorded run proves; it executes",
+                names.join(", ")
+            ),
+            state,
+        );
     }
     if blocker.is_some() {
         return CellDecision {
@@ -962,6 +989,17 @@ fn decision(request: &VerificationRequest, cell: &CellKey, resolution: &Resoluti
         blocker: None,
         candidates,
     }
+}
+
+/// Why the plan's `l1` cannot stand in for its check: a companion-only L1
+/// compiles nothing, so its result is no compile coverage.
+fn companion_only_l1(plan: &Plan, l1: &CellKey, label: &str) -> Option<String> {
+    plan.cell(l1).filter(|planned| planned.companions_only).map(|_| {
+        format!(
+            "check-not-covered: {label}'s L1 on {} runs only its maintenance checks, which compile nothing",
+            l1.environment
+        )
+    })
 }
 
 fn not_reusable(label: &str) -> String {

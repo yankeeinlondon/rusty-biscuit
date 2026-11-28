@@ -216,10 +216,12 @@ companion-suites = [
     "test_cross_check.py",
     "test_diff_scope.py",
     "test_evidence_client.py",
+    "test_evidence_cutover.py",
     "test_evidence_retirement.py",
     "test_evidence_reuse.py",
     "test_hosted_observations.py",
     "test_local_evidence.py",
+    "test_permission_scope.py",
     "test_post_merge_report.py",
     "test_publish_gaps.py",
     "test_release_path.py",
@@ -231,6 +233,10 @@ companion-suites = [
     "test_setup_ci_planner.py",
     "test_setup_evidence_client.py",
     "test_storage_sample.py",
+    # `scripts/sweep.sh` and its fixture runner: a maintenance registration
+    # (`ci-planner/lib/src/maintenance/sweep.rs`), so a change to either
+    # selects its Bash checks instead of this package's Rust gates.
+    "sweep",
 ]
 # `ci-rollup`'s and `ci-build`'s round-trip tests run the real planner, which
 # the `build-ci-planner` Nextest setup script builds with Cargo before they

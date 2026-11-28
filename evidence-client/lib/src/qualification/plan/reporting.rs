@@ -1,11 +1,17 @@
-//! The reporting arrays of version 11 (and historical 9): the pre-reuse requirements across the
-//! reporting view and the selected fresh-output guards.
+//! The reporting arrays of versions 11 and 13 (and historical 9): the pre-reuse requirements
+//! across the reporting view and the selected fresh-output guards.
 //!
 //! `scripts/ci/schema.py::validate_resolved_plan` owns the whole contract
 //! (`.github/ci/schemas/README.md#resolved-plan`). This reads what a
 //! reporting or guard consumer acts on and checks it against the dispatch
 //! view it shares the plan with; a package record's own fields (area, gates,
 //! feature and invocation policy) are the Python validator's to compare.
+//!
+//! The per-row rules a consumer acts on (the mode a gate demands, where a
+//! profile applies, `companions_only`, and `cargo_gap`) are the shared
+//! validator's (`plan_contract::reporting`); the mode itself is computed by
+//! [`crate::plan_contract::reporting_mode`], so the two readers cannot
+//! disagree about it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,7 +20,7 @@ use crate::canonical::{Json, Object, Problem, canonical, child_pointer, identity
 use crate::contracts::{ENVIRONMENTS, GATES};
 use crate::keys::CellKey;
 
-/// `schema.REPORTING_PLAN_FIELDS`: required in versions 11 and 9, absent in every other.
+/// `schema.REPORTING_PLAN_FIELDS`: required in versions 13, 11, and 9, absent in every other.
 pub const REPORTING_FIELDS: &[&str] = &["reporting_environments", "reporting_requirements", "fresh_output_guards"];
 
 /// `schema.BUILD_GATES`.
@@ -41,6 +47,7 @@ const COVERAGE_FIELDS: Fields = &[
     ("backends", false),
     ("dependents", false),
     ("companions_only", false),
+    ("cargo_gap", false),
 ];
 const INVOCATION_FIELDS: Fields = &[("check_args", true), ("runner_tools", true)];
 const GUARD_FIELDS: Fields = &[("producer", true), ("native", true)];
@@ -60,13 +67,12 @@ pub enum CoverageMode {
 
 impl CoverageMode {
     /// The mode a gate on an environment with this `archive_only`
-    /// capability requires.
-    pub fn required(gate: &str, archive_only: bool) -> Self {
-        match (TEST_GATES.contains(&gate), archive_only) {
-            (false, _) => Self::Native,
-            (true, true) => Self::Archive,
-            (true, false) => Self::NativeOrArchive,
-        }
+    /// capability requires. A companion-only cell builds nothing, so its
+    /// suites run on the environment itself whatever the environment's
+    /// archive contract ([`crate::plan_contract::reporting_mode`]).
+    pub fn required(gate: &str, archive_only: bool, companions_only: bool) -> Self {
+        let mode = crate::plan_contract::reporting_mode(gate, archive_only, companions_only);
+        Self::parse(mode).expect("reporting_mode names a mode")
     }
 
     pub fn as_str(self) -> &'static str {
@@ -119,6 +125,11 @@ pub struct Coverage {
     pub backends: Option<Vec<String>>,
     pub dependents: Option<Vec<String>>,
     pub companions_only: bool,
+    /// The governed Cargo capability gap a companion-only L1 row stands
+    /// beside: the package's Cargo tests are uncovered there, and the row's
+    /// required work is its companions alone. Never an accepted gap of the
+    /// row itself ([`Requirement::accepted_gap`]).
+    pub cargo_gap: Option<CoverageGap>,
 }
 
 /// One pre-reuse requirement row.
@@ -174,7 +185,7 @@ pub(super) fn refuse_in_older(root: &Object, generation: u32, problems: &mut Vec
             problem(
                 problems,
                 &child_pointer("", name),
-                &format!("a version {generation} plan cannot carry it; only versions 9 and 11 define it"),
+                &format!("a version {generation} plan cannot carry it; only versions 9, 11, and 13 define it"),
             );
         }
     }
@@ -183,7 +194,7 @@ pub(super) fn refuse_in_older(root: &Object, generation: u32, problems: &mut Vec
             problem(
                 problems,
                 &child_pointer(&index_pointer("/packages", index), "reporting_only"),
-                &format!("a version {generation} plan cannot carry it; only versions 9 and 11 define it"),
+                &format!("a version {generation} plan cannot carry it; only versions 9, 11, and 13 define it"),
             );
         }
     }
@@ -324,7 +335,7 @@ fn required_array<'a>(root: &'a Object, name: &str, problems: &mut Vec<Problem>)
     let at = child_pointer("", name);
     match root.get(name) {
         None => {
-            problem(problems, &at, "is required in a version 9 or 11 plan; an empty list states none");
+            problem(problems, &at, "is required in a version 9, 11, or 13 plan; an empty list states none");
             None
         }
         Some(value) => match value.as_array() {
@@ -466,6 +477,7 @@ fn read_coverage(
     }
     let field = |name: &str| object.get(name).expect("closed proved the required field");
     let before = problems.len();
+    let companions_only = matches!(object.get("companions_only"), Some(Json::Bool(true)));
     let mode = match field("mode").as_str().and_then(CoverageMode::parse) {
         Some(mode) => Some(mode),
         None => {
@@ -474,7 +486,7 @@ fn read_coverage(
         }
     };
     if let (Some(mode), Some(environment)) = (mode, environment) {
-        let required = CoverageMode::required(gate, environment.archive_only);
+        let required = CoverageMode::required(gate, environment.archive_only, companions_only);
         if mode != required {
             problem(
                 problems,
@@ -506,7 +518,7 @@ fn read_coverage(
     let gap = read_gap(field("gap"), &child_pointer(pointer, "gap"), problems);
     // Each optional field exists exactly where its gate can use it.
     for (name, applies) in [
-        ("profile", TEST_GATES.contains(&gate)),
+        ("profile", TEST_GATES.contains(&gate) && !companions_only),
         ("backends", gate == "L2"),
         ("dependents", gate == "check"),
     ] {
@@ -541,15 +553,50 @@ fn read_coverage(
     let dependents = optional(object, pointer, "dependents", problems, sorted_strings);
     let companions_only = match object.get("companions_only") {
         None => false,
-        Some(Json::Bool(true)) if gate == "lint" && companions.as_ref().is_some_and(|names| !names.is_empty()) => true,
+        Some(Json::Bool(true))
+            if matches!(gate, "lint" | "L1") && companions.as_ref().is_some_and(|names| !names.is_empty()) =>
+        {
+            true
+        }
         Some(_) => {
             problem(
                 problems,
                 &child_pointer(pointer, "companions_only"),
-                "is present only as true, on a lint row that names companions",
+                "is present only as true, on a lint or L1 row that names companions",
             );
             false
         }
+    };
+    let cargo_gap = match object.get("cargo_gap") {
+        None => Some(None),
+        Some(_) if !(companions_only && gate == "L1") => {
+            problem(
+                problems,
+                &child_pointer(pointer, "cargo_gap"),
+                "only a companion-only L1 row stands beside a Cargo gap",
+            );
+            None
+        }
+        Some(_) if gap.as_ref().is_some_and(Option::is_some) => {
+            problem(
+                problems,
+                &child_pointer(pointer, "cargo_gap"),
+                "cannot stand beside gap: a whole-row gap runs nothing",
+            );
+            None
+        }
+        Some(value) => match read_gap(value, &child_pointer(pointer, "cargo_gap"), problems) {
+            Some(Some(record)) if record.governed => Some(Some(record)),
+            Some(Some(_)) => {
+                problem(problems, &child_pointer(pointer, "cargo_gap"), "must be governed; only an accepted gap excuses the Cargo half");
+                None
+            }
+            Some(None) => {
+                problem(problems, &child_pointer(pointer, "cargo_gap"), "must be a governance record, never null");
+                None
+            }
+            None => None,
+        },
     };
     let (check_args, runner_tools) = invocation?;
     if problems.len() != before {
@@ -568,6 +615,7 @@ fn read_coverage(
         backends: backends?,
         dependents: dependents?,
         companions_only,
+        cargo_gap: cargo_gap?,
     })
 }
 
@@ -651,6 +699,10 @@ fn check_dispatch(
         let gap = raw.get("gap").map(|gap| identity(&canonical(gap)));
         if gap.as_deref() != coverage.gap.as_ref().map(|gap| gap.identity.as_str()) {
             differs("gap");
+        }
+        let cargo_gap = raw.get("cargo_gap").map(|gap| identity(&canonical(gap)));
+        if cargo_gap.as_deref() != coverage.cargo_gap.as_ref().map(|gap| gap.identity.as_str()) {
+            differs("cargo_gap");
         }
         if planned.cell.gate == "check" && Some(&planned.dependents) != coverage.dependents.as_ref() {
             differs("dependents");

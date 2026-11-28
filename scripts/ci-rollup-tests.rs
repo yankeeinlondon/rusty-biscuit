@@ -4727,7 +4727,7 @@ fn plan_fields_match_the_frozen_contract() {
     assert_eq!(plan["reporting_schema_version"].as_u64(), Some(u64::from(REPORTING_PLAN_SCHEMA_VERSION)));
     assert_eq!(
         plan["readable_schema_versions"],
-        json!([PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION]),
+        json!(READABLE_PLAN_SCHEMA_VERSIONS),
         "this tool reads exactly the generations the contract calls readable"
     );
     for field in ["packages", "cells"] {
@@ -7528,8 +7528,13 @@ fn a_plan_from_another_schema_generation_is_refused_rather_than_audited() {
     assert!(plan_expected_cells(&plan_of(vec![])).is_ok());
     let mut reporting = plan_of(vec![]);
     reporting.schema_version = REPORTING_PLAN_SCHEMA_VERSION;
-    assert!(plan_expected_cells(&reporting).is_ok(), "version 11 is read alongside 10");
-    for version in [8, PLAN_SCHEMA_VERSION - 1, REPORTING_PLAN_SCHEMA_VERSION + 1] {
+    assert!(plan_expected_cells(&reporting).is_ok(), "version 13 is read alongside 12");
+    for version in [PREDECESSOR_PLAN_SCHEMA_VERSION, PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION] {
+        let mut predecessor = plan_of(vec![]);
+        predecessor.schema_version = version;
+        assert!(plan_expected_cells(&predecessor).is_ok(), "version {version} is still read");
+    }
+    for version in [8, PREDECESSOR_PLAN_SCHEMA_VERSION - 1, REPORTING_PLAN_SCHEMA_VERSION + 1] {
         let mut plan = plan_of(vec![]);
         plan.schema_version = version;
         let error = format!(
@@ -7901,13 +7906,22 @@ fn edited_plan(text: &str, edit: impl FnOnce(&mut serde_json::Map<String, serde_
 #[test]
 fn both_readable_plan_generations_load_and_audit() {
     let temp = TempDir::new("plan-generations");
-    for (text, version) in [(REPORTING_FIXTURE, REPORTING_PLAN_SCHEMA_VERSION), (PLAIN_FIXTURE, PLAN_SCHEMA_VERSION)] {
-        let (_, loaded) = load_plan_text(&temp, text);
+    // The fixtures are the predecessor generations 11 and 10; relabeled, the
+    // same bodies are the current 13 and 12.
+    for (text, version) in [
+        (REPORTING_FIXTURE, PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION),
+        (PLAIN_FIXTURE, PREDECESSOR_PLAN_SCHEMA_VERSION),
+        (REPORTING_FIXTURE, REPORTING_PLAN_SCHEMA_VERSION),
+        (PLAIN_FIXTURE, PLAN_SCHEMA_VERSION),
+    ] {
+        let text = edited_plan(text, |root| drop(root.insert("schema_version".to_owned(), json!(version))));
+        let (_, loaded) = load_plan_text(&temp, &text);
         let plan = loaded.expect("a readable generation loads");
         assert_eq!(plan.schema_version, version);
         assert!(plan_expected_cells(&plan).is_ok());
     }
-    assert_eq!((PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION), (10, 11));
+    assert_eq!((PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION), (12, 13));
+    assert_eq!(READABLE_PLAN_SCHEMA_VERSIONS, [10, 11, 12, 13]);
 }
 
 #[test]
@@ -7924,8 +7938,8 @@ fn the_reporting_arrays_follow_the_plan_generation() {
 
         let older = edited_plan(PLAIN_FIXTURE, |root| drop(root.insert(name.to_owned(), json!([]))));
         let (path, loaded) = load_plan_text(&temp, &older);
-        let error = format!("{:#}", loaded.expect_err("a version 10 plan carries none"));
-        assert!(error.contains(&path.display().to_string()) && error.contains("only in a version 11"), "{error}");
+        let error = format!("{:#}", loaded.expect_err("a version 12 plan carries none"));
+        assert!(error.contains(&path.display().to_string()) && error.contains("only in a version 13"), "{error}");
     }
 }
 
@@ -8310,6 +8324,218 @@ fn the_proof_cannot_vouch_without_its_baseline() {
     let (_, proof) = proof_beside(&temp.path().join("results.json"));
     assert_eq!(vec!["baseline-unreadable".to_owned()], proof.global_findings);
     assert_eq!(Disposition::Proven, proof.cells[0].disposition);
+}
+
+// ---------------------------------------------------------------------------
+// Maintenance attachments: the staged case report
+//
+// A cell whose companion carries a `maintenance` attachment is proven only
+// with the case results its runner staged at
+// `companions/<gate>/<package>/companions.json`; a companion-only L1 runs no
+// nextest, so it is judged by its own producer status and that report.
+// ---------------------------------------------------------------------------
+
+const CASE_REPORT: &str = "companions/L1/claudine/companions.json";
+
+/// What one maintenance fixture stages.
+struct MaintenanceSetup<'a> {
+    /// A mixed cell (Cargo L1 plus the attachment) rather than a companion-only one.
+    mixed: bool,
+    /// The completion record's `reports`; `None` uploads no record.
+    reports: Option<&'a [&'a str]>,
+    /// Whether the stage artifact carries the case report.
+    staged: bool,
+    /// The sweep suite's outcome in the producer status.
+    outcome: &'a str,
+}
+
+fn maintenance_fixture(temp: &TempDir, setup: &MaintenanceSetup<'_>) -> CompletionFixture {
+    let fixture = completion_fixture(temp, None, None);
+    let artifacts = &fixture.artifacts;
+    let junit_dir = artifacts.join("junit-claudine-L1-ubuntu-latest");
+    if !setup.mixed {
+        // A companion-only L1 stages no nextest report and no manifest.
+        fs::remove_dir_all(&junit_dir).unwrap();
+        fs::create_dir_all(&junit_dir).unwrap();
+    }
+    let sweep = json!({
+        "outcome": setup.outcome,
+        "duration_s": 0.4,
+        "cell": "claudine/ubuntu-latest/L1",
+        "identity": "0".repeat(64),
+        "counts": {"total": 2, "passed": if setup.outcome == "success" { 2 } else { 1 },
+                   "failed": if setup.outcome == "success" { 0 } else { 1 }, "skipped": 0, "errored": 0},
+        "cases": {"space_above_floor": {"outcome": "pass", "duration_s": 0.2},
+                  "space_below_floor": {"outcome": if setup.outcome == "success" { "pass" } else { "fail" }, "duration_s": 0.2}},
+    });
+    if setup.staged {
+        let report = join_relative(&junit_dir, CASE_REPORT);
+        fs::create_dir_all(report.parent().unwrap()).unwrap();
+        fs::write(&report, json!({ "sweep": sweep }).to_string()).unwrap();
+    }
+    write_status(
+        artifacts,
+        "claudine",
+        "L1",
+        "ubuntu-latest",
+        &json!({
+            "package": "claudine", "job": "L1", "result": "success",
+            "environment": "ubuntu-latest", "companions": { "sweep": sweep },
+        })
+        .to_string(),
+    );
+
+    let mut cell = plan_cell_json("claudine", "ubuntu-latest", "L1", false);
+    cell["companions"] = json!([{
+        "name": "sweep", "recipe": "bash scripts/sweep-tests.sh", "environment": "ubuntu-latest",
+        "counts": null, "counts_reason": "a maintenance suite reports one result per listed case",
+        "maintenance": {"cases": ["space_above_floor", "space_below_floor"],
+                        "inputs": ["scripts/sweep-tests.sh", "scripts/sweep.sh"]},
+    }]);
+    if !setup.mixed {
+        cell["companions_only"] = json!(true);
+        cell["target_kinds"] = json!([]);
+        cell["compile_coverage_from"] = json!("");
+    }
+    fs::write(
+        &fixture.plan,
+        json!({
+            "schema_version": PLAN_SCHEMA_VERSION,
+            "head": FIXTURE_HEAD,
+            "packages": [{"package": "claudine"}],
+            "cells": [cell],
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    if let Some(reports) = setup.reports {
+        let mut record = completion_record(json!({ "reports": reports }));
+        if !setup.mixed {
+            record.as_object_mut().unwrap().remove("nextest_version");
+        }
+        write_completion(artifacts, "completion-claudine-L1-ubuntu-latest", &record.to_string());
+    }
+    fixture
+}
+
+/// The rolled-up `claudine/ubuntu-latest/L1` cell, read back from the results.
+fn rolled_cell(temp: &TempDir) -> serde_json::Value {
+    let results: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(temp.path().join("claudine-results.json")).unwrap(),
+    )
+    .unwrap();
+    results["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|cell| cell["tier"] == "L1")
+        .cloned()
+        .expect("the L1 cell is reported")
+}
+
+#[test]
+fn a_companion_only_l1_is_proven_by_its_own_status_and_staged_case_report() {
+    let temp = TempDir::new("maintenance-companion-only");
+    let fixture = maintenance_fixture(
+        &temp,
+        &MaintenanceSetup { mixed: false, reports: Some(&[CASE_REPORT]), staged: true, outcome: "success" },
+    );
+    let (rollup, verdict, summary) = audit_of(&fixture, &temp, &[], &[]);
+    let cell = rolled_cell(&temp);
+    assert_eq!((0, 0), (rollup, verdict), "{cell:#}\n{summary}");
+    assert_eq!(cell["state"], "PASS", "{cell:#}");
+    assert!(
+        cell["completion"]["problems"].as_array().is_none_or(Vec::is_empty),
+        "no nextest report is demanded of a companion-only L1: {cell:#}"
+    );
+    assert_eq!(cell["companions"][0]["counts"]["total"], 2, "case counts reach the companion summary");
+    let rolled: Rollup = serde_json::from_str(
+        &fs::read_to_string(temp.path().join("claudine-results.json")).unwrap(),
+    )
+    .unwrap();
+    let report = render_environment_report(&[rolled]);
+    let row = report
+        .lines()
+        .find(|line| line.starts_with("| ubuntu-latest |"))
+        .unwrap_or_else(|| panic!("{report}"));
+    assert_eq!(row.split('|').nth(4).map(str::trim), Some("2"), "the companion tests column: {report}");
+}
+
+#[test]
+fn a_maintenance_completion_must_certify_its_uploaded_case_report() {
+    let cases: [(&str, MaintenanceSetup<'_>, &str); 3] = [
+        (
+            "the record omits the staged report",
+            MaintenanceSetup { mixed: false, reports: Some(&[]), staged: true, outcome: "success" },
+            "does not certify the staged case report",
+        ),
+        (
+            "the record cites a report nothing uploaded",
+            MaintenanceSetup { mixed: false, reports: Some(&[CASE_REPORT]), staged: false, outcome: "success" },
+            "which no uploaded artifact carries",
+        ),
+        (
+            "a mixed cell's record names only its nextest report",
+            MaintenanceSetup { mixed: true, reports: Some(&["L1/claudine.xml"]), staged: true, outcome: "success" },
+            "does not certify the staged case report",
+        ),
+    ];
+    for (label, setup, fragment) in cases {
+        let temp = TempDir::new("maintenance-inventory");
+        let fixture = maintenance_fixture(&temp, &setup);
+        let (_, verdict, summary) = audit_of(&fixture, &temp, &[], &[]);
+        let cell = rolled_cell(&temp);
+        assert_eq!(EXIT_BLOCKED, verdict, "{label}: {summary}");
+        let problems = cell["completion"]["problems"].to_string();
+        assert!(problems.contains(fragment), "{label}: {problems}");
+    }
+}
+
+#[test]
+fn a_mixed_cell_is_proven_by_both_its_nextest_report_and_its_case_report() {
+    let temp = TempDir::new("maintenance-mixed");
+    let fixture = maintenance_fixture(
+        &temp,
+        &MaintenanceSetup {
+            mixed: true,
+            reports: Some(&["L1/claudine.xml", CASE_REPORT]),
+            staged: true,
+            outcome: "success",
+        },
+    );
+    let (rollup, verdict, summary) = audit_of(&fixture, &temp, &[], &[]);
+    assert_eq!((0, 0), (rollup, verdict), "{summary}");
+    let cell = rolled_cell(&temp);
+    assert_eq!(cell["state"], "PASS", "{cell:#}");
+    assert_eq!(cell["counts"]["total"], 2, "the nextest half still reports its own tests");
+}
+
+#[test]
+fn a_companion_only_l1_whose_cases_failed_or_never_reported_fails() {
+    let temp = TempDir::new("maintenance-failed");
+    let fixture = maintenance_fixture(
+        &temp,
+        &MaintenanceSetup { mixed: false, reports: Some(&[CASE_REPORT]), staged: true, outcome: "failure" },
+    );
+    let (_, verdict, _) = audit_of(&fixture, &temp, &[], &[]);
+    let cell = rolled_cell(&temp);
+    assert_eq!(EXIT_BLOCKED, verdict);
+    assert_eq!(cell["state"], "FAIL", "{cell:#}");
+    assert!(cell["reasons"].to_string().contains("sweep"), "{cell:#}");
+
+    // No status at all: the cell is missing, never an L1 that lost its JUnit.
+    let temp = TempDir::new("maintenance-no-status");
+    let fixture = maintenance_fixture(
+        &temp,
+        &MaintenanceSetup { mixed: false, reports: Some(&[CASE_REPORT]), staged: true, outcome: "success" },
+    );
+    fs::remove_dir_all(fixture.artifacts.join("status-claudine-L1-ubuntu-latest")).unwrap();
+    let (_, verdict, _) = audit_of(&fixture, &temp, &[], &[]);
+    let cell = rolled_cell(&temp);
+    assert_eq!(EXIT_BLOCKED, verdict);
+    assert_eq!(cell["state"], "MISSING", "{cell:#}");
+    assert!(cell["reasons"].to_string().contains("uploaded no producer status"), "{cell:#}");
 }
 
 #[path = "ci-rollup-advisory-tests.rs"]

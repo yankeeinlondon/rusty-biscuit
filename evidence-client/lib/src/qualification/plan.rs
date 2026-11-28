@@ -7,7 +7,7 @@
 //!
 //! | Field | Rule |
 //! | --- | --- |
-//! | `schema_version` | the integer 7, 8, 9, 10, or 11 ([`PlanGeneration`]); read first, so another generation is refused before its shape is |
+//! | `schema_version` | the integer 7, 8, 9, 10, 11, 12, or 13 ([`PlanGeneration`]); read first, so another generation is refused before its shape is |
 //! | `packages` | absent (no closures) or a list of objects |
 //! | `packages[].package` | string |
 //! | `packages[].input_paths` | absent or `[]`: no closure (exact tree only); otherwise a list of strings; `null` is invalid |
@@ -19,15 +19,18 @@
 //! | `cells[].backends`, `target_kinds`, `dependents` | absent or a list of strings |
 //! | `cells[].build` | absent or a string |
 //! | `cells[].companions` | absent or a list of objects with a string `name` |
+//! | `cells[].companions[].maintenance` | absent (an ordinary companion) or `{cases: [string], inputs: [string]}`; `null` is invalid |
+//! | `cells[].companions_only` | absent (ordinary work) or `true` |
+//! | `cells[].execution` | absent or a string; only `"execute"` marks work the run performs |
 //! | `builds[]` | absent or a list of `{key: string, identity: {features?: string}}` |
 //! | `rust_toolchain` | absent, or a non-empty string: the committed `rust-toolchain.toml` channel the plan was resolved with |
 //! | `environments[]`, `reporting_environments[]` | not validated here; [`environment`] derives each record's execution contract, and a record it cannot read yields no contract |
 //!
 //! A `{package, environment, gate}` key may appear once among `cells`.
 //!
-//! Versions 11 and historical 9 also carry the reporting arrays
+//! Versions 11, 13, and historical 9 also carry the reporting arrays
 //! ([`PlanGeneration::reports`]), read by [`reporting`] and exposed through
-//! [`Plan::reporting`]; a version 7, 8, or 10 plan carrying any of them, or a
+//! [`Plan::reporting`]; a version 7, 8, 10, or 12 plan carrying any of them, or a
 //! `packages[].reporting_only`, is refused. Such a generation's reporting
 //! facts are [`ReportingFacts::Unknown`], never an empty selection.
 
@@ -57,6 +60,18 @@ pub const PLAN_SIZE_LIMIT: usize = 8 * 1024 * 1024;
 pub struct PlannedCompanion {
     pub name: String,
     pub identity: String,
+    /// The registered maintenance suite's attachment; `None` for an
+    /// ordinary companion, whose result no evidence proves.
+    pub maintenance: Option<MaintenanceAttachment>,
+}
+
+/// A maintenance attachment as the plan carries it: the exact committed
+/// inputs its result is bound to and the cases an L1 run must report (none
+/// on lint).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MaintenanceAttachment {
+    pub cases: Vec<String>,
+    pub inputs: Vec<String>,
 }
 
 /// One cell of the plan, reduced to what qualification reads.
@@ -75,6 +90,11 @@ pub struct PlannedCell {
     pub target_kinds: Vec<String>,
     pub dependents: Vec<String>,
     pub companions: Vec<PlannedCompanion>,
+    /// The cell's work is its companions alone: no Cargo build or tests.
+    pub companions_only: bool,
+    /// The plan's `execution` is `execute` (or absent, as in older
+    /// samples): the run performs the cell rather than reusing it.
+    pub executes: bool,
     /// A reporting plan's requirement features for the cell, which outlive
     /// a pruned build record; `None` for a generation without reporting
     /// arrays.
@@ -95,7 +115,9 @@ pub struct PlannedBuild {
 ///
 /// Versions 7, 8, and 9 are stored history: they also carry the retired
 /// `archive_guard` scan scope, which no reader here interprets. Versions 10
-/// and 11 are 8 and 9 without it.
+/// and 11 are 8 and 9 without it, and 12 and 13 are 10 and 11 with the
+/// maintenance shapes, which this reader reads whatever the generation
+/// (`validate_resolved_plan` refuses them before 12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PlanGeneration {
     /// Historical: read for stored plans and hosted recovery.
@@ -104,10 +126,28 @@ pub enum PlanGeneration {
     V8,
     /// Historical: version 8 plus the reporting arrays.
     V9,
-    /// What the planner writes.
+    /// What the planner wrote before version 12; still written on request.
     V10,
     /// Version 10 plus the reporting arrays.
     V11,
+    /// What the planner writes: version 10 plus the maintenance shapes.
+    V12,
+    /// Version 12 plus the reporting arrays.
+    V13,
+}
+
+impl PlannedCell {
+    /// Whether any companion is a maintenance attachment, whose result binds
+    /// the cell to [`super::maintenance_gate_identity`].
+    pub fn maintenance_bearing(&self) -> bool {
+        self.companions.iter().any(|companion| companion.maintenance.is_some())
+    }
+
+    /// Whether a companion carries no maintenance attachment: its result is
+    /// never evidence, so the cell is never reused.
+    pub fn has_ordinary_companion(&self) -> bool {
+        self.companions.iter().any(|companion| companion.maintenance.is_none())
+    }
 }
 
 impl PlanGeneration {
@@ -116,20 +156,22 @@ impl PlanGeneration {
             Self::V7 => 7,
             Self::V8 => 8,
             Self::V9 => crate::contracts::HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION,
-            Self::V10 => crate::contracts::RESOLVED_PLAN_SCHEMA_VERSION,
-            Self::V11 => crate::contracts::REPORTING_PLAN_SCHEMA_VERSION,
+            Self::V10 => crate::contracts::PREDECESSOR_PLAN_SCHEMA_VERSION,
+            Self::V11 => crate::contracts::PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION,
+            Self::V12 => crate::contracts::RESOLVED_PLAN_SCHEMA_VERSION,
+            Self::V13 => crate::contracts::REPORTING_PLAN_SCHEMA_VERSION,
         }
     }
 
-    /// Whether the generation carries the reporting arrays (version 11, or
-    /// historical 9), and with them the decided lint/check acceptance,
+    /// Whether the generation carries the reporting arrays (version 11 or
+    /// 13, or historical 9), and with them the decided lint/check acceptance,
     /// command observations, and stated fresh-output guards.
     pub fn reports(self) -> bool {
-        matches!(self, Self::V9 | Self::V11)
+        matches!(self, Self::V9 | Self::V11 | Self::V13)
     }
 
     fn of(number: u64) -> Option<Self> {
-        [Self::V7, Self::V8, Self::V9, Self::V10, Self::V11]
+        [Self::V7, Self::V8, Self::V9, Self::V10, Self::V11, Self::V12, Self::V13]
             .into_iter()
             .find(|generation| u64::from(generation.number()) == number)
     }
@@ -138,7 +180,7 @@ impl PlanGeneration {
 /// What a plan says about pre-reuse requirements and fresh-output guards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReportingFacts<'a> {
-    /// A version 7, 8, or 10 plan states neither. A consumer runs every guard its
+    /// A version 7, 8, 10, or 12 plan states neither. A consumer runs every guard its
     /// plan could need and reports no requirement as satisfied or absent.
     Unknown { generation: PlanGeneration },
     /// A version 11 (or historical 9) plan's statement; each list may be empty.
@@ -278,8 +320,10 @@ impl Plan {
                 companions: coverage
                     .companions
                     .iter()
-                    .map(|name| PlannedCompanion { name: name.clone(), identity: String::new() })
+                    .map(|name| PlannedCompanion { name: name.clone(), identity: String::new(), maintenance: None })
                     .collect(),
+                companions_only: false,
+                executes: false,
                 requirement_features: Some(coverage.features.clone()),
                 reporting_only: true,
             });
@@ -367,7 +411,7 @@ fn read_plan(value: &Json, problems: &mut Vec<Problem>) -> Option<Plan> {
 }
 
 fn read_generation(root: &Object, problems: &mut Vec<Problem>) -> Option<PlanGeneration> {
-    let readable = "7, 8, 9, 10, or 11";
+    let readable = "7, 8, 9, 10, 11, 12, or 13";
     let detail = match root.get("schema_version") {
         None => format!("is required; this reader reads versions {readable}"),
         Some(value) => match value.as_u64() {
@@ -552,6 +596,15 @@ fn read_cell(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Opt
         None => Some(Vec::new()),
         Some(value) => list(value, &child_pointer(pointer, "companions"), problems, read_companion),
     };
+    let companions_only = match object.get("companions_only") {
+        None => Some(false),
+        Some(Json::Bool(true)) => Some(true),
+        Some(_) => {
+            problem(problems, &child_pointer(pointer, "companions_only"), "must be true when present");
+            None
+        }
+    };
+    let execution = optional_string(object, pointer, "execution", problems);
     Some(PlannedCell {
         cell: CellKey {
             package: package?,
@@ -565,17 +618,48 @@ fn read_cell(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Opt
         target_kinds: target_kinds?,
         dependents: dependents?,
         companions: companions?,
+        companions_only: companions_only?,
+        executes: execution.ok()?.is_none_or(|execution| execution == "execute"),
         requirement_features: None,
         reporting_only: false,
     })
 }
 
 fn read_companion(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Option<PlannedCompanion> {
-    let name = required_string(object, pointer, "name", problems)?;
+    let name = required_string(object, pointer, "name", problems);
+    let maintenance = match object.get("maintenance") {
+        None => Some(None),
+        Some(Json::Object(attachment)) => {
+            let at = child_pointer(pointer, "maintenance");
+            let cases = required_strings(attachment, &at, "cases", problems);
+            let inputs = required_strings(attachment, &at, "inputs", problems);
+            match (cases, inputs) {
+                (Some(cases), Some(inputs)) => Some(Some(MaintenanceAttachment { cases, inputs })),
+                _ => None,
+            }
+        }
+        Some(_) => {
+            problem(problems, &child_pointer(pointer, "maintenance"), "must be an object when present");
+            None
+        }
+    };
     Some(PlannedCompanion {
-        name,
+        name: name?,
         identity: identity(&canonical(&Json::Object(object.clone()))),
+        maintenance: maintenance?,
     })
+}
+
+/// A required list of strings; absent and `null` are both invalid.
+fn required_strings(object: &Object, pointer: &str, name: &str, problems: &mut Vec<Problem>) -> Option<Vec<String>> {
+    let at = child_pointer(pointer, name);
+    match object.get(name) {
+        None => {
+            problem(problems, &at, "is required");
+            None
+        }
+        Some(value) => strings(value, &at, problems),
+    }
 }
 
 fn read_build(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Option<PlannedBuild> {

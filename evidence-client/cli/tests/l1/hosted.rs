@@ -101,7 +101,19 @@ fn a_capture_is_carried_only_by_an_explicit_version_2_envelope() {
 
     let mut partial = emit_args(&fixture, &out, &repo);
     partial.extend(["--envelope-version", "2", "--capture-staging", "/tmp/staging"]);
-    assert_eq!(host.run(&partial).status.code(), Some(2), "a capture needs its session and facts");
+    assert_eq!(host.run(&partial).status.code(), Some(2), "a capture needs its session");
+
+    let mut partial_rust = emit_args(&fixture, &out, &repo);
+    partial_rust.extend(["--envelope-version", "2"]);
+    partial_rust.extend(&capture[..6]);
+    assert_eq!(host.run(&partial_rust).status.code(), Some(2), "the Rust facts travel together");
+
+    // A Bash-only row's capture carries no Rust facts; it parses, and fails
+    // only on the staging directory this fixture never created.
+    let mut bash_only = emit_args(&fixture, &out, &repo);
+    bash_only.extend(["--envelope-version", "2", "--capture-staging", "/tmp/staging", "--capture-session", "s", "--tool", "jq=1.7.1"]);
+    let parsed = host.run(&bash_only);
+    assert_ne!(parsed.status.code(), Some(2), "{}", stderr(&parsed));
 
     let mut unknown = emit_args(&fixture, &out, &repo);
     unknown.extend(["--envelope-version", "3"]);

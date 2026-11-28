@@ -49,6 +49,12 @@ The two rules that are easy to get backwards:
 * A test compiled out by `cfg` on this target is in none of the manifest's
   three identity sets — it does not exist here — which is why a manifest listed
   on another target is refused outright rather than diffed.
+* A companion carrying a `maintenance` attachment is judged from the case
+  listing and results `companion_suites.py --stage` left under
+  `companions/<gate>/<package>/`, never from `--companions`, and the record
+  cites that `companions.json` in `reports`. A companion-only L1 needs no
+  `--expected-manifest`; a mixed L1 needs both. A missing case report fails
+  the cell whatever its commands exited.
 """
 
 from __future__ import annotations
@@ -921,10 +927,15 @@ def comparison_problems(
 
 
 def companion_problems(cell: dict[str, Any], companions: dict[str, Any]) -> list[str]:
+    """Every ordinary (non-maintenance) companion that did not record success.
+
+    A maintenance attachment is judged from the stage by
+    [`maintenance_problems`], never from this legacy result map.
+    """
     problems = []
     for declared in cell.get("companions", []):
         name = declared.get("name") if isinstance(declared, dict) else None
-        if not name:
+        if not name or "maintenance" in declared:
             continue
         result = companions.get(name) if isinstance(companions, dict) else None
         if not isinstance(result, dict) or "outcome" not in result:
@@ -939,6 +950,89 @@ def companion_problems(cell: dict[str, Any], companions: dict[str, Any]) -> list
                 f"{result['outcome']!r}"
             )
     return problems
+
+
+def maintenance_records(cell: dict[str, Any]) -> list[dict[str, Any]]:
+    """The cell's companion records that carry a `maintenance` attachment.
+
+    ## Errors
+
+    Refuses (as an unreadable plan) a record whose attachment is malformed,
+    since no result could be compared against it.
+    """
+    records = []
+    for index, record in enumerate(cell.get("companions") or []):
+        problems = schema.maintenance_attachment_problems(
+            f"cell {cell['package']}/{cell['environment']}/{cell['gate']} companions[{index}]",
+            record,
+            cell["gate"],
+        )
+        if problems:
+            raise Refused(
+                [problem.replace("malformed-receipt", "completion-plan-unreadable", 1) for problem in problems],
+                infrastructure=True,
+            )
+        if "maintenance" in record:
+            records.append(record)
+    return records
+
+
+def companion_stage(artifacts: Path, cell: dict[str, Any]) -> Path:
+    """The staging root holding a companion-only cell's companion directory.
+
+    A producer validates its own stage in place; an artifact consumer sees it
+    as `junit-<package>-<gate>-<environment>/`. When neither holds the
+    directory, the in-place root is returned and the missing files are
+    reported against it.
+    """
+    relative = schema.companion_stage_dir(cell["gate"], cell["package"])
+    named = artifacts / JUNIT_DIRECTORY.format(
+        package=cell["package"], gate=cell["gate"], environment=cell["environment"]
+    )
+    if not (artifacts / relative).is_dir() and (named / relative).is_dir():
+        return named
+    return artifacts
+
+
+def maintenance_problems(
+    stage: Path, cell: dict[str, Any], records: list[dict[str, Any]]
+) -> tuple[list[str], str]:
+    """Every reason the staged case listing and results do not pass `records`.
+
+    ## Returns
+
+    `(problems, report)`: `report` is the staged result path, relative to
+    `stage`, that the completion record cites.
+    """
+    label = f"{cell['package']}/{cell['environment']}/{cell['gate']}"
+    directory = stage / schema.companion_stage_dir(cell["gate"], cell["package"])
+    report = schema.companion_report_path(cell["gate"], cell["package"])
+    listing_path = directory / schema.COMPANIONS_EXPECTED_FILE
+    result_path = directory / schema.COMPANIONS_RESULT_FILE
+    problems: list[str] = []
+    for path, what in ((listing_path, "case listing"), (result_path, "case results")):
+        if not path.is_file():
+            problems.append(
+                f"completion-companion-incomplete: the maintenance {what} is absent at {path}; "
+                "a cell whose attachment left no report is unproven whatever its command exited"
+            )
+    if problems:
+        return problems, report
+    listing = read_json(listing_path, "completion-companion-incomplete", "the maintenance case listing")
+    results = read_json(result_path, "completion-companion-incomplete", "the maintenance case results")
+    problems += schema.maintenance_listing_problems(str(listing_path), listing, label, records)
+    if not isinstance(results, dict):
+        problems.append(f"completion-companion-incomplete: {result_path} must be an object keyed by suite")
+        return problems, report
+    for record in records:
+        problems += schema.maintenance_result_problems(
+            f"{result_path} suite {record['name']}",
+            results.get(record["name"]),
+            label,
+            record,
+            cell["gate"],
+        )
+    return problems, report
 
 
 def backend_problems(cell: dict[str, Any], proofs: Any) -> list[str]:
@@ -1020,8 +1114,13 @@ def validate(args: argparse.Namespace, today: date | None = None) -> dict[str, A
     manifest: dict[str, Any] | None = None
     problems: list[str] = []
     reports: list[str] = []
+    stage: Path | None = None
+    maintenance = maintenance_records(cell)
+    # A companion-only L1 runs no Cargo work, so it has no nextest listing to
+    # require; its case listing and results are its whole proof.
+    companions_only = cell.get("companions_only") is True
 
-    if gate in schema.BUILD_GATES:
+    if gate in schema.BUILD_GATES and not companions_only:
         if args.expected_manifest is None:
             raise refuse(
                 "completion-manifest-missing",
@@ -1042,6 +1141,7 @@ def validate(args: argparse.Namespace, today: date | None = None) -> dict[str, A
 
         stage = staging_root(args.artifacts, cell)
         observed, reports = observed_outcomes(stage, staged_entries(stage, cell))
+        reports = list(reports)
         problems += comparison_problems(
             manifest["packages"][package_name], observed, cell, plan, today
         )
@@ -1057,6 +1157,12 @@ def validate(args: argparse.Namespace, today: date | None = None) -> dict[str, A
         else {}
     )
     problems += companion_problems(cell, companions)
+    if maintenance:
+        found, report = maintenance_problems(
+            stage if stage is not None else companion_stage(args.artifacts, cell), cell, maintenance
+        )
+        problems += found
+        reports = sorted(set(reports) | {report})
     problems += backend_problems(cell, proofs)
 
     if problems:

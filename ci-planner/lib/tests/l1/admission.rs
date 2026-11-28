@@ -320,6 +320,8 @@ fn select_request() -> SelectRequest {
         head: HEAD.to_owned(),
         event: Some("pull_request".to_owned()),
         files: vec![CHANGED.to_owned()],
+        // The generation the corpus case's frozen plan was written at.
+        plan_generation: Some(evidence_client::plan_contract::PREDECESSOR_PLAN_SCHEMA_VERSION),
         ..SelectRequest::default()
     }
 }
@@ -407,6 +409,8 @@ mod resolution {
                 base: Some(ObjectId(SCOPE_BASE.to_owned())),
                 head: ObjectId(SCOPE_HEAD.to_owned()),
                 changed: vec!["alpha/lib/src/lib.rs".to_owned()],
+                // A fresh selection, at the generation the planner writes.
+                resolved_plan_version: evidence_client::plan_contract::RESOLVED_PLAN_SCHEMA_VERSION,
                 ..request()
             },
             &fixture,

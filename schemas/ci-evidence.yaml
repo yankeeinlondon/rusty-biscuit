@@ -70,7 +70,7 @@ types:
             Required terminal backends proven to have run at least one test. The list is empty when no backend proof was required or obtained.
         report: |-
             string(required) ->
-            Path of the cell's JUnit XML report within the producer's report storage. A partial run with no usable report carries an empty string.
+            Path of the cell's JUnit XML report within the producer's report storage, or of a maintenance-bearing cell's case results (`companions/<gate>/<package>/companions.json`). A partial run with no usable report carries an empty string.
         failed_tests: |-
             string[](max(20)) ->
             Names of failed or errored tests, capped at 20. Omitted when no failures were reported.
@@ -83,6 +83,9 @@ types:
         test_filter: |-
             string(pattern('\\S')) ->
             Non-empty nextest filter selecting a narrowed set of L1 tests. The result proves only those tests on the exact tree, never the whole tier.
+        cargo_reports: |-
+            string[](min(1)) ->
+            Receipt cells only. The JUnit XML reports of a mixed cell's nextest tests, whose `report` names its maintenance case results. The receipt adapter cites each of them beside `report` and leaves this field out of the observation's cell, so an observation's cell never carries it.
 
     receipt_host:
         # The host that produced a validation receipt and the directory where that run's reports were retained.
@@ -537,19 +540,19 @@ types:
             Checks taken after the run.
 
     attempt_execution:
-        # How and where an attempt ran.
+        # How and where an attempt ran. `platform.target`, `tools.rust`, and `build` are present together or absent together; a proof without them is toolchain-free (it ran no Rust toolchain, such as a Bash-only maintenance cell), must be `native`, and names no `nextest`.
         mode: |-
             enum(native,archive;required) ->
             `native` builds and runs on the host; `archive` runs prebuilt test binaries away from the builder.
         platform: |-
-            {os: enum(linux,macos,windows;required), wsl2: boolean(required), architecture: string(required;not-empty), target: string(required;not-empty)}(required) ->
-            The executing host. `wsl2` is true only on `linux`.
+            {os: enum(linux,macos,windows;required), wsl2: boolean(required), architecture: string(required;not-empty), target: string(not-empty)}(required) ->
+            The executing host. `wsl2` is true only on `linux`. `target` is absent on a toolchain-free proof.
         tools: |-
-            {rust: string(required;not-empty), nextest: string(not-empty), others: tool_version[](required)}(required) ->
-            Tool versions. `nextest` is required on a test observation's proof; `others` is sorted by name, unique, and never names `rust` or `nextest`.
+            {rust: string(not-empty), nextest: string(not-empty), others: tool_version[](required)}(required) ->
+            Tool versions. `rust` is absent on a toolchain-free proof. `nextest` is required on a test observation's proof unless it is toolchain-free; `others` is sorted by name, unique, and never names `rust` or `nextest`.
         build: |-
-            {profile: string(required;not-empty), features: string[](required), flags: string[](required), config_sha256: sha256(required), linker: string(required;not-empty)}(required) ->
-            Build settings: sorted, unique features; compiler flags in the order passed; the identity of the effective Cargo configuration; and the linker.
+            {profile: string(required;not-empty), features: string[](required), flags: string[](required), config_sha256: sha256(required), linker: string(required;not-empty)} ->
+            Build settings, absent on a toolchain-free proof: sorted, unique features; compiler flags in the order passed; the identity of the effective Cargo configuration; and the linker.
         archive: |-
             {verdict: enum(verified,rejected;required), build_key: string(required;not-empty), archive_sha256: sha256(required)} ->
             The archive consumed. Required in `archive` mode and refused in `native` mode.

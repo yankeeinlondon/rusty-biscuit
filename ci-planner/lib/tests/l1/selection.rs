@@ -271,8 +271,8 @@ mod request_validation {
             "argument --event: invalid choice: 'merge' (choose from 'pull_request', 'push', 'schedule', 'workflow_dispatch')"
         );
         assert_eq!(
-            usage(parse(&["--plan-generation", "12"], &inputs)),
-            "argument --plan-generation: invalid choice: 12 (choose from 10, 11)"
+            usage(parse(&["--plan-generation", "14"], &inputs)),
+            "argument --plan-generation: invalid choice: 14 (choose from 10, 11, 12, 13)"
         );
         assert_eq!(
             usage(parse(&["--plan-generation", "ten"], &inputs)),
@@ -2586,6 +2586,31 @@ pub(crate) mod scope {
         items.iter().map(|item| (*item).to_owned()).collect()
     }
 
+    /// Every ordinary companion suite the shipped registry registers to
+    /// `owner`. A fixture member that is a registered owner claims them all,
+    /// because planning refuses a snapshot whose present owner leaves one
+    /// unclaimed.
+    pub(crate) fn registered_companions(owner: &str) -> Vec<String> {
+        ci_planner::tables::suite_registry()
+            .iter()
+            .filter_map(|(name, entry)| {
+                let entry = entry.as_object()?;
+                (entry.str_of("owner") == Some(owner) && entry.str_of("kind") == Some("companion"))
+                    .then(|| ci_planner::doc::key_text(name))
+            })
+            .collect()
+    }
+
+    /// The root recipe the `distribution` companion names, which a checkout
+    /// whose member claims it must hold.
+    pub(crate) const DISTRIBUTION_RECIPE: (&str, &str) = ("justfile", "distribution-test:\n");
+
+    /// `suites` as a `companion-suites` value.
+    pub(crate) fn suite_list<S: AsRef<str>>(suites: &[S]) -> String {
+        let quoted: Vec<String> = suites.iter().map(|suite| format!("\"{}\"", suite.as_ref())).collect();
+        format!("[{}]", quoted.join(", "))
+    }
+
     pub(crate) fn inputs(files: &[&str], event: Option<&str>) -> ScopeInputs {
         ScopeInputs {
             files: owned(files),
@@ -3084,12 +3109,18 @@ pub(crate) mod scope {
         assert!(matches!(error, PlanError::Usage(_)), "{error:?}");
     }
 
+    /// `test-toolkit`, claiming the companions the registry gives it, beside
+    /// `alpha-core`.
     fn guarded(table: &str, depends: bool) -> Fixture {
-        let mut owner = member("test-toolkit", "tools/test-toolkit", &["lib"]);
+        let mut owner = member("test-toolkit", "tools/test-toolkit", &["lib"]).ci(&format!(
+            r#"{{"tests": {{"tiers": ["L1"], "companion-suites": {}}}}}"#,
+            suite_list(&registered_companions("test-toolkit"))
+        ));
         if depends {
             owner = owner.depends_on("alpha-core");
         }
         Fixture::new(table, &[member("alpha-core", "alpha/lib", &["lib"]), owner])
+            .file("tools/test-toolkit/justfile", "archive-path-guard:\n")
     }
 
     #[test]

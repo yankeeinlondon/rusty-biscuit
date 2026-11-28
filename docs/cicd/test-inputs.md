@@ -3,7 +3,10 @@
 This page explains how CI in this repository decides what to run when a change
 touches a file that is not source code — a Markdown document, a YAML schema, a
 JSON fixture — and when a run on a developer's machine may stand in for a CI
-run. It assumes you know CI and Rust, not this repository.
+run. It also covers the sibling rule for a shell script that is registered as a
+[maintenance script](#registered-maintenance-scripts): a change to one runs that
+script's own checks instead of its package's Rust work. It assumes you know CI
+and Rust, not this repository.
 
 ## Background: CI runs what the change touches
 
@@ -19,7 +22,10 @@ later CI job reads instead of deciding anything again.
 The planner selects packages by *source*: a changed `.rs` file (or another
 code suffix) selects the package that owns it. Everything else — docs,
 manifests, lockfiles, fixtures — selects nothing. That rule is what keeps CI
-affordable: a typo fix in a README does not rebuild and retest a package.
+affordable: a typo fix in a README does not rebuild and retest a package. A
+shell script inside a package's directory counts as source, so it selects that
+package's whole Rust workload unless it is
+[registered](#registered-maintenance-scripts).
 
 ## The problem this solves
 
@@ -247,15 +253,19 @@ the test does not depend on the OS.
 The remaining risk is new content that drives an OS-specific branch
 differently — say, a fixture that gains a Windows-style path. That risk is the
 same one the repository already accepts for Windows and WSL2, which are tested
-after merge: the nightly run executes the changed packages' full L1 on native
-Windows and WSL2, so such a case surfaces within a day. Linux and macOS run the
-full L1 of every package a change selects on its pull request.
+after merge: the post-merge run on `main` runs the full L1 of every package
+whose source changed on native Windows and WSL2, so a narrowed cell's test
+reaches those environments the next time its package's source changes. Linux
+and macOS run the full L1 of every package a change selects on its pull
+request.
 
 A declared `source-inputs` file weakens the argument: a script can branch on
 the operating system itself, so a narrowed run on macOS does not show what the
 changed script does on Linux. The same exception applies anyway, and the same
-nightly run is the backstop. The script's owning package is also selected by
-the change, on every environment the event schedules.
+post-merge run is the backstop. The script's owning package is also selected by
+the change, on every environment the event schedules, unless the script is a
+[registered maintenance script](#registered-maintenance-scripts), whose
+registered checks take the owner's place.
 
 ## Cost
 
@@ -289,6 +299,205 @@ skill.
 - A narrowed cell still compiles the package's whole test archive; only the
   test run is narrowed.
 
+## Registered maintenance scripts
+
+A test-input reader adds tests to a change that would otherwise select nothing.
+A maintenance registration does the opposite: it takes work away from a change
+that would otherwise select too much, and puts the checks that actually
+exercise the changed file in its place.
+
+The case it was built for is `scripts/sweep.sh`, the Bash script that trims
+Cargo target directories. It lives in `scripts/`, the directory of `repo-deps`,
+the package that also owns CI's own tooling. As a `.sh` file inside that
+directory it was `repo-deps` source, so every edit to it selected `repo-deps`'
+Clippy, its whole Rust L1 suite on Linux and macOS, an archive build per
+environment, and 28 Python suites on Linux. None of that work runs the script.
+Now that the script is registered, a change to it plans only the script's Bash
+checks:
+
+| Change | Pull request | Push to `main` |
+|---|---|---|
+| `scripts/sweep.sh` alone | 3 cells, no build: `bash -n` on `ubuntu-latest`; every registered fixture case on `ubuntu-latest` and `macos-latest` | 4 cells, no build: the same plus those cases on `wsl2-ubuntu` |
+
+A pull request that changed `scripts/sweep.sh`, the root `justfile`, and two
+documents shows the difference on a mixed change. Before the registration it
+planned 5 executing cells and 4 builds, including `repo-deps`' full Clippy and
+L1 and the 28 Python suites. With it, the plan is still 5 cells but 3 builds:
+`repo-deps`' lint is `bash -n` alone, its macOS L1 runs the Bash cases with no
+build, and its Linux L1 runs the Bash cases beside the one narrowed test binary
+that reads the `justfile`.
+
+### Register a script's checks
+
+A registration is a Rust constant compiled into the planner, one file per
+script under `ci-planner/lib/src/maintenance/`, listed in `SUITES` in
+`ci-planner/lib/src/maintenance.rs`. The sweep's registration, shortened:
+
+```rust
+pub const SWEEP: MaintenanceSuite = MaintenanceSuite {
+    name: "sweep",
+    owner: "repo-deps",
+    record_path: "ci-planner/lib/src/maintenance/sweep.rs",
+    scripts: &["scripts/sweep.sh", "scripts/sweep-tests.sh"],
+    supporting: &["scripts/ci/companion_suites.py", "scripts/ci/completion.py", /* … */],
+    gates: &[
+        MaintenanceGate { gate: "lint", recipe: "bash -n scripts/sweep.sh",
+                          environments: &["ubuntu-latest"], cases: &[] },
+        MaintenanceGate { gate: "L1", recipe: "bash scripts/sweep-tests.sh",
+                          environments: &["ubuntu-latest", "macos-latest", "wsl2-ubuntu"],
+                          cases: CASES }, // the exact case IDs `sweep-tests.sh` runs
+    ],
+};
+```
+
+The owning package then claims it by name in its own manifest. The
+registration is in force only while that claim exists:
+
+```toml
+# scripts/Cargo.toml
+[package.metadata.ci.tests]
+companion-suites = ["artifact-publisher", "distribution", "sweep", "…"]
+```
+
+| Field | What it decides |
+|---|---|
+| `owner` | the package whose cells carry the checks |
+| `scripts` | the files the registration covers. A change to one selects the checks, and the file stops being its directory owner's source |
+| `record_path` | the registration's own source file. A change to it selects the checks too, and it keeps its ordinary ownership (it is planner source) |
+| `supporting` | files a result is bound to without selecting the checks: the claim, the shared runner and completion check, and the workflows and recipes that run the checks. Each keeps its ordinary ownership |
+| `gates` | at most one `lint` and one `L1` gate. A lint gate is one command with no cases, such as a syntax check. An L1 gate lists exact case IDs and runs `<recipe> <case>` once per case |
+| `environments` | where a gate may run, before the event schedule is applied. The sweep registers no `windows-latest`: native Windows runs a separate PowerShell sweep |
+
+An L1 gate's runner takes one case ID, runs that case alone, and exits 0 only
+when it passed; `scripts/sweep-tests.sh` exits 2 for an unknown case. Each
+case is its own process, so one case's result can never stand in for another's.
+
+A registration's shape is checked before any plan runs: a path claimed by two
+registrations, an unknown or repeated environment, a lint gate with cases, an
+L1 gate with none, or a path that is not one canonical repository-relative
+spelling is a defect.
+
+Each registration must also be claimed exactly once, by the package it names
+as its owner. When a checkout carries the registration's record file (or any
+package claims it), a missing claim, a claim by another package, or a second
+claim refuses every plan of that checkout. The refusal names the suite and
+the packages involved, and no plan is written:
+
+```text
+the suite registrations are not claimed as registered: maintenance suite
+'sweep' is registered to 'repo-deps' but no package declares it, so nothing
+schedules it; claim each one exactly once, in its owner's
+[package.metadata.ci.tests] companion-suites
+```
+
+A checkout with neither the record file nor a claim predates the
+registration, such as an older commit being replanned. There the registration
+does not apply, and its script keeps its ordinary directory ownership.
+
+The same check covers every ordinary companion suite in
+`ci-planner/lib/src/tables/suite_registry.json`, such as the planner's Python
+suites or `archive-path-guard`, before any plan is made. A companion suite
+applies when some package claims it, or when its owner is a member of the
+checkout; it must then be claimed exactly once, by its owner. A checkout
+without the owner and without a claim (a partial checkout) does not judge it.
+For example, if `test-toolkit` claimed a suite registered to `repo-deps`, or
+both claimed it, or `repo-deps` dropped its claim, every plan is refused
+with a message naming the suite and the packages, instead of attaching the
+suite to the wrong cells, running it twice, or silently never running it.
+
+### What a change selects
+
+Triggers are exact paths. Editing `scripts/sweep.sh`, `scripts/sweep-tests.sh`,
+or `ci-planner/lib/src/maintenance/sweep.rs` selects the sweep checks; editing
+any other file in `scripts/` does not. The old path of a rename counts, so
+moving `scripts/sweep.sh` away selects the checks as well.
+
+| Changed | `repo-deps` work planned |
+|---|---|
+| only a trigger | checks-only cells: the lint gate and the L1 gate on each registered environment the event schedules |
+| `repo-deps` Rust source, with or without a trigger | its full lint and L1, with the Bash checks attached to the same cells |
+| a file another rule selects `repo-deps` for (for example `.github/workflows/_package-ci.yml`) | the same as Rust source: the owner's ordinary cells always carry every suite it claims |
+| a document a `repo-deps` test reads, plus a trigger | one Linux L1 cell that runs both the narrowed tests and the Bash cases |
+
+A **checks-only** cell (`companions_only: true` in the plan) runs the attached
+checks and nothing else: no build, no Clippy, no nextest, no target kinds. There
+is still one cell per `{package, environment, gate}`. When a narrowed reader and
+the checks land on the same key, the reader's filter and build join the
+checks-only cell rather than adding a second cell.
+
+The event schedule still decides environments. A pull request plans
+`ubuntu-latest` and `macos-latest`, so the sweep's WSL2 cases wait for the push
+to `main`, which plans all four environments; native Windows never gets a sweep
+cell. When the owner's Cargo tests stand under a governed capability gap on an
+environment, as `repo-deps`' do on WSL2, its L1 cell there becomes checks-only
+and carries `cargo_gap`: the Cargo half is an accepted gap and the Bash cases
+still run.
+
+Test readers are unaffected. A test that reads a registered script, directly or
+through `source-inputs`, is still selected by the rules above.
+
+### Deleting or renaming a registered script
+
+Every input a registration in force binds — its scripts, its record, and its
+supporting files — must be a file in the snapshot being planned. If one is
+missing, the planner refuses the plan, and every plan over that snapshot,
+naming the path:
+
+```text
+the maintenance registrations do not match this snapshot: maintenance suite 'sweep' requires
+scripts/sweep.sh, which is not a file in this snapshot; update the registration in
+ci-planner/lib/src/maintenance/sweep.rs with the file it covers
+```
+
+A deletion can therefore never quietly select nothing. To rename a script,
+change its path in the registration in the same commit. To retire one, remove
+the registration from `SUITES` and the owner's claim together.
+
+### How results are checked
+
+The checks run through the same runner as other companion suites,
+`scripts/ci/companion_suites.py`, with `--stage` pointing at the cell's report
+directory (`<stage>`). For each cell it writes two files under
+`<stage>/companions/<gate>/<package>/`:
+
+1. `companions-expected.json`, before anything runs: the cell, each attached
+   check's identity and recipe, and for L1 the exact cases it must report.
+2. `companions.json`, after the run: one result per planned case.
+
+The completion check (`scripts/ci/completion.py`) passes the cell only when
+the results name the planned cell and check, list exactly the planned cases,
+and every case is `pass`. A missing file, a missing, extra, skipped, or failed
+case, or inconsistent counts leaves no completion record, so the cell fails.
+A checks-only cell needs no nextest listing; a cell that also runs Rust tests
+needs both. The completion record cites
+`companions/<gate>/<package>/companions.json` as its report.
+
+Locally, `just ci-local` and the pre-push hook run the checks planned for the
+host's environment in every plan-driven run, list the other environments'
+cells as outstanding, and fail when a check fails or leaves no result. Hosted,
+a checks-only row in `_package-ci.yml` or `_wsl-ci.yml` installs no Rust
+toolchain and runs only the Bash checks.
+
+### How evidence for the checks is reused
+
+A Bash-case result proves only the environment it ran in. That is the
+ordinary rule for receipts, and it is deliberately stricter than the
+[narrowed test-input exception](#when-a-local-run-stands-in-for-ci): what the
+sweep does depends on the host's Bash and its real `find`, `awk`, and `rm`, and
+that is the very thing its cases on macOS, Linux, and WSL2 exist to prove. A WSL2 Bash
+run therefore proves the WSL2 cell and nothing else.
+
+| | Narrowed test-input cell | Maintenance check |
+|---|---|---|
+| Which host's run counts | any host's | only a run in the cell's own environment |
+| Bound to | the exact file tree and the identical `test_filter` | the content of the check's bound inputs (scripts, record, supporting files) and the registration; a merged narrowed cell also needs the exact tree and filter |
+| Reused on a later commit | no | yes, while none of the bound inputs changed |
+| Never stands in for | the package's whole L1 suite | any Cargo work: a checks-only result compiles nothing, so it never satisfies a `check` cell or a plain L1 |
+
+A checks-only lint cell, such as the sweep's `bash -n`, always executes when
+it is scheduled. The full verifier rules and reason codes are in
+[maintenance cells](../../evidence-client/docs/qualification.md#maintenance-cells).
+
 ## Where the pieces live
 
 | Piece | File |
@@ -302,6 +511,10 @@ skill.
 | Receipts and verification | `record_cells`, `_resolve_narrowed` in `scripts/ci/local_evidence.py` |
 | Field contracts | `.github/ci/schemas/README.md` (`test_filter`) |
 | Frozen planner cases | `ci-planner/tests/fixtures/reference/` (see [What the planner decides](../topics/ci-cd.md#what-the-planner-decides)) |
+| Maintenance registrations | `ci-planner/lib/src/maintenance.rs` (types, triggers, snapshot check), one file per script under `ci-planner/lib/src/maintenance/` |
+| Maintenance selection | `maintenance_only_selection` in `ci-planner/lib/src/selection/cells.rs`, wired in `ci-planner/lib/src/selection/scope.rs` |
+| Maintenance runner and results | `--stage` in `scripts/ci/companion_suites.py`; `maintenance_problems` in `scripts/ci/completion.py`; `run_maintenance` in `just/ci-local.just` |
+| Maintenance evidence | `evidence-client/lib/src/qualification/maintenance.rs` |
 
 `scripts/ci/diff_scope.py` stays only for the NUL argument file of
 `just ci-local`'s worktree previews.

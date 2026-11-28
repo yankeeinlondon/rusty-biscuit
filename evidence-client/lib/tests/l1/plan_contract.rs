@@ -15,10 +15,10 @@ use evidence_client::plan_contract::{
     release_verdict_problems, reporting_mode, validate_anchor_input, validate_resolved_plan,
 };
 
-/// `test_schema.plan()`, the Python suite's valid version-10 fixture, as
+/// `test_schema.plan()`, the Python suite's valid version-12 fixture, as
 /// `json.dumps` writes it (member order is significant to messages that
 /// render a whole object).
-const FIXTURE: &str = r#"{"schema_version":10,"base":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","head":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","change_class":"package","change_inventory":{"diff_available":true,"paths":{"configuration":[],"documentation":[],"source":["claudine/lib/src/lib.rs"],"other":[]},"counts":{"configuration":0,"documentation":0,"source":1,"other":0,"total":1},"deleted":[]},"full_scope":false,"full_scope_gates":[],"areas":[{"area":"claudine","selection_reason":"source change under claudine/","packages":["claudine"],"execution_path":"rows"}],"packages":[{"package":"claudine","area":"claudine","selection_reason":"source change in claudine/lib/src/lib.rs","gates":["lint","check","L1"],"targets":["lib","test"],"tiers":["L1"],"test_args":"","check_args":"-p claudine","l2_backends":[],"runner_tools":[],"archive_includes":[],"sidecars":[],"companion_suites":[],"l1_include_slow":false,"native":{}}],"source_packages":["claudine"],"reverse_dependencies":["claudine-cli"],"environments":[{"name":"ubuntu-latest","runner":"ubuntu-latest","native_key":"ubuntu-latest","capabilities":{"tmux":true,"headless_browser":true,"node_pnpm":true,"archive_only":false}},{"name":"windows-latest","runner":"windows-latest","native_key":"windows-latest","capabilities":{"tmux":false,"headless_browser":false,"node_pnpm":false,"archive_only":false}},{"name":"macos-latest","runner":"macos-latest","native_key":"macos-latest","capabilities":{"tmux":true,"headless_browser":false,"node_pnpm":false,"archive_only":false}},{"name":"wsl2-ubuntu","runner":"windows-latest","native_key":"ubuntu-latest","capabilities":{"tmux":false,"headless_browser":false,"node_pnpm":false,"archive_only":true}}],"cells":[{"package":"claudine","area":"claudine","environment":"ubuntu-latest","gate":"L1","execution":"execute","origin":"ci","state":"pending","reusable":true,"target_kinds":["lib","test"],"compile_coverage_from":"L1","selection_reason":"source package on a required environment","build":"0123456789abcdef","profile":"ci"}],"builds":[{"key":"0123456789abcdef","package":"claudine","producer":"ubuntu-latest","artifact":"build-claudine-ubuntu-latest-0123456789abcdef","compatible_environments":["ubuntu-latest"],"compatibility_reason":"x86_64-unknown-linux-gnu archive produced on ubuntu-latest","consumers":[{"environment":"ubuntu-latest","gate":"L1"}],"identity":{"source_commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","lockfile":"fedcba9876543210","rust":"1.97.1","nextest":"latest","host":"x86_64-unknown-linux-gnu","target":"x86_64-unknown-linux-gnu","profile":"test","rustflags":"","cargo_config":[],"linker":"cc","archive_format":"tar.zst","package":"claudine","target_kinds":["lib","test"],"features":"","native":[],"archive_includes":[],"sidecars":[]}}],"accepted_evidence":[],"skip_policy":{"source":".github/ci/ci-baseline.toml","content_hash":"0123456789abcdef","entries":[]},"policy_gaps":[],"prohibited_cells":[],"job_estimate":3,"preflight_os":["ubuntu-latest"],"preflight_reason":"package-local change","flags":{}}"#;
+const FIXTURE: &str = r#"{"schema_version":12,"base":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","head":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","change_class":"package","change_inventory":{"diff_available":true,"paths":{"configuration":[],"documentation":[],"source":["claudine/lib/src/lib.rs"],"other":[]},"counts":{"configuration":0,"documentation":0,"source":1,"other":0,"total":1},"deleted":[]},"full_scope":false,"full_scope_gates":[],"areas":[{"area":"claudine","selection_reason":"source change under claudine/","packages":["claudine"],"execution_path":"rows"}],"packages":[{"package":"claudine","area":"claudine","selection_reason":"source change in claudine/lib/src/lib.rs","gates":["lint","check","L1"],"targets":["lib","test"],"tiers":["L1"],"test_args":"","check_args":"-p claudine","l2_backends":[],"runner_tools":[],"archive_includes":[],"sidecars":[],"companion_suites":[],"l1_include_slow":false,"native":{}}],"source_packages":["claudine"],"reverse_dependencies":["claudine-cli"],"environments":[{"name":"ubuntu-latest","runner":"ubuntu-latest","native_key":"ubuntu-latest","capabilities":{"tmux":true,"headless_browser":true,"node_pnpm":true,"archive_only":false}},{"name":"windows-latest","runner":"windows-latest","native_key":"windows-latest","capabilities":{"tmux":false,"headless_browser":false,"node_pnpm":false,"archive_only":false}},{"name":"macos-latest","runner":"macos-latest","native_key":"macos-latest","capabilities":{"tmux":true,"headless_browser":false,"node_pnpm":false,"archive_only":false}},{"name":"wsl2-ubuntu","runner":"windows-latest","native_key":"ubuntu-latest","capabilities":{"tmux":false,"headless_browser":false,"node_pnpm":false,"archive_only":true}}],"cells":[{"package":"claudine","area":"claudine","environment":"ubuntu-latest","gate":"L1","execution":"execute","origin":"ci","state":"pending","reusable":true,"target_kinds":["lib","test"],"compile_coverage_from":"L1","selection_reason":"source package on a required environment","build":"0123456789abcdef","profile":"ci"}],"builds":[{"key":"0123456789abcdef","package":"claudine","producer":"ubuntu-latest","artifact":"build-claudine-ubuntu-latest-0123456789abcdef","compatible_environments":["ubuntu-latest"],"compatibility_reason":"x86_64-unknown-linux-gnu archive produced on ubuntu-latest","consumers":[{"environment":"ubuntu-latest","gate":"L1"}],"identity":{"source_commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","lockfile":"fedcba9876543210","rust":"1.97.1","nextest":"latest","host":"x86_64-unknown-linux-gnu","target":"x86_64-unknown-linux-gnu","profile":"test","rustflags":"","cargo_config":[],"linker":"cc","archive_format":"tar.zst","package":"claudine","target_kinds":["lib","test"],"features":"","native":[],"archive_includes":[],"sidecars":[]}}],"accepted_evidence":[],"skip_policy":{"source":".github/ci/ci-baseline.toml","content_hash":"0123456789abcdef","entries":[]},"policy_gaps":[],"prohibited_cells":[],"job_estimate":3,"preflight_os":["ubuntu-latest"],"preflight_reason":"package-local change","flags":{}}"#;
 
 fn read(path: &Path) -> Json {
     let bytes = std::fs::read(path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
@@ -206,9 +206,12 @@ fn field_tables_match_the_shipped_contract() {
 
 #[test]
 fn reporting_mode_follows_the_gate_and_the_archive_capability() {
-    assert_eq!(reporting_mode("lint", true), "native");
-    assert_eq!(reporting_mode("L1", true), "archive");
-    assert_eq!(reporting_mode("L2", false), "native-or-archive");
+    assert_eq!(reporting_mode("lint", true, false), "native");
+    assert_eq!(reporting_mode("L1", true, false), "archive");
+    assert_eq!(reporting_mode("L2", false, false), "native-or-archive");
+    // A companion-only L1 runs on the environment itself, archive-only or not.
+    assert_eq!(reporting_mode("L1", true, true), "native");
+    assert_eq!(reporting_mode("L1", false, true), "native");
 }
 
 #[test]
@@ -525,11 +528,11 @@ fn frozen_plan_mutations_name_their_rule() {
     check(
         "unknown schema version",
         &frozen,
-        &[(r#"set"#, r#"/schema_version"#, r#"12"#)],
+        &[(r#"set"#, r#"/schema_version"#, r#"14"#)],
         "2026-11-25",
         false,
         &[
-            r#"unknown-schema-version: resolved plan is version 12, this tool writes 10 and reads 10, 11"#,
+            r#"unknown-schema-version: resolved plan is version 14, this tool writes 12 and reads 10, 11, 12, 13"#,
         ],
     );
     check(
@@ -549,7 +552,7 @@ fn frozen_plan_mutations_name_their_rule() {
         "2026-11-25",
         false,
         &[
-            r#"unknown-schema-version: resolved plan is version 8, this tool writes 10 and reads 10, 11"#,
+            r#"unknown-schema-version: resolved plan is version 8, this tool writes 12 and reads 10, 11, 12, 13"#,
         ],
     );
     check(
@@ -559,7 +562,7 @@ fn frozen_plan_mutations_name_their_rule() {
         "2026-11-25",
         false,
         &[
-            r#"unknown-schema-version: resolved plan is version True, this tool writes 10 and reads 10, 11"#,
+            r#"unknown-schema-version: resolved plan is version True, this tool writes 12 and reads 10, 11, 12, 13"#,
         ],
     );
 }
@@ -583,7 +586,7 @@ fn document_shape_refusals_match_schema_py() {
         "2026-11-25",
         false,
         &[
-            r#"unknown-schema-version: resolved plan is version 99, this tool writes 10 and reads 10, 11"#,
+            r#"unknown-schema-version: resolved plan is version 99, this tool writes 12 and reads 10, 11, 12, 13"#,
         ],
     );
     check(
@@ -960,7 +963,6 @@ fn package_and_cell_refusals_match_schema_py() {
         false,
         &[
             r#"malformed-receipt: cell claudine/ubuntu-latest/L1 carries companions_only, which is present only to assert the cell's work IS its companions"#,
-            r#"malformed-receipt: cell claudine/ubuntu-latest/L1 is companions-only but only a lint cell has Clippy to stand down"#,
             r#"malformed-receipt: cell claudine/ubuntu-latest/L1 is companions-only and names no companion, so it would run nothing at all"#,
         ],
     );
@@ -1418,7 +1420,7 @@ fn reporting_generation_refusals_match_schema_py() {
         "2026-11-21",
         false,
         &[
-            r#"unknown-schema-version: resolved plan is version 9, this tool writes 10 and reads 10, 11"#,
+            r#"unknown-schema-version: resolved plan is version 9, this tool writes 12 and reads 10, 11, 12, 13"#,
         ],
     );
     check(
@@ -1910,7 +1912,7 @@ fn plan_generation_refusals_match_schema_py() {
         r#"{"schema_version": 9}"#,
         &[],
         &[
-            r#"unknown-schema-version: resolved plan is version 9, this tool reads 10 and 11"#,
+            r#"unknown-schema-version: resolved plan is version 9, this tool reads 10, 11, 12, 13"#,
         ],
     );
     check_direct(
@@ -1970,5 +1972,349 @@ mod golden {
     fn compact_text_keeps_insertion_order() {
         let value = load_strict(VECTORS[1].0.as_bytes(), 1 << 20).unwrap();
         assert_eq!(compact(&value), r#"{"z":{"y":[],"x":{}},"A":"","a":"tab\there"}"#);
+    }
+}
+
+/// Companion-only lint and L1 cells, maintenance attachments, and the Cargo
+/// gap beside a companion-only L1. These rules are the Rust contract's own
+/// (the Python mirror follows them in the producer-contract join), so each
+/// expected text is the Rust validator's.
+mod maintenance_attachments {
+    use super::{edit, fixture, today, validate_resolved_plan};
+    use evidence_client::canonical::Json;
+
+    const CELL: &str = "cell claudine/ubuntu-latest/L1";
+
+    /// The fixture's L1 cell turned into a companion-only cell with one
+    /// maintenance attachment: no build, profile, or target kind.
+    fn companion_only() -> Json {
+        edit(
+            &fixture(),
+            &[
+                ("set", "/cells/0/target_kinds", "[]"),
+                ("set", "/cells/0/compile_coverage_from", r#""""#),
+                ("remove", "/cells/0/build", ""),
+                ("remove", "/cells/0/profile", ""),
+                ("set", "/builds", "[]"),
+                ("set", "/cells/0/reusable", "false"),
+                (
+                    "set",
+                    "/cells/0/companions",
+                    r#"[{"name":"sweep","recipe":"bash scripts/sweep-tests.sh","environment":"ubuntu-latest","counts":null,"counts_reason":"a maintenance suite reports one result per listed case","maintenance":{"cases":["space_above_floor","space_at_floor"],"inputs":["scripts/sweep-tests.sh","scripts/sweep.sh"]}}]"#,
+                ),
+                ("set", "/cells/0/companions_only", "true"),
+            ],
+        )
+    }
+
+    const GAP: &str = r#"{"capability":"cargo_toolchain","governed":true,"policy":".github/ci/environments.json","owner":"@o","reason":"no Rust toolchain in the guest","expiry":"2027-01-31"}"#;
+
+    fn problems(ops: &[(&str, &str, &str)]) -> Vec<String> {
+        validate_resolved_plan(&edit(&companion_only(), ops), today(), false)
+    }
+
+    fn only(ops: &[(&str, &str, &str)], expected: &str) {
+        assert_eq!(problems(ops), [format!("malformed-receipt: {CELL} {expected}")], "{ops:?}");
+    }
+
+    #[test]
+    fn a_companion_only_l1_with_a_maintenance_attachment_is_valid() {
+        assert_eq!(problems(&[]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_companion_only_lint_with_a_case_free_attachment_is_valid() {
+        let lint = [
+            ("set", "/cells/0/gate", r#""lint""#),
+            ("set", "/cells/0/companions/0/recipe", r#""bash -n scripts/sweep.sh""#),
+            ("set", "/cells/0/companions/0/maintenance/cases", "[]"),
+        ];
+        assert_eq!(problems(&lint), Vec::<String>::new());
+        let mut with_cases = lint.to_vec();
+        with_cases[2] = ("set", "/cells/0/companions/0/maintenance/cases", r#"["a"]"#);
+        assert_eq!(
+            problems(&with_cases),
+            ["malformed-receipt: cell claudine/ubuntu-latest/lint companions[0] maintenance lists cases on a lint cell; a syntax check reports one outcome"]
+        );
+    }
+
+    #[test]
+    fn the_companions_only_marker_is_present_only_as_true_on_lint_or_l1_with_companions() {
+        let marker = "carries companions_only, which is present only to assert the cell's work IS its companions";
+        // Anything but `true` is refused, and the cell is then an ordinary L1
+        // that would run nextest without a profile or build.
+        for shape in ["null", "false", r#""yes""#] {
+            let refused = problems(&[("set", "/cells/0/companions_only", shape)]);
+            assert!(refused.contains(&format!("malformed-receipt: {CELL} {marker}")), "{shape}: {refused:?}");
+            assert!(refused.iter().any(|problem| problem.contains("names no nextest profile")), "{shape}: {refused:?}");
+            assert!(refused.iter().any(|problem| problem.contains("references no build")), "{shape}: {refused:?}");
+        }
+        let empty = problems(&[("set", "/cells/0/companions", "[]")]);
+        assert_eq!(
+            empty,
+            [format!("malformed-receipt: {CELL} is companions-only and names no companion, so it would run nothing at all")]
+        );
+        let check = problems(&[("set", "/cells/0/gate", r#""check""#)]);
+        assert!(
+            check.contains(&"malformed-receipt: cell claudine/ubuntu-latest/check is companions-only, which only a lint or L1 cell can be".to_owned()),
+            "{check:?}"
+        );
+    }
+
+    #[test]
+    fn a_companion_only_l1_carries_no_cargo_work() {
+        only(&[("set", "/cells/0/target_kinds", r#"["lib"]"#)], "is a companion-only L1 cell, so it compiles no target kind");
+        only(
+            &[("set", "/cells/0/test_filter", r#""test(=x)""#)],
+            "is a companion-only L1 cell and carries test_filter, which only Cargo work uses",
+        );
+        let profile = problems(&[("set", "/cells/0/profile", r#""ci""#)]);
+        assert!(profile.contains(&format!(
+            "malformed-receipt: {CELL} is a companion-only L1 cell and carries profile, which only Cargo work uses"
+        )), "{profile:?}");
+        let build = problems(&[("set", "/cells/0/build", r#""0123456789abcdef""#)]);
+        assert!(build.iter().any(|problem| problem.contains("carries build, which only Cargo work uses")), "{build:?}");
+        assert!(build.iter().any(|problem| problem.contains("only an executing L1, L2, or browser cell consumes one")), "{build:?}");
+    }
+
+    #[test]
+    fn a_maintenance_attachment_is_refused_in_every_malformed_shape() {
+        let at = "companions[0] maintenance";
+        only(&[("set", "/cells/0/companions/0/maintenance", "null")], &format!("{at} must be an object"));
+        only(&[("set", "/cells/0/companions/0/maintenance", "[]")], &format!("{at} must be an object"));
+        only(&[("remove", "/cells/0/companions/0/maintenance/inputs", "")], &format!("{at} is missing required field 'inputs'"));
+        only(&[("remove", "/cells/0/companions/0/maintenance/cases", "")], &format!("{at} is missing required field 'cases'"));
+        only(&[("set", "/cells/0/companions/0/maintenance/extra", "1")], &format!("{at} has unknown field 'extra'"));
+        only(&[("set", "/cells/0/companions/0/maintenance/inputs", r#""scripts/sweep.sh""#)], &format!("{at} inputs must be a list of strings"));
+        only(&[("set", "/cells/0/companions/0/maintenance/inputs", r#"["scripts/sweep.sh", 1]"#)], &format!("{at} inputs must be a list of strings"));
+        only(&[("set", "/cells/0/companions/0/maintenance/inputs", "[1]")], &format!("{at} inputs must be a list of strings"));
+        only(&[("set", "/cells/0/companions/0/maintenance/inputs", "[]")], &format!("{at} inputs is empty, so its result would be bound to nothing"));
+        only(
+            &[("set", "/cells/0/companions/0/maintenance/inputs", r#"["scripts/sweep.sh", "scripts/sweep.sh"]"#)],
+            &format!("{at} inputs repeats a path"),
+        );
+        only(
+            &[("set", "/cells/0/companions/0/maintenance/inputs", r#"["scripts/sweep.sh", "a.sh"]"#)],
+            &format!("{at} inputs is not sorted"),
+        );
+        for escaping in [r#"["../sweep.sh"]"#, r#"["/scripts/sweep.sh"]"#, r#"["./scripts/sweep.sh"]"#, r#"["scripts\\sweep.sh"]"#] {
+            let found = problems(&[("set", "/cells/0/companions/0/maintenance/inputs", escaping)]);
+            assert_eq!(found.len(), 1, "{escaping}: {found:?}");
+            assert!(found[0].contains("which is not a normalized repository-relative path"), "{escaping}: {found:?}");
+        }
+        only(&[("set", "/cells/0/companions/0/maintenance/cases", "null")], &format!("{at} cases must be a list of strings"));
+        only(&[("set", "/cells/0/companions/0/maintenance/cases", r#"["a", 2]"#)], &format!("{at} cases must be a list of strings"));
+        only(&[("set", "/cells/0/companions/0/maintenance/cases", "[]")], &format!("{at} lists no case on an L1 cell, so its result could prove no behavior"));
+        only(&[("set", "/cells/0/companions/0/maintenance/cases", r#"["b", "a"]"#)], &format!("{at} cases must be sorted and unique"));
+        only(&[("set", "/cells/0/companions/0/maintenance/cases", r#"["a", "a"]"#)], &format!("{at} cases must be sorted and unique"));
+        only(&[("set", "/cells/0/companions/0/maintenance/cases", r#"["Space-Above"]"#)], &format!("{at} cases must be nonempty lowercase identifiers"));
+        only(
+            &[("set", "/cells/0/companions/0/recipe", r#"" ""#)],
+            "companions[0] is a maintenance attachment with no recipe, so nothing could run it",
+        );
+        only(&[("set", "/cells/0/companions/0", r#""sweep""#)], "companions[0] must be an object");
+    }
+
+    #[test]
+    fn an_ordinary_companion_without_the_member_is_not_an_attachment() {
+        let ordinary = [(
+            "set",
+            "/cells/0/companions",
+            r#"[{"name":"test_schema.py","recipe":"python3 x","environment":"ubuntu-latest","counts":"json","counts_args":"--counts-out {out}"}]"#,
+        )];
+        assert_eq!(problems(&ordinary), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_cargo_gap_stands_only_beside_a_companion_only_l1_and_must_be_governed_and_current() {
+        assert_eq!(problems(&[("set", "/cells/0/cargo_gap", GAP)]), Vec::<String>::new());
+        only(&[("set", "/cells/0/cargo_gap", "null")], "cargo_gap must be an object, got None");
+        only(&[("set", "/cells/0/cargo_gap", r#""cargo_toolchain""#)], "cargo_gap must be an object, got 'cargo_toolchain'");
+        let ungoverned = GAP.replace(r#""governed":true"#, r#""governed":false"#);
+        only(
+            &[("set", "/cells/0/cargo_gap", &ungoverned)],
+            "cargo_gap is not governed; only an accepted gap may excuse the Cargo half",
+        );
+        let nameless = GAP.replace(r#""capability":"cargo_toolchain","#, "");
+        only(&[("set", "/cells/0/cargo_gap", &nameless)], "cargo_gap capability must be a nonempty string");
+        let undated = GAP.replace("2027-01-31", "soon");
+        only(&[("set", "/cells/0/cargo_gap", &undated)], "cargo_gap expiry must be a YYYY-MM-DD date, got 'soon'");
+        let expired = GAP.replace("2027-01-31", "2026-11-24");
+        only(&[("set", "/cells/0/cargo_gap", &expired)], "cargo_gap expired on '2026-11-24'; an expired gap excuses nothing");
+        // The last valid day still excuses.
+        let boundary = GAP.replace("2027-01-31", "2026-11-25");
+        assert_eq!(problems(&[("set", "/cells/0/cargo_gap", &boundary)]), Vec::<String>::new());
+        let on_lint = problems(&[
+            ("set", "/cells/0/gate", r#""lint""#),
+            ("set", "/cells/0/companions/0/maintenance/cases", "[]"),
+            ("set", "/cells/0/cargo_gap", GAP),
+        ]);
+        assert_eq!(
+            on_lint,
+            ["malformed-receipt: cell claudine/ubuntu-latest/lint carries cargo_gap, which only a companion-only L1 cell stands beside"]
+        );
+        let ordinary = validate_resolved_plan(&edit(&fixture(), &[("set", "/cells/0/cargo_gap", GAP)]), today(), false);
+        assert_eq!(
+            ordinary,
+            [format!("malformed-receipt: {CELL} carries cargo_gap, which only a companion-only L1 cell stands beside")]
+        );
+    }
+}
+
+/// The maintenance shapes are versions 12 and 13's alone: each validates on
+/// the current generation, and every earlier one, the readable 10 and 11 and
+/// the historical 7, 8, and 9, refuses it by generation before the field set.
+/// The texts are `test_schema.MaintenanceGenerationTests`'s.
+mod maintenance_generations {
+    use super::{edit, fixture, read, today, validate_resolved_plan};
+    use evidence_client::canonical::Json;
+    use evidence_client::plan_contract::coverage::component_contract;
+    use evidence_client::plan_contract::fields::MAINTENANCE_PLAN_SHAPES;
+
+    const DEFINES: &str = "which only versions 12 and 13 define";
+    const GAP: &str = r#"{"capability":"cargo_toolchain","governed":true,"policy":".github/ci/environments.json","owner":"@o","reason":"no Rust toolchain in the guest","expiry":"2027-01-31"}"#;
+    const RETIRED_SCOPE: &str = r#"{"selected":"never read"}"#;
+
+    fn companion_only(version: &str) -> Json {
+        let gap = GAP;
+        edit(
+            &fixture(),
+            &[
+                ("set", "/schema_version", version),
+                ("set", "/cells/0/target_kinds", "[]"),
+                ("set", "/cells/0/compile_coverage_from", r#""""#),
+                ("remove", "/cells/0/build", ""),
+                ("remove", "/cells/0/profile", ""),
+                ("set", "/builds", "[]"),
+                ("set", "/cells/0/reusable", "false"),
+                ("set", "/cells/0/companions_only", "true"),
+                (
+                    "set",
+                    "/cells/0/companions",
+                    r#"[{"name":"sweep","recipe":"bash scripts/sweep-tests.sh","environment":"ubuntu-latest","counts":null,"counts_reason":"a maintenance suite reports one result per listed case","maintenance":{"cases":["space_above_floor"],"inputs":["scripts/sweep.sh"]}}]"#,
+                ),
+                ("set", "/cells/0/cargo_gap", gap),
+            ],
+        )
+    }
+
+    fn anchored(version: &str) -> Json {
+        let components = [("maintenance", "a".repeat(64)), ("ordinary", "b".repeat(64))]
+            .map(|(name, digest)| (name.to_owned(), digest))
+            .into_iter()
+            .collect();
+        let contract = component_contract(&components);
+        let (a, b, d) = ("a".repeat(64), "b".repeat(64), "d".repeat(64));
+        let sha = "a".repeat(40);
+        let row = format!(
+            r#"[{{"environment":"wsl2-ubuntu","mode":"incremental","anchor":"{sha}","reason":"certified-ancestor","source":{{"kind":"nightly-certified","run_id":7,"head":"{sha}"}},"policy_delta":[{{"package":"claudine","gate":"L1"}}],"inherited_cells":[{{"package":"sniff","gate":"L1"}}],"reopened_cells":[],"required_cells":[{{"package":"claudine","gate":"L1","contract":"{contract}","components":{{"maintenance":"{a}","ordinary":"{b}"}}}},{{"package":"sniff","gate":"L1","contract":"{d}"}}],"component_coverage":[{{"package":"claudine","gate":"L1","selected":{{"maintenance":"{a}","ordinary":"{b}"}},"inherited":{{}}}}]}}]"#
+        );
+        edit(&fixture(), &[("set", "/schema_version", version), ("set", "/coverage_anchors", &row)])
+    }
+
+    #[test]
+    fn the_current_generation_admits_each_shape() {
+        assert_eq!(validate_resolved_plan(&companion_only("12"), today(), false), Vec::<String>::new());
+        assert_eq!(validate_resolved_plan(&anchored("12"), today(), false), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_earlier_generation_refuses_each_cell_shape_by_generation() {
+        for (version, historical) in [("10", false), ("8", true)] {
+            let mut document = companion_only(version);
+            if historical {
+                document = edit(&document, &[("set", "/archive_guard", RETIRED_SCOPE)]);
+            }
+            let at = format!("malformed-receipt: resolved plan version {version} cell claudine/ubuntu-latest/L1");
+            assert_eq!(
+                validate_resolved_plan(&document, today(), historical),
+                [
+                    format!("{at} carries companions_only, {DEFINES}"),
+                    format!("{at} companions[0] carries maintenance, {DEFINES}"),
+                    format!("{at} carries cargo_gap, {DEFINES}"),
+                ],
+                "{version}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_earlier_generation_refuses_each_anchor_shape_by_generation() {
+        assert_eq!(
+            validate_resolved_plan(&anchored("10"), today(), false),
+            [
+                format!(
+                    "malformed-receipt: resolved plan version 10 coverage anchor wsl2-ubuntu required cell claudine/L1 \
+                     carries components, {DEFINES}"
+                ),
+                format!("malformed-receipt: resolved plan version 10 coverage anchor wsl2-ubuntu carries component_coverage, {DEFINES}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_earlier_reporting_generation_refuses_each_row_shape_by_generation() {
+        let mut document =
+            read(&biscuit_test_harness::manifest_dir!().join("../../scripts/ci/fixtures/resolved-plan/plan-v11-reporting.json"));
+        let Json::Object(root) = &mut document else { panic!("an object") };
+        let Some(Json::Array(rows)) = root.get_mut("reporting_requirements") else { panic!("rows") };
+        let row = rows
+            .iter_mut()
+            .find(|row| row.as_object().and_then(|row| row.get("gate")).and_then(Json::as_str) == Some("L1"))
+            .expect("an L1 row");
+        let Json::Object(row) = row else { panic!("an object") };
+        let label = format!(
+            "reporting requirement {}/{}/L1 coverage",
+            row.get("package").and_then(Json::as_str).expect("package"),
+            row.get("environment").and_then(Json::as_str).expect("environment")
+        );
+        let Some(Json::Object(coverage)) = row.get_mut("coverage") else { panic!("coverage") };
+        coverage.insert("companions_only", Json::Bool(true));
+        coverage.insert("cargo_gap", super::value(GAP));
+        assert_eq!(
+            validate_resolved_plan(&document, today(), false),
+            [
+                format!("malformed-receipt: resolved plan version 11 {label} carries companions_only, {DEFINES}"),
+                format!("malformed-receipt: resolved plan version 11 {label} carries cargo_gap, {DEFINES}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_companion_only_lint_cell_is_as_old_as_version_7() {
+        let lint = edit(
+            &companion_only("10"),
+            &[
+                ("set", "/cells/0/gate", r#""lint""#),
+                ("set", "/cells/0/companions", r#"[{"name":"archive-path-guard","recipe":"x","environment":"ubuntu-latest"}]"#),
+                ("remove", "/cells/0/cargo_gap", ""),
+            ],
+        );
+        let problems = validate_resolved_plan(&lint, today(), false);
+        assert!(!problems.iter().any(|problem| problem.contains(DEFINES)), "{problems:?}");
+    }
+
+    #[test]
+    fn the_shape_table_is_the_contract_artifacts() {
+        let contract = read(&biscuit_test_harness::manifest_dir!().join("../../.github/ci/schemas/contract.json"));
+        let shipped = contract
+            .as_object()
+            .and_then(|root| root.get("resolved_plan"))
+            .and_then(Json::as_object)
+            .and_then(|plan| plan.get("maintenance_shapes"))
+            .and_then(Json::as_object)
+            .expect("resolved_plan.maintenance_shapes");
+        let shipped: Vec<(String, Vec<String>)> = shipped
+            .iter()
+            .map(|(location, members)| {
+                let members = members.as_array().expect("a list").iter().map(|member| member.as_str().expect("text").to_owned());
+                (location.to_string_lossy(), members.collect())
+            })
+            .collect();
+        let ported: Vec<(String, Vec<String>)> = MAINTENANCE_PLAN_SHAPES
+            .iter()
+            .map(|(location, members)| ((*location).to_owned(), members.iter().map(|member| (*member).to_owned()).collect()))
+            .collect();
+        assert_eq!(ported, shipped);
     }
 }

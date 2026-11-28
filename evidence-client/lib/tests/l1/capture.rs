@@ -2,6 +2,7 @@
 //! injected; checkouts are either injected facts or a real Git repository
 //! in a temporary directory, never the current directory.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -130,7 +131,7 @@ fn begin_request(dirs: &Dirs, head: &str, cells: Vec<CellKey>) -> BeginRequest {
         checkout: dirs.path("checkout"),
         isolation: Isolation::DisposableCheckout,
         predecessors: Vec::new(),
-        filter: None,
+        filters: BTreeMap::new(),
         features: None,
         outputs: vec!["target".into()],
         staging: dirs.path("staging"),
@@ -142,7 +143,7 @@ fn alpha() -> Vec<CellKey> {
 }
 
 fn tools() -> Tools {
-    Tools { rust: crate::execution::TOOLCHAIN.into(), nextest: Some("0.9.100".into()), others: Vec::new() }
+    Tools { rust: Some(crate::execution::TOOLCHAIN.into()), nextest: Some("0.9.100".into()), others: Vec::new() }
 }
 
 fn build() -> ActualBuild {
@@ -272,12 +273,18 @@ fn each_known_smoke_reason_is_named_before_launch() {
             }),
             SmokeCode::IsolationUnavailable,
         ),
-        ("manual filter", Box::new(|request, _| request.filter = Some("test(=one)".into())), SmokeCode::FilterMismatch),
+        (
+            "manual filter",
+            Box::new(|request, _| {
+                request.filters.insert(cell("alpha", ENVIRONMENT, "L1"), "test(=one)".into());
+            }),
+            SmokeCode::FilterMismatch,
+        ),
         (
             "another filter than the narrowed one",
             Box::new(|request, _| {
                 request.cells = vec![cell("beta", ENVIRONMENT, "L1")];
-                request.filter = Some("test(=other)".into());
+                request.filters.insert(cell("beta", ENVIRONMENT, "L1"), "test(=other)".into());
             }),
             SmokeCode::FilterMismatch,
         ),
@@ -303,9 +310,52 @@ fn each_known_smoke_reason_is_named_before_launch() {
 
     let dirs = Dirs::new();
     let mut request = begin_request(&dirs, HEAD, vec![cell("beta", ENVIRONMENT, "L1")]);
-    request.filter = Some(NARROWED.into());
+    request.filters.insert(cell("beta", ENVIRONMENT, "L1"), NARROWED.into());
     let session = capture::begin(&request, &Scripted::new(&[clean()]), &Linux).expect("narrowed");
     assert!(session.reusable(), "the exact planner-narrowed filter is not smoke: {:?}", session.document().smoke);
+}
+
+/// A capture of several cells binds each one's own selection: a narrowed
+/// reader beside a whole-tier cell is reusable when each carries its
+/// planned filter, and a mismatch names only the cell that differs.
+#[test]
+fn begin_binds_each_cells_own_filter_and_names_only_a_mismatched_cell() {
+    let (alpha, beta) = (cell("alpha", ENVIRONMENT, "L1"), cell("beta", ENVIRONMENT, "L1"));
+    let begin_with = |filters: &[(&CellKey, &str)]| {
+        let dirs = Dirs::new();
+        let mut request = begin_request(&dirs, HEAD, vec![alpha.clone(), beta.clone()]);
+        request.filters = filters.iter().map(|(cell, filter)| ((*cell).clone(), (*filter).to_owned())).collect();
+        let session = capture::begin(&request, &Scripted::new(&[clean()]), &Linux).expect("begun");
+        let bytes = std::fs::read(dirs.path("staging").join(capture::SESSION_FILE)).expect("session file");
+        (session, serde_json::from_slice::<Value>(&bytes).expect("json"))
+    };
+
+    let (session, written) = begin_with(&[(&beta, NARROWED)]);
+    assert!(session.reusable(), "{:?}", session.document().smoke);
+    assert_eq!((session.document().filter(&alpha), session.document().filter(&beta)), (None, Some(NARROWED)));
+    assert!(written.get("filter").is_none(), "differing selections are bound per cell");
+    assert_eq!(written["cells"][1]["filter"], NARROWED);
+    assert!(written["cells"][0].get("filter").is_none(), "alpha runs its whole tier");
+    let bytes = written.to_string();
+    assert_eq!(SessionDocument::load(bytes.as_bytes()).expect("reads back"), *session.document());
+
+    for (filters, named) in [(vec![], &beta), (vec![(&alpha, NARROWED), (&beta, NARROWED)], &alpha)] {
+        let (session, _) = begin_with(&filters);
+        let reasons: Vec<&str> = session.document().smoke.iter().map(|reason| reason.detail.as_str()).collect();
+        assert_eq!(codes(&session), [SmokeCode::FilterMismatch], "{reasons:?}");
+        assert!(reasons[0].starts_with(&format!("{}/{}/L1 selects", named.package, ENVIRONMENT)), "{reasons:?}");
+    }
+
+    // One cell, or cells sharing a filter: the top-level form every
+    // earlier writer wrote, so a pinned reader of a single-cell session is
+    // unaffected.
+    let dirs = Dirs::new();
+    let mut request = begin_request(&dirs, HEAD, vec![beta.clone()]);
+    request.filters.insert(beta.clone(), NARROWED.into());
+    capture::begin(&request, &Scripted::new(&[clean()]), &Linux).expect("begun");
+    let written: Value = serde_json::from_slice(&std::fs::read(dirs.path("staging").join(capture::SESSION_FILE)).expect("file")).expect("json");
+    assert_eq!(written["filter"], NARROWED);
+    assert!(written["cells"][0].get("filter").is_none());
 }
 
 #[test]
@@ -337,6 +387,18 @@ fn begin_refuses_usage_errors_before_writing_anything() {
         ("a malformed predecessor", Box::new(|request, _| request.predecessors = vec!["abc".into()])),
         ("staging inside the checkout", Box::new(|request, dirs| request.staging = dirs.path("checkout").join("staging"))),
         ("a relative checkout", Box::new(|request, _| request.checkout = PathBuf::from("checkout"))),
+        (
+            "an empty filter",
+            Box::new(|request, _| {
+                request.filters.insert(cell("alpha", ENVIRONMENT, "L1"), " ".into());
+            }),
+        ),
+        (
+            "a filter for a cell not selected",
+            Box::new(|request, _| {
+                request.filters.insert(cell("beta", ENVIRONMENT, "L1"), NARROWED.into());
+            }),
+        ),
     ];
     for (name, change) in cases {
         let dirs = Dirs::new();
@@ -524,6 +586,110 @@ fn an_unavailable_listing_leaves_a_captured_pass_unproved_through_record_and_qua
             "{isolation:?}: {:?}",
             reasons(&result)
         );
+    }
+}
+
+/// The changed-fixture reader the v11 plan narrows alpha's ubuntu L1 to.
+const READER: &str = "test(=reads_the_changed_fixture)";
+
+/// Keeps the v11 plan's narrowed alpha ubuntu L1 reader, which
+/// [`crate::execution::v11_plan_document`] strips by default.
+fn narrowed_alpha(plan: &mut Value) {
+    for list in ["cells", "reporting_requirements"] {
+        for row in plan[list].as_array_mut().expect("rows") {
+            if row["package"] == "alpha" && row["environment"] == ENVIRONMENT && row["gate"] == "L1" {
+                let owner = if list == "cells" { row } else { &mut row["coverage"] };
+                owner["test_filter"] = json!(READER);
+            }
+        }
+    }
+}
+
+/// Captures one passing L1 run of each `(package, filter)` in one session,
+/// the run binding that filter, under the v11 plan with alpha narrowed;
+/// finishes it and decides every staged record. Each observation carries
+/// its planned filter, as `record_cells` writes it from the plan.
+fn captured_selection(selected: &[(&str, Option<&str>)]) -> (Finished, VerificationResult) {
+    let dirs = Dirs::new();
+    let l1 = |package: &str| cell(package, ENVIRONMENT, "L1");
+    let mut begin = begin_request(&dirs, HEAD, selected.iter().map(|(package, _)| l1(package)).collect());
+    begin.plan = serde_json::to_vec(&crate::execution::v11_plan_document(narrowed_alpha)).expect("plan");
+    begin.filters = selected.iter().filter_map(|(package, filter)| filter.map(|filter| (l1(package), filter.to_owned()))).collect();
+    let session = capture::begin(&begin, &Scripted::new(&[clean()]), &Linux).expect("begun");
+    let mut observations = Vec::new();
+    for (package, _) in selected {
+        let report = report_bytes(package);
+        dirs.write_run(&format!("{package}-L1.xml"), &report);
+        dirs.write_run(&format!("{package}-L1.expected.json"), format!(r#"{{"tests":["{package}::works"]}}"#).as_bytes());
+        let planned = (*package == "alpha").then_some(READER);
+        observations.push(observation(&Observed { filter: planned, ..Observed::new(package, "pass", &report) }));
+    }
+    let request = finish_request(&dirs, &session, Some(collection_at(HEAD, TREE, &observations)));
+    let finished = finish_with(&request, &Scripted::new(&[clean()]), &dirs).expect("finished");
+    let candidates = finished
+        .bundle
+        .manifest()
+        .targets
+        .iter()
+        .flat_map(|target| crate::execution::record_candidates(&finished.bundle.record(target).expect("staged record")))
+        .collect();
+    let result = crate::execution::decide_v11_with(narrowed_alpha, candidates, &RunFiles(dirs.path("run")));
+    (finished, result)
+}
+
+/// The filter each finished proof records, by its cell's package.
+fn proved_filters(finished: &Finished) -> BTreeMap<String, Option<String>> {
+    finished
+        .proofs
+        .values()
+        .map(|proof| {
+            let Selection::Tests { filter, .. } = &proof.coverage.selection else { panic!("a test selection") };
+            (proof.binding.cell.package.clone(), filter.clone())
+        })
+        .collect()
+}
+
+fn decided(result: &VerificationResult, package: &str) -> evidence_client::CellDecision {
+    result.decisions.iter().find(|decision| decision.cell == cell(package, ENVIRONMENT, "L1")).expect("decided").clone()
+}
+
+#[test]
+fn a_captured_narrowed_reader_proves_its_planned_filter_and_qualifies() {
+    let (finished, result) = captured_selection(&[("alpha", Some(READER))]);
+    assert!(finished.reusable && finished.unproved.is_empty(), "{:?}", finished.unproved);
+    assert_eq!(proved_filters(&finished), BTreeMap::from([("alpha".to_owned(), Some(READER.to_owned()))]));
+    let alpha = decided(&result, "alpha");
+    assert_eq!(alpha.state, CellState::Accepted, "{:?}", alpha.reasons);
+}
+
+/// One capture of a narrowed reader beside a whole-tier cell: each proof
+/// states its own cell's selection, and both qualify.
+#[test]
+fn one_capture_of_differently_selected_cells_proves_each_cells_own_filter() {
+    let (finished, result) = captured_selection(&[("alpha", Some(READER)), ("schematic-gen", None)]);
+    assert!(finished.reusable && finished.unproved.is_empty(), "{:?}", finished.unproved);
+    assert_eq!(
+        proved_filters(&finished),
+        BTreeMap::from([("alpha".to_owned(), Some(READER.to_owned())), ("schematic-gen".to_owned(), None)])
+    );
+    for package in ["alpha", "schematic-gen"] {
+        let decision = decided(&result, package);
+        assert_eq!(decision.state, CellState::Accepted, "{package}: {:?}", decision.reasons);
+    }
+}
+
+/// The control: a cell run with another selection than its plan's is
+/// smoke before launch, its proof records what actually ran, and the
+/// verifier refuses that cell, whichever way the selection differs.
+#[test]
+fn a_cell_captured_with_another_selection_than_planned_is_smoke_and_refused() {
+    for (package, filter) in [("alpha", None), ("schematic-gen", Some(READER))] {
+        let (finished, result) = captured_selection(&[(package, filter)]);
+        assert!(!finished.reusable, "{package}");
+        assert_eq!(proved_filters(&finished)[package], filter.map(str::to_owned), "the proof states the run's selection");
+        let decision = decided(&result, package);
+        assert_ne!(decision.state, CellState::Accepted, "{package}");
+        assert!(decision.reasons.iter().any(|reason| reason.starts_with("execution-filter: ")), "{package}: {:?}", decision.reasons);
     }
 }
 
@@ -784,8 +950,8 @@ fn attempt_proof_writes_key_each_proof_by_its_original_id_and_bind_the_original_
     assert_eq!((proof.binding.head.as_str(), proof.binding.tree.as_str()), (HEAD, TREE));
     assert_eq!(proof.binding.original, OriginalContext::Collection(collection_id));
     assert!(proof.checkout.admits_pass());
-    assert_eq!(proof.execution.platform.target, "x86_64-unknown-linux-gnu");
-    assert_eq!(proof.execution.build.features, Vec::<String>::new());
+    assert_eq!(proof.execution.platform.target.as_deref(), Some("x86_64-unknown-linux-gnu"));
+    assert_eq!(proof.execution.build.as_ref().unwrap().features, Vec::<String>::new());
     assert_eq!(proof.coverage.selection, Selection::Tests { filter: None, listing: "alpha-L1.expected.json".into() });
     assert_eq!(proof.coverage.companions[0].references, ["browser.json"]);
     let blobs = record.supplemental_blobs(&id).expect("every proof member is retrievable");
@@ -945,6 +1111,17 @@ fn the_session_reader_refuses_absent_null_wrong_type_and_empty_load_bearing_fiel
         let mut changed = valid.clone();
         changed[field] = value.clone();
         assert!(load(&changed).is_err(), "{field} = {value}");
+    }
+    // A per-cell filter is one form of one selection: never null or empty,
+    // never beside a top-level one, and never a shared filter spelled per
+    // cell, so a session has one canonical spelling.
+    for (top, own) in [(None, json!(null)), (None, json!("")), (Some(NARROWED), json!(NARROWED)), (None, json!(NARROWED))] {
+        let mut changed = valid.clone();
+        if let Some(top) = top {
+            changed["filter"] = json!(top);
+        }
+        changed["cells"][0]["filter"] = own.clone();
+        assert!(load(&changed).is_err(), "top {top:?}, cell {own}");
     }
     let mut later = valid.clone();
     later["schema_version"] = json!(2);
@@ -1169,7 +1346,7 @@ fn a_hook_lint_cell_qualifies_through_the_command_decision_with_its_companions()
         assert_eq!(observation.body().run.workflow, evidence_client::recording::staged::LOCAL_COMMAND_WORKFLOW);
         assert_eq!(observation.body().run.run_id, session.id(), "the capture session is the run");
         let proof = record.attempt_proof(observation.id()).expect("a proof").clone();
-        assert_eq!((proof.execution.build.profile.as_str(), proof.execution.build.flags.as_slice()), ("dev", &["-D".to_owned(), "warnings".to_owned()][..]));
+        assert_eq!((proof.execution.build.as_ref().unwrap().profile.as_str(), proof.execution.build.as_ref().unwrap().flags.as_slice()), ("dev", &["-D".to_owned(), "warnings".to_owned()][..]));
         let member = |name: &str| std::fs::read(dirs.path("run").join(name)).expect("member");
         let artifacts = BTreeMap::from([(
             observation.id().to_owned(),

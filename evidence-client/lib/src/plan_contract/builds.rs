@@ -7,7 +7,7 @@ use crate::canonical::{Json, JsonString, Object};
 
 use super::fields::{BUILD_CONSUMER_FIELDS, BUILD_FIELDS, BUILD_GATES, BUILD_IDENTITY_FIELDS, ENVIRONMENTS, TARGET_KINDS};
 use super::support::{
-    PyDict, array, contains, eq, hex, is, is_in, is_none, is_sorted, member, nonempty_str, object, py_cmp, py_iter, r,
+    PyDict, array, contains, eq, hex, is, is_in, is_none, is_true, is_sorted, member, nonempty_str, object, py_cmp, py_iter, r,
     rs, shape, st, str_list, strings, text,
 };
 
@@ -247,7 +247,9 @@ fn build_references(document: &Object, by_key: &PyDict<'_>) -> Vec<String> {
             st(entry.get("gate"))
         );
         let reference = entry.get("build");
-        let executes_a_tier = is(entry.get("execution"), "execute") && is_in(entry.get("gate"), BUILD_GATES);
+        let executes_a_tier = is(entry.get("execution"), "execute")
+            && is_in(entry.get("gate"), BUILD_GATES)
+            && !is_true(entry.get("companions_only"));
         if is_none(reference) {
             if executes_a_tier {
                 problems.push(format!(

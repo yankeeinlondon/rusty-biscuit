@@ -87,13 +87,15 @@ libc = "0.2"
 
 # The protected configuration file's owner and DACL: GetNamedSecurityInfoW
 # and ConvertSidToStringSidW (Win32_Security_Authorization), ACL and ACE
-# walking (Win32_Security), the process token (Win32_System_Threading), and
+# walking (Win32_Security), the process token (Win32_System_Threading), the
+# Windows build a receipt names its host by (Win32_System_Registry), and
 # LocalFree/CloseHandle (Win32_Foundation).
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_System_Registry",
     "Win32_System_Threading",
 ] }
 

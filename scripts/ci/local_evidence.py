@@ -1278,6 +1278,11 @@ def _revision_mismatch(document: dict[str, Any], note_commit: str) -> str | None
 def junit_counts(report: Path) -> tuple[dict[str, int], list[str]] | None:
     """Counts and failing test names from a staged JUnit report.
 
+    Every `testsuite` counts, a nextest `@setup-script:` suite included, so
+    the counts describe the original report, as the Rust recorder's
+    `junit_counts` does. The public hook projection drops setup suites and
+    recounts each public cell from its projected reports.
+
     ## Returns
 
     `None` when the report is absent or unparseable, which the caller turns

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use evidence_client::plan_contract::fields::GATES as SCHEMA_GATES;
 use evidence_client::plan_contract::{
-    PolicyDate, READABLE_PLAN_SCHEMA_VERSIONS, REPORTING_PLAN_SCHEMA_VERSION, RESOLVED_PLAN_SCHEMA_VERSION,
+    PolicyDate, READABLE_PLAN_SCHEMA_VERSIONS, RESOLVED_PLAN_SCHEMA_VERSION, is_reporting_generation,
     validate_resolved_plan,
 };
 
@@ -22,20 +22,22 @@ use crate::discovery::{
 use crate::doc::{Json, Object, ObjectExt, strings};
 use crate::error::{PlanError, Result};
 use crate::host::{Tools, Workspace};
+use crate::maintenance::{MaintenanceSuite, snapshot_problems, suppressed_paths, triggered};
 use crate::inputs::{
-    Reference, archive_guard_selection_reason, change_inventory, declared_source_inputs, package_has_tests,
+    Reference, archive_guard_selection_reason, change_inventory, declared_source_inputs, normalized_path, package_has_tests,
     source_paths_by_package, suite_owner_paths, test_input_references, worktree_reader,
 };
 use crate::policy::{applicable_skip_entries, load_skip_policy, package_area, rust_channel, truthy};
 use crate::projection::{area_records, attach_rows, field, guard_owner_accounting, outcome_fields, str_field, update};
 use crate::selection::anchors::{
-    Group, anchor_row, apply_policy_delta, contract_cells, inherited_blockers, inherited_candidates, inherited_probe,
+    Group, anchor_row, apply_policy_delta, component_coverage, contract_cells, inherited_blockers, inherited_candidates, inherited_probe,
     merge_selections, reconcile_selected_dependents, required_contracts,
 };
 use crate::selection::builds::{derive_build_records, fresh_output_guards, reporting_only_records, requirement_row};
 use crate::selection::cells::{
     Members, Overlay, accepted_passes, archive_guard_lint_reason, archive_guard_only_selection, check_arguments,
-    closure_directories, dependent_seam, feature_args, native_closure, non_gating_package_record, package_cells,
+    closure_directories, dependent_seam, feature_args, maintenance_only_reason, maintenance_only_selection,
+    native_closure, non_gating_package_record, package_cells,
     project_cell, seam_native, select_test_inputs, string_list, whole_environment_evidence,
 };
 use crate::selection::readers::repr_str;
@@ -146,6 +148,8 @@ struct Selector<'a> {
     include_slow: BTreeSet<String>,
     source_inputs: BTreeMap<String, BTreeSet<String>>,
     searched: HashMap<Vec<String>, Vec<Reference>>,
+    /// The maintenance registrations this snapshot's policy puts in force.
+    maintenance: Vec<&'static MaintenanceSuite>,
 }
 
 impl Selector<'_> {
@@ -169,7 +173,12 @@ impl Selector<'_> {
         let root = self.members.root;
         let packages: &Packages = self.members.packages;
         let pairs = packages.pairs();
-        let source_paths = source_paths_by_package(files, root, &pairs)?;
+        // A registered maintenance file is not its directory owner's source:
+        // its registration selects exactly its declared checks instead.
+        let suppressed = suppressed_paths(&self.maintenance);
+        let owned_files: Vec<String> =
+            files.iter().filter(|path| !suppressed.contains(normalized_path(path).as_str())).cloned().collect();
+        let source_paths = source_paths_by_package(&owned_files, root, &pairs)?;
         let changed: Vec<String> = files.iter().chain(renamed_from).cloned().collect();
         if !full_scope && !self.searched.contains_key(&changed) {
             // Searched once per change list: the reporting view selects the
@@ -247,13 +256,49 @@ impl Selector<'_> {
             .object_of(&guard_owner)
             .and_then(|record| record.get("gates"))
             .is_some_and(truthy);
-        let guard_owner_id = match &guard_reason {
+        let mut guard_owner_id = match &guard_reason {
             Some(_) if owner_gates => {
                 let id = self.members.id_of(&guard_owner)?.to_owned();
                 (!affected_ids.contains(&id)).then_some(id)
             }
             _ => None,
         };
+
+        // Registered maintenance checks an exact trigger selects, by owner,
+        // for owners nothing else selected; a selected owner's ordinary
+        // cells already carry every suite it claims.
+        let maintenance_owners: Vec<(String, Vec<&'static MaintenanceSuite>, Vec<String>)> = if full_scope {
+            Vec::new()
+        } else {
+            let mut changed_paths: BTreeSet<String> = BTreeSet::new();
+            for path in files.iter().chain(deleted).chain(renamed_from) {
+                changed_paths.insert(normalized_path(path));
+            }
+            let mut by_owner: BTreeMap<String, (Vec<&'static MaintenanceSuite>, BTreeSet<String>)> = BTreeMap::new();
+            for suite in triggered(&self.maintenance, &changed_paths) {
+                let id = self.members.id_of(suite.owner)?.to_owned();
+                if affected_ids.contains(&id) {
+                    continue;
+                }
+                if !self.policy_gates(suite.owner)? {
+                    return Err(PlanError::Runtime(format!(
+                        "maintenance suite '{}' is owned by {}, which sets gates = false, so its registered checks \
+                         could never run",
+                        suite.name, suite.owner
+                    )));
+                }
+                let entry = by_owner.entry(id).or_default();
+                entry.0.push(suite);
+                entry.1.extend(suite.triggers().into_iter().filter(|path| changed_paths.contains(*path)).map(str::to_owned));
+            }
+            by_owner.into_iter().map(|(id, (suites, paths))| (id, suites, paths.into_iter().collect())).collect()
+        };
+        // The guard's lint cell joins a maintenance-only owner's lint cell.
+        let guard_joins_maintenance =
+            guard_owner_id.as_ref().is_some_and(|id| maintenance_owners.iter().any(|(owner, _, _)| owner == id));
+        if guard_joins_maintenance {
+            guard_owner_id = None;
+        }
 
         let attributed_dependents = |package_id: &str| -> Result<Vec<String>> {
             let mut names = Vec::new();
@@ -423,6 +468,30 @@ impl Selector<'_> {
             reverse_ids.remove(owner_id);
         }
 
+        for (owner_id, suites, triggered_paths) in &maintenance_owners {
+            let name = self.members.name_of(owner_id)?;
+            let metadata = self.members.by_id(owner_id)?;
+            let area = package_area(&manifest_directory(root, metadata)?)?;
+            let extra: &[&str] = if guard_joins_maintenance && guard_reason.is_some() && name == guard_owner {
+                &[ARCHIVE_GUARD_SUITE]
+            } else {
+                &[]
+            };
+            let (record, owned) = maintenance_only_selection(
+                self.members.policy_of(name)?,
+                &area,
+                cell_environments,
+                suites,
+                extra,
+                &maintenance_only_reason(name, suites, triggered_paths),
+                &closure_directories(owner_id, &self.members)?,
+                self.generation,
+            )?;
+            package_records.push(record);
+            cells.extend(owned);
+            suite_ids.insert(owner_id.clone());
+        }
+
         let input_ids = select_test_inputs(&references, &mut package_records, &mut cells, &self.members, cell_environments)?;
         reverse_ids.retain(|id| !input_ids.contains(id));
         Ok(Selection {
@@ -436,9 +505,43 @@ impl Selector<'_> {
             full_scope,
             full_gates: full_scope,
             inventory,
-            guard_reason: if guard_owner_id.is_some() { guard_reason } else { None },
+            guard_reason: if guard_owner_id.is_some() || guard_joins_maintenance { guard_reason } else { None },
         })
     }
+}
+
+/// Refuses the snapshot when a suite registration that applies to it is
+/// unclaimed, claimed by another package, or claimed twice
+/// ([`crate::policy::ownership_problems`]), rather than running a suite
+/// twice, on the wrong owner's cells, or not at all.
+fn check_suite_ownership(policy: &Object, workspace: &dyn Workspace) -> Result<()> {
+    let ownership = crate::policy::ownership_problems(policy, workspace)?;
+    if ownership.is_empty() {
+        return Ok(());
+    }
+    Err(PlanError::Runtime(format!(
+        "the suite registrations are not claimed as registered: {}; claim each one exactly once, in its owner's \
+         [package.metadata.ci.tests] companion-suites",
+        ownership.join("; ")
+    )))
+}
+
+/// The maintenance registrations `policy` claims, each checked against the
+/// snapshot it plans. A registration whose bound input is missing refuses
+/// the plan rather than selecting nothing.
+fn active_maintenance(policy: &Object, workspace: &dyn Workspace) -> Result<Vec<&'static MaintenanceSuite>> {
+    let suites = crate::maintenance::active(policy);
+    let mut problems = Vec::new();
+    for suite in &suites {
+        problems.extend(snapshot_problems(suite, workspace)?);
+    }
+    if !problems.is_empty() {
+        return Err(PlanError::Runtime(format!(
+            "the maintenance registrations do not match this snapshot: {}",
+            problems.join("; ")
+        )));
+    }
+    Ok(suites)
 }
 
 fn python_list(items: &[String]) -> String {
@@ -560,6 +663,7 @@ pub fn calculate_scope(
             include_slow.insert(name.to_string_lossy());
         }
     }
+    check_suite_ownership(policy, workspace)?;
     let mut selector = Selector {
         workspace,
         members: Members::new(workspace.root(), &packages, &graph, policy)?,
@@ -570,6 +674,7 @@ pub fn calculate_scope(
         include_slow,
         source_inputs: declared_source_inputs(policy)?,
         searched: HashMap::new(),
+        maintenance: active_maintenance(policy, workspace)?,
     };
 
     let by_name: BTreeMap<String, Object> = cell_environments
@@ -614,7 +719,7 @@ pub fn calculate_scope(
     // touches a cell. The compatible generation projects each group's cells
     // as they are selected, so cells evidence satisfies are not counted among
     // an anchor's required cells.
-    let select_first = generation == REPORTING_PLAN_SCHEMA_VERSION;
+    let select_first = is_reporting_generation(generation);
     let project = |mut selection: Selection| -> Result<Selection> {
         if !select_first {
             for cell in &mut selection.cells {
@@ -655,7 +760,7 @@ pub fn calculate_scope(
                     row.insert("policy_delta", Json::Array(Vec::new()));
                     row.insert("inherited_cells", Json::Array(Vec::new()));
                     row.insert("reopened_cells", Json::Array(Vec::new()));
-                    row.insert("required_cells", contract_cells(&required_contracts(chosen, name)?));
+                    row.insert("required_cells", contract_cells(&required_contracts(chosen, name, workspace)?));
                     row.insert("inherited_probe", empty_probe());
                     coverage_anchors.push(row);
                 }
@@ -667,7 +772,7 @@ pub fn calculate_scope(
                 let blocked = inherited_blockers(cells, &inputs.head, workspace, tools, &projection, diagnostics)?;
                 Ok((blocked, projection))
             };
-            apply_policy_delta(&mut selection, chosen, &required, group, &mut coverage_anchors, &mut blockers)?;
+            apply_policy_delta(&mut selection, chosen, &required, group, &mut coverage_anchors, &mut blockers, workspace)?;
         }
     }
     // On the final selection, before the reporting generation projects any
@@ -712,6 +817,8 @@ pub fn calculate_scope(
             entry.insert("inherited_probe", inherited_probe(&probe, &keys)?);
         }
     }
+    // From the final cells, so `selected` is what each cell actually runs.
+    component_coverage(&mut coverage_anchors, &selection, workspace)?;
 
     let Selection {
         files,

@@ -117,7 +117,7 @@ pub(crate) fn request() -> ContextRequest {
         environments: Vec::new(),
         whole_run_proof: None,
         post_merge_proof: None,
-        resolved_plan_version: 10,
+        resolved_plan_version: evidence_client::plan_contract::PREDECESSOR_PLAN_SCHEMA_VERSION,
         policy_date: today(),
         worktree_preview: false,
         partial_paths: false,
@@ -148,10 +148,15 @@ mod implementation {
             "ci-planner/lib/Cargo.toml",
             "ci-planner/lib/build.rs",
             "ci-planner/lib/src/context/framing.rs",
+            // The maintenance registrations are selection policy: editing one
+            // changes the planner identity, so a cached broad plan misses.
+            "ci-planner/lib/src/maintenance.rs",
+            "ci-planner/lib/src/maintenance/sweep.rs",
             "ci-planner/lib/src/tables/suite_registry.json",
             "evidence-client/lib/src/canonical.rs",
             "evidence-client/lib/src/canonical/loader.rs",
             "evidence-client/lib/src/plan_contract.rs",
+            "evidence-client/lib/src/plan_contract/maintenance.rs",
             "evidence-client/lib/src/plan_contract/transport.rs",
         ] {
             assert!(IMPLEMENTATION_FILES.contains(&expected), "{expected} is not covered");
@@ -356,6 +361,8 @@ mod exclusions {
                 base: Some(ObjectId(SCOPE_BASE.to_owned())),
                 head: ObjectId(SCOPE_HEAD.to_owned()),
                 changed: vec!["alpha/lib/src/lib.rs".to_owned()],
+                // A fresh selection, at the generation the planner writes.
+                resolved_plan_version: evidence_client::plan_contract::RESOLVED_PLAN_SCHEMA_VERSION,
                 ..request()
             },
             &fixture,

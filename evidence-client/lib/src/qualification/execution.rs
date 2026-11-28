@@ -63,7 +63,7 @@ fn required_mode(expectation: &Expectation<'_>, contract: &ExecutionContract) ->
     let own = expectation.planned.cell.environment == expectation.ran_on;
     match expectation.plan.requirement(&expectation.planned.cell) {
         Some(row) if own => row.coverage.mode,
-        _ => CoverageMode::required(gate, contract.archive_only),
+        _ => CoverageMode::required(gate, contract.archive_only, expectation.planned.companions_only),
     }
 }
 
@@ -77,10 +77,9 @@ fn platform_refusal(proof: &AttemptProof, contract: &ExecutionContract, label: &
         format!("ran {}, and {environment} is {}", kind(platform.wsl2), kind(contract.wsl2))
     } else if platform.architecture != contract.architecture {
         format!("ran on {}, and {environment} runs {}", platform.architecture, contract.architecture)
-    } else if platform.target != contract.target {
-        format!("ran {} binaries, and {environment} runs {}", platform.target, contract.target)
     } else {
-        return None;
+        let target = platform.target.as_ref().filter(|target| **target != contract.target)?;
+        format!("ran {target} binaries, and {environment} runs {}", contract.target)
     };
     Some(format!("execution-platform: {label} {mismatch}"))
 }
@@ -91,7 +90,9 @@ fn platform_refusal(proof: &AttemptProof, contract: &ExecutionContract, label: &
 /// procedural macros link even in a check), the [`COMMAND_PROFILE`], and,
 /// for a lint, the planned lint's [`LINT_FLAGS`] after the environment's.
 fn build_refusal(proof: &AttemptProof, contract: &ExecutionContract, label: &str, gate: &str) -> Option<String> {
-    let build = &proof.execution.build;
+    let Some(build) = &proof.execution.build else {
+        return Some(rust_free_refusal(label));
+    };
     let environment = &contract.environment;
     let (profile, owner) = if TEST_GATES.contains(&gate) {
         (contract.profile.as_str(), environment.clone())
@@ -121,7 +122,10 @@ fn build_refusal(proof: &AttemptProof, contract: &ExecutionContract, label: &str
 /// standing; a reporting plan that states none proves no compiler.
 fn toolchain_refusal(proof: &AttemptProof, expectation: &Expectation<'_>) -> Option<String> {
     let label = &expectation.label;
-    let recorded = rust_release(&proof.execution.tools.rust);
+    let Some(recorded) = proof.execution.tools.rust.as_deref() else {
+        return Some(rust_free_refusal(label));
+    };
+    let recorded = rust_release(recorded);
     match expectation.plan.rust_toolchain() {
         Some(pinned) if recorded == pinned => None,
         Some(pinned) => Some(format!(
@@ -166,6 +170,14 @@ fn tools_refusal(proof: &AttemptProof, expectation: &Expectation<'_>, contract: 
         let code = if name == BROWSER { "execution-browser" } else { "execution-tools" };
         Some(format!("{code}: {label} {mismatch}"))
     })
+}
+
+/// A toolchain-free proof proves no Rust: only a companion-only cell, whose
+/// whole work is its companions, admits one ([`companion_only_refusal`]).
+fn rust_free_refusal(label: &str) -> String {
+    format!(
+        "execution-build: {label} records no Rust toolchain, target, or build settings, and the cell's work includes Cargo"
+    )
 }
 
 fn companions_refusal(companions: &[CompanionActivity], planned: &PlannedCell, label: &str) -> Option<String> {
@@ -224,6 +236,9 @@ pub(crate) fn test_refusal(
         Err(reason) => return Some(reason),
     };
     let execution = &proof.execution;
+    if execution.toolchain_free() {
+        return Some(rust_free_refusal(label));
+    }
     match (required_mode(expectation, contract), execution.mode) {
         (CoverageMode::Archive, ExecutionMode::Native) => {
             return Some(format!(
@@ -258,11 +273,9 @@ pub(crate) fn test_refusal(
         return Some(reason);
     }
     let wanted = feature_list(expectation.plan.planned_features(planned));
-    if execution.build.features != wanted {
-        return Some(format!(
-            "execution-features: {label} built features {:?}, and the plan's cell uses {wanted:?}",
-            execution.build.features
-        ));
+    let built = execution.build.as_ref().map(|build| build.features.as_slice()).unwrap_or_default();
+    if built != wanted {
+        return Some(format!("execution-features: {label} built features {built:?}, and the plan's cell uses {wanted:?}"));
     }
     let Selection::Tests { filter, .. } = &proof.coverage.selection else {
         return Some(format!("execution-filter: {label} records a command selection for a test cell"));
@@ -285,6 +298,42 @@ pub(crate) fn test_refusal(
         return Some(format!("execution-backends: {label} did not exercise backend(s) {}", repr_list(&missing)));
     }
     companions_refusal(&proof.coverage.companions, planned, label)
+        .or_else(|| supplemental_refusal(proof, label, available))
+}
+
+/// Why a passing companion-only attempt's proof does not prove the planned
+/// cell, or `None`. A Bash-only run builds nothing, so it is held to the
+/// checkout, the environment's platform (operating system, WSL2, and
+/// architecture, and the target only when the proof records one), and the
+/// cell's whole-tier test selection, never to a toolchain, nextest, build
+/// settings, or an archive, and must prove every planned companion with
+/// retrievable bytes. The case set itself is the observation's, bound to the
+/// plan's attachment before any proof is read.
+pub(crate) fn companion_only_refusal(
+    proof: &AttemptProof,
+    expectation: &Expectation<'_>,
+    available: &dyn Fn(&SupplementalRef) -> bool,
+) -> Option<String> {
+    let label = expectation.label.as_str();
+    if !proof.checkout.admits_pass() {
+        return Some(format!(
+            "execution-checkout: {label} ran in a {} checkout whose before and after checks do not all pass, which proves no pass",
+            proof.checkout.isolation.as_str()
+        ));
+    }
+    let contract = match contract(expectation) {
+        Ok(contract) => contract,
+        Err(reason) => return Some(reason),
+    };
+    let planned = expectation.planned;
+    let selection = match &proof.coverage.selection {
+        Selection::Tests { filter, .. } if filter == &planned.test_filter => None,
+        Selection::Tests { .. } => Some(format!("execution-filter: {label} narrowed a companion-only cell, which runs its whole case set")),
+        Selection::Command { .. } => Some(format!("execution-filter: {label} records a command selection for a test cell")),
+    };
+    platform_refusal(proof, contract, label)
+        .or(selection)
+        .or_else(|| companions_refusal(&proof.coverage.companions, planned, label))
         .or_else(|| supplemental_refusal(proof, label, available))
 }
 
@@ -328,11 +377,9 @@ pub(crate) fn command_refusal(
         return Some(reason);
     }
     let wanted = feature_list(expectation.plan.planned_features(planned));
-    if proof.execution.build.features != wanted {
-        return Some(format!(
-            "execution-features: {label} built features {:?}, and the plan's cell uses {wanted:?}",
-            proof.execution.build.features
-        ));
+    let built = proof.execution.build.as_ref().map(|build| build.features.as_slice()).unwrap_or_default();
+    if built != wanted {
+        return Some(format!("execution-features: {label} built features {built:?}, and the plan's cell uses {wanted:?}"));
     }
     let Selection::Command { target_kinds, .. } = &proof.coverage.selection else {
         return Some(format!("execution-filter: {label} records a test selection for a {} cell", planned.cell.gate));

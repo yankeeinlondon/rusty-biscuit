@@ -1,5 +1,5 @@
-//! The coverage certification (version 1, unchanged) and the
-//! `anchor_envelope` (version 1) that stores one at
+//! The coverage certification (version 2, reading version 1 as history) and
+//! the `anchor_envelope` (version 1) that stores one at
 //! `rb/anchors/<environment>.json`.
 //!
 //! The certification is the document `reuse_validation.py certify` writes;
@@ -21,8 +21,13 @@ use super::document::{
 };
 use super::original::{ENVIRONMENTS, GATES, is_git_sha, is_sha256};
 
-/// `schema.CERTIFICATION_SCHEMA_VERSION`.
-pub const CERTIFICATION_SCHEMA_VERSION: u64 = 1;
+/// `schema.CERTIFICATION_SCHEMA_VERSION`: the generation written. Version 2
+/// lets a covered entry carry `components`, so a certification relies on a
+/// component's digest rather than a whole-cell one.
+pub const CERTIFICATION_SCHEMA_VERSION: u64 = 2;
+/// `schema.HISTORICAL_CERTIFICATION_SCHEMA_VERSIONS`: generations still read
+/// as stored proof. Their covered entries are whole-cell digests only.
+pub const HISTORICAL_CERTIFICATION_SCHEMA_VERSIONS: &[u64] = &[1];
 /// `schema.EVENTS`.
 pub const EVENTS: &[&str] = &["pull_request", "push", "schedule", "workflow_dispatch"];
 /// `schema.ANCHOR_MODES`.
@@ -77,12 +82,17 @@ const CELL_COUNTS: &[&str] = &["executing", "reused", "accepted_gap", "inherited
 pub struct ContractCell {
     pub package: String,
     pub gate: String,
+    /// The whole-cell digest, or the aggregate of `components`.
     pub contract: String,
+    /// The component digests of a maintenance-bearing cell; `None` for a
+    /// legacy whole-cell entry.
+    pub components: Option<crate::plan_contract::coverage::ComponentDigests>,
 }
 
-/// A validated version-1 coverage certification.
+/// A validated version-1 or version-2 coverage certification.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Certification {
+    pub schema_version: u64,
     pub run_id: u64,
     pub attempt: u64,
     pub workflow_path: String,
@@ -135,6 +145,7 @@ impl Certification {
         let audits = object.get("audits").and_then(Json::as_object).expect("validated audits");
         let count = |of: &Object, name: &str| of.get(name).and_then(Json::as_u64).expect("validated count");
         Ok(Self {
+            schema_version: number("schema_version"),
             run_id: number("run_id"),
             attempt: number("attempt"),
             workflow_path: text("workflow_path"),
@@ -170,7 +181,12 @@ fn contract_cells(value: &Json) -> Vec<ContractCell> {
         .iter()
         .map(|cell| {
             let cell = cell.as_object().expect("a validated contract cell");
-            ContractCell { package: text(cell, "package"), gate: text(cell, "gate"), contract: text(cell, "contract") }
+            ContractCell {
+                package: text(cell, "package"),
+                gate: text(cell, "gate"),
+                contract: text(cell, "contract"),
+                components: crate::plan_contract::coverage::entry_components("", cell).expect("validated components"),
+            }
         })
         .collect()
 }
@@ -225,8 +241,8 @@ fn positive(value: &Json) -> bool {
     value.as_u64().is_some_and(|number| number >= 1)
 }
 
-/// `schema._contract_cells`.
-fn contract_cell_problems(where_: &str, cells: &Json) -> Vec<String> {
+/// `schema._contract_cells`; `components` admits a component map on an entry.
+fn contract_cell_problems(where_: &str, cells: &Json, components: bool) -> Vec<String> {
     let Some(items) = cells.as_array() else {
         return vec![malformed(format!("{where_} must be a list"))];
     };
@@ -235,11 +251,14 @@ fn contract_cell_problems(where_: &str, cells: &Json) -> Vec<String> {
     for cell in items {
         let shaped = cell.as_object().and_then(|object| {
             let names: BTreeSet<String> = object.iter().map(|(name, _)| name.to_string_lossy()).collect();
-            let expected: BTreeSet<String> = ["package", "gate", "contract"].map(str::to_owned).into();
+            let mut expected: BTreeSet<String> = ["package", "gate", "contract"].map(str::to_owned).into();
+            if components && object.contains("components") {
+                expected.insert("components".to_owned());
+            }
             let package = object.get("package")?.as_str().filter(|text| !text.is_empty())?;
             let gate = object.get("gate")?.as_str().filter(|gate| GATES.contains(gate))?;
             let contract = object.get("contract")?.as_str().filter(|text| is_sha256(text))?;
-            (names == expected && object.len() == 3).then(|| (package.to_owned(), gate.to_owned(), contract))
+            (names == expected && object.len() == expected.len()).then(|| (package.to_owned(), gate.to_owned(), contract))
         });
         let Some((package, gate, _)) = shaped else {
             problems.push(malformed(format!(
@@ -247,6 +266,11 @@ fn contract_cell_problems(where_: &str, cells: &Json) -> Vec<String> {
             )));
             return problems;
         };
+        let object = cell.as_object().expect("shaped");
+        if let Err(problem) = crate::plan_contract::coverage::entry_components(&format!("{where_} {package}/{gate}"), object) {
+            problems.push(problem);
+            return problems;
+        }
         if !seen.insert((package.clone(), gate.clone())) {
             problems.push(malformed(format!("{where_} repeats {package}/{gate}")));
         }
@@ -350,8 +374,11 @@ fn coverage_anchor_problems(where_: &str, entry: &Json) -> Vec<String> {
 
 /// `schema.validate_certification`.
 fn certification_problems(document: &Json) -> Vec<String> {
-    if let Some(version) = document.as_object().and_then(|object| object.get("schema_version"))
-        && version.as_u64() != Some(CERTIFICATION_SCHEMA_VERSION)
+    let version = document.as_object().and_then(|object| object.get("schema_version"));
+    if let Some(version) = version
+        && !version.as_u64().is_some_and(|version| {
+            version == CERTIFICATION_SCHEMA_VERSION || HISTORICAL_CERTIFICATION_SCHEMA_VERSIONS.contains(&version)
+        })
     {
         return vec![format!(
             "unknown-schema-version: coverage certification is version {}, this tool reads {CERTIFICATION_SCHEMA_VERSION}",
@@ -416,7 +443,8 @@ fn certification_problems(document: &Json) -> Vec<String> {
         }
     }
     let covered = field("covered_cells");
-    let shape = contract_cell_problems("coverage certification covered_cells", covered);
+    let current = version.and_then(Json::as_u64) == Some(CERTIFICATION_SCHEMA_VERSION);
+    let shape = contract_cell_problems("coverage certification covered_cells", covered, current);
     let shaped = shape.is_empty();
     problems.extend(shape);
     if shaped && let Some(counts) = counts.as_object() {

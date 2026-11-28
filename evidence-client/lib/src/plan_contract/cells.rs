@@ -234,7 +234,9 @@ pub(super) fn cell_consistency(label: &str, entry: &Object) -> Vec<String> {
     } else if entry.contains("failure_reason") {
         problems.push(format!("malformed-receipt: {label} failure_reason requires a known failure"));
     }
-    let runs_nextest = is(execution, "execute") && is_in(entry.get("gate"), BUILD_GATES);
+    // A companion-only L1 runs its companions and no nextest selection.
+    let runs_nextest =
+        is(execution, "execute") && is_in(entry.get("gate"), BUILD_GATES) && !is_true(entry.get("companions_only"));
     if runs_nextest && !truthy(entry.get("profile")) {
         problems.push(format!(
             "malformed-receipt: {label} will execute but names no nextest profile; the consumer would have to guess \
@@ -248,24 +250,6 @@ pub(super) fn cell_consistency(label: &str, entry: &Object) -> Vec<String> {
     }
     if entry.contains("requires_node") && !is_bool(entry.get("requires_node")) {
         problems.push(format!("malformed-receipt: {label} requires_node must be a boolean"));
-    }
-    if entry.contains("companions_only") {
-        if !is_true(entry.get("companions_only")) {
-            problems.push(format!(
-                "malformed-receipt: {label} carries companions_only, which is present only to assert the cell's \
-                 work IS its companions"
-            ));
-        }
-        if !is(entry.get("gate"), "lint") {
-            problems.push(format!(
-                "malformed-receipt: {label} is companions-only but only a lint cell has Clippy to stand down"
-            ));
-        }
-        if !truthy(entry.get("companions")) {
-            problems.push(format!(
-                "malformed-receipt: {label} is companions-only and names no companion, so it would run nothing at all"
-            ));
-        }
     }
     if entry.contains("test_filter") {
         if !nonblank_str(entry.get("test_filter")) {

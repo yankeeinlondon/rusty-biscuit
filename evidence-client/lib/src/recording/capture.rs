@@ -11,7 +11,7 @@
 //! [`AttemptProof`] with each original observation ID.
 //!
 //! Proofs are truthful: every smoke reason is a recorded fact (a failed
-//! check, a shared checkout, the filter, features, or mode the run used)
+//! check, a shared checkout, a cell's filter, features, or mode the run used)
 //! that the verifier refuses, so a smoke attempt never admits a pass. An
 //! attempt that did not complete records its after checks as `unchecked`,
 //! because nothing ran through to a completion that could be checked.
@@ -47,6 +47,7 @@ use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, ObjectId};
 use crate::keys::{CellKey, RepositoryContext, Scope};
 use crate::pending::{BundleTarget, MemberRef, PendingBundle, PendingManifest, PendingStore, SourceContext};
+use crate::qualification::maintenance;
 use crate::qualification::{CoverageMode, PLAN_SIZE_LIMIT, Plan, ProofFile, feature_list};
 
 use super::{CommandEvidence, NativeFiles, RecordingRequest, RetryChain, TestOutcome, record_carrying};
@@ -96,8 +97,11 @@ pub struct BeginRequest {
     pub isolation: Isolation,
     /// Observation IDs this attempt retries, chosen before launch.
     pub predecessors: Vec<String>,
-    /// The test filter the run applies, if any.
-    pub filter: Option<String>,
+    /// The test filter the run applies to each cell, by cell; a cell absent
+    /// from it runs its whole tier. Each cell's own entry is what its proof
+    /// records, so a run of several differently narrowed cells binds each
+    /// one's actual selection.
+    pub filters: BTreeMap<CellKey, String>,
     /// Cargo feature arguments overriding the plan's, if any.
     pub features: Option<String>,
     /// Checkout-relative directories where ignored build output is
@@ -171,10 +175,10 @@ fn spell_cell(cell: &CellKey) -> String {
 ///
 /// `InvalidInput`, before anything is written, for an invalid plan or a
 /// selection it does not hold, cells of several environments, an archive
-/// run of `lint` or `check` or with a feature override, a malformed
-/// predecessor or output path, a staging directory that exists or lies in
-/// the checkout, or a checkout that is not a Git top level or does not
-/// hold the plan head. `Unavailable` when Git or the host cannot answer.
+/// run of `lint` or `check` or with a feature override, an empty filter or
+/// one for a cell not selected, a malformed predecessor or output path, a
+/// staging directory that exists or lies in the checkout, or a checkout
+/// that is not a Git top level or does not hold the plan head. `Unavailable` when Git or the host cannot answer.
 pub fn begin(
     request: &BeginRequest,
     inspector: &dyn CheckoutInspector,
@@ -216,8 +220,11 @@ pub fn begin(
     }
     predecessors.sort();
     predecessors.dedup();
-    if request.filter.as_deref().is_some_and(|filter| filter.trim().is_empty()) {
+    if request.filters.values().any(|filter| filter.trim().is_empty()) {
         return Err(invalid("an empty test filter selects nothing; omit it for the whole tier"));
+    }
+    if let Some(cell) = request.filters.keys().find(|cell| !cells.contains(cell)) {
+        return Err(invalid(format!("the filter for {} names a cell the capture does not select", spell_cell(cell))));
     }
     let mut outputs = Vec::new();
     for output in &request.outputs {
@@ -282,11 +289,12 @@ pub fn begin(
     }
     for cell in &cells {
         let Some(planned) = plan.cell(cell) else { continue };
-        if request.filter != planned.test_filter {
-            let spell = |filter: &Option<String>| filter.as_deref().map_or_else(|| "the whole tier".to_owned(), |filter| format!("{filter:?}"));
+        let selected = request.filters.get(cell).map(String::as_str);
+        if selected != planned.test_filter.as_deref() {
+            let spell = |filter: Option<&str>| filter.map_or_else(|| "the whole tier".to_owned(), |filter| format!("{filter:?}"));
             reason(
                 SmokeCode::FilterMismatch,
-                format!("{} selects {}, and the run selects {}", spell_cell(cell), spell(&planned.test_filter), spell(&request.filter)),
+                format!("{} selects {}, and the run selects {}", spell_cell(cell), spell(planned.test_filter.as_deref()), spell(selected)),
             );
         }
         if let Some(features) = &request.features {
@@ -302,7 +310,10 @@ pub fn begin(
     match plan.execution_contract(&environment) {
         Err(why) => reason(SmokeCode::ContractUnknown, why),
         Ok(contract) => {
-            let test_cell = cells.iter().find(|cell| CoverageMode::required(&cell.gate, contract.archive_only) == CoverageMode::Archive);
+            let companions_only = |cell: &CellKey| plan.cell(cell).is_some_and(|planned| planned.companions_only);
+            let test_cell = cells
+                .iter()
+                .find(|cell| CoverageMode::required(&cell.gate, contract.archive_only, companions_only(cell)) == CoverageMode::Archive);
             if let (ExecutionMode::Native, Some(cell)) = (request.mode, test_cell) {
                 reason(
                     SmokeCode::NativeOnArchiveOnly,
@@ -337,7 +348,7 @@ pub fn begin(
         tree: tree.0,
         cells,
         mode: request.mode,
-        filter: request.filter.clone(),
+        filters: request.filters.clone(),
         features: request.features.clone(),
         predecessors,
         isolation: request.isolation,
@@ -765,11 +776,27 @@ struct ProofParts<'a> {
 impl ProofParts<'_> {
     fn execution_with(&self, features: Vec<String>, nextest: bool) -> ExecutionProof {
         let mut execution = self.execution.clone();
-        execution.build.features = features;
+        if let Some(build) = execution.build.as_mut() {
+            build.features = features;
+        }
         if !nextest {
             execution.tools.nextest = None;
         }
         execution
+    }
+
+    /// The toolchain-free execution of a companion-only cell: it built and
+    /// ran no Rust and consumed no archive, whatever the rest of the capture
+    /// did, so it records the host and the runner tools alone.
+    fn toolchain_free(&self) -> ExecutionProof {
+        let platform = &self.execution.platform;
+        ExecutionProof {
+            mode: ExecutionMode::Native,
+            platform: Platform { target: None, ..platform.clone() },
+            tools: Tools { rust: None, nextest: None, others: self.execution.tools.others.clone() },
+            build: None,
+            archive: None,
+        }
     }
 
     /// The cell's companion activities and the references they cite, or why
@@ -850,9 +877,6 @@ pub async fn finish(
     if request.collection.is_none() && request.commands.is_empty() {
         return Err(invalid("capture finish needs the run's collection, a command observation, or both"));
     }
-    if request.collection.is_some() && request.tools.nextest.is_none() {
-        return Err(invalid("a test run's proof records the nextest version it ran"));
-    }
     let mut companion_names = BTreeSet::new();
     for companion in &request.companions {
         if !selected(&companion.package, &companion.gate) {
@@ -928,6 +952,26 @@ pub async fn finish(
     }
     // This run's own observations; a carried one was recorded by its own run.
     let tested: BTreeSet<&str> = parsed.observation_ids().filter(|id| !carried.contains(id)).collect();
+    // A companion-only cell's Bash suites are its whole work: its proof is
+    // toolchain-free and cites the case listing the runner staged.
+    let companion_only = |package: &str, gate: &str| {
+        let cell = CellKey { package: package.to_owned(), environment: environment.clone(), gate: gate.to_owned() };
+        session.plan.cell(&cell).is_some_and(|planned| planned.companions_only && planned.maintenance_bearing())
+    };
+    // Every maintenance-bearing cell's proof cites its case listing, which
+    // names the suites and cases its case results may hold.
+    let maintenance_bearing = |package: &str, gate: &str| {
+        let cell = CellKey { package: package.to_owned(), environment: environment.clone(), gate: gate.to_owned() };
+        session.plan.cell(&cell).is_some_and(|planned| planned.maintenance_bearing())
+    };
+    if request.tools.nextest.is_none()
+        && parsed
+            .observations()
+            .iter()
+            .any(|observation| !carried.contains(observation.id()) && !companion_only(observation.package(), observation.gate()))
+    {
+        return Err(invalid("a test run's proof records the nextest version it ran"));
+    }
     let retried = |id: &str, retry_of: Option<&str>, own: &BTreeSet<&str>| match retry_of {
         Some(previous) if !own.contains(previous) && document.predecessors.binary_search(&previous.to_owned()).is_err() => {
             Err(invalid(format!("observation {id} retries {previous}, which the capture did not bind before launch")))
@@ -951,6 +995,9 @@ pub async fn finish(
         references.extend(observation.reports().into_iter().map(|report| report.path));
         for file in [ProofFile::ExpectedListing, ProofFile::CompletionRecord] {
             references.insert(file.name(observation.package(), observation.gate()));
+        }
+        if maintenance_bearing(observation.package(), observation.gate()) {
+            references.insert(maintenance::listing_path(observation.package(), observation.gate()));
         }
     }
 
@@ -1018,7 +1065,7 @@ pub async fn finish(
         os: document.host.os.clone(),
         wsl2: document.host.wsl2,
         architecture: document.host.architecture.clone(),
-        target: request.build.target.clone(),
+        target: Some(request.build.target.clone()),
     };
     let parts = ProofParts {
         session: document,
@@ -1027,7 +1074,7 @@ pub async fn finish(
             mode: document.mode,
             platform,
             tools: request.tools.clone(),
-            build: build_settings(&request.build),
+            build: Some(build_settings(&request.build)),
             archive: request.archive.clone(),
         },
         copies: &copies,
@@ -1043,12 +1090,23 @@ pub async fn finish(
     let mut unproved = Vec::new();
     for observation in parsed.observations().iter().filter(|observation| !carried.contains(observation.id())) {
         let cell = CellKey { package: observation.package().to_owned(), environment: environment.clone(), gate: observation.gate().to_owned() };
-        let listing = ProofFile::ExpectedListing.name(&cell.package, &cell.gate);
+        let bash_only = companion_only(&cell.package, &cell.gate);
+        let listing = if bash_only {
+            maintenance::listing_path(&cell.package, &cell.gate)
+        } else {
+            ProofFile::ExpectedListing.name(&cell.package, &cell.gate)
+        };
         let Some(listing_bytes) = copies.get(&listing) else {
             unproved.push(format!("observation {} has no expected listing {listing}, so it records no proof", observation.id()));
             continue;
         };
         let mut cited = vec![supplemental(&listing, listing_bytes)];
+        let cases = maintenance::listing_path(&cell.package, &cell.gate);
+        if !bash_only && maintenance_bearing(&cell.package, &cell.gate)
+            && let Some(bytes) = copies.get(&cases)
+        {
+            cited.push(supplemental(&cases, bytes));
+        }
         let companions = parts.companions(&cell, &mut cited, &mut unproved);
         let mut backends: Vec<String> = observation
             .cell()
@@ -1069,9 +1127,13 @@ pub async fn finish(
                 original: OriginalContext::Collection(parsed.collection_id().to_owned()),
             },
             checkout: parts.checkout,
-            execution: parts.execution_with(features_of(&cell.package, &cell.gate), true),
+            execution: if bash_only {
+                parts.toolchain_free()
+            } else {
+                parts.execution_with(features_of(&cell.package, &cell.gate), true)
+            },
             coverage: CoverageProof {
-                selection: Selection::Tests { filter: document.filter.clone(), listing },
+                selection: Selection::Tests { filter: document.filter(&cell).map(str::to_owned), listing },
                 backends,
                 companions,
                 references: sorted_unique(cited),
@@ -1086,7 +1148,8 @@ pub async fn finish(
         let companions = parts.companions(&cell, &mut cited, &mut unproved);
         let mut execution = parts.execution_with(features_of(&cell.package, &cell.gate), false);
         if let Some(build) = build {
-            execution.build = BuildSettings { features: execution.build.features, ..build_settings(build) };
+            let features = execution.build.take().map(|build| build.features).unwrap_or_default();
+            execution.build = Some(BuildSettings { features, ..build_settings(build) });
         }
         let proof = AttemptProof {
             binding: ProofBinding {

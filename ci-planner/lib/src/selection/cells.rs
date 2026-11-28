@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use evidence_client::plan_contract::REPORTING_PLAN_SCHEMA_VERSION;
+use evidence_client::plan_contract::is_reporting_generation;
 use evidence_client::plan_contract::fields::{BUILD_GATES, CI_PROFILE, GATES as SCHEMA_GATES};
 
 use crate::discovery::{MemberGraph, Packages, build_closure, declared_target_kinds, manifest_directory};
@@ -302,9 +302,9 @@ pub fn whole_environment_evidence(environments: &[String]) -> Object {
 }
 
 /// Whether plans of `generation` take lint and check results from the
-/// verifier (`direct_command_evidence`): the reporting generation on.
+/// verifier (`direct_command_evidence`): the reporting generations.
 pub fn direct_command_evidence(generation: u32) -> bool {
-    generation >= REPORTING_PLAN_SCHEMA_VERSION
+    is_reporting_generation(generation)
 }
 
 /// The clause a check cell's selection reason carries for its compiled seam
@@ -517,6 +517,10 @@ struct CellSpec<'s> {
     compiled_dependents: &'s [String],
     companions: Vec<Object>,
     backends: Vec<String>,
+    /// The cell runs only its companions: no Cargo build, profile, or tests.
+    companions_only: bool,
+    /// The governed Cargo gap a companion-only L1 cell stands beside.
+    cargo_gap: Option<Object>,
 }
 
 impl<'s> CellSpec<'s> {
@@ -532,6 +536,8 @@ impl<'s> CellSpec<'s> {
             compiled_dependents: &[],
             companions: Vec::new(),
             backends: Vec::new(),
+            companions_only: false,
+            cargo_gap: None,
         }
     }
 }
@@ -606,6 +612,12 @@ pub fn package_cells(
         if !spec.companions.is_empty() {
             cell.insert("companions", Json::Array(spec.companions.into_iter().map(Json::Object).collect()));
         }
+        if spec.companions_only {
+            cell.insert("companions_only", true);
+        }
+        if let Some(cargo_gap) = spec.cargo_gap {
+            cell.insert("cargo_gap", cargo_gap);
+        }
         if direct_command_evidence(generation) && spec.gap.is_none() {
             let reusable = !never_reusable(&cell)?;
             cell.insert("reusable", reusable);
@@ -620,7 +632,7 @@ pub fn package_cells(
             }
         }
         let executes = cell.str_of("execution") == Some("execute");
-        if executes && BUILD_GATES.contains(&spec.gate) {
+        if executes && BUILD_GATES.contains(&spec.gate) && !spec.companions_only {
             cell.insert("profile", CI_PROFILE);
             if needs_node(spec.environment)? {
                 cell.insert("requires_node", true);
@@ -730,14 +742,34 @@ pub fn package_cells(
                     } else {
                         "L1".to_owned()
                     };
-                    let mut spec = CellSpec::new(
-                        name,
-                        "L1",
-                        l1_kinds.clone(),
-                        &coverage,
-                        format!("{package} declares the L1 tier; {name} is a required environment"),
-                    );
-                    spec.reusable = companions.is_empty();
+                    let reason = format!("{package} declares the L1 tier; {name} is a required environment");
+                    // A governed Cargo gap excuses only the Cargo half: the
+                    // non-Cargo checks an environment hosts still execute,
+                    // alone, carrying the gap they stand beside.
+                    let cargo_gap = toolchain_gap
+                        .as_ref()
+                        .filter(|gap| gap.get("governed").is_some_and(truthy))
+                        .filter(|_| companions.iter().any(crate::maintenance::is_maintenance_record))
+                        .cloned();
+                    if let Some(cargo_gap) = cargo_gap {
+                        let mut spec = CellSpec::new(name, "L1", Vec::new(), "", format!(
+                            "{reason}; its Cargo tests are an accepted gap ({}), so this cell runs its non-Cargo \
+                             checks alone",
+                            cargo_gap.str_of("capability").unwrap_or_default()
+                        ));
+                        // Its only work is the Bash checks, whose evidence is
+                        // bound to this environment and the attachment inputs.
+                        spec.reusable = true;
+                        spec.companions = companions;
+                        spec.companions_only = true;
+                        spec.cargo_gap = Some(cargo_gap);
+                        add(spec)?;
+                        continue;
+                    }
+                    let mut spec = CellSpec::new(name, "L1", l1_kinds.clone(), &coverage, reason);
+                    // A legacy companion's result is not bound to its inputs,
+                    // so only maintenance attachments leave the cell reusable.
+                    spec.reusable = companions.iter().all(crate::maintenance::is_maintenance_record);
                     spec.companions = companions;
                     spec.gap = toolchain_gap;
                     add(spec)?;
@@ -969,6 +1001,99 @@ pub fn compile_guard_owner(record: &mut Object, cell: &mut Object, target_kinds:
     Ok(())
 }
 
+/// The maintenance owner's companion-only package record and cells
+/// (`maintenance_only_selection`): what a change to registered maintenance
+/// inputs selects when nothing else selected the owner.
+///
+/// `suites` are the triggered registrations the owner claims and `extra`
+/// any other suite its lint cell must also carry (the archive-path guard,
+/// when the guard selects the same owner). A cell exists for each
+/// registered gate on each scheduled environment its registration names;
+/// every cell is `companions_only`, with no target kinds, build, profile, or
+/// Cargo provisioning. `reason` is the whole selection reason.
+///
+/// # Errors
+///
+/// As [`package_cells`], or a `KeyError` for a policy member read here.
+#[allow(clippy::too_many_arguments)]
+pub fn maintenance_only_selection(
+    record: &Object,
+    area: &str,
+    environments: &[Object],
+    suites: &[&crate::maintenance::MaintenanceSuite],
+    extra: &[&str],
+    reason: &str,
+    input_paths: &[String],
+    generation: u32,
+) -> Result<(Object, Vec<Object>)> {
+    let mut names: Vec<String> = suites.iter().map(|suite| suite.name.to_owned()).collect();
+    names.extend(extra.iter().map(|name| (*name).to_owned()));
+    names.sort();
+    names.dedup();
+    let has_l1 = suites.iter().any(|suite| suite.gate("L1").is_some());
+    let mut reduced = record.clone();
+    reduced.insert("tiers", if has_l1 { strings(["L1"]) } else { Json::Array(Vec::new()) });
+    reduced.insert("companion_suites", strings(&names));
+    // No Cargo work, so no Cargo capability can be missing.
+    reduced.insert("requires_toolchain", false);
+    reduced.insert("runner_tools", Json::Array(Vec::new()));
+    let mut cells: Vec<Object> = package_cells(&reduced, area, &[], environments, &Overlay::default(), &[], generation)?
+        .into_iter()
+        .filter(|cell| {
+            matches!(cell.str_of("gate"), Some("lint" | "L1"))
+                && cell.array_of("companions").is_some_and(|companions| !companions.is_empty())
+        })
+        .collect();
+    for cell in &mut cells {
+        cell.insert("selection_reason", reason);
+        cell.insert("compile_coverage_from", "");
+        cell.insert("companions_only", true);
+        for name in ["profile", "requires_node"] {
+            cell.remove(name);
+        }
+    }
+    let package = str_field(record, "package")?;
+    let gates: Vec<&str> = SCHEMA_GATES
+        .iter()
+        .copied()
+        .filter(|gate| cells.iter().any(|cell| cell.str_of("gate") == Some(gate)))
+        .collect();
+    let tiers: Vec<&str> = if gates.contains(&"L1") { vec!["L1"] } else { Vec::new() };
+    let package_record = crate::obj! {
+        "package" => package,
+        "area" => area,
+        "selection_reason" => reason,
+        "gates" => strings(&gates),
+        "targets" => Json::Array(Vec::new()),
+        "tiers" => strings(&tiers),
+        "test_args" => "",
+        "check_args" => check_arguments(package, &[], ""),
+        "l2_backends" => field(record, "l2_backends")?.clone(),
+        "runner_tools" => Json::Array(Vec::new()),
+        "companion_suites" => strings(&names),
+        "archive_includes" => field(record, "archive_includes")?.clone(),
+        "sidecars" => field(record, "sidecars")?.clone(),
+        "l1_include_slow" => field(record, "l1_include_slow")?.clone(),
+        "requires_toolchain" => field(record, "requires_toolchain")?.clone(),
+        "native" => Object::new(),
+        "input_paths" => strings(input_paths),
+    };
+    Ok((package_record, cells))
+}
+
+/// The selection reason of a maintenance-only record and its cells
+/// (`maintenance_lint_reason`): which registered input selected which suites.
+pub fn maintenance_only_reason(owner: &str, suites: &[&crate::maintenance::MaintenanceSuite], changed: &[String]) -> String {
+    let names: Vec<&str> = suites.iter().map(|suite| suite.name).collect();
+    let first = changed.first().map_or("", String::as_str);
+    let more = if changed.len() > 1 { format!(" (and {} more)", changed.len() - 1) } else { String::new() };
+    format!(
+        "maintenance input {first} changed{more}; runs only the registered check(s) {} of {owner} and no other \
+         {owner} work",
+        names.join(", ")
+    )
+}
+
 /// Adds one narrowed L1 cell per package whose tests read a changed file
 /// (`select_test_inputs`), extending `package_records` and `cells` in place.
 ///
@@ -989,10 +1114,20 @@ pub fn select_test_inputs(
     members: &Members<'_>,
     environments: &[Object],
 ) -> Result<BTreeSet<String>> {
+    // A package whose only L1 cells are companion-only runs no Cargo test,
+    // so its L1 gate covers no test reader.
+    let companions_only_l1 = |package: &str| {
+        let l1: Vec<&Object> = cells
+            .iter()
+            .filter(|cell| cell.str_of("package") == Some(package) && cell.str_of("gate") == Some("L1"))
+            .collect();
+        !l1.is_empty() && l1.iter().all(|cell| cell.get("companions_only").is_some_and(truthy))
+    };
     let covered: BTreeSet<String> = package_records
         .iter()
         .filter(|entry| entry.array_of("gates").unwrap_or_default().iter().any(|gate| gate.as_str() == Some("L1")))
         .filter_map(|entry| entry.str_of("package").map(str::to_owned))
+        .filter(|package| !companions_only_l1(package))
         .collect();
     let mut units: BTreeMap<&str, BTreeMap<&str, BTreeSet<&str>>> = BTreeMap::new();
     for reference in references {
@@ -1031,7 +1166,15 @@ pub fn select_test_inputs(
         if owned.is_empty() {
             continue;
         }
-        cells.extend(owned);
+        for narrowed in owned {
+            let key = cell_key(&narrowed)?;
+            match cells.iter_mut().find(|cell| cell_key(cell).is_ok_and(|existing| existing == key)) {
+                // The narrowed Cargo reader joins the companion-only cell of
+                // the same identity: one cell executes both components.
+                Some(existing) => merge_narrowed_reader(existing, narrowed)?,
+                None => cells.push(narrowed),
+            }
+        }
         selected.insert(package_id.clone());
         let test_args = feature_args(record)?;
         if let Some(existing) = package_records.iter_mut().find(|entry| entry.str_of("package") == Some(name)) {
@@ -1069,6 +1212,30 @@ pub fn select_test_inputs(
         });
     }
     Ok(selected)
+}
+
+/// Folds a narrowed reader's L1 cell into the companion-only cell of the same
+/// identity, in place: the cell keeps its companions, gains the reader's
+/// target kinds, Cargo profile, and filter, stops being `companions_only`,
+/// and states both reasons.
+fn merge_narrowed_reader(existing: &mut Object, narrowed: Object) -> Result<()> {
+    let reason = format!("{}; {}", str_field(existing, "selection_reason")?, str_field(&narrowed, "selection_reason")?);
+    let companions = existing.get("companions").cloned();
+    let reader_reusable = narrowed.get("reusable").is_some_and(truthy);
+    *existing = narrowed;
+    let mut bound = true;
+    if let Some(companions) = companions {
+        bound = companions
+            .as_array()
+            .is_some_and(|records| records.iter().filter_map(Json::as_object).all(crate::maintenance::is_maintenance_record));
+        existing.insert("companions", companions);
+    }
+    existing.insert("selection_reason", reason);
+    // The evidence verifier reuses such a cell only from a result carrying
+    // both the exact filter and the attachments' input identity; a legacy
+    // companion's result binds neither, so its cell is never reused.
+    existing.insert("reusable", reader_reusable && bound);
+    Ok(())
 }
 
 /// The one narrowed L1 cell a changed test input schedules, when

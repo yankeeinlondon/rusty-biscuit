@@ -24,8 +24,8 @@ use evidence_client::anchors::{
 };
 use evidence_client::canonical::{Json, canonical, identity, load_strict, observation_identity};
 use evidence_client::contracts::{
-    AnchorEnvelope, Attachment, Availability, BlobRef, CellRecord, CellRecordHeader, CollectionGroup,
-    ContractCell, Document, ReferenceKind, parse_collection,
+    AnchorEnvelope, Attachment, Availability, BlobRef, CERTIFICATION_SCHEMA_VERSION, CellRecord, CellRecordHeader,
+    CollectionGroup, ContractCell, Document, ReferenceKind, parse_collection,
 };
 use evidence_client::git_inputs::ObjectId;
 use evidence_client::keys::{InputDescriptor, Keys};
@@ -589,7 +589,7 @@ fn resolution_reads_only_the_anchor_and_its_plan() {
 fn cells(packages: &[(&str, &str)]) -> Vec<ContractCell> {
     packages
         .iter()
-        .map(|(package, gate)| ContractCell { package: (*package).to_owned(), gate: (*gate).to_owned(), contract: contract(package, gate) })
+        .map(|(package, gate)| ContractCell { package: (*package).to_owned(), gate: (*gate).to_owned(), contract: contract(package, gate), components: None })
         .collect()
 }
 
@@ -784,7 +784,12 @@ fn frozen_certification_documents_match() {
         );
         match (&case.get("result"), result) {
             (Some(expected), Ok(document)) => {
-                assert_eq!(canonical(&document), canonical(&lossless(&corpus.value(expected))), "{}", case_name(case));
+                // The corpus froze version-1 documents; the current writer
+                // emits the same document under the current generation.
+                let mut expected = corpus.value(expected);
+                assert_eq!(expected["schema_version"], 1, "{}", case_name(case));
+                expected["schema_version"] = json!(CERTIFICATION_SCHEMA_VERSION);
+                assert_eq!(canonical(&document), canonical(&lossless(&expected)), "{}", case_name(case));
             }
             (None, Err(EvidenceError::InvalidInput(message))) => {
                 assert_eq!(case["raised"]["type"], "builtins.ValueError", "{}", case_name(case));
@@ -1092,7 +1097,10 @@ fn certify_run_builds_one_named_certification_per_coverage_anchor() {
     let artifact = &artifacts[0];
     assert_eq!(artifact.environment, ENV);
     assert!(artifact.certified, "one area with gates needs one passed audit");
-    assert_eq!(artifact.name, format!("ci-coverage-v1-{ENV}-{}-{}", commit(1), &policy().digest()[..16]));
+    assert_eq!(
+        artifact.name,
+        format!("ci-coverage-v{CERTIFICATION_SCHEMA_VERSION}-{ENV}-{}-{}", commit(1), &policy().digest()[..16])
+    );
     let document: Value = serde_json::from_slice(&artifact.bytes).expect("JSON");
     assert_eq!((document["event"].as_str(), document["attempt"].as_u64()), (Some("push"), Some(2)));
     assert_eq!(String::from_utf8(artifact.bytes.clone()).expect("UTF-8"), canonical(&lossless(&document)), "canonical bytes");
@@ -1113,7 +1121,7 @@ fn certification_names_carry_the_environment_head_and_policy_prefix() {
     let digest = "0123456789abcdef0123";
     assert_eq!(
         certification_name("windows-latest", &commit(3), digest).expect("named"),
-        format!("ci-coverage-v1-windows-latest-{}-0123456789abcdef", commit(3))
+        format!("ci-coverage-v{CERTIFICATION_SCHEMA_VERSION}-windows-latest-{}-0123456789abcdef", commit(3))
     );
     for (environment, head, digest) in
         [("beos", commit(3), digest.to_owned()), ("windows-latest", "abc".to_owned(), digest.to_owned()), ("windows-latest", commit(3), "0123".to_owned())]

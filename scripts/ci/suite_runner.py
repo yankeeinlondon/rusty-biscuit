@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import subprocess
 import sys
 import time
 import unittest
@@ -43,6 +44,20 @@ if str(HERE) not in sys.path:
 # Nextest's `[profile.default] slow-timeout.period` in `.config/nextest.toml`,
 # so a Python contract suite and a Rust suite mark the same tests SLOW.
 SLOW_SECONDS = 5.0
+
+# The macOS process-start probe nextest runs as its `exec-preflight` setup
+# script. A suite started while fresh executables wait on a backlogged
+# code-signing check reports host waits as slow or erroring tests.
+PREFLIGHT = HERE.parent / "exec-preflight.sh"
+
+
+def exec_preflight() -> bool:
+    """False when the probe refuses the run; on any other host, or in a
+    checkout without the probe, there is nothing to check. The probe reports
+    a slow start on stderr itself."""
+    if sys.platform != "darwin" or not PREFLIGHT.is_file():
+        return True
+    return subprocess.run(["bash", str(PREFLIGHT)], check=False).returncode == 0
 
 
 class TimedResult(unittest.TextTestResult):
@@ -115,6 +130,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     module_name = args.suite.removesuffix(".py")
+    if not exec_preflight():
+        print(f"suite_runner: {module_name} was not started", file=sys.stderr)
+        return 1
     result, duration = run_suite(module_name)
 
     slow = slow_tests(result.durations)

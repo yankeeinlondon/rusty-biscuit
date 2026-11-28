@@ -17,7 +17,7 @@ pub const EVENT_NAMES: &[&str] = &["pull_request", "push", "schedule", "workflow
 pub const GATES: &[&str] = &["lint", "check", "test"];
 pub const ENVIRONMENTS_SCHEMA_VERSION: u64 = 3;
 pub const INTERNAL_PROMPT_PREFIXES: &[&str] = &["prompts/", "darkmatter/prompts/", "claudine/prompts/"];
-pub const SUITE_KINDS: &[&str] = &["cargo", "companion"];
+pub const SUITE_KINDS: &[&str] = &["cargo", "companion", "maintenance"];
 pub const EVERY_DECLARED_ENVIRONMENT: &str = "*";
 pub const COUNTS_STRATEGIES: &[&str] = &["json", "vitest"];
 pub const COUNTS_OUT_PLACEHOLDER: &str = "{out}";
@@ -63,10 +63,33 @@ pub const BASELINE_POLICY_PATH: &str = ".github/ci/ci-baseline.toml";
 pub const EXECUTION_PATH: &str = "rows";
 pub const SOURCE_SUFFIXES: &[&str] = &[".bash", ".c", ".cc", ".cjs", ".cpp", ".cs", ".css", ".fish", ".go", ".h", ".hpp", ".html", ".java", ".js", ".jsx", ".kt", ".lua", ".mjs", ".nu", ".php", ".pl", ".proto", ".ps1", ".py", ".rb", ".rs", ".scala", ".scm", ".scss", ".sh", ".sql", ".svelte", ".swift", ".ts", ".tsx", ".vue", ".zsh"];
 
-/// `SUITE_REGISTRY`: suite name to its declaration, in insertion order.
+/// `SUITE_REGISTRY`: suite name to its declaration, in insertion order: the
+/// JSON-declared suites, then each [`crate::maintenance::SUITES`]
+/// registration as a `kind: "maintenance"` entry.
+///
+/// # Panics
+///
+/// When the embedded JSON is not an object or a maintenance registration is
+/// defective ([`crate::maintenance::registry_problems`]); both are compiled
+/// in, so every build either has a sound registry or fails its tests.
 pub fn suite_registry() -> &'static Object {
     static REGISTRY: OnceLock<Object> = OnceLock::new();
     REGISTRY.get_or_init(|| {
+        let mut registry = declared_suite_registry().clone();
+        let problems = crate::maintenance::registry_problems(&registry, crate::maintenance::SUITES);
+        assert!(problems.is_empty(), "the maintenance registrations are defective: {problems:?}");
+        for suite in crate::maintenance::SUITES {
+            registry.insert(suite.name, suite.registry_entry());
+        }
+        registry
+    })
+}
+
+/// The JSON-declared part of [`suite_registry`]
+/// (`tables/suite_registry.json`), without the maintenance registrations.
+pub fn declared_suite_registry() -> &'static Object {
+    static DECLARED: OnceLock<Object> = OnceLock::new();
+    DECLARED.get_or_init(|| {
         evidence_client::canonical::load_strict(include_bytes!("tables/suite_registry.json"), 1 << 20)
             .ok()
             .and_then(|value| value.as_object().cloned())

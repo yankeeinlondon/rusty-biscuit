@@ -1,11 +1,42 @@
 {
   "resolved_plan": {
-    "schema_version": 10,
-    "reporting_schema_version": 11,
+    "schema_version": 12,
+    "reporting_schema_version": 13,
+    "predecessor_schema_version": 10,
+    "predecessor_reporting_schema_version": 11,
     "readable_schema_versions": [
       10,
-      11
+      11,
+      12,
+      13
     ],
+    "reporting_schema_versions": [
+      11,
+      13
+    ],
+    "maintenance_schema_versions": [
+      12,
+      13
+    ],
+    "maintenance_shapes": {
+      "cell": [
+        "companions_only",
+        "cargo_gap"
+      ],
+      "companion": [
+        "maintenance"
+      ],
+      "reporting_coverage": [
+        "companions_only",
+        "cargo_gap"
+      ],
+      "coverage_anchor": [
+        "component_coverage"
+      ],
+      "coverage_required_cell": [
+        "components"
+      ]
+    },
     "historical_schema_versions": [
       7,
       8,
@@ -72,7 +103,8 @@
       "test_filter": false,
       "backends": false,
       "dependents": false,
-      "companions_only": false
+      "companions_only": false,
+      "cargo_gap": false
     },
     "reporting_invocation": {
       "check_args": true,
@@ -137,6 +169,7 @@
       "dependents": false,
       "companions": false,
       "companions_only": false,
+      "cargo_gap": false,
       "build": false,
       "profile": false,
       "requires_node": false,
@@ -221,7 +254,8 @@
       "inherited_cells": true,
       "reopened_cells": true,
       "required_cells": true,
-      "inherited_probe": false
+      "inherited_probe": false,
+      "component_coverage": false
     },
     "coverage_source": {
       "kind": true,
@@ -293,7 +327,7 @@
     }
   },
   "certification": {
-    "schema_version": 1,
+    "schema_version": 2,
     "coverage_policy_version": 1,
     "document": {
       "schema_version": true,

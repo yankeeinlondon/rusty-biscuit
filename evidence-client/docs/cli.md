@@ -72,9 +72,9 @@ evidence-client activation --authority r2 --pin pin.json    # decide offline
   for every decision. There is no `--output` flag.
 
 ```json
-{"authority":"r2","credit":true,"detail":"canonical main's authority is r2 and its pin advertises the attempt-proof generations","envelope_version":2,"plan_generation":11,"proof_writes":"attempt-proof","reason":"enabled","state":"active","writes":true}
-{"authority":"r2","credit":true,"detail":"canonical main commits no evidence-client pin","envelope_version":1,"plan_generation":10,"proof_writes":"legacy","reason":"pin-absent","state":"legacy","writes":true}
-{"authority":"r2","credit":false,"detail":"canonical main's pin enables the attempt-proof generations and this client does not advertise introduced.attempt_proof 1 (absent)","envelope_version":1,"plan_generation":10,"proof_writes":"legacy","reason":"runtime-not-capable","state":"refused","writes":false}
+{"authority":"r2","credit":true,"detail":"canonical main's authority is r2 and its pin advertises the attempt-proof generations","envelope_version":2,"plan_generation":13,"proof_writes":"attempt-proof","reason":"enabled","state":"active","writes":true}
+{"authority":"r2","credit":true,"detail":"canonical main commits no evidence-client pin","envelope_version":1,"plan_generation":12,"proof_writes":"legacy","reason":"pin-absent","state":"legacy","writes":true}
+{"authority":"r2","credit":false,"detail":"canonical main's pin enables the attempt-proof generations and this client does not advertise introduced.attempt_proof 1 (absent)","envelope_version":1,"plan_generation":12,"proof_writes":"legacy","reason":"runtime-not-capable","state":"refused","writes":false}
 ```
 
 | Field | Meaning |
@@ -116,7 +116,7 @@ one JSON value, and projects the result.
   key set, types, and values. When the binary cannot start, exits nonzero
   (an older client without the command exits 2), or prints anything else,
   it prints a decision with reason `client-unavailable`, the error as
-  `detail`, plan generation 10, and authority `paused` unless `--authority`
+  `detail`, plan generation 12, and authority `paused` unless `--authority`
   named one. It is `legacy`, with `credit` and `writes` true, only where the
   rule answers without reading the runtime: `--authority notes`,
   `--authority paused`, and `--authority r2` without `--pin`. Every other
@@ -352,7 +352,10 @@ These record a finished hook run or rig leg; see `recording.md` for the
 receipt they build and the bundle they stage.
 
 - **`record-cells`** turns the staging directory (`manifest.jsonl`, the
-  JUnit reports, the backend files) into a receipt, adapts it to a
+  JUnit reports, the backend files, and each maintenance-bearing cell's
+  case results under `companions/<gate>/<package>/`; see
+  [Maintenance cells](qualification.md#maintenance-cells)) into a receipt,
+  adapts it to a
   collection, and stages a pending bundle under the pull request's or
   branch's scope. `--pull-request N` is verified on GitHub (`/pulls/N` must
   be a same-repository pull request; its branch becomes the source ref) with
@@ -517,6 +520,10 @@ or the bucket.
   `reusable`. Stdout is one line,
   `{"cells":[…],"mode":"native","reusable":<bool>,"session":"<id>","smoke":[…]}`.
   A smoke session exits 0: the run goes ahead and is recorded as smoke.
+  `--filter EXPR` is the filter the run applies to every `--cell` it names,
+  so each must be planned with exactly that `test_filter`; cells selected
+  differently need separate captures, or the library's per-cell `filters`
+  (as the pre-push hook binds them).
 - **`capture finish`** needs the `session` ID `begin` printed and refuses a
   session file that changed. `--collection` and the `--command` files are
   read once; every report they cite is copied into staging before it is
@@ -598,10 +605,11 @@ evidence-client hosted emit --plan plan.json --cell <pkg>/<env>/<gate> --stage <
 evidence-client hosted command-proof --plan plan.json --cell <pkg>/<env>/<lint|check> \
   --status FILE [--completion FILE] --command-argv JSON --run-id <id> --attempt <n> \
   --workflow <ref> --out FILE [--repo .] CAPTURE
-# CAPTURE: --capture-staging DIR --capture-session ID --rust TEXT --target TRIPLE
-#   --profile NAME --linker NAME [--nextest VERSION] [--tool NAME=VERSION]...
+# CAPTURE: --capture-staging DIR --capture-session ID [--rust TEXT --target TRIPLE
+#   --profile NAME --linker NAME] [--nextest VERSION] [--tool NAME=VERSION]...
 #   [--rustflags TEXT] [--cargo-config JSON] [--archive-build-key KEY
 #   --archive-sha256 HEX --archive-verdict verified|rejected]
+# The bracketed Rust facts travel together; a Bash-only cell gives none of them.
 evidence-client hosted ingest [--repository owner/name] (--run-id N [--attempt N] | --recent N) [--expected-main SHA] [--repo .]
 evidence-client hosted ingest [--repository owner/name] --run-id N --attempt N --source-receipt-out FILE [--expected-main SHA] [--repo .]
 evidence-client hosted source-receipt [--repository owner/name] --source-run-id N --source-attempt N \

@@ -200,9 +200,19 @@ def _combine(cells: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _completion_record(
-    path: Optional[Path], package: str, environment: str, gate: str, head: str, run: RunContext
+    path: Optional[Path],
+    package: str,
+    environment: str,
+    gate: str,
+    head: str,
+    run: RunContext,
+    cargo: bool = True,
 ) -> tuple[dict[str, Any], str]:
-    """The record, validated and bound to this cell and run, with its digest."""
+    """The record, validated and bound to this cell and run, with its digest.
+
+    A companion-only cell (`cargo` false) runs no nextest, so its record
+    names no nextest version; its case listing is its provenance.
+    """
     if path is None or not path.is_file():
         raise HostedError(
             "the gate succeeded but its completion record is absent, so the cell is "
@@ -230,13 +240,18 @@ def _completion_record(
                 f"the completion record's {name} is {record[name]!r}, this cell's is "
                 f"{value!r}; a record from another cell or run proves nothing here"
             )
-    if not isinstance(record.get("nextest_version"), str) or not record["nextest_version"]:
+    if cargo and (not isinstance(record.get("nextest_version"), str) or not record["nextest_version"]):
         raise HostedError("the completion record names no nextest version")
     return record, hashlib.sha256(content).hexdigest()
 
 
 def _expected_manifest(stage: Path, gate: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
-    path = stage / expected_member(gate)
+    return _staged_object(stage, expected_member(gate))
+
+
+def _staged_object(stage: Path, member: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    """`<stage>/<member>` when it is a strict JSON object, and its digest."""
+    path = stage / member
     if not path.is_file():
         return None, None
     content = path.read_bytes()
@@ -262,6 +277,152 @@ def _proven_backends(stage: Path) -> set[str]:
         for name, entry in document.items()
         if isinstance(entry, dict) and entry.get("proven") is True
     }
+
+
+#: The domain tag of [`maintenance_gate_identity`]'s document. Mirrors
+#: `MAINTENANCE_IDENTITY_DOMAIN` in the evidence client's
+#: `qualification/maintenance.rs`.
+MAINTENANCE_IDENTITY_DOMAIN = "maintenance-gate-input/v1"
+
+
+def _maintenance_bearing(planned: dict[str, Any]) -> bool:
+    return any(isinstance(companion, dict) and "maintenance" in companion for companion in planned.get("companions", []))
+
+
+def maintenance_gate_identity(plan: dict[str, Any], planned: dict[str, Any], head: str) -> str:
+    """The `gate_input_identity` a maintenance-bearing cell records.
+
+    Mirrors `qualification::maintenance::maintenance_gate_identity`: the
+    identity of `{domain, environment, gate, mode, test_filter?, attachments:
+    [{name, identity, inputs}] sorted, ordinary?}`, where `identity` is the
+    plan record's and `inputs` the committed identity of exactly its declared
+    input paths; a mixed cell's `ordinary` is its Cargo gate-input identity,
+    or `tree-<tree>` when the plan declares no closure.
+    """
+    attachments = sorted(
+        (
+            companion["name"],
+            schema.companion_identity(companion),
+            local_evidence.gate_input_identity(companion["maintenance"]["inputs"], head),
+        )
+        for companion in planned.get("companions", [])
+        if "maintenance" in companion
+    )
+    companions_only = bool(planned.get("companions_only"))
+    document: dict[str, Any] = {
+        "domain": MAINTENANCE_IDENTITY_DOMAIN,
+        "environment": planned["environment"],
+        "gate": planned["gate"],
+        "mode": "companions-only" if companions_only else "mixed",
+        "attachments": [
+            {"name": name, "identity": record, "inputs": inputs} for name, record, inputs in attachments
+        ],
+    }
+    if planned.get("test_filter"):
+        document["test_filter"] = planned["test_filter"]
+    if not companions_only:
+        paths = local_evidence.cell_input_paths(plan, planned["package"], planned["gate"])
+        document["ordinary"] = (
+            local_evidence.gate_input_identity(paths, head, planned["gate"])
+            if paths
+            else "tree-" + local_evidence.git("rev-parse", f"{head}^{{tree}}")
+        )
+    return schema.identity(schema.canonical(document))
+
+
+def _sum(values: list[Any]) -> Any:
+    numbers = [value for value in values if isinstance(value, (int, float)) and not isinstance(value, bool)]
+    if all(isinstance(number, int) for number in numbers):
+        return sum(numbers)
+    return float(sum(float(number) for number in numbers))
+
+
+def maintenance_cell(
+    plan: dict[str, Any],
+    planned: dict[str, Any],
+    head: str,
+    stage: Path,
+    cargo: Optional[dict[str, Any]],
+) -> tuple[dict[str, Any], bool]:
+    """The cell of a maintenance-bearing run, and whether its case report was staged.
+
+    Mirrors `recording::staged::maintenance_cell`: the staged
+    `companions.json` is read against every attachment of `planned`, its case
+    counts and durations are added to the Rust half (`cargo`, a mixed cell's
+    combined nextest cell), and `report` names the case report. A missing
+    report leaves the cell `partial`; a malformed one raises.
+    """
+    package, gate = planned["package"], planned["gate"]
+    report = schema.companion_report_path(gate, package)
+    path = stage / report
+    label = f"{package}/{planned['environment']}/{gate}"
+    results: Optional[dict[str, Any]] = None
+    if path.is_file():
+        try:
+            document = schema.loads_strict(path.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, ValueError) as error:
+            raise HostedError(f"{report}: is not strict JSON ({error})") from error
+        if not isinstance(document, dict):
+            raise HostedError(f"{report}: must be a JSON object keyed by suite")
+        results = {"total": 0, "passed": 0, "failed": 0, "failing": [], "durations": []}
+        for companion in planned.get("companions", []):
+            if "maintenance" not in companion:
+                continue
+            where = f"{report} {companion['name']}"
+            malformed = [
+                problem
+                for problem in schema.maintenance_result_problems(
+                    where, document.get(companion["name"]), label, companion, gate
+                )
+                if not problem.startswith("completion-companion-failed")
+            ]
+            if malformed:
+                raise HostedError(malformed[0])
+            entry = document[companion["name"]]
+            for case in companion["maintenance"]["cases"] if gate != "lint" else []:
+                result = entry["cases"][case]
+                results["total"] += 1
+                if result["outcome"] == "pass":
+                    results["passed"] += 1
+                else:
+                    results["failed"] += 1
+                    results["failing"].append(f"{companion['name']}::{case}")
+                results["durations"].append(result["duration_s"])
+    cargo_counts = (cargo or {}).get("counts", {})
+    case_counts = (
+        dict(zip(schema.COUNT_FIELDS, (results["total"], results["passed"], results["failed"], 0, 0)))
+        if results is not None
+        else {name: 0 for name in schema.COUNT_FIELDS}
+    )
+    counts = {name: cargo_counts.get(name, 0) + case_counts[name] for name in schema.COUNT_FIELDS}
+    cargo_complete = cargo is None or cargo.get("completion") == "complete"
+    cases_failed = results is None or results["failed"] > 0
+    outcome = "fail" if (cargo or {}).get("outcome") == "fail" or cases_failed else "pass"
+    cargo_exit = (cargo or {}).get("exit_code", 0)
+    durations = ([cargo["duration_s"]] if cargo is not None and "duration_s" in cargo else []) + (
+        results["durations"] if results is not None else []
+    )
+    failing = sorted(set((cargo or {}).get("failed_tests", [])) | set(results["failing"] if results else []))
+    truncated = (cargo or {}).get("failure_detail_truncated") is True
+    cell = {key: value for key, value in (cargo or {}).items() if key not in ("failed_tests", "failure_detail_truncated")}
+    cell.update({
+        "package": package,
+        "gate": gate,
+        "outcome": outcome,
+        "exit_code": cargo_exit if cargo_exit else int(cases_failed),
+        "completion": "complete" if cargo_complete and results is not None else "partial",
+        "counts": counts,
+        "duration_s": _sum(durations) if durations else 0,
+        "gate_input_identity": maintenance_gate_identity(plan, planned, head),
+        "backends": (cargo or {}).get("backends", []),
+        "report": report,
+    })
+    if truncated or len(failing) > schema.FAILURE_DETAIL_LIMIT:
+        cell["failed_tests"] = failing[: schema.FAILURE_DETAIL_LIMIT]
+        cell["failure_detail_truncated"] = True
+    elif failing:
+        cell["failed_tests"] = failing
+    return cell, results is not None
 
 
 def build_observation(
@@ -323,14 +484,17 @@ def build_observation(
         and record.get("tier") == gate
         and record.get("environment") in ("", None, environment)
     ]
-    if not records:
+    # A companion-only cell runs no nextest, so its case results are its
+    # only report; any other cell needs its Rust report.
+    companions_only = bool(planned.get("companions_only")) and _maintenance_bearing(planned)
+    if not records and not companions_only:
         raise HostedError(f"{stage} stages no {gate} report for {package}")
     proven = _proven_backends(stage)
     pass_record: Optional[dict[str, Any]] = None
     completion_digest: Optional[str] = None
     if gate_outcome == "success":
         pass_record, completion_digest = _completion_record(
-            completion_path, package, environment, gate, head, run
+            completion_path, package, environment, gate, head, run, cargo=not companions_only
         )
         proven |= set(pass_record.get("backends", []))
     required = {(package, gate): list(planned.get("backends", []))}
@@ -347,7 +511,16 @@ def build_observation(
                 + "; the cell is partial and earns no observation"
             )
         cells.append(cell)
-    cell = _combine(cells)
+    combined = _combine(cells) if cells else None
+    if _maintenance_bearing(planned):
+        combined, staged_cases = maintenance_cell(plan, planned, head, stage, combined)
+        if not staged_cases:
+            raise HostedError(
+                f"{stage} stages no case report {schema.companion_report_path(gate, package)} for "
+                f"{cell_id}; the cell is partial and earns no observation"
+            )
+    assert combined is not None, "a cell with no Rust report is companion-only"
+    cell = combined
     if gate_outcome == "success" and (
         cell["outcome"] != "pass" or cell["counts"]["failed"] or cell["counts"]["errored"]
     ):
@@ -361,13 +534,27 @@ def build_observation(
         cell["test_filter"] = planned["test_filter"]
 
     reports = []
-    for staged in records:
-        digest, size = _digest(stage / staged["xml"])
-        reports.append({"path": staged["xml"], "sha256": digest, "bytes": size, "store": "artifact"})
+    cited = [staged["xml"] for staged in records]
+    if _maintenance_bearing(planned):
+        cited.append(schema.companion_report_path(gate, package))
+    for reference in cited:
+        digest, size = _digest(stage / reference)
+        reports.append({"path": reference, "sha256": digest, "bytes": size, "store": "artifact"})
 
     manifest, listing_digest = _expected_manifest(stage, gate)
     proof: dict[str, str] = {}
-    if gate_outcome == "success":
+    if companions_only:
+        # The case-only proof: the attached case listing and the completion
+        # record, with no nextest version or target.
+        listing_member = f"{schema.companion_stage_dir(gate, package)}/{schema.COMPANIONS_EXPECTED_FILE}"
+        listing, case_listing_digest = _staged_object(stage, listing_member)
+        if listing is not None and case_listing_digest is not None:
+            proof["expected_listing_digest"] = case_listing_digest
+            if completion_digest is not None:
+                proof["completion_record_digest"] = completion_digest
+        elif gate_outcome == "success":
+            raise HostedError(f"the case listing {listing_member} is absent or unreadable")
+    elif gate_outcome == "success":
         if manifest is None or listing_digest is None:
             raise HostedError(f"the expected listing {expected_member(gate)} is absent or unreadable")
         if not isinstance(manifest.get("target"), str) or not manifest["target"]:

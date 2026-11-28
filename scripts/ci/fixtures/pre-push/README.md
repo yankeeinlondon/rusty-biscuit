@@ -5,6 +5,8 @@ the Python constraint reader's tests.
 
 - `plans/`: resolved plans valid under the current planner schema, one per
   scenario a constraint check distinguishes (executing, reused, absent).
+  `plan-macos-companion-only.json` (version 13) plans one checks-only L1
+  cell, which runs the `sweep` maintenance cases and no Cargo build.
 - `constraints/`: valid constraint records. `minimal.json` sets only the
   required fields; `scoped.json` sets every optional one.
   `parity.json` is the shared case table described below.

@@ -87,7 +87,7 @@ pub struct BeginArgs {
     /// An observation this attempt retries; repeat for each.
     #[arg(long = "retry-of", value_name = "ID")]
     retry_of: Vec<String>,
-    /// The test filter the run applies.
+    /// The test filter the run applies to every selected cell.
     #[arg(long, allow_hyphen_values = true)]
     filter: Option<String>,
     /// Cargo feature arguments overriding the plan's.
@@ -292,6 +292,7 @@ fn observe(args: &ObserveArgs) -> Result<(), EvidenceError> {
 
 fn begin(args: &BeginArgs) -> Result<(), EvidenceError> {
     let cells = args.cells.iter().map(|cell| cell_of(cell)).collect::<Result<Vec<_>, _>>()?;
+    let filters = args.filter.iter().flat_map(|filter| cells.iter().map(|cell| (cell.clone(), filter.clone()))).collect();
     let request = BeginRequest {
         plan: read(&args.plan)?,
         cells,
@@ -306,7 +307,7 @@ fn begin(args: &BeginArgs) -> Result<(), EvidenceError> {
             IsolationArg::Shared => Isolation::Shared,
         },
         predecessors: args.retry_of.clone(),
-        filter: args.filter.clone(),
+        filters,
         features: args.features.clone(),
         outputs: args.outputs.clone(),
         staging: args.staging.clone(),
@@ -379,7 +380,7 @@ async fn finish(args: &FinishArgs) -> Result<(), EvidenceError> {
     }
     let branch = branch_of(args.branch.as_deref())?;
     let tools = Tools {
-        rust: args.rust.clone(),
+        rust: Some(args.rust.clone()),
         nextest: args.nextest.clone(),
         others: {
             let mut others = args.tools.iter().map(|tool| tool_of(tool)).collect::<Result<Vec<_>, _>>()?;

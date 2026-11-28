@@ -18,6 +18,7 @@
 //! | [`diff`] | committed diffs (`git diff --name-status -z` semantics) and NUL argument tails |
 //! | [`inputs`] | path ownership, change inventory, test-input scanning, archive-guard inputs |
 //! | [`policy`] | the environment table, skip baseline, sidecars, package CI policy, suite registry |
+//! | [`maintenance`] | maintenance-script registrations: exact triggers, gates, environments, cases, bound inputs |
 //! | [`selection`] | `calculate_scope`: cells, scheduling, post-merge anchors, release readiness, build records |
 //! | [`apply`] | applying verified evidence and blocking dispositions to a carried plan |
 //! | [`decisions`] | validated selections and verifier decisions bound to them |
@@ -38,6 +39,7 @@ pub mod doc;
 pub mod error;
 pub mod host;
 pub mod inputs;
+pub mod maintenance;
 pub mod policy;
 pub mod projection;
 pub mod request;

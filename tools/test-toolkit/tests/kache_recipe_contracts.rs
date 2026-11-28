@@ -35,8 +35,11 @@ fn read(path: PathBuf) -> String {
 /// One recipe's full text: the header line and every body line up to (not
 /// including) the next recipe definition. A recipe definition starts at
 /// column 0, mentions `:` but not `:=` (assignments), and is not a comment.
-fn recipe(name_prefix: &str) -> String {
-    let justfile = read(repo_root().join("justfile"));
+///
+/// Each test reads the justfile itself and passes the text in, so the CI
+/// test-input index maps a justfile edit to these tests alone rather than to
+/// the whole binary.
+fn recipe(justfile: &str, name_prefix: &str) -> String {
     let mut block = String::new();
     let mut inside = false;
     for line in justfile.lines() {
@@ -72,7 +75,8 @@ fn recipe(name_prefix: &str) -> String {
 /// apply, never a pin.
 #[test]
 fn install_kache_targets_latest_in_a_binary_only_mode() {
-    let block = recipe("install-kache");
+    let justfile = read(repo_root().join("justfile"));
+    let block = recipe(&justfile, "install-kache");
     assert!(
         block.starts_with("install-kache binary_only=\"false\":"),
         "the recipe must declare the binary_only parameter with a full-mode default:\n{block}"
@@ -101,7 +105,8 @@ fn install_kache_targets_latest_in_a_binary_only_mode() {
 /// fallback — so no upgrade path can skip the re-sign (spec §3).
 #[test]
 fn install_kache_resigns_and_gates_on_macos_with_source_fallback() {
-    let block = recipe("install-kache");
+    let justfile = read(repo_root().join("justfile"));
+    let block = recipe(&justfile, "install-kache");
     assert!(
         block.contains("codesign --force -s - \"$(command -v kache)\""),
         "the ad hoc re-sign runs against the installed binary immediately after install"
@@ -136,7 +141,8 @@ fn install_kache_resigns_and_gates_on_macos_with_source_fallback() {
 /// full mode.
 #[test]
 fn install_kache_owns_the_binary_and_nothing_else() {
-    let block = recipe("install-kache");
+    let justfile = read(repo_root().join("justfile"));
+    let block = recipe(&justfile, "install-kache");
     assert!(
         !block.contains("kache daemon"),
         "daemon lifecycle belongs to _ensure-kache's post-config-write step, never here"
@@ -157,7 +163,8 @@ fn install_kache_owns_the_binary_and_nothing_else() {
 /// the step steps aside before probing (2026-09-23 ruling).
 #[test]
 fn ensure_kache_steps_aside_in_ci_environments() {
-    let block = recipe("_ensure-kache");
+    let justfile = read(repo_root().join("justfile"));
+    let block = recipe(&justfile, "_ensure-kache");
     let guard = block
         .find("${CI:-}")
         .or_else(|| block.find("${GITHUB_ACTIONS:-}"))
@@ -177,7 +184,8 @@ fn ensure_kache_steps_aside_in_ci_environments() {
 /// the activation state.
 #[test]
 fn ensure_kache_ends_with_the_one_report_block() {
-    let block = recipe("_ensure-kache");
+    let justfile = read(repo_root().join("justfile"));
+    let block = recipe(&justfile, "_ensure-kache");
     for key in [
         "say \"verdict\"",
         "say \"worktree base\"",
@@ -205,7 +213,8 @@ fn ensure_kache_ends_with_the_one_report_block() {
 /// activation-precedence reporting, and fails loudly on drift while active.
 #[test]
 fn kache_status_shares_the_probe_and_fails_loudly_on_drift() {
-    let block = recipe("kache-status");
+    let justfile = read(repo_root().join("justfile"));
+    let block = recipe(&justfile, "kache-status");
     assert!(
         block.contains("./scripts/kache-host.sh report"),
         "status facts come from the same probe the init verdict used"

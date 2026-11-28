@@ -102,9 +102,13 @@ const EXPECTED_MANIFEST_SCHEMA_VERSION: u32 = 1;
 /// other generation proves nothing here: it is reported, never interpreted.
 const COMPLETION_RECORD_SCHEMA_VERSION: u64 = 1;
 
+/// The maintenance case report a companion runner stages per cell
+/// (`scripts/ci/schema.py::COMPANIONS_RESULT_FILE`).
+const COMPANION_REPORT_FILE: &str = "companions.json";
+
 /// The resolved-plan generation the planner writes by default
 /// (`scripts/ci/schema.py::RESOLVED_PLAN_SCHEMA_VERSION`).
-const PLAN_SCHEMA_VERSION: u32 = 10;
+const PLAN_SCHEMA_VERSION: u32 = 12;
 
 /// The plan generation that adds the reporting arrays
 /// (`scripts/ci/schema.py::REPORTING_PLAN_SCHEMA_VERSION`). Read alongside
@@ -114,7 +118,33 @@ const PLAN_SCHEMA_VERSION: u32 = 10;
 /// generation does. Generations 8 and 9 are their predecessors with the
 /// retired top-level `archive_guard`; [`load_plan`] refuses them like any
 /// other generation.
-const REPORTING_PLAN_SCHEMA_VERSION: u32 = 11;
+const REPORTING_PLAN_SCHEMA_VERSION: u32 = 13;
+
+/// The generations 12 and 13 succeed, still read
+/// (`scripts/ci/schema.py::PREDECESSOR_PLAN_SCHEMA_VERSION` and
+/// `PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION`): the same shapes without the
+/// maintenance ones, which `schema.validate_resolved_plan` refuses in them.
+const PREDECESSOR_PLAN_SCHEMA_VERSION: u32 = 10;
+const PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION: u32 = 11;
+
+/// `scripts/ci/schema.py::READABLE_PLAN_SCHEMA_VERSIONS`.
+const READABLE_PLAN_SCHEMA_VERSIONS: [u32; 4] = [
+    PREDECESSOR_PLAN_SCHEMA_VERSION,
+    PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION,
+    PLAN_SCHEMA_VERSION,
+    REPORTING_PLAN_SCHEMA_VERSION,
+];
+
+/// Whether `version` is a readable generation that carries the reporting
+/// arrays (`scripts/ci/schema.py::REPORTING_PLAN_SCHEMA_VERSIONS`).
+fn reports(version: u32) -> bool {
+    version == REPORTING_PLAN_SCHEMA_VERSION || version == PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION
+}
+
+/// The readable generations as a message lists them.
+fn readable_plan_versions() -> String {
+    READABLE_PLAN_SCHEMA_VERSIONS.map(|version| version.to_string()).join(", ")
+}
 
 /// `scripts/ci/schema.py::REPORTING_PLAN_FIELDS`.
 const REPORTING_PLAN_FIELDS: [&str; 3] =
@@ -1328,6 +1358,10 @@ struct ExpectedCell {
     /// True when the plan made this cell's companions its whole required work.
     /// See [`PlanCell::companions_only`].
     companions_only: bool,
+    /// The staged case report (`companions/<gate>/<package>/companions.json`,
+    /// relative to the cell's staging root) a cell with a maintenance
+    /// attachment must certify. `None` when no companion carries one.
+    companion_report: Option<String>,
     /// The result a receipt already established for this cell. Present only on
     /// the plan path; a cell carrying one expects no CI job to have run.
     reused: Option<ReusedResult>,
@@ -1364,6 +1398,7 @@ impl ExpectedCell {
             exclusion: None,
             companion_suites: Vec::new(),
             companions_only: false,
+            companion_report: None,
             reused: None,
             accepted_gap: false,
             prohibition: None,
@@ -1717,12 +1752,17 @@ struct PlanReference {
     source: String,
 }
 
-/// One companion suite as the plan attached it to a cell. Only the name is
-/// read: the recipe and environment are the producer's instructions, and the
-/// rollup judges results rather than issuing them.
+/// One companion suite as the plan attached it to a cell. Only the name and
+/// whether it is a maintenance attachment are read: the recipe, environment,
+/// and cases are the producer's instructions, and the rollup judges results
+/// rather than issuing them.
 #[derive(Clone, Debug, Deserialize)]
 struct PlanCompanion {
     name: String,
+    /// Present exactly on a maintenance attachment, whose case results the
+    /// producer stages beside its reports. A present `null` is refused.
+    #[serde(default, deserialize_with = "present")]
+    maintenance: Option<serde_json::Value>,
 }
 
 /// A plan cell's accepted evidence.
@@ -1979,37 +2019,44 @@ fn load_plan(path: &Path) -> Result<ResolvedPlan> {
         anyhow!("invalid resolved plan {}:{at} {problem}", path.display())
     };
     let value = strict_json::load(&bytes).map_err(|located| refuse(&located.location, &located.problem))?;
-    let reporting = match value.get("schema_version") {
+    let version = match value.get("schema_version") {
         None => return Err(refuse("schema_version", "is required")),
-        Some(found) => match found.as_u64().filter(|_| found.is_u64()) {
-            Some(version) if version == u64::from(REPORTING_PLAN_SCHEMA_VERSION) => true,
-            Some(version) if version == u64::from(PLAN_SCHEMA_VERSION) => false,
-            _ => {
+        Some(found) => match found
+            .as_u64()
+            .filter(|_| found.is_u64())
+            .and_then(|version| READABLE_PLAN_SCHEMA_VERSIONS.into_iter().find(|known| u64::from(*known) == version))
+        {
+            Some(version) => version,
+            None => {
                 return Err(refuse(
                     "schema_version",
                     &format!(
-                        "is {found}, not the {PLAN_SCHEMA_VERSION} or \
-                         {REPORTING_PLAN_SCHEMA_VERSION} this tool reads; regenerate it with \
-                         ci-planner select --resolved-plan"
+                        "is {found}, not the {} this tool reads; regenerate it with \
+                         ci-planner select --resolved-plan",
+                        readable_plan_versions()
                     ),
                 ));
             }
         },
     };
+    let reporting = reports(version);
+    // The reporting generation a message names: the one paired with this
+    // plan's (13 for 12, 11 for 10).
+    let partner = if reporting {
+        version
+    } else if version == PLAN_SCHEMA_VERSION {
+        REPORTING_PLAN_SCHEMA_VERSION
+    } else {
+        PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION
+    };
     for name in REPORTING_PLAN_FIELDS {
         match (reporting, value.get(name)) {
             (true, Some(serde_json::Value::Array(_))) | (false, None) => {}
             (true, _) => {
-                return Err(refuse(
-                    name,
-                    &format!("must be a list in a version {REPORTING_PLAN_SCHEMA_VERSION} plan"),
-                ));
+                return Err(refuse(name, &format!("must be a list in a version {partner} plan")));
             }
             (false, Some(_)) => {
-                return Err(refuse(
-                    name,
-                    &format!("is defined only in a version {REPORTING_PLAN_SCHEMA_VERSION} plan"),
-                ));
+                return Err(refuse(name, &format!("is defined only in a version {partner} plan")));
             }
         }
     }
@@ -2024,12 +2071,12 @@ fn load_plan(path: &Path) -> Result<ResolvedPlan> {
 /// A plan from another schema generation is refused rather than partially
 /// interpreted: an unknown vocabulary would silently reclassify cells.
 fn plan_expected_cells(plan: &ResolvedPlan) -> Result<Vec<ExpectedCell>> {
-    if ![PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION].contains(&plan.schema_version) {
+    if !READABLE_PLAN_SCHEMA_VERSIONS.contains(&plan.schema_version) {
         bail!(
-            "resolved plan schema_version {} is not the {PLAN_SCHEMA_VERSION} or \
-             {REPORTING_PLAN_SCHEMA_VERSION} this tool reads; regenerate it with \
+            "resolved plan schema_version {} is not the {} this tool reads; regenerate it with \
              ci-planner select --resolved-plan",
-            plan.schema_version
+            plan.schema_version,
+            readable_plan_versions()
         );
     }
 
@@ -2057,6 +2104,12 @@ fn plan_expected_cells(plan: &ResolvedPlan) -> Result<Vec<ExpectedCell>> {
             .map(|companion| companion.name.clone())
             .collect();
         expectation.companions_only = cell.companions_only;
+        if cell.companions.iter().any(|companion| companion.maintenance.is_some()) {
+            expectation.companion_report = Some(format!(
+                "companions/{}/{}/{COMPANION_REPORT_FILE}",
+                cell.gate, cell.package
+            ));
+        }
 
         if let Some(gap) = &cell.gap {
             let declared = DeclaredGap {
@@ -2610,10 +2663,46 @@ fn normalized_report(path: &str) -> String {
     path.replace('\\', "/").trim_start_matches("./").to_owned()
 }
 
+/// What the plan requires of one executing cell's completion record.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Executing {
+    /// The planned build key the cell consumes, when it consumes one.
+    build: Option<String>,
+    /// The staged case report the record must certify, on a cell with a
+    /// maintenance attachment. See [`ExpectedCell::companion_report`].
+    companion_report: Option<String>,
+}
+
+/// The planned case reports the cells' staging artifacts actually carry.
+///
+/// A cell's stage is uploaded as `junit-<package>-<gate>-<environment>/`, the
+/// directory the companion runner writes `companions/<gate>/<package>/` into.
+/// Only a report found there counts as uploaded.
+fn staged_companion_reports(
+    root: &Path,
+    executing: &BTreeMap<CellKey, Executing>,
+) -> BTreeMap<CellKey, String> {
+    executing
+        .iter()
+        .filter_map(|(key, cell)| {
+            let report = cell.companion_report.as_deref()?;
+            let artifact = root.join(format!(
+                "junit-{}-{}-{}",
+                key.package, key.tier, key.environment
+            ));
+            join_relative(&artifact, report)
+                .is_file()
+                .then(|| (key.clone(), normalized_report(report)))
+        })
+        .collect()
+}
+
 /// Hold every executing cell's completion record against the plan and the
 /// artifacts, and return the completion artifacts no executing cell owns.
 ///
-/// `executing` maps each cell the plan executes to its planned build key.
+/// `executing` maps each cell the plan executes to what its record must bind;
+/// `companion_reports` names the staged case report each cell's artifacts
+/// actually carry.
 ///
 /// ## Notes
 ///
@@ -2625,28 +2714,30 @@ fn normalized_report(path: &str) -> String {
 /// supported by what was uploaded.
 fn attach_completions(
     cells: &mut [Cell],
-    executing: &BTreeMap<CellKey, Option<String>>,
+    executing: &BTreeMap<CellKey, Executing>,
     records: &[RunRecord],
+    companion_reports: &BTreeMap<CellKey, String>,
     completions: &[CompletionArtifact],
     head: &str,
     run_id: Option<&str>,
 ) -> Vec<UnplannedCompletion> {
     let mut owned: BTreeSet<&str> = BTreeSet::new();
     for cell in cells.iter_mut() {
-        let Some(build) = executing.get(&cell.key) else {
+        let Some(planned) = executing.get(&cell.key) else {
             continue;
         };
         let name = completion_artifact_name(&cell.key);
         let found = completions.iter().find(|entry| entry.artifact == name);
-        let staged: BTreeSet<String> = records
+        let mut staged: BTreeSet<String> = records
             .iter()
             .filter(|record| record.cell_key() == cell.key)
             .filter_map(|record| record.report.as_deref().map(normalized_report))
             .collect();
+        staged.extend(companion_reports.get(&cell.key).cloned());
         cell.completion = Some(match found {
             Some(found) => {
                 owned.insert(found.artifact.as_str());
-                check_completion(&cell.key, build.as_deref(), found, &staged, head, run_id)
+                check_completion(&cell.key, planned, found, &staged, head, run_id)
             }
             None => Completion {
                 problems: vec![format!(
@@ -2676,7 +2767,7 @@ fn attach_completions(
 /// Every reason one completion record fails to certify its cell.
 fn check_completion(
     key: &CellKey,
-    build: Option<&str>,
+    planned: &Executing,
     found: &CompletionArtifact,
     staged: &BTreeSet<String>,
     head: &str,
@@ -2752,7 +2843,7 @@ fn check_completion(
         )),
     }
 
-    match (text("build"), build) {
+    match (text("build"), planned.build.as_deref()) {
         (recorded, planned) if recorded == planned => {}
         (Some(recorded), Some(planned)) => problems.push(format!(
             "the completion record names build {recorded} but the plan resolved \
@@ -2802,6 +2893,15 @@ fn check_completion(
             "the completion record's `reports` is not a list of report paths".to_owned(),
         ),
         Some(declared) => {
+            if let Some(report) = planned.companion_report.as_deref().map(normalized_report) {
+                if !declared.contains(&report) {
+                    problems.push(format!(
+                        "the completion record does not certify the staged case report \
+                         `{report}`; a cell with a maintenance attachment is proven only \
+                         with its case results, whatever its commands exited"
+                    ));
+                }
+            }
             for report in declared.difference(staged) {
                 problems.push(format!(
                     "the completion record declares report `{report}`, which no \
@@ -3645,10 +3745,11 @@ fn companion_results(
 /// test-only has nothing to evidence here, and demanding it would fail a lint
 /// cell for work its job was never asked to run.
 ///
-/// `companions_only` is the plan's mark that the cell has no clippy of its own
-/// (the producer skips it). The downgrade is the same either way — it already
-/// fails a green cell whose companion produced no success evidence — but such a
-/// cell has NO evidence rather than partial evidence, and the reason says so.
+/// `companions_only` is the plan's mark that the cell has no clippy (or, on
+/// L1, no nextest) of its own. The downgrade is the same either way — it
+/// already fails a green cell whose companion produced no success evidence —
+/// but such a cell has NO evidence rather than partial evidence, and the
+/// reason says so. It is also what brings a companion-only L1 status here.
 fn companion_lint_downgrade(
     status: Option<&ProducerStatus>,
     expected: &[String],
@@ -3659,7 +3760,9 @@ fn companion_lint_downgrade(
     let Some(status) = status else {
         return (state, reason);
     };
-    if status.job != "lint" || state != CellState::Pass {
+    // A companion-only cell of any gate is judged here: its companions are
+    // its whole work, so they decide it exactly as a lint companion does.
+    if (status.job != "lint" && !companions_only) || state != CellState::Pass {
         return (state, reason);
     }
     let problems = companion_problems(expected, Some(status));
@@ -5531,8 +5634,8 @@ impl AdvisoryReader {
         plan: &ResolvedPlan,
     ) -> Option<Vec<(AdvisoryCell, &'static str)>> {
         let entries = self.objects(value, "/outcomes")?;
-        if plan.schema_version != REPORTING_PLAN_SCHEMA_VERSION {
-            self.problem("/outcomes", "has no requirements to report: only a version 11 plan states them");
+        if !reports(plan.schema_version) {
+            self.problem("/outcomes", "has no requirements to report: only a version 11 or 13 plan states them");
             return None;
         }
         let mut all = Some(Vec::with_capacity(entries.len()));
@@ -5669,7 +5772,7 @@ enum PrHeadStatus {
 /// fails the command, because the report around it must still render.
 fn evidence_coverage(args: &Args, plan: Option<&ResolvedPlan>) -> Option<EvidenceCoverage> {
     let flagged = EVIDENCE_FLAGS.iter().any(|name| args.one(name).is_some());
-    let stated = plan.is_some_and(|plan| plan.schema_version == REPORTING_PLAN_SCHEMA_VERSION);
+    let stated = plan.is_some_and(|plan| reports(plan.schema_version));
     if !flagged && !stated {
         return None;
     }
@@ -6224,9 +6327,11 @@ fn cmd_rollup(args: &Args) -> Result<i32> {
     // `lint` and `check` stage no JUnit; their evidence is an explicit producer
     // status, so they are classified from `status_cells` rather than from the
     // reports on disk.
+    // A companion-only L1 runs no nextest either, so it is classified from its
+    // own producer status like `lint`, never as an L1 that lost its JUnit.
     let (expected, planned_gates): (Vec<ExpectedCell>, Vec<ExpectedCell>) = all_expected
         .into_iter()
-        .partition(|cell| is_test_tier(&cell.key.tier));
+        .partition(|cell| is_test_tier(&cell.key.tier) && !cell.companions_only);
 
     let mut cells = classify(&ClassifyInputs {
         expected: &expected,
@@ -6246,16 +6351,26 @@ fn cmd_rollup(args: &Args) -> Result<i32> {
 
     // Only a plan says which cells execute, so the legacy policy path has no
     // executing cell and owes no completion record anywhere.
-    let executing: BTreeMap<CellKey, Option<String>> = expected
+    let executing: BTreeMap<CellKey, Executing> = expected
         .iter()
         .chain(planned_gates.iter())
         .filter(|cell| cell.executes)
-        .map(|cell| (cell.key.clone(), cell.build.clone()))
+        .map(|cell| {
+            (
+                cell.key.clone(),
+                Executing {
+                    build: cell.build.clone(),
+                    companion_report: cell.companion_report.clone(),
+                },
+            )
+        })
         .collect();
+    let companion_reports = staged_companion_reports(&artifacts, &executing);
     let unplanned_completions = attach_completions(
         &mut cells,
         &executing,
         &records,
+        &companion_reports,
         &completions,
         plan.as_ref().map_or("", |plan| plan.head.as_str()),
         args.one("run-id"),

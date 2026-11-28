@@ -22,7 +22,7 @@ from pathlib import Path
 import artifact_binding
 import post_merge_report
 import schema
-from real_planner import real_planner
+from real_planner import real_planner, warm
 from post_merge_report import (
     AdmissionError,
     StaleAdmission,
@@ -1683,6 +1683,11 @@ REPLAY_RECORD_ATTEMPTS = {"delayed-admission": 1, "lost-runner-retry": 2, "parti
 
 class ReplayFixtureTests(unittest.TestCase):
     """The committed replay inputs are exactly the generator's output."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        # The planner build is fixture work, not this class's tests'.
+        warm(enforced_by="the repo-deps companion suites (BISCUIT_REQUIRE_CARGO)")
 
     def test_the_overlaid_plan_is_the_planners_output(self) -> None:
         import subprocess

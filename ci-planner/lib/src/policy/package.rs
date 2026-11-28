@@ -303,7 +303,7 @@ pub fn validate_package_ci(
     let companions: Vec<(String, &Object)> = suite_registry()
         .iter()
         .filter_map(|(suite, entry)| Some((key_text(suite), entry.as_object()?)))
-        .filter(|(_, entry)| entry.str_of("kind") == Some("companion"))
+        .filter(|(_, entry)| matches!(entry.str_of("kind"), Some("companion" | crate::maintenance::MAINTENANCE_KIND)))
         .collect();
     // Registration and recipe existence only: whether the declarer is the
     // registered owner is a property of the whole declaration set, which

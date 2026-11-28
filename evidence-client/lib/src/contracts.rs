@@ -72,7 +72,7 @@ pub use maintenance::{
     PlanSupersession, PlanSupersessionPage, StoredCertificate, SweepManifest, SweepPlans, SweepPointer,
 };
 pub use original::{
-    COLLECTION_SCHEMA_VERSION, COLLECTION_SIZE_LIMIT, COMPLETIONS, ENVIRONMENTS,
+    CARGO_REPORTS, COLLECTION_SCHEMA_VERSION, COLLECTION_SIZE_LIMIT, COMPLETIONS, ENVIRONMENTS,
     FAILURE_DETAIL_LIMIT, GATES, LEGACY_RECEIPT_SCHEMA_VERSION, OUTCOMES, PRODUCER_KINDS,
     RECEIPT_SCHEMA_VERSION, REPORT_STORES, receipt_cell_problems, validate_collection,
     validate_observation, validate_receipt,
@@ -93,15 +93,28 @@ pub struct Generation {
 }
 
 /// The plan generation the planner writes
-/// (`schema.py::RESOLVED_PLAN_SCHEMA_VERSION`).
-pub const RESOLVED_PLAN_SCHEMA_VERSION: u32 = 10;
+/// (`schema.py::RESOLVED_PLAN_SCHEMA_VERSION`). Versions 12 and 13 are 10 and
+/// 11 plus the maintenance shapes: a companion-only L1 cell, `maintenance`
+/// companion attachments, `cargo_gap`, and coverage `components` and
+/// `component_coverage`.
+pub const RESOLVED_PLAN_SCHEMA_VERSION: u32 = 12;
 
 /// The plan generation that carries the reporting facts
 /// (`schema.py::REPORTING_PLAN_SCHEMA_VERSION`). The highest this client
 /// reads, so it is the `resolved-plan` generation [`EXISTING`] advertises: a
 /// pin that advertises it can read every plan the planner may be switched to
 /// write.
-pub const REPORTING_PLAN_SCHEMA_VERSION: u32 = 11;
+pub const REPORTING_PLAN_SCHEMA_VERSION: u32 = 13;
+
+/// The generation [`RESOLVED_PLAN_SCHEMA_VERSION`] succeeds
+/// (`schema.py::PREDECESSOR_PLAN_SCHEMA_VERSION`): still read, and written on
+/// request, but it never carries a maintenance shape.
+pub const PREDECESSOR_PLAN_SCHEMA_VERSION: u32 = 10;
+
+/// The generation [`REPORTING_PLAN_SCHEMA_VERSION`] succeeds
+/// (`schema.py::PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION`), read and written
+/// on the same terms as [`PREDECESSOR_PLAN_SCHEMA_VERSION`].
+pub const PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION: u32 = 11;
 
 /// The stored generation that carried the reporting arrays before version 11
 /// (`schema.py::HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION`). Read as history,
@@ -127,9 +140,11 @@ pub const EXISTING: &[Generation] = &[
         kind: "scope-receipt",
         version: 1,
     },
+    // Version 2 adds component coverage entries; version 1 is still read as
+    // stored proof (`HISTORICAL_CERTIFICATION_SCHEMA_VERSIONS`).
     Generation {
         kind: "certification",
-        version: 1,
+        version: 2,
     },
     Generation {
         kind: "expected-listing",

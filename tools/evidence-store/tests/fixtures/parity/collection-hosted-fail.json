@@ -26,7 +26,7 @@
         "report": "L1/alpha.xml"
       },
       "completion": "complete",
-      "observation_id": "018e45746aa59b96f8cb79fc026981e826fca4dbb3f1ca28e6cbcd9f9d8b0939",
+      "observation_id": "9a6e5bf857e27d3e8be60b0ed5773e911137ccdaa6aef0d6854afcf789f8a54d",
       "producer": {
         "attempt": 1,
         "host": {
@@ -51,7 +51,7 @@
           "store": "artifact"
         }
       ],
-      "scope_identity": "b9aaceeb170dca5cc88a44cdb6b50709ba0fb74eb3c9e698d4a01929662f2f3e"
+      "scope_identity": "ec91f8f03a72d76df308a0cee3e5460247307d8101209cc51ca0d52f8ed35808"
     }
   ],
   "schema_version": 3,

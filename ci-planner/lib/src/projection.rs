@@ -104,6 +104,36 @@ pub fn project_workflow(plan: &Json, today: PolicyDate) -> Result<Outcome> {
     })
 }
 
+/// Whether `cell` runs anything through Cargo (`cell_contract.cargo_work`).
+///
+/// A `companions_only` test-tier cell never does: it has no build, profile,
+/// filter, or target kinds, so it needs no producer, toolchain, or nextest. A
+/// `companions_only` lint cell does only when an attachment is an ordinary
+/// suite (the archive-path guard compiles and runs a nextest binary); one
+/// whose every attachment is a `maintenance` check runs Bash alone. Every
+/// other cell does. Keep in step with `scripts/ci/cell_contract.py`.
+pub fn runs_cargo(cell: &Object) -> bool {
+    if !cell.get("companions_only").is_some_and(truthy) {
+        return true;
+    }
+    if cell
+        .get("gate")
+        .and_then(Json::as_str)
+        .is_some_and(|gate| BUILD_GATES.contains(&gate))
+    {
+        return false;
+    }
+    cell.get("companions")
+        .and_then(Json::as_array)
+        .is_some_and(|companions| {
+            companions.iter().any(|companion| {
+                companion
+                    .as_object()
+                    .is_none_or(|record| !record.contains("maintenance"))
+            })
+        })
+}
+
 /// `dict.update`: every member of `fields` set on `target`, an existing key
 /// keeping its position.
 pub fn update(target: &mut Object, fields: Object) {

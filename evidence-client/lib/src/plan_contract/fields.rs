@@ -12,6 +12,23 @@ pub const ENVIRONMENTS: &[&str] = &["ubuntu-latest", "windows-latest", "macos-la
 pub const EVENTS: &[&str] = &["pull_request", "push", "schedule", "workflow_dispatch"];
 pub const GATES: &[&str] = &["lint", "check", "L1", "L2", "browser"];
 pub const BUILD_GATES: &[&str] = &["L1", "L2", "browser"];
+/// The gates a `companions_only` cell may have: lint (no Clippy) and L1 (no
+/// Cargo build or tests).
+pub const MAINTENANCE_COMPANION_GATES: &[&str] = &["lint", "L1"];
+/// A maintenance attachment's members (`companions[].maintenance`): the
+/// sorted inputs its result is bound to and the sorted cases it reports.
+pub const MAINTENANCE_ATTACHMENT_FIELDS: Fields = &[("cases", true), ("inputs", true)];
+/// The members only the maintenance generations (12 and 13) define, by the
+/// record that carries them (`schema.MAINTENANCE_PLAN_SHAPES`).
+/// `companions_only` is new only on an L1 cell or row; a companion-only lint
+/// cell is as old as version 7.
+pub const MAINTENANCE_PLAN_SHAPES: &[(&str, &[&str])] = &[
+    ("cell", &["companions_only", "cargo_gap"]),
+    ("companion", &["maintenance"]),
+    ("reporting_coverage", &["companions_only", "cargo_gap"]),
+    ("coverage_anchor", &["component_coverage"]),
+    ("coverage_required_cell", &["components"]),
+];
 pub const TARGET_KINDS: &[&str] = &["lib", "bin", "test", "example", "bench"];
 pub const EXECUTIONS: &[&str] = &["execute", "reuse", "omit"];
 pub const ORIGINS: &[&str] = &["ci", "local", "prior-local", "none"];
@@ -163,11 +180,13 @@ pub const COVERAGE_ANCHOR_FIELDS: Fields = &[
     ("reopened_cells", true),
     ("required_cells", true),
     ("inherited_probe", false),
+    ("component_coverage", false),
 ];
 
 pub const INHERITED_PROBE_FIELDS: Fields = &[("packages", true), ("cells", true), ("builds", true)];
 
-/// `COVERAGE_ANCHOR_FIELDS` without `required_cells` and `inherited_probe`.
+/// `COVERAGE_ANCHOR_FIELDS` without `required_cells`, `inherited_probe`, and
+/// `component_coverage`.
 pub const CERTIFICATION_ANCHOR_FIELDS: Fields = &[
     ("environment", true),
     ("mode", true),
@@ -273,6 +292,7 @@ pub const CELL_FIELDS: Fields = &[
     ("dependents", false),
     ("companions", false),
     ("companions_only", false),
+    ("cargo_gap", false),
     ("build", false),
     ("profile", false),
     ("requires_node", false),
@@ -300,6 +320,7 @@ pub const REPORTING_COVERAGE_FIELDS: Fields = &[
     ("backends", false),
     ("dependents", false),
     ("companions_only", false),
+    ("cargo_gap", false),
 ];
 
 pub const REPORTING_INVOCATION_FIELDS: Fields = &[("check_args", true), ("runner_tools", true)];

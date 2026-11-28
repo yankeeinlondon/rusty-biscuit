@@ -106,13 +106,16 @@ pub struct ResolvedPlan {
 ///
 /// The hook always reads a plan its own checkout's planner just wrote, so the
 /// historical versions 7, 8, and 9 are not among them.
-pub const READABLE_PLAN_SCHEMA_VERSIONS: [u64; 2] = [
+pub const READABLE_PLAN_SCHEMA_VERSIONS: [u64; 4] = [
+    evidence_client::contracts::PREDECESSOR_PLAN_SCHEMA_VERSION as u64,
+    evidence_client::contracts::PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION as u64,
     evidence_client::contracts::RESOLVED_PLAN_SCHEMA_VERSION as u64,
     REPORTING_PLAN_SCHEMA_VERSION,
 ];
 
 /// The generation that carries [`REPORTING_PLAN_FIELDS`]
-/// (`schema.py::REPORTING_PLAN_SCHEMA_VERSION`).
+/// (`schema.py::REPORTING_PLAN_SCHEMA_VERSION`); its predecessor 11 carries
+/// them too.
 pub const REPORTING_PLAN_SCHEMA_VERSION: u64 = evidence_client::contracts::REPORTING_PLAN_SCHEMA_VERSION as u64;
 
 /// Top-level arrays the reporting generation requires and the other never carries
@@ -128,7 +131,7 @@ fn plan_generation(root: &serde_json::Map<String, Value>) -> Result<u64, Located
     let readable = || {
         READABLE_PLAN_SCHEMA_VERSIONS
             .map(|version| version.to_string())
-            .join(" or ")
+            .join(", ")
     };
     let Some(stated) = root.get("schema_version") else {
         return Err(Located::new("schema_version", format!("is required; this reader reads {}", readable())));
@@ -146,13 +149,17 @@ fn plan_generation(root: &serde_json::Map<String, Value>) -> Result<u64, Located
             format!("is {version}; this reader reads {}", readable()),
         ));
     }
+    let reporting = u32::try_from(version).is_ok_and(evidence_client::plan_contract::is_reporting_generation);
     for field in REPORTING_PLAN_FIELDS {
-        if version == REPORTING_PLAN_SCHEMA_VERSION {
+        if reporting {
             json::required_array(root, "", field)?;
         } else if root.contains_key(field) {
+            let partner = u32::try_from(version).map_or(REPORTING_PLAN_SCHEMA_VERSION, |version| {
+                u64::from(evidence_client::plan_contract::reporting_partner(version))
+            });
             return Err(Located::new(
                 field,
-                format!("is defined only in a version {REPORTING_PLAN_SCHEMA_VERSION} plan; this one is version {version}"),
+                format!("is defined only in a version {partner} plan; this one is version {version}"),
             ));
         }
     }

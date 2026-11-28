@@ -19,8 +19,10 @@ use crate::canonical::{Json, Problem, canonical, identity, load_strict};
 mod anchors;
 mod builds;
 mod cells;
+pub mod coverage;
 pub mod fields;
 mod inventory;
+mod maintenance;
 mod release;
 mod reporting;
 mod support;
@@ -28,8 +30,8 @@ pub mod transport;
 mod validate;
 
 pub use crate::contracts::{
-    HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION,
-    RESOLVED_PLAN_SCHEMA_VERSION,
+    HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION, PREDECESSOR_PLAN_SCHEMA_VERSION,
+    PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION, RESOLVED_PLAN_SCHEMA_VERSION,
 };
 pub use crate::qualification::PLAN_SIZE_LIMIT;
 pub use anchors::{policy_digest, validate_anchor_input};
@@ -41,9 +43,37 @@ pub use validate::validate_resolved_plan;
 
 /// Generations a dispatching reader accepts (`schema.READABLE_PLAN_SCHEMA_VERSIONS`).
 pub const READABLE_PLAN_SCHEMA_VERSIONS: &[u32] = &[
+    PREDECESSOR_PLAN_SCHEMA_VERSION,
+    PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION,
     RESOLVED_PLAN_SCHEMA_VERSION,
     REPORTING_PLAN_SCHEMA_VERSION,
 ];
+
+/// The readable generations that carry the reporting arrays
+/// (`schema.REPORTING_PLAN_SCHEMA_VERSIONS`).
+pub const REPORTING_PLAN_SCHEMA_VERSIONS: &[u32] =
+    &[PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION];
+
+/// The generations that define the maintenance shapes
+/// (`schema.MAINTENANCE_PLAN_SCHEMA_VERSIONS`); every other generation,
+/// historical ones included, refuses them by generation.
+pub const MAINTENANCE_PLAN_SCHEMA_VERSIONS: &[u32] = &[RESOLVED_PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION];
+
+/// Whether `version` is a readable generation that carries the reporting
+/// arrays.
+pub fn is_reporting_generation(version: u32) -> bool {
+    REPORTING_PLAN_SCHEMA_VERSIONS.contains(&version)
+}
+
+/// The reporting generation paired with `version`, the one a message names
+/// when `version` carries a reporting fact it does not define.
+pub fn reporting_partner(version: u32) -> u32 {
+    if MAINTENANCE_PLAN_SCHEMA_VERSIONS.contains(&version) {
+        REPORTING_PLAN_SCHEMA_VERSION
+    } else {
+        PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION
+    }
+}
 
 /// Stored generations read only as history (`schema.HISTORICAL_PLAN_SCHEMA_VERSIONS`).
 pub const HISTORICAL_PLAN_SCHEMA_VERSIONS: &[u32] = &[7, 8, 9];
@@ -239,7 +269,7 @@ mod tests {
 
     #[test]
     fn the_version_is_checked_before_any_other_field() {
-        let error = load_plan(br#"{"schema_version":12,"cells":"not a list"}"#, READABLE_PLAN_SCHEMA_VERSIONS)
+        let error = load_plan(br#"{"schema_version":14,"cells":"not a list"}"#, READABLE_PLAN_SCHEMA_VERSIONS)
             .unwrap_err();
         assert_eq!(error.code, "schema-version");
         assert_eq!(error.pointer, "/schema_version");

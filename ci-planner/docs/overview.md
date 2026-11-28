@@ -88,7 +88,8 @@ flowchart LR
    the `Tools` trait. Production passes `FsWorkspace` and `ProcessTools`;
    tests pass in-memory versions.
 2. **Validate.** `validate_selection(bytes, today)` accepts only bytes that
-   load strictly, carry a readable `schema_version` (10 or 11), pass the full
+   load strictly, carry a readable `schema_version` (12 or 13, or the
+   predecessors 10 and 11), pass the full
    resolved-plan validation as of `today`, and are exactly the plan's
    canonical text. One plan therefore has exactly one byte form, and its
    SHA-256 identifies it.
@@ -181,7 +182,8 @@ order instead, as Python's `json.dumps` does without `sort_keys`.
 | `discovery` | Cargo metadata, workspace members, the member dependency graph |
 | `diff` | committed diffs and NUL-separated argument files |
 | `inputs` | path ownership, change inventory, test-input scanning |
-| `policy` | the environment table, skip baseline, sidecars, package CI policy |
+| `maintenance` | maintenance-script registrations: their exact triggers, the paths removed from directory ownership, the checks they attach, and the check that refuses a plan when a bound file is missing ([details](../../docs/cicd/test-inputs.md#registered-maintenance-scripts)) |
+| `policy` | the environment table, skip baseline, sidecars, package CI policy, and the suite ownership check that refuses a plan when a companion or maintenance suite is not claimed exactly once, by its owner |
 | `selection` | cells, scheduling, post-merge anchors, release readiness, builds |
 | `decisions` | validated selections and decisions bound to them |
 | `context` | planning contexts, the implementation and policy digests, approval state, selection claims |

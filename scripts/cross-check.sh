@@ -463,7 +463,7 @@ feature_args=()
 EVIDENCE_AUTHORITY="paused"
 PROOF_WRITES="legacy"
 EVIDENCE_WRITES="false"
-PLAN_GENERATION="10"
+PLAN_GENERATION="12"
 ACTIVATION_SUMMARY="refused (client-unavailable): the activation decision could not be read"
 generation_args=()
 if ((captured)); then
@@ -484,7 +484,7 @@ except Exception:
     fi
     echo "evidence generations: ${ACTIVATION_SUMMARY}"
     # The planner's default generation is passed as no flag at all.
-    [[ "${PLAN_GENERATION}" != "10" ]] && generation_args=(--plan-generation "${PLAN_GENERATION}")
+    [[ "${PLAN_GENERATION}" != "12" ]] && generation_args=(--plan-generation "${PLAN_GENERATION}")
     # Through the local launcher, which builds this checkout's `ci-planner`
     # first: the plan is calculated on this host only, and no rig needs one.
     if ! bash scripts/ci/ci-planner.sh calc select --all --resolved-plan \

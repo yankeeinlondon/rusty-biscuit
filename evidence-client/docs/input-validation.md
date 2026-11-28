@@ -260,6 +260,7 @@ Controls: `tests/fixtures/parity/v-control-hosted.json` (collection),
 | `/completion` | vocabulary | | parity `v-receipt-completion-unknown` |
 | `/host` | object of `os`, `kernel`, `report_dir` | **frozen**: keys only, never types; the adapter then needs a string `report_dir` | parity `v-receipt-host-null`, `-missing-report-dir`, `-os-int`, `-unknown-key`; `robustness_original_receipt_fields` [host-wrong-type] |
 | `/cells` | non-empty list of cells | **empty is invalid**; identical duplicates are one cell | parity `v-receipt-cells-null`, `-empty`, `-all-invalid`, `-conflicting`, `-identical`, `v-receipt-cell-null`; `robustness_original_receipt_fields` [cells-wrong-type] [cells-mixed]; `robustness_empty_record_groups_and_collections` |
+| `/cells/{i}/cargo_reports` | optional non-empty list of non-empty strings, none equal to the cell's `report` | removed before the rest of the cell is validated as an observation cell | `maintenance_evidence::a_receipt_cell_names_its_nextest_reports_only_as_a_non_empty_list_beside_its_report` |
 
 #### Completion record (`proof_problems` with `ProofKind::CompletionRecord`)
 
@@ -574,6 +575,19 @@ describes the files these documents live in.
 | member bytes on disk | each member's SHA-256 and length; the manifest's own digest is the bundle ID | | `pending::different_bytes_under_a_bundle_id_are_an_integrity_error` |
 | target records | each record's header matches its target, scope, and repository; its groups cite the bundle's collection; every available blob is a member | | `recording::an_invalid_run_is_refused_before_anything_is_staged` |
 
+#### Inbox submission cell (`InboxCell`, `inbox_submission` versions 1 and 2)
+
+A cell of an inbox submission's `manifest.json` names the listings a hook
+observation, which carries no proof, is checked against. Both members are
+`{sha256, bytes}` references read with `MemberRef::read`, and the
+[inbox](inbox.md#maintenance-case-files) describes which observation each
+binds.
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| `/cells/{i}/expected_listing` | `Fields::optional`, `MemberRef::read`; must name an attachment | **absent is accepted** (no hook-bound selected listing); present null is rejected | `inbox::maintenance::a_legacy_case_listing_member_of_the_wrong_shape_is_refused_at_its_pointer` (control) |
+| `/cells/{i}/case_listing` | `Fields::optional`, `MemberRef::read`; must name an attachment other than the selected listing, in a version-1 submission only; binds only a hook observation's own case results | **absent is accepted** (control); present null, a string, an array, a missing digest, a string size, an unknown field, a non-attachment, and a version-2 submission are refused at the pointer | `inbox::maintenance::a_legacy_case_listing_member_of_the_wrong_shape_is_refused_at_its_pointer`, `inbox::maintenance::a_legacy_case_listing_outside_its_binding_is_refused` |
+
 #### Acknowledgments (`Acknowledgments`, `pending_acknowledgments` version 1)
 
 | Field | Validator | Exception | Tests |
@@ -768,6 +782,7 @@ Every exception in one place; the rows above link each to its tests.
 |---|---|
 | original `retry_of`, `features`, `build`, `proof`, `test_filter` absent | accepted where the frozen validator accepts it; present `null` follows that validator (rejected for each of these) |
 | original `failed_tests` absent | read as `[]`; present `null` is rejected |
+| inbox cell `expected_listing`, `case_listing` absent | accepted: the cell binds no such hook listing, and an observation that needs one is refused; present `null` is rejected |
 | original identities (`scope_identity`, `gate_input_identity`, `build`) | **frozen** `str()` coercion: an integer of hex-looking digits passes. R2 documents (`hex_identity`, `sha256`) accept strings only |
 | original proof digests | any non-empty string; an attachment for a non-hex digest can only be unavailable |
 | empty `features`, `backends`, `failed_tests` | valid; a complete failure still needs a named test or `failure_detail_truncated` |

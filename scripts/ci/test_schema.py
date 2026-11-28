@@ -325,7 +325,7 @@ class ContractArtifactTests(unittest.TestCase):
             self.assertNotIn("archive_guard", shipped[current])
         self.assertEqual({"archive_guard": True}, shipped["historical_document"])
         self.assertEqual([7, 8, 9], shipped["historical_schema_versions"])
-        self.assertEqual([10, 11], shipped["readable_schema_versions"])
+        self.assertEqual([10, 11, 12, 13], shipped["readable_schema_versions"])
         vocabulary = json.loads(schema.CONTRACT_PATH.read_text(encoding="utf-8"))["vocabulary"]
         self.assertNotIn("archive_guard_modes", vocabulary)
 
@@ -1088,7 +1088,9 @@ class CertificationValidationTests(unittest.TestCase):
     def test_the_control_validates_and_names_a_stable_artifact(self):
         self.assertEqual([], schema.validate_certification(certification()))
         name = schema.certification_name("wsl2-ubuntu", SHA_B, "a" * 64)
-        self.assertEqual(f"ci-coverage-v1-wsl2-ubuntu-{SHA_B}-{'a' * 16}", name)
+        self.assertEqual(
+            f"ci-coverage-v{schema.CERTIFICATION_SCHEMA_VERSION}-wsl2-ubuntu-{SHA_B}-{'a' * 16}", name
+        )
         with self.assertRaises(ValueError):
             schema.certification_name("beos", SHA_B, "a" * 64)
         with self.assertRaises(ValueError):
@@ -1108,11 +1110,36 @@ class CertificationValidationTests(unittest.TestCase):
         )
 
     def test_version_is_read_before_the_fields(self):
-        for version in (2, True, 1.0, None, "1"):
+        for version in (schema.CERTIFICATION_SCHEMA_VERSION + 1, True, 1.0, None, "1"):
             with self.subTest(version=version):
                 problems = schema.validate_certification({"schema_version": version})
                 self.assertEqual(1, len(problems))
                 self.assertTrue(problems[0].startswith("unknown-schema-version:"))
+
+    def test_component_entries_are_admitted_only_from_version_2(self):
+        components = {"maintenance": "a" * 64, "ordinary": "b" * 64}
+        entry = {"package": "p", "gate": "L1", "contract": schema.component_contract(components), "components": components}
+        for version, expected in ((schema.CERTIFICATION_SCHEMA_VERSION, []), (1, None)):
+            with self.subTest(version=version):
+                document = certification()
+                document.update(schema_version=version, covered_cells=[entry])
+                document["cells"] = {**document["cells"], "executing": 1, "reused": 0, "inherited": 0}
+                problems = schema.validate_certification(document)
+                if expected is None:
+                    self.assertTrue(any("covered_cells entries are exactly" in p for p in problems), problems)
+                else:
+                    self.assertEqual(expected, problems)
+        for edit, message in (
+            ({"components": None}, "must be an object"),
+            ({"components": {}}, "must name at least one component"),
+            ({"components": {"cargo": "a" * 64}}, "names unknown component 'cargo'"),
+            ({"components": {"ordinary": "A" * 64}}, "ordinary must be 64 lowercase hex digits"),
+            ({"contract": "c" * 64}, "contract is not the digest of its components"),
+        ):
+            with self.subTest(edit=edit):
+                problems = schema._contract_cells("cells", [{**entry, **edit}])
+                self.assertEqual(1, len(problems), problems)
+                self.assertIn(message, problems[0])
 
     def test_every_field_and_shape_edit_is_rejected(self):
         control = certification()
@@ -1200,7 +1227,7 @@ class ResolvedPlanValidationTests(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertEqual(
             "unknown-schema-version: resolved plan is version 3, this tool writes "
-            f"{schema.RESOLVED_PLAN_SCHEMA_VERSION} and reads 10, 11",
+            f"{schema.RESOLVED_PLAN_SCHEMA_VERSION} and reads 10, 11, 12, 13",
             problems[0],
         )
 
@@ -1449,12 +1476,12 @@ class ResolvedPlanValidationTests(unittest.TestCase):
             any("names no companion" in problem for problem in problems), problems
         )
 
-    def test_companions_only_outside_a_lint_cell_is_refused(self):
+    def test_companions_only_outside_a_lint_or_l1_cell_is_refused(self):
         problems = schema.validate_resolved_plan(
-            plan(cells=[cell(companions_only=True, companions=[{"name": "x"}])])
+            plan(cells=[cell(gate="check", companions_only=True, companions=[{"name": "x"}])])
         )
         self.assertTrue(
-            any("only a lint cell has Clippy" in problem for problem in problems),
+            any("only a lint or L1 cell can be" in problem for problem in problems),
             problems,
         )
 
@@ -2041,6 +2068,24 @@ class ReceiptValidationTests(unittest.TestCase):
         problems = schema.validate_receipt(receipt(cells=[]))
         self.assertTrue(any("non-empty list" in problem for problem in problems), problems)
 
+    def test_a_mixed_cell_names_its_nextest_reports_beside_its_case_results(self):
+        mixed = receipt_cell(
+            report="companions/L1/claudine/companions.json", cargo_reports=["L1/claudine.xml"]
+        )
+        self.assertEqual(schema.validate_receipt(receipt(cells=[mixed])), [])
+        for bad in ([], ["companions/L1/claudine/companions.json"], [""], [3], "L1/claudine.xml"):
+            cell = {**mixed, schema.CARGO_REPORTS: bad}
+            problems = schema.validate_receipt(receipt(cells=[cell]))
+            self.assertTrue(
+                any("cargo_reports must be a non-empty list" in problem for problem in problems),
+                (bad, problems),
+            )
+
+    def test_an_observation_cell_never_carries_cargo_reports(self):
+        mixed = receipt_cell(cargo_reports=["L1/claudine.xml"])
+        problems = schema.receipt_cell_problems(mixed, "macos-latest")
+        self.assertTrue(any("cargo_reports" in problem for problem in problems), problems)
+
 
 class ReceiptReaderRobustnessTests(unittest.TestCase):
     """Defects found in the version-2 reader: each used to crash or misread."""
@@ -2103,6 +2148,10 @@ class StrictJsonTests(unittest.TestCase):
             '{"a":-Infinity}',
             '{"a":1} trailing',
             '{"a":1}{"b":2}',
+            '{"a":1 /* comment */}',
+            '// comment\n{"a":1}',
+            '{"a":[1,2,],}',
+            '{"a":1,}',
             "",
             "{",
         ):
@@ -2188,6 +2237,55 @@ class CollectionValidationTests(unittest.TestCase):
             },
         )
         self.assertEqual([], schema.validate_collection(collection(proven)))
+
+    def test_a_case_only_proof_carries_no_cargo_provenance(self):
+        rig = {
+            "kind": "rig",
+            "host": {"os": "Windows", "kernel": "10", "report_dir": "C:/evidence"},
+        }
+        case_only = {"expected_listing_digest": "ab" * 32, "completion_record_digest": "cd" * 32}
+        proven = observation(producer=rig, proof=case_only)
+        self.assertEqual([], schema.validate_observation(proven, "windows-latest"))
+        label = f"observation {proven['observation_id'][:12]}"
+        cases = (
+            (
+                "an unknown field",
+                {**case_only, "listing": "x"},
+                [f"malformed-receipt: {label} proof has unknown field 'listing'"],
+            ),
+            (
+                "an empty listing digest",
+                {**case_only, "expected_listing_digest": ""},
+                [f"malformed-receipt: {label} proof expected_listing_digest must be a non-empty string"],
+            ),
+            (
+                "a pass with no completion record",
+                {"expected_listing_digest": "ab" * 32},
+                [f"observation-proof-missing: {label} passed and its proof cites no completion record"],
+            ),
+            (
+                "half the Cargo provenance is judged as a Rust proof",
+                {**case_only, "target": "x86_64-pc-windows-msvc"},
+                [f"malformed-receipt: {label} proof is missing required field 'nextest_version'"],
+            ),
+            (
+                "no listing digest is judged as a Rust proof",
+                {"completion_record_digest": "cd" * 32},
+                [
+                    f"malformed-receipt: {label} proof is missing required field '{name}'"
+                    for name in ("nextest_version", "target", "expected_listing_digest")
+                ],
+            ),
+        )
+        for name, proof, expected in cases:
+            with self.subTest(name):
+                document = observation(producer=rig, proof=proof)
+                document["observation_id"] = proven["observation_id"]
+                problems = schema.validate_observation(document, "windows-latest")
+                self.assertEqual(
+                    expected,
+                    [p for p in problems if not p.startswith("observation-id-mismatch:")],
+                )
 
     def test_a_hosted_producer_names_its_run(self):
         hosted = observation(
@@ -2305,7 +2403,7 @@ class ScopeReceiptValidationTests(unittest.TestCase):
         # it carries lacks the fields CI needs to apply evidence and project
         # it, so it must miss as `scope-schema` rather than hit.
         other = schema.SCOPE_RECEIPT_SCHEMA_VERSION + 1
-        previous_plan = schema.RESOLVED_PLAN_SCHEMA_VERSION - 1
+        previous_plan = schema.PREDECESSOR_PLAN_SCHEMA_VERSION - 1
         self.assertTrue(schema.validate_scope_receipt(scope_receipt(schema_version=other))[0].startswith("scope-schema:"))
         self.assertTrue(schema.validate_scope_receipt(scope_receipt(plan_schema_version=previous_plan))[0].startswith("scope-schema:"))
 
@@ -2319,9 +2417,9 @@ class ScopeReceiptValidationTests(unittest.TestCase):
         del stale["builds"]
         for entry in stale["cells"]:
             entry.pop("build", None)
-        stale["schema_version"] = schema.RESOLVED_PLAN_SCHEMA_VERSION - 1
+        stale["schema_version"] = schema.PREDECESSOR_PLAN_SCHEMA_VERSION - 1
         receipt = scope_receipt(
-            plan=stale, plan_schema_version=schema.RESOLVED_PLAN_SCHEMA_VERSION - 1
+            plan=stale, plan_schema_version=schema.PREDECESSOR_PLAN_SCHEMA_VERSION - 1
         )
         problems = schema.validate_scope_receipt(receipt)
         self.assertTrue(problems[0].startswith("scope-schema:"), problems)
@@ -2610,12 +2708,13 @@ class DirectExecutionSchemaOracleTests(unittest.TestCase):
 
     def test_version_10_is_the_plans_schema_and_the_receipts_do_not_move(self):
         self.assertEqual(
-            10,
+            12,
             schema.RESOLVED_PLAN_SCHEMA_VERSION,
             "the direct-cell-execution fields (rows, the skip policy, and an "
             "executing L2 cell's backends) reached 6 on their own branch while "
             "the archive-path guard's scope first joined in v7; v8 carries failed "
-            "evidence, and v10 is v8 without the guard's scope",
+            "evidence, v10 is v8 without the guard's scope, and v12 is v10 with "
+            "the maintenance shapes",
         )
         self.assertEqual([], schema.validate_resolved_plan(self.v5_plan(), today="2026-09-20"))
         # The version-5 plan schema moves alone: validation receipts stay
@@ -2625,11 +2724,11 @@ class DirectExecutionSchemaOracleTests(unittest.TestCase):
         self.assertEqual(1, schema.LEGACY_RECEIPT_SCHEMA_VERSION)
         self.assertEqual(1, schema.SCOPE_RECEIPT_SCHEMA_VERSION)
         shipped = json.loads(schema.CONTRACT_PATH.read_text(encoding="utf-8"))
-        self.assertEqual(10, shipped["resolved_plan"]["schema_version"])
+        self.assertEqual(12, shipped["resolved_plan"]["schema_version"])
 
     def test_a_version_4_plan_is_refused_by_version_before_field_set(self):
         self.assertEqual(
-            10,
+            12,
             schema.RESOLVED_PLAN_SCHEMA_VERSION,
             "a version-4 refusal only exists once the tool writes a later plan schema",
         )
@@ -2643,7 +2742,7 @@ class DirectExecutionSchemaOracleTests(unittest.TestCase):
         self.assertEqual(
             [
                 "unknown-schema-version: resolved plan is version 4, this tool "
-                "writes 10 and reads 10, 11"
+                "writes 12 and reads 10, 11, 12, 13"
             ],
             problems,
         )
@@ -2923,9 +3022,16 @@ def reporting_plan() -> dict:
     return json.loads(REPORTING_FIXTURE.read_text(encoding="utf-8"))
 
 
+def v10_plan() -> dict:
+    """The pre-push fixture, written at the current generation, as the predecessor version-10 plan it also is."""
+    document = json.loads(V10_FIXTURE.read_text(encoding="utf-8"))
+    document["schema_version"] = schema.PREDECESSOR_PLAN_SCHEMA_VERSION
+    return document
+
+
 def retired_plan(version: int) -> dict:
     """The version-10 fixture as a stored plan of a retired generation."""
-    document = json.loads(V10_FIXTURE.read_text(encoding="utf-8"))
+    document = v10_plan()
     document["schema_version"] = version
     document["archive_guard"] = deepcopy(RETIRED_GUARD_SCOPE)
     return document
@@ -2954,7 +3060,7 @@ class ReportingPlanValidationTests(unittest.TestCase):
 
     def test_the_version_11_fixture_and_older_baselines_validate(self):
         self.assertEqual([], self.problems(reporting_plan()))
-        self.assertEqual([], self.problems(json.loads(V10_FIXTURE.read_text(encoding="utf-8"))))
+        self.assertEqual([], self.problems(v10_plan()))
         v9 = json.loads(V9_FIXTURE.read_text(encoding="utf-8"))
         self.assertEqual([], self.problems(v9, historical=True))
         self.assert_refused(v9, "unknown-schema-version")
@@ -2978,7 +3084,7 @@ class ReportingPlanValidationTests(unittest.TestCase):
         self.assertEqual(4, len(document["reporting_environments"]))
 
     def test_each_array_is_required_in_version_11_and_refused_in_version_10(self):
-        v8 = json.loads(V10_FIXTURE.read_text(encoding="utf-8"))
+        v8 = v10_plan()
         for name in REPORTING_ARRAYS:
             with self.subTest(field=name):
                 document = reporting_plan()
@@ -3115,7 +3221,7 @@ class ReportingPlanValidationTests(unittest.TestCase):
         document = reporting_plan()
         document["areas"][0]["packages"].append("delta")
         self.assert_refused(document, "selects the reporting-only package 'delta'")
-        older = json.loads(V10_FIXTURE.read_text(encoding="utf-8"))
+        older = v10_plan()
         older["packages"][0]["reporting_only"] = True
         self.assert_refused(older, "which only a version 11 plan defines")
 
@@ -3130,12 +3236,12 @@ class ReportingPlanValidationTests(unittest.TestCase):
                 self.assertEqual(valid, not self.problems(document))
         # A version-10 label on the fixture is refused by its arrays; the
         # version-10 baseline itself is valid (above).
-        older = json.loads(V10_FIXTURE.read_text(encoding="utf-8"))
+        older = v10_plan()
         for version, historical, valid in ((10, False, True), (10, True, True), (8, False, False), (7, False, False)):
             with self.subTest(version=version, historical=historical):
                 older["schema_version"] = version
                 self.assertEqual(valid, not self.problems(older, historical=historical))
-        for version in (12, "11", 11.0, True):
+        for version in (14, "11", 11.0, True):
             with self.subTest(version=version):
                 document = reporting_plan()
                 document["schema_version"] = version
@@ -3178,20 +3284,139 @@ class ReportingPlanValidationTests(unittest.TestCase):
         self.assertIn("the receipt declares generation 10", schema.validate_scope_receipt(receipt)[0])
 
 
+class MaintenanceGenerationTests(unittest.TestCase):
+    """The maintenance shapes are versions 12 and 13's alone.
+
+    Each shape validates on the current generation; every earlier generation,
+    the readable predecessors 10 and 11 and the historical 7, 8, and 9, refuses
+    it by generation before the field set, located at the record that carries
+    it. `evidence-client`'s `plan_contract::maintenance_generations` pins the
+    same texts.
+    """
+
+    GAP = {
+        "capability": "cargo_toolchain", "governed": True, "policy": ".github/ci/environments.json",
+        "owner": "@o", "reason": "no Rust toolchain in the guest", "expiry": "2027-01-31",
+    }
+    COMPONENTS = {"maintenance": "a" * 64, "ordinary": "b" * 64}
+    DEFINES = "which only versions 12 and 13 define"
+
+    def companion_only(self, version: int = schema.RESOLVED_PLAN_SCHEMA_VERSION) -> dict:
+        """The fixture's L1 cell as a companion-only cell with one maintenance attachment and a Cargo gap."""
+        document = plan(schema_version=version)
+        entry = document["cells"][0]
+        for name in ("build", "profile"):
+            entry.pop(name, None)
+        entry.update(
+            target_kinds=[], compile_coverage_from="", reusable=False, companions_only=True,
+            companions=[{
+                "name": "sweep", "recipe": "bash scripts/sweep-tests.sh", "environment": "ubuntu-latest",
+                "counts": None, "counts_reason": "a maintenance suite reports one result per listed case",
+                "maintenance": {"cases": ["space_above_floor"], "inputs": ["scripts/sweep.sh"]},
+            }],
+            cargo_gap=dict(self.GAP),
+        )
+        document["builds"] = []
+        return document
+
+    def anchored(self, version: int = schema.RESOLVED_PLAN_SCHEMA_VERSION) -> dict:
+        """A coverage anchor whose claudine/L1 required cell carries components."""
+        required = [
+            {"package": "claudine", "gate": "L1", "contract": schema.component_contract(self.COMPONENTS),
+             "components": dict(self.COMPONENTS)},
+            {"package": "sniff", "gate": "L1", "contract": CONTRACT_B},
+        ]
+        coverage = [{"package": "claudine", "gate": "L1", "selected": dict(self.COMPONENTS), "inherited": {}}]
+        row = coverage_anchor(required_cells=required, component_coverage=coverage)
+        return plan(schema_version=version, coverage_anchors=[row])
+
+    def test_the_current_generation_admits_each_shape(self):
+        self.assertEqual([], schema.validate_resolved_plan(self.companion_only(), JUDGED))
+        self.assertEqual([], schema.validate_resolved_plan(self.anchored(), JUDGED))
+
+    def test_an_earlier_generation_refuses_each_cell_shape_by_generation(self):
+        for version, historical in ((10, False), (8, True)):
+            with self.subTest(version=version):
+                document = self.companion_only(version)
+                if historical:
+                    document["archive_guard"] = deepcopy(RETIRED_GUARD_SCOPE)
+                self.assertEqual(
+                    [
+                        f"malformed-receipt: resolved plan version {version} cell claudine/ubuntu-latest/L1 "
+                        f"carries companions_only, {self.DEFINES}",
+                        f"malformed-receipt: resolved plan version {version} cell claudine/ubuntu-latest/L1 "
+                        f"companions[0] carries maintenance, {self.DEFINES}",
+                        f"malformed-receipt: resolved plan version {version} cell claudine/ubuntu-latest/L1 "
+                        f"carries cargo_gap, {self.DEFINES}",
+                    ],
+                    schema.validate_resolved_plan(document, JUDGED, historical=historical),
+                )
+
+    def test_an_earlier_generation_refuses_each_anchor_shape_by_generation(self):
+        self.assertEqual(
+            [
+                "malformed-receipt: resolved plan version 10 coverage anchor wsl2-ubuntu required cell "
+                f"claudine/L1 carries components, {self.DEFINES}",
+                f"malformed-receipt: resolved plan version 10 coverage anchor wsl2-ubuntu carries "
+                f"component_coverage, {self.DEFINES}",
+            ],
+            schema.validate_resolved_plan(self.anchored(10), JUDGED),
+        )
+
+    def test_an_earlier_reporting_generation_refuses_each_row_shape_by_generation(self):
+        document = reporting_plan()
+        self.assertEqual(11, document["schema_version"])
+        row = next(row for row in document["reporting_requirements"] if row["gate"] == "L1")
+        row["coverage"]["companions_only"] = True
+        row["coverage"]["cargo_gap"] = dict(self.GAP)
+        where = f"reporting requirement {row['package']}/{row['environment']}/L1 coverage"
+        self.assertEqual(
+            [
+                f"malformed-receipt: resolved plan version 11 {where} carries companions_only, {self.DEFINES}",
+                f"malformed-receipt: resolved plan version 11 {where} carries cargo_gap, {self.DEFINES}",
+            ],
+            schema.validate_resolved_plan(document, JUDGED),
+        )
+
+    def test_a_companion_only_lint_cell_is_as_old_as_version_7(self):
+        # Only the L1 meaning of `companions_only` is new.
+        companion = {"name": "archive-path-guard", "recipe": "x", "environment": "ubuntu-latest"}
+        lint = schema._maintenance_generation_problems(
+            {"cells": [{"gate": "lint", "companions_only": True, "companions": [companion]}]}, 10
+        )
+        self.assertEqual([], lint)
+
+    def test_the_shape_table_is_the_contract_artifacts(self):
+        shipped = json.loads(schema.CONTRACT_PATH.read_text(encoding="utf-8"))["resolved_plan"]
+        self.assertEqual(
+            {location: list(members) for location, members in schema.MAINTENANCE_PLAN_SHAPES.items()},
+            shipped["maintenance_shapes"],
+        )
+        self.assertEqual([12, 13], shipped["maintenance_schema_versions"])
+        self.assertEqual([11, 13], shipped["reporting_schema_versions"])
+
+
 class PlanGenerationMatrixTests(unittest.TestCase):
     """The plan generation at the public readers, one input mutated per case.
 
     Versions 10 and 11 are versions 8 and 9 without the archive-path guard's
-    scan scope. A current reader refuses the retired generations by version
+    scan scope, and 12 and 13 are 10 and 11 with the maintenance shapes. A current reader refuses the retired generations by version
     before it reads a field; a historical read admits them only with the field
     they always carried. Controls are the real fixtures.
     """
 
     #: Present but not a current generation: each is refused by version.
-    INVALID = (None, "10", True, 10.0, 8, 9, 12)
+    INVALID = (None, "10", True, 10.0, 8, 9, 14)
 
     def current(self) -> list[tuple[str, dict]]:
-        return [("version 10", plan()), ("version 11", reporting_plan())]
+        latest = reporting_plan()
+        latest["schema_version"] = schema.REPORTING_PLAN_SCHEMA_VERSION
+        return [
+            ("version 10", plan(schema_version=schema.PREDECESSOR_PLAN_SCHEMA_VERSION)),
+            ("version 11", reporting_plan()),
+            ("version 12", plan()),
+            ("version 13", latest),
+        ]
 
     def test_the_controls_validate(self):
         for label, document in self.current():
@@ -3230,7 +3455,7 @@ class PlanGenerationMatrixTests(unittest.TestCase):
                 self.assertEqual(
                     [
                         f"unknown-schema-version: resolved plan is version {version}, this tool "
-                        "writes 10 and reads 10, 11"
+                        "writes 12 and reads 10, 11, 12, 13"
                     ],
                     schema.validate_resolved_plan(document, JUDGED),
                 )
@@ -3634,6 +3859,226 @@ class ReleaseComparisonValidationTests(unittest.TestCase):
 
 #: A field a test case removes rather than sets.
 ABSENT = object()
+
+
+MAINTENANCE_CELL = "repo-deps/ubuntu-latest/L1"
+
+
+def maintenance_record(gate: str = "L1", cases: tuple[str, ...] = ("alpha", "beta")) -> dict:
+    """A plan companion record carrying a maintenance attachment."""
+    return {
+        "name": "sweep",
+        "recipe": "bash scripts/sweep-tests.sh" if gate == "L1" else "bash -n scripts/sweep.sh",
+        "environment": "ubuntu-latest",
+        "counts": None,
+        "counts_reason": "a maintenance suite reports one result per listed case",
+        "maintenance": {"cases": list(cases) if gate == "L1" else [], "inputs": ["scripts/sweep.sh"]},
+    }
+
+
+def maintenance_result(record: dict, cell: str = MAINTENANCE_CELL, **overrides: object) -> dict:
+    """The passing result the runner writes for `record`."""
+    if record["maintenance"]["cases"]:
+        cases = {case: {"outcome": "pass", "duration_s": 0.5} for case in record["maintenance"]["cases"]}
+        result: dict = {
+            "outcome": "success",
+            "duration_s": 1.0,
+            "cell": cell,
+            "identity": schema.companion_identity(record),
+            "counts": {"total": len(cases), "passed": len(cases), "failed": 0, "skipped": 0, "errored": 0},
+            "cases": cases,
+        }
+    else:
+        result = {
+            "outcome": "success",
+            "duration_s": 0.1,
+            "cell": cell,
+            "identity": schema.companion_identity(record),
+            "reason": schema.MAINTENANCE_SYNTAX_REASON,
+        }
+    result.update(overrides)
+    return result
+
+
+class MaintenanceResultValidationTests(unittest.TestCase):
+    """The one shared reader of a maintenance result entry and case listing.
+
+    Every result reader (completion, receipt recording) calls these, so the
+    input robustness matrix is pinned here once; callers test only wiring.
+    """
+
+    def problems(self, result: object, gate: str = "L1", record: dict | None = None) -> list[str]:
+        record = record or maintenance_record(gate)
+        cell = MAINTENANCE_CELL if gate == "L1" else "repo-deps/ubuntu-latest/lint"
+        return schema.maintenance_result_problems("companions.json suite sweep", result, cell, record, gate)
+
+    def assertRefused(self, problems: list[str], code: str, fragment: str) -> None:
+        self.assertTrue(problems, "a refused result must say why")
+        self.assertTrue(
+            any(problem.startswith(f"{code}:") and fragment in problem for problem in problems),
+            f"expected a {code} problem naming {fragment!r}, got {problems}",
+        )
+        self.assertTrue(all("companions.json suite sweep" in problem for problem in problems), problems)
+
+    def test_the_runners_passing_l1_and_lint_results_are_accepted(self) -> None:
+        self.assertEqual([], self.problems(maintenance_result(maintenance_record())))
+        lint = maintenance_record("lint")
+        self.assertEqual(
+            [], self.problems(maintenance_result(lint, "repo-deps/ubuntu-latest/lint"), "lint", lint)
+        )
+
+    def test_absent_null_and_wrong_container_results_are_refused(self) -> None:
+        for value in (None, [], "success", 1, True):
+            with self.subTest(value=value):
+                self.assertRefused(self.problems(value), "completion-companion-incomplete", "no result object")
+
+    def test_missing_and_unknown_fields_are_refused(self) -> None:
+        for name in ("outcome", "duration_s", "cell", "identity", "counts", "cases"):
+            result = maintenance_result(maintenance_record())
+            del result[name]
+            with self.subTest(missing=name):
+                self.assertRefused(self.problems(result), "completion-companion-incomplete", f"missing '{name}'")
+        extra = maintenance_result(maintenance_record(), extra=1)
+        self.assertRefused(self.problems(extra), "completion-companion-incomplete", "unknown field 'extra'")
+
+    def test_another_cell_or_identity_is_refused(self) -> None:
+        record = maintenance_record()
+        self.assertRefused(
+            self.problems(maintenance_result(record, cell="repo-deps/macos-latest/L1")),
+            "completion-companion-incomplete",
+            "names cell 'repo-deps/macos-latest/L1'",
+        )
+        self.assertRefused(
+            self.problems(maintenance_result(record, identity="0" * 64)),
+            "completion-companion-incomplete",
+            "names identity",
+        )
+        # A record the plan carries with other cases is another invocation.
+        other = maintenance_record(cases=("alpha", "gamma"))
+        self.assertRefused(
+            self.problems(maintenance_result(record), record=other), "completion-companion-incomplete", "names identity"
+        )
+
+    def test_wrong_types_and_bad_elements_are_refused(self) -> None:
+        record = maintenance_record()
+        cases = {
+            "empty cases": ({"cases": {}}, "nonempty object"),
+            "list cases": ({"cases": ["alpha", "beta"]}, "nonempty object"),
+            "null case": ({"cases": {"alpha": None, "beta": {"outcome": "pass", "duration_s": 0}}}, "case alpha must be"),
+            "case extra field": (
+                {"cases": {"alpha": {"outcome": "pass", "duration_s": 0, "x": 1}, "beta": {"outcome": "pass", "duration_s": 0}}},
+                "case alpha must be",
+            ),
+            "bad case outcome": (
+                {"cases": {"alpha": {"outcome": "ok", "duration_s": 0}, "beta": {"outcome": "pass", "duration_s": 0}}},
+                "case alpha outcome 'ok'",
+            ),
+            "negative duration": ({"duration_s": -1}, "duration_s must be"),
+            "boolean duration": ({"duration_s": True}, "duration_s must be"),
+            "bad outcome": ({"outcome": "passed"}, "outcome 'passed'"),
+            "counts null": ({"counts": None}, "counts must be exactly"),
+            "counts as float": (
+                {"counts": {"total": 2.0, "passed": 2, "failed": 0, "skipped": 0, "errored": 0}},
+                "counts must be exactly",
+            ),
+            "counts missing field": ({"counts": {"total": 2, "passed": 2, "failed": 0, "skipped": 0}}, "counts must be exactly"),
+        }
+        for label, (overrides, fragment) in cases.items():
+            with self.subTest(label):
+                self.assertRefused(
+                    self.problems(maintenance_result(record, **overrides)), "completion-companion-incomplete", fragment
+                )
+
+    def test_a_missing_or_extra_case_is_refused(self) -> None:
+        record = maintenance_record()
+        missing = maintenance_result(
+            record,
+            cases={"alpha": {"outcome": "pass", "duration_s": 0}},
+            counts={"total": 1, "passed": 1, "failed": 0, "skipped": 0, "errored": 0},
+        )
+        self.assertRefused(self.problems(missing), "completion-companion-incomplete", "no result for planned case beta")
+        extra = maintenance_result(record)
+        extra["cases"]["gamma"] = {"outcome": "pass", "duration_s": 0}
+        extra["counts"] = {"total": 3, "passed": 3, "failed": 0, "skipped": 0, "errored": 0}
+        self.assertRefused(self.problems(extra), "completion-companion-incomplete", "case gamma, which the plan does not list")
+
+    def test_a_skipped_case_is_never_a_pass(self) -> None:
+        result = maintenance_result(maintenance_record())
+        result["cases"]["beta"]["outcome"] = "skip"
+        result["counts"] = {"total": 2, "passed": 1, "failed": 0, "skipped": 1, "errored": 0}
+        self.assertRefused(self.problems(result), "completion-companion-incomplete", "never skipped")
+
+    def test_a_failed_case_fails_the_suite(self) -> None:
+        result = maintenance_result(maintenance_record(), outcome="failure")
+        result["cases"]["beta"]["outcome"] = "fail"
+        result["counts"] = {"total": 2, "passed": 1, "failed": 1, "skipped": 0, "errored": 0}
+        problems = self.problems(result)
+        self.assertRefused(problems, "completion-companion-failed", "case beta failed")
+        # A failure the suite outcome hides is still refused, and the
+        # inconsistency itself is named.
+        hidden = deepcopy(result)
+        hidden["outcome"] = "success"
+        self.assertRefused(self.problems(hidden), "completion-companion-incomplete", "'success' although a case failed")
+
+    def test_inconsistent_totals_are_refused(self) -> None:
+        result = maintenance_result(
+            maintenance_record(), counts={"total": 3, "passed": 3, "failed": 0, "skipped": 0, "errored": 0}
+        )
+        self.assertRefused(self.problems(result), "completion-companion-incomplete", "do not match its case results")
+
+    def test_a_syntax_result_needs_success_and_a_reason_instead_of_counts(self) -> None:
+        lint = maintenance_record("lint")
+        cell = "repo-deps/ubuntu-latest/lint"
+        self.assertRefused(
+            self.problems(maintenance_result(lint, cell, reason=""), "lint", lint),
+            "completion-companion-incomplete",
+            "reason must say",
+        )
+        counted = maintenance_result(lint, cell, counts={"total": 1, "passed": 1, "failed": 0, "skipped": 0, "errored": 0})
+        self.assertRefused(self.problems(counted, "lint", lint), "completion-companion-incomplete", "unknown field 'counts'")
+        self.assertRefused(
+            self.problems(maintenance_result(lint, cell, outcome="failure"), "lint", lint),
+            "completion-companion-failed",
+            "reported 'failure'",
+        )
+
+    def test_the_case_listing_must_be_the_plans(self) -> None:
+        record = maintenance_record()
+        listing = schema.companions_expected(MAINTENANCE_CELL, [record])
+        self.assertEqual(
+            {
+                "cell": MAINTENANCE_CELL,
+                "suites": {
+                    "sweep": {
+                        "identity": schema.companion_identity(record),
+                        "recipe": record["recipe"],
+                        "cases": ["alpha", "beta"],
+                    }
+                },
+            },
+            listing,
+        )
+        self.assertEqual([], schema.maintenance_listing_problems("listing", listing, MAINTENANCE_CELL, [record]))
+        tampered = deepcopy(listing)
+        tampered["suites"]["sweep"]["cases"] = ["alpha"]
+        for label, value, fragment in (
+            ("null", None, "exactly 'cell' and 'suites'"),
+            ("empty", {}, "exactly 'cell' and 'suites'"),
+            ("other cell", dict(listing, cell="repo-deps/macos-latest/L1"), "names cell"),
+            ("suites list", dict(listing, suites=[]), "suites must be an object"),
+            ("unlisted", dict(listing, suites={}), "does not list the planned maintenance suite sweep"),
+            ("tampered", tampered, "the plan carries"),
+        ):
+            with self.subTest(label):
+                problems = schema.maintenance_listing_problems("listing", value, MAINTENANCE_CELL, [record])
+                self.assertTrue(
+                    any(p.startswith("completion-companion-incomplete:") and fragment in p for p in problems), problems
+                )
+
+    def test_the_identity_is_the_canonical_hash_of_the_plan_record(self) -> None:
+        record = maintenance_record()
+        self.assertEqual(schema.identity(schema.canonical(record)), schema.companion_identity(record))
+        self.assertEqual("companions/L1/repo-deps/companions.json", schema.companion_report_path("L1", "repo-deps"))
 
 
 if __name__ == "__main__":

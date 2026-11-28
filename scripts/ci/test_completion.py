@@ -70,6 +70,8 @@ the option-free listing produces.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -2589,6 +2591,248 @@ class StrandedTierTests(unittest.TestCase):
         # `test-real`, this fixture should move to an area that still stubs.
         text = (ROOT / "darkmatter" / "justfile").read_text(encoding="utf-8")
         self.assertTrue(completion.stub_recipe(text, "test-real"))
+
+
+# ---------------------------------------------------------------------------
+# Maintenance companion results (the staged case listing and results)
+# ---------------------------------------------------------------------------
+
+
+def sweep_record(gate: str = "L1") -> dict:
+    """A plan companion record carrying a maintenance attachment."""
+    return {
+        "name": "sweep",
+        "recipe": "bash scripts/sweep-tests.sh" if gate == "L1" else "bash -n scripts/sweep.sh",
+        "environment": "ubuntu-latest",
+        "counts": None,
+        "counts_reason": "a maintenance suite reports one result per listed case",
+        "maintenance": {
+            "cases": ["space_above_floor", "space_below_floor"] if gate == "L1" else [],
+            "inputs": ["scripts/sweep-tests.sh", "scripts/sweep.sh"],
+        },
+    }
+
+
+def sweep_result(record: dict, cell: str, failed: tuple[str, ...] = ()) -> dict:
+    """The result entry `companion_suites.py` writes for `record`."""
+    entry: dict = {
+        "cell": cell,
+        "identity": schema.companion_identity(record),
+        "duration_s": 0.2,
+        "outcome": "failure" if failed else "success",
+    }
+    if record["maintenance"]["cases"]:
+        cases = {
+            case: {"outcome": "fail" if case in failed else "pass", "duration_s": 0.1}
+            for case in record["maintenance"]["cases"]
+        }
+        entry["cases"] = cases
+        entry["counts"] = {
+            "total": len(cases),
+            "passed": len(cases) - len(failed),
+            "failed": len(failed),
+            "skipped": 0,
+            "errored": 0,
+        }
+    else:
+        entry["reason"] = schema.MAINTENANCE_SYNTAX_REASON
+    return entry
+
+
+class MaintenanceCompletionTests(unittest.TestCase):
+    """`completion.validate` judges a maintenance attachment from its staged
+    case listing and results, through the in-process CLI.
+
+    The result-entry rules themselves (missing case, skip, count mismatch,
+    wrong cell or identity, …) are pinned once in
+    `test_schema.MaintenanceResultValidationTests`; these pin the wiring.
+    """
+
+    REPORT = "companions/{gate}/claudine/companions.json"
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory(prefix="completion-maintenance-")
+        self.root = Path(self.temporary.name)
+        self.addCleanup(self.temporary.cleanup)
+        self.artifacts = self.root / "stage"
+        self.artifacts.mkdir()
+        self.out = self.root / "completion.json"
+
+    def companion_only_plan(self, gate: str = "L1", record: dict | None = None) -> dict:
+        cell = cell_record(
+            gate=gate,
+            companions_only=True,
+            target_kinds=[],
+            companions=[record or sweep_record(gate)],
+        )
+        plan = plan_document(cells=[cell])
+        plan["cells"][0].pop("profile", None)
+        return plan
+
+    def mixed_plan(self) -> dict:
+        return plan_document(cells=[cell_record(companions=[sweep_record()])])
+
+    def stage(
+        self,
+        plan: dict,
+        *,
+        results: dict | None = None,
+        results_text: str | None = None,
+        listing: bool = True,
+        base: Path | None = None,
+    ) -> None:
+        """Stage what `companion_suites.py --stage` leaves for the plan's cell."""
+        cell = plan["cells"][0]
+        label = f"{cell['package']}/{cell['environment']}/{cell['gate']}"
+        directory = (base or self.artifacts) / "companions" / cell["gate"] / cell["package"]
+        directory.mkdir(parents=True, exist_ok=True)
+        if listing:
+            (directory / schema.COMPANIONS_EXPECTED_FILE).write_text(
+                schema.canonical(schema.companions_expected(label, cell["companions"])), encoding="utf-8"
+            )
+        if results_text is None and results is None:
+            results = {record["name"]: sweep_result(record, label) for record in cell["companions"]}
+        if results_text is None:
+            results_text = json.dumps(results)
+        (directory / schema.COMPANIONS_RESULT_FILE).write_text(results_text, encoding="utf-8")
+
+    def run_main(self, plan: dict, gate: str = "L1", *extra: str, artifacts: Path | None = None) -> tuple[int, str]:
+        plan_path = self.root / "resolved-plan.json"
+        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+            code = completion.main(
+                [
+                    "--plan", str(plan_path),
+                    "--cell", f"claudine/ubuntu-latest/{gate}",
+                    "--artifacts", str(artifacts or self.artifacts),
+                    "--target", TARGET,
+                    "--run", "123456",
+                    "--out", str(self.out),
+                    *extra,
+                ]
+            )
+        return code, stderr.getvalue()
+
+    def green_junit(self) -> None:
+        (self.artifacts / "L1").mkdir()
+        (self.artifacts / "L1" / "claudine.xml").write_text(
+            junit_document([junit_case("green_one"), junit_case("green_two")]), encoding="utf-8"
+        )
+        entry = {
+            "tier": "L1", "package": "claudine", "xml": "L1/claudine.xml", "exit_code": 0,
+            "environment": "ubuntu-latest", "duration_s": 7, "report_present": True,
+        }
+        (self.artifacts / "manifest.jsonl").write_text(json.dumps(entry) + "\n", encoding="utf-8")
+        manifest = self.root / "expected-L1.json"
+        manifest.write_text(json.dumps(expected_manifest()), encoding="utf-8")
+        self.manifest = manifest
+
+    def test_a_companion_only_l1_completes_from_its_case_results_with_no_nextest_listing(self) -> None:
+        plan = self.companion_only_plan()
+        self.stage(plan)
+        code, stderr = self.run_main(plan)
+        self.assertEqual(0, code, stderr)
+        record = json.loads(self.out.read_text(encoding="utf-8"))
+        self.assertEqual([self.REPORT.format(gate="L1")], record["reports"])
+        self.assertNotIn("nextest_version", record, "a companion-only L1 ran no nextest")
+        self.assertEqual(["sweep"], record["companions"])
+        self.assertEqual([], schema.validate_completion_record(record))
+
+    def test_a_companion_only_l1_without_its_staged_report_is_unproven(self) -> None:
+        plan = self.companion_only_plan()
+        for label, kwargs in (("no results", None), ("no listing", {"listing": False})):
+            with self.subTest(label):
+                if kwargs is not None:
+                    self.stage(plan, **kwargs)
+                code, stderr = self.run_main(plan)
+                self.assertEqual(1, code, stderr)
+                self.assertIn("completion-companion-incomplete", stderr)
+                self.assertIn("is absent at", stderr)
+                self.assertFalse(self.out.exists())
+
+    def test_a_failed_case_refuses_the_cell_with_its_location(self) -> None:
+        plan = self.companion_only_plan()
+        record = sweep_record()
+        self.stage(plan, results={"sweep": sweep_result(record, "claudine/ubuntu-latest/L1", ("space_below_floor",))})
+        code, stderr = self.run_main(plan)
+        self.assertEqual(1, code)
+        self.assertIn("completion-companion-failed", stderr)
+        self.assertIn("companions.json suite sweep case space_below_floor failed", stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_the_results_reader_is_strict_json(self) -> None:
+        plan = self.companion_only_plan()
+        body = json.dumps({"sweep": sweep_result(sweep_record(), "claudine/ubuntu-latest/L1")})
+        for label, text in (
+            ("duplicate key", body[:-1] + ', "sweep": {}}'),
+            ("trailing content", body + " {}"),
+        ):
+            with self.subTest(label):
+                self.stage(plan, results_text=text)
+                code, stderr = self.run_main(plan)
+                self.assertEqual(2, code, "an unreadable result document is an input failure")
+                self.assertIn("completion-companion-incomplete", stderr)
+                self.assertIn("companions.json", stderr)
+                self.assertFalse(self.out.exists())
+        for label, results in (("empty map", {}), ("null entry", {"sweep": None})):
+            with self.subTest(label):
+                self.stage(plan, results=results)
+                code, stderr = self.run_main(plan)
+                self.assertEqual(1, code, stderr)
+                self.assertIn("completion-companion-incomplete", stderr)
+
+    def test_results_come_from_the_stage_not_from_the_legacy_companions_map(self) -> None:
+        plan = self.companion_only_plan()
+        legacy = self.root / "companions.json"
+        legacy.write_text(
+            json.dumps({"sweep": sweep_result(sweep_record(), "claudine/ubuntu-latest/L1")}), encoding="utf-8"
+        )
+        code, stderr = self.run_main(plan, "L1", "--companions", str(legacy))
+        self.assertEqual(1, code, "a result only in --companions is not the staged report")
+        self.assertIn("is absent at", stderr)
+
+    def test_an_artifact_consumer_finds_the_stage_under_its_junit_directory(self) -> None:
+        plan = self.companion_only_plan()
+        self.stage(plan, base=self.artifacts / "junit-claudine-L1-ubuntu-latest")
+        code, stderr = self.run_main(plan)
+        self.assertEqual(0, code, stderr)
+
+    def test_a_syntax_attachment_completes_with_its_reason(self) -> None:
+        plan = self.companion_only_plan("lint")
+        self.stage(plan)
+        code, stderr = self.run_main(plan, "lint")
+        self.assertEqual(0, code, stderr)
+        self.assertEqual(
+            [self.REPORT.format(gate="lint")], json.loads(self.out.read_text(encoding="utf-8"))["reports"]
+        )
+
+    def test_a_mixed_cell_needs_both_the_nextest_listing_and_the_case_results(self) -> None:
+        plan = self.mixed_plan()
+        self.green_junit()
+        code, stderr = self.run_main(plan)
+        self.assertEqual(1, code)
+        self.assertIn("completion-manifest-missing", stderr, "the Cargo half still needs its listing")
+
+        code, stderr = self.run_main(plan, "L1", "--expected-manifest", str(self.manifest))
+        self.assertEqual(1, code, "green JUnit cannot cover a missing case report")
+        self.assertIn("completion-companion-incomplete", stderr)
+        self.assertFalse(self.out.exists())
+
+        self.stage(plan)
+        code, stderr = self.run_main(plan, "L1", "--expected-manifest", str(self.manifest))
+        self.assertEqual(0, code, stderr)
+        record = json.loads(self.out.read_text(encoding="utf-8"))
+        self.assertEqual(["L1/claudine.xml", self.REPORT.format(gate="L1")], record["reports"])
+        self.assertEqual(NEXTEST_VERSION, record["nextest_version"])
+
+    def test_a_malformed_plan_attachment_is_an_unreadable_plan(self) -> None:
+        record = sweep_record()
+        record["maintenance"] = {"cases": [], "inputs": ["scripts/sweep.sh"]}
+        plan = self.companion_only_plan(record=record)
+        code, stderr = self.run_main(plan)
+        self.assertEqual(2, code)
+        self.assertIn("completion-plan-unreadable: cell claudine/ubuntu-latest/L1 companions[0] maintenance", stderr)
 
 
 if __name__ == "__main__":

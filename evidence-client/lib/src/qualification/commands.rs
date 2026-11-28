@@ -114,6 +114,7 @@ pub async fn resolve_command_proofs(
     let mut qualifying: Vec<&CommandObservation> = Vec::new();
     let mut considered = 0;
     let mut identities: HashMap<ObjectId, InputIdentity> = HashMap::new();
+    let maintenance = super::maintenance_gate_identity(git, plan, planned, head).await?;
     for observation in groups.iter().flat_map(CommandGroup::observations) {
         let body = observation.body();
         if body.package != cell.package || body.gate != cell.gate || body.environment != cell.environment {
@@ -128,7 +129,35 @@ pub async fn resolve_command_proofs(
             ));
             continue;
         }
-        if !planned.dependents.is_empty() {
+        if let Some(expected) = &maintenance {
+            // Rule 9: a maintenance command (the sweep syntax lint) is never
+            // scheduling evidence; release readiness reuses it only under the
+            // same recorded identity, exact tree or not.
+            if policy == CommandPolicy::Scheduling {
+                reasons.push(format!(
+                    "not-reusable: {label} command observation {id12} ran maintenance checks, which a scheduled \
+                     lint always executes"
+                ));
+                continue;
+            }
+            match expected {
+                InputIdentity::Proved(expected) if &body.gate_input_identity == expected => {}
+                InputIdentity::Proved(_) => {
+                    reasons.push(format!(
+                        "gate-inputs-changed: {label} command observation {id12} ran on {commit9} with maintenance \
+                         inputs or an invocation that differ from this head's plan"
+                    ));
+                    continue;
+                }
+                InputIdentity::Unproved(_) => {
+                    reasons.push(format!(
+                        "equivalence-unproved: {label} command observation {id12} ran on {commit9}, and its \
+                         maintenance inputs cannot be read at this head"
+                    ));
+                    continue;
+                }
+            }
+        } else if !planned.dependents.is_empty() {
             if policy == CommandPolicy::Scheduling {
                 reasons.push(format!(
                     "not-reusable: {label} command observation {id12} compiled unchanged dependents, \

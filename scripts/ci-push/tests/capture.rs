@@ -123,7 +123,6 @@ fn a_dirty_working_tree_runs_as_smoke_and_records_nothing(#[case] authority: &st
     assert_eq!(gates(&fake).0, fake.root, "a smoke run uses the checkout");
     assert!(!fake.emitted.iter().any(|line| line.starts_with("capture: cells")), "a smoke run is not captured");
     assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::InitialDirty)));
-    assert!(fake.python_args("local_evidence.py record-cells").is_empty());
     assert!(fake.python_args("observation_notes.py publish-receipt").is_empty());
     assert!(staged_records(&fake).is_empty());
     assert_eq!(fake.inbox_attempts, 0);
@@ -384,6 +383,70 @@ fn a_hook_lint_cell_stages_a_local_command_observation_with_its_companion() {
         assert_eq!(proof["coverage"]["companions"][0]["outcome"], "pass", "{proof}");
         assert_eq!(proof["coverage"]["selection"]["argv"], serde_json::json!(["just", "_lint", "alpha"]), "{proof}");
     }
+}
+
+/// The changed-input reader the narrowed fixture plan selects.
+const NARROWED: &str = "binary_id(alpha::l1)";
+
+/// [`with_lint`] with `alpha`'s macOS L1 narrowed to a changed test input's
+/// readers: one capture of a narrowed reader beside a whole-tier lint.
+fn narrowed_with_lint() -> &'static str {
+    let mut plan: serde_json::Value = serde_json::from_str(with_lint()).unwrap();
+    plan["cells"][0]["test_filter"] = serde_json::json!(NARROWED);
+    Box::leak(plan.to_string().into_boxed_str())
+}
+
+/// The hook binds each cell's own planned selection from the reviewed
+/// plan: the narrowed L1 reader's proof states its filter, the lint beside
+/// it is proved as the planned command, and neither selection is smoke.
+#[test]
+fn a_hook_capture_binds_each_planned_cells_own_filter() {
+    let mut fake = activated();
+    let plan = narrowed_with_lint();
+    fake.plans.insert(id(HEAD), plan);
+    fake.gates = Gates { lint: true, plan_document: Some(plan), ..Gates::default() };
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    // The fixture's environments carry no build records, so the run is
+    // smoke for `contract-unknown`; its selection must not be a reason.
+    assert!(fake.emitted.iter().any(|line| line.contains("capture: cells alpha/macos-latest/L1, alpha/macos-latest/lint")), "{:#?}", fake.emitted);
+    assert!(!fake.emitted.iter().any(|line| line.contains("filter-mismatch")), "{:#?}", fake.emitted);
+    let records = staged_records(&fake);
+    let proof_of = |gate: &str| {
+        let record = records.iter().find(|record| record["cell"]["gate"] == gate).unwrap_or_else(|| panic!("a {gate} record: {records:#?}"));
+        record["attempt_proofs"].as_object().and_then(|proofs| proofs.values().next()).cloned().expect("a proof")
+    };
+    assert_eq!(proof_of("L1")["coverage"]["selection"]["filter"], NARROWED);
+    assert_eq!(proof_of("lint")["coverage"]["selection"]["argv"], serde_json::json!(["just", "_lint", "alpha"]));
+}
+
+/// The cells and filters the hook binds are exactly what `just ci-local`
+/// runs from the same plan: each narrowed cell with its own filter, and a
+/// reused failure rerun only for a whole-tier cell (a narrowed one is never
+/// rerun, so it is never captured).
+#[test]
+fn the_hook_selection_is_what_the_plan_runs_here_with_each_cells_filter() {
+    let cell = |package: &str, gate: &str, extra: serde_json::Value| {
+        let mut cell = serde_json::json!({"package": package, "environment": "macos-latest", "gate": gate, "execution": "execute"});
+        cell.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        cell
+    };
+    let failed = serde_json::json!({"execution": "reuse", "evidence": {"outcome": "fail"}});
+    let plan = serde_json::json!({"head": HEAD, "cells": [
+        cell("alpha", "L1", serde_json::json!({"test_filter": NARROWED})),
+        cell("alpha", "lint", serde_json::json!({})),
+        cell("beta", "L1", failed),
+        cell("gamma", "L1", serde_json::json!({"test_filter": NARROWED, "execution": "reuse", "evidence": {"outcome": "fail"}})),
+        cell("delta", "L1", serde_json::json!({"execution": "reuse", "evidence": {"outcome": "pass"}})),
+        {"package": "alpha", "environment": "ubuntu-latest", "gate": "L1", "execution": "execute", "test_filter": "test(=elsewhere)"},
+    ]});
+    let selected = crate::ci_push::capture::selection(plan.to_string().as_bytes(), "macos-latest").unwrap();
+    let key = |package: &str, gate: &str| evidence_client::keys::CellKey {
+        package: package.into(), environment: "macos-latest".into(), gate: gate.into(),
+    };
+    assert_eq!(selected.head, HEAD);
+    assert_eq!(selected.cells, [key("alpha", "L1"), key("alpha", "lint"), key("beta", "L1")]);
+    assert_eq!(selected.filters, std::collections::BTreeMap::from([(key("alpha", "L1"), NARROWED.to_owned())]));
 }
 
 /// A Node companion suite installs its dependencies into the private

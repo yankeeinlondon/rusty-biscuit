@@ -16,6 +16,7 @@ import unittest.mock
 from pathlib import Path
 
 import companion_suites
+import schema
 import suite_runner
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -243,6 +244,161 @@ class CompanionRunnerTests(unittest.TestCase):
         self.assertEqual(2, code, "running an unscheduled record would prove nothing")
         self.assertEqual({}, results)
 
+    def maintenance_recipe(self, failing: tuple[str, ...] = (), gate: str = "L1") -> str:
+        """A real case runner: refuses to run before the listing is staged,
+        logs each case it ran, and fails exactly the `failing` cases."""
+        script = self.root / "cases.py"
+        listing = self.stage / "companions" / gate / "alpha" / "companions-expected.json"
+        script.write_text(
+            "import pathlib, sys\n"
+            f"if not pathlib.Path({str(listing)!r}).is_file():\n"
+            "    sys.exit(3)\n"
+            f"with open({str(self.root / 'ran.log')!r}, 'a') as log:\n"
+            "    log.write(' '.join(sys.argv[1:]) + '\\n')\n"
+            f"sys.exit(1 if sys.argv[1:] and sys.argv[1] in {list(failing)!r} else 0)\n",
+            encoding="utf-8",
+        )
+        return f'"{sys.executable}" "{script}"'
+
+    def maintenance_record(self, recipe: str, gate: str = "L1", cases: object = None) -> dict[str, object]:
+        return {
+            "name": "sweep",
+            "recipe": recipe,
+            "environment": "ubuntu-latest",
+            "counts": None,
+            "counts_reason": "a maintenance suite reports one result per listed case",
+            "maintenance": {
+                "cases": (["alpha_case", "beta_case"] if gate == "L1" else []) if cases is None else cases,
+                "inputs": ["scripts/sweep.sh"],
+            },
+        }
+
+    def write_cell_plan(self, records: list[dict[str, object]], gate: str = "L1") -> Path:
+        plan = self.root / "plan.json"
+        cell = {"package": "alpha", "environment": "ubuntu-latest", "gate": gate, "companions": records}
+        plan.write_text(json.dumps({"cells": [cell]}), encoding="utf-8")
+        return plan
+
+    def run_staged(self, plan: Path, gate: str = "L1", *extra: str) -> int:
+        # The registry lists none of these suites: a planned record needs no
+        # registry entry, and nothing but `node` is ever read from it.
+        with unittest.mock.patch.object(companion_suites, "load_registry", return_value={}):
+            return companion_suites.main(
+                [
+                    "--environment", "ubuntu-latest",
+                    "--gate", gate,
+                    "--root", str(self.root),
+                    "--plan", str(plan),
+                    "--package", "alpha",
+                    "--stage", str(self.stage),
+                    *extra,
+                ]
+            )
+
+    @property
+    def stage(self) -> Path:
+        return self.root / "stage"
+
+    def staged(self, gate: str = "L1") -> tuple[Path, Path]:
+        directory = self.stage / "companions" / gate / "alpha"
+        return directory / "companions-expected.json", directory / "companions.json"
+
+    def test_a_maintenance_l1_runs_each_planned_case_and_stages_its_listing_and_results(self) -> None:
+        record = self.maintenance_record(self.maintenance_recipe(failing=("beta_case",)))
+        code = self.run_staged(self.write_cell_plan([record]), "L1", "--out", str(self.out))
+        self.assertEqual(1, code, "a failed case fails the runner")
+        self.assertEqual(
+            ["alpha_case", "beta_case"],
+            (self.root / "ran.log").read_text(encoding="utf-8").split(),
+            "one process per planned case, in plan order, each with its case argument",
+        )
+        listing_path, results_path = self.staged()
+        listing = schema.loads_strict(listing_path.read_text(encoding="utf-8"))
+        self.assertEqual(schema.companions_expected("alpha/ubuntu-latest/L1", [record]), listing)
+        results = schema.loads_strict(results_path.read_text(encoding="utf-8"))
+        self.assertEqual(results, json.loads(self.out.read_text(encoding="utf-8")), "--out carries the same map")
+        sweep = results["sweep"]
+        self.assertEqual("failure", sweep["outcome"])
+        self.assertEqual("alpha/ubuntu-latest/L1", sweep["cell"])
+        self.assertEqual(schema.companion_identity(record), sweep["identity"])
+        self.assertEqual({"alpha_case": "pass", "beta_case": "fail"}, {k: v["outcome"] for k, v in sweep["cases"].items()})
+        self.assertTrue(all(v["duration_s"] >= 0 for v in sweep["cases"].values()))
+        self.assertEqual({"total": 2, "passed": 1, "failed": 1, "skipped": 0, "errored": 0}, sweep["counts"])
+        self.assertEqual(
+            ["companions-expected.json", "companions.json"],
+            sorted(path.name for path in listing_path.parent.iterdir()),
+            "the atomic writes leave no temporary file behind",
+        )
+
+    def test_a_passing_maintenance_result_is_what_the_shared_validator_accepts(self) -> None:
+        record = self.maintenance_record(self.maintenance_recipe())
+        self.assertEqual(0, self.run_staged(self.write_cell_plan([record])))
+        _, results_path = self.staged()
+        results = schema.loads_strict(results_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            [],
+            schema.maintenance_result_problems("sweep", results["sweep"], "alpha/ubuntu-latest/L1", record, "L1"),
+        )
+
+    def test_a_maintenance_lint_runs_its_recipe_once_and_reports_no_count(self) -> None:
+        record = self.maintenance_record(self.maintenance_recipe(gate="lint"), gate="lint")
+        self.assertEqual(0, self.run_staged(self.write_cell_plan([record], "lint"), "lint"))
+        self.assertEqual([""], (self.root / "ran.log").read_text(encoding="utf-8").splitlines(), "once, with no case")
+        _, results_path = self.staged("lint")
+        sweep = schema.loads_strict(results_path.read_text(encoding="utf-8"))["sweep"]
+        self.assertEqual(schema.MAINTENANCE_SYNTAX_REASON, sweep["reason"])
+        self.assertNotIn("counts", sweep)
+        self.assertEqual(
+            [], schema.maintenance_result_problems("sweep", sweep, "alpha/ubuntu-latest/lint", record, "lint")
+        )
+
+    def test_without_suites_a_plan_runs_every_record_its_cell_carries(self) -> None:
+        maintenance = self.maintenance_record(self.maintenance_recipe())
+        ordinary = {
+            "name": "ordinary",
+            "recipe": self.fake_suite("ordinary", counts=True, exit_code=0),
+            "environment": "ubuntu-latest",
+            "counts": "json",
+            "counts_args": "{out}",
+        }
+        self.assertEqual(0, self.run_staged(self.write_cell_plan([ordinary, maintenance])))
+        _, results_path = self.staged()
+        results = json.loads(results_path.read_text(encoding="utf-8"))
+        self.assertEqual(["ordinary", "sweep"], sorted(results))
+        self.assertEqual(
+            {"outcome", "duration_s", "counts"}, set(results["ordinary"]), "an ordinary companion keeps its legacy shape"
+        )
+        self.assertEqual(["ordinary", "sweep"], sorted(schema.loads_strict(self.staged()[0].read_text())["suites"]))
+
+    def test_a_malformed_maintenance_record_is_a_located_runner_error_and_runs_nothing(self) -> None:
+        recipe = self.maintenance_recipe()
+        for label, record in (
+            ("null attachment", dict(self.maintenance_record(recipe), maintenance=None)),
+            ("no cases on L1", self.maintenance_record(recipe, cases=[])),
+            ("unsorted cases", self.maintenance_record(recipe, cases=["b", "a"])),
+            ("blank recipe", self.maintenance_record(" ")),
+        ):
+            with self.subTest(label):
+                stderr = io.StringIO()
+                with unittest.mock.patch("sys.stderr", stderr):
+                    code = self.run_staged(self.write_cell_plan([record]))
+                self.assertEqual(2, code)
+                self.assertIn("cell alpha/ubuntu-latest/L1 companions[0]", stderr.getvalue())
+                self.assertFalse((self.root / "ran.log").exists(), "nothing ran")
+                self.assertFalse(self.stage.exists(), "nothing was staged")
+
+    def test_stage_needs_a_plan_and_one_destination_is_required(self) -> None:
+        with unittest.mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(
+                2,
+                companion_suites.main(
+                    ["--suites", "[]", "--environment", "ubuntu-latest", "--gate", "L1", "--stage", str(self.stage)]
+                ),
+            )
+            self.assertEqual(
+                2, companion_suites.main(["--suites", "[]", "--environment", "ubuntu-latest", "--gate", "L1"])
+            )
+
     def test_the_registry_is_the_rust_planners_frozen_table(self) -> None:
         self.assertEqual(
             ROOT / "ci-planner" / "lib" / "src" / "tables" / "suite_registry.json",
@@ -331,6 +487,41 @@ class CompanionRunnerTests(unittest.TestCase):
                 {"a": threshold, "b": threshold + 2, "c": threshold, "d": threshold - 0.001}
             ),
         )
+
+    def test_a_refused_exec_preflight_starts_no_suite_and_writes_no_counts(self) -> None:
+        refusing = self.root / "refusing-preflight.sh"
+        refusing.write_text("exit 1\n", encoding="utf-8")
+        counts_out = self.root / "counts.json"
+        with (
+            unittest.mock.patch.object(suite_runner, "PREFLIGHT", refusing),
+            unittest.mock.patch.object(suite_runner.sys, "platform", "darwin"),
+            unittest.mock.patch.object(suite_runner, "run_suite") as run_suite,
+        ):
+            status = suite_runner.main(["test_schema.py", "--counts-out", str(counts_out)])
+        self.assertEqual(1, status)
+        run_suite.assert_not_called()
+        self.assertFalse(counts_out.exists())
+
+    def test_the_exec_preflight_runs_only_on_macos_and_lets_a_passing_probe_through(self) -> None:
+        refusing = self.root / "refusing-preflight.sh"
+        refusing.write_text("exit 1\n", encoding="utf-8")
+        passing = self.root / "passing-preflight.sh"
+        passing.write_text("exit 0\n", encoding="utf-8")
+        with unittest.mock.patch.object(suite_runner, "PREFLIGHT", refusing):
+            with unittest.mock.patch.object(suite_runner.sys, "platform", "linux"):
+                self.assertTrue(suite_runner.exec_preflight())
+            with unittest.mock.patch.object(suite_runner.sys, "platform", "darwin"):
+                self.assertFalse(suite_runner.exec_preflight())
+        with (
+            unittest.mock.patch.object(suite_runner, "PREFLIGHT", passing),
+            unittest.mock.patch.object(suite_runner.sys, "platform", "darwin"),
+        ):
+            self.assertTrue(suite_runner.exec_preflight())
+        with (
+            unittest.mock.patch.object(suite_runner, "PREFLIGHT", self.root / "absent.sh"),
+            unittest.mock.patch.object(suite_runner.sys, "platform", "darwin"),
+        ):
+            self.assertTrue(suite_runner.exec_preflight())
 
     def test_the_slow_threshold_is_nextests_slow_period(self) -> None:
         import tomllib

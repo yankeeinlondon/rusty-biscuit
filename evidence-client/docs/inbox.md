@@ -144,7 +144,9 @@ blobs/sha256/{sha256}
 Original version-3 collections and typed command observations keep their
 recorded IDs and bytes. Test observations cite report and proof objects by
 digest. Hook observations have no proof field in version 3, so their manifest
-cell cites the selected listing. The validator checks membership, file modes,
+cell cites the selected listing (`expected_listing`) and, in a version-1
+submission of a maintenance-bearing cell, the case listing (`case_listing`;
+see [Maintenance case files](#maintenance-case-files)). The validator checks membership, file modes,
 and size bounds before reading payload bodies. It rejects unreferenced
 members and verifies every cited blob against the original report or proof.
 
@@ -164,6 +166,76 @@ Hosted command and test observations reach the store through hosted
 ingestion, never the inbox.
 Original logs stay in local staging. If earlier evidence cites private report bytes,
 those bytes stay local and producing public proof requires a fresh run.
+
+### Maintenance case files
+
+A maintenance-bearing cell runs registered Bash suites (such as `sweep`)
+instead of, or beside, nextest. Its runner stages two JSON files under
+`companions/<gate>/<package>/`, and both travel in a submission unchanged,
+as public members:
+
+| File | Cited by | Read with |
+| --- | --- | --- |
+| `companions.json` (case results) | the observation, as one of its reports; the cell's `report` names it | `qualification::maintenance::read_case_results` |
+| `companions-expected.json` (case listing) | the observation's attempt proof, under that exact name (version 2), or the manifest cell's `case_listing` (version 1) | `qualification::maintenance::read_case_listing` |
+
+```json
+{"cell":"queue/ubuntu-latest/L1","suites":{"sweep":{"identity":"9f…","recipe":"bash scripts/sweep-tests.sh","cases":["one","two"]}}}
+```
+
+The validator refuses the whole submission unless:
+
+- both files are strict JSON (no duplicate key, no trailing content) with
+  closed fields: the listing holds exactly `cell` and `suites`, each suite
+  exactly `identity`, `recipe`, and (for a maintenance suite) `cases`; a
+  result entry holds only `outcome`, `duration_s`, `cell`, `identity`,
+  `counts`, and `cases` (`reason` in place of `counts` and `cases` on lint),
+  and a case only `outcome` and `duration_s`;
+- the listing names the observation's own cell, and the results name
+  exactly the listing's maintenance suites, their identities, and their
+  cases, with counts that agree with the case outcomes;
+- suite and case names are fixed tokens, and a recipe is a
+  repository-relative command with no home marker, variable, quoting, or
+  `..` step;
+- the case results are the observation's own cell's file; another cell's
+  file, or a case listing cited for an observation that cites no case
+  results, is refused.
+
+The observation's counts are the sum of its case results and of its JUnit
+reports, the public reports it cites. A hook recounts each cell from its
+projected reports, which hold no setup-script suite, so this check stays
+exact (see [recording](recording.md#from-a-staged-hook-run-to-a-collection)). A **mixed** cell (Cargo tests and Bash suites) must cite both: its
+JUnit report is judged exactly as any Cargo report, so a complete pass still
+reports the entire selected listing, and an observation that cites only its
+case results while its cell declares a selected listing is refused. A
+**companion-only** cell cites only its case results and declares no
+selected listing.
+
+Which member binds the case listing depends on the submission's generation,
+which is the generation of the records the hook wrote:
+
+| Submission | The case listing is bound by | Example manifest cell |
+| --- | --- | --- |
+| version 2 (an active client writes attempt proofs) | the observation's attempt proof, as a coverage reference named `companions/<gate>/<package>/companions-expected.json` | `{"cell": …, "inputs": "tree-…"}` |
+| version 1 (a legacy client writes version-1 records, with no attempt proof) | the manifest cell's `case_listing`, a `{sha256, bytes}` reference to an attachment | `{"cell": …, "inputs": "tree-…", "case_listing": {"sha256": "b0ec…", "bytes": 162}}` |
+
+The hook keeps each copied case listing in its pending bundle
+(`public-case-listings/<gate>/<package>.json`, beside the selected listings
+in `public-listings/`), and `inbox submit` binds it in the manifest only when
+the submission is version 1. `case_listing` is optional, and absent on every
+cell without case results. The validator refuses it when it is `null` or
+not a `{sha256, bytes}` object, when it names no attachment or the cell's
+selected listing, in a version-2 submission, for an observation whose
+producer is not the hook (such a producer's proof binds its own listing),
+and for an observation that does not cite its own case results. An
+observation whose case results no member binds is refused as before. Protected ingestion
+stores the bound case listing's bytes with the record, as it does a hook's
+selected listing.
+
+The validator checks shape and public form only. Whether the suites and
+cases are the plan's is decided at qualification, where the observation's
+maintenance gate-input identity, which binds each suite's planned record,
+is compared with the plan's.
 
 ### Attempt proofs in a submission
 

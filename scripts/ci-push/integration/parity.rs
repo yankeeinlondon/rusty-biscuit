@@ -426,7 +426,9 @@ fn a_stacked_pull_request_records_its_target_tip_as_the_receipt_base() {
 
 /// The prior evidence the follow-up tests seed through the real helpers is
 /// the evidence a hook push of the same commit records: the same note,
-/// byte for byte, and the same retained reports.
+/// byte for byte, and the same retained reports. The seed's receipt comes
+/// from the Python recorder and the hook's from the evidence client's, so
+/// this is also their parity for ordinary Cargo cells.
 #[test]
 fn seeded_evidence_is_what_a_hook_push_records() {
     let fixture = Evidence::two_packages();
@@ -1609,7 +1611,8 @@ fn a_broken_python3_hands_the_fallback_to_every_helper_and_the_gates() {
     let broken = argv("python3");
     assert_eq!(broken.len(), 1, "{broken:?}");
     assert_eq!(broken[0][0], "-c");
-    // Every helper ran through the fallback.
+    // Every helper ran through the fallback; the receipt is recorded
+    // in-process, by no helper.
     let helpers: Vec<String> = argv("python")
         .iter()
         .filter(|args| args[0] != "-c")
@@ -1626,7 +1629,6 @@ fn a_broken_python3_hands_the_fallback_to_every_helper_and_the_gates() {
         helpers,
         [
             "local_evidence.py verify",
-            "local_evidence.py record-cells",
             "observation_notes.py publish-receipt",
         ]
     );

@@ -39,8 +39,9 @@ use crate::run_records::{self, Producer};
 use crate::recording::capture::{
     self, ActualBuild, AttemptOutcome, CheckoutInspector, CommandCapture, CompanionOutcome, FinishRequest, ProofWrites,
 };
+use crate::qualification::maintenance;
 use crate::recording::staged::{
-    RECORDABLE_GATES, cell_identity, combine, proven_backends, receipt_cell, staged_records,
+    RECORDABLE_GATES, combine, maintenance_cell, proven_backends, receipt_cell, staged_records,
 };
 use crate::recording::{CommandEvidence, NativeFiles, RecordingRequest, record_with_commands};
 
@@ -205,6 +206,7 @@ fn completion_record(
     gate: &str,
     head: &str,
     run: &RunContext,
+    cargo: bool,
 ) -> Result<(Object, String), EvidenceError> {
     let content = path.map(|path| read_file(path, MEMBER_LIMIT)).transpose()?.flatten().ok_or_else(|| {
         refused(
@@ -235,7 +237,8 @@ fn completion_record(
             )));
         }
     }
-    if !text_of(&record, "nextest_version").is_some_and(|version| !version.is_empty()) {
+    // A companion-only cell runs no nextest; its case listing is its provenance.
+    if cargo && !text_of(&record, "nextest_version").is_some_and(|version| !version.is_empty()) {
         return Err(refused("the completion record names no nextest version".to_owned()));
     }
     Ok((record, biscuit_hash::sha256_hash_bytes(&content)))
@@ -244,7 +247,12 @@ fn completion_record(
 /// `<stage>/expected-<gate>.json` when it is a strict JSON object, and its
 /// digest.
 fn expected_manifest(stage: &Path, gate: &str) -> Result<Option<(Object, String)>, EvidenceError> {
-    let Some(content) = read_file(&stage.join(expected_member(gate)), MEMBER_LIMIT)? else {
+    staged_object(stage, &expected_member(gate))
+}
+
+/// `<stage>/<member>` when it is a strict JSON object, and its digest.
+fn staged_object(stage: &Path, member: &str) -> Result<Option<(Object, String)>, EvidenceError> {
+    let Some(content) = read_file(&stage.join(member), MEMBER_LIMIT)? else {
         return Ok(None);
     };
     let digest = biscuit_hash::sha256_hash_bytes(&content);
@@ -287,14 +295,20 @@ fn envelope_collection(environment: &str, head: &str, tree: &str, observation: &
 
 /// The artifact and member a hosted proof reference names
 /// (`{artifact}/{member}`): a top-level member of the cell's own junit
-/// artifact, or its completion record or producer status.
+/// artifact or that artifact's staged case listing or results (exactly
+/// `companions/<gate>/<package>/companions-expected.json` or
+/// `companions.json`, the only nested members admitted), or its completion
+/// record or producer status.
 fn proof_member<'a>(name: &'a str, package: &str, gate: &str, environment: &str) -> Option<(String, &'a str)> {
     let (artifact, member) = name.split_once('/')?;
-    let safe = !member.is_empty() && !member.contains(['/', '\\']) && !member.starts_with('.');
-    let own = artifact == junit_artifact(package, gate, environment)
-        || (artifact == completion_artifact(package, gate, environment) && member == COMPLETION_FILE)
-        || (artifact == status_artifact(package, gate, environment) && member == STATUS_FILE);
-    (safe && own).then(|| (artifact.to_owned(), member))
+    let top_level = !member.is_empty() && !member.contains(['/', '\\']) && !member.starts_with('.');
+    let own = if artifact == junit_artifact(package, gate, environment) {
+        top_level || member == maintenance::listing_path(package, gate) || member == maintenance::results_path(package, gate)
+    } else {
+        (artifact == completion_artifact(package, gate, environment) && member == COMPLETION_FILE)
+            || (artifact == status_artifact(package, gate, environment) && member == STATUS_FILE)
+    };
+    own.then(|| (artifact.to_owned(), member))
 }
 
 /// `hosted_observations.build_observation`: the canonical envelope bytes
@@ -315,7 +329,7 @@ pub async fn build_envelope(request: &EmitRequest<'_>, git: &dyn GitObjects) -> 
 
 /// [`build_envelope`] at `generation`. A version-2 proof must name the
 /// envelope's cell, head, and tested tree, select tests with a nextest
-/// version, and cite only members of the cell's junit (`stage`) or
+/// version (or be toolchain-free), and cite only members of the cell's junit (`stage`) or
 /// completion artifact whose bytes match. Its original collection is set to
 /// [`envelope_collection_id`].
 ///
@@ -369,13 +383,17 @@ pub async fn build_envelope_with(
                 && (record.environment.is_empty() || record.environment == environment)
         })
         .collect();
-    if records.is_empty() {
+    // A companion-only cell runs no nextest, so its case results are its
+    // only report; any other cell needs its Rust report.
+    let companions_only = planned.companions_only && planned.maintenance_bearing();
+    if records.is_empty() && !companions_only {
         return Err(refused(format!("{} stages no {gate} report for {package}", request.stage.display())));
     }
     let mut proven = proven_backends(request.stage)?;
     let mut pass_record = None;
     if request.gate_outcome == "success" {
-        let (record, digest) = completion_record(request.completion, package, environment, gate, head, request.run)?;
+        let (record, digest) =
+            completion_record(request.completion, package, environment, gate, head, request.run, !companions_only)?;
         for backend in record.get("backends").and_then(Json::as_array).unwrap_or_default() {
             if let Some(name) = backend.as_str() {
                 proven.insert(name.to_owned());
@@ -403,7 +421,20 @@ pub async fn build_envelope_with(
         }
         cells.push(cell);
     }
-    let mut cell = combine(cells);
+    let mut cell = if cells.is_empty() { None } else { Some(combine(cells)) };
+    if planned.maintenance_bearing() {
+        let (combined, staged) = maintenance_cell(git, &plan, planned, &head_id, request.stage, cell).await?;
+        if !staged {
+            return Err(refused(format!(
+                "{} stages no case report {} for {}; the cell is partial and earns no observation",
+                request.stage.display(),
+                maintenance::results_path(package, gate),
+                request.cell
+            )));
+        }
+        cell = Some(combined);
+    }
+    let mut cell = cell.expect("a cell with no Rust report is companion-only");
     let count = |name: &str| {
         cell.get("counts").and_then(Json::as_object).and_then(|counts| counts.get(name)).and_then(Json::as_number).map(|number| number.lexeme() != "0")
     };
@@ -422,12 +453,16 @@ pub async fn build_envelope_with(
     }
 
     let mut reports = Vec::new();
-    for staged in &records {
-        let content = read_file(&request.stage.join(&staged.xml), MEMBER_LIMIT)?
-            .ok_or_else(|| refused(format!("{} is not readable", staged.xml)))?;
+    let mut cited: Vec<String> = records.iter().map(|staged| staged.xml.clone()).collect();
+    if planned.maintenance_bearing() {
+        cited.push(maintenance::results_path(package, gate));
+    }
+    for path in &cited {
+        let content = read_file(&request.stage.join(path), MEMBER_LIMIT)?
+            .ok_or_else(|| refused(format!("{path} is not readable")))?;
         let mut reference = Object::new();
         reference
-            .insert("path", Json::string(&staged.xml))
+            .insert("path", Json::string(path))
             .insert("sha256", Json::string(&biscuit_hash::sha256_hash_bytes(&content)))
             .insert("bytes", Json::uint(content.len() as u64))
             .insert("store", "artifact");
@@ -437,7 +472,28 @@ pub async fn build_envelope_with(
     let manifest = expected_manifest(request.stage, gate)?;
     let nonempty = |object: &Object, name: &str| text_of(object, name).filter(|text| !text.is_empty()).map(str::to_owned);
     let mut proof = Object::new();
-    if let Some((record, completion_digest)) = &pass_record {
+    if companions_only {
+        // The case-only proof: the attached case listing and the completion
+        // record, with no nextest version or target.
+        let listing = staged_object(request.stage, &maintenance::listing_path(package, gate))?;
+        match (&pass_record, &listing) {
+            (Some((_, completion_digest)), Some((_, listing_digest))) => {
+                proof
+                    .insert("expected_listing_digest", Json::string(listing_digest))
+                    .insert("completion_record_digest", Json::string(completion_digest));
+            }
+            (Some(_), None) => {
+                return Err(refused(format!(
+                    "the case listing {} is absent or unreadable",
+                    maintenance::listing_path(package, gate)
+                )));
+            }
+            (None, Some((_, listing_digest))) => {
+                proof.insert("expected_listing_digest", Json::string(listing_digest));
+            }
+            (None, None) => {}
+        }
+    } else if let Some((record, completion_digest)) = &pass_record {
         let Some((manifest, listing_digest)) = &manifest else {
             return Err(refused(format!("the expected listing {} is absent or unreadable", expected_member(gate))));
         };
@@ -691,7 +747,9 @@ async fn finish_hosted(
 /// the cell's junit member and companions citing its status. Pass the
 /// proof to [`build_envelope_with`] as [`EnvelopeGeneration::V2`]. A failed
 /// gate yields a retained failing proof; capture records why an attempt has
-/// none.
+/// none. A companion-only cell's proof is toolchain-free: it cites the
+/// staged case listing as its listing and records no compiler, target,
+/// nextest, or build settings, which a Bash-only row never provisions.
 ///
 /// # Errors
 ///
@@ -722,6 +780,7 @@ pub async fn captured_test_proof(
         &load_strict(request.plan, crate::qualification::PLAN_SIZE_LIMIT).map_err(|problem| refused(problem.to_string()))?,
         "the resolved plan",
     )?;
+    let bash_only = plan.cell(&key).is_some_and(|planned| planned.companions_only && planned.maintenance_bearing());
 
     let run_root = capture.staging.join("hosted-run");
     for report in object.get("reports").and_then(Json::as_array).unwrap_or_default() {
@@ -729,8 +788,15 @@ pub async fn captured_test_proof(
         let bytes = read_file(&request.stage.join(path), MEMBER_LIMIT)?.ok_or_else(|| refused(format!("{path} is not readable")))?;
         place(&run_root, path, &bytes)?;
     }
-    let listing = ProofFile::ExpectedListing.name(&key.package, &key.gate);
-    if let Some(bytes) = read_file(&request.stage.join(expected_member(&key.gate)), MEMBER_LIMIT)? {
+    // The stage member a proof's listing is, and the run-root name capture
+    // cites it by: a companion-only cell's case listing keeps its stage path.
+    let (staged_listing, listing) = if bash_only {
+        let path = maintenance::listing_path(&key.package, &key.gate);
+        (path.clone(), path)
+    } else {
+        (expected_member(&key.gate), ProofFile::ExpectedListing.name(&key.package, &key.gate))
+    };
+    if let Some(bytes) = read_file(&request.stage.join(&staged_listing), MEMBER_LIMIT)? {
         place(&run_root, &listing, &bytes)?;
     }
     if let Some(bytes) = request.completion.map(|path| read_file(path, MEMBER_LIMIT)).transpose()?.flatten() {
@@ -745,7 +811,7 @@ pub async fn captured_test_proof(
     let companions = companion_outcomes(&plan, &key, status.as_deref());
     let mut finished =
         finish_hosted(capture, Some(collection), Vec::new(), run_root, outcome, companions, git, inspector).await?;
-    let hosted_listing = format!("{}/{}", junit_artifact(&key.package, &key.gate, &key.environment), expected_member(&key.gate));
+    let hosted_listing = format!("{}/{staged_listing}", junit_artifact(&key.package, &key.gate, &key.environment));
     let proof = finished.proofs.remove(&id).map(|mut proof| {
         if let Selection::Tests { listing: named, .. } = &mut proof.coverage.selection
             && *named == listing
@@ -2081,7 +2147,12 @@ async fn observations_of(archives: &mut Archives<'_>, binding: &Binding<'_>, nam
             }
         }
         if let Some(proof) = object.get("proof").and_then(Json::as_object) {
-            let listing_name = expected_member(gate);
+            // A companion-only cell's listing is its staged case listing.
+            let key = CellKey { package: package.to_owned(), environment: environment.clone(), gate: gate.to_owned() };
+            let listing_name = match binding.plan.cell(&key) {
+                Some(planned) if planned.companions_only && planned.maintenance_bearing() => maintenance::listing_path(package, gate),
+                _ => expected_member(gate),
+            };
             let digest = text_of(proof, "expected_listing_digest");
             let wanted = |held: &[u8]| Some(biscuit_hash::sha256_hash_bytes(held).as_str()) == digest;
             let Cited::Held(listing) = archives.cited(&junit_name, &listing_name, MEMBER_LIMIT, wanted).await.map_err(|reason| format!("{place}: {reason}"))? else {
@@ -2175,7 +2246,7 @@ pub(crate) async fn command_body(
     completion: Option<ArtifactRef>,
 ) -> Result<CommandObservationBody, EvidenceError> {
     let cell = &planned.cell;
-    let gate_input_identity = cell_identity(git, plan, &ObjectId(head.to_owned()), &cell.package, &cell.gate).await?;
+    let gate_input_identity = maintenance::recorded_identity(git, plan, planned, &ObjectId(head.to_owned())).await?;
     let sorted = |items: &[String]| {
         let set: BTreeSet<String> = items.iter().cloned().collect();
         set.into_iter().collect::<Vec<_>>()

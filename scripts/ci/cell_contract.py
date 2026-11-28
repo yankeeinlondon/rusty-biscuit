@@ -58,6 +58,11 @@ import schema  # noqa: E402  (needs the path insert above)
 #: drives no nextest at all, which is why its cell carries no `profile`.
 GATE_RECIPES = {"L1": "_test", "L2": "_test_l2", "browser": "_test_browser"}
 
+#: Companion suites whose recipe drives `cargo nextest` itself. The lint job
+#: installs nextest for exactly these, which is what keeps a guard-only lint
+#: cell runnable while a Bash-only lint cell installs nothing.
+NEXTEST_COMPANIONS = frozenset({"archive-path-guard"})
+
 
 class Refused(Exception):
     """A row that cannot be bound to exactly one executing cell of this plan."""
@@ -215,6 +220,24 @@ def execution_target(
     return ""
 
 
+def cargo_work(cell: dict[str, Any]) -> bool:
+    """Whether this cell runs anything through Cargo.
+
+    A `companions_only` test-tier cell never does: the plan gives it no build,
+    profile, filter, or target kinds, and its whole proof is its attached
+    cases. A `companions_only` lint cell does only when one of its companions
+    is an ordinary suite (the archive-path guard compiles and runs a nextest
+    binary); one whose every attachment is a `maintenance` check runs none.
+    `ci_planner::projection::runs_cargo` applies the same rule to preflight
+    and the job estimate.
+    """
+    if cell.get("companions_only") is not True:
+        return True
+    if cell["gate"] in GATE_RECIPES:
+        return False
+    return any("maintenance" not in entry for entry in cell.get("companions", []))
+
+
 def contract(plan: dict[str, Any], row: dict[str, str], head: str) -> dict[str, str]:
     """The execution contract one dispatch row resolves to.
 
@@ -235,6 +258,7 @@ def contract(plan: dict[str, Any], row: dict[str, str], head: str) -> dict[str, 
     seam = package.get("dependent_seam", {})
     companions = [entry["name"] for entry in cell.get("companions", [])]
     gate = row["gate"]
+    cargo = cargo_work(cell)
 
     resolved = {
         "package": row["package"],
@@ -263,11 +287,30 @@ def contract(plan: dict[str, Any], row: dict[str, str], head: str) -> dict[str, 
         "backends": json.dumps(cell.get("backends", [])),
         "declared_backends": json.dumps(package["l2_backends"]),
         "companion_suites": json.dumps(companions),
-        # A lint cell the planner created for a companion suite alone (the
-        # archive-path guard). Its required work IS the companions, so the lint
-        # job stands the package's Clippy down and folds the companions'
-        # verdict into the cell's.
+        # A lint or L1 cell the planner created for companion suites alone (the
+        # archive-path guard, or a registered maintenance check). Its required
+        # work IS the companions, so the job stands the package's Clippy or
+        # nextest gate down and folds the companions' verdict into the cell's.
         "companions_only": "true" if cell.get("companions_only") else "",
+        # Whether the job provisions and runs anything Cargo-shaped: toolchain,
+        # native Rust prerequisites, nextest, archive transfer, the expected
+        # listing, Clippy. Empty on a Bash-only row, whose job is checkout,
+        # Bash, and the stdlib runner and completion tools.
+        "cargo_work": "true" if cargo else "",
+        # Whether any attachment is a registered maintenance check, whose case
+        # listing and results the runner stages under the cell's JUnit root
+        # (`companions/<gate>/<package>/`) for completion and the rollup.
+        "maintenance": (
+            "true"
+            if any("maintenance" in entry for entry in cell.get("companions", []))
+            else ""
+        ),
+        "requires_nextest": (
+            "true"
+            if (gate in GATE_RECIPES and cargo)
+            or (gate == "lint" and NEXTEST_COMPANIONS.intersection(companions))
+            else ""
+        ),
         # The dependency closure's prerequisites for THIS environment, already
         # narrowed. A WSL2 guest is Linux and consumes the `ubuntu-latest`
         # list, which is what `native_key` on the environment record says.
@@ -275,8 +318,13 @@ def contract(plan: dict[str, Any], row: dict[str, str], head: str) -> dict[str, 
         # A JSON array, not a space-joined string: a package name is an opaque
         # literal, and word-splitting one would corrupt anything carrying a
         # space or a glob character before `_ensure-native-libs` ever saw it.
+        #
+        # Empty on a row with no Cargo work: the prerequisites are what the
+        # package's Rust binaries link, and a Bash-only row runs none of them.
         "native_packages": json.dumps(
             package["native"].get(environment.get("native_key", row["environment"]), [])
+            if cargo
+            else []
         ),
         "requires_node": "true" if cell.get("requires_node") else "",
         # `requires-toolchain` is a package policy; whether the environment can
@@ -284,7 +332,9 @@ def contract(plan: dict[str, Any], row: dict[str, str], head: str) -> dict[str, 
         # on an environment without one is a governed gap, never a silent skip.
         "requires_toolchain": (
             "true"
-            if package.get("requires_toolchain") and capability(environment, "cargo_toolchain")
+            if cargo
+            and package.get("requires_toolchain")
+            and capability(environment, "cargo_toolchain")
             else ""
         ),
         # The triple this cell's tests were COMPILED for, which is the one

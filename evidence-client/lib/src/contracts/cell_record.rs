@@ -1124,8 +1124,8 @@ pub(crate) fn subject_problems(
                 Some((&["binding"], "does not name the cell, original collection, head, and tree of the observation it is keyed by"))
             } else if !matches!(proof.coverage.selection, Selection::Tests { .. }) {
                 Some((&["coverage", "selection"], "must select tests: the observation is a test observation"))
-            } else if proof.execution.tools.nextest.is_none() {
-                Some((&["execution", "tools", "nextest"], "is required on the proof of a test observation"))
+            } else if proof.execution.tools.nextest.is_none() && !proof.execution.toolchain_free() {
+                Some((&["execution", "tools", "nextest"], "is required on the Rust-bearing proof of a test observation"))
             } else {
                 None
             }

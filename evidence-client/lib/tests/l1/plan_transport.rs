@@ -534,7 +534,7 @@ mod marker_and_report {
     #[test]
     fn the_compatibility_report_names_this_build_and_round_trips() {
         let report = compatibility();
-        assert_eq!(report.plan_read, [10, 11]);
+        assert_eq!(report.plan_read, [10, 11, 12, 13]);
         assert_eq!((report.context_version, report.envelope_version, report.conflict_version), (1, 1, 1));
         assert_eq!(report.inbox_protocol, 2);
         assert_eq!(report.gate_input_policy_sha256, evidence_client::git_inputs::policy_digest());

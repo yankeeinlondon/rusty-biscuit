@@ -16,8 +16,8 @@ set -euo pipefail
 readonly UNIT_NAME="rusty-biscuit-sweep"
 readonly CRON_MARKER="# rusty-biscuit-sweep (managed by scripts/linux-cargo-sweep.sh)"
 
-script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
-repo_root=$(cd "$script_dir/.." && pwd -P)
+script_dir=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P)
 log_path="${SWEEP_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/rusty-biscuit-sweep.log}"
 
 # Unit files go under XDG_DATA_HOME rather than XDG_CONFIG_HOME because on this

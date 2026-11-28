@@ -11,6 +11,7 @@
 //!
 //! [`PushSession::materialize`]: super::PushSession::materialize
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use evidence_client::contracts::{ExecutionMode, Isolation, Tools};
@@ -113,7 +114,7 @@ fn begin(flow: &mut Flow<'_, '_>, review: &PushReview, plan: &Path, root: &Path,
     let bytes = std::fs::read(plan).map_err(|error| format!("cannot read the reviewed plan {}: {error}", plan.display()))?;
     let environment = flow.session.environment().ok_or("this host's operating system has no CI environment")?;
     let head = review.head.to_string();
-    let (plan_head, cells) = selection(&bytes, &environment)?;
+    let Selected { head: plan_head, cells, filters } = selection(&bytes, &environment)?;
     // The exact outgoing-revision binding: the plan, and so the session, is
     // of the commit this push carries and the worktree holds.
     if plan_head != head {
@@ -129,7 +130,7 @@ fn begin(flow: &mut Flow<'_, '_>, review: &PushReview, plan: &Path, root: &Path,
         checkout: root.to_path_buf(),
         isolation: Isolation::DisposableCheckout,
         predecessors: Vec::new(),
-        filter: None,
+        filters,
         features: None,
         outputs: OUTPUTS.iter().map(|output| (*output).to_owned()).collect(),
         staging: staging.join(CAPTURE_DIRECTORY),
@@ -138,28 +139,42 @@ fn begin(flow: &mut Flow<'_, '_>, review: &PushReview, plan: &Path, root: &Path,
         .map_err(|error| format!("the run could not be bound: {error}"))
 }
 
+/// What the reviewed plan asks this host to run.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Selected {
+    pub(super) head: String,
+    pub(super) cells: Vec<CellKey>,
+    /// Each narrowed cell's planned `test_filter`, which `just ci-local`
+    /// applies to that cell's run (`BISCUIT_TEST_NARROW`), so its proof
+    /// states the selection that actually ran.
+    pub(super) filters: BTreeMap<CellKey, String>,
+}
+
 /// The plan's head and the cells of `environment` this host runs: every
-/// cell left executing, and an L1/L2 cell reused from a failure, which
-/// `just ci-local` reruns.
-fn selection(plan: &[u8], environment: &str) -> Result<(String, Vec<CellKey>), String> {
+/// cell left executing, and a whole-tier L1/L2 cell reused from a failure,
+/// which `just ci-local` reruns (it never reruns a narrowed one).
+pub(super) fn selection(plan: &[u8], environment: &str) -> Result<Selected, String> {
     let plan: serde_json::Value = serde_json::from_slice(plan).map_err(|error| format!("the reviewed plan is not JSON: {error}"))?;
     let head = plan.get("head").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
     let text = |cell: &serde_json::Value, name: &str| cell.get(name).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
-    let cells = plan
-        .get("cells")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|cell| text(cell, "environment") == environment)
-        .filter(|cell| {
-            let rerun = matches!(text(cell, "gate").as_str(), "L1" | "L2")
-                && text(cell, "execution") == "reuse"
-                && cell.pointer("/evidence/outcome").and_then(serde_json::Value::as_str) == Some("fail");
-            text(cell, "execution") == "execute" || rerun
-        })
-        .map(|cell| CellKey { package: text(cell, "package"), environment: text(cell, "environment"), gate: text(cell, "gate") })
-        .collect();
-    Ok((head, cells))
+    let (mut cells, mut filters) = (Vec::new(), BTreeMap::new());
+    let planned = plan.get("cells").and_then(serde_json::Value::as_array).into_iter().flatten();
+    for cell in planned.filter(|cell| text(cell, "environment") == environment) {
+        let filter = text(cell, "test_filter");
+        let rerun = matches!(text(cell, "gate").as_str(), "L1" | "L2")
+            && filter.is_empty()
+            && text(cell, "execution") == "reuse"
+            && cell.pointer("/evidence/outcome").and_then(serde_json::Value::as_str) == Some("fail");
+        if text(cell, "execution") != "execute" && !rerun {
+            continue;
+        }
+        let key = CellKey { package: text(cell, "package"), environment: text(cell, "environment"), gate: text(cell, "gate") };
+        if !filter.is_empty() {
+            filters.insert(key.clone(), filter);
+        }
+        cells.push(key);
+    }
+    Ok(Selected { head, cells, filters })
 }
 
 /// Why the private worktree was not exactly the outgoing tree before the
@@ -295,7 +310,7 @@ pub(super) fn build_facts(reports: &Path, session: &Session, writes: ProofWrites
     required.dedup();
     let provides: Vec<String> = PROVIDES.iter().map(|name| (*name).to_owned()).collect();
     let others = observe::observe_tools(&required, &provides, &[], checkout, &probe);
-    let tools = Tools { rust: facts.field("rust")?, nextest: Some(facts.field("nextest")?), others };
+    let tools = Tools { rust: Some(facts.field("rust")?), nextest: Some(facts.field("nextest")?), others };
     Ok((tools, build))
 }
 

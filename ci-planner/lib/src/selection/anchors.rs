@@ -14,6 +14,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use evidence_client::plan_contract::coverage::{
+    ComponentDigests, MAINTENANCE_COMPONENT, ORDINARY_COMPONENT, component_contract, digest_map, proven_components,
+};
 use evidence_client::plan_contract::fields::{
     ANCHOR_INPUT_ENTRY_FIELDS, ANCHOR_INPUT_SCHEMA_VERSION, ANCHOR_SOURCE_DIGESTS, GATES as SCHEMA_GATES,
 };
@@ -34,7 +37,7 @@ use crate::selection::cells::{
 use crate::selection::readers::repr_str;
 use crate::selection::schedule::schedule_environments;
 use crate::selection::scope::Selection;
-use crate::tables::FULL_RECOVERY_REASONS;
+use crate::tables::{ARCHIVE_GUARD_SUITE, FULL_RECOVERY_REASONS};
 
 /// The authorities `BISCUIT_CI_EVIDENCE_AUTHORITY` may admit
 /// (`evidence_client.AUTHORITIES`).
@@ -205,19 +208,168 @@ pub fn coverage_contract(cell: &Object, package: &Object) -> Result<String> {
     Ok(identity(&canonical(&Json::Object(terms))))
 }
 
-/// `{(package, gate): coverage_contract}` for every pending cell of
-/// `environment` (`required_contracts`).
+/// The domain tag of [`maintenance_contract`]'s document, so no other digest
+/// can coincide with a maintenance component's.
+pub const MAINTENANCE_COVERAGE_DOMAIN: &str = "coverage-maintenance/v1";
+
+/// What one required cell must prove: its legacy whole-cell digest, or, for
+/// a maintenance-bearing cell, its component digests and their aggregate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Contract {
+    /// The whole-cell [`coverage_contract`], or
+    /// [`component_contract`] of `components`.
+    pub contract: String,
+    pub components: Option<ComponentDigests>,
+}
+
+fn is_maintenance(companion: &Json) -> bool {
+    companion.as_object().is_some_and(crate::maintenance::is_maintenance_record)
+}
+
+/// `cell` before its maintenance attachments: the same cell without the
+/// companion records that carry `maintenance` (and without `companions` when
+/// none remains). Its [`coverage_contract`] is the ordinary component's
+/// digest, which equals the whole-cell digest a certification wrote before
+/// the attachment existed.
+pub fn ordinary_cell(cell: &Object) -> Object {
+    let mut ordinary = cell.clone();
+    let kept: Vec<Json> = cell.array_of("companions").unwrap_or_default().iter().filter(|entry| !is_maintenance(entry)).cloned().collect();
+    if kept.is_empty() {
+        ordinary.remove("companions");
+    } else {
+        ordinary.insert("companions", Json::Array(kept));
+    }
+    ordinary
+}
+
+/// Whether `cell` runs ordinary work in full: it is neither companion-only
+/// (the governed Cargo gap's cell included) nor narrowed by a test filter.
+fn carries_ordinary(cell: &Object) -> bool {
+    !cell.get("companions_only").is_some_and(truthy) && !cell.get("test_filter").is_some_and(truthy)
+}
+
+/// The maintenance component's digest of `cell`, or `None` when it carries
+/// no maintenance attachment.
+///
+/// SHA-256 of the canonical JSON object
+///
+/// ```text
+/// {"domain": "coverage-maintenance/v1", "package", "environment", "gate",
+///  "attachments": [{"name", "recipe", "cases", "environments",
+///                   "inputs": {"paths", "identity"}}]}   // sorted by name
+/// ```
+///
+/// `recipe` and `cases` are what the attachment executes; `environments` are
+/// the environments its registration names for the gate, so a change of
+/// applicability changes the digest; `inputs.identity` is the framed
+/// LF-normalized content of exactly the attachment's declared `paths` in
+/// `workspace` ([`crate::context::implementation_digest`]), so a changed
+/// script, fixture, runner, or registration changes it too.
 ///
 /// # Errors
 ///
-/// As [`coverage_contract`], or a `KeyError` for a cell whose package holds
-/// no record.
-pub fn required_contracts(selection: &Selection, environment: &str) -> Result<BTreeMap<(String, String), String>> {
-    let records: BTreeMap<&str, &Object> = selection
-        .package_records
-        .iter()
-        .map(|record| Ok((str_field(record, "package")?, record)))
-        .collect::<Result<_>>()?;
+/// A runtime error for an attachment whose registration is unknown or whose
+/// declared input is not a readable file, or a `KeyError` for a member read
+/// here.
+pub fn maintenance_contract(cell: &Object, workspace: &dyn Workspace) -> Result<Option<String>> {
+    let gate = str_field(cell, "gate")?;
+    let mut attachments: Vec<(String, Json)> = Vec::new();
+    for companion in cell.array_of("companions").unwrap_or_default().iter().filter(|entry| is_maintenance(entry)) {
+        let companion = companion.as_object().ok_or_else(|| key_error("name"))?;
+        let name = str_field(companion, "name")?;
+        let attachment = companion.object_of("maintenance").ok_or_else(|| key_error("maintenance"))?;
+        let registered = crate::maintenance::suite(name).and_then(|suite| suite.gate(gate)).ok_or_else(|| {
+            PlanError::Runtime(format!("maintenance attachment '{name}' names no registered {gate} gate"))
+        })?;
+        let mut environments: Vec<&str> = registered.environments.to_vec();
+        environments.sort_unstable();
+        let paths = string_list(attachment, "inputs")?;
+        let mut contents = Vec::with_capacity(paths.len());
+        for path in &paths {
+            let content = workspace.read(path)?.ok_or_else(|| {
+                PlanError::Runtime(format!("maintenance attachment '{name}' binds {path}, which is not a readable file"))
+            })?;
+            contents.push(content);
+        }
+        let files: Vec<(&str, &[u8])> = paths.iter().map(String::as_str).zip(contents.iter().map(Vec::as_slice)).collect();
+        let entry = crate::obj! {
+            "name" => name,
+            "recipe" => field(companion, "recipe")?.clone(),
+            "cases" => strings(sorted_strings(attachment, "cases")?),
+            "environments" => strings(&environments),
+            "inputs" => crate::obj! {
+                "paths" => strings(&paths),
+                "identity" => crate::context::implementation_digest(&files),
+            },
+        };
+        attachments.push((name.to_owned(), Json::Object(entry)));
+    }
+    if attachments.is_empty() {
+        return Ok(None);
+    }
+    attachments.sort_by(|left, right| left.0.cmp(&right.0));
+    let document = crate::obj! {
+        "domain" => MAINTENANCE_COVERAGE_DOMAIN,
+        "package" => field(cell, "package")?.clone(),
+        "environment" => field(cell, "environment")?.clone(),
+        "gate" => gate,
+        "attachments" => Json::Array(attachments.into_iter().map(|(_, entry)| entry).collect()),
+    };
+    Ok(Some(identity(&canonical(&Json::Object(document)))))
+}
+
+/// The component digests `cell` actually runs, or `None` for a cell with no
+/// maintenance attachment, whose coverage stays one whole-cell digest.
+///
+/// `maintenance` is [`maintenance_contract`]; `ordinary` is the
+/// [`coverage_contract`] of [`ordinary_cell`], present only when the cell
+/// [carries ordinary work in full](carries_ordinary): never for the
+/// governed Cargo gap's companion-only cell or a narrowed reader.
+///
+/// # Errors
+///
+/// As [`maintenance_contract`] and [`coverage_contract`].
+pub fn coverage_components(cell: &Object, package: &Object, workspace: &dyn Workspace) -> Result<Option<ComponentDigests>> {
+    let Some(maintenance) = maintenance_contract(cell, workspace)? else {
+        return Ok(None);
+    };
+    let mut components = ComponentDigests::new();
+    components.insert(MAINTENANCE_COMPONENT.to_owned(), maintenance);
+    if carries_ordinary(cell) {
+        components.insert(ORDINARY_COMPONENT.to_owned(), coverage_contract(&ordinary_cell(cell), package)?);
+    }
+    Ok(Some(components))
+}
+
+/// The [`Contract`] of a required (full-scope, pending) cell.
+///
+/// # Errors
+///
+/// As [`coverage_components`].
+pub fn cell_contract(cell: &Object, package: &Object, workspace: &dyn Workspace) -> Result<Contract> {
+    Ok(match coverage_components(cell, package, workspace)? {
+        Some(components) => Contract { contract: component_contract(&components), components: Some(components) },
+        None => Contract { contract: coverage_contract(cell, package)?, components: None },
+    })
+}
+
+fn records_by_name(records: &[Object]) -> Result<BTreeMap<&str, &Object>> {
+    records.iter().map(|record| Ok((str_field(record, "package")?, record))).collect()
+}
+
+/// `{(package, gate): contract}` for every pending cell of `environment`
+/// (`required_contracts`).
+///
+/// # Errors
+///
+/// As [`cell_contract`], or a `KeyError` for a cell whose package holds no
+/// record.
+pub fn required_contracts(
+    selection: &Selection,
+    environment: &str,
+    workspace: &dyn Workspace,
+) -> Result<BTreeMap<(String, String), Contract>> {
+    let records = records_by_name(&selection.package_records)?;
     let mut contracts = BTreeMap::new();
     for cell in &selection.cells {
         if cell.str_of("environment") != Some(environment) || cell.str_of("state") != Some("pending") {
@@ -225,22 +377,130 @@ pub fn required_contracts(selection: &Selection, environment: &str) -> Result<BT
         }
         let package = str_field(cell, "package")?;
         let record = records.get(package).ok_or_else(|| key_error(package))?;
-        contracts.insert((package.to_owned(), str_field(cell, "gate")?.to_owned()), coverage_contract(cell, record)?);
+        contracts.insert((package.to_owned(), str_field(cell, "gate")?.to_owned()), cell_contract(cell, record, workspace)?);
     }
     Ok(contracts)
 }
 
-/// `[{package, gate, contract}]` sorted by `(package, gate)`
-/// (`contract_cells`).
-pub fn contract_cells(contracts: &BTreeMap<(String, String), String>) -> Json {
+fn digests_json(components: &ComponentDigests) -> Object {
+    let mut map = Object::new();
+    for (name, digest) in components {
+        map.insert(name, digest.as_str());
+    }
+    map
+}
+
+/// `[{package, gate, contract, components?}]` sorted by `(package, gate)`
+/// (`contract_cells`); `components` only on a maintenance-bearing cell.
+pub fn contract_cells(contracts: &BTreeMap<(String, String), Contract>) -> Json {
     Json::Array(
         contracts
             .iter()
             .map(|((package, gate), contract)| {
-                Json::Object(crate::obj! { "package" => package.as_str(), "gate" => gate.as_str(), "contract" => contract.as_str() })
+                let mut cell =
+                    crate::obj! { "package" => package.as_str(), "gate" => gate.as_str(), "contract" => contract.contract.as_str() };
+                if let Some(components) = &contract.components {
+                    cell.insert("components", digests_json(components));
+                }
+                Json::Object(cell)
             })
             .collect(),
     )
+}
+
+/// `need`, a required cell, reduced to the components in `parts`: itself
+/// when `parts` names them all; the [`ordinary_cell`] for the ordinary
+/// component alone; or a companion-only cell carrying only its maintenance
+/// attachments, with no target kinds, build, profile, or filter.
+fn component_cell(need: &Object, components: &ComponentDigests, parts: &BTreeSet<String>) -> Result<Object> {
+    if components.keys().all(|name| parts.contains(name)) {
+        return Ok(need.clone());
+    }
+    if parts.contains(ORDINARY_COMPONENT) {
+        let mut cell = ordinary_cell(need);
+        // Generation 10 holds an L1 cell carrying companions back from reuse;
+        // one left without any is reusable as its ordinary cell always was.
+        if str_field(&cell, "gate")? == "L1" && !cell.contains("companions") && cell.contains("reusable") {
+            let reusable = !never_reusable(&cell)?;
+            cell.insert("reusable", reusable);
+        }
+        return Ok(cell);
+    }
+    let mut cell = need.clone();
+    let maintenance: Vec<Json> = need.array_of("companions").unwrap_or_default().iter().filter(|entry| is_maintenance(entry)).cloned().collect();
+    cell.insert("companions", Json::Array(maintenance));
+    cell.insert("companions_only", true);
+    cell.insert("target_kinds", Json::Array(Vec::new()));
+    cell.insert("compile_coverage_from", "");
+    if cell.contains("reusable") {
+        cell.insert("reusable", false);
+    }
+    for name in ["profile", "requires_node", "test_filter", "build", "backends", "dependents"] {
+        cell.remove(name);
+    }
+    Ok(cell)
+}
+
+fn named(parts: &BTreeSet<String>) -> String {
+    parts.iter().map(String::as_str).collect::<Vec<_>>().join(" and ")
+}
+
+/// Fills each coverage anchor row's `component_coverage` from the final
+/// selection: for every required cell with `components`, the components the
+/// planned cell of that key actually runs (`selected`, under their actual
+/// digests, restricted to the required component names) and the components
+/// [`apply_policy_delta`] found proven by the anchor that the cell does not
+/// run (`inherited`). A row with no component-bearing cell gets no member.
+///
+/// # Errors
+///
+/// As [`coverage_components`], or a runtime error for a malformed row.
+pub fn component_coverage(coverage_anchors: &mut [Object], selection: &Selection, workspace: &dyn Workspace) -> Result<()> {
+    let records = records_by_name(&selection.package_records)?;
+    for row in coverage_anchors {
+        let environment = str_field(row, "environment")?.to_owned();
+        let mut earlier: BTreeMap<(String, String), ComponentDigests> = BTreeMap::new();
+        for entry in row.array_of("component_coverage").unwrap_or_default() {
+            let entry = entry.as_object().ok_or_else(|| PlanError::runtime("a component_coverage entry is not an object"))?;
+            let key = (str_field(entry, "package")?.to_owned(), str_field(entry, "gate")?.to_owned());
+            let inherited = digest_map("component_coverage inherited", entry.get("inherited"), false).map_err(PlanError::Runtime)?;
+            earlier.insert(key, inherited);
+        }
+        let mut entries = Vec::new();
+        for required in field(row, "required_cells")?.as_array().unwrap_or_default() {
+            let required = required.as_object().ok_or_else(|| key_error("package"))?;
+            if !required.contains("components") {
+                continue;
+            }
+            let components = digest_map("required_cells components", required.get("components"), true).map_err(PlanError::Runtime)?;
+            let (package, gate) = (str_field(required, "package")?, str_field(required, "gate")?);
+            let planned = selection.cells.iter().find(|cell| {
+                cell.str_of("package") == Some(package)
+                    && cell.str_of("environment") == Some(environment.as_str())
+                    && cell.str_of("gate") == Some(gate)
+            });
+            let mut selected = ComponentDigests::new();
+            if let Some(cell) = planned {
+                let record = records.get(package).ok_or_else(|| key_error(package))?;
+                selected = coverage_components(cell, record, workspace)?.unwrap_or_default();
+                selected.retain(|name, _| components.contains_key(name));
+            }
+            let mut inherited = earlier.remove(&(package.to_owned(), gate.to_owned())).unwrap_or_default();
+            inherited.retain(|name, digest| !selected.contains_key(name) && components.get(name) == Some(digest));
+            entries.push(Json::Object(crate::obj! {
+                "package" => package,
+                "gate" => gate,
+                "selected" => digests_json(&selected),
+                "inherited" => digests_json(&inherited),
+            }));
+        }
+        if entries.is_empty() {
+            row.remove("component_coverage");
+        } else {
+            row.insert("component_coverage", Json::Array(entries));
+        }
+    }
+    Ok(())
 }
 
 /// `{cells, packages, builds}`: the plan the would-be inherited `cells` form
@@ -554,17 +814,31 @@ fn decision_blocked(document: &Json) -> std::result::Result<Blocked, String> {
 ///
 /// `required` is a full-scope selection of the group's environments
 /// evaluated now. A pending cell there is inherited only when the anchor's
-/// certification covered it under the same [`coverage_contract`]; otherwise
-/// it is selected (a legacy anchor, `covered_cells: null`, proves nothing).
+/// certification covered it under the same [`Contract`]; otherwise it is
+/// selected (a legacy anchor, `covered_cells: null`, proves nothing).
 /// A covered cell is still not inherited when `blockers` reports evidence
 /// requiring it to execute: it is selected and listed in `reopened_cells`.
 /// The row keeps the candidate projection narrowed to its final inherited
 /// cells as `inherited_probe`. Every record's gates are then recomputed from
 /// the selection's cells and the records sorted by package.
 ///
+/// A maintenance-bearing cell is decided by component. A component is
+/// proven by the anchor when its covered entry records the same digest, or,
+/// for a legacy whole-cell entry, when that digest is today's ordinary one
+/// ([`proven_components`]). A component the diff selected keeps the diff's
+/// cell and runs (or reuses) under the ordinary rules even when proven. What
+/// neither carries is scheduled: a focused cell for the missing component
+/// when the rest is proven, the whole required cell otherwise, and a
+/// selected cell missing a component is widened to run it as anchor policy
+/// debt (an uncovered ordinary component runs the full gate). The proven
+/// components such a cell does not run are recorded for
+/// [`component_coverage`], and are reopened, like a whole cell, when
+/// evidence blocks them.
+///
 /// # Errors
 ///
-/// A `KeyError` for a member read here, or what `blockers` returns.
+/// A `KeyError` for a member read here, as [`required_contracts`], or what
+/// `blockers` returns.
 pub fn apply_policy_delta(
     selection: &mut Selection,
     chosen: &Selection,
@@ -572,59 +846,135 @@ pub fn apply_policy_delta(
     group: &Group,
     coverage_anchors: &mut Vec<Object>,
     blockers: &mut Blockers<'_>,
+    workspace: &dyn Workspace,
 ) -> Result<()> {
-    let full_records: BTreeMap<&str, &Object> = required
-        .package_records
-        .iter()
-        .map(|record| Ok((str_field(record, "package")?, record)))
-        .collect::<Result<_>>()?;
+    type Key = (String, String);
+    let full_records = records_by_name(&required.package_records)?;
+    let chosen_records = records_by_name(&chosen.package_records)?;
     for name in &group.environments {
         let entry = group.anchors.object_of(name).ok_or_else(|| key_error(name))?;
-        let mut need: BTreeMap<(String, String), &Object> = BTreeMap::new();
+        let mut need: BTreeMap<Key, &Object> = BTreeMap::new();
         for cell in &required.cells {
             if cell.str_of("environment") == Some(name) && cell.str_of("state") == Some("pending") {
                 need.insert((str_field(cell, "package")?.to_owned(), str_field(cell, "gate")?.to_owned()), cell);
             }
         }
-        let contracts = required_contracts(required, name)?;
-        let mut selected = BTreeSet::new();
+        let contracts = required_contracts(required, name, workspace)?;
+        let mut selected: BTreeMap<Key, &Object> = BTreeMap::new();
         for cell in &chosen.cells {
             if cell.str_of("environment") == Some(name) {
-                selected.insert((str_field(cell, "package")?.to_owned(), str_field(cell, "gate")?.to_owned()));
+                selected.insert((str_field(cell, "package")?.to_owned(), str_field(cell, "gate")?.to_owned()), cell);
             }
         }
         let covered = field(entry, "covered_cells")?.as_array();
-        let mut held: BTreeMap<(String, String), &Json> = BTreeMap::new();
+        let mut held: BTreeMap<Key, (&str, Option<ComponentDigests>)> = BTreeMap::new();
         for cell in covered.unwrap_or_default() {
             let cell = cell.as_object().ok_or_else(|| key_error("package"))?;
-            held.insert((str_field(cell, "package")?.to_owned(), str_field(cell, "gate")?.to_owned()), field(cell, "contract")?);
+            let contract = field(cell, "contract")?.as_str().unwrap_or_default();
+            let components = match cell.get("components") {
+                None => None,
+                Some(value) => Some(digest_map("covered_cells components", Some(value), true).map_err(PlanError::Runtime)?),
+            };
+            held.insert((str_field(cell, "package")?.to_owned(), str_field(cell, "gate")?.to_owned()), (contract, components));
         }
-        let proven: BTreeSet<(String, String)> = need
+
+        let mut proven: BTreeSet<Key> = BTreeSet::new();
+        // Component-bearing keys: the proven components the plan's cell will
+        // not run, and the components to schedule (in a new or widened cell).
+        let mut anchored: BTreeMap<Key, ComponentDigests> = BTreeMap::new();
+        let mut schedule: BTreeMap<Key, BTreeSet<String>> = BTreeMap::new();
+        for (key, contract) in &contracts {
+            let Some(components) = &contract.components else {
+                if held.get(key).map(|(digest, _)| *digest) == Some(contract.contract.as_str()) {
+                    proven.insert(key.clone());
+                }
+                continue;
+            };
+            let by_anchor = held
+                .get(key)
+                .map(|(digest, map)| proven_components(digest, map.as_ref(), components))
+                .unwrap_or_default();
+            let carried = match selected.get(key) {
+                Some(cell) => {
+                    let record = chosen_records.get(key.0.as_str()).or_else(|| full_records.get(key.0.as_str()));
+                    let record = record.ok_or_else(|| key_error(&key.0))?;
+                    coverage_components(cell, record, workspace)?.unwrap_or_default()
+                }
+                None => ComponentDigests::new(),
+            };
+            let satisfied: BTreeSet<String> =
+                components.iter().filter(|(part, digest)| carried.get(*part) == Some(*digest)).map(|(part, _)| part.clone()).collect();
+            let inherited: ComponentDigests = components
+                .iter()
+                .filter(|(part, _)| by_anchor.contains(*part) && !carried.contains_key(*part))
+                .map(|(part, digest)| (part.clone(), digest.clone()))
+                .collect();
+            let missing: BTreeSet<String> = components
+                .keys()
+                .filter(|part| !satisfied.contains(*part) && !inherited.contains_key(*part))
+                .cloned()
+                .collect();
+            if missing.is_empty() && !selected.contains_key(key) {
+                proven.insert(key.clone());
+            } else if !missing.is_empty() {
+                let mut parts: BTreeSet<String> = components.keys().filter(|part| !inherited.contains_key(*part)).cloned().collect();
+                parts.extend(carried.keys().filter(|part| components.contains_key(*part)).cloned());
+                schedule.insert(key.clone(), parts);
+            }
+            if !inherited.is_empty() {
+                anchored.insert(key.clone(), inherited);
+            }
+        }
+        // Whole cells: selected nowhere and not proven. A component-bearing
+        // key with nothing proven is one too.
+        let delta: Vec<Key> = need
             .keys()
-            .filter(|key| held.get(*key).and_then(|contract| contract.as_str()) == contracts.get(*key).map(String::as_str))
+            .filter(|key| !proven.contains(*key) && !selected.contains_key(*key) && !anchored.contains_key(*key))
             .cloned()
             .collect();
-        let delta: Vec<(String, String)> =
-            need.keys().filter(|key| !proven.contains(*key) && !selected.contains(*key)).cloned().collect();
-        let candidates: Vec<(String, String)> = proven.iter().filter(|key| !selected.contains(*key)).cloned().collect();
-        let candidate_cells: Vec<Object> = candidates.iter().map(|key| need[key].clone()).collect();
-        let candidate_packages: BTreeSet<&str> = candidates.iter().map(|(package, _)| package.as_str()).collect();
+        // Would-be inherited cells, whole or by component, asked about evidence.
+        let candidates: Vec<Key> = proven.iter().filter(|key| !selected.contains_key(*key)).cloned().collect();
+        let mut candidate_cells: Vec<Object> = candidates.iter().map(|key| need[key].clone()).collect();
+        for (key, parts) in &anchored {
+            if candidates.contains(key) {
+                continue;
+            }
+            let components = contracts[key].components.as_ref().ok_or_else(|| key_error("components"))?;
+            candidate_cells.push(component_cell(need[key], components, &parts.keys().cloned().collect())?);
+        }
+        let candidate_packages: BTreeSet<&str> = candidate_cells.iter().filter_map(|cell| cell.str_of("package")).collect();
         let candidate_records: Vec<Object> = candidate_packages
             .iter()
             .map(|package| full_records.get(package).map(|record| (*record).clone()).ok_or_else(|| key_error(package)))
             .collect::<Result<_>>()?;
         let (blocked, projection) = blockers(&candidate_cells, &candidate_records)?;
-        let reopened: Vec<(String, String)> = candidates
-            .iter()
-            .filter(|(package, gate)| blocked.contains_key(&(package.clone(), name.clone(), gate.clone())))
-            .cloned()
-            .collect();
-        let inherited: Vec<(String, String)> = candidates.iter().filter(|key| !reopened.contains(key)).cloned().collect();
+        let is_blocked = |(package, gate): &Key| blocked.contains_key(&(package.clone(), name.clone(), gate.clone()));
+        let mut reopened: Vec<Key> = candidates.iter().filter(|key| is_blocked(key)).cloned().collect();
+        let inherited: Vec<Key> = candidates.iter().filter(|key| !reopened.contains(key)).cloned().collect();
+        let partly_reopened: Vec<Key> =
+            anchored.keys().filter(|key| !candidates.contains(*key) && is_blocked(key)).cloned().collect();
+        for key in &partly_reopened {
+            anchored.remove(key);
+            reopened.push(key.clone());
+        }
+        reopened.sort();
+        for key in &inherited {
+            if let Some(components) = &contracts[key].components {
+                anchored.insert(key.clone(), components.clone());
+            }
+        }
 
-        let add = |selection: &mut Selection, key: &(String, String), reason: String| -> Result<()> {
-            let mut cell = need[key].clone();
+        let add = |selection: &mut Selection, key: &Key, cell: Object, reason: String| -> Result<()> {
+            let mut cell = cell;
             cell.insert("selection_reason", reason.as_str());
-            selection.cells.push(cell);
+            match selection.cells.iter_mut().find(|existing| {
+                existing.str_of("package") == Some(key.0.as_str())
+                    && existing.str_of("environment") == Some(name.as_str())
+                    && existing.str_of("gate") == Some(key.1.as_str())
+            }) {
+                Some(existing) => *existing = cell,
+                None => selection.cells.push(cell),
+            }
             let package = key.0.as_str();
             if !selection.package_records.iter().any(|record| record.str_of("package") == Some(package)) {
                 let mut record = (*full_records.get(package).ok_or_else(|| key_error(package))?).clone();
@@ -633,13 +983,14 @@ pub fn apply_policy_delta(
             }
             Ok(())
         };
+        let earlier = |key: &Key| selected.get(key).and_then(|cell| cell.str_of("selection_reason")).map(str::to_owned);
         for key @ (package, gate) in &reopened {
             let why = &blocked[&(package.clone(), name.clone(), gate.clone())];
-            add(
-                selection,
-                key,
-                format!("the anchor's certification covers {gate} on {name}, but published evidence shows {why}"),
-            )?;
+            let mut reason = format!("the anchor's certification covers {gate} on {name}, but published evidence shows {why}");
+            if let Some(earlier) = earlier(key) {
+                reason = format!("{earlier}; {reason}");
+            }
+            add(selection, key, need[key].clone(), reason)?;
         }
         for key @ (package, gate) in &delta {
             let reason = if covered.is_none() {
@@ -652,15 +1003,57 @@ pub fn apply_policy_delta(
             } else {
                 format!("current policy requires {gate} on {name}, which the anchor's certification does not cover")
             };
-            add(selection, key, reason)?;
+            add(selection, key, need[key].clone(), reason)?;
         }
-        let pairs = |keys: &[(String, String)]| Json::Array(keys.iter().map(|(package, gate)| package_gate(package, gate)).collect());
+        let mut debt: Vec<Key> = Vec::new();
+        for (key @ (_, gate), parts) in &schedule {
+            if reopened.contains(key) || delta.contains(key) {
+                continue;
+            }
+            let components = contracts[key].components.as_ref().ok_or_else(|| key_error("components"))?;
+            let inherited: BTreeSet<String> = anchored.get(key).map(|parts| parts.keys().cloned().collect()).unwrap_or_default();
+            let missing: BTreeSet<String> = parts.iter().filter(|part| !inherited.contains(*part)).cloned().collect();
+            let reason = match earlier(key) {
+                Some(earlier) => format!(
+                    "{earlier}; the anchor's certification does not cover its {} component, so {gate} on {name} \
+                     also runs it as anchor policy debt",
+                    named(&missing)
+                ),
+                None => format!(
+                    "current policy requires the {} component of {gate} on {name}, which the anchor's \
+                     certification does not cover; its {} component is inherited",
+                    named(&missing),
+                    named(&inherited)
+                ),
+            };
+            add(selection, key, component_cell(need[key], components, parts)?, reason)?;
+            debt.push(key.clone());
+        }
+        let mut policy_delta: Vec<Key> = delta.iter().chain(&debt).cloned().collect();
+        policy_delta.sort();
+        let pairs = |keys: &[Key]| Json::Array(keys.iter().map(|(package, gate)| package_gate(package, gate)).collect());
         let mut row = anchor_row(entry)?;
-        row.insert("policy_delta", pairs(&delta));
+        row.insert("policy_delta", pairs(&policy_delta));
         row.insert("inherited_cells", pairs(&inherited));
         row.insert("reopened_cells", pairs(&reopened));
         row.insert("required_cells", contract_cells(&contracts));
         row.insert("inherited_probe", inherited_probe(&projection, &inherited.iter().cloned().collect())?);
+        if !anchored.is_empty() {
+            // Provisional: `component_coverage` fills `selected` from the
+            // final selection.
+            let entries: Vec<Json> = anchored
+                .iter()
+                .map(|((package, gate), parts)| {
+                    Json::Object(crate::obj! {
+                        "package" => package.as_str(),
+                        "gate" => gate.as_str(),
+                        "selected" => Object::new(),
+                        "inherited" => digests_json(parts),
+                    })
+                })
+                .collect();
+            row.insert("component_coverage", Json::Array(entries));
+        }
         coverage_anchors.push(row);
     }
     let mut owned: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -800,9 +1193,24 @@ pub fn reconcile_selected_dependents(
         match lint {
             Some(position) if selection.cells[position].get("companions_only").is_some_and(truthy) => {
                 let record = &mut selection.package_records[record_index];
+                let carries_guard = selection.cells[position]
+                    .array_of("companions")
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|companion| companion.as_object().and_then(|entry| entry.str_of("name")) == Some(ARCHIVE_GUARD_SUITE));
+                let earlier = str_field(&selection.cells[position], "selection_reason")?.to_owned();
                 compile_guard_owner(record, &mut selection.cells[position], &kinds)?;
-                let guard_reason = selection.guard_reason.as_deref().unwrap_or("None");
-                let reason = archive_guard_lint_reason(guard_reason, name, &owners);
+                let reason = if carries_guard {
+                    let guard_reason = selection.guard_reason.as_deref().unwrap_or("None");
+                    archive_guard_lint_reason(guard_reason, name, &owners)
+                } else {
+                    // A maintenance-only lint cell: Clippy joins its checks.
+                    format!(
+                        "{earlier}; this lint cell also runs Clippy over {name}'s targets, which compiles it against {} \
+                         as an unchanged direct dependent",
+                        owners.join(", ")
+                    )
+                };
                 selection.cells[position].insert("selection_reason", reason.as_str());
                 record.insert("selection_reason", reason);
             }
