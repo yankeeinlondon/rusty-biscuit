@@ -78,18 +78,27 @@ flowchart TD
    the directory you run it from. See [The scope](#the-scope).
 2. **Comparison.** Git is read once and pinned. Each changed source of the
    scope is read from disk (the current side) and from the base commit, and
-   their declarations are compared. This is the same comparison as
+   their declarations are compared. A changed path in a nested package or
+   another checkout is set aside before either side is read. This is the
+   same comparison as
    `hug functions --changed`, described in
    [Changed declarations](./symbol-reports/changed-files.md#changed-declarations).
 3. **Filters.** Your filters decide which changes are reported. They never
    narrow the files searched for dependents.
 4. **Dependent search.** When there is something to search for, every
    eligible source of the scope is read once, and those exact bytes answer
-   every lookup in the report. For Rust, TypeScript, JavaScript and Python
-   a package resolver follows imports, written paths, re-exports and
+   every lookup in the report. A changed source is not read a second time:
+   the search takes the bytes the comparison read, exactly as they are on
+   disk, even when the comparison reported nothing for that file (an edit
+   that was only staged, a comment-only edit, a file your filters leave
+   out, or a file that could not be compared). A file the comparison could
+   not read is listed as [unreadable](#what-is-not-covered-yet) with the same
+   reason, without a second attempt. A package resolver for the declaration's
+   language follows imports, includes, written paths, re-exports and
    written receiver types across files; see [Tiers](#tiers).
 5. **Removed declarations.** When a searched change is a removal, the base
-   package is rebuilt from the pinned base commit and each surviving use is
+   package is rebuilt from the pinned base commit (reusing the base files the
+   comparison already read) and each surviving use is
    looked up there; see [Dangling uses](#dangling-uses-of-a-removed-declaration).
 6. **Depth.** With `--depth N`, proven dependents are followed further,
    up to `N` steps; see [Following dependents further](#following-dependents-further).
@@ -132,8 +141,10 @@ searched for dependents. It is chosen from the directory you run `hug` in:
   manifest (a Cargo `[workspace]` without `[package]`, for example) is
   skipped, and a malformed one stops the run. Other manifests (`go.mod`,
   `pyproject.toml`, `setup.py`, `pom.xml`, `build.gradle`,
-  `build.gradle.kts`, `composer.json`) count by their presence. The package
-  name is the manifest's declared name, else the directory's name.
+  `build.gradle.kts`, `composer.json`, `Package.swift`) count by their
+  presence: a Swift manifest the Swift resolver cannot follow still makes
+  its directory the package, and only limits that resolver's proof. The
+  package name is the manifest's declared name, else the directory's name.
 - **A directory.** With no package on the way up, the scope is the
   directory you ran `hug` in.
 
@@ -144,6 +155,15 @@ and the dependent search:
   the manifests above (a workspace root included);
 - an **independent checkout**: any directory with a `.git` entry, such as a
   submodule or a cloned repository.
+
+A deleted file is placed by the directories the base commit held. There, a
+manifest or `.git` entry marks its directory by its name alone, so its
+contents are never read: `nested/Cargo.toml` excludes a deleted
+`nested/src/lib.rs` even when Git can no longer read that manifest's
+contents. A base directory that Git cannot read stops the run as a Git
+failure (exit 1, nothing on stdout). It is never treated as having no
+nested package, because that would add another package's removals to this
+report.
 
 For example, run from `app/src/` in this checkout:
 
@@ -200,9 +220,37 @@ Some rules that are easy to miss:
   base commit and its base record. An added or modified one is matched on
   its current path and record. `hug blast-radius --kind function src/parse.rs`
   after deleting `src/parse.rs` reports each removed function.
+- **Each side is a test by its own tree's layout.** A Rust file in `tests/`
+  is test code when a `Cargo.toml` above it makes `tests/` an
+  integration-test directory: the base commit's manifests decide that for a
+  removed declaration, today's checkout for an added or modified one. After
+  deleting a committed `Cargo.toml` and `tests/old.rs`, `--tests-only` still
+  reports the removed declarations of `tests/old.rs`; after deleting
+  `tests/old.rs` from a commit with no manifest and adding a `Cargo.toml`,
+  `--exclude-tests` reports them.
 - **Any declaration selector drops file-level entries**, even one that
-  matches nothing. So does `--change`. `--class` keeps a file-level entry
-  only for `--class formatting` on a file whose change is formatting-only.
+  matches nothing. So do `--change` and `--class`: a file-level entry has
+  no classes, so even `--class formatting` omits a comment-only edit outside
+  every declaration. `--include formatting-changes` alone still lists it.
+- **A moved file is recognized before the file filters apply.** A file
+  deleted at one path whose exact bytes reappear at exactly one new path is
+  one `Moved` file-level entry with both paths, and it changes no
+  declaration. A file filter naming either path keeps that entry:
+  `hug blast-radius src/parse.rs` after `git mv src/parse.rs src/parsing.rs`
+  reports the move, not two removed functions. An edited move is a removal
+  and an addition, each kept or dropped by its own path. The new path's
+  bytes are compared after Git's line-ending conversion, so moving a file in
+  a CRLF checkout of LF commits (`core.autocrlf=true`, `text eol=crlf`) is
+  still a move. A moved file with a syntax error is not a move: both paths
+  are reported as errors and the run exits `1`, as for any unanalyzable
+  change.
+- **Moves across the scope's edge are not moves.** Only paths in the scope
+  pair: a current path by today's nested packages and checkouts, a base
+  path by the ones the base commit held. Moving a file out of a nested
+  package into the scope reports its declarations as added; moving one
+  from the scope into a nested package reports them as removed. A file in a
+  nested package is never read, so its syntax errors are not this report's
+  errors and do not change the exit status.
 - **Filters never narrow the search.** `hug blast-radius 'src/parse.rs'`
   reports only the changes in `src/parse.rs`, but its dependents are still
   found anywhere in the scope, in every related language, tests included.
@@ -248,13 +296,15 @@ the source-level binding, not which code runs: a call through an interface
 method is `resolved` to the interface's declaration even though another
 implementation may run.
 
-The package resolvers cover Rust, TypeScript, JavaScript and Python. Each
-one proves a binding only when the language's rules allow exactly one;
-anything it cannot prove stays `name_only` and says why (see
-[Evidence](#evidence)). The forms each one proves, and the forms it reports
-as limited, are listed in
-[Language Support](./references/language-support.md#package-resolution). In
-the other languages a reference from another file is at best `name_only`.
+Every supported language has a package resolver. Each one proves a
+binding only when the language's rules allow exactly one; anything it
+cannot prove stays `name_only` and says why (see [Evidence](#evidence)).
+How much each one proves differs: Rust, TypeScript, JavaScript and Python
+follow the most forms, while a Bash script, for example, proves a function
+only through an earlier `source` of a literal absolute or script-anchored
+path. The forms each language proves, with one proven and one limited
+example, and the forms it reports as limited, are listed in
+[Language Support](./references/language-support.md#package-resolution).
 
 ### Evidence
 
@@ -278,6 +328,14 @@ Two more fields explain a site:
   position. For `use crate::geo::*;` reaching `pub use point::Point;`, the
   route is a `glob` step in the importing file and a `reexport` step in
   `src/geo/mod.rs`.
+- **`field_access`** (field uses only: Rust, Go, C and C++): `read`, `write`
+  (`p.x = 1`, `p.x += 1`, `p->x++`), `initializer` (`Point { x: 1 }`, Go
+  `Point{X: 1}`) or `pattern` (Rust `let Point { x, .. } = p;`). A changed
+  field's `p.x` read and `p.x = 2` write are both `usage` evidence written
+  `p.x`; this field tells them apart. Rust literal and pattern fields are
+  written `Point { x`, a Go literal key `Point{X`. A called C
+  function-pointer field (`o->cb()`) is `call` evidence with no
+  `field_access`.
 - **`limit`** (name-only evidence): why the resolver could not prove the
   site, as a stable code such as `ambiguous_binding` (two glob imports
   bring the name), `unwritten_receiver_type` (`make().x`, whose receiver's
@@ -310,9 +368,13 @@ pub fn later() -> f64 {
 
 `self`/`this` in a method, a parameter or local with a written type, a
 struct literal or a constructor whose declared return type is the type
-itself, and a chain of declared field types (`a.b.x`) are all read. Rust
-field reads and writes, struct-literal fields and struct-pattern fields are
-evidence too. Everything else, such as a call chain or an unannotated
+itself, and a chain of declared field types (`a.b.x`) are all read. Field
+reads and writes, struct-literal fields and (Rust) struct-pattern fields are
+evidence too, in Rust, Go, C and C++: each is a
+[field-use occurrence](references.md#field-uses),
+proven from the written type in the field's own file as in any other (an
+own-file use is `established`), and its evidence carries `field_access`
+(below). Everything else, such as a call chain or an unannotated
 local, stays `name_only`, and a changed method, field or property says so
 in one line.
 
@@ -333,14 +395,20 @@ else:
 | the package resolver proves the reference binds to another declaration, or to nothing in the package | `use other_mod::parse;` naming a different `parse`; `std::fs::read` for a changed `read` |
 | an import in the declaration's own file (it names something elsewhere) | `use other::parse;` in `src/parse.rs` |
 | a call, when the declaration is a module, namespace, interface or trait | `Shape()` for a changed `trait Shape` |
-| an explicit uppercase `Type::` qualifier naming another type | `Other::parse("q")` |
+| an explicit uppercase `Type::` qualifier naming another type, when the package resolver gave no limit for the use | `Other::parse("q")` |
 | a module-path segment that only qualifies a longer path | the `parse` in `demo::parse::parse()` is the module, not the function |
 | in Rust, C and C++, a method-call form for a free function | `p.parse()`, `p->parse()` |
 
-In a language without a package resolver, a lowercase qualifier is a
-module path that may lead to the declaration, so `other::parse("m")` is kept
-as `name_only`; in Rust the resolver follows the path, and a first segment
-that names nothing in the package (another crate, `std`) excludes it. In the
+A lowercase qualifier is a module path that may lead to the declaration,
+so the resolver follows it: in Rust `other::parse("m")` is proven when the
+path reaches the declaration, and a first segment that names nothing in the
+package (another crate, `std`) excludes it; where the resolver cannot
+follow the path, the use is kept as `name_only` with its limit. The same
+holds for an uppercase qualifier: when the resolver reports a limit for
+the use, the qualifier may be an alias it cannot follow (PHP's
+`class_alias`, a C++ `namespace G = geo;`, a C# `G::` alias, a Perl
+`My::Kid->f()` inherited through `@ISA`), so the use is kept as `name_only`
+with that limit instead of being excluded by its spelling. In the
 declaration's own file, a
 reference the scope rules leave unproven counts only when the file's lookup
 lists this declaration among its candidates.
@@ -397,7 +465,24 @@ Removed
 ```
 
 A use in a file the base package did not have is never dangling, and a use
-a replacement now binds is not a dependent at all. The base package is read
+a replacement now binds is not a dependent at all.
+
+"Binds nothing" is a proof only when the resolver saw every source that
+could carry the binding. If a source of the language could not be read
+(for example it is not UTF-8), could not be analyzed, or parsed only with
+recovery (a dependent file with a syntax error, or any file whose import or
+re-export syntax is damaged), the use stays `name_only` with the limit
+`incomplete_sources` instead of being marked dangling. The same holds for
+the base package: a base source that cannot be read leaves the base binding
+unproven, and a base route through a base file that parsed only with
+recovery proves no dangling use (see
+[What is not covered yet](#what-is-not-covered-yet) for which routes that
+is). Deleting the forwarding module as well is still a proof:
+
+```text
+src/entry.ts unreadable   → src/caller.ts#main  name_only (incomplete_sources)
+src/entry.ts deleted      → src/caller.ts#main  resolved, dangling
+``` The base package is read
 only when a removal is searched: no base work runs for `--count`,
 `--no-dependents`, or a selection without removals. JSON marks the
 dependent with `"dangling": true`.
@@ -436,12 +521,11 @@ Each searched declaration reports its known gaps as **limits**:
 
 | Limit | Applies to | Meaning |
 | --- | --- | --- |
-| `cross_file_resolver_unavailable` | declarations in a language without a package resolver (all but Rust, TypeScript, JavaScript and Python) | imports and paths are not resolved, so references from other files are at best `name_only` |
 | `member_access_unresolved` | methods, fields and properties | a use through a value is tied to the member only where the value's type is written; the rest are at best `name_only` |
 | `resolver_config_limited` | declarations whose resolver met unusable package configuration | see `coverage.config_limits`; uses that depend on that configuration are `name_only` |
 
-The listing states the first limit once, under the scope line, and the
-second as one dim line under the member:
+The listing states `member_access_unresolved` as one dim line under the
+member:
 
 ```text
 Modified (body)
@@ -470,13 +554,49 @@ Other boundaries:
   It is listed under `limited_files` in JSON and in the listing:
 
   ```text
-  1 file parsed only with recovery; their references were not searched:
+  1 file parsed only with recovery; its references were not searched:
     - src/broken.rs
   ```
 
 - **An unreadable file** in the scope is listed under `inaccessible`
-  (`… could not be read and were not searched:`). It is not an error, and
-  the run still exits `0`.
+  (`… could not be read and was not searched:`). It is not an error, and
+  the run still exits `0`. Because it might declare or forward any name,
+  no use in another file of its language is proven while it is
+  unreadable: such uses are `name_only` with the limit
+  `incomplete_sources`, and none is marked dangling. Uses within a
+  declaration's own file are still `established`.
+- **A file whose import or re-export syntax parsed only with recovery** is
+  listed under `limited_files` too, even when it does not mention the
+  changed name. It may hide the route a use takes, so while it is damaged
+  no use of its language is proven dangling, or excluded as binding
+  nothing. It may also hide a competing binding: a recovered forwarder
+  that re-exports `gone` validly and then breaks off in a second
+  `export { gone } from` proves neither route. So a use is `name_only`
+  with `incomplete_sources` when the route that found its declaration
+  passes through a recovered file: the using file, a forwarding hop, or
+  the declaration's own file. That holds for calls, usages, `extends` and
+  `implements`, field uses, the base package's routes (no dangling proof)
+  and `hug refs --callees` targets alike.
+
+  In TypeScript, JavaScript, Python and Rust a route names each module it
+  passed through, so damage in a file the route never reaches leaves the
+  use proven. Three kinds of route do not name everything they depend on
+  and count as passing through every recovered file of the language: a
+  glob or wildcard import or re-export, a route that records no hop (a
+  Rust field or method found from a receiver's written type, such as
+  `p.x` or `p.norm()`), and a Rust associated item (an `impl` block in any
+  file may add a competing one). In every other
+  language a binding is decided by a package, namespace, include or
+  source set the route does not list, so any recovered file of the
+  language withholds every proof in another file:
+
+  ```text
+  src/entry.ts: export { gone } from './api';  export { gone } from
+                              → src/use.ts#run  name_only (incomplete_sources)
+  src/other.ts: import { a, from './x';
+                              → src/use.ts#run  resolved (route never reaches other.ts)
+  geo/more.go:  const ( Add =  → geo/twice.go#geo.Twice  name_only (incomplete_sources)
+  ```
 
 ## Output
 
@@ -520,7 +640,7 @@ at the top of this page; `record` holds the full
 ```json
 {
   "report_schema_version": 1,
-  "schema_version": { "major": 5, "minor": 2 },
+  "schema_version": { "major": 5, "minor": 3 },
   "root_dir": "/home/me/demo",
   "base": { "requested": "head", "selected_ref": "HEAD",
             "commit_id": "4def73f2c1…", "merge_base": false },
@@ -606,7 +726,10 @@ at the top of this page; `record` holds the full
 ### JSON Lines and count
 
 `--jsonl` writes one self-contained object per change: the two versions,
-`root_dir`, `base`, `scope`, and the change under `change`. An empty
+`root_dir`, `base`, `scope`, the package `coverage` (the same object as
+in `--json`, repeated on every line so a line read alone still names the
+configuration and files that limited its dependents), and the change
+under `change`. An empty
 comparison writes nothing, and file errors go to stderr.
 
 `--count` prints the number of entries, symbol and file-level together,
@@ -651,10 +774,30 @@ The search reads the persistent database (`~/.tree-hugger.db`, or the path
 in `TREE_HUGGER_DB`). Each stored analysis keeps an index of the names its
 file uses and imports. Those indexes, looked up for the exact bytes the
 report captured, tell which files can mention a changed name, and only
-those files are decoded. A file the database cannot answer for is analyzed,
-which fills its indexes for the next run. With `--no-cache`, every file is
+those files are decoded. A JavaScript or TypeScript file that calls
+`require`, or writes a dynamic `import(`, is also decoded when its text
+spells a changed name, because a local destructured from a loaded module
+(`const { read: parse } = require("./api")`) is neither an import nor a use
+of `read`. A file the database cannot answer for is analyzed,
+which fills its indexes for the next run. An index that was damaged while
+its analysis stayed sound is rebuilt from the stored analysis the first time
+it is served, so the next run can rely on it again. With `--no-cache`, every file is
 analyzed and judged by the same rule, so the report is identical. See
 [The Persistent Symbol Cache](./cache-design.md).
+
+A database that cannot be used (corrupt, of another application or an
+unknown layout, or locked past a short timeout) does not change the report:
+every file is analyzed in memory, as with `--no-cache`, and stdout and the
+exit status are the same. With `--verbose`, one line on stderr says why, in
+every output mode:
+
+```text
+$ TREE_HUGGER_DB=broken.db hug --verbose blast-radius --count
+cache: uncached fallback: corrupt database: file is not a database
+1
+```
+
+Without `--verbose` nothing is printed.
 
 ## From Rust
 

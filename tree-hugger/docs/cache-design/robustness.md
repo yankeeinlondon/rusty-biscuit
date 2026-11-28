@@ -94,7 +94,8 @@ writer produces, or the analysis is `Malformed` (`coverage: …`):
 - kinds either "every kind" or a non-empty list in strictly ascending order
   (an empty list is never read as "every kind");
 - capabilities in strictly ascending order and closed under their
-  prerequisites (so `declarations` is always present);
+  prerequisites (so `declarations` is always present), holding
+  `documentation` and `imports`, which every analysis computes;
 - a diagnostics fingerprint exactly when `diagnostics` is among the
   capabilities.
 
@@ -107,12 +108,13 @@ A query reads the section rows of the analysis's current
 [generation](./entry-format.md#generations) only. Each row that is read
 must:
 
-- carry the current section wire version (`1`), or the analysis is
+- carry the current section wire version (`3`), or the analysis is
   `Mismatched("section wire version")`: a section written by another format
   is never decoded, served or widened;
-- be a section the coverage implies (`Inconsistent`): an Occurrences row
-  without the `occurrences` capability, a Diagnostics row without
-  `diagnostics`, or a Comparison row without `comparison`;
+- be a section the coverage implies (`Inconsistent`): a Metrics row
+  without the `metrics` capability, an Occurrences row without
+  `occurrences`, a Diagnostics row without `diagnostics`, or a Comparison row
+  without `comparison`;
 - have an intact frame (`Malformed`): the BLAKE3 checksum matches the
   compressed bytes, the recorded length is at most 512 MiB, the decompressed
   bytes have exactly that length, and the value consumes every byte;
@@ -120,6 +122,11 @@ must:
   holds no local record and a Locals section only locals, a stored map
   repeats no key, a stored number is finite, and a record's qualified name is
   not empty;
+- for a Docs or Metrics section, hold one entry per item record and one per
+  local record, each list written for those records (`Inconsistent`): every
+  list carries a digest of its records' kinds, qualified names and ordinals,
+  which must match the records it is applied to, and a Docs entry holds one
+  documentation slot per parameter, field or variant of its record;
 - for a Comparison section, carry the current comparison revision, keep
   every range ordered with each name span inside its declaration, and give
   each declaration an earlier `parent` (`Malformed`); keep every range inside
@@ -154,10 +161,11 @@ The records must agree with the coverage, or the analysis is
 `Inconsistent`:
 
 - a record of a kind the analysis does not cover;
-- a `metrics` facet, or a `true` `is_test` or `is_deprecated`, in an
-  analysis that does not cover `metrics` or `flags`: without the capability
-  those fields mean "not computed", so no writer stores such a value;
-- a record without a `metrics` facet in an analysis that covers `metrics`;
+- a `true` `is_test` or `is_deprecated` in an analysis that does not cover
+  `flags`: without the capability those fields mean "not computed", so no
+  writer stores such a value. Metrics live in their own section, which exists
+  exactly when the analysis covers `metrics` and holds one entry, never
+  empty, per record;
 - a re-export report without the `reexports` capability, the capability
   without a report, or an import's `reexported` marker set without it;
 - diagnostics whose stored fingerprint disagrees with the coverage's.
@@ -168,8 +176,10 @@ record says `"is_deprecated": true` is recomputed, and the output says
 
 ## Imports and the import inventory
 
-Imports are checked before any capability is served, whether or not the
-query reads references:
+Imports are checked whenever a query reads them: a query that requires
+`imports` (and so every re-export, occurrence or reference query). A
+declaration listing does not read the Imports section, so damage there is
+found by the next query that does:
 
 - the C, C++, Lua, Perl, Bash and Zsh import queries have no captures, so
   any stored import in those languages is refused;
@@ -235,6 +245,14 @@ the records. Each of these is `Inconsistent`:
 - an occurrence whose written path and `path_start_byte` disagree, in every
   language and whether or not the target's record is stored: one is absent
   and the other is not, or the start is not where the path starts;
+- a `field_use` outside Rust, Go, C and C++, on a `Call`, `Scoped` or import-bound
+  occurrence, or whose `receiver` is not the source text at its
+  `receiver_span`, which must end before the field's name; a read or write
+  without a written path that starts at the receiver (`p.x`), or an
+  initializer or pattern field with one; a field use whose stored
+  candidate is not a field, or, in Go, C and C++ (which resolve by name),
+  whose candidates are not exactly the file's member fields of its name. Swapping a read for a write (both write
+  `p.x`) is not detected;
 - an occurrence whose owner and owner span are not one of the coverage
   regions, or not the innermost region around it (regions are syntax
   nodes, so they nest, and a reference belongs to the nearest one);
@@ -262,7 +280,9 @@ the records. Each of these is `Inconsistent`:
   else in the source: such an occurrence is bound to an import or to a
   binding no record reports (a `for` or `catch` variable, a pattern, a
   named function expression's own name), and each of those writes the name
-  at a place that is neither a record's name nor an occurrence;
+  at a place that is neither a record's name nor a value occurrence (a
+  shorthand pattern field, `let Point { x } = p;`, binds `x` at its field
+  use);
 - a repeated coverage region (same owner and span, or one owner twice);
   a region owned by a stored record that is not a function, method or
   constructor; a stored callable whose own region does not match its
@@ -272,7 +292,9 @@ the records. Each of these is `Inconsistent`:
   `body_span` (it need not equal the declaration span: a C or C++ record
   keeps only its declarator, while its region is the whole definition), so a
   region shrunk to the callable's name is refused;
-- occurrences out of their canonical order or repeated; coverage out of
+- occurrences out of their canonical order or repeated (one token holds at
+  most a value occurrence and then a field use: a shorthand initializer
+  `Point { x }`); coverage out of
   order; reasons that are not ascending and distinct, or present on a
   `Complete` region or missing from a `Limited` one;
 - `NameOnly` candidates out of declaration order (each stored candidate
@@ -312,11 +334,57 @@ and the absent target ID, and dependency summaries must equal the selected
 imports in first-occurrence order. A separate import with the same alias
 cannot stand in for the selected one.
 
+## Damaged name indexes
+
+The name indexes (see
+[Name indexes](./entry-format.md#name-indexes)) are derived from the
+sections, so a damaged index never makes its analysis unusable. What
+matters is that it is noticed and rebuilt, rather than skipped on every
+run. Each time an analysis is read, the marker of every index its coverage
+implies is checked (the use-name index exists only when occurrences are
+stored). The marker is not trusted when it:
+
+| State | Example |
+|---|---|
+| is missing | the `projection` row was deleted |
+| was deleted by a row edit | a row was inserted into, changed in or deleted from `import_name`; the trigger removed the marker |
+| is of another revision | a database written before the index layout last changed |
+| names another generation | the marker was left from an earlier analysis of the same key |
+| counts other rows | the marker's row count disagrees with the rows present |
+
+When an analysis with an untrusted index is served as a hit, the result is
+served first and is exactly what it would have been. Then:
+
+1. Every section the coverage implies is read and checked again, at the same
+   generation, and the untrusted indexes are computed from them.
+2. One write replaces each untrusted index's rows and its marker together,
+   and only if the analysis is still at that generation. If another run
+   replaced the analysis in between, its own write already holds fresh
+   indexes, and nothing is changed.
+3. If one of those sections is itself damaged, the file is analyzed once for
+   the stored coverage and the whole analysis is replaced, as for any
+   refused analysis.
+
+```mermaid
+flowchart LR
+    H[hit served] --> M{every implied<br/>index marker trusted?}
+    M -- yes --> D[done]
+    M -- no --> R{all implied sections<br/>read and verified?}
+    R -- yes --> W["rewrite those indexes and markers,<br/>if the generation is unchanged"]
+    R -- no --> A[analyze once, replace the analysis]
+```
+
+The run that finds the damage still answers lookups through its fallback:
+an index it could not trust is unknown, so the file is analyzed rather than
+excluded. The next run trusts the rebuilt index. An index with no rows and
+a marker counting none is complete and empty; it is never rebuilt.
+
 ## What the checks cannot see
 
 The checks are consistency checks, not authentication. Without parsing they
 cannot see an occurrence or an anonymous region removed while nothing derived
-from it remains (a call with no in-file target), a `Scoped` occurrence
+from it remains (a call with no in-file target, a field use), a `field_use`
+removed from its occurrence, a `Scoped` occurrence
 without an ID whose name is written elsewhere for an unrelated reason, or the
 order of candidates whose records the analysis omits. An edit that changes
 every copy of one fact together (a written path and its `path_start_byte`,
@@ -367,10 +435,12 @@ never IDs.
 | Damaged sections and coverage are misses and are replaced; missing, unimplied and contradicting sections report different reasons | `a_damaged_section_or_coverage_is_a_miss_and_is_replaced`, `missing_unimplied_and_contradicting_sections_report_different_reasons` |
 | Kind lists, flags and metrics are served only in canonical form and under their capabilities | `covered_kind_lists_are_served_only_in_canonical_form`, `flags_and_metrics_are_served_only_under_their_capabilities` |
 | Concurrent writers leave a readable analysis whose coverage matches | `concurrent_writers_leave_a_readable_entry_whose_coverage_matches` |
-| Reference evidence checks | `stored_evidence_is_checked_against_what_the_entry_retains`, `stored_evidence_geometry_paths_and_order_are_checked`, `an_occurrence_without_a_stored_path_start_is_refused`, `a_deleted_written_path_is_recomputed_in_complete_narrowed_and_projected_results` |
+| Reference evidence checks | `stored_evidence_is_checked_against_what_the_entry_retains`, `stored_evidence_geometry_paths_and_order_are_checked`, `an_occurrence_without_a_stored_path_start_is_refused`, `a_deleted_written_path_is_recomputed_in_complete_narrowed_and_projected_results`, `stored_field_uses_round_trip_and_are_checked_against_the_source` |
 | Imports and the inventory witness, in every import-producing language | `lib/tests/l1/symbols_cache_imports.rs`, `lib/tests/l1/symbols_cache_lexical.rs` |
 | Predicates and prefixes never reach the stored analysis | `lib/tests/l1/symbols_query_filters.rs` `predicates_and_prefixes_never_reach_the_cache_entry` |
 | Every spelling of a file reads one identity and one analysis | `lib/tests/l1/file_identity.rs` |
+| A missing, row-edited, old-revision, other-generation or miscounted marker of each of the five name indexes: the warm blast radius equals the uncached one, the index is rebuilt from the stored sections without parsing, and the next run rebuilds nothing and excludes candidates by name; computed-empty indexes are trusted; damaged sections behind an untrusted index cause one reanalysis | `lib/tests/l1/cache_index_repair.rs` |
+| A repair rebuilds only the untrusted indexes, and only at the generation it read | `lib/src/cache/store/tests.rs` `a_repair_rebuilds_the_untrusted_projections_of_the_read_generation_only` |
 | Foreign, unknown-layout and corrupt files refused untouched; reads of the current generation only; merge outcomes; intact name indexes; batches; the busy timeout; `clear` and the read-only probe | `lib/src/cache/store/tests.rs` |
 | The CLI over a real database: lookups, damaged data, upgrades, package boundaries | `cli/tests/symbols/cache_*.rs` |
 

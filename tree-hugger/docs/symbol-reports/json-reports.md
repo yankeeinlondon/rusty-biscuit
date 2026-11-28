@@ -29,7 +29,7 @@ fields themselves are defined in
       "file": "src/shapes.rs",
       "language": "Rust",
       "completed_passes": ["Parse"],
-      "completed_capabilities": ["declarations", "flags"],
+      "completed_capabilities": ["declarations", "flags", "documentation"],
       "symbols": [
         {
           "schema_version": { "major": 5, "minor": 1 },
@@ -162,7 +162,7 @@ One line per selected declaration, each a complete envelope, so a saved or
 piped line is usable without the rest of the output:
 
 ```json
-{"report_schema_version":1,"schema_version":{"major":5,"minor":1},"file":"src/shapes.rs","language":"Rust","completed_passes":["Parse"],"completed_capabilities":["declarations","flags"],"record":{…}}
+{"report_schema_version":1,"schema_version":{"major":5,"minor":1},"file":"src/shapes.rs","language":"Rust","completed_passes":["Parse"],"completed_capabilities":["declarations","flags","documentation"],"record":{…}}
 ```
 
 - `report_schema_version` and `schema_version` mean what they mean in the

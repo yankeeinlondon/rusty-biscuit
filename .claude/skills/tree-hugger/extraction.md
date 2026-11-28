@@ -247,7 +247,8 @@ pins both.
   `symbols_flags::doc_tag_readers_follow_fence_boundaries` (`FENCE_MATRIX`) is
   the row table to extend).
   `is_deprecated`/`has_test_attribute`/`is_in_rust_cfg_test` (in `records_from`)
-  and `is_test_file` (only in `finish`, never in a stored record) implement the
+  and `is_test_file` (decided once in the `SourceFile` constructors from the
+  source's own tree, applied only in `finish`, never in a stored record) implement the
   spec tables exactly (no prefix or substring matches; `cfg(any(test,…))` is not
   test). `parameters` = own list (all curried Scala lists) minus Rust `self`
   (`declared_parameters` returns `None` when no list exists and names a

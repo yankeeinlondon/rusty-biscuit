@@ -48,7 +48,7 @@ describe implementation. When they disagree, the code wins and both get fixed.
 | Command | Purpose |
 |---------|---------|
 | `functions`, `types`, `symbols`, `classes` | Declaration reports (`classes` splits static/instance members) |
-| `refs <symbol>` / `refs --id <id>` | References to one declaration: its own file, plus uses the package resolvers prove from the package's other files (`--callers` / `--callees`) |
+| `refs <symbol>` / `refs --id <id>` | References to one declaration: its own file, plus uses the package resolvers prove from the package's other files and in its own file (field uses, typed method calls) (`--callers` / `--callees`) |
 | `blast-radius [FILTER...]` | Changed declarations of the invocation's package against `--base` (default `head`), with dependents (`established`/`resolved`/`name_only`, `dangling` for removals) to `--depth N`; `--change`, `--class`, `--include`, `--no-dependents`, `--jsonl`, `--count` |
 | `imports` | Imported symbols |
 | `lint` | Lint and syntax diagnostics (`--deny`/`--warn`/`--allow <rule>`, `--strict`, `--experimental-semantics`) |

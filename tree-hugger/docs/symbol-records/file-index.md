@@ -21,7 +21,7 @@ export function run() { return p.join("a"); }
 
 ```json
 {
-  "schema_version": { "major": 5, "minor": 2 },
+  "schema_version": { "major": 5, "minor": 3 },
   "file": "m.ts",
   "language": "TypeScript",
   "file_hash": "…",
@@ -137,25 +137,34 @@ resolution. Asking for a capability adds its prerequisites:
 |---|---|---|
 | `Declarations` (always) | — | the parse pass |
 | `Containment` | Declarations | `relations.parent`, `container` and `members` only; no reference analysis |
-| `References` | Containment | the bind pass (the edges; the occurrences are resolved and then dropped) |
+| `References` | Containment, Imports | the bind pass (the edges; the occurrences are resolved and then dropped) |
 | `Occurrences` | References | `occurrences` and `reference_coverage` kept in the index, over the whole file |
 | `Semantics` | Occurrences | the semantic pass |
-| `StructuredDocs` | Declarations | the docs pass |
+| `StructuredDocs` | Documentation | the docs pass |
 | `Diagnostics` | Reexports | the diagnostics pass |
 | `Flags` | Declarations | `visibility.is_test` and `is_deprecated`, read while records are built (no extra pass) |
 | `Metrics` | Declarations | the `metrics` facet, read while records are built (no extra pass) |
-| `Reexports` | Declarations | `reexports` and the imports' `reexported` markers, over the whole file; no reference captures |
+| `Reexports` | Imports | `reexports` and the imports' `reexported` markers, over the whole file; no reference captures |
 | `Comparison` | Declarations | `comparison`: the file's comparison facts, over the whole file; never serialized |
+| `Documentation` | Declarations | each record's `docs` and the doc comments of its parameters, fields and variants, read while records are built (no extra pass) |
+| `Imports` | Declarations | the index's `imports` and `exports`, read from the parse (no extra pass) |
+
+Without `Documentation` a record's `docs` is empty and its parameters,
+fields and variants carry no `doc`; without `Imports` the `imports` and
+`exports` lists are empty. Both are computed by every analysis and stored,
+so asking for them later never parses the file again; they are left out of a
+result that did not ask for them so that a cached declaration listing need
+not read them.
 
 In JSON, capabilities are written in lowercase (`"declarations"`,
-`"flags"`). `hug --json` lists the ones it computed in
+`"flags"`, `"documentation"`). `hug --json` lists the ones it computed in
 `completed_capabilities`, so an empty facet can be told apart from one that
 was never computed:
 
 ```json
 { "file": "shapes.rs", "language": "Rust",
   "completed_passes": ["Parse"],
-  "completed_capabilities": ["declarations", "containment", "flags"],
+  "completed_capabilities": ["declarations", "flags", "documentation"],
   "symbols": [ … ] }
 ```
 
@@ -276,15 +285,14 @@ cache-key input. The prefix rules for each language are in
 
 A result can answer a narrower query without parsing again:
 `result.narrowed(&narrower)` returns exactly what `narrower` computes over
-the same source *now*, or `None` when the result lacks one of its kinds or
-capabilities. Facts read from the source are reused. The file-wide test rules
-and the name prefix, which read the filesystem, are decided again, so a
-`Cargo.toml` added or removed since the result was made is honored. A `None`
-means "analyze again"; `hug --prelude` uses `narrowed` to reuse the prelude's
-analyses in the scan.
+the same `SourceFile`, or `None` when the result lacks one of its kinds or
+capabilities. Facts read from the source, and the file-wide test
+classification captured when the source was read
+(`SourceFile::is_test_file`), are reused; the name prefix is decided again.
+A `Cargo.toml` added or removed since then is seen only by reading the file
+again. A `None` means "analyze again"; `hug --prelude` uses `narrowed` to
+reuse the prelude's analyses in the scan.
 
 A filtered result narrows only to a query with the same predicates and the
-same prefix and, when a test predicate filtered it, only while the file-wide
-test decision it was filtered under still holds (a record the predicate
-dropped could match now). An unfiltered result narrows to any covered query
-and is re-prefixed for it.
+same prefix. An unfiltered result narrows to any covered query and is
+re-prefixed for it.

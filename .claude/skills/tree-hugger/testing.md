@@ -92,7 +92,10 @@ The behavior these tests pin is in
   hand-built SQL against the layout: `read_entry`/`write_entry` (one flat
   JSON value of the only analysis: `covered_kinds`, `completed_capabilities`,
   `diagnostics_fingerprint`, `records` in analysis order with locals at their
-  slots, `imports`/`exports`/`reexports`/`import_inventory`, and
+  slots, each carrying its `docs`, the `doc` of its `kind_data` slots and
+  its `metrics` from the Docs and Metrics sections (written back, with
+  fresh identity digests, by `write_entry`),
+  `imports`/`exports`/`reexports`/`import_inventory`, and
   `occurrences`/`reference_coverage`, `diagnostics` or `comparison` only when
   that section exists), `read_entry_at`/`write_entry_at` for several analyses,
   `read_analysis`/`write_analysis` per section, and
@@ -113,8 +116,9 @@ The behavior these tests pin is in
   revision computes (build it from the public `FingerprintInputs`, changing
   only the implementation version, after asserting the same formula
   reproduces `SymbolCache::key` for the current revision) and checks it is
-  never served. Revision 56 (locals of an exported callable no longer
-  exported) is the current value.
+  never served (`OldKey::ComputedSchema` when the revision also wrote
+  another schema). Revision 61 (documentation and metrics in their own
+  sections) is the current value.
 - **Store-level behavior** (identity refusals leave files byte-identical,
   generations, merge outcomes, projection markers, batches, busy timeout,
   `clear`/`probe`, collection with an injected clock) is unit-tested in
@@ -212,7 +216,25 @@ thresholds after splitting those audits. Declaration-fact groups now isolate
 primary matrix languages and bound shared owner/path groups by language to 20 sources.
 Changed-path ownership tests schedule each command independently, and file-type
 replacement tests schedule each direction/command pair, preserving all output,
-cache, selector, and Git-state checks. Rust/C# ownership-boundary fixtures reuse
+cache, selector, and Git-state checks. Ownership is decided before the output
+mode, so each fixture walks every report mode for its first selector
+(`assert_rejected`) and checks its other selectors with one `--json` run
+(`assert_rejected_once`). `changed::index_corruption` checks each damaged
+index prefix in-process through `ChangedCheckout::preflight` for both bases
+plus one `hug` run, and walks the command, base and mode matrix once per
+command and checkout kind at `MATRIX_LENGTH`.
+
+On Windows the cache's SQLite file work dominates stored-data tests
+(`TMPDIR` on a disk-backed filesystem reproduces it on Linux; `/tmp` is
+often tmpfs and hides it). `cache::testing::write_analysis` writes in one
+transaction for that reason. `symbols_cache_lexical` runs at most
+`GROUP_SIZE` corpus cases per test (`lexical_inventory_groups_cover_every_case`
+guards the stamped groups), and `symbols_cache_imports` stamps one
+statement-boundary test per single-producer case, guarded by
+`stored_imports_statement_boundaries_cover_every_single_producer_case`. The
+CLI `refs` cold/warm provenance rows, `reports` filter and deferred-kind
+selections, and `grouping_reports` `--stats` conflicts per command are
+stamped the same way, each with a guard over its table. Rust/C# ownership-boundary fixtures reuse
 one filler name while retaining all 65,536/65,537 positions; only `ReviewBase`
 participates in their binding assertions.
 

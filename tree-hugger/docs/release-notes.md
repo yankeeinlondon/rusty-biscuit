@@ -4,6 +4,230 @@ Changes to Tree Hugger that alter what it reports or how its output looks,
 newest first. Each note shows the change with a before/after example where
 the output changed; the linked pages describe the current behavior.
 
+## Package resolution in every language
+
+- **`hug refs` lists every use its package resolver proves in the
+  declaration's own file.** Only field uses were listed there before; a
+  method called through a typed receiver, a type or function the
+  file-local lookup left name-only (a Python base `class B(A)`, a
+  qualified `A.norm(self)`, a Java `new C<String>()`), and the other uses
+  `hug blast-radius` already counted as `established` stayed name-only
+  suggestions, so `--callers` showed no proven caller while `--callees`
+  named the target. Each is now one `resolved` row, in place of its
+  suggestion, in JSON and text; a site already established is not
+  repeated. With `src/lib.rs` holding `struct P`, `P::norm` and
+  `fn run(p: P) -> u32 { p.norm() }`:
+
+  ```text
+  hug refs 'src/lib.rs#P::norm' --callers 'src/**'
+  before: Name-only suggestions (same name, not proven to refer to this declaration)
+            src/lib.rs#run 7:1
+              - Call p.norm 8:7 — NameOnly, candidates: src/lib.rs#P::norm
+  after:  Resolved (proven by package resolution)
+            src/lib.rs#run 7:1
+              - Call p.norm 8:7
+  ```
+
+  A Rust `impl Tr for Q` written apart from `struct Q` no longer adds
+  `Usage Tr` rows at the names `Q` and `t`; the written `Tr` is the row.
+  The JSON shape is unchanged (the refs report stays at version 2).
+  See [`hug refs`](./references/hug-refs.md#what-is-listed).
+
+- **Locals taken from a literal `require` are followed.** A call through
+  `const { read } = require("./api")`, the renamed `const { read: parse } =
+  …`, or `const parse = require("./api").read` (also `["read"]`) is now a
+  `resolved` dependent of the `read` that `api.js` exports, in JavaScript
+  and TypeScript, with and without the cache; `hug refs` lists it and
+  `hug refs --callees` gives its target. A default value or nested pattern
+  in the destructuring, a reassigned `let`/`var`, or a shadowed `require`
+  keeps the use `name_only` with its reason. With `use.js` calling
+  `parse()` after `const { read: parse } = require("./api")`:
+
+  ```text
+  before: (no dependent)
+  after:  resolved
+            - use.js#run 3:1 — Call parse 4:10
+  ```
+
+- **Documentation and imports are capabilities of their own.** A JSON
+  report now lists `documentation` among `completed_capabilities`, and
+  `hug refs --json` also lists `imports`, because those reports print doc
+  comments and resolve through imports:
+
+  ```text
+  hug --json functions
+  before: "completed_capabilities": ["declarations", "flags"]
+  after:  "completed_capabilities": ["declarations", "flags", "documentation"]
+  ```
+
+  The cache stores documentation and metrics in sections of their own, so a
+  warm `hug functions --count` decodes the item records alone, and damage to
+  the documentation, metrics or imports of a stored analysis no longer stops
+  a listing that does not show them from being served. In the library, a
+  query that does not ask for `Capability::Documentation` returns records
+  with empty `docs`, and one that does not ask for `Capability::Imports`
+  returns empty `imports` and `exports`. See
+  [Which sections a query reads](./cache-design/lookup.md#which-sections-a-query-reads).
+
+- **Rust field uses are occurrences (schema 5.3).** A field read or write
+  (`p.x`, `p.x = 2`), a struct-literal field (`Point { x: 1 }`) and a
+  struct-pattern field (`let Point { x, .. } = p;`) are each an occurrence
+  of the field's name with the new `field_use` (`access` and the
+  `receiver` as written), so `hug --json-full` lists them and the cache
+  serves them warm. A shorthand `Point { x }` is two occurrences at one
+  span: the read of the local `x`, then the field use. `hug refs` of a
+  field now lists the uses in its own file that the package resolver proves
+  from the written type, under the renamed `Resolved` heading:
+
+  ```text
+  hug refs 'src/lib.rs#Point::x' 'src/**'
+  before: (no references)
+  after:  Resolved (proven by package resolution)
+            src/lib.rs#write 7:1
+              - Usage p.x 8:7
+  ```
+
+  The heading was `Resolved (proven from other files of the package)`, and
+  the boundary line now says the own file is read "by file-local lookup and
+  written types". A field's `hug refs` resolved rows and `hug blast-radius`
+  evidence carry `field_access` (`Read`/`Write`/`Initializer`/`Pattern` in
+  `hug refs`, `read`/`write`/`initializer`/`pattern` in `blast-radius`),
+  so a read and a write of `p.x` are told apart. See
+  [Field uses](./references.md#field-uses).
+
+- **Go, C and C++ field uses are occurrences too.** A Go selector field
+  (`p.X`, `p.X = 1`, `p.X++`) and composite literal key (`Point{X: 1}`), and
+  a C or C++ field access (`p.x`, `p->x = 1`, `(*p).x`, `c->origin.x`), is
+  an occurrence with a `field_use`, so `hug --json-full` and the warm cache
+  list them, and `hug refs` of a field lists the proven ones in the field's
+  own file:
+
+  ```text
+  hug refs x point.h
+  before: Resolved (proven by package resolution)
+            use.c#far 2:5
+              - Usage p.x 2:36
+  after:  Resolved (proven by package resolution)
+            point.h#set 4:20
+              - Usage p->x 4:46
+            use.c#far 2:5
+              - Usage p.x 2:36
+  ```
+
+  A Go key under a named type (`Point{X: 1}`) stays a value read as well;
+  package resolution keeps the one the literal's type proves, and
+  `hug blast-radius` now writes a Go literal key with its type
+  (`Usage Point{X` instead of `Usage X`). A package-qualified value
+  (`geo.Max`) is an ordinary occurrence, and a called function-pointer field
+  (`o->cb()`) stays a call. See [Field uses](./references.md#field-uses).
+
+- **`hug refs` shows what limited its package search, in every
+  direction.** `--callees` used to report empty package coverage: an
+  unusable `compilerOptions.paths` left an alias call unproven with no
+  reason, and an unreadable source reached `errors` but not
+  `coverage.inaccessible`. Every direction now fills `coverage`, and the
+  text report lists parse-limited files, located configuration limits and
+  unreadable files after its rows, as `hug blast-radius` does:
+
+  ```text
+  hug refs caller --callees 'src/**'      # tsconfig.json: "paths": null
+  before: - Call serve 2:35 — Scoped to an import (outside this file, no ID)
+  after:  - Call serve 2:35 — Scoped to an import (outside this file, no ID)
+
+          Package configuration limited import resolution; uses depending on it are name_only:
+            - tsconfig.json:1:43 /compilerOptions/paths — must be an object
+  ```
+
+  In `--json`, `coverage.limited_files` entries are now
+  `{"file", "reasons"}` objects (they were bare paths), matching
+  `hug blast-radius`; the refs report stays at version 2, which this
+  release introduces. Each `hug blast-radius --jsonl` line now carries the
+  package `coverage` object of `--json`.
+  `package_targets` returns `PackageTargets`, the targets with that
+  coverage.
+- **Go and Swift package configuration is checked before it proves a
+  route.** A `go.mod` entry without its directive's arguments, inline or in
+  a block (`replace example.com/other` with no `=>` target, `require
+  example.com/b` with no version), now disables the Go resolver with a
+  located limit instead of being ignored. A `go.work` at the package root
+  or above it is read on both the current and base sides: its `replace`
+  directives are located limits and the import paths they cover are
+  `unsupported_config`, and a malformed one disables the resolver. In
+  Swift, `exclude:` and `resources:` limit like `path:` and `sources:`,
+  and a label spelled `path :`, across lines, or with a comment before its
+  colon is recognized. A repeated `go` or `toolchain` directive and a
+  version token Go rejects (`go sometime`, `toolchain stable`, `require
+  example.com/dep banana`), in `go.mod` or `go.work`, are located limits
+  too, and so is a `Package.swift` that parses only with syntax recovery
+  (a target list missing its `])`). With `go.work` holding `replace
+  example.com/demo/geo => ./fork`:
+
+  ```text
+  before: resolved
+            - app/use.go#app.Run 5:1 — Call geo.Add 5:29
+  after:  name_only
+            - app/use.go#app.Run 5:1 — Call geo.Add 5:29
+          Package configuration limited import resolution; uses depending on it are name_only:
+            - go.work:5:9 replace — replaces `example.com/demo/geo` for the workspace, a redirection that is not supported
+  ```
+
+  See [Go](./references/language-support.md#go) and
+  [Swift](./references/language-support.md#swift).
+- **Every supported language now has a package resolver.** Go, Swift,
+  Scala, C, C++, Java, C#, PHP, Perl, Lua, Bash and Zsh join Rust,
+  TypeScript, JavaScript and Python: `hug refs` lists a use in another file
+  and `hug blast-radius` reports it `resolved` when that language's import,
+  include, `source` or module rules prove it. With `app/use.go` importing
+  `example.com/demo/geo` and calling `geo.Add`:
+
+  ```text
+  before: name_only
+            - app/use.go#app.Run 5:1 — Call geo.Add 5:29
+  after:  resolved
+            - app/use.go#app.Run 5:1 — Call geo.Add 5:29
+  ```
+
+  The `cross_file_resolver_unavailable` limit, and the listing's line
+  saying import resolution covers only four languages, are gone. The
+  `hug refs` boundary line now reads "… by its language's import, include
+  and path rules." An invalid `go.mod` or a `Package.swift` with a custom
+  target layout is reported under `config_limits`. See
+  [Package resolution](./references/language-support.md#package-resolution).
+- **An unreadable or damaged source no longer proves a use dangling.** If
+  a source of the language cannot be read or analyzed, or parses only with
+  recovery, a surviving use of a removed declaration stays `name_only` with
+  the new limit `incomplete_sources`; while a source cannot be read, no
+  target in another file is proven either. With `src/entry.ts` (which
+  forwarded the deleted `gone`) left as invalid UTF-8:
+
+  ```text
+  before: resolved
+            - src/caller.ts#main 3:1 dangling — Call gone 4:10
+  after:  name_only
+            - src/caller.ts#main 3:1 — Call gone 4:10
+  ```
+
+  A file whose import or re-export syntax is damaged is now listed under
+  `limited_files` even when it does not mention the changed name. See
+  [Dangling uses](./blast-radius.md#dangling-uses-of-a-removed-declaration).
+- **A removed Rust test is classified by the base commit's layout.** A
+  base-side declaration in `tests/` is test code when the base commit had a
+  `Cargo.toml` above it, whatever the checkout holds now, so
+  `--tests-only` and `--exclude-tests` select it the same way cold, warm and
+  uncached. With `Cargo.toml` and `tests/old.rs` committed and both deleted:
+
+  ```text
+  hug blast-radius --count --tests-only
+  before: 0
+  after:  1
+  ```
+
+  Library callers pass the base tree's layout to
+  `SourceFile::from_historical_bytes`, which now takes a fourth argument,
+  and a reused result (`narrowed`) keeps the classification its source was
+  read with. See
+  [Test flags](./cache-design/lookup.md#test-flags-source-facts-are-stored-file-wide-rules-are-not).
+
 ## References followed through the package
 
 - **`hug refs` searches the declaration's package**, not only its file. For

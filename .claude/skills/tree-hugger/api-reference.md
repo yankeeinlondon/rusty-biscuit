@@ -65,7 +65,11 @@ pub struct Occurrence {
     pub span: TextSpan,
     pub kind: OccurrenceKind,      // Call | Usage
     pub confidence: Confidence,    // Scoped | NameOnly | Unresolved
+    pub field_use: Option<FieldUse>, // Rust/Go/C/C++ field uses only (never Scoped; NameOnly over in-file member fields)
 }
+pub struct FieldUse { pub access: FieldAccess, pub receiver: String, pub receiver_span: TextSpan }
+// FieldAccess: Read | Write | Initializer | Pattern; a Rust shorthand `P { x }` or a Go
+// named-type key `T{X: 1}` is a value occurrence then a field use at one span
 pub struct ReferenceCoverage { pub owner: Option<SymbolRef>, pub span: TextSpan, pub state: CoverageState, pub reasons: Vec<LimitReason> }
 // CoverageState: Complete | Limited
 // LimitReason: UnsupportedLanguage, UnsupportedBindingForm, MissingCallCapture,
@@ -117,8 +121,13 @@ match (Windows 8.3 short names). `tree-hugger/docs/cache-design/entry-format.md#
 ```rust
 let source = SourceFile::read("src/lib.rs")?;          // or read_with_language(path, Some(lang))
 // Bytes from elsewhere (a Git blob) under an absolute lexical path used
-// verbatim, never looked up; non-UTF-8 is `Io` (`InvalidData`) naming it:
-let old = SourceFile::from_historical_bytes(PathBuf::from("/repo/src/old.rs"), bytes, None)?;
+// verbatim, never looked up; non-UTF-8 is `Io` (`InvalidData`) naming it.
+// The closure says which dirs held a Cargo.toml in the blob's own tree. For a
+// comparison's base, `BaseTree::holds_cargo_manifest(dir)` returns
+// `Result<bool, ChangeRequestError>`; the crate's `capture::historical_source`
+// adapts it and fails the request on a tree-read error:
+let old = SourceFile::from_historical_bytes(PathBuf::from("/repo/src/old.rs"), bytes, None, |dir| dir == Path::new("/repo"))?;
+source.is_test_file();                                  // file-wide test rule, captured at construction
 source.hash(); source.language(); source.source();
 source.forced_language();                               // Some(lang) only when given (a cache key input)
 let source = source.experimental_semantics(true);       // carried into the parsed TreeFile
@@ -172,7 +181,7 @@ pub struct SymbolQueryResult {
     // private: the applied prefix and predicates
 }
 result.name_prefix();              // prefix on every name not namespace-rooted
-result.narrowed(&narrower_query);  // Some(= a fresh narrower query now) or None: analyze again
+result.narrowed(&narrower_query);  // Some(= a fresh narrower query over the same SourceFile) or None: analyze again
 ```
 
 Predicates push down only what they read (`file/filter.rs::RecordFilter`,
@@ -201,15 +210,17 @@ not valid Unicode, and `lossless_portable_relative` gives the same text or
 |---|---|---|
 | `Declarations` | (always on) | parse pass: records, cheap metadata, imports, exports |
 | `Containment` | Declarations | parent/container/members only, no reference query |
-| `References` | Containment | full bind pass: resolves occurrences, derives the edges, drops the evidence |
+| `References` | Containment, Imports | full bind pass: resolves occurrences, derives the edges, drops the evidence |
 | `Occurrences` | References | keeps `occurrences` + `reference_coverage` (whole file) in the index |
 | `Semantics` | Occurrences | semantic pass (recursion read from the occurrences) |
-| `StructuredDocs` | Declarations | docs pass |
+| `StructuredDocs` | Documentation | docs pass |
 | `Diagnostics` | Reexports | diagnostics pass (reads proven forwarding for the `unused-import` exemption) |
 | `Flags` | Declarations | `visibility.is_test` / `is_deprecated` while records are built (`extract/flags.rs`, `attributes.rs`) |
 | `Metrics` | Declarations | `metrics` facet while records are built (`extract/metrics.rs`) |
-| `Reexports` | Declarations | `FileSymbolIndex::reexports` + `imports[].reexported` (`analysis/reexports.rs`); whole file, no reference captures; `None` = not computed |
+| `Reexports` | Imports | `FileSymbolIndex::reexports` + `imports[].reexported` (`analysis/reexports.rs`); whole file, no reference captures; `None` = not computed |
 | `Comparison` | Declarations | `FileSymbolIndex::comparison` (`change::ComparisonFacts`: `Analyzable(FileFacts { declarations, file_atoms, file_text })` or `Unanalyzable { reason, byte }`); whole file, every kind; never serialized; `None` = not computed |
+| `Documentation` | Declarations | records' `docs` and `SymbolKindData::doc_slots`; always computed, stripped by `SymbolQueryResult::finish` when not required |
+| `Imports` | Declarations | `FileSymbolIndex::imports`/`exports`; always computed, stripped by `finish` when not required |
 
 Flags and metrics are filled in `TreeFile::records_from` (`RecordFacts`) for
 wanted kinds only; without the capability the flags are `false` and the facet
@@ -231,7 +242,11 @@ key) is the only cache the CLI uses; see `tree-hugger/docs/cache-design.md`
 and [cache.md](./cache.md). `SymbolCache::configured() -> Result<Self,
 CacheError>` (`CacheError::Path` when `TREE_HUGGER_DB` is empty or there is
 no home), `SymbolCache::open(PathBuf) -> Self` (never fails; an unusable
-database makes every lookup `CacheMiss::Unavailable(reason)`).
+database makes every lookup `CacheMiss::Unavailable(reason)`),
+`SymbolCache::unavailable_reason() -> Option<&str>` (the first such reason
+over every lookup through the cache, including those `blast_radius` and
+`compare_changes` make internally; `None` when none was attempted or all
+reached the database).
 `CacheLookup::{Hit, WidenedCapabilities { parsed }, WidenedKinds,
 Miss(CacheMiss)}`; `CacheMiss::{Absent, Unavailable, Malformed,
 Mismatched, Inconsistent}`; `CachedQueryResult::write_error:
@@ -267,12 +282,21 @@ requested (v1 `SymbolInfo` has no recursion field, so nothing to map).
 `parser_constructions`, `definition_captures`, `shared_context_steps`,
 `relation_links`, `complexity_walks`, `reference_captures`,
 `occurrence_resolutions`, `reexport_extractions`, `base_source_reads`,
-`base_inventory_walks`, `current_comparison_captures`); diff two snapshots
-with `WorkCounters::since`. The last three count changed-source capture I/O:
+`base_inventory_walks`, `current_comparison_captures`, `inventory_source_reads`, `index_rebuilds`,
+`name_index_fallbacks`); diff two snapshots with `WorkCounters::since`.
+`index_rebuilds` counts cache name indexes rebuilt from a served analysis's
+sections (one per projection), `name_index_fallbacks` the package-search
+candidates whose use/import index could not answer (analyzed instead of
+excluded). `base_source_reads`, `base_inventory_walks` and
+`current_comparison_captures` count changed-source capture I/O:
 base entries read for candidate paths (ignore files excluded), base tree
 inventories (`PackageInventory::capture_base`, one per blast-radius run
 that searches a removal; each base blob it reads is a `base_source_reads`),
-and on-disk reads (one per identity).
+and on-disk reads (one per identity). `inventory_source_reads` counts the
+sources `PackageInventory::capture` read itself (paths with no
+`CapturedSource`); a blast-radius run's disk reads are
+`current_comparison_captures + inventory_source_reads`, each file once
+(`lib/tests/l1/blast_radius_reads.rs`).
 `reference_captures` counts references-query runs (at most one per analysis,
 shared by occurrences and diagnostics; none for declaration/containment
 queries) and `occurrence_resolutions` the occurrence resolutions (one per
@@ -381,9 +405,16 @@ compatibility `has_package_manifest`/`find_package_root` are unchanged. Tests:
 use tree_hugger::change::{compare_changes, ChangeRequest, CachePolicy, ChangeReport, ChangeKind, ChangeClass};
 
 compare_changes(ChangeRequest { start, base, selection, cache: CachePolicy::Use(&cache) | CachePolicy::Disabled,
-    include_formatting, include_locals }) -> Result<ChangeReport, ChangeRequestError>
+    include_formatting, include_locals, scope: Option<PackageScope> }) -> Result<ChangeReport, ChangeRequestError>
+// capture_for_comparison captures without the file filters and makes a side outside `scope` Absent
+// before reading it (base side by the base tree's boundaries), pair_moves pairs exact moves (added bytes in Git EOL
+// form), then keeps a unit the file filters select (a move when either path is selected); a move
+// with a syntax error is an error on both sides
 report.changes() -> impl Iterator<Item = &SymbolChange>  // files sorted by path
-ChangeReport { base: ResolvedChangedBase, root, files: Vec<FileComparison>, errors: Vec<ChangeFileError> }
+ChangeReport { base: ResolvedChangedBase, root, files: Vec<FileComparison>, errors: Vec<ChangeFileError>,
+    base_tree: Option<BaseTree>, captured: CapturedSides { current: HashMap<PathBuf, CapturedSource>, base: HashMap<PathBuf, Vec<u8>> } }
+// `captured`: every side the capture read, reported or not (current: raw disk bytes or read failure,
+// minus files whose `current_source` is set), handed to the inventories so nothing is read twice
 FileComparison { language, base_path, current_path, changes, file_level: Option<FileLevelChange>, current_source: Option<SourceFile> }
 SymbolChange { kind, classes, symbol_kind, scope, name, qualified_name, base, current: Option<ChangeSide>, record, likely_rename: Option<SymbolId> }
 ChangeSide { path, id, span: TextSpan }   // span: raw on-disk offsets
@@ -412,21 +443,30 @@ blast_radius(BlastRadiusRequest { start, base, selection, cache, query, has_decl
     -> Result<BlastRadiusReport, ChangeRequestError>   // coverage.config_limits; Dependent::{tier, distance, dangling}
 
 let scope = PackageScope::discover(start_dir, checkout_root)?;          // Package | Directory
-let current = PackageInventory::capture(scope, captured_bytes)?;        // .config: PackageConfig (raw config files)
-let base = PackageInventory::capture_base(scope, &report.base_tree?)?; // removed seeds only
+let current = PackageInventory::capture(scope, captured)?;  // HashMap<PathBuf, CapturedSource::{Source, Bytes, Unreadable}>; .config: PackageConfig
+let base = PackageInventory::capture_base(scope, &report.base_tree?, report.captured.base)?; // removed seeds only
 package_references(PackageReferenceRequest { inventory, seeds: &[ReferenceSeed { .., qualified_name /* in-file */ }],
     cache, include_name_only, depth, base: Some(&base) }) -> Result<PackageReferenceReport, _>
-package_targets(&inventory, path, cache) -> Vec<(TextSpan, ResolvedTarget { path, id, qualified_name, kind, span, route })>
+package_targets(&inventory, path, cache) -> PackageTargets { targets: Vec<(TextSpan, ResolvedTarget { path, id, qualified_name, kind, span, route })>,
+    files_searched, limits /* ResolverConfigLimited */, limited_files, inaccessible, config_limits }
 ```
 
-`EvidenceSite { kind, written, span, route: Vec<RouteStep { kind: RouteKind, path, span }>, limit: Option<ResolutionLimit> }`.
+`EvidenceSite { kind, written, span, route: Vec<RouteStep { kind: RouteKind, path, span }>, limit: Option<ResolutionLimit>, field_access: Option<FieldAccess> }`.
 Resolvers (`resolver.rs`: `PackageResolver`, `Lookup::{Unique, Missing,
-Limited}`, `UseSite`, `MemberSite`) are crate-private; `rust/`, `ecma/` and
-`python/` each derive per-file facts with their own tree-sitter parse
-(memoized by source hash, never stored). `ChangeReport::base_tree`
+Limited}`, `UseSite`) are crate-private; a field use (Rust, Go, C, C++) is a
+`field_use` occurrence the search reads in its own loop and the family's
+`resolve` proves from the written type (`members::resolve_field` for Rust; the Go
+resolver's `evaluate` with `field` set, which also decides a named-type literal key;
+`NativeResolver::member` for C/C++). `analysis::field_uses::field_site` is the one
+reading of the forms; there is no package-only member path; every family module
+(`rust/`, `ecma/`, `python/`, `go/`, `swift/`, `scala/`, `c/` + `cpp.rs`,
+`java/`, `csharp/`, `php/`, `perl/`, `lua/`, `shell/` + `bash.rs`/`zsh.rs`)
+derives per-file facts with its own tree-sitter parse (memoized by source
+hash, never stored). `ChangeReport::base_tree`
 (`BaseTree`: the pinned `CommittedTreeSnapshot`) stays open for the base
-inventory. Tests: `lib/tests/l1/{blast_radius,blast_depth,resolution_rust,
-resolution_ecma,resolution_python,tsconfig_loader}.rs` (helpers in
+inventory. Tests: `lib/tests/l1/{blast_radius,blast_depth,tsconfig_loader}.rs` and
+one `resolution_<family>.rs` per family (`resolution_c.rs`/`resolution_cpp.rs`
+for `Native`, `resolution_shell.rs` for Bash and Zsh; helpers in
 `resolution_support.rs`).
 
 ### SymbolInfo

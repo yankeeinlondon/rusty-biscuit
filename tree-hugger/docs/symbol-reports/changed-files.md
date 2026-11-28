@@ -75,7 +75,9 @@ error: --changed-files=upstream failed: branch 'feature' has no configured upstr
 ```
 
 The other causes are a detached `HEAD` (for `upstream`), a repository with
-no commit yet, a missing tracking ref or `origin/HEAD`, unrelated histories,
+no commit yet, a missing tracking ref or `origin/HEAD`, an `origin/HEAD`
+that points straight at a commit instead of at a branch (as
+`git update-ref` writes it), unrelated histories,
 a shallow clone too short to find the fork point, and a criss-cross history
 with more than one best fork point. Each suggests an explicit
 `--changed-files=<ref>`. Empty values (`--changed-files=`) and repeated flags
@@ -196,12 +198,19 @@ statement). String and other literal contents are compared exactly.
   enclosing function is reported as well because its body changed.
 - **Removed declarations** have no current declaration and are not listed.
 - **Renamed files.** A deleted file whose exact bytes reappear at one new
-  path is a move and changes no declaration. An edited move is a removal and
-  an addition, so every declaration of the new file is listed as added.
+  path is a move and changes no declaration, even when a file filter names
+  only one of its paths: `hug functions --changed --file src/new.rs` after
+  `git mv src/old.rs src/new.rs` lists nothing. An edited move is a removal
+  and an addition, so every declaration of the new file is listed as added.
+  `--changed-files` selects whole files, so it lists every declaration of
+  the new path. A moved file with a syntax error is unanalyzable on both
+  sides, exactly as an edited one is: each path is reported as an error and
+  the command exits `1`.
 - **Line endings.** When Git converts line endings for a path
   (`core.autocrlf`, the `text` and `eol` attributes), the on-disk bytes are
   converted the same way before comparing, so a CRLF checkout of an LF
-  commit is unchanged. Reported spans stay in the on-disk bytes. No other
+  commit is unchanged, and an unedited file moved in such a checkout is
+  still a move. Reported spans stay in the on-disk bytes. No other
   Git filter (for example a `filter=` driver) runs.
 - **A staged edit undone on disk** is not a change: the on-disk bytes are
   compared.

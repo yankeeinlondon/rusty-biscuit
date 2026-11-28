@@ -5,9 +5,8 @@ Part of [Scope-Aware References](../references.md).
 `hug refs` shows the [occurrence](../references.md#occurrences) evidence
 for one declaration: where it is referenced, or which calls it makes, with
 each row's confidence. Its own file is read with that file's scope rules;
-for Rust, TypeScript, JavaScript and Python, the other files of its
-**package** are then searched for uses an import, re-export or module path
-proves (see [The package boundary](#the-package-boundary)).
+the other files of its **package** are then searched for uses an import,
+include, re-export or module path proves (see [The package boundary](#the-package-boundary)).
 
 ```sh
 hug refs parse 'src/**'                                   # references to `parse`
@@ -37,7 +36,7 @@ and the read in the `static`, which belongs to file-level code:
 ```text
 $ hug refs parse 'src/**'
 References to private function parse() -> u32 src/a.rs:1:1
-References are resolved within the declaration's package: its own file by file-local lookup, and the package's other files by import and path resolution for Rust, TypeScript, JavaScript and Python. A same-named use another file does not prove is never listed.
+References are resolved within the declaration's package: its own file by file-local lookup and written types, and the package's other files by its language's import, include and path rules. A same-named use another file does not prove is never listed.
 Directory searched: . (no enclosing package).
 
 Established (Scoped to this declaration)
@@ -123,8 +122,7 @@ declaration (an import or use of its name), so a scanned file that cannot
 keeps only its declarations. The resolvers also parse each file of the
 family once per run for the import and module facts they derive, which are
 never stored: a warm run still reports `parsed 2 files` here for two
-TypeScript files. A declaration in a language without a package resolver
-searches nothing (`0 files searched`).
+TypeScript files.
 
 ## What is listed
 
@@ -144,10 +142,21 @@ Incoming rows come in three separate groups:
   file that list the declaration among their candidates. They are not proven
   to refer to it. An `Unresolved` occurrence with the same name is never
   attached, and selecting by `--id` never makes a suggestion established.
-- **Resolved**: uses in the package's other files that a resolver proves
-  bind to the declaration, grouped by file and owner. A use the resolver
-  cannot prove is never listed here (`hug blast-radius` lists those as
-  `name_only`).
+- **Resolved**: uses that a package resolver proves bind to the
+  declaration, grouped by file and owner: any use in the package's other
+  files, and a use in the declaration's own file that file-local lookup
+  leaves name-only but a written type or path proves. In its own file that
+  is a Rust, Go, C or C++ [field use](../references.md#field-uses), a
+  method call on a receiver whose type is written (`p.norm()` with
+  `p: P`), a qualified path the file-local lookup does not bind (Python's
+  `A.norm(self)`), and a base written in a type's header (Python's
+  `class B(A)`). A proven use is listed here instead of among the
+  suggestions, and a site already listed as established is not repeated.
+  Every row is where its file writes the reference: for Rust's
+  `impl Tr for Q`, written apart from `struct Q`, the row is the written
+  `Tr`, never the names `Q` or `t` that `hug blast-radius` uses to place
+  the `implements` evidence. A use the resolver cannot prove is never
+  listed here (`hug blast-radius` lists those as `name_only`).
 
 For example, with `src/app.ts` exporting `parse` and `src/other.ts`:
 
@@ -159,10 +168,69 @@ function main() { parse(); }
 `hug refs parse --callers` adds:
 
 ```text
-Resolved (proven from other files of the package)
+Resolved (proven by package resolution)
   other.ts#main 2:1
     - Call parse 2:19
 ```
+
+For a Rust field, the field's own file is listed first. With this
+`src/lib.rs` in a crate `demo`:
+
+```rust
+pub mod other;
+
+pub struct Point {
+    pub x: u8,
+}
+
+pub fn write(p: &mut Point) {
+    p.x = 2;
+}
+```
+
+and `src/other.rs` reading `p.x` in `far(p: &Point)`:
+
+```text
+$ hug refs 'src/lib.rs#Point::x' 'src/**'
+References to public field x [in type Point] src/lib.rs:4:5
+…
+Package searched: demo (.).
+
+Resolved (proven by package resolution)
+  src/lib.rs#write 7:1
+    - Usage p.x 8:7
+  src/other.rs#far 3:1
+    - Usage p.x 4:7
+```
+
+A field use is never a call, so `--callers` lists none and `--callees`
+leaves them out.
+
+A method called through a typed receiver in its own file is proven the
+same way, and so it is a caller. With this `src/lib.rs`:
+
+```rust
+pub struct P;
+impl P {
+    pub fn norm(&self) -> u32 {
+        1
+    }
+}
+pub fn run(p: P) -> u32 {
+    p.norm()
+}
+```
+
+```text
+$ hug refs 'src/lib.rs#P::norm' --callers 'src/**'
+…
+Resolved (proven by package resolution)
+  src/lib.rs#run 7:1
+    - Call p.norm 8:7
+```
+
+The call is no longer a name-only suggestion, and `--callees` of `run`
+names the same method as its `resolved_target`.
 
 Every call site is its own row (two calls on one line are two rows), grouped
 under the region that owns it: a declaration by its qualified name, file-level
@@ -177,7 +245,7 @@ uncertain and so not established.
 ```text
 $ hug refs 'src/lib.rs#run' --callees 'src/**'
 Callees of private function run(path: &str, other: &Parser) -> usize src/lib.rs:7:1
-References are resolved within the declaration's package: its own file by file-local lookup, and the package's other files by import and path resolution for Rust, TypeScript, JavaScript and Python. A same-named use another file does not prove is never listed.
+References are resolved within the declaration's package: its own file by file-local lookup and written types, and the package's other files by its language's import, include and path rules. A same-named use another file does not prove is never listed.
 Directory searched: . (no enclosing package).
 coverage: limited (indirect_dispatch)
 
@@ -212,9 +280,11 @@ Occurrences are resolved within one file (see
 so the declaration's own file supplies the established rows and the
 suggestions. The other files come from the declaration's package:
 
-- the nearest directory above the declaring file with a `Cargo.toml`,
-  `package.json` or `pyproject.toml`, whatever directory `hug` runs in and
-  whatever the file filters select;
+- the nearest directory above the declaring file with a package manifest
+  (`Cargo.toml`, `package.json`, `go.mod`, `pyproject.toml`, `pom.xml`,
+  `composer.json` and the others listed in
+  [The scope](../blast-radius.md#the-scope)), whatever directory `hug` runs
+  in and whatever the file filters select;
 - without one, the whole checkout (or, outside Git, the scanned directory).
 
 A nested package or checkout below that root is not part of it. Only a use
@@ -231,6 +301,38 @@ Directory searched: . (no enclosing package).
 [Package resolution](language-support.md#package-resolution) lists the
 forms each language follows.
 
+### What the package search could not use
+
+Every direction, `--callees` included, ends with what limited the package
+search, even when nothing was found. Each list is printed only when it has
+entries:
+
+- files of the package that parsed only with recovery;
+- package configuration a resolver could not use, located by file, line,
+  column and JSON pointer;
+- files of the package that could not be read.
+
+With `tsconfig.json` holding `"paths": null` and `src/caller.ts` calling
+`serve` through the `@api` alias, the call is not proven and the report
+says why:
+
+```text
+$ hug refs caller --callees 'src/**'
+Callees of public function caller() src/caller.ts:2:8
+References are resolved within the declaration's package: …
+Package searched: demo (.).
+coverage: complete
+
+  - Call serve 2:35 — Scoped to an import (outside this file, no ID)
+
+Package configuration limited import resolution; uses depending on it are name_only:
+  - tsconfig.json:1:43 /compilerOptions/paths — must be an object
+```
+
+`hug refs serve 'src/**'` prints the same configuration lines after
+`(no references)`. The lists are those of
+[`hug blast-radius`](../blast-radius.md#the-listing), worded the same way.
+
 ## JSON
 
 `--json` writes one envelope. The declaration's file is the first entry in
@@ -239,7 +341,7 @@ for `--callees`, holding a resolved target); `errors` comes last. For
 `src/app.ts` declaring `parse` and `src/other.ts` above:
 
 ```json
-{"report_schema_version":2,"schema_version":{"major":5,"minor":2},
+{"report_schema_version":2,"schema_version":{"major":5,"minor":3},
  "root_dir":"/work/repo",
  "boundary":"References are resolved within the declaration's package: …",
  "selector":{"name":"parse"},"direction":"references",
@@ -247,7 +349,7 @@ for `--callees`, holding a resolved target); `errors` comes last. For
  "scope":{"kind":"directory","name":null,"path":"."},
  "files":[
   {"file":"src/app.ts","language":"TypeScript",
-   "completed_capabilities":["declarations","containment","references","occurrences"],
+   "completed_capabilities":["declarations","containment","references","occurrences","documentation","imports"],
    "occurrences":[{"owner":{"id":"b73a…","name":"run","qualified_name":"src/app.ts#run"},
      "owner_span":{…},"target":{"id":"a992…","name":"parse"},"span":{…},
      "kind":"Call","confidence":"Scoped"}],
@@ -288,21 +390,37 @@ for `--callees`, holding a resolved target); `errors` comes last. For
     "kind":"Function","span":{…},"route":[{"kind":"import","file":"src/b.rs","span":{…}}]}
   ```
 
+  While a source of the call's language in the package cannot be read, it
+  might hold a competing declaration, so no target in another file is
+  proven and those rows carry no `resolved_target`. A source that parsed
+  only with recovery withholds the target of every route through it (see
+  [Blast Radius](../blast-radius.md#what-is-not-covered-yet) for which routes that is).
+
 - `resolved` lists the proven uses of another file: `kind` (`Call` or
   `Usage`), `written`, `span`, `owner` (or `null` for code without a
   declaration owner), `owner_span` and `route`, each step a statement
   followed (`import`, `reexport`, `glob` or `module`) with its file and
-  span. The declaration's own file always has `resolved: []`.
+  span, plus `field_access` (`Read`, `Write`, `Initializer` or `Pattern`)
+  on a field use. The declaration's own file lists there only the uses
+  that a resolver proves and its file-local lookup does not (see
+  **Resolved** above); a site already in its `occurrences` is not repeated.
 - `coverage` in a file entry holds the region of every listed row, and for
   `--callees` the declaration's own region; another file's entry has none.
   `limited_regions` (declaration's file, incoming only) counts the file's
   `Limited` regions.
-- The top-level `coverage` describes the package search: `files_searched`
-  (`0` for a language without a package resolver), `limits` (as in
+- The top-level `coverage` describes the package search: `files_searched`,
+  `limits` (as in
   [Blast Radius](../blast-radius.md#what-is-not-covered-yet), for example
-  `cross_file_resolver_unavailable`), `limited_files`, `inaccessible`
-  (`[file, message]` pairs) and `config_limits` (located package
-  configuration the resolver could not use).
+  `member_access_unresolved`), `limited_files` (`{"file", "reasons"}`),
+  `inaccessible` (`{"file", "message"}`) and `config_limits`
+  (`{"file", "pointer", "line", "column", "reason"}`, package configuration
+  the resolver could not use), shaped as in `hug blast-radius`. Every
+  direction fills it: for `--callees`, `limits` holds
+  `resolver_config_limited` when the file's resolver reported a
+  configuration limit, and `limited_files` and `inaccessible` list the
+  package's sources the target lookup could not fully use. An unreadable
+  file is both in `errors` (when the scan selected it) and in
+  `inaccessible`.
 - A file that cannot be analyzed is listed in `errors` and makes the exit
   status 1. `--json-full`, `--jsonl`, `--format`, `--count`, `--stats` and
   the declaration selectors (`--kind`, `--name`, …) are rejected.

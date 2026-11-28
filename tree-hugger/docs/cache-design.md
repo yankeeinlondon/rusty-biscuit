@@ -143,7 +143,9 @@ happens when:
 
 A file that is not a Tree Hugger database is never changed: `hug` refuses it
 before writing anything. With `--verbose`, the reason is printed once per
-run, not once per file:
+run, not once per file, by every command that uses the cache, including
+`blast-radius` and a `--changed` comparison whose lookups the scan never
+sees:
 
 ```text
 cache: uncached fallback: not a Tree Hugger database (foreign application id)
@@ -268,7 +270,8 @@ each compressed and checksummed on its own:
 | Diagnostics | lint and syntax diagnostics | only when diagnostics were computed |
 
 A query reads only the sections it needs: a plain `hug functions` reads the
-items and imports and never decodes the file's locals or reference evidence.
+items alone and never decodes the file's locals, documentation, metrics,
+imports or reference evidence.
 A section that was computed and found nothing is stored as an empty list,
 which is different from a section that was never computed and has no row.
 [Stored Analyses and Their Key](./cache-design/entry-format.md#sections)

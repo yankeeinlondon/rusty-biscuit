@@ -6,7 +6,7 @@ post-lookup predicates.
 
 ## Schema
 
-- **Schema v2 module, schema version 5.2**: `shared/schema_v2` with facet-based
+- **Schema v2 module, schema version 5.3**: `shared/schema_v2` with facet-based
   `SymbolRecord` and staged `FileSymbolIndex`; records, file indexes, CLI
   envelopes and analyzer fingerprints emit `SchemaVersion::CURRENT` (the module
   keeps its historical `v2` name). Records carry no timestamps, so output and
@@ -65,6 +65,16 @@ post-lookup predicates.
   occurrence's `import_span` selecting exactly its bound import (never
   owner/file-wide name membership), so a cache widening from stored occurrences
   equals a fresh run (`direct_recursion`, `may_call_itself`).
+  Field uses (`analysis/field_uses.rs::field_site`: Rust, Go, C, C++,
+  collected by `Walk::run` for every language; outside Rust a token
+  `is_call_target` names is a call, not a field use) become `field_use`
+  occurrences in `Resolver::field_occurrence` after the captures (`NameOnly`
+  over in-file member `Field` records, never an edge). A Go selector on an
+  import name (`geo.Max`) becomes a plain occurrence instead. A site with
+  `FieldSite::value` (a Rust shorthand, a Go named-type literal key) keeps its
+  value capture too, one occurrence each at one span ordered by
+  `occurrence_order`'s last key; every other field token's capture is dropped
+  (`Walk::field_only`).
   `Capability::Occurrences` (between References and Semantics; Semantics
   requires it) keeps the evidence; References alone resolves it and drops it in
   `run_query`; `coverage::record_passes_suffice` widens Semantics without a
@@ -114,8 +124,25 @@ post-lookup predicates.
 - **Symbol comparison** (`change/matching.rs`, `change/compare.rs`):
   `compare_changes` preflights with `StatusPolicy::Symbols`, captures both
   sides, and pairs exact moves (a unique delete/add pair with the same language
-  and BLAKE3 of the bytes) before analysis. Base blobs and current bytes both
-  become `SourceFile::from_historical_bytes`. Current bytes first pass
+  and BLAKE3 of the bytes, the added side hashed in its `EolReader::to_git`
+  form) before analysis. A paired move still runs one comparison-facts query
+  (`reliable_move`, on the Git form, which equals the base blob): an
+  `Unanalyzable` result is a base and a current `ChangeFileError`, never a
+  move. Base blobs and current bytes both
+  become `SourceFile::from_historical_bytes`, each with its own tree's
+  `Cargo.toml` probe (base: `BaseTree::holds_cargo_manifest` through
+  `capture::historical_source`, which turns a probe's tree-read error into a
+  request failure; current: `live_cargo_manifest`), so the file-wide test
+  rule never reads today's disk for a base blob. Base-tree probes
+  (`holds_cargo_manifest`, `is_boundary`, used by `compare.rs::base_admits`)
+  read tree entries through Sniff's `entry_kind`, never a manifest blob, and
+  return `Result`: a failed tree read is never "no marker". Every marker
+  check (`find_package_root`/`has_package_manifest`,
+  `classify_package_root`, both `is_boundary`s, `capture_base`) reads the
+  one `tree_package::MANIFESTS` list, so a resolver's package root
+  (`Package.swift` for Swift) must be listed there or scope and resolver
+  disagree; whether the manifest supplies proof stays the resolver's
+  check. Current bytes first pass
   through Sniff's `EolReader::to_git`. When it converts them, the facts come
   from a separate Git-form `SourceFile`, which has its own cache key, and
   `CrMap` maps offsets back to raw: a start lands after a removed CR, an end
@@ -494,15 +521,18 @@ post-lookup predicates.
   `file/filter.rs`, `file/pattern.rs`, `file/naming.rs`): analysis and the cache
   produce *unfinished* results (in-file `qualified_name`, every record of the
   effective kinds); `SymbolQueryResult::finish` first applies the file-wide test
-  rules (`is_test_file`: file names and the Rust package-`tests/` rule, which
-  reads the nearest `Cargo.toml` and so can change while the file and its entry
-  do not; records and entries keep only attribute/`cfg(test)` flags; a result
+  rule captured with the source (`SourceFile::is_test_file`, decided by
+  `is_test_file` when the source is built: file names and the Rust
+  package-`tests/` rule, whose `Cargo.toml` probe is a constructor input so a
+  historical blob uses its own tree; the outcome is passed to `finish` by
+  `TreeFile::query` and every `SymbolCache` path, never keyed or stored;
+  records and entries keep only attribute/`cfg(test)` flags; a result
   remembers which records only that rule marked (`file_wide_tests`) and every
-  `finish` undoes them before deciding again, so `narrowed` reuse follows a
-  changed layout; `narrowed` returns `None` for a test-selector-filtered result
-  whose file-wide decision changed; `cache_package_boundaries`,
-  `symbols_flags::cached_test_flags_follow_the_package_layout` and
-  `symbols_flags::narrowed_*_follow_the_package_layout` pin it), then prefixes
+  `finish` undoes them first, and `narrowed` reapplies the same captured value;
+  `cache_package_boundaries`,
+  `symbols_flags::cached_test_flags_follow_the_package_layout`,
+  `symbols_flags::narrowed_*_keep_the_captured_classification` and
+  `historical_test_files` pin it), then prefixes
   every name not `is_namespace_rooted` (scan-root-relative `file#`, default the
   file's own directory, or a `NamingContext` module path), then applies
   `RecordFilter`. Never store or key on a finished result. A predicate pushes

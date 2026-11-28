@@ -176,16 +176,27 @@ command or flag updates `docs/cli.md`, not the README.
   record's `relations.dependencies`, which are exactly its bound imports by
   local name). Owner/candidate `qualified_name`s are re-prefixed from the
   result's records for presentation only. Report version 2
-  (`REFS_REPORT_SCHEMA_VERSION`) adds package scope: for a Rust,
-  TypeScript, JavaScript or Python match, `refs::search_package` discovers
+  (`REFS_REPORT_SCHEMA_VERSION`) adds package scope: for every match,
+  `refs::search_package` discovers
   `PackageScope` from the declaring file's directory (bounded by the nearest
   `.git`, else the scan root, never the cwd), captures a
   `PackageInventory` that reuses the match's bytes, and asks
   `package_references` (depth 1) for Resolved dependents from other files
-  (incoming) or `package_targets` for the callee rows' `resolved_target`.
+  (incoming; the declaring file's own `Established` sites, whatever their
+  evidence kind — field uses, typed method calls, written paths, relations —
+  go to the match's `resolved` through `attach_own_resolved`, skipping spans
+  already in `occurrences` or `resolved` and dropping their suggestions;
+  in every file a relation site is kept only where the source writes the
+  base (`writes_relation_base`), since `relation_span` falls back to the
+  declaration's name; `--callers` keeps only `Call` sites) or `package_targets` for the callee rows' `resolved_target`.
+  Both fill `PackageEvidence`'s coverage (`limits`, `limited_files`,
+  `inaccessible`, `config_limits`), rendered as JSON `coverage` through
+  `blast_radius`'s `LimitedFileMeta`/`InaccessibleMeta`/`ConfigLimitMeta`
+  and in text by the shared `blast_radius::write_coverage` after the rows
+  of every direction. `blast-radius --jsonl` repeats the envelope's
+  `CoverageMeta` on each line.
   Name-only package dependents are never shown (`hug refs` lists only proven
-  rows). A language without a resolver skips the inventory and search
-  (`files_searched: 0`, `cross_file_resolver_unavailable`). A Directory
+  rows). Every language has a resolver, so every match is searched. A Directory
   scope is re-rooted at the bound, so a manifest-less package is the whole
   checkout. The envelope adds `scope` (`blast_radius::ScopeMeta`, shared
   with `blast-radius`) and `coverage`; other files in `files` carry
@@ -327,8 +338,9 @@ empty
 stdout before source/cache analysis; absent and valid empty indexes remain
 allowed.
 `changed::index_corruption` checks every prefix on main and linked
-administrative
-indexes across commands, base variants, and report modes. Syntax errors and
+administrative indexes through the library preflight for both base variants
+and one `hug` run, and every command, base variant, and report mode at one
+prefix. Syntax errors and
 `--prelude` conflicts exit 2.
 Changed flags/references never enter cache keys. The L1 tests in the
 `changed` target (`tests/changed/main.rs` declares each module) cover CLI
@@ -382,22 +394,46 @@ The library owns every decision: `lib/src/blast_radius/mod.rs`
 `lib/src/package/references/` (`inventory.rs`: `PackageScope::discover`,
 nested-package/checkout boundaries, `PackageInventory::capture`;
 `config.rs`: `PackageConfig`, the scope root's raw `Cargo.toml`,
-`package.json`, `tsconfig.json`/`jsconfig.json` and `pyproject.toml`;
+`package.json`, `tsconfig.json`/`jsconfig.json`, `pyproject.toml`, `go.mod`,
+`go.work` (also the nearest one above the root, up to the checkout root, on
+both sides: `read_live`, `inventory.rs::capture_base_go_work`) and
+`Package.swift`;
 `resolver.rs`: the `PackageResolver` contract (`Lookup::{Unique, Missing,
-Limited}`, `ResolutionLimit`, `RouteStep`); `rust.rs`, `ecma.rs`,
-`python.rs`: one resolver per family, built per search and side, nothing
-persisted; `search.rs`: `Side`, candidate selection, `settle_lookup`
+Limited}`, `ResolutionLimit`, `RouteStep`; `ResolverFamily::of` is total:
+every language has a family); one resolver module per family, built per
+search and side, nothing persisted: `rust.rs`, `ecma.rs`, `python.rs`,
+`go.rs`, `swift.rs`, `scala.rs`, `c.rs` (the `Native` family, C and C++;
+C++ rules in `cpp.rs`), `java.rs` (its `java/namespaces.rs` is shared by
+`csharp.rs` and `php.rs`), `perl.rs`, `lua.rs` and `shell.rs` (the `Shell`
+family, Bash and Zsh; anchor forms in `bash.rs`/`zsh.rs`), each with a
+`<family>/facts.rs` tree-sitter fact pass; `search.rs`: `Side`, candidate selection, `settle_lookup`
 (Unique-to-seed → Proven, other Unique or Missing → excluded, Limited →
 name-only with `limit`; a removed seed's Missing retries the base side →
-`dangling`), tiers, exclusions, the `NAME_ONLY_LIST_LIMIT` threshold;
+`dangling`; every lookup first passes `Side::trusted`, which turns Missing into
+`incomplete_sources` when the side's `ModelCoverage` for the family is not
+`Complete` (an inaccessible source, a failed model analysis, forwarding
+damage in the re-export report, or a limited candidate), a cross-file
+Unique into it when the coverage is `Unavailable`, and, when `Recovered`, a
+Unique whose using file, target file or any `RouteStep` path is in
+`Side::recovered`, or a cross-file Unique whose route `route_isolates`
+rejects (glob step, empty route, Rust associated item, or any family other
+than Ecma/Python/Rust); the base side and `file_targets` apply the same
+rule), tiers, exclusions, the `NAME_ONLY_LIST_LIMIT` threshold;
 `mod.rs`: `package_references`, the breadth-first `deepen` walk,
 `package_targets`). The base side is
 `PackageInventory::capture_base` over `ChangeReport::base_tree`, built only
 when a searched change is a removal (`base_inventory_walks`,
-`base_source_reads`). Candidate files come from
+`base_source_reads`). Both inventories take `ChangeReport::captured`
+(every side the comparison read, kept or not), so no changed source is
+read twice (`inventory_source_reads`). Candidate files come from
 `SymbolCache::indexed_name_matches` (the store's use-name and import
-indexes); with the cache disabled every related file is analyzed, and
-the report must stay byte-identical. `cli/src/blast_radius.rs` only
+indexes), plus `loader_mentions`: a JS/TS file using `require` (or whose text
+writes `import(`, which no index records; `ecma::writes_dynamic_import`)
+whose text spells a seed name, since a local destructured from a loaded
+module has no import record (the resolver's `PackageResolver::module_locals` then names those
+locals and their members, `None` for a computed key, which aliases every seed, so `collect_sites` and `file_targets` look up
+uses the file's scoping binds locally); with the cache disabled every
+related file is analyzed, and the report must stay byte-identical. `cli/src/blast_radius.rs` only
 writes the report (listing, `--json` envelope with
 `BLAST_REPORT_SCHEMA_VERSION`, `--jsonl`, `--count`) and returns the exit
 status (1 when `report.errors` is nonempty).

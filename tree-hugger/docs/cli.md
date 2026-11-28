@@ -192,7 +192,7 @@ With `--json`, `functions`, `types`, `symbols` and `classes` print one report:
       "file": "src/rust.rs",
       "language": "Rust",
       "completed_passes": ["Parse"],
-      "completed_capabilities": ["declarations", "flags"],
+      "completed_capabilities": ["declarations", "flags", "documentation"],
       "symbols": [
         {
           "id": "…",
@@ -361,8 +361,11 @@ hug refs --id <ID> --callees 'src/**'                     # calls its body makes
   (`Established` rows and name-only suggestions). Its **package** (the
   nearest package of the declaring file, whatever directory you run from;
   outside Git, within the scanned directory) is then searched with the
-  package resolvers of Rust, TypeScript, JavaScript and Python: a
-  reference another file is proven to make is a `Resolved` row, and a
+  package resolver of its language: a
+  reference another file is proven to make is a `Resolved` row, and so is
+  one in the declaration's own file that file-local lookup leaves
+  name-only but a written type or path proves (a field use, a typed
+  method call such as `p.norm()` with `p: P`), and a
   callee row names the package declaration a resolver proves it calls
   (`→ src/math.ts#add`), in place of the file-local explanation. A
   same-named use another file does not prove is never listed. Every report states this boundary and the scope searched.
@@ -411,9 +414,40 @@ Modified (signature)
 
 `established` dependents are bound to the declaration in its own file;
 `resolved` ones are proven from another file by import, path or written
-receiver-type resolution (Rust, TypeScript, JavaScript and Python);
+receiver-type resolution, by the declaration's language
+([what each language proves](./references/language-support.md#package-resolution));
 `name_only` ones share its name but are not proven. A surviving use of a
 removed declaration is marked `dangling`.
+
+A method is proven only through a receiver whose written type settles which
+declaration runs. In Java, `p.norm()` on a written `Point p` stays
+`name_only` when `norm` is neither `final` nor `private` (a subclass may
+override it); `--json` gives the reason as the evidence's `limit`
+(`multiple_member_candidates`):
+
+```text
+$ hug --plain blast-radius
+Base: HEAD at c18d218
+Scope: package demo (.); references from other packages are not searched.
+
+Modified (body)
+  public method norm() -> int [in class Point]  src/geo/shapes/Point.java:5:5
+    Uses through a value (p.member) are tied to this member only where the value's type is written; the rest are name_only.
+    name_only
+      - src/app/Use.java#app.Use.a 6:5 — Call p.norm 6:31
+
+1 change (1 declaration, 0 file-level); 1 dependent listed, 2 files searched.
+```
+
+A base that cannot be resolved stops the run with exit status `1` before
+anything is written. `upstream` needs a checked-out branch with an
+upstream:
+
+```text
+$ git checkout --detach
+$ hug blast-radius --base upstream
+error: --base=upstream failed: the 'upstream' base needs a checked-out branch, but HEAD is detached in /repo; give an explicit local base with --base=<ref>
+```
 
 | Option | Effect |
 |--------|--------|

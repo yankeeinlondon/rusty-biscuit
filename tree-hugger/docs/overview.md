@@ -127,8 +127,8 @@ Every name use Tree Hugger finds is an **occurrence**, with a
 (a same-named declaration exists, but the binding is not proven) or
 `Unresolved`. An occurrence is resolved within its own file, and full scope
 rules exist for Rust, TypeScript and JavaScript. `hug refs` and
-`hug blast-radius` then follow imports, re-exports and module paths through
-the declaration's package for Rust, TypeScript, JavaScript and Python, and
+`hug blast-radius` then follow imports, includes, re-exports and module
+paths through the declaration's package, by each language's rules, and
 list a use in another file only when that route proves it. See
 [Scope-Aware References](./references.md).
 

@@ -223,7 +223,9 @@ An analysis's **coverage** says what it holds:
 - `capabilities`: the
   [capabilities](../symbol-records/file-index.md#capabilities) (analysis
   results) it holds, in ascending order and closed under prerequisites, so
-  it always contains `declarations`.
+  it always contains `declarations`. Every analysis also computes the
+  documentation and the imports, so `documentation` and `imports` are always
+  among them.
 - `diagnostics_fingerprint`: present exactly when `diagnostics` is among the
   capabilities.
 
@@ -243,15 +245,31 @@ changes meaning:
 | 1 | Items | item and member records, and the positions the locals take among all of the file's records | always |
 | 2 | Locals | local records | always |
 | 3 | Imports | imports, exports, the re-export report and the import inventory digest | always |
+| 7 | Docs | each record's documentation (`docs`) and the doc comments of its parameters, fields and variants | always |
+| 8 | Metrics | each record's `metrics` facet | `metrics` is among the capabilities |
 | 4 | Occurrences | reference occurrences and reference coverage | `occurrences` is among the capabilities |
 | 5 | Diagnostics | diagnostics and the diagnostics fingerprint they were made under | `diagnostics` is among the capabilities |
 | 6 | Comparison | the file's [comparison facts](#the-comparison-section): fingerprints and source ranges of every declaration and of the file-level syntax | `comparison` is among the capabilities |
 
 Records are split by scope because the common declaration commands never
-show locals: `hug functions` decodes the Items section alone (plus Imports),
-not the often larger Locals. Items records where each local sits among all
-the file's records, so a reader that loads both rebuilds the analysis order
-exactly.
+show locals: `hug functions` decodes the Items section alone, not the often
+larger Locals. Items records where each local sits among all the file's
+records, so a reader that loads both rebuilds the analysis order exactly.
+
+Documentation, metrics and imports are split out for the same reason. A
+query reads them only when it asks for them:
+
+| A query that requires | also reads |
+|---|---|
+| `documentation` (`--json`, `--jsonl`, `--json-full`, `--comments`) | Docs |
+| `metrics` (or `--undocumented`) | Metrics |
+| `imports`, which `reexports`, `occurrences` and `references` imply | Imports |
+
+So `hug functions --count` decodes the Items section alone, while
+`hug --json functions` also decodes Docs. The Docs and Metrics sections hold
+one list for the item and member records and one for the locals, each with a
+digest of the records it was written for (their kinds, qualified names and
+ordinals), so a list is applied only to the records it describes.
 
 **Computed-empty is not the same as not computed.** A section that was
 computed and found nothing is a row holding an empty list: the Locals row of
@@ -301,7 +319,7 @@ Each section row holds one **frame**:
 - compressed with zstd at level 3;
 - with the uncompressed length and a BLAKE3 checksum of the compressed
   bytes;
-- tagged with the **section wire version**, currently `1`.
+- tagged with the **section wire version**, currently `3`.
 
 A reader verifies the checksum, refuses a length over 512 MiB (so a damaged
 length cannot make it allocate without bound), checks that the decompressed
@@ -349,11 +367,16 @@ generation, its row count and a digest of its rows. SQL triggers delete the
 marker whenever a row of that index is inserted, changed or deleted, so a
 marker survives only when the writer inserted it after the rows. An index
 whose marker is missing, stale or disagrees with its rows is treated as
-unknown, never as "no such name". `hug blast-radius` reads the use-name
-and import indexes to learn which files can mention a changed declaration's
-name, and analyzes only those; a file whose index is unknown is analyzed
-instead (see [Blast Radius](../blast-radius.md#cache)). The other indexes
-are not read by any command yet.
+unknown, never as "no such name", and is rebuilt the next time its analysis
+is served (see
+[Damaged name indexes](./robustness.md#damaged-name-indexes)). An index
+with no rows and a marker that counts none is a complete, empty index: the
+file declares, imports or uses no such name. `hug blast-radius` reads the
+use-name and import indexes to learn which files can mention a changed
+declaration's name, and analyzes only those; a file whose index is unknown
+is analyzed instead (see [Blast Radius](../blast-radius.md#cache)). The
+declared-name, export-name and member indexes are not looked up by any
+command yet, but their markers are checked and repaired the same way.
 
 ## Inspecting a stored analysis
 

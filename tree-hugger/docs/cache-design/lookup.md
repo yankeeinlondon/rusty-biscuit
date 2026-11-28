@@ -40,8 +40,11 @@ flowchart TD
     N --> F["finish: apply the file-wide test rules,<br/>prefix qualified names,<br/>apply the predicates"]
 ```
 
-A hit writes nothing; it only records, in batches, that the analysis was
-used.
+A hit writes no analysis; it records, in batches, that the analysis was
+used. The one exception is a damaged name index: when a served analysis has
+an index whose marker is missing or no longer matches, that index is rebuilt
+as part of the hit (see
+[Damaged name indexes](./robustness.md#damaged-name-indexes)).
 
 ## Which sections a query reads
 
@@ -50,14 +53,20 @@ query reads only those its result can depend on:
 
 | Section | Read when |
 |---|---|
-| Items, Imports | always |
+| Items | always |
+| Imports | the query needs imports: `imports`, or a capability that implies it (`reexports`, `occurrences`, `references`, `diagnostics`) |
+| Docs | the query needs documentation (`--json`, `--jsonl`, `--json-full`, `--comments`) |
+| Metrics | the query needs metrics (`--undocumented` reads them) |
 | Locals | the query can select local records (`hug symbols --all-scopes`, `--json-full`), or it needs references, whose owners and targets may be locals |
 | Occurrences | the query needs references |
 | Diagnostics | the query needs diagnostics |
 | Comparison | the query needs comparison facts |
 
-So `hug functions` decodes two sections, however many locals and
-occurrences the stored analysis holds. A widening that runs passes over the
+So `hug functions` and `hug functions --count` decode the Items section
+alone, however many locals, doc comments, imports and occurrences the stored
+analysis holds, and damage confined to a section a query does not read
+neither slows nor fails it: the next query that reads that section refuses
+the analysis and recomputes it. A widening that runs passes over the
 stored records first reads the sections it skipped, at the same generation.
 
 ## Widening without a parse
@@ -169,36 +178,49 @@ package rule also depends on which directory above the file holds the
 nearest `Cargo.toml`, and that can change while the file does not: add a
 manifest above an unchanged `tests/sample.rs` and its declarations become
 tests; add `tests/Cargo.toml` and `tests/` becomes a package of its own, so
-they stop being tests. A stored flag would keep the old answer on every hit.
-So `finish` applies the file-wide rules to every flagged result, cached or
-not, before the predicates (`--tests-only`, `--exclude-tests`) read the flag:
+they stop being tests. A stored flag would keep the old answer on every hit,
+and one entry is shared by every path and checkout holding the same bytes.
+
+So the file-wide classification is an explicit input of the source, not of
+the entry. It is decided once, when the `SourceFile` is built, from the tree
+the bytes come from:
+
+- a file read from disk is classified by today's checkout;
+- a historical file (`SourceFile::from_historical_bytes`, such as a base-side
+  blob of a comparison or a removed file) is classified by the tree it was
+  committed in. Its caller says which directories held a `Cargo.toml` there;
+  `hug blast-radius` and `--changed` answer from the pinned base commit, so a
+  removed `tests/old.rs` is a test when the base had a `Cargo.toml` above it,
+  whatever the checkout holds now.
+
+`finish` applies that one captured value to every flagged result, uncached,
+cold or warm, before the predicates (`--tests-only`, `--exclude-tests`) read
+the flag:
 
 ```text
 stored record (tests/sample.rs):  "is_test": false     (no attribute, no cfg(test))
 no Cargo.toml above:              helper  is_test false   (Hit)
 Cargo.toml added at the root:     helper  is_test true    (Hit, same analysis)
 tests/Cargo.toml added too:       helper  is_test false   (Hit, same analysis)
+base blob, base had Cargo.toml:   helper  is_test true    (Hit, whatever the disk holds)
 ```
 
-The same split holds for a finished result reused through
-`SymbolQueryResult::narrowed` (what `hug --prelude` does): `finish` remembers
-which records only the file-wide rule made tests, and every later `finish`
-first undoes exactly that before deciding the rule again. A record whose
-source marks it a test stays one; a record only the old layout marked follows
-the new one:
+A finished result reused through `SymbolQueryResult::narrowed` (what
+`hug --prelude` does) keeps the classification its source was read with:
+`finish` remembers which records only the file-wide rule made tests and
+undoes exactly that before applying the same value again, so a filtered
+result narrows to the same predicates as well. To follow a layout change,
+read the file again.
 
 ```text
 tests/probe.rs: pub fn helper() {}  #[test] fn marked() {}
-result made under Cargo.toml:        helper true   marked true
-Cargo.toml removed, then narrowed:   helper false  marked true   (= fresh query)
+read under Cargo.toml:               helper true   marked true
+Cargo.toml removed, then narrowed:   helper true   marked true   (same source)
+read again:                          helper false  marked true
 ```
 
-A result already filtered by `--tests-only`/`--exclude-tests` lost the records
-the old decision dropped, so it narrows only while that decision still holds;
-otherwise `narrowed` returns `None` and the caller analyzes the file again.
-
 The rule costs one file-name check and, for Rust, one `Cargo.toml` probe per
-directory above the file, once per result.
+directory above the file, once per `SourceFile`.
 
 ## Related pages
 

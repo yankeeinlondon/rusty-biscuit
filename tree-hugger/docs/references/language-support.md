@@ -54,11 +54,11 @@ result that looks complete.
 
 | Language | Scope captures today | Occurrences reported | State |
 |---|---|---|---|
-| Go | blocks, functions, `if`/`for`/`switch`, func literals | identifiers, call targets, package selectors, selector callees (`x.m()`, `pkg.F()`) | Limited (`unsupported_language`) |
+| Go | blocks, functions, `if`/`for`/`switch`, func literals | identifiers, call targets, package selectors and package-qualified values (`geo.Max`), selector callees (`x.m()`, `pkg.F()`), [field uses](../references.md#field-uses) (`p.X`, `T{X: 1}`) | Limited (`unsupported_language`) |
 | Python | module, functions, classes, comprehensions | identifiers, call targets, attribute objects, decorators | Limited (`unsupported_language`) |
 | Java | blocks, methods, constructors, lambdas, loops, `catch` | identifiers (including method names), annotations, `new` types | Limited (`unsupported_language`) |
 | C# | blocks only | identifiers, invocation targets, `new` types, attributes | Limited (`unsupported_language`) |
-| C | translation unit, functions, compound statements, loops | identifiers, call targets, field-access objects, field callees (`s.cb()`) | Limited (`unsupported_language`) |
+| C | translation unit, functions, compound statements, loops | identifiers, call targets, field-access objects, field callees (`s.cb()`), [field uses](../references.md#field-uses) (`p.x`, `p->x`) | Limited (`unsupported_language`) |
 | C++ | as C, plus classes, namespaces, lambdas, templates, `catch` | as C, plus namespace qualifiers and method callees (`obj.m()`, `obj.template m<T>()`) | Limited (`unsupported_language`) |
 | Scala | blocks, functions, lambdas, template bodies, `for` | identifiers, call targets, annotations | Limited (`unsupported_language`) |
 | Swift | statements, functions, types, control flow | identifiers, call targets, navigation targets | Limited (`unsupported_language`) |
@@ -137,8 +137,10 @@ let z = Bar            // a usage (Swift is limited: `Unresolved`, never bound)
 
 ## What is not an occurrence
 
-An occurrence is a read of a name. These are not reads, so they are never
-occurrences in any language:
+An occurrence is a read of a name, or a Rust, Go, C or C++
+[field use](../references.md#field-uses) (writes and pattern fields
+included). These are not reads, so they are never occurrences in any
+language:
 
 - Declaration names, including the name of a TS/JS named function,
   generator or class expression, and declarations no symbol record reports,
@@ -398,10 +400,12 @@ f(x=x)
 | Swift | a call's argument label (`f(x: v)`), the labels of a function reference (`f(x:)`, `#selector(f(x:))`), tuple labels in an expression (`(x: v)`), a type (`(x: Int)`) and a pattern (`case (x: let a, y: _)`) | the value, a member (`t.x`), a dictionary key (`[k: v]`) |
 | Scala | a named argument, an assignment written directly in an argument list (`f(x = v)`, `new C(x = v)`) | the value; a parenthesized assignment (`f((x = 2))`) |
 | Perl | the word before a fat comma (`x => v`), which Perl quotes | the value; a call `x()` |
-| Go | a field key of a composite literal whose type is a written `struct { … }` | the value; a map key (`map[K]V{X: 1}`) and the key of a literal of a named type (`T{X: 1}`), which the grammar cannot tell from a map key or array index |
+| Go | a field key of a composite literal whose type is a written `struct { … }` (a [field use](../references.md#field-uses) instead) | the value; a map key (`map[K]V{X: 1}`) and the key of a literal of a named type (`T{X: 1}`), which the grammar cannot tell from a map key or array index (also a field use) |
 
-Rust, TypeScript and JavaScript capture no field or property key (`S { x: y }`,
-`{ x: y }`), and their shorthand (`S { x }`, `{ x }`) is a read. C and C++
+TypeScript and JavaScript capture no property key (`{ x: y }`), and their
+shorthand (`{ x }`) is a read. A Rust struct field key (`S { x: y }`) is a
+[field use](../references.md#field-uses), and its shorthand (`S { x }`) is
+both a read and a field use. C and C++
 designators (`.x = v`) and Lua table keys (`{ x = v }`) are never captured.
 
 Like a declaration name, a marker adds no record, no candidate and no
@@ -427,8 +431,9 @@ flowchart LR
 
 A use is proven only when the language's own rules leave exactly one
 binding. Anything else is a [resolution limit](#resolution-limits), never a
-guess. Rust, TypeScript, JavaScript and Python have resolvers; every other
-language reports a use from another file as `name_only` at best.
+guess. Every supported language has a resolver; the sections below list
+what each one proves and which forms it reports as limited. In every
+language a member is proven only through a receiver whose type is written.
 
 ### Rust
 
@@ -474,7 +479,8 @@ importer reads `jsconfig.json` when there is one).
 | Imports | `import { a as b } from "./m"`, default and namespace imports, TypeScript `import x = require("./m")` | Proven, route `import` |
 | Re-exports | `export { a } from "./m"`, `export * as ns from "./m"`, `export * from "./m"` (an explicit name wins over a wildcard), import then export | Proven, route `reexport` or `glob` |
 | Local exports | `export function f`, `export { a as b }`, `export default f` | Proven |
-| CommonJS | a literal `module.exports = { a, b: c }`, `exports.x = f`; a literal `require("./m")` bound to a name that is never reassigned, when `require` is not shadowed | Proven |
+| CommonJS exports | a literal `module.exports = { a, b: c }`, `exports.x = f` | Proven |
+| CommonJS `require` | a literal specifier (`"./m"`, `'./m'`, or a template without `${}`) when `require` is not shadowed, bound by a `const`, or a `let`/`var` the file never assigns again: `const m = require("./m")` then `m.a()`; `const { a } = require("./m")` then `a()`; `const { a: b } = …` (or `{ ["a"]: b }`, `` { [`a`]: b } ``) then `b()`; `const b = require("./m").a` (or `["a"]`) then `b()`. The same holds with a type annotation on the declarator (`const { a: b }: T = require("./m")`, `const m: any = require("./m")`), in a later declarator of the statement, in an `export const`, and with the call in parentheses or behind TypeScript `as`, `satisfies` or `!` | Proven, route `import` |
 | Specifiers | relative paths, probed as the exact file, the TypeScript substitution (`./a.js` → `a.ts`), added extensions, then `index` files; `paths` (exact key, then longest prefix) and `baseUrl` | Proven |
 | Self-name | `import { f } from "app/parse"` through the package's own `exports`, with the conditions the use proves (`import` or `require`, `default`, and `types` for TypeScript) | Proven |
 | Members | `m.x` through a namespace import; a static member of an imported or local class, enum or namespace; `p.x` where `p: P` or `p = new P()`; `this` in a class method | Proven |
@@ -483,18 +489,31 @@ importer reads `jsconfig.json` when there is one).
 
 | Form | Limit |
 |---|---|
-| `import()`, `require` of a computed specifier, a shadowed `require` | `dynamic_import` |
+| `import()`, including a local destructured from one (`const { a: b } = await import("./m")`, or a callback parameter: `import("./m").then(({ a: b }) => b())`, also a `function` callback); `require` of a computed specifier; a shadowed `require` | `dynamic_import` |
 | an untyped receiver | `unwritten_receiver_type` |
 | union, nested or array types; `export =`; `export import`; a default import of a CommonJS module; inherited members; `#imports`, absolute specifiers and URLs | `unsupported_form` |
-| a reassigned `let` or `var`; a bare name no import binds (it may be a global) | `unmodeled_scope_rule` |
+| a default in a destructured `require` (`const { a = f } = require("./m")`, `const { a: b = f } = …`), a pattern nested in one (`const { a: { b } } = …`), or a fallback for the module (`const { a: b } = require("./m") \|\| {}`, also `??` and `(require("./m") \|\| {}).a`, because the fallback may supply a member of its own): each local is a limited use of the member written as the key, `a` | `unsupported_form` |
+| a computed key that is not a literal (`const { [k]: b } = require("./m")`, `require("./m")[k]`): the local may be any member, so each of its uses is a limited use of each changed declaration the file is searched for | `unsupported_form` |
+| a rest element (`const { ...m } = require("./m")` then `m.a()`) | `unwritten_receiver_type` |
+| a reassigned `let` or `var`; a bare name no import binds (it may be a global); a renamed destructured local whose name the file declares again | `unmodeled_scope_rule` |
 | several files tied in one probe step (`a.ts` and `a.d.ts`) | `ambiguous_module_route` |
 | colliding wildcards, conflicting explicit exports | `ambiguous_binding` |
 | a specifier that leaves the package | `outside_scope` |
 | a conditional re-export | `conditional_declaration` |
 | an unusable `tsconfig.json` or `jsconfig.json` (invalid, `extends`, `references`) | `unsupported_config`, for bare specifiers only; relative imports are still proven |
 
-A destructured `require` (`const { add } = require("./m")`) is not
-followed: its names are local declarations, so their uses stay with them.
+A local taken from a `require` result is followed by the member's
+exported name, so a call through a renamed local is found even though the
+file never spells the member as a use:
+
+```js
+// use.js: `parse()` is a resolved use of `read` in api.js
+const { read: parse } = require("./api");
+function run() { return parse(); }
+```
+
+A use that the file's own scoping binds to another declaration of the same
+name (an inner `function read()`) is that declaration's, not the member's.
 
 ### Python
 
@@ -524,6 +543,468 @@ change resolution. Stub files (`.pyi`) are not modules.
 | an unannotated receiver, `f().x`, `super().x`, or an annotation that is not a package class (`Any`, `int`) | `unwritten_receiver_type` |
 | a class with a package base and an outside base | `multiple_member_candidates` |
 
+### Go
+
+The resolver reads `go.mod`'s `module` path and each file's `package`
+clause. Without a `go.mod`, only files in the same directory are searched.
+
+```go
+// app/use.go, in module example.com/demo
+import (
+    "example.com/demo/geo"
+    og "github.com/other/geo"
+)
+
+func Run() int     { return geo.Add(1, 2) } // resolved, route import
+func Outside() int { return og.Add(1, 2) }  // name_only (outside_scope)
+```
+
+| Form | Example | Result |
+|---|---|---|
+| Same package | `Twice()` declared in another file of `package geo` | Proven, route `module` |
+| Imports | `import "demo/geo"` then `geo.Add()`; `import g "demo/geo"` then `g.Add()` | Proven, route `import` |
+| Exported type alias | `type Key = geo.ID` | Proven to `geo.ID`, route `import` then `reexport` |
+| Members | `p.X` or `p.Norm()` where `p geo.Point`, `var p geo.Point` or `geo.Point{X: 1}` is written; each field use keeps its `field_access` | Proven |
+| Literal keys | `T{X: 1}`: the field use when `T` is a struct type, the value read when it is a map or other type | Proven |
+| Shadowing | a parameter or local named like the declaration | Excluded |
+| Outside | a standard-library import (`math.Add`), a blank import | Excluded |
+
+| Form | Limit |
+|---|---|
+| an import path covered by a `replace` directive in `go.mod` or `go.work` | `unsupported_config` |
+| an import of another module | `outside_scope` |
+| without `go.mod`, a file in another directory | `module_not_in_tree` |
+| a declaration in a build-tag or `_linux.go`-style file, or a method in a `_test.go` file | `conditional_declaration` |
+| several top-level declarations of the name | `ambiguous_binding` |
+| a dot import, a method expression (`T.M`), an embedded (promoted) member | `unsupported_form` |
+| an interface method | `multiple_member_candidates` |
+| a receiver whose type is not written | `unwritten_receiver_type` |
+
+A `go.mod` without exactly one valid `module` directive (missing, empty,
+repeated, or followed by anything but a comment) disables the Go resolver
+and is reported as a configuration limit with its line and column. So does
+any other directive, inline or in a `( … )` block, without its arguments:
+
+| Directive | Needs | Rejected example |
+|---|---|---|
+| `require`, `exclude` | a module path and a version | `require example.com/b` |
+| `replace` | `old [version] => new [version]` | `replace example.com/other` |
+| `retract` | one version or one `[low, high]` interval | `retract v1.0.0 v1.1.0` |
+| `go`, `toolchain` | one version | `go 1.22 extra` |
+| `tool`, `ignore` (and `use` in `go.work`) | one path | `tool a/cmd b/cmd` |
+| `godebug` | one `key=value` | `godebug default` |
+
+```text
+go.mod:3:9 replace — go.mod has a malformed `replace` entry at 3:9
+```
+
+`go` and `toolchain` may each appear once; a second one is a limit at the
+repeated directive (``go.mod repeats the `go` directive at 4:1``). Every
+version token must also have the form Go accepts in a main module, or the
+resolver is disabled with the token's line and column:
+
+| Token | Accepted | Rejected example |
+|---|---|---|
+| `go` version | `1.23`, `1.21.0`, `1.21rc1` | `go sometime`, `go 1`, `go v1.22` |
+| `toolchain` name | `default`, `go1`, or `go1.` followed by anything (`go1.21.0`, `go1.22rc1`, `go1.21.0-custom`) | `toolchain stable` |
+| `require`, `exclude`, `retract` and `replace` versions | canonical semantic versions: `v1.2.3`, a prerelease such as the pseudo-version `v0.0.0-20230101000000-abcdef123456`, and `+incompatible` | `require example.com/dep banana`, `v1`, `v1.2.3+meta` |
+
+A `replace` whose replacement is a directory (`./x`, `../x`, `/x`, `.\x`,
+`C:\x`) takes no version, and one whose replacement is a module path needs
+one (`replace example.com/a => example.com/b` is rejected). Versions are
+only checked for their form: none is looked up, compared or selected.
+
+Quoted tokens (`"example.com/b"`, `` `v1.0.0` ``) and `//` comments are
+read as Go reads them. Parentheses,
+brackets, and commas are tokens however they are spaced, so these are all
+accepted:
+
+```text
+require(                         // a block opener without a space
+	example.com/b v1.0.0
+) // end
+require ()                       // an empty block on one line
+retract [ v1.0.0 , v1.9.9 ]      // a spaced interval
+module (                         // `module` may be a block; `go` and `toolchain` may not
+	example.com/demo
+)
+```
+
+A `(` opens a block only as the last token on its directive's line, and a
+`)` closes it only alone on its line (a comment may follow). A closing `)`
+after an entry, as in `example.com/b v1.0.0)`, is rejected, as Go rejects it.
+
+**Workspaces.** Go uses the nearest `go.work` at or above the module, and
+so does the resolver: it reads one at the package root or in the nearest
+directory above it, up to the checkout root (on the base side, from the
+base commit's tree). The `GOWORK` environment variable is not read.
+
+```text
+go 1.22
+
+use .
+
+replace example.com/demo/geo => ./fork   // go.work:5:9
+```
+
+Each workspace `replace` is reported as a configuration limit with its
+line and column, and every import path it covers is `unsupported_config`;
+uses in the same package are still proven. A `use` list alone limits
+nothing: another workspace module that provided a package this module
+holds would make the import ambiguous, which Go rejects. A `go.work` that
+is malformed by the same rules as `go.mod`, a repeated `go` or
+`toolchain` and an invalid version token included (or holds a directive a
+workspace file does not allow, such as `module` or `require`), disables
+the resolver. A removed declaration's uses are searched in the base
+commit, so a `go.mod` or `go.work` the base commit holds in an invalid
+form limits them even when the working tree has repaired it.
+
+### Swift
+
+Modules are the conventional Swift Package Manager groups: every file
+under `Sources/<Module>/` or `Tests/<Module>/` of a package with a
+`Package.swift`. The directory holding `Package.swift` is the package, so
+running `hug` in `Sources/Geo` searches the whole package, and a Swift
+package nested inside another package is left out of the outer one.
+
+```swift
+// Sources/App/main.swift
+import Geo
+
+func run(s: Shape) -> Int {
+    let a = Geo.add(1, 2)   // resolved
+    return a + s.area()     // name_only (multiple_member_candidates: a protocol member)
+}
+```
+
+| Form | Example | Result |
+|---|---|---|
+| Same module | `add(a, a)` declared in another file of `Sources/Geo` | Proven |
+| Imports | `import Geo` then `add()` or `Geo.add()`; `import func Geo.add` | Proven, route `import` |
+| `@_exported import` | `Api` re-exporting `Geo` | Proven, route `import` then `reexport`; the feature is unofficial, so its coverage is noted |
+| Members | `p.x` where `p: Point`, `Point(x:)`, `Point.origin`, `self.x`; a stored property or `final` member of a class | Proven |
+| Shadowing | a parameter or local named like the declaration | Excluded |
+
+| Form | Limit |
+|---|---|
+| a file outside `Sources/` and `Tests/`, or a package without `Package.swift` | `module_not_in_tree` |
+| a declaration inside `#if` | `conditional_declaration` |
+| overloaded top-level functions | `ambiguous_binding` |
+| an `open` member, a protocol member, overloaded members | `multiple_member_candidates` |
+| a member declared only in an extension; a member missing from a type that inherits | `unsupported_form` |
+| an unqualified name in the body of a type with an inheritance clause or extension | `unmodeled_scope_rule` |
+| a generic or untyped receiver, optional chaining | `unwritten_receiver_type` |
+
+A `Package.swift` that sets a target's `path:`, `sources:`, `exclude:` or
+`resources:` changes which files a module compiles (a custom layout), so it
+disables the Swift resolver and is reported as a configuration limit with
+the label's line and column. The label and its colon are separate tokens,
+so `path :`, a label and colon on different lines or with a comment
+between them, and `` `path`: `` count the same as `path:`. The words inside
+comments and string literals (multi-line, raw and interpolated ones
+included) do not count, nor do other labels such as `publicHeadersPath:`.
+
+```swift
+targets: [.target(name: "Geo", path : "Custom")]   // limited: path at 6:36
+dependencies: [.package(path: "../Local")]         // a dependency, not a layout
+```
+
+A `Package.swift` that is not UTF-8 also disables the resolver, and so
+does one that Tree-sitter's Swift grammar parses only with error recovery,
+such as a target list missing its closing `])`: its targets cannot be read,
+so the conventional layout is no evidence. The limit is located at the
+first syntax error and has no pointer:
+
+```text
+Package.swift:4:22 — has a syntax error, so its target layout is not read
+```
+
+### Scala
+
+Packages come from each file's written `package` clause.
+
+```scala
+// app/Use.scala
+package demo.app
+import demo.geo.{add => plus}
+
+def run() = plus(1, 2)      // resolved, route import
+def area(s: Shape) = s.size // name_only (multiple_member_candidates: a trait member)
+```
+
+| Form | Example | Result |
+|---|---|---|
+| Same package | `add()` declared in another file of `package demo.geo` | Proven, route `module` |
+| Named and renamed imports | `import demo.geo.add`, `import demo.geo.{add => plus}` | Proven, route `import` |
+| Wildcard import | `import demo.geo._` when no other wildcard binds the name | Proven, route `glob` |
+| Qualified paths | `demo.geo.add()`, `Tools.helper()` on an `object` | Proven |
+| Scala 3 exports | `export Tools.{helper as h, hidden as _, *}`, honoring exclusions | Proven, route `import` |
+| Members | `p.y` where `p: Point` or `new Point(1)` is written, for a field, a `final` member or an `object` member | Proven |
+
+| Form | Limit |
+|---|---|
+| two wildcards that could bind the name, or a wildcard from an outside package | `ambiguous_binding` |
+| a joined `export a.b, c.d`, a top-level export, a packaging block | `unsupported_form` |
+| a member missing from a class that inherits, or any member miss in a package with a `given`, `implicit` or `extension` | `unsupported_form` |
+| a trait member, a non-final `def`, overloads | `multiple_member_candidates` |
+| a conditional export entry | `conditional_declaration` |
+| an unqualified name in the body of a class that inherits | `unmodeled_scope_rule` |
+| a path that resolves both relative to the package and from the root | `ambiguous_module_route` |
+| an untyped receiver | `unwritten_receiver_type` |
+
+### C and C++
+
+C and C++ share one resolver, so a C++ file can use a C header. A file
+sees what its quoted `#include`s (followed recursively) declare. A `.h`
+header is always read as C.
+
+```c
+/* util.h */
+static inline int twice(int x) { return x + x; }
+
+/* main.c */
+#include "util.h"
+int run(void) { return twice(2); }   /* resolved, route import */
+
+/* stray.c */
+#include <util.h>
+int stray(void) { return twice(3); } /* name_only (ambiguous_module_route): an angle include */
+```
+
+| Form | Example | Result |
+|---|---|---|
+| Quoted includes | `#include "add.h"` relative to the including file, recursively (`main.c` → `add.h` → `geometry/point.h`) | Proven, one `import` step per include |
+| Include guards | `#ifndef X_H` / `#define X_H` around the whole header | Not treated as a condition |
+| Header declarations | a unique function, macro, type, typedef, enumerator or variable a header declares | Proven |
+| Own definitions | `add.c` includes `add.h` and calls `add` | Established, to the definition |
+| Fields | `p.x` where `struct Point p` is written, `p->x`, `(*p).x`, `c->origin.x` (each a field use with its `field_access`), a function-pointer field call `o->cb()` (a call) | Proven |
+| C++ paths | `geo::area()`, `geo::inner::deep()`, `::geo::area()` | Proven |
+| C++ `using` | `using geo::area;` at namespace scope (also from a header), `using namespace geo;` as a fallback | Proven, route `import` (`reexport` through a header) or `glob` |
+| C++ members | `geo::Shape::count()` (static), `s.size()` or `p->size()` for a nonvirtual member, `s.w` for a field | Proven |
+| C++ bases | `class Square : public geo::Shape` | Proven |
+| Shadowing | a parameter, block local, local typedef or tag | Excluded |
+| Outside | a `static` function of another file, `std::` | Excluded |
+
+| Form | Limit |
+|---|---|
+| an angle include (`<geo.h>`) or a quoted path found only through an include directory, when that file could declare the name | `ambiguous_module_route` |
+| an include or declaration inside `#if`/`#ifdef` | `conditional_declaration` |
+| a computed include (`#include HEADER`) | `dynamic_import` |
+| a use inside a function-like macro's arguments; token pasting (`##`) with nothing visible | `unsupported_form` |
+| a prototype or `extern` visible while the definition is in another file | `unsupported_form` |
+| nothing visible, while another file defines the name (an implicit declaration) | `unsupported_form` |
+| two visible definitions | `ambiguous_binding` |
+| a field through a typedef name (`Pt p; p.x`), the wrong pointer depth (`p->x` on `struct Point **p`) | `unsupported_form` |
+| a cast or call receiver | `unwritten_receiver_type` |
+| a name that is `#undef`ed, a block-scope function declaration | `unmodeled_scope_rule` |
+| C++: a `virtual` or `override` member, a member of a class with bases, overloads | `multiple_member_candidates` |
+| C++: an unqualified call that argument-dependent lookup could redirect; a declaration and a `using namespace` binding at the same level | `ambiguous_binding` |
+| C++: templates (template arguments in a path, a template target, a use inside a template), a namespace alias (`namespace g = geo;`) | `unsupported_form` |
+| C++: an out-of-line member body (`int A::f() { … }`), a member a class with bases does not declare, a block-scope `using` | `unmodeled_scope_rule` |
+| C++: an `auto` receiver | `unwritten_receiver_type` |
+
+A header wrapped in `#ifdef __cplusplus` / `extern "C" {` does not parse
+as C, so its declarations are not reported as changes at all.
+
+### Java
+
+Packages come from each file's `package` declaration.
+
+```java
+// src/app/Use.java
+package app;
+import geo.shapes.Point;
+
+class Use {
+    Point a() { return Point.make(); }  // `make`, static: resolved, route import
+    int b(Point p) { return p.norm(); } // `norm`, not final: name_only (multiple_member_candidates)
+}
+```
+
+| Form | Example | Result |
+|---|---|---|
+| Single-type import | `import geo.util.Helper;` then `Helper.twice(1)` | Proven, route `import` |
+| Same package | `Helper.twice(1)` in another file of `package geo.util` | Proven, route `module` |
+| Qualified type | `geo.util.Helper.twice(1)` | Proven |
+| Static import | `import static geo.util.Helper.twice;` then `twice(1)` | Proven, route `import` |
+| Static members | `Point.ORIGIN`, `Point.make()` | Proven |
+| Typed receivers | `p.x` where `Point p` is written, `this.origin.norm()`; methods only when `final`, `private` or `static`, or in a `final` class | Proven |
+| Bases | `class A extends Shape` | Proven |
+| Shadowing | a parameter, local or nearer member | Excluded |
+
+| Form | Limit |
+|---|---|
+| a wildcard or static wildcard import that could supply the name; anything in `module-info.java` | `unsupported_form` |
+| an open (non-final) method through a receiver, overloads, any method of a type with a supertype | `multiple_member_candidates` |
+| a name a class with a supertype does not declare, `super.x`, an inaccessible member | `unmodeled_scope_rule` |
+| a generic method, a member a `record` or annotated class does not declare (generated names), an instance member through a type name | `unsupported_form` |
+| one qualified type declared in two files | `ambiguous_binding` |
+| a `var`, lambda-parameter or pattern-variable receiver | `unwritten_receiver_type` |
+
+### C\#
+
+Namespaces come from block and file-scoped `namespace` declarations.
+
+```csharp
+using Geo.Util;
+using H = Geo.Util.Helper;
+
+class Use {
+    int A() => H.Twice(1);        // resolved, route import
+    int B(Shape s) => s.Area();   // name_only (multiple_member_candidates: a virtual member)
+}
+```
+
+| Form | Example | Result |
+|---|---|---|
+| Enclosing namespaces | `Helper.Twice(1)` inside `namespace Geo.Util.Deep` | Proven, route `module` |
+| `using` a namespace | `using Geo.Util;` then `Helper.Twice(1)` | Proven, route `glob` |
+| Aliases | `using H = Geo.Util.Helper;` then `H.Twice(1)` | Proven, route `import` |
+| `using static` | `using static Geo.Util.Helper;` then `Twice(2)` | Proven, route `import` |
+| Qualified names | `Geo.Util.Helper.Twice(2)`, `global::Geo.Util.Helper.Twice(2)` | Proven |
+| Members | a unique static, nonvirtual or sealed member; `this.origin.Norm()` through a written field type | Proven |
+
+| Form | Limit |
+|---|---|
+| a `global using` that could supply the name | `unsupported_form` |
+| a name no `using` binds while a package type has it (project or implicit usings) | `unsupported_config` |
+| a type named by `[TypeForwardedTo]` | `outside_scope` |
+| a partial type, a generic method, an instance call an extension method could supply | `unsupported_form` |
+| overloads; a virtual, abstract, override or interface member of a non-sealed type | `multiple_member_candidates` |
+| a declaration or `using` inside `#if` | `conditional_declaration` |
+| inherited lookup, `base.`, private or protected access from another type | `unmodeled_scope_rule` |
+| a `var` receiver | `unwritten_receiver_type` |
+| two `using` namespaces that both supply the name | `ambiguous_binding` |
+
+### PHP
+
+Names are identified by their written `namespace`. Composer autoload
+configuration is never read.
+
+```php
+<?php
+namespace App;
+use App\Util\Helper as H;
+
+function a() { return H::twice(2); }  // resolved, route import
+function b($p) { return $p->norm(); } // name_only (unwritten_receiver_type)
+```
+
+| Form | Example | Result |
+|---|---|---|
+| `use` aliases | `use App\Util\Helper as H;` then `H::twice(2)` or `new H()` | Proven, route `import` |
+| Function and constant imports | `use function App\Util\double;`, `use const …`, group uses | Proven, route `import` |
+| Qualified names | `\App\Util\Helper::twice(1)`, `namespace\double(1)` | Proven |
+| Same namespace | `Helper::twice(1)` inside `namespace App\Util` | Proven, route `module` |
+| Static members | a static method or property, a class constant, an enum case, `self::make()` | Proven |
+| Typed receivers | `$this` in a method, a typed parameter never reassigned, a typed property one level deep; methods only when `final` or `private`, or in a `final` class | Proven |
+
+| Form | Limit |
+|---|---|
+| an unqualified function or constant the namespace lacks while a global one exists (PHP's run-time fallback) | `ambiguous_binding` |
+| `static::`, overloads, an open method | `multiple_member_candidates` |
+| `parent::`, a reassigned parameter, `$this` in a closure, `$$x`/`extract`/`compact`, inherited or private access | `unmodeled_scope_rule` |
+| `$cls::m()`, a class some file renames with `class_alias()`, a member a class with magic methods or traits does not declare | `unsupported_form` |
+| a variable `include`/`require`, `eval` | `dynamic_import` |
+| a declaration inside `if`, a loop or a function | `conditional_declaration` |
+| an untyped receiver | `unwritten_receiver_type` |
+| one class declared twice | `ambiguous_binding` |
+
+A limited static call whose class is written differently from the
+declaration's is still listed with its limit: after
+`class_alias('App\Util\Helper', 'App\Aliased\Alias')`, `Alias::twice(1)`
+is `name_only` (`unsupported_form`), because the alias may name the
+changed class. A class the package declares under that name is proven to be
+another class, so its `Alias::twice(1)` is not listed.
+
+### Perl
+
+A module `Foo::Bar` is the file `lib/Foo/Bar.pm` or `Foo/Bar.pm` that
+declares `package Foo::Bar`. Imports are followed through literal
+`Exporter` lists.
+
+```perl
+use Foo::Bar qw(f);
+sub run { f() }        # resolved, route import
+sub call { $obj->f() } # name_only (unwritten_receiver_type)
+```
+
+| Form | Example | Result |
+|---|---|---|
+| Qualified names | `Foo::Bar::f()` | Proven, route `module` |
+| Literal imports | `use Foo::Bar qw(f);`, a tag `qw(:all)` from `%EXPORT_TAGS`, a default `@EXPORT` | Proven, route `import` |
+| Forwarding | a module that imports `f` and lists it in its own `@EXPORT` | Proven, route `import` then `reexport` |
+| Own package | `sub g { f() }` in the file that defines `f` | Established |
+
+| Form | Limit |
+|---|---|
+| both `lib/Foo/Bar.pm` and `Foo/Bar.pm` | `ambiguous_module_route` |
+| a local sub plus an import, two providers | `ambiguous_binding` |
+| a custom `sub import`, `require` of an expression, `do FILE`, `@INC` changes, a computed `use lib` | `dynamic_import` |
+| a computed import or export list, string `eval`, `AUTOLOAD`, `Pkg->m()` | `unsupported_form` |
+| a typeglob assignment (`*f = …`), a lexical `my sub f` | `unmodeled_scope_rule` |
+| an export list assigned under a condition | `conditional_declaration` |
+| a default import from a module outside the package next to the proven one (`use Carp;`) | `outside_scope` |
+| `$obj->m()` | `unwritten_receiver_type` |
+
+`require $module;` does not parse in the Perl grammar Tree Hugger uses, so
+a file containing it contributes no evidence (it is a limited file).
+
+### Lua
+
+`require("a.b")` names `a/b.lua` or `a/b/init.lua` under the scope root,
+as Lua's default search path would.
+
+```lua
+local geo = require("a.geo")
+local function run() return geo.add(1, 2) end -- resolved, route import
+local function f(t) return t.add(1, 2) end    -- name_only (unwritten_receiver_type)
+```
+
+| Form | Example | Result |
+|---|---|---|
+| Literal `require` | `local b = require("a.b")` (also `require "a.b"`), then `b.f()` or `b:m()` | Proven, route `import` |
+| Module tables | a module that returns an unchanged local table (`return M`) | Proven to the table's field (`M.f`) |
+| Forwarding | `M.plus = util.add`, `return require("a.util")` | Proven, route `reexport` |
+
+| Form | Limit |
+|---|---|
+| both `a/b.lua` and `a/b/init.lua` | `ambiguous_module_route` |
+| `require(name)`, `pcall(require, …)`, a shadowed or reassigned `require`, any change to `package.path` or the loaders | `dynamic_import` |
+| `local b = x and require(…)`, a conditional forwarding entry | `conditional_declaration` |
+| a reassigned alias, a module field written (or the alias passed to a call) anywhere in the package | `unmodeled_scope_rule` |
+| a shadowing local or parameter, a chain such as `b.sub.f` | `unwritten_receiver_type` |
+| a module that returns something other than a table, or escapes through `setmetatable` | `unsupported_form` or `dynamic_import` |
+
+### Bash and Zsh
+
+Bash and Zsh share one resolver. A command is proven only when exactly
+one earlier, unconditional `source` (or `.`) of a literal in-scope path
+provides the function.
+
+```bash
+source "/repo/lib.sh"   # an absolute path inside the scope
+greet                   # resolved, route import
+source ./lib.sh         # relative to the working directory
+greet                   # name_only (dynamic_import)
+```
+
+| Form | Example | Result |
+|---|---|---|
+| Absolute source | `source "/repo/lib.sh"`, `. /repo/lib.sh`, followed transitively | Proven, one `import` step per source |
+| Bash script anchor | `source "${BASH_SOURCE[0]%/*}/lib.sh"`, when another script sources this one by an absolute path | Proven |
+| Zsh script anchor | `source ${${(%):-%N}:A:h}/lib.zsh` | Proven |
+| Own functions | a top-level function defined earlier in the same script | Established |
+
+| Form | Limit |
+|---|---|
+| a relative or `PATH`-dependent source, a path built from variables, a Bash anchor without an absolute entry, Zsh `autoload` and `fpath` | `dynamic_import` |
+| `eval`, `alias`, a use before its source or definition, a function only an environment or caller provides | `unsupported_form` |
+| a local definition and a source, a redefinition, two sources that both provide the name | `ambiguous_binding` |
+| a source under `if`, `&&`/`\|\|`, a loop, a subshell or a function | `conditional_declaration` |
+| `unset -f`, `unfunction` | `unmodeled_scope_rule` |
+| an absolute path outside the scope | `outside_scope` |
+
 ## Resolution limits
 
 When a package resolver cannot prove which declaration a use in another file
@@ -545,6 +1026,7 @@ not listed at all.
 | `unwritten_receiver_type` | A member use whose receiver's type is not written. | `x.parse()` where `x` comes from a call. |
 | `multiple_member_candidates` | Several members match a written type. | Two trait impls of the same type that both declare `parse`. |
 | `unmodeled_scope_rule` | A scope rule the resolver does not model. | Python `global`/`nonlocal`, or a reassigned import. |
+| `incomplete_sources` | A source of the language could not be read or analyzed, or parsed only with recovery, so the resolver cannot prove the use binds nothing; an unreadable source also withholds every target in another file, and a recovered one every target whose route passes through it (in a language whose routes do not name every file they depend on, every target in another file). Applies to every language. | A forwarding module that is not UTF-8, a re-export followed by an incomplete `export { gone } from`, or a sibling Go file with invalid bytes. |
 
 ## Related pages
 

@@ -348,7 +348,7 @@ always present and always last.
 {"report_schema_version":1,"schema_version":{"major":5,"minor":1},
  "root_dir":"/work/repo",
  "files":[{"file":"src/shapes.rs","language":"Rust",
-           "completed_passes":["Parse"],"completed_capabilities":["declarations","flags"],
+           "completed_passes":["Parse"],"completed_capabilities":["declarations","flags","documentation"],
            "symbols":[{"kind":"Method","identity":{"name":"norm","container_name":"Point",…},…}]}],
  "errors":[]}
 ```

@@ -12,7 +12,7 @@ the engine behind the [`hug` CLI](../cli/README.md).
   checkout) answers repeat queries without parsing.
 - **References** resolved through lexical scopes in Rust, TypeScript and
   JavaScript, each with a confidence, and followed through a package's
-  imports and module paths for Rust, TypeScript, JavaScript and Python.
+  imports, includes and module paths in every supported language.
 - **Blast radius**: the declarations changed against a Git base, with what
   depends on them in the same package, to any depth (`blast_radius`).
 - **Diagnostics**, ignore comments and oversized-file ("god file") analysis.

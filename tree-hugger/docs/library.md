@@ -142,20 +142,43 @@ symlinks resolved. Every spelling of one file (`src/lib.rs`,
 records and the same symbol IDs. Errors still name the path you passed.
 
 Source that is not on disk, such as a file as it was committed, comes in
-through `SourceFile::from_historical_bytes(path, bytes, language)`. The path
-is used exactly as given and never looked up, so it may name a file that has
-since been deleted; give it the absolute path the file had. The records and
-IDs are those a read of the same text at that path gives. Bytes that are not
-UTF-8 are an `Io` error (kind `InvalidData`) naming the path.
+through `SourceFile::from_historical_bytes(path, bytes, language,
+holds_cargo_manifest)`. The path is used exactly as given and never looked
+up, so it may name a file that has since been deleted; give it the absolute
+path the file had. The records and IDs are those a read of the same text at
+that path gives. Bytes that are not UTF-8 are an `Io` error (kind
+`InvalidData`) naming the path.
+
+The last argument describes the tree the bytes come from:
+`holds_cargo_manifest(dir)` says whether `dir` held a `Cargo.toml` there. It
+decides whether a Rust file sits in a package's `tests/` directory, and so
+whether its declarations are test code (`is_test_file()`, read by `is_test`,
+`--tests-only` and `--exclude-tests`); other languages are classified by
+file name and never ask. The filesystem is not consulted, so a file from an
+old commit is classified by that commit's layout, not today's.
+`package::capture::BaseTree::holds_cargo_manifest` (a comparison's
+`ChangeReport::base_tree`) answers from the pinned base commit. It reads
+only the commit's directory listings, never the manifest's contents, and
+returns a `Result`: a directory Git cannot read is a
+`ChangeRequestError::BaseRead`, not "no manifest". Decide what such an error
+means before you pass the answer on, since a wrong `false` would classify a
+test file as ordinary code. Pass `|_| false` for text with no package around
+it.
 
 ```rust
 use std::path::PathBuf;
 use tree_hugger::SourceFile;
 
 let committed: Vec<u8> = b"pub fn removed() {}\n".to_vec();
-let path = PathBuf::from("/repo/src/old.rs"); // no longer exists
-let source = SourceFile::from_historical_bytes(path, committed, None)?;
+let path = PathBuf::from("/repo/tests/old.rs"); // no longer exists
+// The commit held /repo/Cargo.toml, so tests/ was an integration-test directory.
+let source = SourceFile::from_historical_bytes(path, committed, None, |dir| dir == std::path::Path::new("/repo"))?;
+assert!(source.is_test_file());
 ```
+
+A file read from disk (`SourceFile::read`, `TreeFile::new`) is classified by
+today's checkout when it is read. Every query of one `SourceFile`, through
+the cache or not, uses that one value.
 
 Methods on `TreeFile`:
 
@@ -239,8 +262,11 @@ A result says what it holds: `completed_capabilities` lists what ran, and
 `selected_kinds` is `None` when every kind was selected. A field filled by a
 capability you did not request keeps its default, which means **not
 computed**: without `Flags`, `is_test` is `false` everywhere; without
-`Metrics`, `metrics` is `None`; without `Diagnostics`, `index.diagnostics`
-is empty even for a file full of problems. `result.narrowed(&narrower)`
+`Metrics`, `metrics` is `None`; without `Documentation`, every record's
+`docs` and the `doc` of its parameters, fields and variants are empty;
+without `Imports`, `index.imports` and `index.exports` are empty; without
+`Diagnostics`, `index.diagnostics` is empty even for a file full of
+problems. `result.narrowed(&narrower)`
 answers a narrower query from a result you already have, without parsing
 again, or returns `None` when it cannot. The `_retaining` forms
 (`SourceFile::query_retaining`, `SymbolCache::query_retaining`) also hand
@@ -333,7 +359,9 @@ created when absent, on first use.
 query, so the cache never changes an answer. Cache trouble is never an
 error: an unusable stored analysis is a `CacheLookup::Miss` with its
 `CacheMiss` reason, a database that cannot be used at all makes every query
-a `Miss(CacheMiss::Unavailable(reason))` analyzed in memory, and a failed
+a `Miss(CacheMiss::Unavailable(reason))` analyzed in memory (the cache
+keeps the first such reason in `cache.unavailable_reason()`, which also
+covers the lookups `blast_radius` and `compare_changes` make internally), and a failed
 write is reported in `cached.write_error` while the result is still
 complete. Analyses are addressed by content, so the same bytes in another
 checkout reuse one analysis, with paths and IDs rebuilt for the file you
@@ -567,6 +595,7 @@ let report = compare_changes(ChangeRequest {
     cache: CachePolicy::Disabled,
     include_formatting: false, // report comment- or layout-only edits too?
     include_locals: false,     // compare nested functions and local variables?
+    scope: None,               // or Some(PackageScope): keep only that package's paths
 })?;
 for change in report.changes() {
     // e.g. `Modified scale [Body]`
@@ -579,6 +608,19 @@ for error in &report.errors {
 
 The current side is the file's bytes on disk. Staged edits that were later
 undone on disk therefore report nothing.
+
+A deleted file whose exact bytes and language reappear at exactly one new
+path is an exact move: one `FileComparison` whose `file_level` has
+`moved: true` and both paths, and no symbol changes. The new path's bytes
+are compared after Git's end-of-line conversion, as every current side is.
+A move whose source has a syntax error is no comparison: `errors` holds one
+entry for each side, base path and current path. Moves are paired
+among every changed path under `selection.root` (and, with `scope`, inside
+that package on each side) before the selection's file filters apply; a
+move is then kept when the filters select either of its paths. With
+`scope`, a side outside the package is dropped first, so a move across the
+package's edge is an addition or a removal, and nothing outside it is read
+or reported as an error.
 
 Declarations are paired by kind, in-file qualified name and, for a Rust
 impl member, the written trait. Several candidates can share those keys,
@@ -672,13 +714,24 @@ The search on its own is `tree_hugger::package_references`: capture a
 `PackageInventory::capture`, both in `tree_hugger::package::references`)
 and pass it with one `ReferenceSeed` per declaration, a `depth`, and
 optionally a base inventory (`PackageInventory::capture_base` over the
-comparison's `BaseTree`) for removed seeds. Each seed's `SeedDependents`
+comparison's `BaseTree`) for removed seeds. Both captures take what you
+already read, so no file is read twice: `capture` a map from file identity
+to `CapturedSource` (an analyzed `SourceFile`, the raw bytes, or the
+message of a failed read, which makes the file `inaccessible` without
+another attempt), and `capture_base` a map from base path to blob bytes.
+`ChangeReport::captured` (`CapturedSides`) holds both for every changed
+source the comparison read, including those it reported nothing for;
+`blast_radius` passes them on. With `ChangeRequest::scope`, a side outside
+the scope is never read. Each seed's `SeedDependents`
 lists `Dependent`s with a `Tier` (`Established`, `Resolved`, `NameOnly`),
 a distance, a `dangling` flag, their evidence (each `EvidenceSite` with
 its `route` of `RouteStep`s or its `ResolutionLimit`), the name-only counts
 and the `DependentLimit`s that apply. `package::references::package_targets(inventory, path,
 cache)` gives the declaration each occurrence of one file is proven to
-bind to (`ResolvedTarget`), which `hug refs --callees` reads.
+bind to (`ResolvedTarget`), with the same coverage fields as
+`PackageReferenceReport` (`files_searched`, `limits`, `limited_files`,
+`inaccessible`, `config_limits`) in one `PackageTargets`, which
+`hug refs --callees` reads.
 [Blast Radius](./blast-radius.md) is the contract for scope, tiers,
 exclusions and ordering; the per-language forms are in
 [Language Support](./references/language-support.md#package-resolution).
