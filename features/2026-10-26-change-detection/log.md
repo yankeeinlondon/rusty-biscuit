@@ -258,17 +258,13 @@ This correction does not claim cross-OS execution evidence.
 
 ## Implementation of Review Findings #3
 
-> **started at:** 2026-11-27T23:10:24-08:00
+> **started at:** 2026-11-28T01:28:58-08:00
 
 - this implementation is attempting to implement _all_ of the review findings found in '/Volumes/coding/rusty-biscuit/features/2026-10-26-change-detection/review-3.md'
-- this is iteration 3 of the review-to-implement cycle 
+- this is iteration 3 of the review-to-implement cycle
 - the review's `implemented` flag was already `false` before repairs began
-- the review has one parent finding (R3-F1), no blocked findings, no `human_in_the_loop` items, and no recurrence
+- note on prior interrupted attempt (`2026-11-27T23:10:24-08:00`): an earlier session landed the core code, unit/L1 tests, and topic-page edits in commit `a1c0a47e` before stopping without completing verification, schema sync, caller-skill publication, or closing metadata; this run audits every row independently, repairs every remaining gap, and completes all verification gates
 - defect class (R3-F1): a result identity omits context that a downstream analyzer uses to accept, normalize, or classify an input, so two analyses with different results share one identity
-- design decision (orchestrator, before delegation): bind the *outcome* of root-dependent interpretation rather than the root itself
-        - every rooted `blast_radius` element (absolute or with a root) read on either side contributes `[side, raw string, normalized result]` to a "root interpretation" digest, which joins `comparison_id`'s inputs only when at least one rooted element was read
-        - why: two roots that interpret every rooted element the same way produce identical reports and should share an identity; relative-only repositories keep their current, portable identity; no host path enters any digest
-        - alternatives rejected: hashing the root path (breaks portability for every absolute declaration even when results are equal), hashing the whole report (broader than the review asks), adding a new report field (needs a schema change for no extra caller information)
 
 ### Finding Ledger
 
@@ -287,8 +283,12 @@ This correction does not claim cross-OS execution evidence.
 | R3-F1.10 | Root-independent analyzers (Rust, Cargo, config, source) → content-based, no root use (preserve) | pending | |
 | R3-F1.11 | Source acquisition and side identities → bound by captured entries (preserve) | pending | |
 | R3-F1.12 | Supplied test-input facts → bound in identity (preserve) | pending | |
-| R3-F1.13 | Identity comments, report.md formula, overview.md cache-key claim, caller skill → updated and published | pending | |
+| R3-F1.13 | Identity comments, report.md formula, overview.md cache-key claim, schema description, caller skill → updated and published | pending | |
 
 ### Progress
 
-- starting the work on 'R3-F1: Comparison identity omits root-sensitive documentation interpretation' at 23:11:15
+- starting the work on 'R3-F1: Comparison identity omits root-sensitive documentation interpretation' at 01:32:30
+        - audited the code landed in commit `a1c0a47e` (`capture/identity.rs`, `documentation.rs`, `documentation/frontmatter.rs`, `lib.rs`, `tests/l1/root_interpretation.rs`, `docs/report.md`, `docs/overview.md`, `.claude/skills/change-detection/SKILL.md`) against `sniff::filesystem::docs::normalize_blast_radius_path` and every production call site in `change-detection/`
+        - sibling sweep: confirmed no other analyzer (`config`, `cargo`, `source`, `impact`) reads `repo_root`, `current_dir`, or host filesystem paths; only `documentation` reads content through `repo_root`
+        - discovered two unfinished R3-F1.13 gaps: `change-detection/docs/change-report-v1.schema.json`'s `comparison_id.description` still omitted root interpretation, and `~/.claude/skills/use-change-detection/` had not been republished since iteration 1
+        - strengthening `tests/l1/root_interpretation.rs` to also assert stable side `inventory_id`s (R3-F1.11), equal root-independent `files`/`declarations` across locations (R3-F1.10), no leaked absolute path in serialized JSON, staged-mode relative portability (R3-F1.9), and unchanged-target absolute rejection (R3-F1.3)
