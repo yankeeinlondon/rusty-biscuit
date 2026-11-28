@@ -45,14 +45,18 @@ area directory. It accepts exactly one spec, plus an optional `--use-defaults`.
 
 1. **Resolve the spec.** An existing file path is used as is. Otherwise the
    recipe lists `*spec*.md` under `features/` and `fixes/` (skipping
-   `_completed` and `_unscheduled`), filters by the argument, and lets you
-   pick with `fzf` (auto-selected when there is one match).
+   `_completed` and `_unscheduled`) and filters by the argument. A single
+   match is selected automatically. With multiple matches, pick one in `fzf`
+   or pass an exact spec path if you are using `--use-defaults`.
 2. **Check it is worth running.** The spec's `implemented` must be `true`.
    If the latest review is already `ready: true`, or the spec is
    `completed: true`, the recipe stops with success.
-3. **Choose agents and models.** It picks one agent and model for reviewing
-   (default `codex` / `gpt-6.1-sol`) and one for implementing (default
-   `claude` / `opus`); `--use-defaults` skips the prompts.
+3. **Choose agents and models.** For review and implementation, select an agent.
+   With Antigravity, pick `gemini-4-argon`, `gemini-4-carbon`, `gemini-4-hydrogen`,
+   or `gemini-4-neon` from the model menu. For other agents, enter a model or
+   press Enter to accept the displayed default. Pass `--use-defaults` to skip
+   the prompts and use `codex` / `gpt-6.2-sol` for review and `claude` / `opus`
+   for implementation.
 4. **Loop for at most five cycles.**
 
 The "latest review" is `review-{N}.md` beside the spec, where `N` is the
@@ -77,11 +81,12 @@ flowchart TD
     next -- no --> err3([exit 1: cap reached])
 ```
 
-The rulings step needs a terminal on stdin and stdout. Without one it stops
-and asks you to rerun in a terminal. It also stops with an error if any ruling
-is still unresolved after the session. Any failing `claudine compose` ends the
-run with exit 1 (there is no retry). Every unsuccessful ending exits 1, so the
-only outcome the exit code distinguishes is "ready".
+The rulings step needs a terminal on stdin and stdout. A run with
+`--use-defaults` stops at a pending ruling and asks you to rerun in a terminal
+without the flag. The recipe also stops with an error if any ruling remains
+unresolved after the session. Any failing `claudine compose` ends the run with
+exit 1. Every unsuccessful ending exits 1, so the only outcome the exit code
+distinguishes is "ready".
 
 ### Where state lives
 

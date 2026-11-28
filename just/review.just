@@ -21,7 +21,7 @@ cyan := '\033[36m'
 # rulings session, then the cycle continues; a review that marks every finding
 # blocked without asking for a ruling ends it, because another cycle would
 # change nothing.
-# Pass `--use-defaults` to skip the agent/model prompts and use the defaults.
+# Choose the review and implementation agents and models interactively, or pass `--use-defaults`.
 [positional-arguments]
 fix +args:
     #!/usr/bin/env bash
@@ -51,6 +51,15 @@ fix +args:
         exit 1
     fi
 
+    open_prompt_input() {
+        if [[ -t 0 ]]; then
+            exec 3<&0
+        elif ! { exec 3</dev/tty; } 2>/dev/null; then
+            printf '%b Run just fix in a terminal to make selections, or pass --use-defaults.\n' '{{ red }}ERROR:{{ reset }}' >&2
+            exit 1
+        fi
+    }
+
     if [[ ! -f "${spec}" ]]; then
         dirs=()
         for d in features fixes; do [[ -d "${d}" ]] && dirs+=("${d}"); done
@@ -63,7 +72,17 @@ fix +args:
             echo -e "{{ red }}ERROR:{{ reset }} no active spec in ${dirs[*]} matches '${spec}'" >&2
             exit 1
         fi
-        spec="$(printf '%s\n' "${matches}" | fzf --select-1 --height=15 --border --border-label 'Choose the spec to fix')"
+        if [[ "${matches}" != *$'\n'* ]]; then
+            spec="${matches}"
+        elif [[ "${use_defaults}" == "true" ]]; then
+            printf '%b multiple active specs match %s. Pass an exact spec path with --use-defaults.\n' '{{ red }}ERROR:{{ reset }}' "'${spec}'" >&2
+            printf '%s\n' "${matches}" >&2
+            exit 1
+        else
+            open_prompt_input
+            spec="$(printf '%s\n' "${matches}" | fzf --height=15 --border --border-label 'Choose the spec to fix')"
+            exec 3<&-
+        fi
     fi
 
     if ! implemented="$(md get --output plain "${spec}" implemented)"; then
@@ -99,15 +118,35 @@ fix +args:
 
     choose_agent() {
         local label="$1" default="$2"
-        if [[ "${use_defaults}" == "true" ]]; then echo "${default}"; return; fi
-        { echo "${default}"; echo -e "{{ agents }}" | rg -vx -- "${default}" | rg -v '^$'; } \
-            | fzf --height=12 --border --border-label "${label} agent (default: ${default})"
+        # The shared agent list still contains Roo, which Claudine no longer accepts.
+        {
+            printf '%s\n' "${default}"
+            printf '%s\n' "{{ agents }}" antigravity | grep -Fvx -e "${default}" -e roo -e ''
+        } | fzf --sync --no-multi --height=12 --border --border-label "${label} agent (default: ${default})"
     }
     choose_model() {
-        local label="$1" default="$2" answer
-        if [[ "${use_defaults}" == "true" ]]; then echo "${default}"; return; fi
-        read -r -p "$(echo -e "${label} model [{{ bold }}${default}{{ reset }}]: ")" answer
-        echo "${answer:-${default}}"
+        local label="$1" agent="$2" default="" answer
+        case "${agent}" in
+            codex) default="${codex_model}" ;;
+            claude) default="${claude_model}" ;;
+            antigravity)
+                printf '%s\n' gemini-4-argon gemini-4-carbon gemini-4-hydrogen gemini-4-neon \
+                    | fzf --sync --no-multi --height=10 --border --border-label "${label} model for antigravity"
+                return
+                ;;
+        esac
+        printf '%b' "${label} model for ${agent} [{{ bold }}${default:-provider default}{{ reset }}]: " >&2
+        read -r answer <&3 || return
+        printf '%s\n' "${answer:-${default}}"
+    }
+
+    compose_prompt() {
+        local prompt="$1" agent="$2" model="$3"
+        shift 3
+        if [[ -n "${model}" ]]; then
+            set -- --model "${model}" "$@"
+        fi
+        claudine compose "${prompt}" -y --provider "${agent}" "$@"
     }
 
     # A review waits on a human while it has `human_in_the_loop` items and the
@@ -120,27 +159,37 @@ fix +args:
     }
     collect_rulings() {
         local review="$1"
-        if [[ ! -t 0 || ! -t 1 ]]; then
-            echo -e "{{ yellow }}$(just _link "${review}"){{ reset }} needs your rulings; run {{ bold }}just fix ${spec}{{ reset }} in a terminal to record them." >&2
+        if [[ "${use_defaults}" == "true" || ! -t 0 || ! -t 1 ]]; then
+            printf '%s needs your rulings. Run just fix %q in a terminal to record them.\n' "$(just _link "${review}")" "${spec}" >&2
             exit 1
         fi
         echo -e "🧑‍⚖️  $(just _link "${review}") needs your rulings before the cycle can continue"
-        claudine compose "@prompts/_reviews/human-rulings.md" -y -i --${implement_agent} --model "${implement_model}" review="${review}" spec="${spec}"
+        compose_prompt "@prompts/_reviews/human-rulings.md" "${implement_agent}" "${implement_model}" -i review="${review}" spec="${spec}"
         if waiting_on_human "${review}"; then
             echo -e "{{ yellow }}$(just _link "${review}"){{ reset }} still has items without a ruling; run {{ bold }}just fix ${spec}{{ reset }} again to finish them." >&2
             exit 1
         fi
     }
 
-    review_agent="$(choose_agent "Review" codex)"
-    review_model="$(choose_model "Review" gpt-6.1-sol)"
-    implement_agent="$(choose_agent "Implementation" claude)"
-    implement_model="$(choose_model "Implementation" opus)"
+    codex_model="gpt-6.2-sol"
+    claude_model="opus"
+    review_agent="codex"
+    review_model="${codex_model}"
+    implement_agent="claude"
+    implement_model="${claude_model}"
+    if [[ "${use_defaults}" == "false" ]]; then
+        open_prompt_input
+        review_agent="$(choose_agent "Review" "${review_agent}")"
+        review_model="$(choose_model "Review" "${review_agent}")"
+        implement_agent="$(choose_agent "Implementation" "${implement_agent}")"
+        implement_model="$(choose_model "Implementation" "${implement_agent}")"
+        exec 3<&-
+    fi
 
     echo
     echo -e "Review/fix cycle for $(just _link "${spec}") (at most ${max_cycles} cycles)"
-    echo -e "    - review:         {{ yellow }}${review_agent}{{ reset }}/{{ green }}${review_model}{{ reset }}"
-    echo -e "    - implementation: {{ yellow }}${implement_agent}{{ reset }}/{{ green }}${implement_model}{{ reset }}"
+    echo -e "    - review:         {{ yellow }}${review_agent}{{ reset }}/{{ green }}${review_model:-provider default}{{ reset }}"
+    echo -e "    - implementation: {{ yellow }}${implement_agent}{{ reset }}/{{ green }}${implement_model:-provider default}{{ reset }}"
     echo
 
     cycle=0
@@ -159,11 +208,11 @@ fix +args:
         fi
         if [[ "${review_implemented}" != "true" ]]; then
             echo -e "🛠  cycle ${cycle}/${max_cycles}: implementing the findings of $(just _link "${review}")"
-            claudine compose "@prompts/_implement/implement-suggestions.md" -y --${implement_agent} --model "${implement_model}" spec="${spec}"
+            compose_prompt "@prompts/_implement/implement-suggestions.md" "${implement_agent}" "${implement_model}" --no-interactive spec="${spec}"
         fi
 
         echo -e "🔎 cycle ${cycle}/${max_cycles}: reviewing $(just _link "${spec}")"
-        claudine compose "@prompts/_reviews/feature-review.md" -y --${review_agent} --model "${review_model}" spec="${spec}"
+        compose_prompt "@prompts/_reviews/feature-review.md" "${review_agent}" "${review_model}" --no-interactive spec="${spec}"
 
         review="$(latest_review)"
         ready="$(md get --output plain "${review}" ready)"
