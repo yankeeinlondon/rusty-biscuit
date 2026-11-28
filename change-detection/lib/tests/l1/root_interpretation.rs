@@ -7,7 +7,9 @@
 use std::path::{Path, PathBuf};
 
 use change_detection::Comparison;
-use change_detection::report::{DiagnosticCode, Digest, Origin, Report, Side, SideOrBoth};
+use change_detection::report::{
+    Declaration, DiagnosticCode, Digest, FileChange, Origin, Report, Side, SideOrBoth,
+};
 use sniff::filesystem::git::GitRepo;
 
 use crate::common::{Repo, assert_schema_valid};
@@ -17,6 +19,8 @@ use crate::common::{Repo, assert_schema_valid};
 enum Entry {
     /// `src/lib.rs` under the original checkout's captured root.
     Absolute,
+    /// `src/unchanged.rs` under the original checkout's captured root.
+    AbsoluteUnchanged,
     Relative(&'static str),
 }
 
@@ -27,10 +31,14 @@ enum Mode {
     Worktree,
 }
 
-/// What one analysis said about the document.
+/// What one analysis said about the document and its root-independent facts.
 #[derive(Debug, PartialEq)]
 struct Run {
     id: Digest,
+    base_inventory_id: Digest,
+    head_inventory_id: Digest,
+    files: Vec<FileChange>,
+    declarations: Vec<Declaration>,
     effects: Vec<Side>,
     invalid: Vec<Option<SideOrBoth>>,
 }
@@ -39,23 +47,28 @@ struct Run {
 /// only) a bare clone of the same objects, all in one temporary directory.
 struct Copies {
     repo: Repo,
+    captured_root: String,
     relocated: PathBuf,
     bare: Option<PathBuf>,
     mode: Mode,
 }
 
 impl Copies {
-    /// `src/lib.rs` changes between the sides; `docs/guide.md` declares
-    /// `old` on the old side and `new` on the new side.
+    /// `src/lib.rs` changes between the sides; `src/unchanged.rs` stays
+    /// identical; `docs/guide.md` declares `old` on the old side and `new` on
+    /// the new side.
     fn new(mode: Mode, old: &[Entry], new: &[Entry]) -> Self {
         let repo = Repo::new();
         let root = GitRepo::discover(&repo.root).expect("discover").expect("repository").repo_root().to_path_buf();
+        let captured_root = root.to_str().expect("UTF-8 temp path").to_owned();
         let absolute = root.join("src").join("lib.rs").to_str().expect("UTF-8 temp path").to_owned();
+        let absolute_unchanged = root.join("src").join("unchanged.rs").to_str().expect("UTF-8 temp path").to_owned();
         let doc = |entries: &[Entry]| {
             let mut doc = String::from("---\nblast_radius:\n");
             for entry in entries {
                 let spelled = match entry {
                     Entry::Absolute => absolute.as_str(),
+                    Entry::AbsoluteUnchanged => absolute_unchanged.as_str(),
                     Entry::Relative(path) => path,
                 };
                 // Single-quoted: Windows separators stay literal.
@@ -64,6 +77,7 @@ impl Copies {
             doc + "---\n"
         };
         repo.write("src/lib.rs", "pub fn f() -> u8 {\n    1\n}\n");
+        repo.write("src/unchanged.rs", "pub fn steady() -> u8 {\n    0\n}\n");
         repo.write("docs/guide.md", &doc(old));
         repo.commit_all("base");
         repo.write("src/lib.rs", "pub fn f() -> u8 {\n    2\n}\n");
@@ -88,6 +102,7 @@ impl Copies {
         });
         Self {
             repo,
+            captured_root,
             relocated,
             bare,
             mode,
@@ -108,6 +123,14 @@ impl Copies {
     fn run_at(&self, start: &Path) -> Run {
         let report = change_detection::analyze(&change_detection::AnalysisRequest::new(start, self.comparison()));
         assert_schema_valid(&report);
+        let json = serde_json::to_string(&report).expect("serialize report");
+        let escaped_root = serde_json::to_string(&self.captured_root).expect("escape root");
+        let escaped_root = escaped_root.trim_matches('"');
+        let portable_root = self.captured_root.replace('\\', "/");
+        assert!(
+            !json.contains(&self.captured_root) && !json.contains(escaped_root) && !json.contains(&portable_root),
+            "absolute checkout path leaked into report JSON"
+        );
         summarize(&report)
     }
 
@@ -154,15 +177,39 @@ fn summarize(report: &Report) -> Run {
     invalid.sort();
     Run {
         id: report.comparison.comparison_id.clone().expect("a completed comparison has an identity"),
+        base_inventory_id: report
+            .comparison
+            .base
+            .as_ref()
+            .and_then(|side| side.inventory_id.clone())
+            .expect("base side inventory_id"),
+        head_inventory_id: report
+            .comparison
+            .head
+            .as_ref()
+            .and_then(|side| side.inventory_id.clone())
+            .expect("head side inventory_id"),
+        files: report.files.clone(),
+        declarations: report.declarations.clone(),
         effects,
         invalid,
     }
+}
+
+/// Side identities and root-independent file/declaration results match across
+/// locations even when rooted documentation interpretation differs.
+fn assert_root_independent_facts_equal(a: &Run, b: &Run) {
+    assert_eq!(a.base_inventory_id, b.base_inventory_id, "base side identity stays capture-bound");
+    assert_eq!(a.head_inventory_id, b.head_inventory_id, "head side identity stays capture-bound");
+    assert_eq!(a.files, b.files, "file rows are root-independent");
+    assert_eq!(a.declarations, b.declarations, "Rust declarations are root-independent");
 }
 
 /// The absolute entry names `src/lib.rs` in the original checkout only.
 fn assert_absolute_on_both_sides(copies: &Copies) -> (Run, Run) {
     let original = copies.original();
     let relocated = copies.relocated();
+    assert_root_independent_facts_equal(&original, &relocated);
     assert_eq!((original.effects.as_slice(), original.invalid.as_slice()), (&[Side::Old, Side::New][..], &[][..]));
     assert_eq!((relocated.effects.as_slice(), relocated.invalid.as_slice()), (&[][..], &[Some(SideOrBoth::Both)][..]));
     assert_ne!(original.id, relocated.id, "different interpretations need different identities");
@@ -176,6 +223,7 @@ fn root_interpretation_committed_absolute_entry_distinguishes_relocated_and_bare
     let (original, relocated) = assert_absolute_on_both_sides(&copies);
     let bare = copies.bare();
 
+    assert_root_independent_facts_equal(&original, &bare);
     assert_eq!((bare.effects.as_slice(), bare.invalid.as_slice()), (&[][..], &[Some(SideOrBoth::Both)][..]));
     assert_ne!(original.id, bare.id);
     // Neither copy can strip the original root, so their reports, and
@@ -200,6 +248,7 @@ fn root_interpretation_old_side_absolute_entry_distinguishes_a_relocated_copy() 
     let original = copies.original();
     let relocated = copies.relocated();
 
+    assert_root_independent_facts_equal(&original, &relocated);
     assert_eq!((original.effects.as_slice(), original.invalid.as_slice()), (&[Side::Old, Side::New][..], &[][..]));
     assert_eq!((relocated.effects.as_slice(), relocated.invalid.as_slice()), (&[Side::New][..], &[Some(SideOrBoth::Old)][..]));
     assert_ne!(original.id, relocated.id);
@@ -212,9 +261,28 @@ fn root_interpretation_new_side_absolute_entry_distinguishes_a_relocated_copy() 
     let original = copies.original();
     let relocated = copies.relocated();
 
+    assert_root_independent_facts_equal(&original, &relocated);
     assert_eq!((original.effects.as_slice(), original.invalid.as_slice()), (&[Side::Old, Side::New][..], &[][..]));
     assert_eq!((relocated.effects.as_slice(), relocated.invalid.as_slice()), (&[Side::Old][..], &[Some(SideOrBoth::New)][..]));
     assert_ne!(original.id, relocated.id);
+}
+
+#[test]
+fn root_interpretation_unchanged_target_absolute_entry_distinguishes_diagnostic_on_relocation() {
+    let copies = Copies::new(Mode::Committed, &[Entry::AbsoluteUnchanged], &[Entry::AbsoluteUnchanged]);
+
+    let original = copies.original();
+    let relocated = copies.relocated();
+    let bare = copies.bare();
+
+    assert_root_independent_facts_equal(&original, &relocated);
+    assert_root_independent_facts_equal(&original, &bare);
+    assert_eq!((original.effects.as_slice(), original.invalid.as_slice()), (&[][..], &[][..]));
+    assert_eq!((relocated.effects.as_slice(), relocated.invalid.as_slice()), (&[][..], &[Some(SideOrBoth::Both)][..]));
+    assert_eq!((bare.effects.as_slice(), bare.invalid.as_slice()), (&[][..], &[Some(SideOrBoth::Both)][..]));
+    assert_ne!(original.id, relocated.id);
+    assert_ne!(original.id, bare.id);
+    assert_eq!(relocated.id, bare.id);
 }
 
 const RELATIVE: &[Entry] = &[Entry::Relative("src/lib.rs"), Entry::Relative("./src/./lib.rs")];
@@ -228,6 +296,16 @@ fn root_interpretation_relative_entries_keep_one_committed_identity_everywhere()
     assert_eq!((original.effects.as_slice(), original.invalid.as_slice()), (&[Side::Old, Side::Old, Side::New, Side::New][..], &[][..]));
     assert_eq!(copies.relocated(), original);
     assert_eq!(copies.bare(), original);
+}
+
+#[test]
+fn root_interpretation_relative_entries_keep_one_staged_identity_when_relocated() {
+    let copies = Copies::new(Mode::Staged, RELATIVE, RELATIVE);
+
+    let original = copies.original();
+
+    assert_eq!(original.effects.len(), 4);
+    assert_eq!(copies.relocated(), original);
 }
 
 #[test]

@@ -206,7 +206,7 @@
           }
         },
         "comparison_id": {
-          "description": "Binds both side inventory IDs, mode, analyzer version, options digest and test-input facts digest. Absent unless both sides were captured completely.",
+          "description": "Binds both side inventory IDs, mode, analyzer version, options digest, test-input facts digest, and (when a document declares a rooted blast_radius path) how rooted declarations were interpreted. Absent unless both sides were captured completely.",
           "$ref": "#/$defs/digest"
         }
       }
