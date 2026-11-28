@@ -599,23 +599,32 @@ fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
                 if key != seed_key && !by_exposed && !by_alias {
                     continue;
                 }
-                let file_local = match (&target.id, own_file) {
-                    (Some(id), true) if Some(id) == reference.id.as_ref() => Some(Tier::Established),
-                    (Some(_), _) => None,
-                    (None, _) => Some(Tier::NameOnly),
-                };
-                eprintln!("DBG rel {} {:?} {:?}", record.identity.qualified_name, target, file_local);
-                let Some(file_local) = file_local else { continue };
-                let written = target.qualified_name.clone().unwrap_or_else(|| target.name.clone());
                 for span in relation_spans(cx, target, looked_up, record) {
+                    // The target as written at this clause. A clause the
+                    // record lists once under an equal spelling (a second
+                    // `impl Shape for Kid`) may bind another declaration
+                    // from its own position: its file-local binding is
+                    // unknown, and only its own lookup decides.
+                    let listed = target.source_span.as_ref().is_some_and(|own| own.start_byte == span.start_byte);
+                    let clause = if listed {
+                        target.clone()
+                    } else {
+                        SymbolRef { id: None, qualified_name: None, source_span: Some(span.clone()), ..target.clone() }
+                    };
+                    let file_local = match (&clause.id, own_file) {
+                        (Some(id), true) if Some(id) == reference.id.as_ref() => Some(Tier::Established),
+                        (Some(_), _) => None,
+                        (None, _) => Some(Tier::NameOnly),
+                    };
+                    let Some(file_local) = file_local else { continue };
+                    let written = clause.qualified_name.clone().unwrap_or_else(|| clause.name.clone());
                     let occurrence = written_occurrence(language, &span, looked_up, &cx.index.occurrences);
                     let (tier, route, limit) = match file_local {
                         Tier::NameOnly => match cx.resolver {
                             Some(resolver) => {
                                 let resolve = |resolver: &dyn PackageResolver| {
-                                    relation_lookup(resolver, cx.site, record, target, occurrence)
+                                    relation_lookup(resolver, cx.site, record, &clause, occurrence)
                                 };
-                                eprintln!("DBG lookup {:?} {:?}", span, resolve(resolver));
                                 match settle_lookup(cx, seed, resolver, resolve) {
                                     Settled::Proven { tier, route } => (tier, route, None),
                                     Settled::Excluded => continue,
@@ -657,7 +666,7 @@ fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
                         owner,
                         owner_seed,
                         region,
-                        site: EvidenceSite { kind, written: written.clone(), span, route, limit, field_access: None },
+                        site: EvidenceSite { kind, written, span, route, limit, field_access: None },
                     });
                 }
             }

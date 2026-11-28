@@ -4263,6 +4263,31 @@ fn a_member_only_rust_impl_is_one_ownerless_row_at_its_written_trait() {
     assert!(!text.contains("4:8") && !text.contains("5:8"), "{text}");
 }
 
+/// Two types named `Kid` (`Kid` and `other::Kid`), each with an empty
+/// `impl Shape` in the parent module: the trait's two resolved rows have
+/// the two distinct owners their impls name.
+#[test]
+fn same_named_rust_types_each_own_their_impl_row() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod api;\npub mod holder;\n"),
+        ("src/api.rs", "pub trait Shape {}\n"),
+        ("src/holder.rs", "use crate::api::Shape;\npub struct Kid;\npub mod other { pub struct Kid; }\nimpl Shape for other::Kid {}\nimpl Shape for Kid {}\n"),
+    ]);
+    let json = refs_json(&scratch, &["Shape", "src/api.rs"]);
+    let holder = json["files"].as_array().unwrap().iter().find(|file| file["file"] == "src/holder.rs").expect("holder.rs");
+    let rows: Vec<(String, &str)> = holder["resolved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let at = format!("{}:{}", row["span"]["start"]["line"], row["span"]["start"]["column"]);
+            (at, row["owner"]["qualified_name"].as_str().unwrap_or("-"))
+        })
+        .collect();
+    assert_eq!(rows, [("4:6".to_string(), "src/holder.rs#other::Kid"), ("5:6".to_string(), "src/holder.rs#Kid")], "{json}");
+}
+
 /// A type written in a struct's field list is a row owned by the struct (a
 /// tuple field) or by the field (a named field), not file-level code.
 #[test]

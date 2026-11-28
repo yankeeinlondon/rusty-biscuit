@@ -103,7 +103,13 @@ fn g() {
   lists it once, with the first impl's span. Reference evidence (`hug refs`,
   `hug blast-radius`) places them at the trait each impl header writes,
   owned by the self type, and never at the type's or a member's name (see
-  [Blast Radius](../blast-radius.md#evidence)). When the file does not
+  [Blast Radius](../blast-radius.md#evidence)). Which impls are a type's is
+  decided by the declaration each impl's self-type path resolves to from
+  where the impl is written (`other::Kid`, `super::Kid`, an imported alias),
+  not by its last name, so `impl Shape for other::Kid {}` beside a
+  `pub struct Kid;` is `other::Kid`'s; and each impl's trait is bound from
+  its own position, so a second impl spelling the trait alike after
+  importing another `Shape` is not evidence for the first. When the file does not
   declare the self type (`impl Shape for other::Kid { fn area… }`), the
   written trait is still one site, of code without a declaration owner:
   the impl header belongs to no declaration, and the members, which also

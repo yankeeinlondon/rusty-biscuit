@@ -460,13 +460,14 @@ impl RustResolver {
                 // A qualifier that is not a type makes this an ordinary call.
                 let owner = if qualifier == ["Self"] { self_type() } else { self.type_of_path(cx, module, qualifier, Some(value.start_byte() as u32)) }
                     .map_err(|_| ResolutionLimit::UnwrittenReceiverType)?;
-                let Res::Item { file, local, index, .. } = owner else { return Err(ResolutionLimit::UnwrittenReceiverType) };
-                let owner_name = self.item(file, local, index).name.clone();
+                if !matches!(owner, Res::Item { .. }) {
+                    return Err(ResolutionLimit::UnwrittenReceiverType);
+                }
                 let constructor = self.type_members(&owner, path.last().map(String::as_str).unwrap_or_default(), false);
                 match self.single(&constructor) {
-                    Some(Res::Assoc { return_type: Some(returned), .. }) => {
+                    Some(Res::Assoc { file, name_start, return_type: Some(returned) }) => {
                         let returned = returned.split('<').next().unwrap_or_default().trim();
-                        if returned == "Self" || returned == owner_name {
+                        if returned == "Self" || self.names_type_at(cx, file, name_start, returned, &owner) {
                             Ok(owner)
                         } else {
                             Err(ResolutionLimit::UnwrittenReceiverType)
@@ -477,6 +478,20 @@ impl RustResolver {
             }
             _ => Err(ResolutionLimit::UnwrittenReceiverType),
         }
+    }
+
+    /// Whether the type `written` at byte `at` of input `file` (a
+    /// constructor's return type) is the declaration `owner`: resolved from
+    /// where it is written, so `-> Kid` in an impl of `other::Kid` written
+    /// beside another `Kid` names that other type.
+    fn names_type_at(&self, cx: &Cx<'_>, file: usize, at: u32, written: &str, owner: &Res) -> bool {
+        let segments: Vec<String> = written.split("::").map(|segment| segment.trim().to_string()).collect();
+        if !segments.iter().all(|segment| facts::is_identifier(segment)) {
+            return false;
+        }
+        let facts = &self.facts[file];
+        let found = self.across(file, facts, at, |module| self.conclude(self.resolve_path(cx, module, &segments, TYPE, None, 0)));
+        matches!(found, Lookup::Unique { ref target, .. } if self.target(owner).as_ref() == Some(target))
     }
 
     /// The field `name` of the type `owner`.

@@ -494,3 +494,18 @@ fn swift_recovered_module_source_proves_no_dangling_use() {
         &["NameOnly Sources/App/Use.swift#run — Call add@3:28 (incomplete_sources)".to_string()],
     );
 }
+
+/// `extension Point` in `App`, which declares its own `Point`, places its
+/// member by the extended name alone. That can only withhold a proof of
+/// `Geo.Point.norm` (a member of either type may answer `p.norm()`), never
+/// prove a use for the wrong type.
+#[test]
+fn swift_extension_of_a_same_named_type_never_proves_the_other_type() {
+    let repo = package(&[
+        ("Sources/App/Point.swift", "struct Point {}\n\nextension Point {\n    func norm() -> Int { return 2 }\n}\n"),
+        ("Sources/App/Use.swift", "import Geo\n\nfunc run(p: Geo.Point) -> Int { return p.norm() }\n"),
+    ]);
+    repo.edit("Sources/Geo/Point.swift", "public func norm() -> Int { return x }", "public func norm() -> Int { return x + 0 }");
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "Point.norm"), ["NameOnly Sources/App/Use.swift#run — Call p.norm@3:42 (multiple_member_candidates)"]);
+}

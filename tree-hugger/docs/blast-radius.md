@@ -415,7 +415,28 @@ impl Shape for Kid {
 Neither `Kid` in `pub struct Kid;` nor `area` writes `Shape`, so neither is
 a site, and `Kid::area` is not a second dependent. Each impl block that
 writes the trait is its own site (`impl Shape for Kid<u8>` and
-`impl Shape for Kid<u16>` are two). A Swift `extension Kid: Shape {}` is
+`impl Shape for Kid<u16>` are two), owned by the declaration its self-type
+path names from where the impl is written, never by another type of the
+same name, and its trait is bound from that same position:
+
+```rust
+use crate::api::Shape;
+pub struct Kid;
+pub mod other { pub struct Kid; }
+impl Shape for other::Kid {}   // other::Kid's site
+impl Shape for Kid {}          // Kid's site
+mod inner {
+    use crate::alt::Shape;     // another trait named Shape
+    impl Shape for super::Kid {} // Kid's impl, but not of the changed trait
+}
+```
+
+```text
+- src/holder.rs#Kid 2:1 — Implements Shape 5:6
+- src/holder.rs#other::Kid 3:17 — Implements Shape 4:6
+```
+
+A Swift `extension Kid: Shape {}` is
 placed the same way, at `Shape` in the extension, owned by `Kid`. Since
 `Kid` owns a proven site, `--depth 2` goes on to the users of `Kid`, the
 impl header's own `Kid` among them (code without a declaration owner).
@@ -479,7 +500,9 @@ pub fn later() -> f64 {
 
 `self`/`this` in a method, a parameter or local with a written type, a
 struct literal or a constructor whose declared return type is the type
-itself, and a chain of declared field types (`a.b.x`) are all read. Field
+itself (in Rust, `Self` or a path that resolves, from the constructor's own
+module, to that type: `-> Kid` in `impl other::Kid` beside another `Kid`
+does not type the value), and a chain of declared field types (`a.b.x`) are all read. Field
 reads and writes, struct-literal fields and (Rust) struct-pattern fields are
 evidence too, in Rust, Go, C and C++: each is a
 [field-use occurrence](references.md#field-uses),

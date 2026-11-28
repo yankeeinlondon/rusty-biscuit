@@ -159,9 +159,12 @@ Incoming rows come in three separate groups:
   suggestions, and a site already listed as established is not repeated.
   Every row is where its file writes the reference: for Rust's
   `impl Tr for Q`, written apart from `struct Q`, the row is the written
-  `Tr` of the impl header, owned by `Q`, never the names `Q` or `t`; in a
-  file that does not declare `Q`, the row is code without a declaration
-  owner. A use written inside a declaration with no body is owned by the
+  `Tr` of the impl header, owned by `Q`, never the names `Q` or `t`. `Q`
+  is the declaration the impl's self-type path names, so beside
+  `pub struct Q;` and `pub mod other { pub struct Q; }` the rows of
+  `impl Tr for other::Q {}` and `impl Tr for Q {}` are owned by
+  `other::Q` and `Q`. In a file that does not declare `Q`, the row is code
+  without a declaration owner. A use written inside a declaration with no body is owned by the
   innermost such declaration: the type in `struct Held(Box<dyn Tr>)` is a
   row of `Held`, and in `struct Named { t: Box<dyn Tr> }` a row of
   `Named::t`. A base written in a type's header is owned by

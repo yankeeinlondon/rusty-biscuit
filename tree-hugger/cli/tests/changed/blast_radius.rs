@@ -630,6 +630,32 @@ fn a_member_only_rust_impl_is_one_ownerless_implements_site() {
     assert_eq!(rows, ["      - src/shapes.rs code without a declaration owner [1:1–11:1] — Implements Shape 3:6"], "{plain}");
 }
 
+/// Two types named `Kid` (`Kid` and `other::Kid`), each with an empty
+/// `impl Shape`: each impl is its own self type's, so `--depth 2` reaches
+/// the builder that uses `other::Kid` through that type alone.
+#[test]
+fn same_named_rust_types_reach_their_own_users_at_depth_two() {
+    let holder = "use crate::api::Shape;\npub struct Kid;\npub mod other { pub struct Kid; }\nimpl Shape for other::Kid {}\nimpl Shape for Kid {}\n";
+    let repo = Repo::committed(&[
+        ("Cargo.toml", CARGO),
+        ("src/lib.rs", "pub mod api;\npub mod build;\npub mod holder;\n"),
+        ("src/api.rs", "pub trait Shape {}\n"),
+        ("src/holder.rs", holder),
+        ("src/build.rs", "use crate::holder::other::Kid;\n\npub fn build() -> Kid {\n    Kid\n}\n"),
+    ]);
+    repo.write("src/api.rs", "/// A shape.\npub trait Shape {}\n");
+    let report = repo.json(&["blast-radius", "--no-cache", "--json", "--depth", "2", "Shape"]);
+    let shape = report["changes"].as_array().unwrap().iter().find(|change| change["name"] == "Shape").expect("Shape");
+    assert_eq!(evidence_sites(&shape["dependents"]), [
+        "@1 src/holder.rs Kid implements 5:6",
+        "@1 src/holder.rs other::Kid implements 4:6",
+        "@2 src/build.rs build usage 3:19",
+        "@2 src/build.rs build usage 4:5",
+        "@2 src/holder.rs - usage 4:23",
+        "@2 src/holder.rs - usage 5:16",
+    ], "{shape}");
+}
+
 /// Package configuration the resolver cannot use is reported once, located,
 /// and the uses that depend on it stay name-only with `unsupported_config`;
 /// a relative import in the same file is still proven.

@@ -6,6 +6,26 @@ the output changed; the linked pages describe the current behavior.
 
 ## Package resolution in every language
 
+- **A Rust impl is the evidence of the type its own path names.** Every
+  `impl Shape for …` whose self type ended in the same name was given to
+  one type of that name, whichever was declared first, and the trait was
+  bound across all those impls at once, so an impl of another trait spelled
+  `Shape` (after its own `use`) made the real one `name_only` with
+  `ambiguous_binding`. Now each impl belongs to the declaration its
+  self-type path resolves to from where it is written (`other::Kid`,
+  `super::Kid`, an alias), its trait is bound from that position, and
+  `--depth 2` follows each type to its own users. A Rust constructor's
+  return type is resolved the same way before it types a local. With
+  `src/holder.rs` holding `pub struct Kid; pub mod other { pub struct Kid; }`
+  and `impl Shape for other::Kid {}` then `impl Shape for Kid {}`:
+
+  ```text
+  hug blast-radius   (doc comment added to Shape in src/api.rs)
+  before: - src/holder.rs#Kid 2:1 — Implements Shape 4:6, Implements Shape 5:6
+  after:  - src/holder.rs#Kid 2:1 — Implements Shape 5:6
+          - src/holder.rs#other::Kid 3:17 — Implements Shape 4:6
+  ```
+
 - **A file with a syntax error limits every lookup it could change.** A
   removed declaration was marked dangling when its use went through a
   forwarder now pointing at a module that ends in an unfinished
