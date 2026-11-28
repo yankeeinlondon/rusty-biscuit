@@ -35,7 +35,7 @@ $schema:
 reviewed: true
 reviewed_by: "codex/gpt-6.2-sol"
 reviewed_on: "2026-11-26"
-review_iterations: 3
+review_iterations: 4
 implemented: true
 needs_rulings: false
 implemented_by: "claude/opus"

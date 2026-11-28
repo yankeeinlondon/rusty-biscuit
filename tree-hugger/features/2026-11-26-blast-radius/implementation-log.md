@@ -379,8 +379,9 @@ decisions_for_review:
     analyzed for candidates) until it is rewritten. The alternative leaves the projection alone and
     reads aliases from the import section of every file, which loses the index's pruning.
   - |-
-    Phase 5: a resolver's `Lookup::Missing` (every supported route checked, none binds the use to a
-    declaration of the package) **excludes** the use rather than keeping it name-only. That is what lets
+    Phase 5: a resolver's `Lookup::Missing` **excludes** the use when the search trusts the answer.
+    This is intended to mean no supported route binds a package declaration. Review 4 found cases
+    where the trust check still accepts an absence answer from a partial model. That is what lets
     `std::fs::read` or `other_crate::parse` drop out of a changed `read`/`parse`, and lets a deleted
     module make a use dangling. The alternative keeps every Missing as `name_only` with a new limit;
     that is one match arm in `search.rs::settle_lookup` and the expectations of the resolution suites.
@@ -1358,8 +1359,8 @@ Run from `tree-hugger/` with no subagent running, after the last change:
     annotations and `self`/`cls`, class bases. 17 `resolution_python` tests.
 - Integration fixes found by the agents (in `search.rs`): an aliased use the file-local lookup leaves
   unbound (`P()` after `from .math import Point as P`) now reaches the resolver and counts only when
-  proven; a Python module-qualified base (`class C(math.Point)`) is matched by its last segment and
-  located at that token. Tests: `resolution_python_aliases_and_shadowing`,
+  proven. The tested Python module-qualified base, `class C(math.Point)`, is located at `Point`.
+  Review 4 found that a same-named qualifier can receive the relation instead. Tests: `resolution_python_aliases_and_shadowing`,
   `resolution_python_class_bases_resolve`.
 - Phase 4 expectations updated for the new tiers: `blast_radius::a_relation_and_an_occurrence_at_one_site_are_one_piece_of_evidence`
   and `a_use_without_a_declaration_owner_keeps_its_region` (TypeScript sites now `Resolved`), and the
@@ -1584,3 +1585,17 @@ comparison and again during package inventory. Linux
 comparison thread and inventory workers after Git status. A retained
 comparison row reused its bytes, and a changes-only run omitted the later
 inventory read.
+
+
+### 2026-11-27 review 4 correction
+
+The Phase 5 decision described a missing answer as proof that every
+supported path was checked. That is the intended contract. In the
+review 4 CLI probe, `hug blast-radius --json gone` reported
+`resolved / dangling: true` for a caller whose Python re-export had been
+redirected to a file with an unfinished declaration, along with the
+file's syntax error. The qualified-base example describes the original
+control. Running `hug blast-radius --json Shape` with
+`from . import api as Shape` and `class Kid(Shape.Shape): pass`
+produced a relation at the alias and a second site at the terminal name.
+[Review 4](review-4.md)
