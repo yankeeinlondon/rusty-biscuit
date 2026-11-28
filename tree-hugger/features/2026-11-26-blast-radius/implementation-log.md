@@ -1346,8 +1346,10 @@ Run from `tree-hugger/` with no subagent running, after the last change:
   (`PackageInventory::capture_base`, over the comparison's still-open `BaseTree`).
 - **Resolvers** (three foreground-scoped subagents, one per family, each owning only its own files):
   - Rust (`rust.rs`, `rust/{facts,crates,lookup,members}.rs`): Cargo target roots, module trees,
-    imports/re-exports/globs (cyclic and keyword globs), written paths including macro tokens, members
-    through written types and declared field chains, trait impls in other files. The keyword-glob
+    imports/re-exports/globs (cyclic and keyword globs), written paths including macro tokens, and nominal
+    members through written types, declared field chains, and impl members in other files. Review 5 found
+    that generic names can be mistaken for nominal types and that some empty impls lose relation evidence.
+    The keyword-glob
     record fix is in `lib/queries/vendor/rust/locals.scm`; `EXTRACTOR_REVISION` 57 → 58 with
     `cache_upgrade::entry_from_extractor_revision_fifty_seven_is_not_served_after_keyword_glob_imports_are_recorded`
     and the golden version strings. 32 `resolution_rust` tests.
@@ -1599,3 +1601,15 @@ control. Running `hug blast-radius --json Shape` with
 `from . import api as Shape` and `class Kid(Shape.Shape): pass`
 produced a relation at the alias and a second site at the terminal name.
 [Review 4](review-4.md)
+
+### 2026-11-27 review 5 correction
+
+The Phase 5 description of written member types and cross-file trait impls
+was broader than the verified behavior. A generic written type can still
+bind to a concrete type of the same name. In a scratch Cargo crate,
+`Kid::make::<Other>()` returned `Other`, but deleting the concrete `Kid::x`
+made `hug blast-radius --json x` claim a dangling field use. The caller
+compiled after the deletion and the report agreed across cache states.
+Cross-file impl members have separate index coverage. Moving an empty
+trait impl to another file yielded a resolved usage in `hug blast-radius`
+where the written token should retain its relation kind. [Review 5](review-5.md)

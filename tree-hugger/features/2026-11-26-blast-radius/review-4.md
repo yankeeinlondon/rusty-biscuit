@@ -6,7 +6,7 @@ findings:
   - "R4-F2 (high): Base-clause evidence can name the wrong token or lose its relation kind"
   - "R4-F3 (high): Rust impl evidence can travel through the wrong self type"
   - "R4-F4 (medium): Syntax checks load occurrence detail outside the candidate search"
-human_review: false
+human_review: true
 human_in_the_loop: null
 has_blocked_findings: false
 blocked: false
@@ -14,10 +14,15 @@ reviewed_by: codex/gpt-6.2-sol
 recurrence: true
 created: "2026-11-27T19:24:53-08:00"
 spec: 2026-11-26-blast-radius/spec.md
-implemented: false
+implemented: true
 description: "A **feature** review of `2026-11-26-blast-radius/spec.md`"
 feature: 2026-11-26-blast-radius/review-4.md
 previous: 2026-11-26-blast-radius/review-3.md
+human_review_items:
+  - "R4-F1: outside TS/JS and Python, one source that parsed with recovery withholds that language's cross-file \"no target\" proofs and non-isolating routes package-wide (family-wide incomplete_sources) instead of per consulted file; confirm this coarse scope or ask for per-resolver consulted sets"
+log: /home/build/wt/rusty-biscuit/feat-symbol-blast-radius/tree-hugger/features/2026-11-26-blast-radius/log.md
+implemented_by: claude/opus
+next: 2026-11-26-blast-radius/review-5.md
 ---
 
 # Blast Radius Review 4

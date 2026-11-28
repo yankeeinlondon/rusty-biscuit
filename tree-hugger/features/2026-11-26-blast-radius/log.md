@@ -4,6 +4,7 @@ review: 2026-11-26-blast-radius/review-1.md
 implementation_1: "2026-11-27T09:13:14-08:00"
 implementation_2: "2026-11-27T14:26:54-08:00"
 implementation_3: "2026-11-27T16:47:59-08:00"
+implementation_4: "2026-11-27T19:36:50-08:00"
 ---
 
 # Blast Radius Review Log
@@ -922,37 +923,49 @@ records the additional cases and their outcomes.
 
 | ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
 | --- | --- | --- | --- |
-| R4-F1 | Damaged alternatives can still produce proven bindings | pending | |
-| R4-F1.1 | Current named re-export redirected to a damaged module (JS, TS, Python, Rust) → no absence proof, limited | pending | |
-| R4-F1.2 | JS/TS wildcard barrel with damaged competing branch, current and pinned base → no dangling | pending | |
-| R4-F1.3 | Incoming refs, callers, callees, depth with damaged wildcard branch → limited, no cross-file proof, no depth-two | pending | |
-| R4-F1.4 | Relation (`extends`) and field receiver (`p.x`) through redirected route → same incomplete-source check | pending | |
-| R4-F1.5 | Go, Swift, Scala, Java, C#, PHP package/namespace with damaged second file, both sides → limited | pending | |
-| R4-F1.6 | C, C++, Bash, Zsh, Perl intermediate include/source file damaged on current side → limited; base control preserved | pending | |
-| R4-F1.7 | Lua forwarder and Rust wildcard deletion controls preserved | pending | |
-| R4-F1.8 | Positive/negative binding controls (deletion dangling, completed replacement, clean wildcard, ambiguous competitor, named route bypassing damage) | pending | |
-| R4-F2 | Base-clause evidence can name the wrong token or lose its relation kind | pending | |
-| R4-F2.1 | TS/Java/Scala/Rust generic constraint naming the base → relation only at declared base | pending | |
-| R4-F2.2 | TS `extends Shape implements Shape` → one relation per clause | pending | |
-| R4-F2.3 | Generic base targets (TS, Python, Go, Rust) bind by base identifier, keep owner | pending | |
-| R4-F2.4 | Qualifier same as target (JS/TS, Java, C#, C++, Python, PHP, Rust) → relation at terminal token | pending | |
-| R4-F2.5 | ECMA namespace with comments, Go aliased embed → relation kept from written receiver/member | pending | |
-| R4-F2.6 | Swift qualified conformance → one resolved conformance; controls kept | pending | |
-| R4-F2.7 | C++ template base and template default → relation at explicit clause; limit kept | pending | |
-| R4-F2.8 | Historical evidence, refs projections, traversal for constraint and qualified Swift fixtures | pending | |
-| R4-F2.9 | Remaining adapters and plain controls preserved | pending | |
-| R4-F3 | Rust impl evidence can travel through the wrong self type | pending | |
-| R4-F3.1 | Two `Kid` self types, impls in parent module → each span to its own self type | pending | |
-| R4-F3.2 | Impl inside inline module (empty and with method) → relation owned by named self type | pending | |
-| R4-F3.3 | Two traits named `Shape`; bind trait at each written impl site | pending | |
-| R4-F3.4 | Depth two reaches builder through `other::Kid`; refs shows distinct owners | pending | |
-| R4-F3.5 | Historical relation candidates keep their own self type; coverage limit kept | pending | |
-| R4-F3.6 | Single-type, multi-impl, member-only, Swift controls preserved | pending | |
-| R4-F4 | Syntax checks load occurrence detail outside the candidate search | pending | |
-| R4-F4.1 | Outgoing package target: route check adds no `occurrences` section | pending | |
-| R4-F4.2 | Historical target: base lookup adds no `occurrences` section; changes-only control | pending | |
-| R4-F4.3 | Incoming index candidate, target, depth paths: route-only files gain no occurrence detail | pending | |
-| R4-F4.4 | Missing / already-analyzed / off-route / skipped search controls preserved | pending | |
+| R4-F1 | Damaged alternatives can still produce proven bindings | fixed | per-file `parsed_with_recovery` fact recorded at model build; `Side::judged`/`trusted` in `search.rs` judge Missing and Unique answers by every consulted module (TS/JS, Python) or the whole language family (other resolvers); 19 of 26 new tests fail with the old probe |
+| R4-F1.1 | Current named re-export redirected to a damaged module (JS, TS, Python, Rust) → no absence proof, limited | fixed | `resolution_damaged_alternatives::{a_redirect_to_a_recovered_module_proves_no_dangling_use, a_python_redirect_…, a_rust_redirect_…}` with completed-replacement controls |
+| R4-F1.2 | JS/TS wildcard barrel with damaged competing branch, current and pinned base → no dangling | fixed | `a_recovered_wildcard_branch_proves_no_dangling_use` (current and pinned base) plus clean-branch control |
+| R4-F1.3 | Incoming refs, callers, callees, depth with damaged wildcard branch → limited, no cross-file proof, no depth-two | fixed | `a_recovered_wildcard_branch_withholds_incoming_outgoing_and_depth` (incoming, targets, depth 2, `limited_files`); CLI `refs::a_recovered_wildcard_branch_proves_no_route_in_either_direction` |
+| R4-F1.4 | Relation (`extends`) and field receiver (`p.x`) through redirected route → same incomplete-source check | fixed | `relations_and_fields_through_a_redirect_to_a_recovered_module_are_not_dangling` (TS `extends`, Rust `p.x`) |
+| R4-F1.5 | Go, Swift, Scala, Java, C#, PHP package/namespace with damaged second file, both sides → limited | fixed | `{go,swift,scala,java,csharp,php}_recovered_*_source_proves_no_dangling_use`, damage on each side |
+| R4-F1.6 | C, C++, Bash, Zsh, Perl intermediate include/source file damaged on current side → limited; base control preserved | fixed | `c_`/`cpp_recovered_intermediate_header_…`, `shell::recovered_intermediate_scripts_prove_no_dangling_use` (Bash, Zsh), `perl_recovered_forwarder_proves_no_dangling_use`; base controls kept |
+| R4-F1.7 | Lua forwarder and Rust wildcard deletion controls preserved | clean | `withheld_lua_and_rust_wildcard_proofs_keep_their_limits` (Lua `unsupported_form` both sides, Rust `module_not_in_tree`) |
+| R4-F1.8 | Positive/negative binding controls (deletion dangling, completed replacement, clean wildcard, ambiguous competitor, named route bypassing damage) | clean | `a_named_route_around_damage_and_a_competing_export_keep_their_results`, existing deletion fixtures, CLI `refs::a_clean_wildcard_branch_proves_the_route` |
+| R4-F2 | Base-clause evidence can name the wrong token or lose its relation kind | fixed | terminal-name `source_span` on every name-path base (`EXTRACTOR_REVISION` 63); package search anchors and deduplicates at that token; 27 of 29 new tests fail before the fix |
+| R4-F2.1 | TS/Java/Scala/Rust generic constraint naming the base → relation only at declared base | fixed | `resolution_relation_clauses::{ts_constraint_naming_the_base_…, ts_constraint_naming_the_interface_…, java_constraint_…, scala_upper_bound_…, rust_bound_naming_the_supertrait_…}` |
+| R4-F2.2 | TS `extends Shape implements Shape` → one relation per clause | fixed | `ts_extends_and_implements_of_one_class_are_one_relation_each` |
+| R4-F2.3 | Generic base targets (TS, Python, Go, Rust) bind by base identifier, keep owner | fixed | `ts_instantiated_base_…`, `ts_instantiated_namespace_member_base_…`, `python_subscripted_base_…`, `go_instantiated_embed_…`, `rust_supertrait_with_an_associated_type_binding_…`, `rust_impl_of_an_instantiated_trait_keeps_its_self_type_owner_and_reaches_its_users` |
+| R4-F2.4 | Qualifier same as target (JS/TS, Java, C#, C++, Python, PHP, Rust) → relation at terminal token | fixed | one `*_spelled_like_*` test each for TS, JS, Java, C#, C++, Python, PHP, Rust |
+| R4-F2.5 | ECMA namespace with comments, Go aliased embed → relation kept from written receiver/member | fixed | `ts_commented_namespace_clauses_keep_their_relations`, `js_commented_namespace_extends_…`, `go_package_alias_spelled_like_its_interface_keeps_the_embed` |
+| R4-F2.6 | Swift qualified conformance → one resolved conformance; controls kept | fixed | `swift_module_qualified_conformance_is_one_site_at_its_terminal_name`, control `swift_plain_and_constrained_conformances_keep_their_sites`, CLI `refs::a_qualified_swift_conformance_is_one_row_at_its_terminal_name` |
+| R4-F2.7 | C++ template base and template default → relation at explicit clause; limit kept | fixed | `cpp_template_base_is_a_limited_relation` (name-only `Extends Shape<int>`, `unsupported_form`), `cpp_template_default_naming_the_base_…` |
+| R4-F2.8 | Historical evidence, refs projections, traversal for constraint and qualified Swift fixtures | fixed | `ts_removed_base_with_a_constraint_is_dangling_at_its_clause`; CLI `blast_radius::a_constrained_base_is_one_relation_at_its_clause_in_every_projection` (JSON, JSONL, plain, dangling, depth 2); CLI control `refs::a_constrained_base_is_two_usage_rows_at_their_own_tokens_and_no_caller` |
+| R4-F2.9 | Remaining adapters and plain controls preserved | clean | `languages_without_type_relations_extract_no_clause` (C, Perl, Lua, Bash, Zsh); all `resolution_relations` cases incl. C# unclassified first base pass |
+| R4-F3 | Rust impl evidence can travel through the wrong self type | fixed | recorded impl self types with distinct nominal paths resolve per block by declaration identity; trait binding is per clause; 7 lib + 2 CLI new tests. Summary and generic-scope gaps remain in review 5 |
+| R4-F3.1 | Two `Kid` self types, impls in parent module → each span to its own self type | fixed | `resolution_rust_self_types::same_named_types_each_own_the_impl_their_self_type_path_names` |
+| R4-F3.2 | Impl inside inline module (empty and with method) → relation owned by named self type | fixed | `…::impls_inside_inline_modules_belong_to_the_type_their_path_names` (empty and with methods) |
+| R4-F3.3 | Two traits named `Shape`; bind trait at each written impl site | fixed | `…::each_impl_binds_its_trait_from_its_own_position` |
+| R4-F3.4 | Depth two reaches builder through `other::Kid`; refs shows distinct owners | fixed | `…::depth_two_reaches_the_users_of_the_type_the_impl_names`; CLI `blast_radius::same_named_rust_types_reach_their_own_users_at_depth_two`, `refs::same_named_rust_types_each_own_their_impl_row` |
+| R4-F3.5 | Historical relation candidates keep their own self type; coverage limit kept | fixed | `…::a_deleted_trait_file_keeps_each_limited_relation_on_its_own_self_type` (`module_not_in_tree` kept) |
+| R4-F3.6 | Single-type, multi-impl, member-only, Swift controls preserved | clean | existing impl-before-struct, `Kid<u8>`/`Kid<u16>`, member-only ownerless and Swift detached-extension cases pass |
+| R4-F4 | Syntax checks load occurrence detail outside the candidate search | fixed | `Side::parsed_with_recovery` is a set lookup over the model fact and never analyzes a file; new counter `WorkCounters::package_occurrence_loads` |
+| R4-F4.1 | Outgoing package target: route check adds no `occurrences` section | fixed | `outgoing_targets_load_occurrences_for_the_asked_file_only` (1 load); CLI `refs::an_outgoing_target_check_stores_no_occurrences_for_the_target` (`hug cache dump` has no `occurrences` for the target) |
+| R4-F4.2 | Historical target: base lookup adds no `occurrences` section; changes-only control | fixed | `a_pinned_base_lookup_loads_no_base_occurrences` (current candidates only; `--no-dependents` loads 0) |
+| R4-F4.3 | Incoming index candidate, target, depth paths: route-only files gain no occurrence detail | fixed | `an_incoming_search_loads_occurrences_for_its_candidates_only` (cold builds the name index; warm depth 1 and 2 load only the candidate) |
+| R4-F4.4 | Missing / already-analyzed / off-route / skipped search controls preserved | clean | same tests: missing path loads 0, changes-only loads 0, outgoing loads only the asked file |
+| R4-F1.D1 | Discovered: Rust glob and Python star branches that parsed with recovery | fixed | `recovered_python_and_rust_glob_branches_prove_no_dangling_use` (Rust fixed; Python already `unsupported_form`) |
+| R4-F1.D2 | Discovered: a recovered source nothing routes through is now listed in `limited_files` (R3-F2.6 expectation updated) | fixed | `resolution_recovered_scope` R3-F2.6 case |
+| R4-F2.D1 | Discovered: Java/C#/PHP qualifier `Shape` of a proven `Shape.Shape` clause surfaced as a name-only usage | fixed | `qualifies_proven_clause`; R4-F2.4 tests |
+| R4-F2.D2 | Discovered: Python clause lookup used the subscripted text `Shape[int]` | fixed | `python_subscripted_base_…` |
+| R4-F2.D3 | Side effect: an unreadable Rust impl keeps a name-only `implements` with the resolver limit instead of a usage | fixed | documented in `docs/type-relations/rust-impls.md`; review 5 confirmed this for a recorded same-file self type outside the module tree. An empty impl with no owner record still falls back to usage |
+| R4-F2.D4 | `symbols_relations::check_written_spans` asserted Swift-only `source_span` | fixed | updated to the terminal-name token |
+| R4-F3.D1 | Discovered: two same-file traits with equal spellings bound per impl | fixed | `…::equal_spellings_of_two_traits_of_the_same_file_are_bound_per_impl` |
+| R4-F3.D2 | Discovered: constructor return type compared with owner by short name | fixed | `…::a_constructor_returning_a_same_named_type_of_another_module_does_not_type_its_value` |
+| R4-F3.D3 | Sibling: `self.f()`/`Self::f` inside `impl other::Kid` | clean | `…::self_members_in_an_impl_of_a_same_named_type_are_that_types_members` |
+| R4-F3.D4 | Sibling: `Type::f` impl-member index | clean | resolves full nominal package paths in the existing suites. Review 5 reproduced a blanket impl incorrectly indexed under a same-named concrete type |
+| R4-F3.D5 | Sibling: Swift extensions pooled by extended name | clean | `resolution_swift::swift_extension_of_a_same_named_type_never_proves_the_other_type` (only adds `multiple_member_candidates`) |
+| R4-F3.D6 | Sibling: C# partial types, Scala extensions/givens | clean | namespace-qualified keys; existing `resolution_csharp` partial and `scala_extension_and_overload_limits` |
 
 ### Progress
 
@@ -984,3 +997,62 @@ records the additional cases and their outcomes.
         - focused runs: lib 3023 passed (slowest 1.78 s); CLI 2280 passed (slowest 1.50 s); `just lint` clean
 - work completed for 'R4-F2' at 20:21:52
 - starting the work on 'R4-F3' at 20:21:52
+        - defect class: treating short type names as declaration identity and pooling the bindings of distinct written sites
+        - fixed: each impl block reached through a recorded relation has its self type looked up by the Rust package resolver from the block's own position (`impl_clauses` is now a resolver method using declaration identity); when routing is limited, a structural in-file reading decides (`super::Kid` inside `inner` reads as `Kid`); no extracted-record change, so no `EXTRACTOR_REVISION` bump
+        - fixed: Rust `resolve_relation` binds each clause's trait at its own impl block (the search passes a per-clause target whose `source_span` is that clause), so impls of one record are no longer pooled
+        - discovered and fixed (R4-F3.D1): two same-file traits with equal spellings are bound per impl; (R4-F3.D2): a constructor's nominal return type is compared with the owner by identity. The lookup still skips a lexical generic binding, as reproduced in review 5
+        - checked clean: `self.f()`/`Self::f` inside `impl other::Kid` (D3), the `Type::f` impl-member index (D4), Swift extensions pooled by extended name only add a limit and never prove the other type (D5, pinned by a test), C# partials and Scala extensions (D6)
+        - decision: identity comes from the package resolver at each impl's position rather than one `implements` entry per impl in extraction (that would change records and the documented "equal spellings listed once" rule)
+        - note: the author committed an in-progress snapshot of this cycle (`2745de52b`, `b23d0bc96`, `6bf6ea30f`) while the R4-F3 subagent ran; the remaining R4-F3 work is uncommitted on top of it
+        - focused runs: lib 607 passed (slowest 1.79 s); CLI 505 passed (slowest 1.49 s); `just lint` clean
+- work completed for 'R4-F3' at 20:38:18
+- starting the area gates (`just test`, `just lint`, `just check-tier-coverage tree-hugger`, `just test-l2`) at 20:38:18
+        - `just test` (Linux): 6772 passed, 0 skipped, none at or above 5 s; `just lint` clean; `just check-tier-coverage tree-hugger`: 0 stranded; `just test-l2`: 37 passed
+        - Windows `just cross-check`: tree-hugger 3849 passed, tree-hugger-cli 2897 passed (37 L2 skipped by tier), none slow
+- area gates completed at 20:52:45
+
+### Completion Report
+
+- **Outcome:** complete
+- **Elapsed:** 19:36:50 → 20:52 local (about 75 min)
+- **Parent findings:** total 4 = fixed 4 + already fixed 0 + blocked 0 + unresolved 0 + disputed 0
+- **Instance rows:** 27 review child rows (21 fixed, 6 clean) plus 12 discovered rows (8 fixed, 4 clean); none open
+- **Verified repairs:**
+        - R4-F1: every package model records which sources parsed with recovery; TS/JS and Python lookups are judged by every module they consulted (wildcard branches, redirected forwarders), other families by the whole language; absence and uniqueness proofs through a damaged alternative become `incomplete_sources` in incoming, outgoing, historical, relation, field and depth searches, while a named route that bypasses the damage keeps its proof
+        - R4-F4: the reliability check is a lookup of that stored fact and no longer analyzes occurrences for target, hop or pinned-base files (`package_occurrence_loads` counter, `hug cache dump` wiring test)
+        - R4-F2: the tested named base relations carry their terminal-name token, where the package search binds and counts relation and use once. The tested constraints, template defaults, repeated qualifiers, generic arguments and comments preserve their clause sites. Successive Rust impls on one trait path can still inherit the first clause's written arguments
+        - R4-F3: the recorded Rust impls in the same-name fixtures use the block's position and distinguish nominal declarations across modules. Depth and refs preserve those owners. An empty impl without a relation summary can still lose its owner and kind. A generic self type can still be treated as a nominal type
+- **Decisions:** family-wide withholding for resolvers without consulted-file tracking (flagged as the one `human_review_items` entry on review 4); `source_span` reused for the terminal base token (`EXTRACTOR_REVISION` 61 → 63 over this cycle); Rust impl identity from the resolver instead of per-impl extracted records
+- **Open finding IDs:** none
+- **Process notes:** two subagents used `--no-fail-fast` for diagnosis or fix-disabled runs against the brief; no load failures resulted. The author committed an in-progress snapshot of this cycle (`2745de52b`, `b23d0bc96`, `6bf6ea30f`) during R4-F3; the rest is uncommitted
+- **Changed files (this cycle):**
+        - library: `lib/src/shared/schema_v2/{mod,facets}.rs`, `lib/src/analysis/{mod,counters}.rs`, `lib/src/cache/{sections,symbol_cache,mod,testing,database}.rs`, `lib/src/file/mod.rs` (R4-F1, R4-F4, R4-F2 revisions), `lib/src/file/extract/relations.rs` (R4-F2), `lib/src/package/references/{search,resolver,ecma,python,mod}.rs` (R4-F1, R4-F2, R4-F3, R4-F4), `references/rust.rs`, `references/rust/{facts,members}.rs` (R4-F2, R4-F3)
+        - library tests: new `lib/tests/l1/{resolution_damaged_alternatives,resolution_relation_clauses,resolution_rust_self_types}.rs`; `main.rs`, `resolution_support.rs`, `cache_tests.rs`, `symbols_cache.rs`, `symbols_relations.rs`, `resolution_recovered_scope.rs`, `resolution_{go,swift,scala,java,csharp,php,c,cpp,perl,shell}.rs`
+        - CLI tests: `cli/tests/symbols/{refs,cache_upgrade}.rs`, `cli/tests/changed/blast_radius.rs`, goldens `cli/tests/fixtures/golden/symbols.{json,jsonl}`
+        - docs: `docs/{blast-radius,library,release-notes,type-relations}.md`, `docs/references/{hug-refs,language-support}.md`, `docs/type-relations/{mixed-base-lists,rust-impls}.md`, `docs/symbol-records/fields.md`; skills `.claude/skills/tree-hugger/{cli-architecture,cache,testing,api-reference,extraction}.md`
+- **Final verification:**
+        - tree-hugger `just test` (Linux): 6772 passed, 0 skipped, none at or above 5 s — all findings
+        - tree-hugger `just lint`: clean; `just check-tier-coverage tree-hugger`: 0 stranded
+        - tree-hugger `just test-l2`: 37 passed (tmux refs and blast-radius scenarios) — R4-F2, R4-F3 rendering
+        - Windows `just cross-check tree-hugger`: 3849 passed; `tree-hugger-cli`: 2897 passed; none slow — R4-F1 path sets, R4-F4 cache field
+        - sniff unchanged this cycle; gates not rerun
+- no performance measurement was deferred; `os_failing` not set
+
+### 2026-11-27 review 5 corrections
+
+The completion summary generalized the Rust impl results beyond the
+fixtures. Direct `hug blast-radius --depth 2 --json Shape` and incoming
+`hug refs` runs showed that `for Alias` can lose the self-type owner even
+when a written `use self::Kid as Alias` establishes it. A cross-file empty
+impl became an ordinary usage. Two concrete impls of `Shape<u8>` and
+`Shape<u16>` produced distinct spans with `Shape<u8>` at both, in JSON,
+JSONL, the plain listing, and incoming refs. The package reports still pass
+the separate-module and repeated-identical-trait fixtures.
+
+The constructor and impl-index claims also applied too broadly. The same-named
+nominal-type constructor control passes, but `Kid::make::<Other>()` with
+a return parameter named `Kid` falsely binds subsequent calls and field
+access to the concrete `Kid`. Removing its `x` produced a dangling result
+with cache disabled, cold and warm, while the caller compiled against
+`Other::x`. A bounded blanket impl supplied a second `Kid::tag` candidate
+alongside the concrete impl. [Review 5](review-5.md)
