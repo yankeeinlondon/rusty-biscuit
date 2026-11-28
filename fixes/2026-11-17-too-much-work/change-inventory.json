@@ -1,0 +1,40 @@
+{
+  "kind": "change_inventory_replay",
+  "source": "PR #154 (https://github.com/yankeeinlondon/rusty-biscuit/pull/154)",
+  "base": "3f3910c389999715b7abbd03d36f08b0e0d81308",
+  "head": "2373e587c027a7d47023552054386366f4876ab1",
+  "merge": "39ec96b8c629152655ba1113fed2cdff919fdc48",
+  "event": "pull_request",
+  "request": {
+    "resolved_plan": true,
+    "all": false,
+    "all_environments": false,
+    "evidence_overlay": false,
+    "shared_lookup": false
+  },
+  "changed": [
+    ".claude/skills/kache/SKILL.md",
+    "docs/kache-strategy.md",
+    "justfile",
+    "scripts/sweep.sh"
+  ],
+  "deleted": [],
+  "renamed_from": [],
+  "projections": {
+    "pr": {
+      "changed": [
+        ".claude/skills/kache/SKILL.md",
+        "docs/kache-strategy.md",
+        "justfile",
+        "scripts/sweep.sh"
+      ]
+    },
+    "justfile_only": {
+      "changed": [
+        "justfile"
+      ]
+    }
+  },
+  "replay": "ci-planner select --repo . --event pull_request --resolved-plan --base <base> --head <head> --plan-out <out> -- <changed...>",
+  "verified": "git diff --name-status base..head and merge^1..merge both list exactly these four paths as M; no deletions or renames"
+}

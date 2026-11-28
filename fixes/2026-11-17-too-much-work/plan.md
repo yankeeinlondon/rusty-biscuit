@@ -3,9 +3,330 @@ kind: plan
 created: 2026-11-19
 status: planned
 total_phases: 3
-phase: 1
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1:
+- .github/ci/schemas/contract.json
+- ci-planner/lib/src/lib.rs
+- ci-planner/lib/src/maintenance.rs
+- ci-planner/lib/src/maintenance/sweep.rs
+- ci-planner/lib/src/policy.rs
+- ci-planner/lib/src/policy/package.rs
+- ci-planner/lib/src/policy/suites.rs
+- ci-planner/lib/src/selection/anchors.rs
+- ci-planner/lib/src/selection/builds.rs
+- ci-planner/lib/src/selection/cells.rs
+- ci-planner/lib/src/selection/scope.rs
+- ci-planner/lib/src/tables.rs
+- ci-planner/lib/tests/l1/context.rs
+- ci-planner/lib/tests/l1/main.rs
+- ci-planner/lib/tests/l1/maintenance.rs
+- ci-planner/lib/tests/l1/policy.rs
+- evidence-client/lib/src/plan_contract.rs
+- evidence-client/lib/src/plan_contract/builds.rs
+- evidence-client/lib/src/plan_contract/cells.rs
+- evidence-client/lib/src/plan_contract/fields.rs
+- evidence-client/lib/src/plan_contract/maintenance.rs
+- evidence-client/lib/src/plan_contract/reporting.rs
+- evidence-client/lib/src/plan_contract/validate.rs
+- evidence-client/lib/tests/l1/plan_contract.rs
+- scripts/Cargo.toml
+- scripts/ci/schema.py
+- scripts/ci/test_resolved_plan.py
+- scripts/ci/test_schema.py
+- scripts/sweep-tests.sh
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+- tools/test-toolkit/tests/kache_recipe_contracts.rs
+docs_updated_during_phase_1: []
+docs_created_during_phase_1:
+- fixes/2026-11-17-too-much-work/baseline-selection.json
+- fixes/2026-11-17-too-much-work/change-inventory.json
+- fixes/2026-11-17-too-much-work/implementation-log.md
+skills_files_updated_during_phase_1: []
+packages:
+- ci-planner
+- ci-planner-cli
+- evidence-client
+- evidence-client-cli
+- repo-deps
+- test-toolkit
+source_files_during_phase_2:
+- .github/ci/schemas/contract.json
+- .github/workflows/_package-ci.yml
+- .github/workflows/_wsl-ci.yml
+- .github/workflows/ci.yml
+- ci-planner/cli/src/main.rs
+- ci-planner/cli/tests/l1/wiring.rs
+- ci-planner/lib/src/projection.rs
+- ci-planner/lib/src/projection/outcome.rs
+- ci-planner/lib/src/projection/owners.rs
+- ci-planner/lib/src/selection/anchors.rs
+- ci-planner/lib/src/selection/cells.rs
+- ci-planner/lib/src/selection/scope.rs
+- ci-planner/lib/tests/l1/adapter.rs
+- ci-planner/lib/tests/l1/admission.rs
+- ci-planner/lib/tests/l1/coverage_components.rs
+- ci-planner/lib/tests/l1/decisions.rs
+- ci-planner/lib/tests/l1/main.rs
+- ci-planner/lib/tests/l1/maintenance.rs
+- ci-planner/lib/tests/l1/projection.rs
+- ci-planner/lib/tests/l1/reference.rs
+- ci-planner/lib/tests/l1/selection.rs
+- evidence-client/cli/tests/l1/activation.rs
+- evidence-client/cli/tests/l1/compatibility.rs
+- evidence-client/lib/src/anchors.rs
+- evidence-client/lib/src/anchors/certify.rs
+- evidence-client/lib/src/anchors/coverage.rs
+- evidence-client/lib/src/anchors/evaluate.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/contracts/anchor_envelope.rs
+- evidence-client/lib/src/contracts/original.rs
+- evidence-client/lib/src/hosted.rs
+- evidence-client/lib/src/plan_contract.rs
+- evidence-client/lib/src/plan_contract/anchors.rs
+- evidence-client/lib/src/plan_contract/coverage.rs
+- evidence-client/lib/src/plan_contract/fields.rs
+- evidence-client/lib/src/plan_contract/maintenance.rs
+- evidence-client/lib/src/promotion.rs
+- evidence-client/lib/src/qualification/commands.rs
+- evidence-client/lib/src/qualification/execution.rs
+- evidence-client/lib/src/qualification/lookup.rs
+- evidence-client/lib/src/qualification/maintenance.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/qualification/plan.rs
+- evidence-client/lib/src/qualification/resolve.rs
+- evidence-client/lib/src/recording/staged.rs
+- evidence-client/lib/tests/l1/activation.rs
+- evidence-client/lib/tests/l1/anchors.rs
+- evidence-client/lib/tests/l1/coverage_components.rs
+- evidence-client/lib/tests/l1/differential.rs
+- evidence-client/lib/tests/l1/generations.rs
+- evidence-client/lib/tests/l1/hosted.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/maintenance_evidence.rs
+- evidence-client/lib/tests/l1/plan_generations.rs
+- evidence-client/lib/tests/l1/plan_transport.rs
+- evidence-client/lib/tests/l1/promotion.rs
+- just/ci-local.just
+- scripts/ci-push/documents.rs
+- scripts/ci-push/evidence.rs
+- scripts/ci-push/integration/evidence_fixture.rs
+- scripts/ci-push/mod.rs
+- scripts/ci-push/tests/activation.rs
+- scripts/ci-push/tests/documents.rs
+- scripts/ci-push/tests/orchestration.rs
+- scripts/ci-rollup-advisory-tests.rs
+- scripts/ci-rollup-tests.rs
+- scripts/ci-rollup.rs
+- scripts/ci/cell_contract.py
+- scripts/ci/companion_suites.py
+- scripts/ci/completion.py
+- scripts/ci/fixtures/pre-push/plans/plan-macos-executing.json
+- scripts/ci/fixtures/pre-push/plans/plan-macos-two-packages.json
+- scripts/ci/fixtures/pre-push/plans/plan-wsl-absent.json
+- scripts/ci/fixtures/pre-push/plans/plan-wsl-executing.json
+- scripts/ci/fixtures/pre-push/plans/plan-wsl-reused.json
+- scripts/ci/hosted_observations.py
+- scripts/ci/schema.py
+- scripts/ci/test_ci_local.py
+- scripts/ci/test_companion_suites.py
+- scripts/ci/test_completion.py
+- scripts/ci/test_consolidation.py
+- scripts/ci/test_cross_check.py
+- scripts/ci/test_evidence_client.py
+- scripts/ci/test_hosted_observations.py
+- scripts/ci/test_resolved_plan.py
+- scripts/ci/test_reuse_validation.py
+- scripts/ci/test_schema.py
+- scripts/ci/workflow_reading.py
+- scripts/cross-check.sh
+- scripts/sweep-tests.sh
+- scripts/sweep.sh
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+docs_updated_during_phase_2:
+- .github/ci/schemas/README.md
+- docs/cicd/evidence.md
+- docs/cicd/schema-versions.md
+- docs/topics/ci-cd.md
+- evidence-client/README.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/cutover.md
+- evidence-client/docs/hosted.md
+- evidence-client/docs/promotion.md
+- evidence-client/docs/qualification.md
+- fixes/2026-11-17-too-much-work/implementation-log.md
+- fixes/2026-11-17-too-much-work/plan.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+- .claude/skills/os/build-hosts.md
+- .claude/skills/os/wsl.md
+- .claude/skills/rust-devops/ci-cd.md
+source_files_during_phase_3:
+- evidence-client/lib/src/anchors/certify.rs
+- fixes/2026-11-17-too-much-work/replay.py
+docs_updated_during_phase_3:
+- .github/ci/README.md
+- .github/ci/schemas/README.md
+- ci-planner/docs/overview.md
+- ci-planner/docs/plan-reuse.md
+- docs/cicd/evidence.md
+- docs/cicd/schema-versions.md
+- docs/cicd/test-inputs.md
+- docs/kache-strategy.md
+- docs/topics/ci-cd.md
+- evidence-client/docs/anchors.md
+- evidence-client/docs/contracts.md
+- evidence-client/docs/hosted.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/recording.md
+- fixes/2026-11-17-too-much-work/implementation-log.md
+- fixes/2026-11-17-too-much-work/plan.md
+docs_created_during_phase_3:
+- fixes/2026-11-17-too-much-work/replay-selection.json
+skills_files_updated_during_phase_3:
+- .claude/skills/rust-devops/ci-cd.md
+source_code:
+- .github/ci/schemas/contract.json
+- .github/workflows/_package-ci.yml
+- .github/workflows/_wsl-ci.yml
+- .github/workflows/ci.yml
+- ci-planner/cli/src/main.rs
+- ci-planner/cli/tests/l1/wiring.rs
+- ci-planner/lib/src/lib.rs
+- ci-planner/lib/src/maintenance.rs
+- ci-planner/lib/src/maintenance/sweep.rs
+- ci-planner/lib/src/policy.rs
+- ci-planner/lib/src/policy/package.rs
+- ci-planner/lib/src/policy/suites.rs
+- ci-planner/lib/src/projection.rs
+- ci-planner/lib/src/projection/outcome.rs
+- ci-planner/lib/src/projection/owners.rs
+- ci-planner/lib/src/selection/anchors.rs
+- ci-planner/lib/src/selection/builds.rs
+- ci-planner/lib/src/selection/cells.rs
+- ci-planner/lib/src/selection/scope.rs
+- ci-planner/lib/src/tables.rs
+- ci-planner/lib/tests/l1/adapter.rs
+- ci-planner/lib/tests/l1/admission.rs
+- ci-planner/lib/tests/l1/context.rs
+- ci-planner/lib/tests/l1/coverage_components.rs
+- ci-planner/lib/tests/l1/decisions.rs
+- ci-planner/lib/tests/l1/main.rs
+- ci-planner/lib/tests/l1/maintenance.rs
+- ci-planner/lib/tests/l1/policy.rs
+- ci-planner/lib/tests/l1/projection.rs
+- ci-planner/lib/tests/l1/reference.rs
+- ci-planner/lib/tests/l1/selection.rs
+- evidence-client/cli/tests/l1/activation.rs
+- evidence-client/cli/tests/l1/compatibility.rs
+- evidence-client/lib/src/anchors.rs
+- evidence-client/lib/src/anchors/certify.rs
+- evidence-client/lib/src/anchors/coverage.rs
+- evidence-client/lib/src/anchors/evaluate.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/contracts/anchor_envelope.rs
+- evidence-client/lib/src/contracts/original.rs
+- evidence-client/lib/src/hosted.rs
+- evidence-client/lib/src/plan_contract.rs
+- evidence-client/lib/src/plan_contract/anchors.rs
+- evidence-client/lib/src/plan_contract/builds.rs
+- evidence-client/lib/src/plan_contract/cells.rs
+- evidence-client/lib/src/plan_contract/coverage.rs
+- evidence-client/lib/src/plan_contract/fields.rs
+- evidence-client/lib/src/plan_contract/maintenance.rs
+- evidence-client/lib/src/plan_contract/reporting.rs
+- evidence-client/lib/src/plan_contract/validate.rs
+- evidence-client/lib/src/promotion.rs
+- evidence-client/lib/src/qualification/commands.rs
+- evidence-client/lib/src/qualification/execution.rs
+- evidence-client/lib/src/qualification/lookup.rs
+- evidence-client/lib/src/qualification/maintenance.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/qualification/plan.rs
+- evidence-client/lib/src/qualification/resolve.rs
+- evidence-client/lib/src/recording/staged.rs
+- evidence-client/lib/tests/l1/activation.rs
+- evidence-client/lib/tests/l1/anchors.rs
+- evidence-client/lib/tests/l1/coverage_components.rs
+- evidence-client/lib/tests/l1/differential.rs
+- evidence-client/lib/tests/l1/generations.rs
+- evidence-client/lib/tests/l1/hosted.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/maintenance_evidence.rs
+- evidence-client/lib/tests/l1/plan_contract.rs
+- evidence-client/lib/tests/l1/plan_generations.rs
+- evidence-client/lib/tests/l1/plan_transport.rs
+- evidence-client/lib/tests/l1/promotion.rs
+- fixes/2026-11-17-too-much-work/replay.py
+- just/ci-local.just
+- scripts/Cargo.toml
+- scripts/ci-push/documents.rs
+- scripts/ci-push/evidence.rs
+- scripts/ci-push/integration/evidence_fixture.rs
+- scripts/ci-push/mod.rs
+- scripts/ci-push/tests/activation.rs
+- scripts/ci-push/tests/documents.rs
+- scripts/ci-push/tests/orchestration.rs
+- scripts/ci-rollup-advisory-tests.rs
+- scripts/ci-rollup-tests.rs
+- scripts/ci-rollup.rs
+- scripts/ci/cell_contract.py
+- scripts/ci/companion_suites.py
+- scripts/ci/completion.py
+- scripts/ci/fixtures/pre-push/plans/plan-macos-executing.json
+- scripts/ci/fixtures/pre-push/plans/plan-macos-two-packages.json
+- scripts/ci/fixtures/pre-push/plans/plan-wsl-absent.json
+- scripts/ci/fixtures/pre-push/plans/plan-wsl-executing.json
+- scripts/ci/fixtures/pre-push/plans/plan-wsl-reused.json
+- scripts/ci/hosted_observations.py
+- scripts/ci/schema.py
+- scripts/ci/test_ci_local.py
+- scripts/ci/test_companion_suites.py
+- scripts/ci/test_completion.py
+- scripts/ci/test_consolidation.py
+- scripts/ci/test_cross_check.py
+- scripts/ci/test_evidence_client.py
+- scripts/ci/test_hosted_observations.py
+- scripts/ci/test_resolved_plan.py
+- scripts/ci/test_reuse_validation.py
+- scripts/ci/test_schema.py
+- scripts/ci/workflow_reading.py
+- scripts/cross-check.sh
+- scripts/sweep-tests.sh
+- scripts/sweep.sh
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+- tools/test-toolkit/tests/kache_recipe_contracts.rs
+documentation:
+- .claude/skills/os/build-hosts.md
+- .claude/skills/os/wsl.md
+- .claude/skills/rust-devops/ci-cd.md
+- .github/ci/README.md
+- .github/ci/schemas/README.md
+- ci-planner/docs/overview.md
+- ci-planner/docs/plan-reuse.md
+- docs/cicd/evidence.md
+- docs/cicd/schema-versions.md
+- docs/cicd/test-inputs.md
+- docs/kache-strategy.md
+- docs/topics/ci-cd.md
+- evidence-client/README.md
+- evidence-client/docs/anchors.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/contracts.md
+- evidence-client/docs/cutover.md
+- evidence-client/docs/hosted.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/promotion.md
+- evidence-client/docs/qualification.md
+- evidence-client/docs/recording.md
+- fixes/2026-11-17-too-much-work/baseline-selection.json
+- fixes/2026-11-17-too-much-work/change-inventory.json
+- fixes/2026-11-17-too-much-work/implementation-log.md
+- fixes/2026-11-17-too-much-work/plan.md
+- fixes/2026-11-17-too-much-work/replay-selection.json
+implemented: true
+completed_phase: 3
 ---
 
 # Select CI work by the behavior a change can affect
@@ -356,7 +677,7 @@ projection and the public runner, completion, and evidence reader boundaries.
 
 ### Wave 1 — Baseline and reader inventory
 
-- [ ] **Capture baseline**
+- [x] **Capture baseline**
   - Own `fixes/2026-11-17-too-much-work/change-inventory.json` and the baseline
     section of the implementation log. Save the revisions, normalized path
     lists, and PR mode from Rule 2. Record the prerequisite planner version,
@@ -365,7 +686,7 @@ projection and the public runner, completion, and evidence reader boundaries.
     evidence overlay and shared lookup disabled. Use the saved inventory
     with the same effective request for the after replay. Retain a separate
     `justfile`-only projection.
-- [ ] **Narrow reader edges**
+- [x] **Narrow reader edges**
   - Own the two `tools/test-toolkit/tests` files identified in Rule 7.
     Update caller reads and comments, preserve all assertions, and verify
     reachable readers via the prerequisite's test-input selector. Exercise
@@ -373,7 +694,7 @@ projection and the public runner, completion, and evidence reader boundaries.
     reader, and internal prompt exclusions in the existing scanner cases.
     Preserve deleted and renamed test-reader lookups.
 
-- [ ] **Register sweep checks**
+- [x] **Register sweep checks**
   - After Wave 1, add the typed entry, metadata claim, resolved-plan contract,
     and selection union, including the exact Phase 2 case IDs. Use temporary candidate-tree copies for invalid
     registration and inventory fixtures. Add controls for script-only,
@@ -393,7 +714,7 @@ baseline can be replayed without executing any historical workflow.
 
 ### Wave 2 — Fixture and completion work
 
-- [ ] **Exercise sweep policy**
+- [x] **Exercise sweep policy**
   - Own `scripts/sweep{,-tests}.sh` and fixture setup. Implement cases
     `space_above_floor`, `space_at_floor`, `space_below_floor`,
     `space_malformed`, `space_empty`, `space_query_failed`,
@@ -410,7 +731,7 @@ baseline can be replayed without executing any historical workflow.
     cases using the stock macOS Bash 3.2 and the Linux Bash executable.
     Fix defects demonstrated by these fixtures within the covered paths
     and log observable behavior changes.
-- [ ] **Validate companion results**
+- [x] **Validate companion results**
   - Own `scripts/ci/{companion_suites,completion,schema}.py`, their test
     suites, and generated wire documentation inputs. Add the maintained
     result validators and the rollup changes in this slice, reserving
@@ -439,7 +760,7 @@ baseline can be replayed without executing any historical workflow.
 
 ### Wave 3 — Execution and proof consumers
 
-- [ ] **Route hosted execution**
+- [x] **Route hosted execution**
   - After Wave 2, own `ci.yml`, `_area-ci.yml`, `_package-ci.yml`,
     `_wsl-ci.yml`, and the landed Rust replacement of `cell_contract.py::contract`.
     Emit the companion records and explicit Cargo/archive decisions
@@ -459,7 +780,7 @@ baseline can be replayed without executing any historical workflow.
     producer. For a row with Cargo plus a companion, stage both before
     completion and propagate failure from each component. Keep the existing area
     audit and `ci-gate` fold.
-- [ ] **Route local execution**
+- [x] **Route local execution**
   - After Wave 2, own `just/ci-local.just`, `scripts/ci-push` execution
     and its shell/CLI test fixtures. Have local preview and carried-plan
     execution consume the same per-cell projection as hosted. Keep the
@@ -482,7 +803,7 @@ baseline can be replayed without executing any historical workflow.
     continues to run the owner's selected suites or prerequisite Rust
     replacements. Stage committed-hook results for evidence and retain
     dirty-preview results as local feedback.
-- [ ] **Qualify companion proof**
+- [x] **Qualify companion proof**
   - After Wave 2, own `evidence-client` producers and verifier. Extend
     `recording/staged.rs::{record_cells,cell_identity}` to read the
     plan-bound case staging and aggregate it once with any Rust report.
@@ -506,7 +827,7 @@ baseline can be replayed without executing any historical workflow.
     Assert the actual covered contract for each. Keep release-readiness
     companion checks and the protected evidence publishing boundary.
 
-- [ ] **Join producer contracts**
+- [x] **Join producer contracts**
   - After Wave 3, integrate overlapping projection and schema mirrors.
     Update the landed version owner, generated `contract.json`,
     `ci-rollup.rs` reader, evidence-client admission and generation tests,
@@ -529,7 +850,7 @@ positive and failing focused paths reach the existing evidence boundary.
 
 ### Wave 4 — Replay and documentation
 
-- [ ] **Replay named changes**
+- [x] **Replay named changes**
   - Own the comparison and timing portions of the implementation log.
     Replay the saved PR inventory, the isolated `justfile` edit, and
     script-only, fixture-only, ordinary Rust, CI implementation, and mixed
@@ -547,7 +868,7 @@ positive and failing focused paths reach the existing evidence boundary.
     separately. Record the one-host timing sample specified in Rule 11 with
     `/usr/bin/time -p` around the normal macOS companion runner for its
     projected sweep L1 cell.
-- [ ] **Document ownership rules**
+- [x] **Document ownership rules**
   - Own `docs/cicd/test-inputs.md`, `docs/topics/ci-cd.md`,
     `.github/ci/{README.md,schemas/README.md}`,
     `docs/cicd/schema-versions.md`, `docs/kache-strategy.md`,
@@ -561,7 +882,7 @@ positive and failing focused paths reach the existing evidence boundary.
     READMEs as overviews. List the touched Python adapters and Bash fixture command for the
     final handoff inventory.
 
-- [ ] **Verify required coverage**
+- [x] **Verify required coverage**
   - After Wave 4, run canonical `just test` and `just lint` in the landed
     CI planner and evidence-client areas, focused repo-deps and
     test-toolkit nextest contracts through their Just recipes, and the

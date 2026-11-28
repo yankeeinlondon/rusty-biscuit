@@ -4,11 +4,11 @@ name: too-much-work
 date: 2026-11-17
 status: finalized-spec
 depends-on:
-  - 2026-11-06-rust-ci-planner
+- 2026-11-06-rust-ci-planner
 next_spec: 2026-11-06-python-retirement
 related:
-  - 2026-10-06-archive-guard-full-tree
-  - 2026-10-26-change-detection
+- 2026-10-06-archive-guard-full-tree
+- 2026-10-26-change-detection
 $schema:
   status: |-
     enum(
@@ -30,11 +30,13 @@ $schema:
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented_by: string -> the agent who implemented the plan
 reviewed: true
-reviewed_by: "codex/gpt-6.1-sol"
-reviewed_on: "2026-11-19"
-review_iterations: 0
-implemented: false
+reviewed_by: codex/gpt-6.1-sol
+reviewed_on: 2026-11-19
+review_iterations: 5
+completed: true
+implemented: true
 needs_rulings: false
+implemented_by: claude/opus
 ---
 
 # Select CI work by the behavior a change can affect
