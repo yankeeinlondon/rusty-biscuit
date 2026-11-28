@@ -88,3 +88,28 @@ fn keyword_failures_name_the_way_forward_in_the_given_flag() {
         );
     }
 }
+
+/// A direct `origin/HEAD` (as `git update-ref` writes it) names no default
+/// branch, so every selector that accepts `default` refuses it and points at
+/// an explicit ref, while an explicit ref still compares.
+#[test]
+fn a_direct_origin_head_is_refused_by_every_default_selector() {
+    let repo = Repo::committed(&[("lib.rs", "fn one() {}\n")]);
+    let handle = git2::Repository::open(repo.dir.path()).unwrap();
+    let head = handle.head().unwrap().target().unwrap();
+    handle.reference("refs/remotes/origin/HEAD", head, false, "direct").unwrap();
+    let cases: [(&[&str], &str); 3] = [
+        (&["blast-radius", "--json", "--base", "default"], "--base"),
+        (&["--json", "functions", "--changed=default"], "--changed"),
+        (&["--json", "functions", "--changed-files=default"], "--changed-files"),
+    ];
+    for (args, flag) in cases {
+        assert_failure(
+            &repo,
+            args,
+            &[&format!("{flag}=default failed"), "is not a symbolic ref", &format!("{flag}=<ref>")],
+        );
+    }
+    let explicit = repo.hug(&["--json", "functions", "--changed-files=main"]);
+    assert_eq!(explicit.status.code(), Some(0), "{}", String::from_utf8_lossy(&explicit.stderr));
+}

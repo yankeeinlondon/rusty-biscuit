@@ -119,19 +119,30 @@ pub(crate) enum ReportFormat {
 impl ReportFormat {
     /// The capabilities this format shows beyond the declarations: records
     /// written as JSON always carry computed `is_test` and `is_deprecated`
-    /// (so a `false` there means "not set", never "not computed"), `--stats`
-    /// needs `has_docs`, and `--tree` nests by containment, which ctags
-    /// also reads for its container fields.
+    /// (so a `false` there means "not set", never "not computed") and their
+    /// documentation, `--comments` shows the documentation, `--stats` needs
+    /// `has_docs`, and `--tree` nests by containment, which ctags also reads
+    /// for its container fields. A format that shows none of them (`--count`,
+    /// a listing without `--comments`) reads the declarations alone.
     fn capabilities(self) -> Vec<Capability> {
-        match self {
-            Self::Json | Self::JsonFull | Self::JsonLines => vec![Capability::Flags],
+        let mut capabilities = match self {
+            Self::Json | Self::JsonFull | Self::JsonLines => vec![Capability::Flags, Capability::Documentation],
             Self::Stats(_) => vec![Capability::Metrics],
             Self::Terminal { view: View::Tree, .. } => vec![Capability::Containment],
             Self::Export { tree: true, .. } | Self::Export { format: ExportFormat::Ctags, .. } => {
                 vec![Capability::Containment]
             }
             Self::Terminal { .. } | Self::Export { .. } | Self::Count => Vec::new(),
+        };
+        let comments = match self {
+            Self::Terminal { render, .. } => render.show_comments,
+            Self::Export { comments, .. } => comments,
+            _ => false,
+        };
+        if comments {
+            capabilities.push(Capability::Documentation);
         }
+        capabilities
     }
 }
 
@@ -319,6 +330,7 @@ pub(crate) fn run(scan: DeclarationScan, analyzer: &Analyzer) -> Result<i32, Tre
         format @ ReportFormat::Export { .. } => write_export(&scan, &files, work, format, &mut sink),
     };
 
+    stats.record_unreported_fallback(analyzer.cache(), scan.verbose, &mut stderr);
     if scan.verbose {
         let _ = writeln!(stderr, "{}", stats.summary());
     }

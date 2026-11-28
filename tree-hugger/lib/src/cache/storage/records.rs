@@ -249,8 +249,143 @@ impl StoredRecordSet {
     }
 }
 
-/// A [`SymbolRecord`] without its path-dependent values. `ordinal`, `kind`
-/// and `identity.qualified_name` are its [`Locator`].
+/// Per-record values the `Docs` and `Metrics` sections hold apart from the
+/// records, so a lookup that needs neither never decodes them: one entry per
+/// item or member record and one per local, each list in the order of its
+/// records section, with a digest of the identities (kind, in-file
+/// qualified name, ordinal) the entries belong to. A reader that also read
+/// the records checks both, so an entry can never reach another record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StoredRecordFacet<T> {
+    items: Vec<T>,
+    items_identity: [u8; 32],
+    locals: Vec<T>,
+    locals_identity: [u8; 32],
+}
+
+/// The `Docs` section.
+pub(crate) type StoredDocsSection = StoredRecordFacet<StoredRecordDocs>;
+
+/// The `Metrics` section. An entry is `None` only in a damaged section: under
+/// the metrics capability every record has the facet.
+pub(crate) type StoredMetricsSection = StoredRecordFacet<Option<StoredMetrics>>;
+
+/// One record's documentation: its `docs` facet and the doc comments of its
+/// `kind_data`, by [`SymbolKindData::doc_slots`] position.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StoredRecordDocs {
+    docs: StoredDocs,
+    slots: Vec<Option<String>>,
+}
+
+impl StoredRecordDocs {
+    pub(crate) fn encode(record: &SymbolRecord) -> Self {
+        Self {
+            docs: StoredDocs::from(&record.docs),
+            slots: record.kind_data.doc_slots().into_iter().cloned().collect(),
+        }
+    }
+
+    /// Puts the documentation back on `record`, which must have exactly as
+    /// many doc slots.
+    pub(crate) fn apply(self, record: &mut SymbolRecord) -> Result<(), &'static str> {
+        let mut slots = record.kind_data.doc_slots_mut();
+        if slots.len() != self.slots.len() {
+            return Err("documentation that disagrees with its record's payload");
+        }
+        for (slot, docs) in slots.iter_mut().zip(self.slots) {
+            **slot = docs;
+        }
+        record.docs = self.docs.into();
+        Ok(())
+    }
+}
+
+impl<T> StoredRecordFacet<T> {
+    /// The entries `entry` makes of `items` and `locals`, the records of the
+    /// `Items` and `Locals` sections in their stored order.
+    pub(crate) fn encode<'r>(
+        items: &[&'r SymbolRecord],
+        locals: &[&'r SymbolRecord],
+        entry: impl Fn(&SymbolRecord) -> T,
+    ) -> Result<Self, EncodeError> {
+        let digest = |records: &[&SymbolRecord]| {
+            identity_digest(records.iter().copied()).ok_or_else(|| EncodeError("a record key without an ordinal".into()))
+        };
+        Ok(Self {
+            items: items.iter().map(|record| entry(record)).collect(),
+            items_identity: digest(items)?,
+            locals: locals.iter().map(|record| entry(record)).collect(),
+            locals_identity: digest(locals)?,
+        })
+    }
+
+    /// Applies each entry to its record with `apply`: the item entries to
+    /// `items`, and the local entries to `locals` when they were read. The
+    /// local entries must number `local_count` (the items section's local
+    /// slots) either way.
+    pub(crate) fn apply(
+        self,
+        items: &mut [SymbolRecord],
+        local_count: usize,
+        locals: Option<&mut [SymbolRecord]>,
+        mut apply: impl FnMut(&mut SymbolRecord, T) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        if self.items.len() != items.len() || self.locals.len() != local_count {
+            return Err("a per-record section whose entries do not match its records");
+        }
+        if identity_digest(items.iter()) != Some(self.items_identity) {
+            return Err("a per-record section written for other item records");
+        }
+        for (record, entry) in items.iter_mut().zip(self.items) {
+            apply(record, entry)?;
+        }
+        if let Some(locals) = locals {
+            if identity_digest(locals.iter()) != Some(self.locals_identity) {
+                return Err("a per-record section written for other local records");
+            }
+            for (record, entry) in locals.iter_mut().zip(self.locals) {
+                apply(record, entry)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The digest of `records`' path-free identities, in order; `None` when a
+/// record's key carries no ordinal.
+fn identity_digest<'r>(records: impl IntoIterator<Item = &'r SymbolRecord>) -> Option<[u8; 32]> {
+    let identities: Option<Vec<(SymbolKindV2, &str, u32)>> = records
+        .into_iter()
+        .map(|record| {
+            let ordinal = record.identity.stable_key.rsplit_once("::")?.1.parse::<u32>().ok()?;
+            Some((record.kind, record.identity.qualified_name.as_str(), ordinal))
+        })
+        .collect();
+    Some(identities_digest(identities?))
+}
+
+/// The digest [`StoredRecordFacet`] keeps of `(kind, in-file qualified name,
+/// ordinal)` identities, in order.
+pub(crate) fn identities_digest<'n>(identities: impl IntoIterator<Item = (SymbolKindV2, &'n str, u32)>) -> [u8; 32] {
+    let mut bytes = Vec::new();
+    for identity in identities {
+        // Postcard prefixes each string with its length, so the
+        // concatenation is unambiguous; unit enums and strings always encode.
+        bytes.extend(postcard::to_allocvec(&identity).expect("an identity encodes"));
+    }
+    biscuit_hash::blake3_hash_bytes(&bytes)
+}
+
+impl StoredMetrics {
+    pub(crate) fn encode(record: &SymbolRecord) -> Option<Self> {
+        record.metrics.as_ref().map(Self::from)
+    }
+}
+
+/// A [`SymbolRecord`] without its path-dependent values, its documentation
+/// ([`StoredRecordDocs`]) and its metrics, which other sections hold.
+/// `ordinal`, `kind` and `identity.qualified_name` are its [`Locator`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct StoredRecord {
     ordinal: u32,
@@ -259,13 +394,11 @@ struct StoredRecord {
     identity: StoredIdentity,
     source: StoredSource,
     visibility: StoredVisibility,
-    docs: StoredDocs,
     attributes: Vec<StoredAttribute>,
     modifiers: Vec<StoredModifier>,
     type_info: StoredTypeFacet,
     relations: StoredRelations,
     semantics: StoredSemantics,
-    metrics: Option<StoredMetrics>,
     provenance: StoredProvenance,
     kind_data: StoredKindData,
     extensions: Vec<(String, StoredValue)>,
@@ -281,13 +414,11 @@ impl StoredRecord {
             identity: StoredIdentity::from(&record.identity),
             source: StoredSource::from(&record.source),
             visibility: StoredVisibility::from(&record.visibility),
-            docs: StoredDocs::from(&record.docs),
             attributes: record.attributes.iter().map(StoredAttribute::from).collect(),
             modifiers: record.modifiers.iter().map(StoredModifier::from).collect(),
             type_info: StoredTypeFacet::encode(&record.type_info, links)?,
             relations: StoredRelations::encode(&record.relations, links)?,
             semantics: StoredSemantics::from(&record.semantics),
-            metrics: record.metrics.as_ref().map(StoredMetrics::from),
             provenance: StoredProvenance { parse_pass: record.provenance.parse_pass.clone() },
             kind_data: StoredKindData::encode(&record.kind_data, links)?,
             extensions: encode_entries(&record.extensions)?,
@@ -314,13 +445,13 @@ impl StoredRecord {
             identity: self.identity.decode(binding.stable_key(&locator)),
             source: self.source.decode(binding),
             visibility: self.visibility.into(),
-            docs: self.docs.into(),
+            docs: DocsFacet::default(),
             attributes: self.attributes.into_iter().map(Attribute::from).collect(),
             modifiers: self.modifiers.into_iter().map(Modifier::from).collect(),
             type_info: self.type_info.decode(binding)?,
             relations: self.relations.decode(binding),
             semantics: self.semantics.into(),
-            metrics: self.metrics.map(MetricsFacet::from),
+            metrics: None,
             provenance: ProvenanceFacet {
                 extractor: extractor.to_string(),
                 extractor_version: extractor_version.to_string(),
@@ -469,7 +600,7 @@ impl From<StoredVisibility> for VisibilityFacet {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct StoredDocs {
+pub(crate) struct StoredDocs {
     raw_doc: Option<String>,
     comments: Vec<StoredComment>,
     parsed: Option<StoredParsedDocs>,
@@ -837,7 +968,7 @@ impl From<StoredSemantics> for SemanticFacet {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct StoredMetrics {
+pub(crate) struct StoredMetrics {
     parameters: Option<u32>,
     has_docs: Option<bool>,
     lines: Option<u32>,
@@ -1043,7 +1174,6 @@ struct StoredParameterData {
     is_positional_only: bool,
     mutability: Option<String>,
     ownership_mode: Option<String>,
-    docs: Option<String>,
     attributes: Vec<StoredAttribute>,
 }
 
@@ -1062,7 +1192,6 @@ impl StoredParameterData {
             is_positional_only: parameter.is_positional_only,
             mutability: parameter.mutability.clone(),
             ownership_mode: parameter.ownership_mode.clone(),
-            docs: parameter.docs.clone(),
             attributes: parameter.attributes.iter().map(StoredAttribute::from).collect(),
         })
     }
@@ -1081,7 +1210,7 @@ impl StoredParameterData {
             is_positional_only: self.is_positional_only,
             mutability: self.mutability,
             ownership_mode: self.ownership_mode,
-            docs: self.docs,
+            docs: None,
             attributes: self.attributes.into_iter().map(Attribute::from).collect(),
         })
     }
@@ -1129,7 +1258,6 @@ struct StoredFieldData {
     is_mutable: bool,
     is_optional: bool,
     default_value: Option<String>,
-    docs: Option<String>,
 }
 
 impl From<&FieldData> for StoredFieldData {
@@ -1144,7 +1272,6 @@ impl From<&FieldData> for StoredFieldData {
             is_mutable: field.is_mutable,
             is_optional: field.is_optional,
             default_value: field.default_value.clone(),
-            docs: field.docs.clone(),
         }
     }
 }
@@ -1161,7 +1288,7 @@ impl From<StoredFieldData> for FieldData {
             is_mutable: field.is_mutable,
             is_optional: field.is_optional,
             default_value: field.default_value,
-            docs: field.docs,
+            docs: None,
         }
     }
 }
@@ -1224,7 +1351,6 @@ struct StoredEnumVariantData {
     discriminant: Option<String>,
     tuple_fields: Vec<String>,
     struct_fields: Vec<StoredFieldData>,
-    docs: Option<String>,
 }
 
 impl From<&EnumData> for StoredEnumData {
@@ -1239,7 +1365,6 @@ impl From<&EnumData> for StoredEnumData {
                     discriminant: variant.discriminant.clone(),
                     tuple_fields: variant.tuple_fields.clone(),
                     struct_fields: variant.struct_fields.iter().map(StoredFieldData::from).collect(),
-                    docs: variant.docs.clone(),
                 })
                 .collect(),
         }
@@ -1258,7 +1383,7 @@ impl From<StoredEnumData> for EnumData {
                     discriminant: variant.discriminant,
                     tuple_fields: variant.tuple_fields,
                     struct_fields: variant.struct_fields.into_iter().map(FieldData::from).collect(),
-                    docs: variant.docs,
+                    docs: None,
                 })
                 .collect(),
         }
@@ -1444,9 +1569,11 @@ mod tests {
         result.index
     }
 
-    /// Every section of `index`, each through the frame encoding.
-    fn store(index: &FileSymbolIndex) -> [super::super::Frame; 4] {
+    /// Every section of `index`, each through the frame encoding; the
+    /// documentation and metrics of every record as item entries.
+    fn store(index: &FileSymbolIndex) -> [super::super::Frame; 6] {
         let links = LinkTable::new(&index.symbols, []).expect("links");
+        let records: Vec<&SymbolRecord> = index.symbols.iter().collect();
         [
             encode(&StoredRecordSet::encode(&index.symbols, &links).expect("records")).expect("frame"),
             encode(
@@ -1461,13 +1588,27 @@ mod tests {
             .expect("frame"),
             encode(&StoredDiagnostics::encode("fingerprint", &index.diagnostics).expect("diagnostics"))
                 .expect("frame"),
+            encode(&StoredDocsSection::encode(&records, &[], StoredRecordDocs::encode).expect("docs")).expect("frame"),
+            encode(&StoredMetricsSection::encode(&records, &[], StoredMetrics::encode).expect("metrics"))
+                .expect("frame"),
         ]
     }
 
     /// The decoded sections as the public JSON of the values they rebuild,
     /// with the stored occurrence starts.
-    fn load(frames: &[super::super::Frame; 4], binding: &mut Binding<'_>) -> (serde_json::Value, Vec<Option<u32>>, Vec<Option<u32>>) {
-        let records = decode::<StoredRecordSet>(&frames[0]).expect("records frame").decode(binding).expect("records");
+    fn load(frames: &[super::super::Frame; 6], binding: &mut Binding<'_>) -> (serde_json::Value, Vec<Option<u32>>, Vec<Option<u32>>) {
+        let mut records = decode::<StoredRecordSet>(&frames[0]).expect("records frame").decode(binding).expect("records");
+        decode::<StoredDocsSection>(&frames[4])
+            .expect("docs frame")
+            .apply(&mut records, 0, None, |record, entry| entry.apply(record))
+            .expect("docs");
+        decode::<StoredMetricsSection>(&frames[5])
+            .expect("metrics frame")
+            .apply(&mut records, 0, None, |record, entry| {
+                record.metrics = entry.map(MetricsFacet::from);
+                Ok(())
+            })
+            .expect("metrics");
         let imports = decode::<StoredImports>(&frames[1]).expect("imports frame").decode(binding).expect("imports");
         let evidence =
             decode::<StoredReferenceEvidence>(&frames[2]).expect("evidence frame").decode(binding).expect("evidence");
@@ -1620,7 +1761,11 @@ mod tests {
             .expect("frame")
             .decode(&mut Binding::new(index.language, &index.file))
             .expect("records");
-        assert_eq!(serde_json::to_value(&decoded[0]).unwrap(), serde_json::to_value(record).unwrap());
+        // The documentation and metrics are other sections'.
+        let mut expected = record.clone();
+        expected.clear_documentation();
+        expected.metrics = None;
+        assert_eq!(serde_json::to_value(&decoded[0]).unwrap(), serde_json::to_value(&expected).unwrap());
         assert_eq!(StoredValue::encode(&json!(-2)).unwrap(), StoredValue::I64(-2));
         assert_eq!(StoredValue::encode(&json!(2)).unwrap(), StoredValue::U64(2));
 
@@ -1684,6 +1829,6 @@ mod tests {
         // Stored in every analysis row's coverage; new capabilities are
         // appended.
         pin!(Capability: Declarations, Containment, References, Occurrences, Semantics, StructuredDocs, Diagnostics,
-            Flags, Metrics, Reexports, Comparison);
+            Flags, Metrics, Reexports, Comparison, Documentation, Imports);
     }
 }

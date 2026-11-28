@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 
 pub use sniff::SniffError;
 pub use sniff::filesystem::git::{
-    ChangedBase, CommittedEntry, CommittedEntryKind, CommittedTreeSnapshot, GitPath, GitRepo, ResolvedChangedBase,
+    ChangedBase, CommittedEntry, CommittedEntryKind, CommittedPathKind, CommittedTreeSnapshot, GitPath, GitRepo,
+    ResolvedChangedBase,
 };
 
 use crate::error::TreeHuggerError;
@@ -163,6 +164,7 @@ impl ChangeRequestError {
             },
             error @ (SniffError::BaseNeedsBranch { .. }
             | SniffError::MissingBaseRef { .. }
+            | SniffError::BaseRefNotSymbolic { .. }
             | SniffError::NoMergeBase { .. }
             | SniffError::IncompleteHistory { .. }
             | SniffError::MultipleMergeBases { .. }) => Self::Base {
@@ -461,6 +463,7 @@ mod tests {
         let ancestry = [
             SniffError::BaseNeedsBranch { base: "upstream", needs: "a checked-out branch", state: "detached", path: root.clone() },
             SniffError::MissingBaseRef { base: "default", reference: "refs/remotes/origin/HEAD".into(), path: root.clone() },
+            SniffError::BaseRefNotSymbolic { base: "default", reference: "refs/remotes/origin/HEAD".into(), path: root.clone() },
             SniffError::NoMergeBase { base: "upstream", tip: "refs/heads/x".into(), path: root.clone() },
             SniffError::IncompleteHistory { base: "default", tip: "refs/remotes/origin/main".into(), path: root.clone() },
             SniffError::MultipleMergeBases { base: "upstream", tip: "refs/heads/x".into(), bases: vec!["a".into(), "b".into()], path: root.clone() },

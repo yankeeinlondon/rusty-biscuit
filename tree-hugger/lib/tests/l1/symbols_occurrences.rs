@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::io::Write;
 
 use tree_hugger::{
-    Confidence, CoverageState, FileSymbolIndex, LimitReason, Occurrence, OccurrenceKind, ProgrammingLanguage,
+    Confidence, CoverageState, FieldAccess, FileSymbolIndex, LimitReason, Occurrence, OccurrenceKind, ProgrammingLanguage,
     ReferenceEvidence, SymbolId, SymbolKindV2, SymbolRecord, SymbolScope, TextSpan, TreeFile, TriState,
 };
 
@@ -36,23 +36,33 @@ impl Analyzed {
         }
     }
 
-    /// The `nth` (zero-based) occurrence written on `line` (one-based) with
-    /// this name.
+    /// The `nth` (zero-based) value occurrence written on `line`
+    /// (one-based) with this name. Field uses are read by [`Self::fields`].
     fn at(&self, line: u32, name: &str, nth: usize) -> &Occurrence {
         self.evidence
             .occurrences
             .iter()
+            .filter(|occurrence| occurrence.field_use.is_none())
             .filter(|occurrence| occurrence.span.start.line == line && occurrence.target.name == name)
             .nth(nth)
             .unwrap_or_else(|| panic!("no occurrence #{nth} of `{name}` on line {line}: {:#?}", self.evidence.occurrences))
     }
 
-    /// Every occurrence of `name`.
+    /// Every value occurrence of `name`.
     fn all(&self, name: &str) -> Vec<&Occurrence> {
         self.evidence
             .occurrences
             .iter()
-            .filter(|occurrence| occurrence.target.name == name)
+            .filter(|occurrence| occurrence.field_use.is_none() && occurrence.target.name == name)
+            .collect()
+    }
+
+    /// Every field-use occurrence of `name`.
+    fn fields(&self, name: &str) -> Vec<&Occurrence> {
+        self.evidence
+            .occurrences
+            .iter()
+            .filter(|occurrence| occurrence.field_use.is_some() && occurrence.target.name == name)
             .collect()
     }
 
@@ -3852,7 +3862,9 @@ fn assert_exclusion_rows(rows: &[DeclarationRow]) {
             .evidence
             .occurrences
             .iter()
-            .filter(|occurrence| checked.contains(occurrence.target.name.as_str()))
+            // A field use is no value read: a struct-literal key is a label
+            // and a field use at once.
+            .filter(|occurrence| checked.contains(occurrence.target.name.as_str()) && occurrence.field_use.is_none())
             .map(|occurrence| {
                 (occurrence.span.start.line, occurrence.span.start.column, occurrence.target.name.as_str(), occurrence.kind)
             })
@@ -8495,4 +8507,214 @@ fn check_fixture_candidate_order(language: ProgrammingLanguage) {
     let evidence = tree_file.reference_evidence().expect("evidence");
     let index = tree_file.symbol_index_v2().expect("index");
     assert_candidate_order(&index, &evidence, language.name());
+}
+
+/// The Rust field-use forms: a read, a write, a struct-literal field and a
+/// struct-pattern field, each one occurrence of the field name with its
+/// receiver as written, `NameOnly` over the file's same-named fields.
+const RUST_FIELD_USES: &str = "pub struct Point {\n    pub x: u8,\n}\n\n\
+pub fn make() -> Point {\n    Point { x: 1 }\n}\n\n\
+pub fn read(p: &Point) -> u8 {\n    p.x\n}\n\n\
+pub fn write(p: &mut Point) {\n    p.x = 2;\n    p.x += 1;\n}\n\n\
+pub fn split(p: Point) -> u8 {\n    let Point { x } = p;\n    x\n}\n\n\
+pub fn rest(p: Point) -> u8 {\n    let Point { x: renamed, .. } = p;\n    renamed\n}\n\n\
+pub fn short(x: u8) -> Point {\n    Point { x }\n}\n";
+
+/// `(line, column, access, receiver, written path)` of each field use.
+fn field_rows(file: &Analyzed, name: &str) -> Vec<(u32, u32, FieldAccess, String, Option<String>)> {
+    file.fields(name)
+        .into_iter()
+        .map(|occurrence| {
+            let field = occurrence.field_use.as_ref().expect("a field use");
+            (
+                occurrence.span.start.line,
+                occurrence.span.start.column,
+                field.access,
+                field.receiver.clone(),
+                occurrence.target.qualified_name.clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn rust_field_reads_writes_initializers_and_patterns_are_occurrences() {
+    let file = Analyzed::new(RUST_FIELD_USES, "rs");
+    let field = file.named("x", 2).clone();
+    let path = |text: &str| Some(text.to_string());
+    assert_eq!(
+        field_rows(&file, "x"),
+        [
+            (6, 13, FieldAccess::Initializer, "Point".to_string(), None),
+            (10, 7, FieldAccess::Read, "p".to_string(), path("p.x")),
+            (14, 7, FieldAccess::Write, "p".to_string(), path("p.x")),
+            (15, 7, FieldAccess::Write, "p".to_string(), path("p.x")),
+            (19, 17, FieldAccess::Pattern, "Point".to_string(), None),
+            (24, 17, FieldAccess::Pattern, "Point".to_string(), None),
+            (29, 13, FieldAccess::Initializer, "Point".to_string(), None),
+        ]
+    );
+    for occurrence in file.fields("x") {
+        assert_eq!(occurrence.kind, OccurrenceKind::Usage, "{occurrence:#?}");
+        assert_eq!(occurrence.confidence, Confidence::NameOnly, "{occurrence:#?}");
+        assert_eq!(occurrence.target.id, None, "{occurrence:#?}");
+        let candidates: Vec<&SymbolId> = occurrence.candidates.iter().filter_map(|candidate| candidate.id.as_ref()).collect();
+        assert_eq!(candidates, [&field], "the file's one field `x` is the candidate: {occurrence:#?}");
+        let receiver = &occurrence.field_use.as_ref().expect("a field use").receiver_span;
+        assert_eq!(
+            &file.source[receiver.start_byte as usize..receiver.end_byte as usize],
+            occurrence.field_use.as_ref().expect("a field use").receiver,
+            "the receiver span holds the receiver"
+        );
+        assert!(occurrence.owner.is_some(), "a field use is owned like any occurrence: {occurrence:#?}");
+    }
+}
+
+/// A shorthand keeps its value semantics: `Point { x }` reads the parameter
+/// `x` (a `Scoped` value occurrence) and initializes the field (a second
+/// occurrence at the same span, after it); `let Point { x } = p;` binds a
+/// local, which is no value occurrence, and the later `x` reads that local.
+#[test]
+fn a_shorthand_is_a_value_and_a_field_use() {
+    let file = Analyzed::new(RUST_FIELD_USES, "rs");
+    let at_span = |line: u32| -> Vec<&Occurrence> {
+        file.evidence.occurrences.iter().filter(|occurrence| occurrence.span.start.line == line && occurrence.target.name == "x").collect()
+    };
+    let initializer = at_span(29);
+    assert_eq!(initializer.len(), 2, "{initializer:#?}");
+    assert_eq!(initializer[0].span, initializer[1].span);
+    assert!(initializer[0].field_use.is_none() && initializer[1].field_use.is_some(), "value first: {initializer:#?}");
+    assert_eq!(
+        (initializer[0].confidence, initializer[0].target.id.as_ref()),
+        (Confidence::Scoped, Some(file.named("x", 28))),
+        "the shorthand reads the parameter"
+    );
+
+    let pattern = at_span(19);
+    assert_eq!(pattern.len(), 1, "the binding is no value occurrence: {pattern:#?}");
+    assert!(pattern[0].field_use.is_some());
+    let read = file.at(20, "x", 0);
+    assert_eq!((read.confidence, read.target.id.as_ref()), (Confidence::Scoped, None), "the later `x` reads the binding");
+}
+
+/// Only field names are field uses: a method call (also generic), a tuple
+/// index, a field declaration and a token inside a macro or attribute are
+/// not, and a field of no in-file struct is `Unresolved`.
+#[test]
+fn only_field_names_are_field_uses() {
+    let source = "pub struct S {\n    pub f: u8,\n}\n\n\
+pub fn g(s: &S, t: (u8, u8), o: &Other) -> u8 {\n    s.f();\n    s.f::<u8>();\n    let _ = t.0;\n    \
+println!(\"{}\", s.f);\n    o.h\n}\n";
+    let file = Analyzed::new(source, "rs");
+    assert!(file.fields("f").is_empty(), "{:#?}", file.fields("f"));
+    assert!(file.evidence.occurrences.iter().all(|occurrence| occurrence.target.name != "0"));
+    let unresolved = file.fields("h");
+    assert_eq!(unresolved.len(), 1, "{unresolved:#?}");
+    assert_eq!(unresolved[0].confidence, Confidence::Unresolved);
+    assert!(unresolved[0].candidates.is_empty());
+    assert_eq!(
+        file.at(6, "f", 0).kind,
+        OccurrenceKind::Call,
+        "the method call stays a call occurrence: {:#?}",
+        file.all("f")
+    );
+}
+
+/// Field uses add no reference edges: a field is only ever a candidate.
+#[test]
+fn field_uses_add_no_reference_summaries() {
+    let file = Analyzed::new(RUST_FIELD_USES, "rs");
+    let read = file.record("read", 9);
+    assert!(
+        read.relations.references.iter().all(|reference| reference.name != "x"),
+        "{:#?}",
+        read.relations.references
+    );
+}
+
+/// The Go field-use forms: a read, a write, an increment and a compound
+/// write through a selector, a named type's literal key (a value read as
+/// well, since only the type tells a struct from a map) and an anonymous
+/// struct's key (a field use alone). A package-qualified value, a called
+/// method, a wrapped call and a map literal's key are no field uses.
+const GO_FIELD_USES: &str = "package geo\n\nimport \"example.com/other\"\n\ntype Point struct {\n\tX int\n}\n\n\
+func Use(p Point, k string) int {\n\tp.X = 1\n\tp.X++\n\tp.X += 2\n\tq := Point{X: 3}\n\t\
+a := struct{ X int }{X: 4}\n\tm := map[string]int{k: 5}\n\t(p.Norm)()\n\treturn p.X + q.X + a.X + m[k] + other.X + p.Norm()\n}\n";
+
+#[test]
+fn go_field_uses_are_occurrences_with_role_and_receiver() {
+    let file = Analyzed::new(GO_FIELD_USES, "go");
+    let path = |text: &str| Some(text.to_string());
+    assert_eq!(field_rows(&file, "X"), [
+        (10, 4, FieldAccess::Write, "p".to_string(), path("p.X")),
+        (11, 4, FieldAccess::Write, "p".to_string(), path("p.X")),
+        (12, 4, FieldAccess::Write, "p".to_string(), path("p.X")),
+        (13, 13, FieldAccess::Initializer, "Point".to_string(), None),
+        (14, 23, FieldAccess::Initializer, "struct{ X int }".to_string(), None),
+        (17, 11, FieldAccess::Read, "p".to_string(), path("p.X")),
+        (17, 17, FieldAccess::Read, "q".to_string(), path("q.X")),
+        (17, 23, FieldAccess::Read, "a".to_string(), path("a.X")),
+    ]);
+    let field = file.named("X", 6).clone();
+    for occurrence in file.fields("X") {
+        assert_eq!((occurrence.kind, occurrence.confidence, occurrence.target.id.as_ref()), (OccurrenceKind::Usage, Confidence::NameOnly, None));
+        let candidates: Vec<&SymbolId> = occurrence.candidates.iter().filter_map(|candidate| candidate.id.as_ref()).collect();
+        assert_eq!(candidates, [&field], "the struct's field is the one candidate: {occurrence:#?}");
+        let receiver = &occurrence.field_use.as_ref().expect("a field use").receiver_span;
+        assert_eq!(&file.source[receiver.start_byte as usize..receiver.end_byte as usize], occurrence.field_use.as_ref().expect("a field use").receiver);
+        assert!(occurrence.owner.is_some(), "{occurrence:#?}");
+    }
+    // The named type's key stays a value read; the anonymous struct's does not.
+    assert_eq!(file.at(13, "X", 0).field_use, None);
+    assert!(file.all("X").iter().all(|occurrence| occurrence.span.start.line != 14), "{:#?}", file.all("X"));
+    // `other.X` names a package member: a plain occurrence with its path.
+    let qualified = file.at(17, "X", 0);
+    assert_eq!((qualified.span.start.column, qualified.target.qualified_name.as_deref()), (40, Some("other.X")));
+    assert!(file.fields("k").is_empty() && file.fields("Norm").is_empty(), "{:#?}", file.evidence.occurrences);
+    assert_eq!(file.all("Norm").iter().map(|occurrence| occurrence.kind).collect::<Vec<_>>(), [OccurrenceKind::Call, OccurrenceKind::Call]);
+}
+
+/// The C field-use forms: reads and writes through `.`, `->` and `(*p).`,
+/// an increment, and each field of a nested access with its own receiver.
+/// A function-pointer field that is called (also behind parentheses) stays
+/// a call occurrence and is no field use.
+const C_FIELD_USES: &str = "struct Point { int x; };\nstruct Box { struct Point origin; int (*cb)(void); };\n\n\
+int use(struct Point p, struct Point *q, struct Box *b) {\n    q->x = 1;\n    q->x++;\n    (*q).x += 2;\n    b->origin.x = 3;\n    \
+((b->cb))();\n    return p.x + b->cb();\n}\n";
+
+#[test]
+fn c_field_uses_are_occurrences_with_role_and_receiver() {
+    let file = Analyzed::new(C_FIELD_USES, "c");
+    let path = |text: &str| Some(text.to_string());
+    assert_eq!(field_rows(&file, "x"), [
+        (5, 8, FieldAccess::Write, "q".to_string(), path("q->x")),
+        (6, 8, FieldAccess::Write, "q".to_string(), path("q->x")),
+        (7, 10, FieldAccess::Write, "(*q)".to_string(), path("(*q).x")),
+        (8, 15, FieldAccess::Write, "b->origin".to_string(), path("b->origin.x")),
+        (10, 14, FieldAccess::Read, "p".to_string(), path("p.x")),
+    ]);
+    assert_eq!(field_rows(&file, "origin"), [(8, 8, FieldAccess::Read, "b".to_string(), path("b->origin"))]);
+    let field = file.named("x", 1).clone();
+    for occurrence in file.fields("x") {
+        let candidates: Vec<&SymbolId> = occurrence.candidates.iter().filter_map(|candidate| candidate.id.as_ref()).collect();
+        assert_eq!((occurrence.confidence, candidates), (Confidence::NameOnly, vec![&field]), "{occurrence:#?}");
+    }
+    assert!(file.fields("cb").is_empty(), "{:#?}", file.fields("cb"));
+    assert_eq!(file.all("cb").iter().map(|occurrence| occurrence.kind).collect::<Vec<_>>(), [OccurrenceKind::Call, OccurrenceKind::Call]);
+}
+
+/// A C++ field read and write are field uses; a member function call is a
+/// call occurrence.
+#[test]
+fn cpp_field_uses_are_occurrences_with_role_and_receiver() {
+    let source = "struct Shape {\n    int w;\n    int size() const { return w; }\n};\n\n\
+int use(Shape s, Shape *p) {\n    p->w = 2;\n    return s.w + s.size();\n}\n";
+    let file = Analyzed::new(source, "cpp");
+    let path = |text: &str| Some(text.to_string());
+    assert_eq!(field_rows(&file, "w"), [
+        (7, 8, FieldAccess::Write, "p".to_string(), path("p->w")),
+        (8, 14, FieldAccess::Read, "s".to_string(), path("s.w")),
+    ]);
+    assert!(file.fields("size").is_empty());
+    assert_eq!(file.at(8, "size", 0).kind, OccurrenceKind::Call);
 }

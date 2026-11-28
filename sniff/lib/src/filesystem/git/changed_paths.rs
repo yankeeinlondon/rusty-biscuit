@@ -114,8 +114,8 @@ impl GitRepo {
     ///   [`SniffError::NonCommitReference`]: an explicit token names no
     ///   object, or a non-commit object.
     /// - [`SniffError::NoUpstream`], [`SniffError::BaseNeedsBranch`],
-    ///   [`SniffError::MissingBaseRef`], [`SniffError::NoMergeBase`],
-    ///   [`SniffError::IncompleteHistory`] or
+    ///   [`SniffError::MissingBaseRef`], [`SniffError::BaseRefNotSymbolic`],
+    ///   [`SniffError::NoMergeBase`], [`SniffError::IncompleteHistory`] or
     ///   [`SniffError::MultipleMergeBases`]: `upstream` or `default` could
     ///   not select one merge base.
     /// - [`SniffError::InvalidRepositoryPath`]: Git reported a path that is
@@ -301,8 +301,8 @@ fn upstream_ref(repo: &gix::Repository, branch: &gix::refs::FullName, root: &Pat
     Ok(name.as_bstr().to_str_lossy().into_owned())
 }
 
-/// The target of the symbolic ref `refs/remotes/origin/HEAD`, or that ref
-/// itself when it points directly at an object.
+/// The target of the symbolic ref `refs/remotes/origin/HEAD`. A direct
+/// `origin/HEAD` names no branch, so it is an error rather than a tip.
 fn default_branch_ref(repo: &gix::Repository, root: &Path) -> Result<String> {
     const ORIGIN_HEAD: &str = "refs/remotes/origin/HEAD";
     let reference = repo
@@ -313,10 +313,14 @@ fn default_branch_ref(repo: &gix::Repository, root: &Path) -> Result<String> {
             reference: ORIGIN_HEAD.to_owned(),
             path: root.to_path_buf(),
         })?;
-    Ok(match reference.target() {
-        gix::refs::TargetRef::Symbolic(target) => target.as_bstr().to_str_lossy().into_owned(),
-        gix::refs::TargetRef::Object(_) => ORIGIN_HEAD.to_owned(),
-    })
+    match reference.target() {
+        gix::refs::TargetRef::Symbolic(target) => Ok(target.as_bstr().to_str_lossy().into_owned()),
+        gix::refs::TargetRef::Object(_) => Err(SniffError::BaseRefNotSymbolic {
+            base: "default",
+            reference: ORIGIN_HEAD.to_owned(),
+            path: root.to_path_buf(),
+        }),
+    }
 }
 
 /// The commit the existing ref `name` peels to.

@@ -17,13 +17,14 @@ use super::scope::{
     is_direct_eval,
 };
 use super::declaration_names::{declaration_names, declared_name_tokens, scala_import_path_start};
+use super::field_uses::{FieldSite, field_site};
 use super::syntax_markers::{SyntaxMarkers, syntax_markers};
 use super::symbol_ref;
 use crate::file::parents::IndexedParent as _;
 use crate::file::extract::{is_definition_like_reference, next_named_syntax_sibling, text_span_for_node};
 use crate::file::tree_file::{ExtractedSymbol, ReferenceCapture};
 use crate::shared::{
-    Confidence, CoverageState, ImportSymbol, LimitReason, Occurrence, OccurrenceKind, ProgrammingLanguage,
+    Confidence, CoverageState, FieldAccess, FieldUse, ImportSymbol, LimitReason, Occurrence, OccurrenceKind, ProgrammingLanguage,
     ReferenceCoverage, ReferenceEvidence, SymbolId, SymbolKind, SymbolKindV2, SymbolRecord, SymbolRef, SymbolScope,
     TextPoint, TextSpan,
 };
@@ -145,6 +146,14 @@ impl<'tree> OccurrenceSyntax<'tree> {
         })
     }
 
+    /// Whether `receiver` is a bare name some import of the file binds.
+    fn names_import(&self, receiver: Node<'_>) -> bool {
+        receiver.kind() == "identifier"
+            && self.source.get(receiver.start_byte()..receiver.end_byte()).is_some_and(|name| {
+                self.imports.iter().any(|site| super::name_identity::equal(self.language, &site.name, name))
+            })
+    }
+
     /// Resolves every captured reference against `records` (one per
     /// definition, in the same order).
     pub(crate) fn resolve(mut self, records: &[SymbolRecord]) -> ResolvedOccurrences {
@@ -198,10 +207,24 @@ impl<'tree> OccurrenceSyntax<'tree> {
 
         let resolver = Resolver::new(&self, records, rules, &walk, placed);
         let mut resolved = Vec::new();
-        for capture in self.captures.iter().flatten() {
+        for capture in self.captures.iter().flatten().filter(|capture| !walk.field_only.contains(&capture.node.id())) {
             if let Some((mut occurrence, import)) = resolver.occurrence(*capture, &mut regions) {
                 occurrence.import_span = import.map(|idx| self.imports[idx].span.clone());
                 resolved.push((occurrence, import));
+            }
+        }
+        if self.captures.is_some() {
+            for &(name, site) in &walk.field_uses {
+                // A Go selector on an import (`geo.Max`) names a package
+                // member, not a field: a plain occurrence.
+                if self.language == ProgrammingLanguage::Go && self.names_import(site.receiver) {
+                    let capture = ReferenceCapture { node: name, is_reference: false, is_member: false };
+                    if let Some((occurrence, _)) = resolver.occurrence(capture, &mut regions) {
+                        resolved.push((occurrence, None));
+                    }
+                } else if let Some(occurrence) = resolver.field_occurrence(name, site, &mut regions) {
+                    resolved.push((occurrence, None));
+                }
             }
         }
         resolved.sort_by(|(left, _), (right, _)| occurrence_order(left).cmp(&occurrence_order(right)));
@@ -217,8 +240,12 @@ impl<'tree> OccurrenceSyntax<'tree> {
     }
 }
 
-/// The canonical order: span, owner span, kind, written target, confidence.
-pub(crate) fn occurrence_order(occurrence: &Occurrence) -> (u32, u32, u32, u32, OccurrenceKind, &str, Option<&str>, Confidence) {
+/// The canonical order: span, owner span, kind, written target, confidence,
+/// then field use (a shorthand's value before its field).
+#[allow(clippy::type_complexity)]
+pub(crate) fn occurrence_order(
+    occurrence: &Occurrence,
+) -> (u32, u32, u32, u32, OccurrenceKind, &str, Option<&str>, Confidence, Option<(FieldAccess, &str)>) {
     (
         occurrence.span.start_byte,
         occurrence.span.end_byte,
@@ -228,6 +255,7 @@ pub(crate) fn occurrence_order(occurrence: &Occurrence) -> (u32, u32, u32, u32, 
         occurrence.target.name.as_str(),
         occurrence.target.qualified_name.as_deref(),
         occurrence.confidence,
+        occurrence.field_use.as_ref().map(|field| (field.access, field.receiver.as_str())),
     )
 }
 
@@ -271,6 +299,11 @@ struct Walk<'tree> {
     /// The TS/JS tokens that name a module export
     /// ([`is_ecma_export_name`]), by id.
     export_names: HashSet<usize>,
+    /// Field-use name tokens ([`field_site`]), in walk order.
+    field_uses: Vec<(Node<'tree>, FieldSite<'tree>)>,
+    /// The field-use tokens that are no value reference as well
+    /// ([`FieldSite::value`]), by id: never plain occurrences.
+    field_only: HashSet<usize>,
 }
 
 /// What [`Walk::run`] knows of the nodes on its path.
@@ -317,6 +350,16 @@ impl<'tree> Walk<'tree> {
                         declaration_names(node, language, source, &mut walk.declarations);
                         syntax_markers(node, language, source, &mut walk.markers);
                     }
+                }
+                // A wrapped callee (`((p->cb))()`) is a call occurrence;
+                // Rust keeps its own reading of calls (`rust_field_site`).
+                if let Some(site) = field_site(node, language)
+                    && (language == ProgrammingLanguage::Rust || !is_call_target(node, language, source))
+                {
+                    if !site.value {
+                        walk.field_only.insert(node.id());
+                    }
+                    walk.field_uses.push((node, site));
                 }
             }
             if cursor.goto_first_child() {
@@ -642,8 +685,43 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
             span: text_span_for_node(node),
             kind,
             confidence,
+            field_use: None,
         };
         Some((occurrence, import))
+    }
+
+    /// The field-use occurrence of the field name token `node`: a `Usage`
+    /// whose target is the field name, `NameOnly` over the file's same-named
+    /// field records, else `Unresolved`. Only a read or write has a written
+    /// path (`p.x`).
+    fn field_occurrence(&self, node: Node<'tree>, site: FieldSite<'tree>, regions: &mut Regions) -> Option<Occurrence> {
+        let name = self.text(node);
+        if name.is_empty() || self.walk.in_excluded_context.contains(&node.id()) {
+            return None;
+        }
+        let fields = self.records_named(name, |idx| {
+            self.records[idx].kind == SymbolKindV2::Field && self.syntax.definitions[idx].scope == SymbolScope::Member
+        });
+        let (confidence, id, candidates) = self.name_only(&fields);
+        let path = matches!(site.access, FieldAccess::Read | FieldAccess::Write)
+            .then(|| written_path(node, self.syntax.source, self.syntax.language))
+            .flatten();
+        let region = regions.around(node);
+        Some(Occurrence {
+            owner: regions.owner_ref(region, self.records),
+            owner_span: regions.regions[region].span.clone(),
+            target: SymbolRef { id, name: name.to_string(), qualified_name: path, source_span: None },
+            import_span: None,
+            candidates,
+            span: text_span_for_node(node),
+            kind: OccurrenceKind::Usage,
+            confidence,
+            field_use: Some(FieldUse {
+                access: site.access,
+                receiver: self.text(site.receiver).to_string(),
+                receiver_span: text_span_for_node(site.receiver),
+            }),
+        })
     }
 
     /// An uncertain resolution over `candidates` (record indexes, in

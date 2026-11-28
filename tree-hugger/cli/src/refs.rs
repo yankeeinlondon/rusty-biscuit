@@ -13,7 +13,8 @@
 //! suggestions, recursion and coverage are read from the declaring file
 //! alone. The declaration's own package (not the invocation's) is then
 //! searched with the package resolvers: references other files are proven to
-//! make are `resolved` rows, and each callee row a resolver proves names its
+//! make, and those in the declaring file that only a resolver proves, are
+//! `resolved` rows, and each callee row a resolver proves names its
 //! `resolved_target`. A same-named call that is not proven is never
 //! attached. User contract: `tree-hugger/docs/references/hug-refs.md`.
 
@@ -24,16 +25,16 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use tree_hugger::package::references::{
-    ConfigLimit, DependentLimit, EvidenceKind, PackageInventory, PackageReferenceRequest, PackageScope, ReferenceSeed,
-    ResolvedTarget, RouteKind, RouteStep, ScopeKind, Tier, package_references, package_targets,
+    ConfigLimit, DependentLimit, EvidenceKind, EvidenceSite, InaccessibleSource, LimitedFile, PackageInventory, PackageReferenceRequest,
+    PackageScope, PackageTargets, ReferenceSeed, ResolvedTarget, RouteKind, RouteStep, ScopeKind, Tier, package_references, package_targets,
 };
 use tree_hugger::{
-    Capability, Confidence, CoverageState, FileSymbolIndex, LimitReason, NamePattern, Occurrence, OccurrenceKind,
+    Capability, Confidence, CoverageState, FieldAccess, FileSymbolIndex, LimitReason, NamePattern, Occurrence, OccurrenceKind,
     ProgrammingLanguage, ReferenceCoverage, SchemaVersion, SourceFile, SymbolId, SymbolQuery, SymbolRecord,
     SymbolRef, TextPoint, TextSpan, TreeHuggerError,
 };
 
-use crate::blast_radius::ScopeMeta;
+use crate::blast_radius::{ConfigLimitMeta, InaccessibleMeta, LimitedFileMeta, ScopeMeta, write_coverage};
 use crate::order::portable_path_cmp;
 use biscuit_terminal::prelude::{Prose, UnorderedList};
 
@@ -43,8 +44,8 @@ use crate::scan::{Analyzer, CacheStats, in_file_order};
 
 /// The resolution boundary, stated by every report, empty or not.
 pub(crate) const BOUNDARY: &str = "References are resolved within the declaration's package: its own file \
-by file-local lookup, and the package's other files by import and path resolution for Rust, TypeScript, \
-JavaScript and Python. A same-named use another file does not prove is never listed.";
+by file-local lookup and written types, and the package's other files by its language's import, include and path rules. \
+A same-named use another file does not prove is never listed.";
 
 /// Version of the `refs` envelope, independent of the declaration reports'.
 pub(crate) const REFS_REPORT_SCHEMA_VERSION: u32 = 2;
@@ -146,7 +147,9 @@ pub(crate) struct RouteMeta {
     pub(crate) span: TextSpan,
 }
 
-/// One reference another file of the package is proven to make.
+/// One reference a package resolver proves, which file-local lookup does
+/// not: in another file of the package, or in the declaring file a use
+/// only a written type or path proves (a field use, a typed method call).
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ResolvedRow {
     pub(crate) kind: OccurrenceKind,
@@ -159,6 +162,9 @@ pub(crate) struct ResolvedRow {
     pub(crate) owner_span: TextSpan,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) route: Vec<RouteMeta>,
+    /// How a field use uses the field; absent for other references.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) field_access: Option<FieldAccess>,
 }
 
 /// The selected declaration's file and its listed evidence.
@@ -176,7 +182,9 @@ pub(crate) struct FileEvidence {
     /// their candidates. Not proven to refer to it.
     pub(crate) name_only_suggestions: Vec<Row>,
     /// Incoming only: references this file makes that a package resolver
-    /// proves bind to the declaration; empty for the declaring file.
+    /// proves bind to the declaration. In the declaring file these are only
+    /// the uses file-local lookup leaves name-only (field uses, typed method
+    /// calls, written qualified paths, type relations).
     pub(crate) resolved: Vec<ResolvedRow>,
     /// The coverage of every region owning a listed row, and for callees the
     /// declaration's own region, outer first.
@@ -207,8 +215,8 @@ pub(crate) struct PackageEvidence {
     /// resolved rows, and the files of resolved callee targets.
     pub(crate) files: Vec<FileEvidence>,
     pub(crate) limits: Vec<DependentLimit>,
-    pub(crate) limited_files: Vec<String>,
-    pub(crate) inaccessible: Vec<(String, String)>,
+    pub(crate) limited_files: Vec<LimitedFile>,
+    pub(crate) inaccessible: Vec<InaccessibleSource>,
     pub(crate) config_limits: Vec<ConfigLimit>,
 }
 
@@ -380,8 +388,14 @@ struct Match {
 /// the selector is ambiguous, or stdout could not be written. A closed stdout
 /// ends the run quietly with `0`.
 pub(crate) fn run(scan: RefsScan, analyzer: &Analyzer) -> Result<i32, TreeHuggerError> {
+    // The declaration is shown with its documentation in JSON and with
+    // `--comments`.
+    let documented = match scan.format {
+        RefsFormat::Json => true,
+        RefsFormat::Terminal(render) => render.show_comments,
+    };
     let evidence = SymbolQuery::new()
-        .capabilities([Capability::Occurrences])
+        .capabilities([Capability::Occurrences].into_iter().chain(documented.then_some(Capability::Documentation)))
         .scan_root(&scan.scan_root);
 
     let mut files: Vec<(String, PathBuf)> = scan
@@ -447,7 +461,7 @@ pub(crate) fn run(scan: RefsScan, analyzer: &Analyzer) -> Result<i32, TreeHugger
         Some(found) => {
             let started = tree_hugger::work_counters();
             let searched = search_package(&scan, analyzer, &found, &mut errors);
-            if scan.verbose && let Some((package, _)) = &searched {
+            if scan.verbose && let Some((package, _, _)) = &searched {
                 // The package search's own work, apart from the selection's
                 // cache counts above.
                 let work = tree_hugger::work_counters().since(started);
@@ -458,8 +472,9 @@ pub(crate) fn run(scan: RefsScan, analyzer: &Analyzer) -> Result<i32, TreeHugger
                 );
             }
             let mut report = build_report(found, scan.direction);
-            if let Some((package, targets)) = searched {
+            if let Some((package, targets, own)) = searched {
                 attach_targets(&mut report, &targets, &scan.scan_root);
+                attach_own_resolved(&mut report, own);
                 report.package = Some(package);
             }
             report
@@ -517,10 +532,15 @@ fn ambiguity_message(selector: &Selector, selection: &Selection, git_root: &Path
     message
 }
 
+/// A package search: the package evidence, each proven callee target by
+/// call span, and the declaring file's resolver-proven sites.
+type PackageSearch = (PackageEvidence, Vec<(TextSpan, ResolvedTarget)>, Vec<ResolvedRow>);
+
 /// Searches the selected declaration's own package: the nearest package of
 /// its directory inside its checkout (outside Git, inside the scan root),
 /// with the declaring file's analyzed bytes reused. Incoming directions
-/// collect `resolved` rows; callees collect each proven call target. A
+/// collect `resolved` rows; callees collect each proven call target. Both
+/// carry the search's coverage, so a limit is reported whatever was found. A
 /// package manifest that cannot be read ends the search with an error in
 /// `errors`; the file-local report stands.
 fn search_package(
@@ -528,7 +548,7 @@ fn search_package(
     analyzer: &Analyzer,
     found: &Match,
     errors: &mut Vec<ReportError>,
-) -> Option<(PackageEvidence, Vec<(TextSpan, ResolvedTarget)>)> {
+) -> Option<PackageSearch> {
     let path = tree_hugger::file_identity(&found.record.source.file_path);
     let dir = path.parent()?.to_path_buf();
     let scan_root = tree_hugger::file_identity(&scan.scan_root);
@@ -554,20 +574,7 @@ fn search_package(
             return None;
         }
     };
-    // No resolver can prove a use in another file: nothing to search.
-    if !resolves(found.record.language) {
-        let package = PackageEvidence {
-            scope,
-            files_searched: 0,
-            files: Vec::new(),
-            limits: vec![DependentLimit::CrossFileResolverUnavailable],
-            limited_files: Vec::new(),
-            inaccessible: Vec::new(),
-            config_limits: Vec::new(),
-        };
-        return Some((package, Vec::new()));
-    }
-    let captured = HashMap::from([(path.clone(), found.source.clone())]);
+    let captured = HashMap::from([(path.clone(), found.source.clone().into())]);
     let inventory = match PackageInventory::capture(scope, captured) {
         Ok(inventory) => inventory,
         Err(error) => {
@@ -591,6 +598,7 @@ fn search_package(
         config_limits: Vec::new(),
     };
     let mut targets = Vec::new();
+    let mut own = Vec::new();
     match scan.direction {
         Direction::References | Direction::Callers => {
             let seed = ReferenceSeed {
@@ -621,7 +629,13 @@ fn search_package(
             let seed = report.seeds.into_iter().next().unwrap_or_default();
             package.limits = seed.limits;
             let mut by_file: Vec<(PathBuf, Vec<ResolvedRow>)> = Vec::new();
-            for dependent in seed.dependents.iter().filter(|dependent| dependent.tier == Tier::Resolved) {
+            // A same-file dependent is `Established`, whether file-local
+            // lookup or a resolver proved it; `attach_own_resolved` keeps
+            // only the sites file-local lookup did not already list.
+            let listed = |dependent: &&tree_hugger::package::references::Dependent| {
+                dependent.tier == Tier::Resolved || (dependent.tier == Tier::Established && dependent.path == path)
+            };
+            for dependent in seed.dependents.iter().filter(listed) {
                 let owner = dependent.owner.as_ref().map(|owner| SymbolRef {
                     id: Some(owner.id.clone()),
                     name: owner.name.clone(),
@@ -636,6 +650,9 @@ fn search_package(
                     if scan.direction == Direction::Callers && kind != OccurrenceKind::Call {
                         continue;
                     }
+                    if !writes_relation_base(&inventory, &dependent.path, site) {
+                        continue;
+                    }
                     let row = ResolvedRow {
                         kind,
                         written: site.written.clone(),
@@ -643,6 +660,7 @@ fn search_package(
                         owner: owner.clone(),
                         owner_span: dependent.span.clone(),
                         route: route_meta(&site.route, &scan.scan_root),
+                        field_access: site.field_access,
                     };
                     match by_file.iter_mut().find(|(file, _)| *file == dependent.path) {
                         Some((_, rows)) => rows.push(row),
@@ -652,6 +670,10 @@ fn search_package(
             }
             for (file, mut rows) in by_file {
                 rows.sort_by_key(|row| row.span.start_byte);
+                if file == path {
+                    own = rows;
+                    continue;
+                }
                 let language = inventory
                     .files
                     .iter()
@@ -659,13 +681,18 @@ fn search_package(
                     .map_or(record.language, |captured| captured.source.language());
                 package.files.push(other_file(display(&file), language, rows));
             }
-            package.limited_files = report.limited_files.iter().map(|file| display(&file.path)).collect();
-            package.inaccessible =
-                report.inaccessible.iter().map(|file| (display(&file.path), file.message.clone())).collect();
+            package.limited_files = report.limited_files;
+            package.inaccessible = report.inaccessible;
             package.config_limits = report.config_limits;
         }
         Direction::Callees => {
-            targets = package_targets(&inventory, &path, analyzer.cache_policy());
+            let PackageTargets { targets: found, limits, limited_files, inaccessible, config_limits, .. } =
+                package_targets(&inventory, &path, analyzer.cache_policy());
+            targets = found;
+            package.limits = limits;
+            package.limited_files = limited_files;
+            package.inaccessible = inaccessible;
+            package.config_limits = config_limits;
             let mut files: Vec<PathBuf> =
                 targets.iter().map(|(_, target)| target.path.clone()).filter(|file| *file != path).collect();
             files.sort();
@@ -681,15 +708,26 @@ fn search_package(
         }
     }
     package.files.sort_by(|left, right| portable_path_cmp(&left.file, &right.file));
-    Some((package, targets))
+    Some((package, targets, own))
 }
 
-/// Whether `language` has a package resolver.
-fn resolves(language: ProgrammingLanguage) -> bool {
-    matches!(
-        language,
-        ProgrammingLanguage::Rust | ProgrammingLanguage::TypeScript | ProgrammingLanguage::JavaScript | ProgrammingLanguage::Python
-    )
+/// Whether a relation site is where its file writes the base, as every
+/// other site is. A relation is placed at its declaration's name when
+/// nothing in the declaration's header writes the base (Rust's
+/// `impl Tr for Q` apart from `struct Q` places `Tr` at `Q`); that is no
+/// written reference, and the written `Tr` is its own site.
+fn writes_relation_base(inventory: &PackageInventory, file: &Path, site: &EvidenceSite) -> bool {
+    if !matches!(site.kind, EvidenceKind::Extends | EvidenceKind::Implements) {
+        return true;
+    }
+    let Some(captured) = inventory.files.iter().find(|captured| captured.path == file) else { return false };
+    let Some(text) = captured.source.source().get(site.span.start_byte as usize..site.span.end_byte as usize) else {
+        return false;
+    };
+    // A Swift base spans its generic arguments (`A<Int>`).
+    let written = text.split(['<', '[']).next().unwrap_or(text).trim();
+    let last = |path: &str| path.rsplit(['.', ':', '\\']).next().unwrap_or(path).to_string();
+    last(written) == last(&site.written)
 }
 
 fn other_file(file: String, language: ProgrammingLanguage, resolved: Vec<ResolvedRow>) -> FileEvidence {
@@ -730,6 +768,24 @@ fn attach_targets(report: &mut RefsReport, targets: &[(TextSpan, ResolvedTarget)
                 route: route_meta(&target.route, scan_root),
             });
         }
+    }
+}
+
+/// Lists the declaring file's sites a resolver proves that file-local
+/// lookup did not (field uses, typed method calls, written qualified paths,
+/// type relations), each in place of its name-only suggestion. A site is
+/// listed once: a span already among the occurrences or the resolved rows
+/// is skipped.
+fn attach_own_resolved(report: &mut RefsReport, own: Vec<ResolvedRow>) {
+    let Some(evidence) = &mut report.evidence else { return };
+    for row in own {
+        if evidence.occurrences.iter().any(|listed| listed.occurrence.span == row.span)
+            || evidence.resolved.iter().any(|listed| listed.span == row.span)
+        {
+            continue;
+        }
+        evidence.name_only_suggestions.retain(|suggestion| suggestion.occurrence.span != row.span);
+        evidence.resolved.push(row);
     }
 }
 
@@ -875,24 +931,9 @@ struct Envelope<'a> {
 struct PackageCoverageMeta {
     files_searched: usize,
     limits: Vec<DependentLimit>,
-    limited_files: Vec<String>,
+    limited_files: Vec<LimitedFileMeta>,
     inaccessible: Vec<InaccessibleMeta>,
     config_limits: Vec<ConfigLimitMeta>,
-}
-
-#[derive(Serialize)]
-struct InaccessibleMeta {
-    file: String,
-    message: String,
-}
-
-#[derive(Serialize)]
-struct ConfigLimitMeta {
-    file: String,
-    pointer: String,
-    line: Option<usize>,
-    column: Option<usize>,
-    reason: String,
 }
 
 fn write_json(out: &mut dyn Write, scan: &RefsScan, report: RefsReport, errors: &[ReportError]) -> io::Result<()> {
@@ -905,23 +946,9 @@ fn write_json(out: &mut dyn Write, scan: &RefsScan, report: RefsReport, errors: 
     let coverage = report.package.as_ref().map(|package| PackageCoverageMeta {
         files_searched: package.files_searched,
         limits: package.limits.clone(),
-        limited_files: package.limited_files.clone(),
-        inaccessible: package
-            .inaccessible
-            .iter()
-            .map(|(file, message)| InaccessibleMeta { file: file.clone(), message: message.clone() })
-            .collect(),
-        config_limits: package
-            .config_limits
-            .iter()
-            .map(|limit| ConfigLimitMeta {
-                file: portable_relative(&limit.path, root),
-                pointer: limit.pointer.clone(),
-                line: limit.location.map(|location| location.line),
-                column: limit.location.map(|location| location.column),
-                reason: limit.reason.clone(),
-            })
-            .collect(),
+        limited_files: package.limited_files.iter().map(|file| LimitedFileMeta::new(file, root)).collect(),
+        inaccessible: package.inaccessible.iter().map(|file| InaccessibleMeta::new(file, root)).collect(),
+        config_limits: package.config_limits.iter().map(|limit| ConfigLimitMeta::new(limit, root)).collect(),
     });
     let mut files: Vec<FileEvidence> = report.evidence.into_iter().collect();
     if let Some(package) = report.package {
@@ -978,11 +1005,9 @@ fn write_terminal(out: &mut dyn Write, renderer: &Renderer, scan: &RefsScan, rep
     let file = &record.source.file_path;
     match scan.direction {
         Direction::References | Direction::Callers => {
-            let resolved: Vec<&FileEvidence> = report
-                .package
-                .iter()
-                .flat_map(|package| &package.files)
-                .filter(|other| !other.resolved.is_empty())
+            let resolved: Vec<&FileEvidence> = std::iter::once(evidence)
+                .chain(report.package.iter().flat_map(|package| &package.files))
+                .filter(|file| !file.resolved.is_empty())
                 .collect();
             if evidence.occurrences.is_empty() && evidence.name_only_suggestions.is_empty() && resolved.is_empty() {
                 let none = if scan.direction == Direction::Callers { "(no callers)" } else { "(no references)" };
@@ -995,7 +1020,7 @@ fn write_terminal(out: &mut dyn Write, renderer: &Renderer, scan: &RefsScan, rep
             }
             if !resolved.is_empty() {
                 writeln!(out)?;
-                renderer.line(out, 0, "<b>Resolved</b> <dim>(proven from other files of the package)</dim>")?;
+                renderer.line(out, 0, "<b>Resolved</b> <dim>(proven by package resolution)</dim>")?;
                 for other in resolved {
                     write_resolved(out, renderer, &scan.scan_root, other)?;
                 }
@@ -1038,6 +1063,9 @@ fn write_terminal(out: &mut dyn Write, renderer: &Renderer, scan: &RefsScan, rep
             }
         }
     }
+    if let Some(package) = &report.package {
+        write_coverage(out, renderer, &package.limited_files, &package.config_limits, &package.inaccessible)?;
+    }
     Ok(())
 }
 
@@ -1054,7 +1082,7 @@ fn scope_line(scope: &PackageScope, anchor: &Path) -> String {
     }
 }
 
-/// One other file's resolved rows, grouped by owner.
+/// One file's resolved rows, grouped by owner.
 fn write_resolved(out: &mut dyn Write, renderer: &Renderer, scan_root: &Path, evidence: &FileEvidence) -> io::Result<()> {
     let file = scan_root.join(&evidence.file);
     let mut groups: Vec<(&TextSpan, Vec<&ResolvedRow>)> = Vec::new();

@@ -8,7 +8,6 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::file::extract::is_test_file;
 use crate::file::filter::{FUNCTION_LIKE_KINDS, RecordFilter};
 use crate::file::naming::{Naming, NamingContext};
 use crate::file::pattern::NamePattern;
@@ -21,26 +20,35 @@ use crate::shared::{
 ///
 /// Requiring a capability also requires its prerequisites:
 /// [`References`](Self::References) implies
-/// [`Containment`](Self::Containment), [`Occurrences`](Self::Occurrences)
+/// [`Containment`](Self::Containment) and [`Imports`](Self::Imports),
+/// [`Occurrences`](Self::Occurrences)
 /// implies [`References`](Self::References), [`Semantics`](Self::Semantics)
 /// implies [`Occurrences`](Self::Occurrences),
 /// [`Diagnostics`](Self::Diagnostics) implies [`Reexports`](Self::Reexports)
-/// (the `unused-import` exemption reads proven forwarding), and every
-/// capability implies [`Declarations`](Self::Declarations).
+/// (the `unused-import` exemption reads proven forwarding),
+/// [`Reexports`](Self::Reexports) implies [`Imports`](Self::Imports),
+/// [`StructuredDocs`](Self::StructuredDocs) implies
+/// [`Documentation`](Self::Documentation), and every capability implies
+/// [`Declarations`](Self::Declarations).
 ///
 /// [`Flags`](Self::Flags) and [`Metrics`](Self::Metrics) fill record fields
 /// that otherwise hold their defaults: an unrequested `false` flag or absent
 /// `metrics` facet means "not computed", never "computed and not set".
+/// [`Documentation`](Self::Documentation) and [`Imports`](Self::Imports)
+/// cost no extra analysis (every declaration run reads them), but a result
+/// holds them only when required, so the cache can leave their stored
+/// sections unread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
     /// Declaration records with identity, spans, container name and the
     /// cheap metadata (keyword, signature text, declaration text, signature,
-    /// type metadata, generic parameters, written modifiers, attributes, raw
-    /// doc comment), plus `relations.extends`/`relations.implements` with
-    /// same-file target IDs, resolved against every declaration of the file
-    /// whether or not its kind is selected. The file's import and export
-    /// records come with it.
+    /// type metadata, generic parameters, written modifiers, attributes),
+    /// plus `relations.extends`/`relations.implements` with same-file target
+    /// IDs, resolved against every declaration of the file whether or not
+    /// its kind is selected. Doc comments are
+    /// [`Documentation`](Self::Documentation); the file's import and export
+    /// records are [`Imports`](Self::Imports).
     Declarations,
     /// `relations.parent`, `relations.container` and `relations.members`,
     /// including Rust impl members linked to their impl's resolved self type.
@@ -81,11 +89,19 @@ pub enum Capability {
     /// file-level syntax, over the whole file whatever kinds are selected,
     /// for comparing two versions of it.
     Comparison,
+    /// The documentation of each record: the `docs` facet's raw doc comment
+    /// and attached comments, and the doc comments of the fields, enum
+    /// variants and parameters in its `kind_data`. Without it they are
+    /// empty.
+    Documentation,
+    /// The file's import and export records (`FileSymbolIndex::imports` and
+    /// `exports`). Without it both are empty.
+    Imports,
 }
 
 impl Capability {
     /// Every capability, in canonical order.
-    pub const ALL: [Capability; 11] = [
+    pub const ALL: [Capability; 13] = [
         Capability::Declarations,
         Capability::Containment,
         Capability::References,
@@ -97,21 +113,27 @@ impl Capability {
         Capability::Metrics,
         Capability::Reexports,
         Capability::Comparison,
+        Capability::Documentation,
+        Capability::Imports,
     ];
 
     fn prerequisites(self) -> &'static [Capability] {
         match self {
             Capability::Declarations => &[],
             Capability::Containment => &[Capability::Declarations],
-            Capability::References => &[Capability::Containment],
+            // Dependency edges name imports and export targets are export
+            // records: both are the import section's.
+            Capability::References => &[Capability::Containment, Capability::Imports],
             Capability::Occurrences => &[Capability::References],
             Capability::Semantics => &[Capability::Occurrences],
             Capability::Diagnostics => &[Capability::Reexports],
-            Capability::StructuredDocs
-            | Capability::Flags
+            Capability::StructuredDocs => &[Capability::Documentation],
+            Capability::Reexports => &[Capability::Imports],
+            Capability::Flags
             | Capability::Metrics
-            | Capability::Reexports
-            | Capability::Comparison => &[Capability::Declarations],
+            | Capability::Comparison
+            | Capability::Documentation
+            | Capability::Imports => &[Capability::Declarations],
         }
     }
 }
@@ -197,15 +219,21 @@ impl SymbolQuery {
         Self::new().capabilities(Capability::ALL.into_iter().filter(|capability| *capability != Capability::Comparison))
     }
 
-    /// Every kind, with the capabilities that produce `passes`.
+    /// Every kind, with the capabilities that produce `passes`; the parse
+    /// pass's index has always held the documentation and the imports.
     pub fn for_passes(passes: &[AnalysisPass]) -> Self {
-        Self::new().capabilities(passes.iter().map(|pass| match pass {
-            AnalysisPass::Parse => Capability::Declarations,
-            AnalysisPass::Bind => Capability::References,
-            AnalysisPass::Semantic => Capability::Semantics,
-            AnalysisPass::Docs => Capability::StructuredDocs,
-            AnalysisPass::Diagnostics => Capability::Diagnostics,
-        }))
+        Self::new().capabilities(
+            passes
+                .iter()
+                .map(|pass| match pass {
+                    AnalysisPass::Parse => Capability::Declarations,
+                    AnalysisPass::Bind => Capability::References,
+                    AnalysisPass::Semantic => Capability::Semantics,
+                    AnalysisPass::Docs => Capability::StructuredDocs,
+                    AnalysisPass::Diagnostics => Capability::Diagnostics,
+                })
+                .chain([Capability::Documentation, Capability::Imports]),
+        )
     }
 
     /// Selects only `kinds` (replacing any earlier selection); an empty set
@@ -478,9 +506,12 @@ pub struct SymbolQueryResult {
     name_prefix: Option<String>,
     /// The predicates applied, when any were.
     filter: Option<RecordFilter>,
-    /// `Some` when `finish` found the file a test file by a file-wide rule,
-    /// holding the records that rule (not a source attribute) made tests, so
-    /// the decision can be undone exactly when the package layout changes.
+    /// `Some` when `finish` was told the file is a test file by a file-wide
+    /// rule, holding the records that rule (not a source attribute) made
+    /// tests, so the decision can be undone exactly. [`narrowed`] applies
+    /// the same classification again.
+    ///
+    /// [`narrowed`]: Self::narrowed
     file_wide_tests: Option<HashSet<SymbolId>>,
 }
 
@@ -509,23 +540,34 @@ impl SymbolQueryResult {
         self.name_prefix.as_deref().unwrap_or_default()
     }
 
-    /// Applies the file-wide test classification, `query`'s naming inputs
-    /// (once) and predicates.
+    /// Drops the documentation and the import and export records `query`
+    /// does not require, and applies the file-wide test classification
+    /// `is_test_file`, `query`'s naming inputs (once) and predicates.
     ///
-    /// The file-wide test rules ([`is_test_file`]) read the file's path and,
-    /// for Rust, the nearest `Cargo.toml` above it. Neither analysis nor the
-    /// cache stores their outcome (a manifest can appear, move or vanish
-    /// while the source and its entry stay unchanged), so they are decided
-    /// here, on every call, before the predicates read `is_test`: a record is
+    /// The classification is the one captured with the source
+    /// ([`SourceFile::is_test_file`](crate::SourceFile::is_test_file)): for
+    /// Rust it depends on the package layout of the tree the bytes come
+    /// from, which neither analysis nor the cache stores (one entry serves
+    /// every path and checkout holding the same bytes), so it is applied
+    /// here, after lookup, before the predicates read `is_test`. A record is
     /// a test when its source marks it (attribute, Rust `cfg(test)`) or the
-    /// file is a test file now. An earlier call's file-wide decision is
-    /// undone first, so a source-marked record stays a test and a record
-    /// only that decision marked does not.
-    pub(crate) fn finish(mut self, query: &SymbolQuery) -> Self {
+    /// file is a test file. An earlier call's file-wide decision is undone
+    /// first, so a source-marked record stays a test and a record only that
+    /// decision marked does not.
+    pub(crate) fn finish(mut self, query: &SymbolQuery, is_test_file: bool) -> Self {
+        // Analysis reads both with every declaration run and the cache stores
+        // them whole, so a result that does not require them drops them here.
+        if !query.requires(Capability::Documentation) {
+            for record in &mut self.index.symbols {
+                record.clear_documentation();
+            }
+        }
+        if !query.requires(Capability::Imports) {
+            self.index.imports.clear();
+            self.index.exports.clear();
+        }
         self.undo_file_wide_tests();
-        if self.completed_capabilities.contains(&Capability::Flags)
-            && is_test_file(&self.index.file, self.index.language)
-        {
+        if self.completed_capabilities.contains(&Capability::Flags) && is_test_file {
             let mut marked = HashSet::new();
             for record in &mut self.index.symbols {
                 if !record.visibility.is_test {
@@ -581,18 +623,17 @@ impl SymbolQueryResult {
 
     /// This result reduced to exactly what `query` computes over the same
     /// source, or `None` when `query` selects a kind or requires a capability
-    /// this result lacks, or this result was filtered by other predicates,
-    /// under another prefix, or by a test selector under a file-wide test
-    /// decision that no longer holds. Qualified names are re-prefixed for
-    /// `query`'s naming inputs.
+    /// this result lacks, or this result was filtered by other predicates or
+    /// under another prefix. Qualified names are re-prefixed for `query`'s
+    /// naming inputs.
     ///
     /// Lets a caller that analyzed a file once for a wide query answer a
     /// narrower one without parsing it again. The reuse contract: the
-    /// narrowed result equals a fresh `query` over the same source *now*.
-    /// Facts read from the source are reused; the file-wide test rules and
-    /// the name prefix, which read the filesystem, are decided again, so a
-    /// `Cargo.toml` added or removed since this result was made is honored.
-    /// A `None` means "analyze again", never "nothing matches".
+    /// narrowed result equals a fresh `query` over the same
+    /// [`SourceFile`](crate::SourceFile). Facts read from the source, and the
+    /// file-wide test classification captured with it, are reused; the name
+    /// prefix is decided again. A `None` means "analyze again", never
+    /// "nothing matches".
     pub fn narrowed(self, query: &SymbolQuery) -> Option<SymbolQueryResult> {
         let covers_kinds = match (&self.selected_kinds, query.kind_set()) {
             (None, _) => true,
@@ -606,19 +647,16 @@ impl SymbolQueryResult {
         // Filtered records are gone, and a qualified-name predicate matched
         // them under this result's prefix: only the same predicates under the
         // same prefix can be answered.
-        // A test selector dropped records under this result's file-wide
-        // test decision; if that decision changed, a dropped record may now
-        // match.
         let covers_records = self.filter.as_ref().is_none_or(|filter| {
             *filter == query.filter
                 && self.name_prefix.as_deref()
                     == Some(query.naming.prefix_for(&self.index.file, self.index.language).as_str())
-                && (filter.is_test.is_none()
-                    || self.file_wide_tests.is_some()
-                        == is_test_file(&self.index.file, self.index.language))
         });
+        // Only a result with flags carries a file-wide decision, and only
+        // such a result can answer a query that needs them.
+        let is_test_file = self.file_wide_tests.is_some();
         (covers_kinds && covers_capabilities && covers_records).then(|| {
-            crate::analysis::coverage::project(self.into_unfinished_index(), query).finish(query)
+            crate::analysis::coverage::project(self.into_unfinished_index(), query).finish(query, is_test_file)
         })
     }
 }

@@ -139,6 +139,7 @@ pub(crate) fn compare(
         cache: cache.map_or(tree_hugger::change::CachePolicy::Disabled, tree_hugger::change::CachePolicy::Use),
         include_formatting: false,
         include_locals,
+        scope: None,
     })
     .map_err(|error| failure(&error, request))
 }
@@ -269,6 +270,7 @@ mod tests {
             [
                 SniffError::BaseNeedsBranch { base: "upstream", needs: "a checked-out branch", state: "detached", path: path.clone() },
                 SniffError::MissingBaseRef { base: "default", reference: "refs/remotes/origin/HEAD".into(), path: path.clone() },
+                SniffError::BaseRefNotSymbolic { base: "default", reference: "refs/remotes/origin/HEAD".into(), path: path.clone() },
                 SniffError::NoMergeBase { base: "upstream", tip: "refs/heads/x".into(), path: path.clone() },
                 SniffError::IncompleteHistory { base: "default", tip: "refs/remotes/origin/main".into(), path: path.clone() },
                 SniffError::MultipleMergeBases { base: "upstream", tip: "refs/heads/x".into(), bases: vec!["a".into(), "b".into()], path: path.clone() },

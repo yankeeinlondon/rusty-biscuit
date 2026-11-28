@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use tempfile::TempDir;
-use tree_hugger::change::CachePolicy;
+use tree_hugger::change::{CachePolicy, ChangeKind};
 use tree_hugger::package::checkout::ChangedBase;
 use tree_hugger::scanner::SourceSelection;
 use tree_hugger::{
@@ -16,6 +16,9 @@ use tree_hugger::{
 };
 
 const MAIN: &str = "refs/heads/main";
+
+/// Contents that are not UTF-8, so the file cannot be read as source.
+pub const NOT_UTF8: &[u8] = b"\xff\xfe\xfd not text\n";
 
 pub struct Repo {
     dir: TempDir,
@@ -66,6 +69,33 @@ impl Repo {
     pub fn remove(&self, relative: &str) {
         std::fs::remove_file(self.path().join(relative)).unwrap();
     }
+
+    /// Replaces `relative` with contents that cannot be read as source.
+    pub fn unreadable(&self, relative: &str) {
+        self.write(relative, NOT_UTF8);
+    }
+
+    /// Commits the working tree on top of `main`, so it becomes the base.
+    pub fn recommit(&self) {
+        let git = git2::Repository::open(self.path()).unwrap();
+        let mut index = git.index().unwrap();
+        index.add_all(["*"], git2::IndexAddOption::DEFAULT, None).unwrap();
+        index.write().unwrap();
+        let signature = git2::Signature::now("resolution fixture", "fixture@example.com").unwrap();
+        let tree = git.find_tree(index.write_tree().unwrap()).unwrap();
+        let parent = git.head().unwrap().peel_to_commit().unwrap();
+        git.commit(Some("HEAD"), &signature, &signature, "recommit", &tree, &[&parent]).unwrap();
+    }
+}
+
+/// The scope sources the search could not read, as relative paths.
+pub fn inaccessible(report: &BlastRadiusReport) -> Vec<String> {
+    report.coverage.inaccessible.iter().map(|file| portable_relative(&file.path, &report.root)).collect()
+}
+
+/// The files the search found parsed only with recovery, as relative paths.
+pub fn limited_files(report: &BlastRadiusReport) -> Vec<String> {
+    report.coverage.limited_files.iter().map(|file| portable_relative(&file.path, &report.root)).collect()
 }
 
 /// Every item and member of the package containing `start`, dependents
@@ -129,7 +159,26 @@ pub fn changes(report: &BlastRadiusReport) -> Vec<String> {
 /// `Tier[ dangling][ @distance] path#owner — Kind written@line:column[ (limit)], ...`.
 /// The distance is shown only above 1.
 pub fn dependents(report: &BlastRadiusReport, name: &str) -> Vec<String> {
-    let found = symbol(report, name).dependents.as_ref().expect("dependents were searched");
+    lines(report, symbol(report, name))
+}
+
+/// [`dependents`] of the removal named `name`, when an addition shares it.
+pub fn removed_dependents(report: &BlastRadiusReport, name: &str) -> Vec<String> {
+    let removal = report
+        .entries
+        .iter()
+        .find_map(|entry| match entry {
+            BlastEntry::Symbol(symbol) if symbol.change.name == name && symbol.change.kind == ChangeKind::Removed => {
+                Some(symbol.as_ref())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no removal named {name} in {:?}", changes(report)));
+    lines(report, removal)
+}
+
+fn lines(report: &BlastRadiusReport, symbol: &SymbolBlast) -> Vec<String> {
+    let found = symbol.dependents.as_ref().expect("dependents were searched");
     found
         .dependents
         .iter()
@@ -157,6 +206,13 @@ pub fn dependents(report: &BlastRadiusReport, name: &str) -> Vec<String> {
             )
         })
         .collect()
+}
+
+/// The seed's search limits as snake_case codes (`member_access_unresolved`,
+/// `resolver_config_limited`, …).
+pub fn seed_limits(report: &BlastRadiusReport, name: &str) -> Vec<String> {
+    let found = symbol(report, name).dependents.as_ref().expect("dependents were searched");
+    found.limits.iter().map(|limit| snake(&format!("{limit:?}"))).collect()
 }
 
 /// The route of the first evidence site of the first dependent in `path`
@@ -191,4 +247,18 @@ fn snake(camel: &str) -> String {
         }
     }
     out
+}
+
+/// Each field site's role, in dependent order: `written@line:column Role`.
+pub fn field_accesses(report: &BlastRadiusReport, name: &str) -> Vec<String> {
+    let found = symbol(report, name).dependents.as_ref().expect("dependents were searched");
+    found
+        .dependents
+        .iter()
+        .flat_map(|dependent| &dependent.evidence)
+        .map(|site| {
+            let access = site.field_access.map_or_else(|| "-".to_string(), |access| format!("{access:?}"));
+            format!("{}@{}:{} {access}", site.written, site.span.start.line, site.span.start.column)
+        })
+        .collect()
 }

@@ -217,7 +217,7 @@ fn stored_imports_empty_producers_reject_invented_records_and_keep_empty_hits() 
 
 #[test]
 fn stored_imports_metadata_validation_precedes_every_capability_and_kind_projection() {
-    for capability in [Capability::Declarations, Capability::References, Capability::Occurrences, Capability::Semantics] {
+    for capability in [Capability::Imports, Capability::References, Capability::Occurrences, Capability::Semantics] {
         for kinds in [None, Some([SymbolKindV2::Function]), Some([SymbolKindV2::Type])] {
             let dir = TempDir::new().expect("temp"); let path = dir.path().join("case.ts");
             std::fs::write(&path, "namespace N { export function S(){D();} }\nimport D /*c*/ = N. /*c*/ S;\nclass C{}\n").expect("source");
@@ -305,7 +305,7 @@ fn stored_imports_nullable_statement_producers_still_validate_metadata() {
     ] {
         let dir = TempDir::new().expect("temp"); let path = dir.path().join(file); std::fs::write(&path, written).expect("source");
         let cache = SymbolCache::open(dir.path().join("cache.db"));
-        let request = SymbolQuery::new().capabilities([Capability::Declarations]);
+        let request = SymbolQuery::new().capabilities([Capability::Imports]);
         let (_, control) = query(&cache, &path, &request); let import = &control.index.imports[0];
         assert_eq!(import.name, name); assert_eq!(import.alias.as_deref(), alias);
         assert_eq!(import.source.as_deref(), module); assert_eq!(import.symbol.qualified_name.as_deref(), original);
@@ -331,7 +331,7 @@ fn stored_imports_nullable_statement_producers_still_validate_metadata() {
 fn stored_imports_division_before_later_import_does_not_hide_deleted_evidence() {
     let dir = TempDir::new().expect("temp"); let path = dir.path().join("division.ts");
     std::fs::write(&path, "const a=4,b=2; const x=a/b; import {f as D} from 'a/b'; function f(){D();}").expect("source");
-    let cache = SymbolCache::open(dir.path().join("cache.db")); let request = SymbolQuery::new();
+    let cache = SymbolCache::open(dir.path().join("cache.db")); let request = SymbolQuery::new().capabilities([Capability::Imports]);
     let (_, control) = query(&cache, &path, &request); assert_eq!(control.index.imports[0].source.as_deref(), Some("a/b"));
     let entry = entry(&dir); let mut changed = load(&entry);
     changed["imports"] = json!([]); store(&entry, &changed);
@@ -349,7 +349,7 @@ fn stored_imports_absolute_paths_and_encoded_originals_keep_hits_and_repair_fact
         ("codepoint.ts", r"import { \u{66} as D } from 'm'; function f(){D();}", "m", r"\u{66}"),
     ] {
         let dir = TempDir::new().expect("temp"); let path = dir.path().join(file); std::fs::write(&path, written).expect("source");
-        let cache = SymbolCache::open(dir.path().join("cache.db")); let request = SymbolQuery::new();
+        let cache = SymbolCache::open(dir.path().join("cache.db")); let request = SymbolQuery::new().capabilities([Capability::Imports]);
         let (_, control) = query(&cache, &path, &request); assert_eq!(control.index.imports.len(), 1);
         assert_eq!(control.index.imports[0].source.as_deref(), Some(module));
         assert_eq!(control.index.imports[0].symbol.qualified_name.as_deref(), Some(original));
@@ -370,7 +370,7 @@ fn stored_imports_absolute_paths_and_encoded_originals_keep_hits_and_repair_fact
 fn stored_imports_missing_separate_statement_is_recomputed() {
     let written = "import { f as D } from 'a'; import { g as E } from 'b'; function f(){}";
     let dir = TempDir::new().expect("temp"); let path = dir.path().join("separate.ts"); std::fs::write(&path, written).expect("source");
-    let cache = SymbolCache::open(dir.path().join("cache.db")); let request = SymbolQuery::new();
+    let cache = SymbolCache::open(dir.path().join("cache.db")); let request = SymbolQuery::new().capabilities([Capability::Imports]);
     let (_, control) = query(&cache, &path, &request);
     assert_eq!(control.index.imports.iter().map(|import| (import.name.as_str(), import.source.as_deref(), import.symbol.qualified_name.as_deref())).collect::<Vec<_>>(), [("D", Some("a"), Some("f")), ("E", Some("b"), Some("g"))]);
     let entry = entry(&dir); let mut changed = load(&entry);
@@ -394,7 +394,7 @@ fn stored_imports_missing_grouped_binding_is_recomputed() {
     ] {
         let dir = TempDir::new().expect("temp"); let path = dir.path().join(format!("grouped.{extension}"));
         std::fs::write(&path, written).expect("source");
-        let cache = SymbolCache::open(dir.path().join("cache.db")); let request = SymbolQuery::new();
+        let cache = SymbolCache::open(dir.path().join("cache.db")); let request = SymbolQuery::new().capabilities([Capability::Imports]);
         let (_, control) = query(&cache, &path, &request);
         assert_eq!(control.index.imports.iter().map(|import| (import.name.as_str(), import.source.as_deref(), import.symbol.qualified_name.as_deref())).collect::<Vec<_>>(), [("D", Some(modules[0]), Some(originals[0])), ("E", Some(modules[1]), Some(originals[1]))], "{extension}");
         assert_eq!(query(&cache, &path, &request).0, CacheLookup::Hit, "valid {extension}");
@@ -422,7 +422,7 @@ fn stored_imports_missing_grouped_binding_is_recomputed() {
 fn stored_imports_source_consistent_statement_extension_is_recomputed() {
     let written = "import { f as D } from 'a'; function f(){}";
     let dir = TempDir::new().expect("temp"); let path = dir.path().join("extended.ts"); std::fs::write(&path, written).expect("source");
-    let cache = SymbolCache::open(dir.path().join("cache.db")); let request = SymbolQuery::new();
+    let cache = SymbolCache::open(dir.path().join("cache.db")); let request = SymbolQuery::new().capabilities([Capability::Imports]);
     let (_, control) = query(&cache, &path, &request);
     assert_eq!(control.index.imports[0].statement_span.as_ref().expect("statement").end_byte as usize, written.find(';').expect("end") + 1);
     let entry = entry(&dir); let mut changed = load(&entry);
@@ -517,39 +517,57 @@ fn stored_imports_mixed_and_type_only_inventories_restore_every_binding() {
     }
 }
 
+/// The single-producer cases (one per language) whose statement boundaries
+/// and roles are edited under every projection, one test each.
+const BOUNDARY_CASES: usize = 10;
+macro_rules! boundary_tests {
+    ($($name:ident => $index:literal),+ $(,)?) => {
+        const REGISTERED_BOUNDARY_CASES: &[usize] = &[$($index),+];
+        $(#[test] fn $name() { statement_boundaries_and_roles_survive_every_projection(CASES[$index]); })+
+    };
+}
+boundary_tests! { stored_imports_statement_boundaries_rs => 0, stored_imports_statement_boundaries_ts => 1,
+    stored_imports_statement_boundaries_js => 2, stored_imports_statement_boundaries_java => 3,
+    stored_imports_statement_boundaries_cs => 4, stored_imports_statement_boundaries_php => 5,
+    stored_imports_statement_boundaries_py => 6, stored_imports_statement_boundaries_go => 7,
+    stored_imports_statement_boundaries_scala => 8, stored_imports_statement_boundaries_swift => 9 }
 #[test]
-fn stored_imports_actual_statement_boundaries_and_roles_survive_every_projection() {
-    for case in CASES[..10].iter().copied() {
-        let dir = TempDir::new().expect("temp"); let path = dir.path().join(format!("boundary.{}", case.0));
-        let written = format!("\n{}", case.1); std::fs::write(&path, &written).expect("source");
-        let cache = SymbolCache::open(dir.path().join("cache.db"));
-        let request = SymbolQuery::new().capabilities([Capability::Occurrences]);
-        let (_, control) = query(&cache, &path, &request);
-        assert_facts_for_source(&control, case, &written);
-        let statement = control.index.imports[0].statement_span.as_ref().expect("statement");
-        let keyword = match case.0 { "rs" | "php" => "use ", "cs" => "using ", "py" => "from ", _ => "import " };
-        assert_eq!(statement.start_byte as usize, written.find(keyword).expect("keyword"));
-        let point = |byte: usize| { let before = &written[..byte]; json!({"line":before.matches('\n').count()+1,"column":byte-before.rfind('\n').map_or(0, |at| at+1)+1}) };
-        let entry = entry(&dir); let saved = load(&entry);
-        for capability in [Capability::Declarations, Capability::References, Capability::Occurrences, Capability::Semantics] {
-            for kind in [SymbolKindV2::Function, SymbolKindV2::Class] {
-                for mutation in ["start", "end", "role"] {
-                    let mut changed = saved.clone();
-                    match mutation {
-                        "start" => { changed["imports"][0]["statement_span"]["start_byte"] = json!(0); changed["imports"][0]["statement_span"]["start"] = point(0); }
-                        "end" => { changed["imports"][0]["statement_span"]["end_byte"] = json!(written.len()); changed["imports"][0]["statement_span"]["end"] = point(written.len()); }
-                        "role" => {
-                            let name_start = written.rfind("f(").expect("function"); let span = json!({"start_byte":name_start,"end_byte":name_start+1,"start":point(name_start),"end":point(name_start+1)});
-                            changed["imports"].as_array_mut().expect("imports").push(json!({"name":"f","alias":null,"source":null,"span":span,"statement_span":span,"symbol":{"name":"f","qualified_name":null,"id":null,"source_span":null},"reexported":false}));
-                        }
-                        _ => unreachable!(),
+fn stored_imports_statement_boundaries_cover_every_single_producer_case() {
+    assert_eq!(REGISTERED_BOUNDARY_CASES, (0..BOUNDARY_CASES).collect::<Vec<_>>());
+    assert_eq!(CASES[..BOUNDARY_CASES].iter().map(|case| case.0).collect::<std::collections::BTreeSet<_>>().len(), BOUNDARY_CASES);
+}
+/// Statement boundaries and roles survive every capability and kind
+/// projection: each edit is refused and recomputed, then a warm hit.
+fn statement_boundaries_and_roles_survive_every_projection(case: ImportCase) {
+    let dir = TempDir::new().expect("temp"); let path = dir.path().join(format!("boundary.{}", case.0));
+    let written = format!("\n{}", case.1); std::fs::write(&path, &written).expect("source");
+    let cache = SymbolCache::open(dir.path().join("cache.db"));
+    let request = SymbolQuery::new().capabilities([Capability::Occurrences]);
+    let (_, control) = query(&cache, &path, &request);
+    assert_facts_for_source(&control, case, &written);
+    let statement = control.index.imports[0].statement_span.as_ref().expect("statement");
+    let keyword = match case.0 { "rs" | "php" => "use ", "cs" => "using ", "py" => "from ", _ => "import " };
+    assert_eq!(statement.start_byte as usize, written.find(keyword).expect("keyword"));
+    let point = |byte: usize| { let before = &written[..byte]; json!({"line":before.matches('\n').count()+1,"column":byte-before.rfind('\n').map_or(0, |at| at+1)+1}) };
+    let entry = entry(&dir); let saved = load(&entry);
+    for capability in [Capability::Imports, Capability::References, Capability::Occurrences, Capability::Semantics] {
+        for kind in [SymbolKindV2::Function, SymbolKindV2::Class] {
+            for mutation in ["start", "end", "role"] {
+                let mut changed = saved.clone();
+                match mutation {
+                    "start" => { changed["imports"][0]["statement_span"]["start_byte"] = json!(0); changed["imports"][0]["statement_span"]["start"] = point(0); }
+                    "end" => { changed["imports"][0]["statement_span"]["end_byte"] = json!(written.len()); changed["imports"][0]["statement_span"]["end"] = point(written.len()); }
+                    "role" => {
+                        let name_start = written.rfind("f(").expect("function"); let span = json!({"start_byte":name_start,"end_byte":name_start+1,"start":point(name_start),"end":point(name_start+1)});
+                        changed["imports"].as_array_mut().expect("imports").push(json!({"name":"f","alias":null,"source":null,"span":span,"statement_span":span,"symbol":{"name":"f","qualified_name":null,"id":null,"source_span":null},"reexported":false}));
                     }
-                    store(&entry, &changed);
-                    let narrowed = SymbolQuery::new().capabilities([capability]).kinds([kind]);
-                    let (lookup, repaired) = query(&cache, &path, &narrowed); assert!(matches!(lookup, CacheLookup::Miss(_)), "{} {mutation} {capability:?} {kind:?}", case.0);
-                    assert_facts_for_source(&repaired, case, &written);
-                    assert_eq!(query(&cache, &path, &narrowed).0, CacheLookup::Hit);
+                    _ => unreachable!(),
                 }
+                store(&entry, &changed);
+                let narrowed = SymbolQuery::new().capabilities([capability]).kinds([kind]);
+                let (lookup, repaired) = query(&cache, &path, &narrowed); assert!(matches!(lookup, CacheLookup::Miss(_)), "{} {mutation} {capability:?} {kind:?}", case.0);
+                assert_facts_for_source(&repaired, case, &written);
+                assert_eq!(query(&cache, &path, &narrowed).0, CacheLookup::Hit);
             }
         }
     }

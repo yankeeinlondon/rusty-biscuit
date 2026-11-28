@@ -143,10 +143,19 @@ fn is_cfg_test(attribute: &SyntacticAttribute) -> bool {
 /// JavaScript and TypeScript `*.test.*` and `*.spec.*`; Rust files below the
 /// `tests/` directory of the nearest enclosing Cargo package.
 ///
-/// The Rust rule reads the filesystem, so its answer can change while the
-/// file does not: call it after cache lookup (`SymbolQueryResult::finish`),
-/// never while building records that are stored.
-pub(crate) fn is_test_file(path: &Path, language: ProgrammingLanguage) -> bool {
+/// `holds_cargo_manifest(dir)` answers whether `dir` holds a `Cargo.toml` in
+/// the tree the file's bytes come from: today's checkout for a file read
+/// from disk, the pinned base tree for a historical one. It is asked only
+/// for Rust. The answer is captured once, when a [`SourceFile`] is built,
+/// and applied after cache lookup (`SymbolQueryResult::finish`); it never
+/// enters a stored record.
+///
+/// [`SourceFile`]: crate::SourceFile
+pub(crate) fn is_test_file(
+    path: &Path,
+    language: ProgrammingLanguage,
+    holds_cargo_manifest: impl FnMut(&Path) -> bool,
+) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
@@ -164,20 +173,25 @@ pub(crate) fn is_test_file(path: &Path, language: ProgrammingLanguage) -> bool {
                     .iter()
                     .any(|segment| matches!(*segment, "test" | "spec"))
         }
-        ProgrammingLanguage::Rust => is_in_cargo_tests_dir(path),
+        ProgrammingLanguage::Rust => is_in_cargo_tests_dir(path, holds_cargo_manifest),
         _ => false,
     }
+}
+
+/// Whether a directory holds a `Cargo.toml` in today's checkout.
+pub(crate) fn live_cargo_manifest(dir: &Path) -> bool {
+    dir.join("Cargo.toml").is_file()
 }
 
 /// Whether `path`, relative to the nearest ancestor directory holding a
 /// `Cargo.toml`, starts with a `tests` component. A file with no such
 /// ancestor is not in a package's `tests/`.
-fn is_in_cargo_tests_dir(path: &Path) -> bool {
+fn is_in_cargo_tests_dir(path: &Path, mut holds_cargo_manifest: impl FnMut(&Path) -> bool) -> bool {
     let Some(parent) = path.parent() else {
         return false;
     };
     for root in parent.ancestors() {
-        if root.join("Cargo.toml").is_file() {
+        if holds_cargo_manifest(root) {
             return path
                 .strip_prefix(root)
                 .ok()

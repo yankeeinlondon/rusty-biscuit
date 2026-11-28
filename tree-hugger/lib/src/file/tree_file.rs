@@ -69,6 +69,9 @@ pub struct TreeFile {
     grammar_id: &'static str,
     /// Whether to enable experimental semantic rules.
     pub experimental_semantics: bool,
+    /// The file-wide test classification captured with the source
+    /// ([`SourceFile::is_test_file`]).
+    pub(crate) is_test_file: bool,
     /// [`line_starts`] of `source`, built by the first diagnostic that
     /// needs a line's text.
     line_starts: OnceLock<Vec<usize>>,
@@ -119,6 +122,7 @@ impl TreeFile {
             grammar,
             grammar_id,
             experimental_semantics: false,
+            is_test_file: false,
             line_starts: OnceLock::new(),
         }
     }
@@ -1888,8 +1892,8 @@ impl TreeFile {
                     is_deprecated(&attributes, symbol.doc_comment.as_deref(), self.language);
                 // The file-wide rules (`is_test_file`) read the path and
                 // the package layout around it, which the cache does not
-                // key on; `SymbolQueryResult::finish` applies them after
-                // lookup.
+                // key on; `SymbolQueryResult::finish` applies the
+                // classification captured with the source after lookup.
                 let is_test = has_test_attribute(&attributes, self.language)
                     || (self.language == ProgrammingLanguage::Rust
                         && is_in_rust_cfg_test(declaration, &self.source, &mut inner_cfg_test));
@@ -2049,7 +2053,7 @@ impl TreeFile {
     /// ## Errors
     /// Returns an error if any planned pass fails.
     pub fn query(&self, query: &SymbolQuery) -> Result<SymbolQueryResult, TreeHuggerError> {
-        Ok(crate::analysis::run_query(self, query)?.finish(query))
+        Ok(crate::analysis::run_query(self, query)?.finish(query, self.is_test_file))
     }
 }
 

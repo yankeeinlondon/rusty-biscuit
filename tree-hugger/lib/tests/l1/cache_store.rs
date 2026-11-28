@@ -312,7 +312,9 @@ fn a_missing_section_misses_only_the_queries_that_need_it() {
     // even though that covers less than the refused one claimed.
     let (kinds, capabilities) = coverage_of(&testing::read_entry(&db));
     assert_eq!(kinds, None);
-    assert_eq!(capabilities, references.required_capabilities().into_iter().collect(), "the references query's coverage");
+    let mut stored = references.required_capabilities();
+    stored.push(Capability::Documentation);
+    assert_eq!(capabilities, stored.into_iter().collect(), "the references query's coverage");
     expect(&cache, &path, &references, CacheLookup::Hit, "no occurrences: rewritten");
     let (lookup, result) = cached(&cache, &path, &complete);
     assert!(matches!(lookup, CacheLookup::WidenedCapabilities { .. }), "the complete query widens again: {lookup:?}");
@@ -585,6 +587,7 @@ fn a_locked_database_falls_back_to_the_uncached_result_with_a_write_error() {
 
     expect(&cache, &path, &query, CacheLookup::Miss(CacheMiss::Absent), "stored once unlocked");
     expect(&cache, &path, &query, CacheLookup::Hit, "then served");
+    assert_eq!(cache.unavailable_reason(), None, "a failed write is not an unavailable store");
 
     drop(cache);
     let holder = rusqlite::Connection::open(&db).expect("a second connection");
@@ -600,6 +603,8 @@ fn a_locked_database_falls_back_to_the_uncached_result_with_a_write_error() {
     );
     assert!(outcome.write_error.is_none(), "an unavailable store attempts no write");
     assert_eq!(as_value(&outcome.result), uncached(&path, &query), "the result is complete");
+    let CacheLookup::Miss(CacheMiss::Unavailable(reason)) = &outcome.lookup else { unreachable!() };
+    assert_eq!(locked_out.unavailable_reason(), Some(reason.as_str()), "the cache keeps the lookup's reason");
 }
 
 /// A path that cannot be a database (a directory, or a file that is not
@@ -623,10 +628,13 @@ fn a_path_that_cannot_be_a_database_is_an_unavailable_fallback_and_left_untouche
 
     for (label, db) in [("garbage file", &garbage), ("directory", &directory)] {
         let cache = SymbolCache::open(db.clone());
+        assert_eq!(cache.unavailable_reason(), None, "{label}: no lookup attempted yet");
         for run in 0..2 {
             let outcome = cache.query(read(&path), &query).expect("query");
             assert!(matches!(outcome.lookup, CacheLookup::Miss(CacheMiss::Unavailable(_))), "{label} {run}: {:?}", outcome.lookup);
             assert_eq!(as_value(&outcome.result), uncached(&path, &query), "{label} {run}: result");
+            let CacheLookup::Miss(CacheMiss::Unavailable(reason)) = &outcome.lookup else { unreachable!() };
+            assert_eq!(cache.unavailable_reason(), Some(reason.as_str()), "{label} {run}: the first reason is kept");
         }
     }
     assert_eq!(std::fs::read(&garbage).expect("garbage"), bytes, "the garbage file is byte-identical");

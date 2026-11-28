@@ -15,8 +15,8 @@ pub(super) const PROJECTION_REVISION: i64 = 2;
 
 /// A projection table. The discriminant is its stored code in
 /// `projection.projection`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Projection {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Projection {
     Declared = 1,
     Import = 2,
     Export = 3,
@@ -25,7 +25,7 @@ pub(super) enum Projection {
 }
 
 impl Projection {
-    const ALL: [Projection; 5] = [
+    pub(super) const ALL: [Projection; 5] = [
         Projection::Declared,
         Projection::Import,
         Projection::Export,

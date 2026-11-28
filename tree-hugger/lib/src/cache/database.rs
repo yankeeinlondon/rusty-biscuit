@@ -15,8 +15,8 @@ use crate::error::TreeHuggerError;
 use crate::file::query::Capability;
 use crate::file::source_file::SourceFile;
 use crate::shared::{
-    Diagnostic, ExportRecord, ImportRecord, Occurrence, ProgrammingLanguage, ReexportReport, ReferenceCoverage,
-    SymbolKindV2, SymbolRecord, SymbolScope,
+    Diagnostic, DocsFacet, ExportRecord, ImportRecord, MetricsFacet, Occurrence, ProgrammingLanguage,
+    ReexportReport, ReferenceCoverage, SymbolId, SymbolKindV2, SymbolRecord, SymbolScope,
 };
 
 /// The variable that selects the database path.
@@ -136,6 +136,27 @@ pub enum SectionContents {
     Occurrences { occurrences: Vec<Occurrence>, reference_coverage: Vec<ReferenceCoverage> },
     Diagnostics { fingerprint: String, diagnostics: Vec<Diagnostic> },
     Comparison { facts: crate::change::ComparisonFacts },
+    /// Each record's documentation, which the records sections omit.
+    Docs { records: Vec<RecordDocs> },
+    /// Each record's metrics facet, which the records sections omit.
+    Metrics { records: Vec<RecordMetrics> },
+}
+
+/// One record's entry in the `docs` section.
+#[derive(Debug, Clone, Serialize)]
+pub struct RecordDocs {
+    pub id: SymbolId,
+    pub docs: DocsFacet,
+    /// The doc comments of the record's fields, enum variants and
+    /// parameters, in payload order.
+    pub kind_data_docs: Vec<Option<String>>,
+}
+
+/// One record's entry in the `metrics` section.
+#[derive(Debug, Clone, Serialize)]
+pub struct RecordMetrics {
+    pub id: SymbolId,
+    pub metrics: Option<MetricsFacet>,
 }
 
 /// Why [`dump`] has nothing to show.
@@ -182,7 +203,27 @@ pub fn dump(path: &Path, source: &SourceFile) -> Result<CacheDump, DumpError> {
         .map(|(kind, _, frame)| (*kind, frame.payload.len() as u64, frame.length))
         .collect();
     let stored = decode_stored(read, source, &SectionKind::ALL).map_err(DumpError::Damaged)?;
-    let index = stored.index;
+    let mut index = stored.index;
+    let docs: Vec<RecordDocs> = index
+        .symbols
+        .iter()
+        .map(|record| RecordDocs {
+            id: record.id.clone(),
+            docs: record.docs.clone(),
+            kind_data_docs: record.kind_data.doc_slots().into_iter().cloned().collect(),
+        })
+        .collect();
+    let metrics: Vec<RecordMetrics> = index
+        .symbols
+        .iter()
+        .map(|record| RecordMetrics { id: record.id.clone(), metrics: record.metrics })
+        .collect();
+    for record in &mut index.symbols {
+        record.clear_documentation();
+        record.metrics = None;
+    }
+    let mut docs = Some(docs);
+    let mut metrics = Some(metrics);
     let (locals, items): (Vec<_>, Vec<_>) =
         index.symbols.into_iter().partition(|record| record.scope == SymbolScope::Local);
     let mut items = Some(items);
@@ -210,6 +251,8 @@ pub fn dump(path: &Path, source: &SourceFile) -> Result<CacheDump, DumpError> {
                     diagnostics: diagnostics.take()?,
                 },
                 SectionKind::Comparison => SectionContents::Comparison { facts: comparison.take()? },
+                SectionKind::Docs => SectionContents::Docs { records: docs.take()? },
+                SectionKind::Metrics => SectionContents::Metrics { records: metrics.take()? },
             };
             Some(DumpSection { kind, compressed_bytes, uncompressed_bytes, contents })
         })

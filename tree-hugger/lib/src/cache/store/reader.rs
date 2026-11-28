@@ -12,6 +12,7 @@ use super::{
     AnalysisKey, BATCH_LIMIT, Coverage, Finisher, NameMatch, ReadAnalysis, Reply, SectionKind, StoreError, finisher,
 };
 use crate::cache::storage::Frame;
+use crate::file::query::Capability;
 
 #[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
 pub(super) enum ReadJob {
@@ -157,11 +158,66 @@ pub(super) fn read_analysis(
             },
         ));
     }
+    let untrusted_projections = match &coverage {
+        Ok(coverage) => untrusted_projections(connection, key, generation, coverage)?,
+        Err(_) => Vec::new(),
+    };
     Ok(Some(ReadAnalysis {
         generation,
         coverage,
         sections: read,
+        untrusted_projections,
     }))
+}
+
+/// The projections `coverage` implies (the use-name index only with
+/// occurrences) whose marker [`marker_trusted`] refuses at `generation`.
+fn untrusted_projections(
+    connection: &Connection,
+    key: AnalysisKey,
+    generation: i64,
+    coverage: &Coverage,
+) -> rusqlite::Result<Vec<Projection>> {
+    let occurrences = coverage.capabilities.contains(&Capability::Occurrences);
+    let mut untrusted = Vec::new();
+    for projection in Projection::ALL {
+        if projection == Projection::Used && !occurrences {
+            continue;
+        }
+        if !marker_trusted(connection, key, projection, generation)? {
+            untrusted.push(projection);
+        }
+    }
+    Ok(untrusted)
+}
+
+/// Whether `projection`'s rows of `key` are complete for the analysis at
+/// `generation`: its marker exists, is of [`PROJECTION_REVISION`] and that
+/// generation, and counts exactly the rows present.
+fn marker_trusted(
+    connection: &Connection,
+    key: AnalysisKey,
+    projection: Projection,
+    generation: i64,
+) -> rusqlite::Result<bool> {
+    let marker = connection
+        .prepare_cached(
+            "SELECT revision, generation, cardinality FROM projection WHERE analysis_key = ?1 AND projection = ?2",
+        )?
+        .query_row(params![&key.0[..], projection.code()], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+        })
+        .optional()?;
+    let Some((revision, marked, cardinality)) = marker else {
+        return Ok(false);
+    };
+    if revision != PROJECTION_REVISION || marked != generation {
+        return Ok(false);
+    }
+    let rows = connection
+        .prepare_cached(&format!("SELECT COUNT(*) FROM {} WHERE analysis_key = ?1", projection.table()))?
+        .query_row([&key.0[..]], |row| row.get::<_, i64>(0))?;
+    Ok(rows == cardinality)
 }
 
 fn lookup(
@@ -170,36 +226,17 @@ fn lookup(
     keys: &[AnalysisKey],
     names: &[String],
 ) -> rusqlite::Result<Vec<(AnalysisKey, NameMatch)>> {
-    let table = projection.table();
-    let mut marker = connection.prepare_cached(
-        "SELECT analysis.generation, projection.revision, projection.generation, projection.cardinality \
-         FROM analysis LEFT JOIN projection \
-         ON projection.analysis_key = analysis.key AND projection.projection = ?2 \
-         WHERE analysis.key = ?1",
-    )?;
-    let mut count = connection.prepare_cached(&format!("SELECT COUNT(*) FROM {table} WHERE analysis_key = ?1"))?;
+    let mut generation = connection.prepare_cached("SELECT generation FROM analysis WHERE key = ?1")?;
     let mut holds = connection.prepare_cached(&format!(
-        "SELECT EXISTS (SELECT 1 FROM {table} WHERE analysis_key = ?1 AND name = ?2)"
+        "SELECT EXISTS (SELECT 1 FROM {} WHERE analysis_key = ?1 AND name = ?2)",
+        projection.table()
     ))?;
     let mut matches = Vec::with_capacity(keys.len());
     for key in keys {
-        let found = marker
-            .query_row(params![&key.0[..], projection.code()], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, Option<i64>>(1)?,
-                    row.get::<_, Option<i64>>(2)?,
-                    row.get::<_, Option<i64>>(3)?,
-                ))
-            })
-            .optional()?;
-        let trusted = match found {
-            Some((generation, Some(revision), Some(marked), Some(cardinality))) => {
-                revision == PROJECTION_REVISION
-                    && marked == generation
-                    && count.query_row([&key.0[..]], |row| row.get::<_, i64>(0))? == cardinality
-            }
-            _ => false,
+        let stored = generation.query_row([&key.0[..]], |row| row.get::<_, i64>(0)).optional()?;
+        let trusted = match stored {
+            Some(generation) => marker_trusted(connection, *key, projection, generation)?,
+            None => false,
         };
         if !trusted {
             matches.push((*key, NameMatch::Unknown));

@@ -306,6 +306,15 @@ fn default_uses_origin_head_target_and_its_merge_base() {
         "{dangling:?}"
     );
 
+    // A direct origin/HEAD resolves to a commit but names no default branch.
+    repo.reference("refs/remotes/origin/HEAD", t, true, "direct").unwrap();
+    let direct = observe(dir.path(), ChangedBase::DefaultBranch).unwrap_err();
+    assert!(
+        matches!(&direct, SniffError::BaseRefNotSymbolic { base: "default", reference, .. } if reference == "refs/remotes/origin/HEAD"),
+        "{direct:?}"
+    );
+    assert!(direct.to_string().contains("is not a symbolic ref"), "{direct}");
+
     repo.reference("refs/remotes/origin/trunk", t, false, "tracking").unwrap();
     repo.reference_symbolic("refs/remotes/origin/HEAD", "refs/remotes/origin/trunk", true, "default")
         .unwrap();

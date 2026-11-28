@@ -265,3 +265,96 @@ fn line_endings_converted_by_git_are_not_changes() {
     let id = file["symbols"][0]["id"].as_str().unwrap();
     assert_eq!(file["changes_by_id"][id]["current"]["span"]["end_byte"], 43, "{file}");
 }
+
+/// A file filter naming one path of an exact move: `--changed` selects
+/// nothing, since no declaration of a moved file changed, while
+/// `--changed-files` keeps its whole-file selection of the current path.
+#[test]
+fn an_exact_move_selects_no_changed_declaration_whichever_path_is_filtered() {
+    let repo = Repo::committed(&[("src/old.rs", "pub fn kept() {}\n")]);
+    std::fs::remove_file(repo.dir.path().join("src/old.rs")).unwrap();
+    repo.write("src/new.rs", "pub fn kept() {}\n");
+    for filter in [None, Some("src/new.rs"), Some("src/old.rs")] {
+        let mut args = vec!["functions", "--json", "--changed"];
+        args.extend(filter.iter().flat_map(|side| ["--file", side]));
+        assert_eq!(files_and_names(&repo.json(&args)), [], "filter {filter:?}");
+    }
+    let whole = repo.json(&["functions", "--json", "--changed-files", "--file", "src/new.rs"]);
+    assert_eq!(files_and_names(&whole), [("src/new.rs".to_string(), vec!["kept".to_string()])]);
+}
+
+/// An unedited move that is exact only after Git's line-ending conversion
+/// (by attribute or `core.autocrlf`) selects no changed declaration, while
+/// `--changed-files` still selects the new file whole.
+#[test]
+fn a_move_exact_after_line_ending_conversion_selects_no_changed_declaration() {
+    let lf = "pub fn text() -> &'static str {\n    \"a\n b\"\n}\n";
+    for by in ["attribute", "autocrlf"] {
+        let repo = Repo::committed(&[("src/old.rs", lf)]);
+        if by == "attribute" {
+            repo.write(".gitattributes", "*.rs text eol=crlf\n");
+        } else {
+            let config = repo.dir.path().join(".git/config");
+            let mut text = std::fs::read_to_string(&config).unwrap();
+            text.push_str("[core]\n\tautocrlf = true\n");
+            std::fs::write(config, text).unwrap();
+        }
+        std::fs::remove_file(repo.dir.path().join("src/old.rs")).unwrap();
+        repo.write("src/new.rs", &lf.replace('\n', "\r\n"));
+        for filter in [None, Some("src/new.rs")] {
+            let mut args = vec!["functions", "--json", "--changed"];
+            args.extend(filter.iter().flat_map(|side| ["--file", side]));
+            assert_eq!(files_and_names(&repo.json(&args)), [], "{by}, filter {filter:?}");
+        }
+        assert_eq!(repo.stdout(&["functions", "--changed", "--count", "--file", "src/new.rs"]), "0\n", "{by}");
+        let whole = repo.json(&["functions", "--json", "--changed-files", "--file", "src/new.rs"]);
+        assert_eq!(files_and_names(&whole), [("src/new.rs".to_string(), vec!["text".to_string()])], "{by}");
+    }
+}
+
+/// A byte-identical move of a file with a recovered syntax error is a file
+/// error on both sides for `--changed`, and the command exits 1.
+#[test]
+fn a_moved_file_with_a_syntax_error_is_a_changed_file_error() {
+    let repo = Repo::committed(&[("src/old.rs", "pub fn f(\n")]);
+    std::fs::remove_file(repo.dir.path().join("src/old.rs")).unwrap();
+    repo.write("src/new.rs", "pub fn f(\n");
+    for filter in [None, Some("src/new.rs")] {
+        let mut args = vec!["--json", "functions", "--changed"];
+        args.extend(filter.iter().flat_map(|side| ["--file", side]));
+        let output = repo.hug(&args);
+        assert_eq!(output.status.code(), Some(1), "{filter:?}: {}", String::from_utf8_lossy(&output.stderr));
+        let report = json_of(&String::from_utf8(output.stdout).unwrap());
+        assert_eq!(files_and_names(&report), [], "{filter:?}");
+        let errors: Vec<(&str, &str)> = report["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|error| (error["file"].as_str().unwrap(), error["kind"].as_str().unwrap()))
+            .collect();
+        assert_eq!(errors, [("src/new.rs", "current_unanalyzable"), ("src/old.rs", "base_unanalyzable")], "{filter:?}");
+    }
+}
+
+/// The comparison looks the base side up through the same cache as the
+/// scan: an unusable database is reported once, whether the scan reads a
+/// changed file or (with only a deletion) none.
+#[test]
+fn an_unusable_database_is_reported_once_with_or_without_scanned_files() {
+    let repo = Repo::committed(&[("src/kept.rs", "pub fn kept() {}\n"), ("src/gone.rs", "pub fn gone() {}\n")]);
+    std::fs::write(crate::db_in(repo.temp.path()), "not a database").unwrap();
+    let fallbacks = |output: &std::process::Output| {
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .filter(|line| line.starts_with("cache: uncached fallback: corrupt database"))
+            .count()
+    };
+    std::fs::remove_file(repo.dir.path().join("src/gone.rs")).unwrap();
+    let deleted_only = repo.hug(&["--verbose", "functions", "--changed", "--count"]);
+    assert_eq!(String::from_utf8_lossy(&deleted_only.stdout), "0\n");
+    assert_eq!(fallbacks(&deleted_only), 1, "{}", String::from_utf8_lossy(&deleted_only.stderr));
+    repo.write("src/kept.rs", "pub fn kept(flag: bool) {}\n");
+    let modified = repo.hug(&["--verbose", "functions", "--changed", "--count"]);
+    assert_eq!(String::from_utf8_lossy(&modified.stdout), "1\n");
+    assert_eq!(fallbacks(&modified), 1, "{}", String::from_utf8_lossy(&modified.stderr));
+}

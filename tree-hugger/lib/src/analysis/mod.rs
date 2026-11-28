@@ -21,6 +21,7 @@ use crate::shared::{
 pub mod counters;
 pub(crate) mod coverage;
 pub(crate) mod declaration_names;
+pub(crate) mod field_uses;
 pub(crate) mod occurrences;
 pub(crate) mod reexports;
 pub(crate) mod name_identity;

@@ -38,13 +38,16 @@ fn run(extension: &'static str, partition: usize, report_index: usize) {
                     if let Some(rows) = json["files"][0][field].as_array() { assert!(!rows.iter().any(|row| matches!(row["target"]["name"].as_str(), Some("D" | "A" | "B"))), "{extension} {}: {json}", case.label); }
                 }
             }
+            // A declaration listing reads no imports, so their damage leaves
+            // it a hit.
+            let reads_imports = report[..2] != ["--plain", "symbols"];
             for edited in [false, true] {
                 tree_hugger::cache::testing::write_entry(&db, if edited { &changed } else { &saved });
                 let mut args = vec!["--verbose"]; args.extend_from_slice(&report);
                 for warm in [false, true] {
                     let output = scratch.hug(&args);
                     let stderr = String::from_utf8_lossy(&output.stderr);
-                    let counts = if edited && !warm { "0 hits, 0 partial hits, 1 misses; parsed 1 files" } else { "1 hits, 0 partial hits, 0 misses; parsed 0 files" };
+                    let counts = if edited && !warm && reads_imports { "0 hits, 0 partial hits, 1 misses; parsed 1 files" } else { "1 hits, 0 partial hits, 0 misses; parsed 0 files" };
                     assert!(stderr.contains(counts), "{extension} {} {report:?} edited={edited}: {stderr}", case.label);
                     assert_eq!(stdout_of(output, &args), expected, "{extension} {} {report:?}", case.label);
                 }

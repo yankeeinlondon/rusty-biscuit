@@ -21,7 +21,7 @@ use tree_sitter::Tree;
 
 use super::config::ConfigLimit;
 use super::resolver::{
-    DisabledResolver, Lookup, MemberSite, PackageResolver, ResolutionLimit, ResolverContext, RouteStep, Target, UseSite,
+    DisabledResolver, Lookup, PackageResolver, ResolutionLimit, ResolverContext, RouteStep, Target, UseSite,
 };
 use crate::package::manifest::load_cargo_manifest;
 use crate::shared::{Occurrence, SymbolRecord, SymbolRef, SymbolScope};
@@ -390,6 +390,9 @@ impl PackageResolver for RustResolver {
         else {
             return Lookup::Limited(ResolutionLimit::UnsupportedForm);
         };
+        if occurrence.field_use.is_some() {
+            return self.resolve_field(file, site, &syntax, source, node);
+        }
         let form = members::written_form(node, source);
         let cx = self.site_cx(file, site, &syntax.facts);
         self.across(file, &syntax.facts, span.start_byte, |module| self.resolve_form(&cx, module, &syntax, source, node, &form))
@@ -436,16 +439,6 @@ impl PackageResolver for RustResolver {
             Some((first, rest)) if rest.iter().all(|other| other == first) => first.clone(),
             Some(_) => Lookup::Limited(ResolutionLimit::AmbiguousBinding),
         }
-    }
-
-    fn member_sites(&self, site: &UseSite<'_>) -> Vec<MemberSite> {
-        let Some(syntax) = self.site_syntax(site) else { return Vec::new() };
-        let file = self.by_path.get(site.path).copied();
-        self.member_sites_of(file, Some(site), &syntax, site.source.source())
-    }
-
-    fn member_names(&self, path: &Path) -> Vec<String> {
-        self.by_path.get(path).map(|&file| self.facts[file].member_names.iter().cloned().collect()).unwrap_or_default()
     }
 
     fn exposed_names(&self, target: &Target) -> Vec<String> {

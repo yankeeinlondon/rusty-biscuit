@@ -51,7 +51,7 @@ pub use recent_commits::{
 };
 pub use changed_paths::{ChangedPaths, ResolvedChangedBase};
 pub use committed_tree::{
-    CommittedEntry, CommittedEntryKind, CommittedTreeEntry, CommittedTreeSnapshot,
+    CommittedEntry, CommittedEntryKind, CommittedPathKind, CommittedTreeEntry, CommittedTreeSnapshot,
 };
 pub use eol_reader::{EolConversion, EolReader};
 pub use git_path::GitPath;

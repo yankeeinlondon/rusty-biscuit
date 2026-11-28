@@ -287,3 +287,43 @@ fn dependents_of(report: &BlastRadiusReport, kind: ChangeKind) -> Vec<String> {
         })
         .collect()
 }
+
+/// `caller` reaches `gone` through the forwarding module `entry`; `api` is
+/// then deleted.
+fn forwarded() -> Repo {
+    let repo = Repo::committed(&[
+        PYPROJECT,
+        ("pkg/__init__.py", ""),
+        ("pkg/api.py", "def gone():\n    return 1\n"),
+        ("pkg/entry.py", "from .api import gone\n"),
+        ("pkg/caller.py", "from .entry import gone\n\ndef run():\n    return gone()\n"),
+    ]);
+    repo.remove("pkg/api.py");
+    repo
+}
+
+#[test]
+fn resolution_python_deleted_forwarder_route_is_dangling() {
+    let repo = forwarded();
+    repo.remove("pkg/entry.py");
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "gone"), ["Resolved dangling pkg/caller.py#run — Call gone@4:12"]);
+}
+
+#[test]
+fn resolution_python_unreadable_forwarder_proves_no_dangling_use() {
+    let repo = forwarded();
+    repo.unreadable("pkg/entry.py");
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "gone"), ["NameOnly pkg/caller.py#run — Call gone@4:12 (incomplete_sources)"]);
+    assert_eq!(inaccessible(&report), ["pkg/entry.py"]);
+}
+
+#[test]
+fn resolution_python_unreadable_sibling_withholds_cross_file_targets() {
+    let repo = package(&[("pkg/use.py", USE_ADD), ("pkg/other.py", "OTHER = 1\n")]);
+    edit_add(&repo);
+    repo.unreadable("pkg/other.py");
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "add"), ["NameOnly pkg/use.py#run — Call add@4:12 (incomplete_sources)"]);
+}

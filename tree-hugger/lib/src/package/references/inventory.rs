@@ -13,11 +13,12 @@ use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 
-use super::config::{CONFIG_FILES, ConfigFile, PackageConfig};
-use crate::analysis::counters::{count_base_inventory_walk, count_base_source_read};
-use crate::package::capture::BaseTree;
+use super::config::{CONFIG_FILES, ConfigFile, ConfigLimit, GO_WORK, PackageConfig};
+use crate::analysis::counters::{count_base_inventory_walk, count_base_source_read, count_inventory_source_read};
+use crate::package::capture::{BaseTree, historical_source};
 use crate::package::checkout::{ChangeRequestError, CommittedEntry, CommittedEntryKind, GitPath};
 use crate::error::TreeHuggerError;
+use crate::file::extract::live_cargo_manifest;
 use crate::file::source_file::{SourceFile, file_identity};
 use crate::package::manifest::{ManifestError, ManifestFacts, PackageBoundary, classify_package_root};
 use crate::package::tree_package::MANIFESTS;
@@ -140,19 +141,41 @@ pub struct PackageInventory {
     pub files: Vec<InventoryFile>,
     /// Sources the walk listed but that could not be read, in path order.
     pub inaccessible: Vec<InaccessibleSource>,
-    /// The configuration files at the scope root.
+    /// The configuration files at the scope root (and the nearest `go.work`
+    /// above it; see [`PackageConfig::read_live`]).
     pub config: PackageConfig,
 }
 
+/// A source the caller of [`PackageInventory::capture`] already read, so the
+/// inventory takes it instead of reading the path again.
+#[derive(Debug, Clone)]
+pub enum CapturedSource {
+    /// An analyzed source, used as it is.
+    Source(SourceFile),
+    /// The raw bytes on disk, analyzed as [`SourceFile::read`] would analyze
+    /// them.
+    Bytes(Vec<u8>),
+    /// The read failed with this message; the file is
+    /// [`PackageInventory::inaccessible`] with it, never read again.
+    Unreadable(String),
+}
+
+impl From<SourceFile> for CapturedSource {
+    fn from(source: SourceFile) -> Self {
+        Self::Source(source)
+    }
+}
+
 impl PackageInventory {
-    /// Walks `scope` and reads each eligible source, taking the bytes of a
-    /// path in `captured` (for example a comparison's current sources)
-    /// instead of reading it again.
+    /// Walks `scope` and reads each eligible source, taking the outcome of a
+    /// path in `captured` (for example every current side a comparison read)
+    /// instead of reading it again. A captured path the walk does not list
+    /// is ignored.
     ///
     /// ## Errors
     ///
     /// A walk error. Unreadable files are [`Self::inaccessible`].
-    pub fn capture(scope: PackageScope, mut captured: HashMap<PathBuf, SourceFile>) -> Result<Self, TreeHuggerError> {
+    pub fn capture(scope: PackageScope, mut captured: HashMap<PathBuf, CapturedSource>) -> Result<Self, TreeHuggerError> {
         let selection = SourceSelection { root: scope.root.clone(), ..SourceSelection::default() };
         let mut boundaries = BoundaryCache::default();
         let paths: Vec<PathBuf> = selection
@@ -160,16 +183,35 @@ impl PackageInventory {
             .into_iter()
             .filter(|path| boundaries.admits(&scope.root, path))
             .collect();
-        let reads: Vec<(PathBuf, Option<SourceFile>)> =
-            paths.into_iter().map(|path| { let reused = captured.remove(&path); (path, reused) }).collect();
+        let reads: Vec<(PathBuf, Option<CapturedSource>)> = paths
+            .into_iter()
+            .map(|path| {
+                let reused = captured.remove(&path);
+                (path, reused)
+            })
+            .collect();
         let outcomes: Vec<Result<InventoryFile, InaccessibleSource>> = reads
             .into_par_iter()
-            .map(|(path, reused)| match reused {
-                Some(source) => Ok(InventoryFile { path, source }),
-                None => match SourceFile::read(&path) {
+            .map(|(path, reused)| {
+                let source = match reused {
+                    Some(CapturedSource::Source(source)) => Ok(source),
+                    // The walk lists file identities, so the path is its own.
+                    Some(CapturedSource::Bytes(bytes)) => {
+                        SourceFile::from_historical_bytes(path.clone(), bytes, None, live_cargo_manifest)
+                    }
+                    Some(CapturedSource::Unreadable(message)) => Err(TreeHuggerError::Io {
+                        path: path.clone(),
+                        source: std::io::Error::other(message),
+                    }),
+                    None => {
+                        count_inventory_source_read();
+                        SourceFile::read(&path)
+                    }
+                };
+                match source {
                     Ok(source) => Ok(InventoryFile { path, source }),
                     Err(error) => Err(InaccessibleSource { path, message: error.to_string() }),
-                },
+                }
             })
             .collect();
         let mut files = Vec::new();
@@ -189,13 +231,18 @@ impl PackageInventory {
     /// files), outside directories that held another package manifest or a
     /// submodule in the base, read from the tree, with the base's
     /// configuration files. Paths join the checkout root, as compared base
-    /// paths do.
+    /// paths do. A source blob in `captured` (by that path; for example the
+    /// base sides a comparison read) is taken instead of being read again.
     ///
     /// ## Errors
     ///
     /// A tree walk, ignore-rule or object read failure. A base source that is
     /// not UTF-8 is [`Self::inaccessible`].
-    pub fn capture_base(scope: PackageScope, tree: &BaseTree) -> Result<Self, ChangeRequestError> {
+    pub fn capture_base(
+        scope: PackageScope,
+        tree: &BaseTree,
+        mut captured: HashMap<PathBuf, Vec<u8>>,
+    ) -> Result<Self, ChangeRequestError> {
         count_base_inventory_walk();
         let snapshot = tree.snapshot();
         let relative = scope.root.strip_prefix(tree.root()).unwrap_or(Path::new(""));
@@ -238,13 +285,18 @@ impl PackageInventory {
             if config_name.is_none() && !admitted {
                 continue;
             }
-            count_base_source_read();
-            let bytes = match snapshot.read_git_path(&entry.path).map_err(|error| ChangeRequestError::BaseRead {
-                path: entry.path.escaped(),
-                source: error,
-            })? {
-                CommittedEntry::Blob { bytes, .. } => bytes,
-                _ => continue,
+            let bytes = match captured.remove(&path) {
+                Some(bytes) => bytes,
+                None => {
+                    count_base_source_read();
+                    match snapshot.read_git_path(&entry.path).map_err(|error| ChangeRequestError::BaseRead {
+                        path: entry.path.escaped(),
+                        source: error,
+                    })? {
+                        CommittedEntry::Blob { bytes, .. } => bytes,
+                        _ => continue,
+                    }
+                }
             };
             if let Some(name) = config_name {
                 config.files.insert(name.to_string(), ConfigFile { path: path.clone(), bytes: bytes.clone() });
@@ -252,14 +304,50 @@ impl PackageInventory {
             if !admitted {
                 continue;
             }
-            match SourceFile::from_historical_bytes(path.clone(), bytes, None) {
+            match historical_source(Some(tree), path.clone(), bytes, None)? {
                 Ok(source) => files.push(InventoryFile { path, source }),
                 Err(error) => inaccessible.push(InaccessibleSource { path, message: error.to_string() }),
             }
         }
+        capture_base_go_work(&scope.root, tree, &mut config)?;
         files.sort_by(|left, right| left.path.cmp(&right.path));
         Ok(Self { scope, files, inaccessible, config })
     }
+}
+
+/// The nearest base [`GO_WORK`] above `root`, up to the checkout root, when
+/// the root has none: the base side of [`PackageConfig::read_live`]'s
+/// upward search.
+fn capture_base_go_work(root: &Path, tree: &BaseTree, config: &mut PackageConfig) -> Result<(), ChangeRequestError> {
+    if config.files.contains_key(GO_WORK) {
+        return Ok(());
+    }
+    let snapshot = tree.snapshot();
+    for dir in root.ancestors().skip(1) {
+        let Ok(relative) = dir.strip_prefix(tree.root()) else { break };
+        let relative = relative.join(GO_WORK);
+        let Some(git_path) = git_path_of(&relative)? else { break };
+        let entry = snapshot.read_git_path(&git_path).map_err(|error| ChangeRequestError::BaseRead {
+            path: git_path.escaped(),
+            source: error,
+        })?;
+        let path = tree.root().join(&relative);
+        match entry {
+            CommittedEntry::Absent | CommittedEntry::Directory => continue,
+            CommittedEntry::Blob { bytes, .. } => {
+                count_base_source_read();
+                config.files.insert(GO_WORK.to_string(), ConfigFile { path, bytes });
+            }
+            _ => config.unreadable.push(ConfigLimit {
+                path,
+                pointer: String::new(),
+                location: None,
+                reason: "is not a regular file in the base tree".to_string(),
+            }),
+        }
+        break;
+    }
+    Ok(())
 }
 
 /// `relative` (checkout-relative) as a Git path; `None` for the root.

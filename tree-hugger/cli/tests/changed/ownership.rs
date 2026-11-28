@@ -26,6 +26,9 @@ fn link(target: &Path, alias: &Path) {
     std::os::windows::fs::symlink_file(target, alias).expect("file symlink requires Developer Mode or symlink privilege");
 }
 
+/// Ownership rejects `selector` before any source or cache work, and every
+/// report mode renders the empty selection. Rejection is decided before the
+/// mode is, so a fixture's further selectors use [`assert_rejected_once`].
 fn assert_rejected(repo: &Repo, changed: &str, selector: &str, command: &str) {
     {
         for (mode, extra) in [
@@ -65,6 +68,17 @@ fn assert_rejected(repo: &Repo, changed: &str, selector: &str, command: &str) {
     assert_eq!(report["errors"], serde_json::json!([]));
 }
 
+/// Ownership rejects `selector` before any source or cache work, observed
+/// through one report mode.
+fn assert_rejected_once(repo: &Repo, changed: &str, selector: &str, command: &str) {
+    let args = ["--verbose", command, changed, "--file", selector, "--json"];
+    let output = repo.hug(&args);
+    assert!(crate::cache_stats(&output).starts_with("cache: 0 hits, 0 partial hits, 0 misses; parsed 0 files"), "{args:?}: no source/cache work");
+    let report = json_of(&crate::stdout_of(output, &args));
+    assert_eq!(report["files"], serde_json::json!([]), "{args:?}");
+    assert_eq!(report["errors"], serde_json::json!([]));
+}
+
 fn foreign_aliases_are_rejected(boundary: &str, phase: &str, command: &str) {
     let repo = Repo::committed(&[("clean.rs", "fn clean() {}\nstruct Clean;\n")]);
     let foreign = Repo::committed(&[("leaf.rs", "fn foreign() {}\nstruct Foreign;\n")]);
@@ -83,7 +97,8 @@ fn foreign_aliases_are_rejected(boundary: &str, phase: &str, command: &str) {
     if phase != "untracked" { repo.stage("alias.rs"); }
     if phase == "committed" { commit_index(repo.dir.path(), "alias", MAIN_BRANCH); }
     let changed = if phase == "committed" { format!("--changed-files={base}") } else { "--changed-files".into() };
-    for selector in [repo.dir.path().join("alias.rs"), target.clone()] { assert_rejected(&repo, &changed, selector.to_str().unwrap(), command); }
+    assert_rejected(&repo, &changed, repo.dir.path().join("alias.rs").to_str().unwrap(), command);
+    assert_rejected_once(&repo, &changed, target.to_str().unwrap(), command);
 }
 
 command_cases!(external_untracked_aliases_are_rejected_in_every_selector_and_report => check_external_untracked_aliases_are_rejected_in_every_selector_and_report);
@@ -190,8 +205,8 @@ fn check_nested_candidate_alias_cannot_return_changed_identity_to_outer_checkout
     #[cfg(windows)]
     std::os::windows::fs::symlink_dir(Path::new("inner").join("subdir"), repo.dir.path().join("bridge")).unwrap();
     link(&Path::new("bridge").join("back.rs"), &repo.dir.path().join("alias.rs"));
-    assert_rejected(&repo, "--changed-files", "alias.rs", command);
-    assert_rejected(&repo, "--changed-files", "clean.rs", command);
+    assert_rejected_once(&repo, "--changed-files", "alias.rs", command);
+    assert_rejected_once(&repo, "--changed-files", "clean.rs", command);
 }
 
 command_cases!(external_directory_alias_cannot_return_changed_identity_to_active_checkout => check_external_directory_alias_cannot_return_changed_identity_to_active_checkout);
@@ -214,7 +229,7 @@ fn check_external_directory_alias_cannot_return_changed_identity_to_active_check
         .changed_paths(sniff::filesystem::git::ChangedBase::Omitted).unwrap();
     assert!(changed.contains(&Path::new("alias.rs").to_path_buf()));
     assert_rejected(&repo, "--changed-files", "alias.rs", command);
-    assert_rejected(&repo, "--changed-files", "clean.rs", command);
+    assert_rejected_once(&repo, "--changed-files", "clean.rs", command);
 }
 
 fn parent_traversal(shape: &str, phase: &str, command: &str) {
@@ -290,8 +305,10 @@ fn parent_traversal(shape: &str, phase: &str, command: &str) {
                 assert!(crate::cache_stats(&warm).starts_with("cache: 1 hits, 0 partial hits, 0 misses; parsed 0 files"));
                 assert_eq!(files_and_names(&json_of(&crate::stdout_of(warm, &[command])))[0].1, names);
             }
-        } else {
+        } else if selector == "alias.rs" {
             assert_rejected(&repo, &changed, selector, command);
+        } else {
+            assert_rejected_once(&repo, &changed, selector, command);
         }
     }
 }

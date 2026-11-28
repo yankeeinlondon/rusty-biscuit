@@ -1637,8 +1637,13 @@ fn run_blast_radius(cli: &Cli, args: &BlastRadiusArgs, root_dir: &Path) -> Resul
                 include_name_only,
             }
         },
-    })
-    .unwrap_or_else(|error| {
+    });
+    // The library makes its lookups internally, so the database's
+    // unavailability is reported once here, as a scan reports it.
+    if cli.verbose && let Some(reason) = cache.as_ref().and_then(SymbolCache::unavailable_reason) {
+        eprintln!("{}", render::neutralized(&format!("cache: uncached fallback: {reason}")));
+    }
+    let report = report.unwrap_or_else(|error| {
         eprintln!("error: {}", render::neutralized(&changed::failure(&error, &request)));
         std::process::exit(1);
     });

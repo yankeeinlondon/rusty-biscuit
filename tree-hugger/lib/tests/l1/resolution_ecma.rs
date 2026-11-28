@@ -409,3 +409,479 @@ fn report_config_limits(report: &tree_hugger::BlastRadiusReport) -> Vec<String> 
         })
         .collect()
 }
+
+/// A package where `caller` reaches `gone` in `api` through the forwarding
+/// module `entry`, all with extension `ext`, and `api` then deleted.
+fn forwarded(ext: &str) -> Repo {
+    let api = format!("src/api.{ext}");
+    let entry = format!("src/entry.{ext}");
+    let caller = format!("src/caller.{ext}");
+    let repo = Repo::committed(&[
+        PACKAGE,
+        (&api, "export function gone() {\n  return 1;\n}\n"),
+        (&entry, "export { gone } from './api';\n"),
+        (&caller, "import { gone } from './entry';\n\nexport function main() {\n  return gone();\n}\n"),
+    ]);
+    repo.remove(&api);
+    repo
+}
+
+#[test]
+fn resolution_ecma_deleted_forwarder_route_is_dangling() {
+    for ext in ["ts", "js"] {
+        let repo = forwarded(ext);
+        repo.remove(&format!("src/entry.{ext}"));
+        let report = run(repo.path());
+        assert_eq!(dependents(&report, "gone"), [format!("Resolved dangling src/caller.{ext}#main — Call gone@4:10")], "{ext}");
+        assert_eq!(route(&report, "gone", &format!("src/caller.{ext}"), "main"), [
+            format!("Import src/caller.{ext}:1"),
+            format!("Reexport src/entry.{ext}:1"),
+        ]);
+    }
+}
+
+#[test]
+fn resolution_ecma_unreadable_forwarder_proves_no_dangling_use() {
+    for ext in ["ts", "js"] {
+        let repo = forwarded(ext);
+        repo.unreadable(&format!("src/entry.{ext}"));
+        let report = run(repo.path());
+        assert_eq!(dependents(&report, "gone"), [format!("NameOnly src/caller.{ext}#main — Call gone@4:10 (incomplete_sources)")], "{ext}");
+        assert_eq!(inaccessible(&report), [format!("src/entry.{ext}")]);
+    }
+}
+
+#[test]
+fn resolution_ecma_recovered_forwarder_proves_no_dangling_use() {
+    for ext in ["ts", "js"] {
+        let repo = forwarded(ext);
+        repo.write(&format!("src/entry.{ext}"), "export { gone } from './api';\n\nexport function broken(\n");
+        let report = run(repo.path());
+        let found = dependents(&report, "gone");
+        assert!(found.iter().all(|line| !line.contains("dangling")), "{ext}: {found:?}");
+        assert!(found.contains(&format!("NameOnly src/caller.{ext}#main — Call gone@4:10 (incomplete_sources)")), "{ext}: {found:?}");
+        assert_eq!(limited_files(&report), [format!("src/entry.{ext}")]);
+    }
+}
+
+#[test]
+fn resolution_ecma_valid_replacement_forwarder_is_not_a_dependent() {
+    for ext in ["ts", "js"] {
+        let repo = forwarded(ext);
+        repo.write(&format!("src/ops.{ext}"), "export function gone() {\n  return 2;\n}\n");
+        repo.write(&format!("src/entry.{ext}"), "export { gone } from './ops';\n");
+        let report = run(repo.path());
+        assert_eq!(removed_dependents(&report, "gone"), Vec::<String>::new(), "{ext}");
+    }
+}
+
+/// An unreadable source might declare or forward a competing binding, so a
+/// target in another file is not proven beside it; the file's own
+/// declarations still are.
+#[test]
+fn resolution_ecma_unreadable_sibling_withholds_cross_file_targets() {
+    let repo = package(&[("src/main.ts", USE_ADD), ("src/other.ts", "export const other = 1;\n")]);
+    edit_add(&repo);
+    repo.unreadable("src/other.ts");
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "add"), ["NameOnly src/main.ts#main — Call add@4:10 (incomplete_sources)"]);
+    assert_eq!(inaccessible(&report), ["src/other.ts"]);
+}
+
+/// A base source that cannot be read leaves the base package's binding
+/// unproven, so a surviving use is not dangling.
+#[test]
+fn resolution_ecma_unreadable_base_source_proves_no_dangling_use() {
+    let repo = package(&[("src/main.ts", USE_ADD), ("src/other.ts", "export const other = 1;\n")]);
+    repo.unreadable("src/other.ts");
+    repo.recommit();
+    repo.write("src/other.ts", "export const other = 1;\n");
+    remove_add(&repo);
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "add"), ["NameOnly src/main.ts#main — Call add@4:10 (incomplete_sources)"]);
+}
+
+/// The first-pass removal controls with JavaScript importers: the separate
+/// JavaScript module probe reaches the same proofs.
+#[test]
+fn resolution_ecma_javascript_importers_of_removed_declarations_are_dangling() {
+    const JS_MATH: &str = "export function add(a, b) {\n  return a + b;\n}\n\nexport function sub(a, b) {\n  return a - b;\n}\n";
+    const JS_USE: &str = "import { add } from './math';\n\nexport function main() {\n  return add(1, 2);\n}\n";
+    let js = |extra: &[(&str, &str)]| {
+        let mut files = vec![PACKAGE, ("src/math.js", JS_MATH), ("src/main.js", JS_USE)];
+        files.extend_from_slice(extra);
+        Repo::committed(&files)
+    };
+    let remove = |repo: &Repo| repo.edit("src/math.js", "export function add(a, b) {\n  return a + b;\n}\n\n", "");
+    let expected = ["Resolved dangling src/main.js#main — Call add@4:10"];
+
+    let removed = js(&[]);
+    remove(&removed);
+    assert_eq!(dependents(&run(removed.path()), "add"), expected, "declaration removal");
+
+    let deleted = js(&[]);
+    deleted.remove("src/math.js");
+    assert_eq!(dependents(&run(deleted.path()), "add"), expected, "file deletion");
+
+    let moved = js(&[]);
+    remove(&moved);
+    moved.write("src/ops.js", "export function add(a, b) {\n  return b + a;\n}\n");
+    assert_eq!(removed_dependents(&run(moved.path()), "add"), expected, "file move");
+
+    let barrel = js(&[("src/index.js", "export { add } from './math';\nexport { sub } from './math';\n")]);
+    barrel.write("src/main.js", "import { add } from './index';\n\nexport function main() {\n  return add(1, 2);\n}\n");
+    barrel.recommit();
+    remove(&barrel);
+    barrel.write("src/index.js", "export { sub } from './math';\n");
+    let report = run(barrel.path());
+    assert_eq!(dependents(&report, "add"), expected, "removed forwarder");
+    assert_eq!(route(&report, "add", "src/main.js", "main"), ["Import src/main.js:1", "Reexport src/index.js:1"]);
+}
+
+/// `package_targets` of `src/caller.ts` in `repo`.
+fn caller_targets(repo: &Repo) -> tree_hugger::package::references::PackageTargets {
+    use tree_hugger::package::references::{PackageInventory, PackageScope, package_targets};
+    let root = tree_hugger::file_identity(repo.path());
+    let scope = PackageScope::discover(&root, &root).unwrap();
+    let inventory = PackageInventory::capture(scope, std::collections::HashMap::new()).unwrap();
+    package_targets(&inventory, &root.join("src/caller.ts"), tree_hugger::change::CachePolicy::Disabled)
+}
+
+const ALIAS_CALLER: &str = "import { add } from '@calc';\nexport function main() { return add(1, 2); }\n";
+
+/// The outgoing lookup carries the coverage the incoming search reports: a
+/// valid `paths` alias proves the call with no gap, a `null` one proves
+/// nothing and is a located limit with `ResolverConfigLimited`, and a
+/// damaged or unreadable source of the package is listed.
+#[test]
+fn resolution_ecma_package_targets_carry_coverage() {
+    use tree_hugger::package::references::DependentLimit;
+    let valid = package(&[
+        ("tsconfig.json", "{\"compilerOptions\":{\"baseUrl\":\".\",\"paths\":{\"@calc\":[\"src/math\"]}}}\n"),
+        ("src/caller.ts", ALIAS_CALLER),
+    ]);
+    let found = caller_targets(&valid);
+    let targets: Vec<&str> = found.targets.iter().map(|(_, target)| target.qualified_name.as_str()).collect();
+    assert_eq!(targets, ["add"]);
+    assert!(found.config_limits.is_empty() && found.limits.is_empty(), "{found:?}");
+    assert!(found.limited_files.is_empty() && found.inaccessible.is_empty(), "{found:?}");
+    assert_eq!(found.files_searched, 2);
+
+    let null = package(&[
+        ("tsconfig.json", "{\"compilerOptions\":{\"baseUrl\":\".\",\"paths\":null}}\n"),
+        ("src/caller.ts", ALIAS_CALLER),
+    ]);
+    let found = caller_targets(&null);
+    assert!(found.targets.is_empty(), "{found:?}");
+    assert_eq!(found.limits, [DependentLimit::ResolverConfigLimited]);
+    let limits: Vec<String> = found
+        .config_limits
+        .iter()
+        .map(|limit| {
+            let at = limit.location.map(|at| format!("{}:{}", at.line, at.column)).unwrap_or_default();
+            format!("{} {} {at} {}", tree_hugger::portable_relative(&limit.path, &tree_hugger::file_identity(null.path())), limit.pointer, limit.reason)
+        })
+        .collect();
+    assert_eq!(limits, ["tsconfig.json /compilerOptions/paths 1:43 must be an object"]);
+
+    null.write("src/broken.ts", "import { a, from './x';\nexport const z = 1;\n");
+    null.unreadable("src/bad.ts");
+    let root = tree_hugger::file_identity(null.path());
+    let found = caller_targets(&null);
+    let limited: Vec<String> = found.limited_files.iter().map(|file| tree_hugger::portable_relative(&file.path, &root)).collect();
+    let inaccessible: Vec<String> = found.inaccessible.iter().map(|file| tree_hugger::portable_relative(&file.path, &root)).collect();
+    assert_eq!(limited, ["src/broken.ts"]);
+    assert_eq!(inaccessible, ["src/bad.ts"]);
+}
+
+const API: &str = "function read() {\n  return 1;\n}\n\nmodule.exports = { read };\n";
+
+/// A package holding `src/api.js` (exporting `read` through
+/// `module.exports`) and `src/use.<ext>` written as `head` followed by a
+/// `run` that returns `call`; the body of `read` is edited.
+fn require_package(ext: &str, head: &str, call: &str) -> Repo {
+    let use_file = format!("src/use.{ext}");
+    let body = format!("{head}\nfunction run() {{\n  return {call};\n}}\n");
+    let repo = Repo::committed(&[PACKAGE, ("src/api.js", API), (&use_file, &body)]);
+    repo.edit("src/api.js", "return 1", "return 2");
+    repo
+}
+
+/// The dependents of `read` other than its export list in `api.js`.
+fn read_callers(report: &tree_hugger::BlastRadiusReport) -> Vec<String> {
+    dependents(report, "read").into_iter().filter(|line| !line.contains("src/api.js")).collect()
+}
+
+/// One row per written form: the head of `use`, the call in `run`, and the
+/// expected caller lines (`{ext}` stands for the file's extension).
+macro_rules! require_forms {
+    ($($test:ident: $head:expr, $call:expr => $expected:expr;)+) => {
+        $(
+            #[test]
+            fn $test() {
+                for ext in ["js", "ts"] {
+                    let repo = require_package(ext, $head, $call);
+                    let report = run(repo.path());
+                    let expected: Vec<String> = $expected.iter().map(|line: &&str| line.replace("{ext}", ext)).collect();
+                    assert_eq!(read_callers(&report), expected, "src/use.{ext}");
+                }
+            }
+        )+
+    };
+}
+
+require_forms! {
+    required_destructured_member_is_resolved:
+        "const { read } = require(\"./api\");\n", "read()" => ["Resolved src/use.{ext}#run — Call read@4:10"];
+    required_renamed_member_is_resolved_by_its_exported_name:
+        "const { read: parse } = require(\"./api\");\n", "parse()" => ["Resolved src/use.{ext}#run — Call parse@4:10"];
+    required_static_member_is_resolved:
+        "const parse = require(\"./api\").read;\n", "parse()" => ["Resolved src/use.{ext}#run — Call parse@4:10"];
+    required_string_member_is_resolved:
+        "const parse = require(\"./api\")[\"read\"];\n", "parse()" => ["Resolved src/use.{ext}#run — Call parse@4:10"];
+    required_namespace_member_stays_resolved:
+        "const api = require(\"./api\");\n", "api.read()" => ["Resolved src/use.{ext}#run — Call api.read@4:14"];
+    required_member_with_single_quotes_is_resolved:
+        "let { read } = require('./api');\n", "read()" => ["Resolved src/use.{ext}#run — Call read@4:10"];
+    required_member_through_a_plain_template_is_resolved:
+        "var { read: parse } = require(`./api`);\n", "parse()" => ["Resolved src/use.{ext}#run — Call parse@4:10"];
+    esm_renamed_import_of_the_commonjs_member_is_resolved:
+        "import { read as parse } from \"./api\";\n", "parse()" => ["Resolved src/use.{ext}#run — Call parse@4:10"];
+    esm_namespace_import_of_the_commonjs_module_is_resolved:
+        "import * as api from \"./api\";\n", "api.read()" => ["Resolved src/use.{ext}#run — Call api.read@4:14"];
+    required_member_with_a_default_is_limited:
+        "const fallback = () => 0;\nconst { read = fallback } = require(\"./api\");\n", "read()"
+        => ["NameOnly src/use.{ext}#run — Call read@5:10 (unsupported_form)"];
+    reassigned_required_member_is_limited:
+        "let { read: parse } = require(\"./api\");\nparse = () => 0;\n", "parse()"
+        => [
+            // The write is a use of the local too, as unproven.
+            "NameOnly src/use.{ext}#[1:7] — Usage parse@2:1 (unmodeled_scope_rule)",
+            "NameOnly src/use.{ext}#run — Call parse@5:10 (unmodeled_scope_rule)",
+        ];
+    required_member_through_a_computed_specifier_is_limited:
+        "const where = \"./api\";\nconst { read } = require(where);\n", "read()"
+        => ["NameOnly src/use.{ext}#run — Call read@5:10 (dynamic_import)"];
+}
+
+/// The same rows, written only in TypeScript (type annotations, casts and
+/// non-null assertions).
+macro_rules! ts_require_forms {
+    ($($test:ident: $head:expr, $call:expr => $expected:expr;)+) => {
+        $(
+            #[test]
+            fn $test() {
+                let repo = require_package("ts", $head, $call);
+                assert_eq!(read_callers(&run(repo.path())), $expected, "src/use.ts");
+            }
+        )+
+    };
+}
+
+require_forms! {
+    required_renamed_member_with_a_default_is_limited_under_its_exported_name:
+        "const { read: parse = () => 0 } = require(\"./api\");\n", "parse()"
+        => ["NameOnly src/use.{ext}#run — Call parse@4:10 (unsupported_form)"];
+    required_nested_member_is_limited_under_its_exported_name:
+        "const { read: { name } } = require(\"./api\");\n", "name"
+        => ["NameOnly src/use.{ext}#run — Usage name@4:10 (unsupported_form)"];
+    required_member_of_a_parenthesized_require_is_resolved:
+        "const { read: parse } = (require(\"./api\"));\n", "parse()" => ["Resolved src/use.{ext}#run — Call parse@4:10"];
+    required_static_member_of_a_parenthesized_require_is_resolved:
+        "const parse = (require(\"./api\")).read;\n", "parse()" => ["Resolved src/use.{ext}#run — Call parse@4:10"];
+    required_namespace_in_parentheses_is_resolved:
+        "const api = (require(\"./api\"));\n", "api.read()" => ["Resolved src/use.{ext}#run — Call api.read@4:14"];
+    required_member_in_a_later_declarator_is_resolved:
+        "const other = 1, { read: parse } = require(\"./api\");\n", "parse()" => ["Resolved src/use.{ext}#run — Call parse@4:10"];
+    required_rest_member_is_not_proven:
+        "const { ...api } = require(\"./api\");\n", "api.read()"
+        => ["NameOnly src/use.{ext}#run — Call api.read@4:14 (unwritten_receiver_type)"];
+    // An array pattern names no member: the file never spells `read`.
+    required_array_pattern_is_not_proven:
+        "const [parse] = require(\"./api\");\n", "parse()" => [] as [&str; 0];
+    dynamically_imported_member_is_limited:
+        "async function load() {\n  const { read: parse } = await import(\"./api\");\n  return parse();\n}\n", "load()"
+        => ["NameOnly src/use.{ext}#load — Call parse@3:10 (dynamic_import)"];
+    dynamically_imported_same_name_member_is_limited:
+        "async function load() {\n  const { read } = await import(\"./api\");\n  return read();\n}\n", "load()"
+        => ["NameOnly src/use.{ext}#load — Call read@3:10 (dynamic_import)"];
+    // The fallback is the value when the module value is falsy, and may
+    // supply a member of its own.
+    required_member_with_an_or_fallback_is_limited:
+        "const { read: parse } = require(\"./api\") || {};\n", "parse()"
+        => ["NameOnly src/use.{ext}#run — Call parse@4:10 (unsupported_form)"];
+    required_member_with_a_nullish_fallback_is_limited:
+        "const { read } = require(\"./api\") ?? {};\n", "read()"
+        => ["NameOnly src/use.{ext}#run — Call read@4:10 (unsupported_form)"];
+    required_static_member_of_a_fallback_is_limited:
+        "const parse = (require(\"./api\") || {}).read;\n", "parse()"
+        => ["NameOnly src/use.{ext}#run — Call parse@4:10 (unsupported_form)"];
+    required_member_by_a_literal_computed_key_is_resolved:
+        "const { [\"read\"]: parse } = require(\"./api\");\n", "parse()" => ["Resolved src/use.{ext}#run — Call parse@4:10"];
+    required_member_by_a_plain_template_key_is_resolved:
+        "const { [`read`]: parse } = require(\"./api\");\n", "parse()" => ["Resolved src/use.{ext}#run — Call parse@4:10"];
+    required_member_by_a_computed_key_is_limited:
+        "const key = \"read\";\nconst { [key]: parse } = require(\"./api\");\n", "parse()"
+        => ["NameOnly src/use.{ext}#run — Call parse@5:10 (unsupported_form)"];
+    required_member_by_a_computed_subscript_is_limited:
+        "const key = \"read\";\nconst parse = require(\"./api\")[key];\n", "parse()"
+        => ["NameOnly src/use.{ext}#run — Call parse@5:10 (unsupported_form)"];
+    dynamically_imported_callback_member_is_limited:
+        "function load() {\n  return import(\"./api\").then(({ read }) => read());\n}\n", "load()"
+        => ["NameOnly src/use.{ext}#[2:2] — Call read@2:45 (dynamic_import)"];
+    dynamically_imported_renamed_callback_member_is_limited:
+        "function load() {\n  return import(\"./api\").then(({ read: parse }) => parse());\n}\n", "load()"
+        => ["NameOnly src/use.{ext}#[2:2] — Call parse@2:52 (dynamic_import)"];
+    dynamically_imported_function_callback_member_is_limited:
+        "function load() {\n  return import(\"./api\").then(function ({ read: parse }) { return parse(); });\n}\n", "load()"
+        => ["NameOnly src/use.{ext}#[2:2] — Call parse@2:67 (dynamic_import)"];
+}
+
+ts_require_forms! {
+    required_member_of_an_annotated_declarator_is_resolved:
+        "const { read: parse }: { read: () => number } = require(\"./api\");\n", "parse()"
+        => ["Resolved src/use.ts#run — Call parse@4:10"];
+    required_shorthand_member_of_an_annotated_declarator_is_resolved:
+        "const { read }: { read: () => number } = require(\"./api\");\n", "read()"
+        => ["Resolved src/use.ts#run — Call read@4:10"];
+    required_static_member_of_an_annotated_declarator_is_resolved:
+        "const parse: () => number = require(\"./api\").read;\n", "parse()"
+        => ["Resolved src/use.ts#run — Call parse@4:10"];
+    required_annotated_renamed_member_with_a_default_is_limited:
+        "const { read: parse = () => 0 }: { read?: () => number } = require(\"./api\");\n", "parse()"
+        => ["NameOnly src/use.ts#run — Call parse@4:10 (unsupported_form)"];
+    required_member_of_a_cast_require_is_resolved:
+        "const { read: parse } = require(\"./api\") as { read: () => number };\n", "parse()"
+        => ["Resolved src/use.ts#run — Call parse@4:10"];
+    required_member_of_a_satisfies_require_is_resolved:
+        "const { read: parse } = require(\"./api\") satisfies object;\n", "parse()"
+        => ["Resolved src/use.ts#run — Call parse@4:10"];
+    required_member_of_a_non_null_require_is_resolved:
+        "const parse = require(\"./api\")!.read!;\n", "parse()"
+        => ["Resolved src/use.ts#run — Call parse@4:10"];
+    required_annotated_namespace_is_resolved:
+        "const api: any = require(\"./api\");\n", "api.read()" => ["Resolved src/use.ts#run — Call api.read@4:14"];
+    exported_required_member_is_resolved:
+        "export const { read: parse } = require(\"./api\");\n", "parse()"
+        => ["Resolved src/use.ts#run — Call parse@4:10"];
+    required_annotated_same_name_default_is_limited:
+        "const fallback = () => 0;\nconst { read = fallback }: { read?: () => number } = require(\"./api\");\n", "read()"
+        => ["NameOnly src/use.ts#run — Call read@5:10 (unsupported_form)"];
+    reassigned_annotated_required_member_is_limited:
+        "let { read: parse }: { read: () => number } = require(\"./api\");\nparse = () => 0;\n", "parse()"
+        => [
+            "NameOnly src/use.ts#[1:7] — Usage parse@2:1 (unmodeled_scope_rule)",
+            "NameOnly src/use.ts#run — Call parse@5:10 (unmodeled_scope_rule)",
+        ];
+    required_annotated_member_with_a_cast_fallback_is_limited:
+        "const { read: parse }: { read: () => number } = (require(\"./api\") as any) || {};\n", "parse()"
+        => ["NameOnly src/use.ts#run — Call parse@4:10 (unsupported_form)"];
+    dynamically_imported_annotated_callback_member_is_limited:
+        "function load() {\n  return import(\"./api\").then(({ read: parse }: { read: () => number }) => parse());\n}\n", "load()"
+        => ["NameOnly src/use.ts#[2:2] — Call parse@2:76 (dynamic_import)"];
+    import_equals_require_is_resolved:
+        "import api = require(\"./api\");\n", "api.read()" => ["Resolved src/use.ts#run — Call api.read@4:14"];
+}
+
+/// A `require` the enclosing function binds is not the loader: the call
+/// proves nothing either way.
+#[test]
+fn required_member_under_a_shadowed_require_is_limited() {
+    for ext in ["js", "ts"] {
+        let body = "function run(require) {\n  const { read: parse } = require(\"./api\");\n  return parse();\n}\n";
+        let repo = Repo::committed(&[PACKAGE, ("src/api.js", API), (&format!("src/use.{ext}"), body)]);
+        repo.edit("src/api.js", "return 1", "return 2");
+        let expected = format!("NameOnly src/use.{ext}#run — Call parse@3:10 (dynamic_import)");
+        assert_eq!(read_callers(&run(repo.path())), [expected], "src/use.{ext}");
+    }
+    let annotated = "function run(require: any) {\n  const { read: parse }: { read: () => number } = require(\"./api\");\n  return parse();\n}\n";
+    let repo = Repo::committed(&[PACKAGE, ("src/api.js", API), ("src/use.ts", annotated)]);
+    repo.edit("src/api.js", "return 1", "return 2");
+    assert_eq!(read_callers(&run(repo.path())), ["NameOnly src/use.ts#run — Call parse@3:10 (dynamic_import)"]);
+}
+
+/// A local of the member's name declared again (here an inner function)
+/// is that declaration's, and a renamed local declared twice is unproven.
+#[test]
+fn a_redeclared_required_member_local_is_excluded_or_limited() {
+    let repo = require_package(
+        "js",
+        "const { read } = require(\"./api\");\nconst { read: parse } = require(\"./api\");\nfunction other(parse) {\n  return parse;\n}\n",
+        "(function () { function read() { return 0; } return read(); })() + parse()",
+    );
+    let report = run(repo.path());
+    assert_eq!(read_callers(&report), ["NameOnly src/use.js#run — Call parse@8:77 (unmodeled_scope_rule)"]);
+}
+
+/// A renamed local is found by the member's name from a warm store, the
+/// same as uncached: proven, or limited for a default, a fallback or a
+/// dynamic `import()`. One test per row (`warm_form!`), so the rows spread
+/// across nextest workers.
+const WARM_FORMS: [(&str, &str, &str, &str); 8] = [
+    ("js", "const { read: parse } = require(\"./api\");\n", "parse()", "Resolved src/use.js#run — Call parse@4:10"),
+    ("js", "const { read: parse = () => 0 } = require(\"./api\");\n", "parse()", "NameOnly src/use.js#run — Call parse@4:10 (unsupported_form)"),
+    ("ts", "const { read: parse = () => 0 } = require(\"./api\");\n", "parse()", "NameOnly src/use.ts#run — Call parse@4:10 (unsupported_form)"),
+    ("ts", "const { read: parse }: { read: () => number } = require(\"./api\");\n", "parse()", "Resolved src/use.ts#run — Call parse@4:10"),
+    (
+        "js",
+        "async function load() {\n  const { read: parse } = await import(\"./api\");\n  return parse();\n}\n",
+        "load()",
+        "NameOnly src/use.js#load — Call parse@3:10 (dynamic_import)",
+    ),
+    ("js", "const { read: parse } = require(\"./api\") || {};\n", "parse()", "NameOnly src/use.js#run — Call parse@4:10 (unsupported_form)"),
+    ("ts", "const { [\"read\"]: parse } = require(\"./api\");\n", "parse()", "Resolved src/use.ts#run — Call parse@4:10"),
+    (
+        "js",
+        "function load() {\n  return import(\"./api\").then(({ read: parse }) => parse());\n}\n",
+        "load()",
+        "NameOnly src/use.js#[2:2] — Call parse@2:52 (dynamic_import)",
+    ),
+];
+
+fn assert_warm_form(index: usize) {
+    let (ext, head, call, expected) = WARM_FORMS[index];
+    let repo = require_package(ext, head, call);
+    let db = tempfile::TempDir::new().unwrap();
+    let cache = tree_hugger::cache::SymbolCache::open(db.path().join("cache.db"));
+    for _ in 0..2 {
+        let mut request = request(repo.path(), 1);
+        request.cache = tree_hugger::change::CachePolicy::Use(&cache);
+        let report = tree_hugger::blast_radius(request).unwrap();
+        assert_eq!(read_callers(&report), [expected], "{head}");
+        if expected.starts_with("Resolved") {
+            assert_eq!(route(&report, "read", &format!("src/use.{ext}"), "run"), [format!("Import src/use.{ext}:1")]);
+        }
+    }
+}
+
+macro_rules! warm_forms {
+    ($($name:ident = $index:expr),+ $(,)?) => {
+        mod required_renamed_member_is_found_on_a_warm_cache {
+            $(
+                #[test]
+                fn $name() {
+                    super::assert_warm_form($index);
+                }
+            )+
+
+            /// Every row of `WARM_FORMS` has a generated test.
+            #[test]
+            fn every_row_is_scheduled() {
+                let mut indexes = vec![$($index),+];
+                indexes.sort_unstable();
+                assert_eq!(indexes, (0..super::WARM_FORMS.len()).collect::<Vec<_>>());
+            }
+        }
+    };
+}
+
+warm_forms! {
+    js_renamed = 0,
+    js_renamed_default = 1,
+    ts_renamed_default = 2,
+    ts_annotated = 3,
+    js_dynamic_import = 4,
+    js_fallback = 5,
+    ts_literal_computed_key = 6,
+    js_dynamic_import_callback = 7,
+}

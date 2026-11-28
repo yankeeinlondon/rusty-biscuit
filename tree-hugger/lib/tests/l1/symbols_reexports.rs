@@ -45,14 +45,18 @@ fn only_entry(dir: &TempDir) -> PathBuf {
 
 #[test]
 fn capability_closure_and_order_are_pinned() {
-    // Appended after the earlier capabilities; only `Comparison` follows.
-    assert_eq!(Capability::ALL[Capability::ALL.len() - 2..], [Capability::Reexports, Capability::Comparison]);
+    // Appended after the earlier capabilities; `Comparison`, `Documentation`
+    // and `Imports` follow.
+    assert_eq!(
+        Capability::ALL[Capability::ALL.len() - 4..],
+        [Capability::Reexports, Capability::Comparison, Capability::Documentation, Capability::Imports]
+    );
     assert_eq!(serde_json::to_value(Capability::Reexports).unwrap(), json!("reexports"));
 
     let reexports = SymbolQuery::new().capabilities([Capability::Reexports]);
     assert_eq!(
         reexports.required_capabilities(),
-        [Capability::Declarations, Capability::Reexports]
+        [Capability::Declarations, Capability::Reexports, Capability::Imports]
     );
     // Forwarding never needs references, occurrences or semantics.
     for unrelated in [Capability::References, Capability::Occurrences, Capability::Semantics] {

@@ -2,11 +2,15 @@
 //! pinned Git base, and the declarations and regions that depend on them.
 //!
 //! One request runs in order: the package scope is decided from the start
-//! directory; Git is pinned and every eligible changed source is compared
-//! ([`compare_changes`]); the changes are narrowed by the request's change,
+//! directory; Git is pinned and every changed source of the scope is
+//! compared ([`compare_changes`], which pairs exact moves before the file
+//! filters apply); the changes are narrowed by the request's change,
 //! class and declaration filters; and, unless the search is skipped or no
 //! selected change can have dependents, the scope's sources are captured
-//! once and searched ([`package_references`]). User contract:
+//! and searched ([`package_references`]). Each source is read once per run:
+//! the inventories take every side the comparison read
+//! ([`ChangeReport::captured`](crate::change::ChangeReport::captured)),
+//! whether or not it produced a reported change. User contract:
 //! `tree-hugger/docs/blast-radius.md`.
 
 use std::collections::{BTreeSet, HashMap};
@@ -19,11 +23,9 @@ use crate::change::{
 };
 use crate::file::query::SymbolQuery;
 use crate::file::source_file::{SourceFile, file_identity};
-use crate::package::capture::BaseTree;
-use crate::package::checkout::{ChangeRequestError, ChangedBase, CommittedEntry, ResolvedChangedBase};
-use crate::package::tree_package::MANIFESTS;
+use crate::package::checkout::{ChangeRequestError, ChangedBase, ResolvedChangedBase};
 use crate::package::references::{
-    ConfigLimit,     InaccessibleSource, LimitedFile, PackageInventory, PackageReferenceRequest, PackageScope, ReferenceSeed,
+    CapturedSource, ConfigLimit, InaccessibleSource, LimitedFile, PackageInventory, PackageReferenceRequest, PackageScope, ReferenceSeed,
     SeedDependents, package_references,
 };
 use crate::scanner::SourceSelection;
@@ -67,9 +69,8 @@ pub struct BlastRadiusRequest<'a> {
     /// omits file-level changes.
     pub changes: BTreeSet<ChangeKind>,
     /// Keep only modified declarations with any of these classes; empty
-    /// keeps every change. A nonempty set keeps a file-level change only
-    /// when it holds [`ChangeClass::Formatting`] and the change is
-    /// formatting-only.
+    /// keeps every change. A file-level change has no classes, so a
+    /// nonempty set omits it, [`ChangeClass::Formatting`] included.
     pub classes: BTreeSet<ChangeClass>,
     /// Report formatting-only edits.
     pub include_formatting: bool,
@@ -147,22 +148,15 @@ pub fn blast_radius(request: BlastRadiusRequest<'_>) -> Result<BlastRadiusReport
         cache: request.cache,
         include_formatting: request.include_formatting,
         include_locals: false,
+        scope: Some(scope.clone()),
     })?;
     let base_tree = report.base_tree.take();
-    report.files.retain(|file| match (&file.current_path, &file.base_path) {
-        (Some(path), _) => scope.contains(path),
-        // A path only the base has: the base tree decides whether it lay in
-        // a nested package, which may be gone from disk.
-        (None, Some(path)) => match &base_tree {
-            Some(tree) => base_admits(&scope, tree, path),
-            None => scope.contains(path),
-        },
-        (None, None) => false,
-    });
+    // Every source the comparison read is handed on, reported or not.
+    let mut captured: HashMap<PathBuf, CapturedSource> = std::mem::take(&mut report.captured.current);
+    let base_captured = std::mem::take(&mut report.captured.base);
 
     let seed_query = request.query.clone().scan_root(&scope.root);
     let mut entries = Vec::new();
-    let mut captured: HashMap<PathBuf, SourceFile> = HashMap::new();
     for file in report.files {
         let language = file.language;
         let mut ids = |source: Option<&SourceFile>, side: ChangeSideKind| {
@@ -189,15 +183,15 @@ pub fn blast_radius(request: BlastRadiusRequest<'_>) -> Result<BlastRadiusReport
                 entries.push(BlastEntry::Symbol(Box::new(SymbolBlast { language, change, dependents: None })));
             }
         }
-        if let Some(file_level) = file.file_level {
-            let class_admits = request.classes.is_empty()
-                || (file_level.formatting && request.classes.contains(&ChangeClass::Formatting));
-            if !request.has_declaration_selectors && request.changes.is_empty() && class_admits {
-                entries.push(BlastEntry::FileLevel(file_level));
-            }
+        if let Some(file_level) = file.file_level
+            && !request.has_declaration_selectors
+            && request.changes.is_empty()
+            && request.classes.is_empty()
+        {
+            entries.push(BlastEntry::FileLevel(file_level));
         }
         if let (Some(path), Some(source)) = (file.current_path, file.current_source) {
-            captured.insert(path, source);
+            captured.insert(path, CapturedSource::Source(source));
         }
     }
 
@@ -220,7 +214,7 @@ pub fn blast_radius(request: BlastRadiusRequest<'_>) -> Result<BlastRadiusReport
             matches!(&entries[position], BlastEntry::Symbol(symbol) if symbol.change.kind == ChangeKind::Removed)
         });
         let base_inventory = match (&base_tree, any_removed) {
-            (Some(tree), true) => Some(PackageInventory::capture_base(scope.clone(), tree)?),
+            (Some(tree), true) => Some(PackageInventory::capture_base(scope.clone(), tree, base_captured)?),
             _ => None,
         };
         let seeds: Vec<ReferenceSeed> = searchable
@@ -256,31 +250,6 @@ pub fn blast_radius(request: BlastRadiusRequest<'_>) -> Result<BlastRadiusReport
     let mut errors = report.errors;
     errors.sort_by(|left, right| (&left.path, left.side as u8).cmp(&(&right.path, right.side as u8)));
     Ok(BlastRadiusReport { base: report.base, root: report.root, scope, entries, coverage, errors })
-}
-
-/// Whether `path` (a base path under the checkout root) lay in `scope` in
-/// the base tree: under its root, with no directory between holding a
-/// package manifest or a `.git` entry there.
-fn base_admits(scope: &PackageScope, tree: &BaseTree, path: &Path) -> bool {
-    if !path.starts_with(&scope.root) {
-        return false;
-    }
-    let mut dir = path.parent();
-    while let Some(current) = dir {
-        if current == scope.root || !current.starts_with(&scope.root) {
-            return true;
-        }
-        let Ok(relative) = current.strip_prefix(tree.root()) else { return true };
-        let holds = |name: &str| {
-            let joined: Vec<String> = relative.join(name).iter().map(|part| part.to_string_lossy().into_owned()).collect();
-            !matches!(tree.snapshot().read_file(&joined.join("/")), Ok(CommittedEntry::Absent) | Err(_))
-        };
-        if holds(".git") || MANIFESTS.iter().any(|manifest| holds(manifest)) {
-            return false;
-        }
-        dir = current.parent();
-    }
-    true
 }
 
 /// `source`'s declarations that `query` selects, by ID, named as the

@@ -440,14 +440,14 @@ fn lay_out(root: &Path, manifests: &[&str]) {
 /// A test selector by name, applied to a query.
 type Selector = (&'static str, fn(SymbolQuery) -> SymbolQuery);
 
-/// A result reused through the public `narrowed` API equals a fresh query
-/// after the package layout changes in either direction: a record that only
-/// the file-wide Rust package-`tests/` rule made a test follows the layout,
-/// while a `#[test]` function stays a test. A result already filtered by a
-/// test selector is reused only while the file-wide decision it was filtered
-/// under still holds, since a record it dropped may match now.
+/// A result reused through the public `narrowed` API keeps the file-wide
+/// test classification captured when its `SourceFile` was read: after the
+/// package layout changes in either direction it still equals a fresh query
+/// of a source read under the old layout, never one that re-reads the disk,
+/// whether or not it was already filtered by a test selector. A `#[test]`
+/// function stays a test throughout.
 #[test]
-fn narrowed_test_flags_follow_the_package_layout() {
+fn narrowed_test_flags_keep_the_captured_classification() {
     let selectors: [Selector; 3] = [
         ("no selector", |query| query),
         ("tests_only", |query| query.tests_only(true)),
@@ -462,67 +462,54 @@ fn narrowed_test_flags_follow_the_package_layout() {
         // package that does not make `tests/` its own root.
         let in_package_tests =
             |manifests: &[&str]| manifests.contains(&"Cargo.toml") && !manifests.contains(&"tests/Cargo.toml");
-        let helper_is_test = in_package_tests(change.after);
-        let classification_changes = in_package_tests(change.before) != helper_is_test;
+        let helper_was_test = in_package_tests(change.before);
 
         lay_out(dir.path(), change.before);
         let wide = SourceFile::read(&file).expect("read").query(&flags_query()).expect("wide");
-        let prefiltered: Vec<_> = selectors
+        let captured: Vec<_> = selectors
             .iter()
             .map(|(name, select)| {
                 let query = select(flags_query());
-                (*name, query.clone(), SourceFile::read(&file).expect("read").query(&query).expect("filtered"))
+                let filtered = SourceFile::read(&file).expect("read").query(&query).expect("filtered");
+                (*name, query.clone(), filtered, records_of(&file, &query))
             })
             .collect();
         lay_out(dir.path(), change.after);
-
-        let fresh_all = records_of(&file, &flags_query());
         assert_eq!(
-            test_flags(&fresh_all),
-            [("helper".to_string(), helper_is_test), ("marked".to_string(), true)],
-            "{}: fresh",
+            test_flags(&records_of(&file, &flags_query())),
+            [("helper".to_string(), in_package_tests(change.after)), ("marked".to_string(), true)],
+            "{}: a fresh read follows the new layout",
             change.label
         );
-        for (name, select) in &selectors {
-            let query = select(flags_query());
-            let fresh = records_of(&file, &query);
+
+        for (name, query, filtered, expected) in captured {
             let narrowed = wide.clone().narrowed(&query).unwrap_or_else(|| panic!("{}: {name}", change.label));
             assert_eq!(
                 ids_and_test_flags(&narrowed.index.symbols),
-                ids_and_test_flags(&fresh),
+                ids_and_test_flags(&expected),
                 "{}: wide narrowed to {name}",
                 change.label
             );
+            let reused = filtered.narrowed(&query).unwrap_or_else(|| panic!("{}: {name} declined", change.label));
+            assert_eq!(
+                ids_and_test_flags(&reused.index.symbols),
+                ids_and_test_flags(&expected),
+                "{}: {name} reused",
+                change.label
+            );
         }
-        for (name, query, filtered) in prefiltered {
-            let fresh = records_of(&file, &query);
-            match filtered.narrowed(&query) {
-                Some(reused) => {
-                    assert!(
-                        name == "no selector" || !classification_changes,
-                        "{}: {name} reused across a changed file-wide decision",
-                        change.label
-                    );
-                    assert_eq!(
-                        ids_and_test_flags(&reused.index.symbols),
-                        ids_and_test_flags(&fresh),
-                        "{}: {name} reused",
-                        change.label
-                    );
-                }
-                None => assert!(classification_changes, "{}: {name} declined", change.label),
-            }
-        }
+        let helper = wide.index.symbols.iter().find(|record| in_file_name(record) == "helper").expect("helper");
+        assert_eq!(helper.visibility.is_test, helper_was_test, "{}: captured flag", change.label);
     }
 }
 
-crate::language_cases::language_tests!(narrowed_fixture_flags_follow_the_package_layout => check_narrowed_fixture_flags_follow_the_package_layout);
+crate::language_cases::language_tests!(narrowed_fixture_flags_keep_the_captured_classification => check_narrowed_fixture_flags_keep_the_captured_classification);
 
 /// Every language's primary fixture, copied under a scratch `tests/`
-/// directory, narrows to a fresh result across every layout change: only
-/// Rust's file-wide rule reads the manifests, and every language's
-/// source-derived flags survive reuse.
-fn check_narrowed_fixture_flags_follow_the_package_layout(language: ProgrammingLanguage) {
+/// directory, narrows to the result it was read with across every layout
+/// change: every language's source-derived flags survive reuse, and no
+/// file-wide rule is decided again.
+fn check_narrowed_fixture_flags_keep_the_captured_classification(language: ProgrammingLanguage) {
     for row in FLAGS_MATRIX.iter().filter(|row| row.language == language) {
         let path = primary_fixture(row.language).expect("primary fixture");
         for change in LAYOUT_CHANGES {
@@ -532,11 +519,12 @@ fn check_narrowed_fixture_flags_follow_the_package_layout(language: ProgrammingL
             std::fs::copy(&path, &copy).expect("copy fixture");
             lay_out(dir.path(), change.before);
             let wide = SourceFile::read(&copy).expect("read").query(&flags_query()).expect("wide");
+            let expected = records_of(&copy, &flags_query());
             lay_out(dir.path(), change.after);
             let narrowed = wide.narrowed(&flags_query()).expect("same query narrows");
             assert_eq!(
                 ids_and_test_flags(&narrowed.index.symbols),
-                ids_and_test_flags(&records_of(&copy, &flags_query())),
+                ids_and_test_flags(&expected),
                 "{}: {}",
                 display_name(&path),
                 change.label
@@ -545,11 +533,12 @@ fn check_narrowed_fixture_flags_follow_the_package_layout(language: ProgrammingL
     }
 }
 
-/// Repeated reuse across successive layout changes never accumulates a
-/// file-wide decision, and a name-rule file beside it (Go `_test.go`) is a
+/// Repeated reuse across successive layout changes never accumulates or
+/// re-reads a file-wide decision: each result keeps the classification its
+/// source was read with, and a name-rule file beside it (Go `_test.go`) is a
 /// test file throughout.
 #[test]
-fn chained_narrowing_tracks_every_layout_change() {
+fn chained_narrowing_keeps_the_captured_classification() {
     let dir = TempDir::new().expect("temp dir");
     let rust = dir.path().join("tests").join("probe.rs");
     let go = dir.path().join("tests").join("probe_test.go");
@@ -557,28 +546,26 @@ fn chained_narrowing_tracks_every_layout_change() {
     std::fs::write(&rust, "pub fn helper() {}\n#[test]\nfn marked() {}\n").expect("write rust");
     std::fs::write(&go, "package probe\n\nfunc helper() {}\n").expect("write go");
     let query = flags_query();
+    lay_out(dir.path(), &["Cargo.toml"]);
+    let expected: Vec<_> = [&rust, &go].into_iter().map(|file| ids_and_test_flags(&records_of(file, &query))).collect();
     let mut reused: Vec<_> = [&rust, &go]
         .into_iter()
         .map(|file| SourceFile::read(file).expect("read").query(&query).expect("query"))
         .collect();
-    for manifests in [&["Cargo.toml"][..], &["Cargo.toml", "tests/Cargo.toml"], &["Cargo.toml"], &[], &[]] {
+    for manifests in [&["Cargo.toml", "tests/Cargo.toml"][..], &["Cargo.toml"], &[], &[]] {
         lay_out(dir.path(), manifests);
         reused = reused
             .into_iter()
             .zip([&rust, &go])
-            .map(|(result, file)| {
+            .zip(&expected)
+            .map(|((result, file), expected)| {
                 let narrowed = result.narrowed(&query).expect("same query narrows");
-                assert_eq!(
-                    ids_and_test_flags(&narrowed.index.symbols),
-                    ids_and_test_flags(&records_of(file, &query)),
-                    "{manifests:?}: {}",
-                    file.display()
-                );
+                assert_eq!(&ids_and_test_flags(&narrowed.index.symbols), expected, "{manifests:?}: {}", file.display());
                 narrowed
             })
             .collect();
     }
-    assert!(reused[1].index.symbols.iter().all(|record| record.visibility.is_test));
+    assert!(reused.iter().all(|result| result.index.symbols.iter().all(|record| record.visibility.is_test)));
 }
 
 /// The name rules are applied after lookup too: on a cache hit every
@@ -1492,7 +1479,10 @@ fn go_spec_attachments_decide_group_doc_fallback_even_when_empty() {
     let errors = TreeFile::new(&path).expect("parse").syntax_diagnostics();
     assert!(errors.is_empty(), "{errors:?}");
 
-    let records = records_of(&path, &SymbolQuery::new().capabilities([Capability::Flags, Capability::Metrics]));
+    let records = records_of(
+        &path,
+        &SymbolQuery::new().capabilities([Capability::Flags, Capability::Metrics, Capability::Documentation]),
+    );
     let mismatches: Vec<String> = expected
         .iter()
         .filter_map(|(name, row)| {

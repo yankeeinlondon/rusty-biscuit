@@ -20,8 +20,9 @@ fn key(byte: u8) -> AnalysisKey {
 fn coverage(kinds: Option<&[SymbolKindV2]>, capabilities: &[Capability], fingerprint: Option<&str>) -> Coverage {
     Coverage {
         kinds: kinds.map(|kinds| kinds.iter().copied().collect()),
+        // Every analysis holds its documentation and imports.
         capabilities: SymbolQuery::new()
-            .capabilities(capabilities.iter().copied())
+            .capabilities(capabilities.iter().copied().chain([Capability::Documentation, Capability::Imports]))
             .capability_set()
             .clone(),
         diagnostics_fingerprint: fingerprint.map(str::to_owned),
@@ -271,6 +272,76 @@ fn name_lookups_trust_only_an_intact_projection() {
 
     let used = store.lookup_used_names(&[key(1), key(3)], &names(&["alpha"])).unwrap();
     assert_eq!(used, vec![(key(1), NameMatch::Unknown), (key(3), NameMatch::Unknown)]);
+}
+
+fn markers(path: &Path, key: AnalysisKey) -> Vec<(i64, i64, i64, i64, Vec<u8>)> {
+    with_test_connection(path, |connection| {
+        let mut statement = connection.prepare(
+            "SELECT projection, revision, generation, cardinality, digest FROM projection \
+             WHERE analysis_key = ?1 ORDER BY projection",
+        )?;
+        let rows = statement.query_map([&key.0[..]], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))?;
+        rows.collect()
+    })
+    .unwrap()
+}
+
+/// A read lists the implied projections a lookup would refuse; a repair at
+/// the read generation rebuilds exactly those, rows and marker, and one at
+/// another generation changes nothing. The use-name projection is implied
+/// only by occurrences, and a computed-empty projection is trusted.
+#[test]
+fn a_repair_rebuilds_the_untrusted_projections_of_the_read_generation_only() {
+    let dir = TempDir::new().unwrap();
+    let path = database(&dir);
+    let store = Store::open_unshared(&path).unwrap();
+    let with_occurrences = coverage(None, &[Capability::Occurrences], None);
+    let written = bundle(key(1), with_occurrences.clone());
+    store.write(written.clone()).unwrap();
+    let intact = markers(&path, key(1));
+    let read = |key| store.read(key, &[SectionKind::Items]).unwrap().unwrap().untrusted_projections;
+    assert_eq!(read(key(1)), Vec::<Projection>::new());
+
+    with_test_connection(&path, |connection| {
+        connection.execute("DELETE FROM projection WHERE analysis_key = ?1 AND projection = 2", [&key(1).0[..]])?;
+        connection.execute("UPDATE projection SET revision = revision - 1 WHERE analysis_key = ?1 AND projection = 5", [&key(1).0[..]])
+    })
+    .unwrap();
+    assert_eq!(read(key(1)), vec![Projection::Import, Projection::Used]);
+    assert_eq!(store.lookup_imported_names(&[key(1)], &names(&["local"])).unwrap()[0].1, NameMatch::Unknown);
+
+    let repair = |generation, rebuild: Vec<Projection>| {
+        store
+            .repair_projections(ProjectionRepair { key: key(1), generation, projections: written.projections.clone(), rebuild })
+            .unwrap()
+    };
+    assert_eq!(repair(2, vec![Projection::Import, Projection::Used]), RepairOutcome::Superseded);
+    assert_eq!(read(key(1)), vec![Projection::Import, Projection::Used], "a superseded repair changes nothing");
+    assert_eq!(repair(1, vec![Projection::Import, Projection::Used]), RepairOutcome::Repaired);
+    assert_eq!(read(key(1)), Vec::<Projection>::new());
+    assert_eq!(markers(&path, key(1)), intact, "the rebuilt markers are the ones first written");
+    assert_eq!(
+        store.lookup_imported_names(&[key(1)], &names(&["local"])).unwrap()[0].1,
+        NameMatch::Known(names(&["local"]))
+    );
+
+    store
+        .write(WriteBundle {
+            projections: Projections { used_names: None, ..Projections::default() },
+            ..bundle(key(2), declarations_only())
+        })
+        .unwrap();
+    assert_eq!(read(key(2)), Vec::<Projection>::new(), "computed-empty projections and no use-name index are trusted");
+    store
+        .write(WriteBundle {
+            projections: Projections { used_names: None, ..Projections::default() },
+            ..bundle(key(3), with_occurrences)
+        })
+        .unwrap();
+    assert_eq!(read(key(3)), vec![Projection::Used], "occurrences imply a use-name index");
+    assert_eq!(store.repair_projections(ProjectionRepair {
+        key: key(4), generation: 1, projections: Projections::default(), rebuild: vec![Projection::Declared],
+    }).unwrap(), RepairOutcome::Superseded, "an absent analysis is not repaired");
 }
 
 #[test]

@@ -108,6 +108,18 @@ fn coverage_query(entry: &Value) -> SymbolQuery {
     }
 }
 
+/// `query` as a stored analysis's coverage records it: every analysis holds
+/// its documentation and imports, whatever its query required.
+fn stored_coverage(query: &SymbolQuery) -> SymbolQuery {
+    let stored = SymbolQuery::new().capabilities(
+        query.required_capabilities().into_iter().chain([Capability::Documentation, Capability::Imports]),
+    );
+    match query.selected_kinds() {
+        Some(kinds) => stored.kinds(kinds),
+        None => stored,
+    }
+}
+
 fn fixture(language: ProgrammingLanguage) -> PathBuf {
     primary_fixture(language).expect("primary fixture")
 }
@@ -458,7 +470,7 @@ fn check_widening_capabilities_runs_only_the_missing_passes(language: Programmin
         let union = row.first.union_for_test(&row.second);
         assert_eq!(
             coverage_query(&entry),
-            union,
+            stored_coverage(&union),
             "{label}: the entry records both requests"
         );
         for query in [&row.first, &row.second, &union] {
@@ -490,7 +502,7 @@ fn widening_kinds_reextracts_once_for_the_union() {
     let mut union: Vec<SymbolKindV2> = FUNCTION_KINDS.iter().chain(&TYPE_KINDS).copied().collect();
     union.sort();
     assert_eq!(entry["covered_kinds"], json!(union));
-    assert_eq!(entry["completed_capabilities"], json!(["declarations", "containment"]));
+    assert_eq!(entry["completed_capabilities"], json!(["declarations", "containment", "documentation", "imports"]));
 
     for query in [
         functions.clone(),
@@ -602,8 +614,9 @@ fn each_key_input_and_stored_identity_decides_a_miss() {
 }
 
 /// A section whose wire version is not exactly the current one makes the
-/// whole analysis a miss, for the same request and for a wider one (never
-/// widened), whichever section carries it; the rewritten analysis holds only
+/// whole analysis a miss for a request that reads it, the same request or a
+/// wider one (never widened), whichever section carries it; a request that
+/// does not read that section is served. The rewritten analysis holds only
 /// current sections and is a hit next time.
 #[test]
 fn sections_of_another_wire_version_are_misses_never_served_or_widened() {
@@ -617,7 +630,7 @@ fn sections_of_another_wire_version_are_misses_never_served_or_widened() {
     let key = testing::only_analysis_key(&db);
     let current = testing::raw_section(&db, &key, "items").expect("items").wire_version;
     for version in [current - 1, current + 1, i64::from(u32::MAX)] {
-        for section in ["items", "locals", "imports"] {
+        for section in ["items", "locals", "imports", "docs"] {
             for request in [&narrow, &complete] {
                 let label = format!("wire version {version} on {section}, request {request:?}");
                 let key = testing::only_analysis_key(&db);
@@ -626,10 +639,15 @@ fn sections_of_another_wire_version_are_misses_never_served_or_widened() {
                 testing::set_raw_section(&db, &key, section, &raw);
 
                 let (lookup, served, _) = cached(&cache, read(&path), request);
-                assert_eq!(lookup, CacheLookup::Miss(CacheMiss::Mismatched("section wire version")), "{label}");
                 assert_eq!(served, uncached(&path, request), "{label}");
+                // The functions listing reads neither imports nor docs.
+                if request == &narrow && matches!(section, "imports" | "docs") {
+                    assert_eq!(lookup, CacheLookup::Hit, "{label}: an unread section");
+                    continue;
+                }
+                assert_eq!(lookup, CacheLookup::Miss(CacheMiss::Mismatched("section wire version")), "{label}");
 
-                for rewritten in ["items", "locals", "imports"] {
+                for rewritten in ["items", "locals", "imports", "docs"] {
                     let raw = testing::raw_section(&db, &key, rewritten).expect("a rewritten section");
                     assert_eq!(raw.wire_version, current, "{label}: {rewritten} is rewritten at the current version");
                 }
@@ -717,7 +735,7 @@ fn a_damaged_section_or_coverage_is_a_miss_and_is_replaced() {
         assert_eq!(lookup, CacheLookup::Hit, "{label}: the analysis was replaced");
         assert_eq!(served, expected, "{label}");
     };
-    for section in ["items", "locals", "imports", "occurrences", "diagnostics"] {
+    for section in ["items", "locals", "imports", "occurrences", "diagnostics", "docs", "metrics"] {
         for (label, damage, reason) in damages {
             damage(&db, &key, section);
             check(&format!("{section}: {label}"), reason);
@@ -751,9 +769,12 @@ fn missing_unimplied_and_contradicting_sections_report_different_reasons() {
 
     const MISSING: &str = "a section its coverage implies is missing";
     type AnalysisEdit = (&'static str, fn(&mut Value), CacheMiss);
-    let analysis_edits: [AnalysisEdit; 7] = [
+    let analysis_edits: [AnalysisEdit; 11] = [
         ("items deleted", |analysis| drop(analysis.as_object_mut().expect("analysis").remove("items")), CacheMiss::Inconsistent(MISSING)),
         ("locals deleted", |analysis| drop(analysis.as_object_mut().expect("analysis").remove("locals")), CacheMiss::Inconsistent(MISSING)),
+        ("imports deleted", |analysis| drop(analysis.as_object_mut().expect("analysis").remove("imports")), CacheMiss::Inconsistent(MISSING)),
+        ("docs deleted", |analysis| drop(analysis.as_object_mut().expect("analysis").remove("docs")), CacheMiss::Inconsistent(MISSING)),
+        ("metrics deleted", |analysis| drop(analysis.as_object_mut().expect("analysis").remove("metrics")), CacheMiss::Inconsistent(MISSING)),
         (
             "occurrences deleted",
             |analysis| drop(analysis.as_object_mut().expect("analysis").remove("occurrences")),
@@ -762,7 +783,7 @@ fn missing_unimplied_and_contradicting_sections_report_different_reasons() {
         (
             "coverage narrowed below its sections",
             |analysis| {
-                analysis["coverage"]["capabilities"] = json!(["declarations"]);
+                analysis["coverage"]["capabilities"] = json!(["declarations", "documentation", "imports"]);
                 analysis["coverage"]["diagnostics_fingerprint"] = Value::Null;
             },
             CacheMiss::Inconsistent("a section its coverage does not imply"),
@@ -778,9 +799,22 @@ fn missing_unimplied_and_contradicting_sections_report_different_reasons() {
             CacheMiss::Malformed("coverage: capabilities are not in strictly ascending order".to_string()),
         ),
         (
+            "coverage without the documentation and imports",
+            |analysis| {
+                analysis["coverage"]["capabilities"] = json!(["declarations", "metrics"]);
+                for section in ["occurrences", "diagnostics"] {
+                    analysis.as_object_mut().expect("analysis").remove(section);
+                }
+                analysis["coverage"]["diagnostics_fingerprint"] = Value::Null;
+            },
+            CacheMiss::Malformed(
+                "coverage: capabilities without the documentation and imports every analysis holds".to_string(),
+            ),
+        ),
+        (
             "coverage fingerprint without diagnostics",
             |analysis| {
-                analysis["coverage"]["capabilities"] = json!(["declarations"]);
+                analysis["coverage"]["capabilities"] = json!(["declarations", "documentation", "imports"]);
                 analysis.as_object_mut().expect("analysis").remove("diagnostics");
                 analysis.as_object_mut().expect("analysis").remove("occurrences");
             },
@@ -859,15 +893,21 @@ fn covered_kind_lists_are_served_only_in_canonical_form() {
         CacheLookup::Miss(CacheMiss::Inconsistent("a record of a kind the analysis does not cover"))
     );
 
-    // So do a metrics facet and a set flag that no capability of the analysis
-    // computed; the result is recomputed, without them.
+    // Metrics no capability of the analysis computed are a section its
+    // coverage does not imply, which this query never reads: it is served,
+    // without them.
+    let mut edited = original.clone();
+    edited_object(&mut edited, "/records/0")
+        .insert("metrics".into(), json!({ "parameters": 1, "has_docs": false, "lines": null, "cyclomatic": null }));
+    write_entry(&entry_path, &edited);
+    assert!(testing::raw_section(&entry_path, &key, "metrics").is_some(), "the unimplied metrics section is stored");
+    let (lookup, result, _) = cached(&cache, read(&path), &query);
+    assert_eq!(lookup, CacheLookup::Hit, "an unread metrics section");
+    assert_eq!(result, uncached(&path, &query), "an unread metrics section");
+
+    // So does a set flag that no capability of the analysis computed; the
+    // result is recomputed, without it.
     for (label, pointer, value, reason) in [
-        (
-            "metrics facet",
-            "/records/0/metrics",
-            json!({ "parameters": 1, "has_docs": false, "lines": null, "cyclomatic": null }),
-            "metrics stored without the metrics capability",
-        ),
         ("is_test", "/records/0/visibility/is_test", json!(true), "a flag set without the flags capability"),
         (
             "is_deprecated",
@@ -912,7 +952,7 @@ fn flags_and_metrics_are_served_only_under_their_capabilities() {
     let original = read_entry(&entry_path);
     assert_eq!(
         original["completed_capabilities"],
-        json!(["declarations", "flags", "metrics"])
+        json!(["declarations", "flags", "metrics", "documentation", "imports"])
     );
     let records = original["records"].as_array().expect("records");
     assert!(records.iter().all(|record| record["metrics"].is_object()), "every record has metrics");
@@ -1333,7 +1373,7 @@ fn entries_widen_by_containment_and_metrics(group: usize) {
             assert_eq!(widened, uncached(&path, query), "{cell}: widened result");
         }
         let entry = read_entry(&only_entry(&dir));
-        assert_eq!(coverage_query(&entry), metrics, "{label}: the entry records every request");
+        assert_eq!(coverage_query(&entry), stored_coverage(&metrics), "{label}: the entry records every request");
         for query in [&declarations, &containment, &metrics] {
             let (lookup, served, work) = cached(&cache, read(&path), query);
             assert_eq!(lookup, CacheLookup::Hit, "{label}: then {query:?}");
@@ -4398,4 +4438,163 @@ mod commented_imports_hold_through_the_cache {
         });
         assert_eq!(labels, LISTED);
     }
+}
+
+/// Rust field uses: a read and a write through `p`, a literal field, a
+/// pattern field and a shorthand initializer that also reads the parameter.
+const FIELDS_RS: &str = "pub struct Point {\n    pub x: u8,\n}\n\n\
+pub fn make(x: u8) -> Point {\n    Point { x }\n}\n\n\
+pub fn read(p: &mut Point) -> u8 {\n    p.x = 2;\n    let Point { x: got } = Point { x: p.x };\n    got\n}\n";
+
+/// The `nth` stored occurrence of `name` that is a field use.
+fn nth_field_use<'a>(entry: &'a mut Value, name: &str, nth: usize) -> &'a mut Value {
+    entry["occurrences"]
+        .as_array_mut()
+        .expect("occurrences")
+        .iter_mut()
+        .filter(|occurrence| occurrence["target"]["name"] == name && !occurrence["field_use"].is_null())
+        .nth(nth)
+        .unwrap_or_else(|| panic!("no field use #{nth} of `{name}`"))
+}
+
+/// A field-use occurrence round-trips through the store as computed, warm
+/// and cold equal an uncached run, and its receiver is checked against the
+/// source like a written path: an edited receiver, receiver span, role or a
+/// field use on a value occurrence is refused and recomputed. Swapping a
+/// read for a write (both write the same path) is beyond the checks.
+#[test]
+fn stored_field_uses_round_trip_and_are_checked_against_the_source() {
+    const FIELD_USE: &str = "a field use that is not the field written in the source";
+    let sources = TempDir::new().expect("sources");
+    let path = sources.path().join("fields.rs");
+    std::fs::write(&path, FIELDS_RS).expect("write source");
+    let query = SymbolQuery::complete_index();
+    let expected = uncached(&path, &query);
+    let accesses: Vec<Value> = expected["index"]["occurrences"]
+        .as_array()
+        .expect("occurrences")
+        .iter()
+        .filter_map(|occurrence| occurrence.get("field_use").map(|field| field["access"].clone()))
+        .collect();
+    assert_eq!(accesses, [json!("Initializer"), json!("Write"), json!("Pattern"), json!("Initializer"), json!("Read")]);
+    let dir = TempDir::new().expect("cache");
+    let cache = cache_in(&dir);
+    let (cold_lookup, cold, _) = cached(&cache, read(&path), &query);
+    assert_eq!((cold_lookup, &cold), (CacheLookup::Miss(CacheMiss::Absent), &expected), "cold equals uncached");
+    let (warm_lookup, warm, work) = cached(&cache, read(&path), &query);
+    assert_eq!((warm_lookup, &warm), (CacheLookup::Hit, &expected), "warm equals uncached");
+    assert_eq!(work.parser_constructions, 0, "a warm hit parses nothing");
+
+    assert_evidence_edits(
+        "fields.rs",
+        FIELDS_RS,
+        &query,
+        &[
+            EvidenceEdit { label: "control", edit: |_| {}, refused: None },
+            EvidenceEdit {
+                label: "a receiver the source does not write",
+                edit: |entry| nth_field_use(entry, "x", 1)["field_use"]["receiver"] = json!("q"),
+                refused: Some(FIELD_USE),
+            },
+            EvidenceEdit {
+                label: "a receiver span one byte off",
+                edit: |entry| {
+                    let span = &mut nth_field_use(entry, "x", 0)["field_use"]["receiver_span"];
+                    let start = span["start_byte"].as_u64().expect("start");
+                    span["start_byte"] = json!(start + 1);
+                },
+                refused: Some(FIELD_USE),
+            },
+            EvidenceEdit {
+                label: "a read relabeled a pattern field (it writes a path)",
+                edit: |entry| nth_field_use(entry, "x", 4)["field_use"]["access"] = json!("Pattern"),
+                refused: Some(FIELD_USE),
+            },
+            EvidenceEdit {
+                label: "a field use on the shorthand's scoped value",
+                edit: |entry| {
+                    let field = nth_field_use(entry, "x", 0)["field_use"].clone();
+                    let occurrences = entry["occurrences"].as_array_mut().expect("occurrences");
+                    let value = occurrences
+                        .iter_mut()
+                        .find(|occurrence| occurrence["target"]["name"] == "x" && occurrence["field_use"].is_null())
+                        .expect("the shorthand's value");
+                    value["field_use"] = field;
+                },
+                refused: Some(FIELD_USE),
+            },
+            EvidenceEdit {
+                label: "a read relabeled a write",
+                edit: |entry| nth_field_use(entry, "x", 4)["field_use"]["access"] = json!("Write"),
+                refused: None,
+            },
+        ],
+    );
+}
+
+/// Go, C and C++ field uses: reads, writes and (Go) a struct-literal key,
+/// beside a same-named variable that is no candidate of a field use.
+const FIELDS_GO: &str = "package geo\n\ntype Point struct {\n\tX int\n}\n\nvar X = 1\n\nfunc Use(p Point) int {\n\tp.X = 2\n\tq := Point{X: X}\n\treturn p.X + q.X\n}\n";
+const FIELDS_C: &str = "struct Point { int x; };\nint x;\nint use(struct Point *p) {\n    p->x = x;\n    return (*p).x;\n}\n";
+const FIELDS_CPP: &str = "struct Shape { int w; };\nint use(Shape s, Shape *p) {\n    p->w = 1;\n    return s.w;\n}\n";
+
+/// Go, C and C++ field-use occurrences round-trip through the store: warm
+/// and cold equal an uncached run. Their name-only candidates are the
+/// file's member fields of that name alone (a same-named variable is
+/// none), and a stored field use whose candidates differ is refused.
+#[test]
+fn go_and_c_field_uses_round_trip_and_are_checked() {
+    const CONFIDENCE: &str = "an occurrence whose target ID and candidates contradict its confidence";
+    let query = SymbolQuery::complete_index();
+    for (file, source, uses) in [("fields.go", FIELDS_GO, 4), ("fields.c", FIELDS_C, 2), ("fields.cpp", FIELDS_CPP, 2)] {
+        let sources = TempDir::new().expect("sources");
+        let path = sources.path().join(file);
+        std::fs::write(&path, source).expect("write source");
+        let expected = uncached(&path, &query);
+        let fields = expected["index"]["occurrences"].as_array().expect("occurrences").iter().filter(|occurrence| occurrence.get("field_use").is_some()).count();
+        assert_eq!(fields, uses, "{file}: field uses");
+        let dir = TempDir::new().expect("cache");
+        let cache = cache_in(&dir);
+        let (cold_lookup, cold, _) = cached(&cache, read(&path), &query);
+        assert_eq!((cold_lookup, &cold), (CacheLookup::Miss(CacheMiss::Absent), &expected), "{file}: cold equals uncached");
+        let (warm_lookup, warm, work) = cached(&cache, read(&path), &query);
+        assert_eq!((warm_lookup, &warm), (CacheLookup::Hit, &expected), "{file}: warm equals uncached");
+        assert_eq!(work.parser_constructions, 0, "{file}: a warm hit parses nothing");
+    }
+    assert_evidence_edits(
+        "fields.go",
+        FIELDS_GO,
+        &query,
+        &[
+            EvidenceEdit { label: "control", edit: |_| {}, refused: None },
+            EvidenceEdit {
+                label: "a field use that names the variable too",
+                edit: |entry| {
+                    let variable = entry["records"]
+                        .as_array()
+                        .expect("records")
+                        .iter()
+                        .find(|record| record["identity"]["name"] == "X" && record["kind"] == "Variable")
+                        .expect("the variable")
+                        .clone();
+                    let candidate = json!({
+                        "id": variable["id"],
+                        "name": "X",
+                        "qualified_name": variable["identity"]["qualified_name"],
+                    });
+                    nth_field_use(entry, "X", 0)["candidates"].as_array_mut().expect("candidates").push(candidate);
+                },
+                refused: Some(CONFIDENCE),
+            },
+            EvidenceEdit {
+                label: "a field use with no candidates left unresolved",
+                edit: |entry| {
+                    let field = nth_field_use(entry, "X", 0);
+                    field["candidates"] = json!([]);
+                    field["confidence"] = json!("Unresolved");
+                },
+                refused: Some(CONFIDENCE),
+            },
+        ],
+    );
 }

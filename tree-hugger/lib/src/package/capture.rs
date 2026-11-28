@@ -5,7 +5,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use super::checkout::{ChangeRequestError, ChangedCheckout, CommittedEntry, CommittedTreeSnapshot, GitPath, owned_target};
+use super::checkout::{
+    ChangeRequestError, ChangedCheckout, CommittedEntry, CommittedPathKind, CommittedTreeSnapshot, GitPath, owned_target,
+};
+use super::references::PackageScope;
+use super::tree_package::MANIFESTS;
 use crate::analysis::counters::{count_base_source_read, count_current_comparison_capture};
 use crate::file_identity;
 use crate::scanner::{HistoricalIgnores, SourceSelection, lexical_key};
@@ -135,6 +139,81 @@ impl BaseTree {
     pub(crate) fn common_dir(&self) -> &Path {
         &self.common_dir
     }
+
+    /// Whether directory `dir` held a `Cargo.toml` file in this tree. A
+    /// directory outside the checkout root is not in the tree and holds
+    /// none: the base tree, never today's disk, describes a historical
+    /// file's package layout. Read from tree entries alone; the manifest's
+    /// blob is never opened.
+    ///
+    /// ## Errors
+    ///
+    /// [`ChangeRequestError::BaseRead`] when a tree on the way cannot be
+    /// read: never reported as "no manifest", which would reclassify the
+    /// file.
+    pub fn holds_cargo_manifest(&self, dir: &Path) -> Result<bool, ChangeRequestError> {
+        Ok(matches!(self.kind_in(dir, "Cargo.toml")?, Some(CommittedPathKind::File { .. })))
+    }
+
+    /// Whether directory `dir` started another package or checkout in this
+    /// tree: it held an entry of any type named like a package manifest
+    /// (workspace roots included, so a manifest's contents never matter) or
+    /// `.git`. A directory outside the checkout root is no boundary. Read
+    /// from tree entries alone, like [`Self::holds_cargo_manifest`].
+    ///
+    /// ## Errors
+    ///
+    /// [`ChangeRequestError::BaseRead`] when a tree on the way cannot be
+    /// read: never reported as "no boundary", which would widen the scope.
+    pub fn is_boundary(&self, dir: &Path) -> Result<bool, ChangeRequestError> {
+        for name in std::iter::once(".git").chain(MANIFESTS.iter().copied()) {
+            if self.kind_in(dir, name)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The tree entry `name` in directory `dir`, `None` when absent or when
+    /// `dir` is outside the checkout root.
+    fn kind_in(&self, dir: &Path, name: &str) -> Result<Option<CommittedPathKind>, ChangeRequestError> {
+        let Ok(relative) = dir.strip_prefix(&self.root) else { return Ok(None) };
+        let mut bytes = Vec::new();
+        for part in relative.iter() {
+            bytes.extend_from_slice(part.as_encoded_bytes());
+            bytes.push(b'/');
+        }
+        bytes.extend_from_slice(name.as_bytes());
+        let read_error = |source| ChangeRequestError::BaseRead { path: String::from_utf8_lossy(&bytes).into_owned(), source };
+        let git_path = GitPath::new(bytes.clone()).map_err(read_error)?;
+        self.snapshot.entry_kind(&git_path).map_err(|source| ChangeRequestError::BaseRead { path: git_path.escaped(), source })
+    }
+}
+
+/// A base blob at `path` as a source, its test classification read from
+/// `tree` (no tree: no manifest anywhere). The outer error is a base-tree
+/// read failure met while classifying, which fails the request; the inner
+/// one is the file's own failure.
+pub(crate) fn historical_source(
+    tree: Option<&BaseTree>,
+    path: PathBuf,
+    bytes: Vec<u8>,
+    language: Option<crate::ProgrammingLanguage>,
+) -> Result<Result<crate::SourceFile, crate::TreeHuggerError>, ChangeRequestError> {
+    let mut probe_error = None;
+    let source = crate::SourceFile::from_historical_bytes(path, bytes, language, |dir| {
+        let Some(tree) = tree else { return false };
+        // The first failure fails the request below; the answer given for it
+        // is never used.
+        tree.holds_cargo_manifest(dir).unwrap_or_else(|error| {
+            probe_error.get_or_insert(error);
+            false
+        })
+    });
+    match probe_error {
+        Some(error) => Err(error),
+        None => Ok(source),
+    }
 }
 
 /// [`capture_changed_sources`] over an already opened base tree.
@@ -143,21 +222,51 @@ pub(crate) fn capture_with_tree(
     selection: &SourceSelection,
     tree: Option<&BaseTree>,
 ) -> Result<Vec<ChangedSource>, ChangeRequestError> {
-    checkout.base().ok_or(ChangeRequestError::BaseNotPinned)?;
-    let snapshot = tree.map(|tree| tree.snapshot());
-    let selected: HashSet<PathBuf> = selection.collect_identities()?.into_iter().collect();
-    let explicit = selection.explicit_keys();
-    let mut capture = Capture {
-        checkout,
-        selection,
-        snapshot,
-        ignores: None,
-        reads: HashMap::new(),
-    };
+    let mut capture = Capture::new(checkout, selection, None, None, tree)?;
     let mut sources = Vec::new();
     for git_path in checkout.changed_paths() {
-        if let Some(source) = capture.one(git_path, &selected, &explicit)? {
+        if let Some(source) = capture.one(git_path)? {
             sources.push(source);
+        }
+    }
+    Ok(sources)
+}
+
+/// The changed sources a comparison pairs moves among: every path
+/// `selection` would capture without its file filters (or with them, for a
+/// file only they select), each with whether the file filters select it.
+///
+/// Moves are paired among all of them so a file filter naming one side of
+/// a move cannot turn it into an addition or a removal; the filter is then
+/// applied to each paired result.
+///
+/// With a `scope`, each side outside it is [`CurrentSide::Absent`] or
+/// [`BaseSide::Absent`] before anything of it is read: a current path by
+/// today's package and checkout boundaries, a base path by the base tree's
+/// ([`BaseTree::is_boundary`]). A path with neither side left is dropped.
+///
+/// ## Errors
+///
+/// As [`capture_changed_sources`]; a base tree that cannot be read while
+/// deciding the scope is [`ChangeRequestError::BaseRead`], never "no
+/// boundary".
+pub(crate) fn capture_for_comparison(
+    checkout: &ChangedCheckout,
+    selection: &SourceSelection,
+    scope: Option<&PackageScope>,
+    tree: Option<&BaseTree>,
+) -> Result<Vec<(ChangedSource, bool)>, ChangeRequestError> {
+    let filtered = selection.narrows_files().then_some(selection);
+    let eligible = match filtered {
+        Some(selection) => selection.without_file_filters(),
+        None => selection.clone(),
+    };
+    let mut capture = Capture::new(checkout, &eligible, filtered, scope, tree)?;
+    let mut sources = Vec::new();
+    for git_path in checkout.changed_paths() {
+        if let Some(source) = capture.one(git_path)? {
+            let selected = capture.filters_select(&source)?;
+            sources.push((source, selected));
         }
     }
     Ok(sources)
@@ -165,27 +274,82 @@ pub(crate) fn capture_with_tree(
 
 struct Capture<'a> {
     checkout: &'a ChangedCheckout,
+    /// The package scope both sides are restricted to, when given.
+    scope: Option<&'a PackageScope>,
+    tree: Option<&'a BaseTree>,
     selection: &'a SourceSelection,
+    /// The file-filtered selection when `selection` is its unfiltered form:
+    /// a path either admits is captured.
+    filtered: Option<&'a SourceSelection>,
     snapshot: Option<&'a CommittedTreeSnapshot>,
+    /// Identities of the files present today that a selection lists.
+    selected: HashSet<PathBuf>,
+    /// Those `filtered` lists, when it is given.
+    filtered_selected: HashSet<PathBuf>,
+    /// [`lexical_key`]s of explicitly named files.
+    explicit: HashSet<PathBuf>,
     /// Captured on the first deleted or replaced path.
     ignores: Option<HistoricalIgnores>,
     /// Disk reads by identity, so aliases of one file read it once.
     reads: HashMap<PathBuf, Result<Vec<u8>, String>>,
 }
 
-impl Capture<'_> {
-    fn one(
-        &mut self,
-        git_path: &GitPath,
-        selected: &HashSet<PathBuf>,
-        explicit: &HashSet<PathBuf>,
-    ) -> Result<Option<ChangedSource>, ChangeRequestError> {
+impl<'a> Capture<'a> {
+    fn new(
+        checkout: &'a ChangedCheckout,
+        selection: &'a SourceSelection,
+        filtered: Option<&'a SourceSelection>,
+        scope: Option<&'a PackageScope>,
+        tree: Option<&'a BaseTree>,
+    ) -> Result<Self, ChangeRequestError> {
+        checkout.base().ok_or(ChangeRequestError::BaseNotPinned)?;
+        let mut selected: HashSet<PathBuf> = selection.collect_identities()?.into_iter().collect();
+        let mut explicit = selection.explicit_keys();
+        let mut filtered_selected = HashSet::new();
+        if let Some(filtered) = filtered {
+            filtered_selected = filtered.collect_identities()?.into_iter().collect();
+            selected.extend(filtered_selected.iter().cloned());
+            explicit.extend(filtered.explicit_keys());
+        }
+        Ok(Self {
+            checkout,
+            scope,
+            tree,
+            selection,
+            filtered,
+            snapshot: tree.map(|tree| tree.snapshot()),
+            selected,
+            filtered_selected,
+            explicit,
+            ignores: None,
+            reads: HashMap::new(),
+        })
+    }
+
+    /// Whether the file filters select a captured `source`: its file today
+    /// is listed, or, with nothing readable there, its base path would
+    /// have been.
+    fn filters_select(&mut self, source: &ChangedSource) -> Result<bool, ChangeRequestError> {
+        let Some(filtered) = self.filtered else { return Ok(true) };
+        if let Ok(native) = source.git_path.to_native_path() {
+            let lexical = self.checkout.lexical_root().join(native);
+            if self.filtered_selected.contains(&file_identity(&lexical)) {
+                return Ok(true);
+            }
+        }
+        if matches!(source.current, CurrentSide::Present { .. }) {
+            return Ok(false);
+        }
+        self.admits_by(filtered, &source.git_path)
+    }
+
+    fn one(&mut self, git_path: &GitPath) -> Result<Option<ChangedSource>, ChangeRequestError> {
         let native = match git_path.to_native_path() {
             Ok(native) => native,
             // No file of exactly this name can exist on this host, so only
             // the base side can hold it, and it cannot be read faithfully.
             Err(error) => {
-                if !self.admits_historically(git_path)? {
+                if !self.admits_historically(git_path)? || !self.base_in_scope(&self.checkout.root().join(git_path.escaped()))? {
                     return Ok(None);
                 }
                 return Ok(Some(ChangedSource {
@@ -201,12 +365,18 @@ impl Capture<'_> {
         match nested_checkout(self.checkout.lexical_root(), &native) {
             Ok(true) => return Ok(None),
             Ok(false) => {}
-            Err(message) => return self.with_base(git_path, &native, current_error(&lexical, message)),
+            Err(message) => {
+                let current = self.scoped(&lexical, current_error(&lexical, message));
+                return self.with_base(git_path, &native, current);
+            }
         }
         let metadata = match std::fs::symlink_metadata(&lexical) {
             Ok(metadata) => Some(metadata),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return self.with_base(git_path, &native, current_error(&lexical, error.to_string())),
+            Err(error) => {
+                let current = self.scoped(&lexical, current_error(&lexical, error.to_string()));
+                return self.with_base(git_path, &native, current);
+            }
         };
         let Some(metadata) = metadata else {
             return self.historical_only(git_path, &native, CurrentSide::Absent);
@@ -220,19 +390,22 @@ impl Capture<'_> {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     self.historical_only(git_path, &native, CurrentSide::Absent)
                 }
-                Err(error) => self.with_base(git_path, &native, current_error(&lexical, error.to_string())),
+                Err(error) => {
+                    let current = self.scoped(&lexical, current_error(&lexical, error.to_string()));
+                    self.with_base(git_path, &native, current)
+                }
             };
         }
         if file_type.is_symlink() {
             // The walk never yields a link; only an explicit target selects one.
-            if !explicit.contains(&lexical_key(&lexical)) {
+            if !self.explicit.contains(&lexical_key(&lexical)) {
                 let current = current_error(&lexical, "is a symbolic link, which is not scanned".to_string());
                 return self.historical_only(git_path, &native, current);
             }
             let current = match owned_target(&lexical, self.checkout.root()) {
                 Ok(Some(target)) => self.read_current(&lexical, &target),
-                Ok(None) => current_error(&lexical, "is a link that resolves outside the checkout".to_string()),
-                Err(error) => current_error(&lexical, error.to_string()),
+                Ok(None) => self.scoped(&lexical, current_error(&lexical, "is a link that resolves outside the checkout".to_string())),
+                Err(error) => self.scoped(&lexical, current_error(&lexical, error.to_string())),
             };
             return self.with_base(git_path, &native, current);
         }
@@ -240,13 +413,13 @@ impl Capture<'_> {
             let current = current_error(&lexical, "is not a regular file".to_string());
             return self.historical_only(git_path, &native, current);
         }
-        if !selected.contains(&file_identity(&lexical)) {
+        if !self.selected.contains(&file_identity(&lexical)) {
             return Ok(None);
         }
         let current = match owned_target(&lexical, self.checkout.root()) {
             Ok(Some(target)) => self.read_current(&lexical, &target),
             Ok(None) => return Ok(None),
-            Err(error) => current_error(&lexical, error.to_string()),
+            Err(error) => self.scoped(&lexical, current_error(&lexical, error.to_string())),
         };
         self.with_base(git_path, &native, current)
     }
@@ -261,13 +434,32 @@ impl Capture<'_> {
         native: &Path,
         current: CurrentSide,
     ) -> Result<Option<ChangedSource>, ChangeRequestError> {
-        if self.snapshot.is_none() || !self.admits_historically(git_path)? {
+        let Some(snapshot) = self.snapshot else { return Ok(None) };
+        if !self.admits_historically(git_path)? {
             return Ok(None);
         }
-        let Some(base) = self.read_base(git_path, native)? else {
-            return Ok(None);
+        let lexical = self.checkout.lexical_root().join(native);
+        let current = match current {
+            CurrentSide::Absent => CurrentSide::Absent,
+            current => self.scoped(&lexical, current),
         };
-        if !matches!(base, BaseSide::Blob { .. }) {
+        let base = if self.base_in_scope(&self.checkout.root().join(native))? {
+            match self.read_base(git_path, native)? {
+                Some(base @ BaseSide::Blob { .. }) => base,
+                _ => return Ok(None),
+            }
+        } else {
+            // The path is kept for its disk side alone, and only where the
+            // base held a regular file; its blob is never read.
+            let kind = snapshot
+                .entry_kind(git_path)
+                .map_err(|source| ChangeRequestError::BaseRead { path: git_path.escaped(), source })?;
+            if !matches!(kind, Some(CommittedPathKind::File { .. })) {
+                return Ok(None);
+            }
+            BaseSide::Absent
+        };
+        if current == CurrentSide::Absent && base == BaseSide::Absent {
             return Ok(None);
         }
         Ok(Some(ChangedSource {
@@ -285,8 +477,23 @@ impl Capture<'_> {
         native: &Path,
         current: CurrentSide,
     ) -> Result<Option<ChangedSource>, ChangeRequestError> {
-        let Some(base) = self.read_base(git_path, native)? else {
-            return Ok(None);
+        let base = if self.base_in_scope(&self.checkout.root().join(native))? {
+            match self.read_base(git_path, native)? {
+                Some(base) => base,
+                None => return Ok(None),
+            }
+        } else {
+            let kind = match self.snapshot {
+                Some(snapshot) => snapshot
+                    .entry_kind(git_path)
+                    .map_err(|source| ChangeRequestError::BaseRead { path: git_path.escaped(), source })?,
+                None => None,
+            };
+            // A gitlink drops the path whichever scope it is in.
+            if matches!(kind, Some(CommittedPathKind::Submodule)) {
+                return Ok(None);
+            }
+            BaseSide::Absent
         };
         if current == CurrentSide::Absent && base == BaseSide::Absent {
             return Ok(None);
@@ -299,6 +506,16 @@ impl Capture<'_> {
     }
 
     fn admits_historically(&mut self, git_path: &GitPath) -> Result<bool, ChangeRequestError> {
+        if self.admits_by(self.selection, git_path)? {
+            return Ok(true);
+        }
+        match self.filtered {
+            Some(filtered) => self.admits_by(filtered, git_path),
+            None => Ok(false),
+        }
+    }
+
+    fn admits_by(&mut self, selection: &SourceSelection, git_path: &GitPath) -> Result<bool, ChangeRequestError> {
         let Some(snapshot) = self.snapshot else {
             return Ok(false);
         };
@@ -310,7 +527,7 @@ impl Capture<'_> {
             )?);
         }
         let ignores = self.ignores.as_mut().expect("captured above");
-        self.selection.admits_deleted(git_path, snapshot, ignores)
+        selection.admits_deleted(git_path, snapshot, ignores)
     }
 
     /// The base side, or `None` for a gitlink (out of scope).
@@ -336,8 +553,32 @@ impl Capture<'_> {
         })
     }
 
+    /// `current`, or [`CurrentSide::Absent`] when the scope excludes the
+    /// path today.
+    fn scoped(&self, lexical: &Path, current: CurrentSide) -> CurrentSide {
+        match self.scope {
+            Some(scope) if !scope.contains(&file_identity(lexical)) => CurrentSide::Absent,
+            _ => current,
+        }
+    }
+
+    /// Whether the base path `path` (under the checkout root) lay in the
+    /// scope in the base tree.
+    fn base_in_scope(&self, path: &Path) -> Result<bool, ChangeRequestError> {
+        match (self.scope, self.tree) {
+            (None, _) => Ok(true),
+            (Some(scope), Some(tree)) => base_admits(scope, tree, path),
+            (Some(scope), None) => Ok(scope.contains(path)),
+        }
+    }
+
+    /// The disk side of an admitted file; never read when the scope
+    /// excludes it.
     fn read_current(&mut self, lexical: &Path, target: &Path) -> CurrentSide {
         let identity = file_identity(lexical);
+        if self.scope.is_some_and(|scope| !scope.contains(&identity)) {
+            return CurrentSide::Absent;
+        }
         let read = self
             .reads
             .entry(target.to_path_buf())
@@ -350,6 +591,26 @@ impl Capture<'_> {
             Err(message) => current_error(lexical, message.clone()),
         }
     }
+}
+
+/// Whether `path` (a base path under the checkout root) lay in `scope` in
+/// the base tree: under its root, with no directory between that is a
+/// [`BaseTree::is_boundary`].
+fn base_admits(scope: &PackageScope, tree: &BaseTree, path: &Path) -> Result<bool, ChangeRequestError> {
+    if !path.starts_with(&scope.root) {
+        return Ok(false);
+    }
+    let mut dir = path.parent();
+    while let Some(current) = dir {
+        if current == scope.root || !current.starts_with(&scope.root) {
+            return Ok(true);
+        }
+        if tree.is_boundary(current)? {
+            return Ok(false);
+        }
+        dir = current.parent();
+    }
+    Ok(true)
 }
 
 fn read_regular(target: &Path) -> Result<Vec<u8>, String> {

@@ -9,9 +9,9 @@ use tree_sitter::Node;
 use super::facts::{self, ItemKind, TYPE, VALUE, text};
 use super::lookup::{Cx, SiteScope};
 use super::{Cand, Res, RustResolver, SiteSyntax};
-use crate::file::extract::classify::text_span_for_node;
-use crate::package::references::resolver::{Lookup, MemberSite, ResolutionLimit, UseSite};
-use crate::shared::OccurrenceKind;
+use crate::analysis::field_uses::rust_field_site;
+use crate::package::references::resolver::{Lookup, ResolutionLimit, UseSite};
+use crate::shared::FieldAccess;
 
 /// How a reference is written.
 pub(super) enum Form<'t> {
@@ -204,10 +204,6 @@ fn type_parameters_in_scope(node: Node<'_>, name: &str, source: &str) -> bool {
         current = scope.parent();
     }
     false
-}
-
-fn compact(text: &str) -> String {
-    text.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 impl RustResolver {
@@ -503,106 +499,29 @@ impl RustResolver {
         }
     }
 
-    /// Field reads and writes, struct-literal fields and struct-pattern
-    /// fields of `syntax`, each with its lookup.
-    pub(super) fn member_sites_of(
-        &self,
-        file: Option<usize>,
-        site: Option<&UseSite<'_>>,
-        syntax: &SiteSyntax,
-        source: &str,
-    ) -> Vec<MemberSite> {
-        let mut sites = Vec::new();
-        let cx = match (file, site) {
-            (Some(file), Some(site)) => self.site_cx(file, site, &syntax.facts),
-            _ => Cx::default(),
-        };
-        let lookup_at = |byte: usize, at: &dyn Fn(usize) -> Lookup| -> Lookup {
-            match file {
-                Some(file) => self.across(file, &syntax.facts, byte as u32, at),
-                None => Lookup::Limited(ResolutionLimit::ModuleNotInTree),
-            }
-        };
-        let mut stack = vec![syntax.tree.root_node()];
-        while let Some(node) = stack.pop() {
-            match node.kind() {
-                "token_tree" | "attribute_item" | "inner_attribute_item" | "macro_definition" => continue,
-                "field_expression" => {
-                    let is_call = node
-                        .parent()
-                        .is_some_and(|parent| parent.kind() == "call_expression" && field_is(parent, "function", node));
-                    if let (false, Some(field), Some(value)) =
-                        (is_call, node.child_by_field_name("field").filter(|field| field.kind() == "field_identifier"), node.child_by_field_name("value"))
-                    {
-                        let name = text(field, source).to_string();
-                        let lookup = lookup_at(node.start_byte(), &|module| match self.receiver_type(&cx, module, value, source) {
-                            Ok(owner) => self.field_lookup(&owner, &name),
-                            Err(limit) => Lookup::Limited(limit),
-                        });
-                        sites.push(MemberSite {
-                            span: text_span_for_node(field),
-                            written: compact(text(node, source)),
-                            name,
-                            kind: OccurrenceKind::Usage,
-                            lookup,
-                        });
+    /// The field a field-use occurrence's name token `node` names, from
+    /// the receiver's written type or the struct path written before it.
+    pub(super) fn resolve_field(&self, file: usize, site: &UseSite<'_>, syntax: &SiteSyntax, source: &str, node: Node<'_>) -> Lookup {
+        let Some(field) = rust_field_site(node) else { return Lookup::Limited(ResolutionLimit::UnsupportedForm) };
+        let cx = self.site_cx(file, site, &syntax.facts);
+        let name = text(node, source);
+        let holder = field.holder;
+        self.across(file, &syntax.facts, holder.start_byte() as u32, |module| {
+            let owner = match field.access {
+                FieldAccess::Read | FieldAccess::Write => self.receiver_type(&cx, module, field.receiver, source),
+                FieldAccess::Initializer | FieldAccess::Pattern => {
+                    let path = facts::path_segments(field.receiver, source);
+                    if path == ["Self"] {
+                        self.self_type(&cx, module, holder, source)
+                    } else {
+                        self.type_of_path(&cx, module, &path, Some(holder.start_byte() as u32))
                     }
                 }
-                "struct_expression" | "struct_pattern" => {
-                    let type_field = if node.kind() == "struct_expression" { "name" } else { "type" };
-                    if let Some(type_node) = node.child_by_field_name(type_field) {
-                        let path = facts::path_segments(type_node, source);
-                        let owner_at = |module: usize| -> Result<Res, ResolutionLimit> {
-                            if path == ["Self"] {
-                                self.self_type(&cx, module, node, source)
-                            } else {
-                                self.type_of_path(&cx, module, &path, Some(node.start_byte() as u32))
-                            }
-                        };
-                        let written_type = compact(text(type_node, source));
-                        for field in struct_fields(node) {
-                            let name = text(field, source).to_string();
-                            let lookup = lookup_at(node.start_byte(), &|module| match owner_at(module) {
-                                Ok(owner) => self.field_lookup(&owner, &name),
-                                Err(limit) => Lookup::Limited(limit),
-                            });
-                            sites.push(MemberSite {
-                                span: text_span_for_node(field),
-                                written: format!("{written_type} {{ {name}"),
-                                name,
-                                kind: OccurrenceKind::Usage,
-                                lookup,
-                            });
-                        }
-                    }
-                }
-                _ => {}
+            };
+            match owner {
+                Ok(owner) => self.field_lookup(&owner, name),
+                Err(limit) => Lookup::Limited(limit),
             }
-            let mut cursor = node.walk();
-            stack.extend(node.named_children(&mut cursor));
-        }
-        sites.sort_by_key(|site| site.span.start_byte);
-        sites
+        })
     }
-}
-
-/// The field name tokens of a struct literal or struct pattern.
-fn struct_fields(node: Node<'_>) -> Vec<Node<'_>> {
-    let mut fields = Vec::new();
-    let container = if node.kind() == "struct_expression" { node.child_by_field_name("body") } else { Some(node) };
-    let Some(container) = container else { return fields };
-    let mut cursor = container.walk();
-    for child in container.named_children(&mut cursor) {
-        let name = match child.kind() {
-            "field_initializer" => child.child_by_field_name("field"),
-            "field_pattern" => child.child_by_field_name("name"),
-            "shorthand_field_initializer" => {
-                let mut inner = child.walk();
-                child.named_children(&mut inner).find(|part| part.kind() == "identifier")
-            }
-            _ => None,
-        };
-        fields.extend(name.filter(|name| name.kind() != "integer_literal"));
-    }
-    fields
 }

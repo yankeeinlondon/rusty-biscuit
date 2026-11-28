@@ -241,6 +241,18 @@ impl SourceSelection {
         Ok(true)
     }
 
+    /// Whether a file filter (inputs, explicit files or exclusions) narrows
+    /// this selection below its root's whole tree.
+    pub(crate) fn narrows_files(&self) -> bool {
+        !self.inputs.is_empty() || !self.explicit_files.is_empty() || !self.excluded_files.is_empty()
+    }
+
+    /// This selection without its file filters: the whole tree under the
+    /// root, of the selected language.
+    pub(crate) fn without_file_filters(&self) -> Self {
+        Self { root: self.root.clone(), language: self.language, ..Self::default() }
+    }
+
     /// The [`lexical_key`] of every file this selection names explicitly.
     pub(crate) fn explicit_keys(&self) -> std::collections::HashSet<PathBuf> {
         self.plan().explicit.iter().map(|file| lexical_key(file)).collect()

@@ -32,6 +32,8 @@ mod reader;
 mod schema;
 mod writer;
 
+pub(crate) use schema::Projection;
+
 /// SQLite `application_id` of a Tree Hugger database (`HUG1`).
 pub(crate) const APPLICATION_ID: i32 = 0x4855_4731;
 /// The database layout (`PRAGMA user_version`). Another value is refused and
@@ -58,19 +60,24 @@ pub enum SectionKind {
     Occurrences = 4,
     /// Lint and syntax diagnostics.
     Diagnostics = 5,
-    /// Comparison fingerprints and attributed ranges (reserved; written from
-    /// the changed-symbols work on).
+    /// Comparison fingerprints and attributed ranges.
     Comparison = 6,
+    /// Each record's documentation.
+    Docs = 7,
+    /// Each record's metrics facet.
+    Metrics = 8,
 }
 
 impl SectionKind {
-    pub(crate) const ALL: [SectionKind; 6] = [
+    pub(crate) const ALL: [SectionKind; 8] = [
         SectionKind::Items,
         SectionKind::Locals,
         SectionKind::Imports,
         SectionKind::Occurrences,
         SectionKind::Diagnostics,
         SectionKind::Comparison,
+        SectionKind::Docs,
+        SectionKind::Metrics,
     ];
 
     pub(crate) fn code(self) -> i64 {
@@ -161,7 +168,8 @@ impl Coverage {
 
     /// Reads [`Coverage::encode`]'s form, refusing any shape `encode` never
     /// writes: trailing bytes, unordered or repeated lists, an empty kind list,
-    /// capabilities not closed under prerequisites, or a diagnostics
+    /// capabilities not closed under prerequisites, capabilities without the
+    /// documentation and imports every analysis holds, or a diagnostics
     /// fingerprint without the diagnostics capability (or the reverse).
     pub(crate) fn decode(bytes: &[u8]) -> Result<Coverage, String> {
         let (stored, rest) = postcard::take_from_bytes::<StoredCoverage>(bytes)
@@ -187,6 +195,9 @@ impl Coverage {
             .clone();
         if closed != capabilities {
             return Err("capabilities are not closed under their prerequisites".to_owned());
+        }
+        if !capabilities.contains(&Capability::Documentation) || !capabilities.contains(&Capability::Imports) {
+            return Err("capabilities without the documentation and imports every analysis holds".to_owned());
         }
         if capabilities.contains(&Capability::Diagnostics) != stored.diagnostics_fingerprint.is_some() {
             return Err("a diagnostics fingerprint must accompany exactly the diagnostics capability".to_owned());
@@ -275,6 +286,33 @@ pub(crate) struct ReadAnalysis {
     /// `(kind, wire version, frame)` for each requested section present at
     /// `generation`. A row of another generation is never returned.
     pub(crate) sections: Vec<(SectionKind, u32, Frame)>,
+    /// The projections the coverage implies whose marker a lookup would not
+    /// trust (missing, of another revision or generation, or disagreeing
+    /// with its row count), in code order. A computed-empty projection with
+    /// its marker is trusted, never listed here.
+    pub(crate) untrusted_projections: Vec<Projection>,
+}
+
+/// Rebuilt projections of one stored analysis, from its verified sections.
+#[derive(Debug, Clone)]
+pub(crate) struct ProjectionRepair {
+    pub(crate) key: AnalysisKey,
+    /// The generation the sections were read at. A stored analysis of any
+    /// other generation is left alone: its writer marked its own rows.
+    pub(crate) generation: i64,
+    pub(crate) projections: Projections,
+    /// The projections to replace; the others keep their rows and markers.
+    pub(crate) rebuild: Vec<Projection>,
+}
+
+/// What a [`ProjectionRepair`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RepairOutcome {
+    /// The named projections now hold the rows and trusted markers.
+    Repaired,
+    /// The analysis was replaced or removed since it was read; nothing
+    /// changed.
+    Superseded,
 }
 
 /// Why the store cannot serve. Every query falls back to in-memory analysis.
@@ -628,6 +666,12 @@ impl Store {
     /// Publishes `bundle` through the writer and waits for its outcome.
     pub(crate) fn write(&self, bundle: WriteBundle) -> Result<WriteOutcome, StoreError> {
         self.ask_writer(|reply| writer::WriteJob::Publish(Box::new(bundle), reply))
+    }
+
+    /// Replaces the projections `repair` names, rows and markers in one
+    /// write, if the analysis is still at the generation it was read at.
+    pub(crate) fn repair_projections(&self, repair: ProjectionRepair) -> Result<RepairOutcome, StoreError> {
+        self.ask_writer(|reply| writer::WriteJob::RepairProjections(Box::new(repair), reply))
     }
 
     /// Marks the stored analyses among `keys` as used now.

@@ -140,7 +140,7 @@ fn analyze_single_file(path: &Path, root: &Path) -> Option<GodAnalysis> {
     let language = ProgrammingLanguage::from_path(path)?;
     let parsed = String::from_utf8(bytes)
         .ok()
-        .and_then(|text| SourceFile::from_identity(path.to_path_buf(), path, None, text).ok())
+        .and_then(|text| SourceFile::from_identity(path.to_path_buf(), path, None, text, crate::file::extract::live_cargo_manifest).ok())
         .map(SourceFile::parse);
 
     let (effective_sloc, parsed_data) = match parsed {

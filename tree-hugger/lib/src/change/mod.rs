@@ -6,7 +6,7 @@ mod compare;
 
 pub use facts::{Atom, ComparisonFacts, DeclarationFacts, FileFacts, Fingerprint};
 pub use compare::{
-    CachePolicy, ChangeFileError, ChangeKind, ChangeReport, ChangeRequest, ChangeSide, ChangeSideKind, FileComparison,
+    CachePolicy, CapturedSides, ChangeFileError, ChangeKind, ChangeReport, ChangeRequest, ChangeSide, ChangeSideKind, FileComparison,
     FileLevelChange, SymbolChange, compare_changes,
 };
 pub use matching::ChangeClass;

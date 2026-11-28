@@ -19,7 +19,7 @@ const APP_TS: &str = "\
 class A { run() { return 1; } }
 class B { run() { return 2; } }
 export function parse(): number { return 0; }
-function go(x: A) { x.run(); parse(); parse(); }
+function go(x, y) { x.run(); parse(); parse(); }
 const f = () => parse();
 const handler = parse;
 parse();
@@ -65,6 +65,15 @@ fn refs_json(scratch: &Scratch, args: &[&str]) -> Value {
     json_of(&scratch.stdout(&full))
 }
 
+/// Whether a text report lists the row `listed` (`Call f 3:8`): alone, with
+/// a file-local explanation (`— NameOnly…`), or with the package target a
+/// resolver proves (`→ a.cpp#f`).
+fn lists_row(text: &str, listed: &str) -> bool {
+    text.lines().any(|line| {
+        line.trim_end().ends_with(listed) || line.contains(&format!("{listed} —")) || line.contains(&format!("{listed} →"))
+    })
+}
+
 /// The listed rows of the declaration's file (always the first in `files`)
 /// as `(kind, written target, line:column, confidence)`.
 fn rows(json: &Value, key: &str) -> Vec<(String, String, String, String)> {
@@ -86,6 +95,23 @@ fn rows(json: &Value, key: &str) -> Vec<(String, String, String, String)> {
             )
         })
         .collect()
+}
+
+/// The declaration's file's suggestions and its resolved rows (with
+/// `Resolved` in place of a confidence) in source order, shaped as [`rows`].
+fn suggested_or_resolved(json: &Value) -> Vec<(String, String, String, String)> {
+    let mut listed = rows(json, "name_only_suggestions");
+    listed.extend(json["files"][0]["resolved"].as_array().expect("resolved").iter().map(|resolved| {
+        let at = &resolved["span"]["start"];
+        let written = resolved["written"].as_str().expect("written");
+        row(resolved["kind"].as_str().expect("kind"), written, &format!("{}:{}", at["line"], at["column"]), "Resolved")
+    }));
+    let position = |at: &str| -> (u64, u64) {
+        let (line, column) = at.split_once(':').expect("line:column");
+        (line.parse().expect("line"), column.parse().expect("column"))
+    };
+    listed.sort_by_key(|row| position(&row.2));
+    listed
 }
 
 fn row(kind: &str, written: &str, at: &str, confidence: &str) -> (String, String, String, String) {
@@ -462,7 +488,7 @@ fn a_cross_file_call_is_listed_only_when_its_import_proves_it() {
     assert_eq!(json["coverage"]["files_searched"], 4, "every source of the package: {json}");
 
     let callers = scratch.stdout(&["refs", "parse", "--callers"]);
-    assert!(callers.contains("Resolved (proven from other files of the package)"), "{callers}");
+    assert!(callers.contains("Resolved (proven by package resolution)"), "{callers}");
     assert!(callers.contains("other.ts#main"), "{callers}");
     assert!(!callers.contains("stray.ts"), "{callers}");
 }
@@ -534,21 +560,116 @@ fn callees_carry_the_package_declaration_they_resolve_to() {
     assert!(text.contains("Call std::cmp::max 4:26 — Unresolved (no binding"), "no target, the explanation stays: {text}");
 }
 
-/// A language without a package resolver searches no other file: the
-/// report names the scope and says why, and a same-named call in another
-/// Go file is not listed.
+/// A call through a local destructured from a literal `require` carries
+/// the CommonJS export it resolves to.
 #[test]
-fn a_language_without_a_resolver_searches_no_other_file() {
+fn callees_resolve_a_required_member_alias() {
+    let scratch = Scratch::new(&[
+        ("package.json", "{\"name\": \"calc\"}\n"),
+        ("api.js", "function read() {\n  return 1;\n}\n\nmodule.exports = { read };\n"),
+        ("use.js", "const { read: parse } = require(\"./api\");\n\nfunction run() {\n  return parse();\n}\n"),
+    ]);
+    let json = refs_json(&scratch, &["run", "use.js", "--callees"]);
+    let rows = json["files"][0]["occurrences"].as_array().expect("occurrences");
+    let parse = rows.iter().find(|row| row["target"]["name"] == "parse").unwrap_or_else(|| panic!("no parse row: {json}"));
+    assert_eq!(parse["resolved_target"]["qualified_name"], "api.js#read", "{json}");
+    assert_eq!(parse["resolved_target"]["route"][0]["kind"], "import");
+}
+
+/// A type annotation on the declarator leaves the outgoing call resolved;
+/// a renamed local with a default carries no package target.
+#[test]
+fn callees_resolve_an_annotated_required_member_alias_only() {
+    let scratch = Scratch::new(&[
+        ("package.json", "{\"name\": \"calc\"}\n"),
+        ("api.js", "function read() {\n  return 1;\n}\n\nmodule.exports = { read };\n"),
+        ("typed.ts", "const { read: parse }: { read: () => number } = require(\"./api\");\n\nfunction run() {\n  return parse();\n}\n"),
+        ("fallback.ts", "const { read: parse = () => 0 } = require(\"./api\");\n\nfunction run() {\n  return parse();\n}\n"),
+    ]);
+    for (file, expected) in [("typed.ts", Some("api.js#read")), ("fallback.ts", None)] {
+        let json = refs_json(&scratch, &["run", file, "--callees"]);
+        let rows = json["files"][0]["occurrences"].as_array().expect("occurrences");
+        let parse = rows.iter().find(|row| row["target"]["name"] == "parse").unwrap_or_else(|| panic!("no parse row: {json}"));
+        assert_eq!(parse["resolved_target"]["qualified_name"].as_str(), expected, "{file}: {json}");
+    }
+}
+
+/// An unreadable source of the language might declare a competing
+/// `helper`, so the imported call carries no package target beside it.
+#[test]
+fn callees_carry_no_cross_file_target_beside_an_unreadable_source() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        ("src/lib.rs", "pub mod a;\npub mod b;\n"),
+        ("src/a.rs", "pub fn helper() -> u8 {\n    1\n}\n"),
+        ("src/b.rs", "use crate::a::helper;\n\npub fn run() -> u8 {\n    helper()\n}\n"),
+    ]);
+    std::fs::write(scratch.repo.path().join("src/c.rs"), b"\xff\xfe not utf-8").expect("write bad file");
+    let output = scratch.hug(&["--json", "refs", "run", "--callees"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr_of(&output));
+    let json = json_of(&String::from_utf8(output.stdout).expect("utf-8 stdout"));
+    let rows = json["files"][0]["occurrences"].as_array().expect("occurrences");
+    let helper = rows.iter().find(|row| row["target"]["name"] == "helper").unwrap_or_else(|| panic!("no helper row: {json}"));
+    assert!(helper["resolved_target"].is_null(), "{json}");
+    assert_eq!(json["errors"][0]["file"], "src/c.rs", "{json}");
+}
+
+/// A forwarder whose appended competing re-export parsed only with
+/// recovery proves nothing it forwards: no incoming row (default or
+/// `--callers`) and no outgoing `resolved_target` pass through it, and each
+/// direction lists it as a limited file.
+#[test]
+fn a_recovered_forwarder_proves_no_route_in_either_direction() {
+    let scratch = Scratch::new(&[
+        ("package.json", "{\"name\": \"calc\"}\n"),
+        ("src/api.ts", "export function gone() {\n  return 1;\n}\n"),
+        ("src/entry.ts", "export { gone } from './api';\nexport { gone } from\n"),
+        ("src/use.ts", "import { gone } from './entry';\n\nexport function run() {\n  return gone();\n}\n"),
+    ]);
+    let incoming = refs_json(&scratch, &["gone", "src/api.ts"]);
+    let listed: Vec<&str> = incoming["files"].as_array().expect("files").iter().map(|file| file["file"].as_str().expect("file")).collect();
+    assert_eq!(listed, ["src/api.ts"], "no proven row in use.ts: {incoming}");
+    assert_eq!(incoming["coverage"]["limited_files"][0]["file"], "src/entry.ts", "{incoming}");
+
+    let callers = scratch.stdout(&["refs", "gone", "src/api.ts", "--callers"]);
+    assert!(!callers.contains("src/use.ts#run"), "{callers}");
+
+    let outgoing = refs_json(&scratch, &["run", "src/use.ts", "--callees"]);
+    let rows = outgoing["files"][0]["occurrences"].as_array().expect("occurrences");
+    let gone = rows.iter().find(|row| row["target"]["name"] == "gone").unwrap_or_else(|| panic!("no gone row: {outgoing}"));
+    assert!(gone["resolved_target"].is_null(), "{outgoing}");
+    assert_eq!(outgoing["coverage"]["limited_files"][0]["file"], "src/entry.ts", "{outgoing}");
+}
+
+/// A second-pass language searches the package's other files: without a
+/// `go.mod` a Go call in the same directory is proven, and so is a C call
+/// through a quoted include; a same-named call the language cannot prove is
+/// not listed.
+#[test]
+fn second_pass_languages_prove_uses_in_other_files() {
     let scratch = Scratch::new(&[
         ("a.go", "package main\n\nfunc helper() int { return 1 }\n\nfunc main() { helper() }\n"),
         ("b.go", "package main\n\nfunc other() int { return helper() }\n"),
+        ("sub/c.go", "package sub\n\nfunc far() int { return helper() }\n"),
+        ("util.h", "static inline int twice(int x) { return x + x; }\n"),
+        ("main.c", "#include \"util.h\"\n\nint run(void) { return twice(2); }\n"),
+        ("stray.c", "int stray(void) { return twice(3); }\n"),
     ]);
     let json = refs_json(&scratch, &["helper"]);
     let files: Vec<&str> = json["files"].as_array().expect("files").iter().map(|file| file["file"].as_str().expect("file")).collect();
-    assert_eq!(files, vec!["a.go"], "{json}");
-    assert_eq!(json["coverage"]["files_searched"], 0, "{json}");
-    assert_eq!(json["coverage"]["limits"], serde_json::json!(["cross_file_resolver_unavailable"]), "{json}");
+    assert_eq!(files, vec!["a.go", "b.go"], "another directory proves nothing without go.mod: {json}");
+    assert_eq!(json["files"][1]["resolved"][0]["owner"]["qualified_name"], "b.go#main.other", "{json}");
+    assert_eq!(json["coverage"]["limits"], serde_json::json!([]), "{json}");
     assert_eq!(json["scope"]["kind"], "directory", "{json}");
+
+    let json = refs_json(&scratch, &["twice"]);
+    let files: Vec<&str> = json["files"].as_array().expect("files").iter().map(|file| file["file"].as_str().expect("file")).collect();
+    assert_eq!(files, vec!["util.h", "main.c"], "stray.c includes nothing: {json}");
+    assert_eq!(json["files"][1]["resolved"][0]["route"][0]["kind"], "import", "{json}");
+    let callers = scratch.stdout(&["refs", "twice", "--callers"]);
+    assert!(callers.contains("Resolved (proven by package resolution)"), "{callers}");
+    assert!(callers.contains("main.c#run"), "{callers}");
+    assert!(!callers.contains("stray.c"), "{callers}");
 }
 
 /// The envelope carries its own report version (2) and ends with
@@ -558,7 +679,7 @@ fn the_json_envelope_is_versioned_and_ends_with_errors() {
     let scratch = scratch();
     let stdout = scratch.stdout(&["--json", "refs", "parse", "app.ts"]);
     assert!(
-        stdout.starts_with(r#"{"report_schema_version":2,"schema_version":{"major":5,"minor":2},"root_dir":"#),
+        stdout.starts_with(r#"{"report_schema_version":2,"schema_version":{"major":5,"minor":3},"root_dir":"#),
         "{}",
         &stdout[..120.min(stdout.len())]
     );
@@ -886,8 +1007,8 @@ fn parameter_defaults_call_the_outer_declaration_not_a_body_var() {
 }
 
 /// A call through transparent wrappers is a call in every report direction:
-/// established in a resolved language, a name-only suggestion in a limited
-/// one. A wrapped name passed as an argument stays a usage.
+/// established where file-local lookup binds it, and else a resolved row
+/// when the package resolver proves it (Python, shell). A wrapped name passed as an argument stays a usage.
 #[test]
 fn wrapped_and_command_calls_are_listed_as_calls() {
     let scratch = Scratch::new(&[
@@ -916,14 +1037,15 @@ fn wrapped_and_command_calls_are_listed_as_calls() {
     let python = refs_json(&scratch, &["f", "--callers", "wrapped.py"]);
     assert!(rows(&python, "occurrences").is_empty(), "{python}");
     assert_eq!(
-        rows(&python, "name_only_suggestions"),
-        vec![row("Call", "f", "2:6", "NameOnly"), row("Call", "f", "6:7", "NameOnly")]
+        suggested_or_resolved(&python),
+        vec![row("Call", "f", "2:6", "Resolved"), row("Call", "f", "6:7", "Resolved")],
+        "{python}"
     );
 
     let shell = refs_json(&scratch, &["f", "--callers", "tool.sh"]);
     assert_eq!(
-        rows(&shell, "name_only_suggestions"),
-        vec![row("Call", "f", "2:7", "NameOnly"), row("Call", "f", "6:3", "NameOnly")],
+        suggested_or_resolved(&shell),
+        vec![row("Call", "f", "2:7", "Resolved"), row("Call", "f", "6:3", "Resolved")],
         "`echo f` passes `f` as a word: {shell}"
     );
     let callees = refs_json(&scratch, &["g", "--callees", "tool.sh"]);
@@ -976,7 +1098,8 @@ fn instantiation_expression_calls_are_listed_as_calls() {
 
     let member = refs_json(&scratch, &["generic.ts#W.m", "generic.ts"]);
     assert!(rows(&member, "occurrences").is_empty(), "{member}");
-    assert_eq!(rows(&member, "name_only_suggestions"), vec![row("Call", "obj.m", "11:8", "NameOnly")]);
+    // `obj`'s written type proves the instantiated method call.
+    assert_eq!(suggested_or_resolved(&member), vec![row("Call", "obj.m", "11:8", "Resolved")], "{member}");
 }
 
 /// Calling a Rust value (`Self::C()` with `const C: fn() = Self::f`) is
@@ -1221,10 +1344,7 @@ fn callees_and_callers_show_the_full_written_target() {
         for (kind, written, at, _) in rows_expected {
             let listed = format!("{kind} {written} {at}");
             assert!(
-                text.lines().any(|line| {
-                    let line = line.trim_end();
-                    line.ends_with(&listed) || line.contains(&format!("{listed} —"))
-                }),
+                lists_row(&text, &listed),
                 "{file} {name}: `{listed}` in {text}"
             );
         }
@@ -1278,7 +1398,9 @@ fn invocation_kinds_decide_callees_callers_and_the_default_report() {
         ("calls.pl", "sub g {\n    $cb->();\n    &$cb();\n    $cb->m();\n}\n"),
     ]);
     type Row = (String, String, String, String);
-    // `(file, selector, direction, key, rows)`.
+    // `(file, selector, direction, key, rows)`; for incoming rows `key` is
+    // `name_only_suggestions` and a `Resolved` row is one a package
+    // resolver proves (PHP's global function `f`).
     let expected: Vec<(&str, &str, &str, &str, Vec<Row>)> = vec![
         (
             "rooted.rs",
@@ -1345,7 +1467,7 @@ fn invocation_kinds_decide_callees_callers_and_the_default_report() {
             "f",
             "--callers",
             "name_only_suggestions",
-            vec![row("Call", "f", "11:5", "NameOnly")],
+            vec![row("Call", "f", "11:5", "Resolved")],
         ),
         (
             "calls.php",
@@ -1353,9 +1475,9 @@ fn invocation_kinds_decide_callees_callers_and_the_default_report() {
             "--all",
             "name_only_suggestions",
             vec![
-                row("Usage", "f", "4:5", "NameOnly"),
-                row("Usage", "f", "5:13", "NameOnly"),
-                row("Call", "f", "11:5", "NameOnly"),
+                row("Usage", "f", "4:5", "Resolved"),
+                row("Usage", "f", "5:13", "Resolved"),
+                row("Call", "f", "11:5", "Resolved"),
             ],
         ),
         (
@@ -1376,20 +1498,21 @@ fn invocation_kinds_decide_callees_callers_and_the_default_report() {
             args.push(direction);
         }
         args.push(file);
+        let listed = |json: &Value| if *key == "occurrences" { rows(json, key) } else { suggested_or_resolved(json) };
         let cold = json_of(&scratch.stdout(&args));
-        assert_eq!(&rows(&cold, key), rows_expected, "{file} {name} {direction} cold: {cold}");
+        assert_eq!(&listed(&cold), rows_expected, "{file} {name} {direction} cold: {cold}");
         let warm = scratch.hug(&args);
         let stderr = stderr_of(&warm);
         assert!(stderr.contains("cache: 1 hits, 0 partial hits, 0 misses; parsed 0 files"), "{file}: {stderr}");
         let warm = json_of(&stdout_of(warm, &args));
-        assert_eq!(&rows(&warm, key), rows_expected, "{file} {name} {direction} warm: {warm}");
+        assert_eq!(&listed(&warm), rows_expected, "{file} {name} {direction} warm: {warm}");
 
         let text_args: Vec<&str> = args.iter().copied().filter(|arg| !matches!(*arg, "--verbose" | "--json")).collect();
         let text = scratch.stdout(&text_args);
         for (kind, written, at, _) in rows_expected {
             let listed = format!("{kind} {written} {at}");
             assert!(
-                text.lines().any(|line| line.trim_end().ends_with(&listed) || line.contains(&format!("{listed} —"))),
+                lists_row(&text, &listed),
                 "{file} {name} {direction}: `{listed}` in {text}"
             );
         }
@@ -1400,6 +1523,8 @@ fn invocation_kinds_decide_callees_callers_and_the_default_report() {
             }
         }
     }
+    let text = scratch.stdout(&["refs", "g", "--callees", "rooted.cpp"]);
+    assert!(text.contains("Call ::f 3:8 → rooted.cpp#f\n"), "the C++ resolver proves a rooted path: {text}");
 }
 
 /// Swift force-unwrapped and C# null-forgiving invocations (`R6-F1`) at
@@ -1421,7 +1546,9 @@ fn null_assertion_invocations_are_callees_and_callers() {
         ),
     ]);
     type Row = (String, String, String, String);
-    // `(file, selector resolved to an ID, direction, key, rows)`.
+    // `(file, selector resolved to an ID, direction, key, rows)`; for
+    // incoming rows `key` is `name_only_suggestions` and a `Resolved` row is
+    // one the package resolver proves (`obj.F` read through the typed `obj`).
     let expected: Vec<(&str, &str, &str, &str, Vec<Row>)> = vec![
         (
             "unwrap.swift",
@@ -1493,7 +1620,7 @@ fn null_assertion_invocations_are_callees_and_callers() {
                 row("Call", "obj.F", "6:15", "NameOnly"),
                 row("Call", "obj?.F", "7:14", "NameOnly"),
                 row("Call", "obj.F", "8:13", "NameOnly"),
-                row("Usage", "obj.F", "9:21", "NameOnly"),
+                row("Usage", "obj.F", "9:21", "Resolved"),
             ],
         ),
     ];
@@ -1510,7 +1637,8 @@ fn null_assertion_invocations_are_callees_and_callers() {
         let cold = scratch.hug(&args);
         assert!(stderr_of(&cold).contains("0 hits, 0 partial hits, 1 misses; parsed 1 files"), "{file}: {}", stderr_of(&cold));
         let cold = json_of(&stdout_of(cold, &args));
-        assert_eq!(&rows(&cold, key), rows_expected, "{file} {selector} {direction} cold: {cold}");
+        let listed = if *key == "occurrences" { rows(&cold, key) } else { suggested_or_resolved(&cold) };
+        assert_eq!(&listed, rows_expected, "{file} {selector} {direction} cold: {cold}");
         let other = if *key == "occurrences" { "name_only_suggestions" } else { "occurrences" };
         assert!(rows(&cold, other).is_empty(), "{file} {selector} {direction}: {cold}");
         let warm = scratch.hug(&args);
@@ -1524,7 +1652,7 @@ fn null_assertion_invocations_are_callees_and_callers() {
         for (kind, written, at, _) in rows_expected {
             let listed = format!("{kind} {written} {at}");
             assert!(
-                text.lines().any(|line| line.trim_end().ends_with(&listed) || line.contains(&format!("{listed} —"))),
+                lists_row(&text, &listed),
                 "{file} {selector} {direction}: `{listed}` in {text}"
             );
         }
@@ -1534,7 +1662,8 @@ fn null_assertion_invocations_are_callees_and_callers() {
 /// Construction and implicit-member invocations (`R5-F1`): Java and Scala
 /// generic construction, Swift specialized construction and implicit
 /// members, C++ template allocation and braced construction are callees of
-/// their owner and calls among the constructed type's suggestions; type
+/// their owner and calls among the constructed type's incoming rows
+/// (resolved where its package resolver proves them, else suggestions); type
 /// arguments, qualifiers, receivers, arguments, annotations, an implicit
 /// member value and array creation are never call rows. Cold and warm
 /// JSON, and text.
@@ -1577,24 +1706,14 @@ fn constructed_types_and_implicit_members_are_callees_and_callers() {
             "construct.java#C",
             "--callers",
             "name_only_suggestions",
-            vec![
-                row("Call", "C", "4:13", "NameOnly"),
-                row("Call", "a.b.C", "5:17", "NameOnly"),
-                row("Call", "outer.new C", "6:19", "NameOnly"),
-            ],
+            vec![row("Call", "a.b.C", "5:17", "NameOnly"), row("Call", "outer.new C", "6:19", "NameOnly")],
         ),
         (
             "construct.java",
             "construct.java#C",
             "--all",
             "name_only_suggestions",
-            vec![
-                row("Call", "C", "4:13", "NameOnly"),
-                row("Call", "a.b.C", "5:17", "NameOnly"),
-                row("Call", "outer.new C", "6:19", "NameOnly"),
-                row("Usage", "C", "7:9", "NameOnly"),
-                row("Usage", "C", "8:24", "NameOnly"),
-            ],
+            vec![row("Call", "a.b.C", "5:17", "NameOnly"), row("Call", "outer.new C", "6:19", "NameOnly")],
         ),
         (
             "construct.scala",
@@ -1612,12 +1731,7 @@ fn constructed_types_and_implicit_members_are_callees_and_callers() {
             "construct.scala#C",
             "--all",
             "name_only_suggestions",
-            vec![
-                row("Call", "C", "4:9", "NameOnly"),
-                row("Call", "a.b.C", "5:13", "NameOnly"),
-                row("Call", "C", "6:9", "NameOnly"),
-                row("Usage", "C", "7:12", "NameOnly"),
-            ],
+            vec![row("Call", "a.b.C", "5:13", "NameOnly")],
         ),
         (
             "construct.swift",
@@ -1655,7 +1769,7 @@ fn constructed_types_and_implicit_members_are_callees_and_callers() {
             "construct.cpp#Plain",
             "--all",
             "name_only_suggestions",
-            vec![row("Call", "Plain", "6:5", "NameOnly"), row("Usage", "Plain", "9:9", "NameOnly")],
+            vec![],
         ),
     ];
     for (file, name, direction, key, rows_expected) in &expected {
@@ -1677,10 +1791,30 @@ fn constructed_types_and_implicit_members_are_callees_and_callers() {
         for (kind, written, at, _) in rows_expected {
             let listed = format!("{kind} {written} {at}");
             assert!(
-                text.lines().any(|line| line.trim_end().ends_with(&listed) || line.contains(&format!("{listed} —"))),
+                lists_row(&text, &listed),
                 "{file} {name} {direction}: `{listed}` in {text}"
             );
         }
+    }
+    let text = scratch.stdout(&["refs", "construct.java#G.g", "--callees", "construct.java"]);
+    assert!(text.contains("Call C 4:13 → construct.java#C\n"), "the Java resolver proves the constructed class: {text}");
+
+    // The constructions and type uses a resolver proves in the type's own
+    // file are its resolved rows, in place of their suggestions; a written
+    // qualifier (`a.b.C`, `outer.new C`) is not proven and stays one.
+    for (file, name, direction, proven) in [
+        ("construct.java", "construct.java#C", "--callers", &["4:13"][..]),
+        ("construct.java", "construct.java#C", "--all", &["4:13", "7:9", "8:24"]),
+        ("construct.scala", "construct.scala#C", "--all", &["4:9", "6:9", "7:12"]),
+        ("construct.cpp", "construct.cpp#Plain", "--all", &["6:5", "9:9"]),
+    ] {
+        let mut args = vec![name];
+        if direction != "--all" {
+            args.push(direction);
+        }
+        args.push(file);
+        let report = refs_json(&scratch, &args);
+        assert_eq!(own_spans(&report, "resolved"), proven, "{file} {name} {direction}: {report}");
     }
 }
 
@@ -1733,7 +1867,7 @@ fn receiver_qualified_constructions_report_their_written_target() {
         for (kind, written, at, _) in rows_expected {
             let listed = format!("{kind} {written} {at}");
             assert!(
-                text.lines().any(|line| line.trim_end().ends_with(&listed) || line.contains(&format!("{listed} —"))),
+                lists_row(&text, &listed),
                 "{name} {direction}: `{listed}` in {text}"
             );
         }
@@ -1742,42 +1876,28 @@ fn receiver_qualified_constructions_report_their_written_target() {
 
 /// A parameter's default value and type are references, never parameters:
 /// selecting the real `external` or `W` is unambiguous, their reads are
-/// listed as suggestions against them alone, the parameter lists name only
-/// the real parameters, and two real declarations are still ambiguous.
+/// listed against them alone (resolved rows, proven by the package
+/// resolver), the parameter lists name only the real parameters, and two
+/// real declarations are still ambiguous.
 #[test]
 fn parameter_defaults_and_types_are_references_not_declarations() {
     let scratch = Scratch::new(&[
         ("defaults.py", "def external(): pass\ndef g(x=external, y=external()): pass\n"),
         ("types.cs", "class W {}\nclass G { void g(W obj) {} }\n"),
     ]);
-    let candidate_names = |json: &Value| -> Vec<Vec<String>> {
-        json["files"][0]["name_only_suggestions"]
-            .as_array()
-            .expect("suggestions")
-            .iter()
-            .map(|row| {
-                row["candidates"]
-                    .as_array()
-                    .expect("candidates")
-                    .iter()
-                    .map(|candidate| candidate["qualified_name"].as_str().expect("candidate").to_string())
-                    .collect()
-            })
-            .collect()
-    };
-
     let external = refs_json(&scratch, &["external", "--no-cache"]);
     assert_eq!(external["declaration"]["kind"], "Function", "{external}");
+    // File-local lookup leaves the defaults name-only; the Python resolver
+    // proves the module's function.
     assert_eq!(
-        rows(&external, "name_only_suggestions"),
-        vec![row("Usage", "external", "2:9", "NameOnly"), row("Call", "external", "2:21", "NameOnly")]
+        suggested_or_resolved(&external),
+        vec![row("Usage", "external", "2:9", "Resolved"), row("Call", "external", "2:21", "Resolved")],
+        "{external}"
     );
-    assert_eq!(candidate_names(&external), vec![vec!["defaults.py#external"]; 2]);
 
     let w = refs_json(&scratch, &["W", "--no-cache"]);
     assert_eq!(w["declaration"]["kind"], "Class", "{w}");
-    assert_eq!(rows(&w, "name_only_suggestions"), vec![row("Usage", "W", "2:18", "NameOnly")]);
-    assert_eq!(candidate_names(&w), vec![vec!["types.cs#W"]]);
+    assert_eq!(suggested_or_resolved(&w), vec![row("Usage", "W", "2:18", "Resolved")], "{w}");
 
     let json = json_of(&scratch.stdout(&["--json", "symbols", "--all-scopes", "--no-cache"]));
     let mut parameters: Vec<(String, String)> = json["files"]
@@ -1810,7 +1930,7 @@ fn parameter_defaults_and_types_are_references_not_declarations() {
     assert_eq!(output.status.code(), Some(1), "two real declarations stay ambiguous");
     assert!(stderr_of(&output).contains("`external` names 2 declarations"), "{}", stderr_of(&output));
     let narrowed = refs_json(&scratch, &["external", "defaults.py", "--no-cache"]);
-    assert_eq!(rows(&narrowed, "name_only_suggestions"), vec![row("Usage", "external", "2:9", "NameOnly")]);
+    assert_eq!(suggested_or_resolved(&narrowed), vec![row("Usage", "external", "2:9", "Resolved")], "{narrowed}");
 }
 
 /// A generic parameter's declaration token is no reference to a same-named
@@ -1933,7 +2053,8 @@ fn check_contextual_syntax_marker(key: &str) {
         ("labels.swift", "func g() {\n    let x = 1\n    _ = f(x: x)\n}\n"),
         ("attributes.swift", "@objc func h() {}\nfunc g() {\n    let objc = 1\n    use(objc)\n}\n"),
     ]);
-    // `(file, name, the suggestions, the marker positions never listed)`.
+    // `(file, name, the suggestions and resolved rows, the marker positions
+    // never listed)`.
     let expected = [
         ("attributes.lua", "const", vec![row("Usage", "const", "2:19", "NameOnly")], vec!["2:10"]),
         ("attributes.lua", "close", vec![row("Usage", "close", "3:19", "NameOnly")], vec!["3:10"]),
@@ -1949,7 +2070,7 @@ fn check_contextual_syntax_marker(key: &str) {
         ("EveryPrecedence.swift", "assignment", vec![row("Usage", "assignment", "17:43", "NameOnly")], vec!["3:5"]),
         ("EveryPrecedence.swift", "higherThan", vec![row("Usage", "higherThan", "17:55", "NameOnly")], vec!["4:5"]),
         ("EveryPrecedence.swift", "lowerThan", vec![row("Usage", "lowerThan", "17:67", "NameOnly")], vec!["5:5"]),
-        ("keywords.py", "x", vec![row("Usage", "x", "2:5", "NameOnly")], vec!["2:3"]),
+        ("keywords.py", "x", vec![row("Usage", "x", "2:5", "Resolved")], vec!["2:3"]),
         ("labels.swift", "x", vec![row("Usage", "x", "3:14", "NameOnly")], vec!["3:11"]),
         ("attributes.swift", "objc", vec![row("Usage", "objc", "4:9", "NameOnly")], vec!["1:2"]),
     ];
@@ -1961,7 +2082,7 @@ fn check_contextual_syntax_marker(key: &str) {
         let cold = scratch.hug(&args);
         assert!(stderr_of(&cold).contains("0 hits, 0 partial hits, 1 misses; parsed 1 files"), "{file}: {}", stderr_of(&cold));
         let cold = json_of(&stdout_of(cold, &args));
-        assert_eq!(&rows(&cold, "name_only_suggestions"), suggestions, "{file} `{name}` cold: {cold}");
+        assert_eq!(&suggested_or_resolved(&cold), suggestions, "{file} `{name}` cold: {cold}");
         assert_eq!(rows(&cold, "occurrences"), Vec::new(), "{file} `{name}`: {cold}");
         let warm = scratch.hug(&args);
         let stderr = stderr_of(&warm);
@@ -1971,23 +2092,25 @@ fn check_contextual_syntax_marker(key: &str) {
 
         let text_args = ["--plain", "refs", "--id", id.as_str(), file];
         let text = scratch.stdout(&text_args);
-        for (kind, written, at, _) in suggestions {
-            let listed = format!("{kind} {written} {at} —");
-            assert!(text.contains(&listed), "{file} `{name}`: `{listed}` in {text}");
+        for (kind, written, at, confidence) in suggestions {
+            let listed = format!("{kind} {written} {at}");
+            let shown = if confidence == "Resolved" { lists_row(&text, &listed) } else { text.contains(&format!("{listed} —")) };
+            assert!(shown, "{file} `{name}`: `{listed}` in {text}");
         }
         for marker in markers {
             assert!(!text.contains(&format!(" {marker} ")), "{file} `{name}`: marker {marker} listed in {text}");
         }
         let callers = refs_json(&scratch, &["--id", id.as_str(), "--callers", file]);
         let expected_calls: Vec<_> = suggestions.iter().filter(|(kind, _, _, _)| *kind == "Call").cloned().collect();
-        assert_eq!(rows(&callers, "name_only_suggestions"), expected_calls, "{file} `{name}` callers: {callers}");
+        assert_eq!(suggested_or_resolved(&callers), expected_calls, "{file} `{name}` callers: {callers}");
         assert_eq!(rows(&callers, "occurrences"), Vec::new(), "{file} `{name}` callers: {callers}");
     }
 }
 
 /// A qualified Java annotation or module service is a read, never an
 /// import (`R7-F3.C6`): the ID-selected default report for the class lists
-/// it as a suggestion with its written path beside the unqualified control,
+/// it as a suggestion with its written path beside the unqualified control
+/// (a resolved row: the Java resolver proves the file's own `A`),
 /// cold and on a verified warm hit, in JSON and text; it is no callee or
 /// caller; and `hug imports` lists only the genuine import's final segment.
 #[test]
@@ -1998,12 +2121,12 @@ fn qualified_java_annotations_and_services_are_suggestions_not_imports() {
         ("operands.java", "module m {\n    requires a.b.C;\n    exports p.q.C to x.y.C, z.w.C;\n    opens r.s.C to t.u.C;\n    uses a.b.c.C;\n    provides a.b.c.C with d.e.f.C, g.h.i.C;\n}\nclass C {}\n"),
         ("K.java", "import a.b.Z;\n@p.q.A class K {}\n"),
     ]);
-    // `(file, name, the suggestions)`.
+    // `(file, name, the suggestions and resolved rows)`.
     let expected = [
         (
             "G.java",
             "A",
-            vec![row("Usage", "p.q.A", "2:6", "NameOnly"), row("Usage", "A", "3:2", "NameOnly"), row("Usage", "p.q.r.A", "4:8", "NameOnly")],
+            vec![row("Usage", "p.q.A", "2:6", "NameOnly"), row("Usage", "A", "3:2", "Resolved"), row("Usage", "p.q.r.A", "4:8", "NameOnly")],
         ),
         (
             "module-info.java",
@@ -2034,7 +2157,7 @@ fn qualified_java_annotations_and_services_are_suggestions_not_imports() {
         let cold = scratch.hug(&args);
         assert!(stderr_of(&cold).contains("0 hits, 0 partial hits, 1 misses; parsed 1 files"), "{file}: {}", stderr_of(&cold));
         let cold = json_of(&stdout_of(cold, &args));
-        assert_eq!(&rows(&cold, "name_only_suggestions"), suggestions, "{file} `{name}` cold: {cold}");
+        assert_eq!(&suggested_or_resolved(&cold), suggestions, "{file} `{name}` cold: {cold}");
         assert_eq!(rows(&cold, "occurrences"), Vec::new(), "{file} `{name}`: {cold}");
         let warm = scratch.hug(&args);
         let stderr = stderr_of(&warm);
@@ -2043,13 +2166,14 @@ fn qualified_java_annotations_and_services_are_suggestions_not_imports() {
         assert_eq!(warm, cold, "{file} `{name}` warm");
 
         let text = scratch.stdout(&["--plain", "refs", "--id", id.as_str(), file]);
-        for (kind, written, at, _) in suggestions {
-            let listed = format!("{kind} {written} {at} —");
-            assert!(text.contains(&listed), "{file} `{name}`: `{listed}` in {text}");
+        for (kind, written, at, confidence) in suggestions {
+            let listed = format!("{kind} {written} {at}");
+            let shown = if confidence == "Resolved" { lists_row(&text, &listed) } else { text.contains(&format!("{listed} —")) };
+            assert!(shown, "{file} `{name}`: `{listed}` in {text}");
         }
         for direction in ["--callers", "--callees"] {
             let calls = refs_json(&scratch, &["--id", id.as_str(), direction, file]);
-            assert_eq!(rows(&calls, "name_only_suggestions"), Vec::new(), "{file} {direction}: {calls}");
+            assert_eq!(suggested_or_resolved(&calls), Vec::new(), "{file} {direction}: {calls}");
             assert_eq!(rows(&calls, "occurrences"), Vec::new(), "{file} {direction}: {calls}");
         }
     }
@@ -2118,30 +2242,30 @@ fn csharp_using_directives_are_listed_by_imports() {
 /// A bare-identifier initializer is a read (`R6-F3.X1`) and a zsh
 /// declaration-builtin operand is a declaration token (`R6-F3.X2`): the
 /// ID-selected report for the Java field `xs` lists its field, local and
-/// inferred-local initializer reads, and the one for the zsh function `x`
-/// lists only the expansion and the call, never `local x`/`export x`, cold
+/// inferred-local initializer reads (left name-only by file-local lookup,
+/// so resolved rows once the Java resolver proves the field), and the one
+/// for the zsh function `x` lists only the expansion (a suggestion) and the
+/// call (resolved by the shell resolver), never `local x`/`export x`, cold
 /// and on a verified warm hit, in JSON and text.
 #[test]
-fn bare_initializers_are_suggestions_and_shell_declaration_operands_are_not() {
+fn bare_initializers_are_reads_and_shell_declaration_operands_are_not() {
     let scratch = Scratch::new(&[
         ("Initializer.java", "class A {\n    int xs = 1; int ys = xs;\n    void g() { int k = xs; var v = xs; }\n}\n"),
         ("declare.zsh", "x() { :; }\nf() { local x; export x; echo $x; x; }\n"),
     ]);
-    // `(file, name, the suggestions, the positions never listed)`.
+    // `(file, name, the suggestions, the resolved rows, the positions never
+    // listed)`.
     let expected = [
+        ("Initializer.java", "xs", vec![], vec!["Usage xs 2:26", "Usage xs 3:24", "Usage xs 3:36"], vec!["2:9"]),
         (
-            "Initializer.java",
-            "xs",
-            vec![
-                row("Usage", "xs", "2:26", "NameOnly"),
-                row("Usage", "xs", "3:24", "NameOnly"),
-                row("Usage", "xs", "3:36", "NameOnly"),
-            ],
-            vec!["2:9"],
+            "declare.zsh",
+            "x",
+            vec![row("Usage", "x", "2:32", "NameOnly")],
+            vec!["Call x 2:35"],
+            vec!["2:13", "2:23"],
         ),
-        ("declare.zsh", "x", vec![row("Usage", "x", "2:32", "NameOnly"), row("Call", "x", "2:35", "NameOnly")], vec!["2:13", "2:23"]),
     ];
-    for (file, name, suggestions, absent) in &expected {
+    for (file, name, suggestions, proven, absent) in &expected {
         let id = declaration_id(&refs_json(&scratch, &[name, file, "--no-cache"]));
         let args = ["--verbose", "--json", "refs", "--id", id.as_str(), file];
         crate::clear_cache(&scratch);
@@ -2150,6 +2274,16 @@ fn bare_initializers_are_suggestions_and_shell_declaration_operands_are_not() {
         let cold = json_of(&stdout_of(cold, &args));
         assert_eq!(&rows(&cold, "name_only_suggestions"), suggestions, "{file} `{name}` cold: {cold}");
         assert_eq!(rows(&cold, "occurrences"), Vec::new(), "{file} `{name}`: {cold}");
+        let resolved: Vec<String> = cold["files"][0]["resolved"]
+            .as_array()
+            .expect("resolved")
+            .iter()
+            .map(|row| {
+                let at = &row["span"]["start"];
+                format!("{} {} {}:{}", row["kind"].as_str().expect("kind"), row["written"].as_str().expect("written"), at["line"], at["column"])
+            })
+            .collect();
+        assert_eq!(&resolved, proven, "{file} `{name}` cold: {cold}");
         let warm = scratch.hug(&args);
         let stderr = stderr_of(&warm);
         assert!(stderr.contains("cache: 1 hits, 0 partial hits, 0 misses; parsed 0 files"), "{file}: {stderr}");
@@ -2161,6 +2295,9 @@ fn bare_initializers_are_suggestions_and_shell_declaration_operands_are_not() {
         for (kind, written, at, _) in suggestions {
             let listed = format!("{kind} {written} {at} —");
             assert!(text.contains(&listed), "{file} `{name}`: `{listed}` in {text}");
+        }
+        for listed in proven {
+            assert!(lists_row(&text, listed), "{file} `{name}`: `{listed}` in {text}");
         }
         for position in absent {
             assert!(!text.contains(&format!(" {position} ")), "{file} `{name}`: {position} listed in {text}");
@@ -2448,8 +2585,8 @@ type CommentedImport<T> = (T, Option<T>, Option<T>, Option<T>, T);
 /// TS entity alias's original `N.S` and the Scala imports a comment sits
 /// beside; `--json-full` keeps `S`'s dependency `N.S` and its `Unknown`
 /// recursion; the ID-selected Scala reports list only the genuine body
-/// call as a suggestion, never the imported token, in JSON and text, and
-/// both call directions keep their calls.
+/// call, resolved by the Scala resolver, never the imported token, in JSON
+/// and text, and both call directions keep their calls.
 #[test]
 fn commented_imports_keep_their_bindings_in_every_report() {
     let files = [
@@ -2511,8 +2648,19 @@ fn commented_imports_keep_their_bindings_in_every_report() {
         assert_eq!(callees["files"][0]["occurrences"][0]["absent_id"], "import", "{pass}");
         assert_eq!(callees["declaration"]["relations"]["dependencies"], dependency, "{pass}");
 
-        // `(file, method, its genuine body call)`.
+        // `(file, method, its genuine body call)`. File-local lookup leaves
+        // the call name-only beside the import; the Scala resolver proves it
+        // calls the enclosing object's member, so it is a resolved row.
         for (file, method, call) in [("wild.scala", "b", "2:35"), ("comma.scala", "C", "2:35")] {
+            let resolved = [format!("{method} {call}")];
+            let resolved_of = |report: &Value| -> Vec<String> {
+                report["files"][0]["resolved"]
+                    .as_array()
+                    .expect("resolved")
+                    .iter()
+                    .map(|row| format!("{} {}:{}", row["written"].as_str().expect("written"), row["span"]["start"]["line"], row["span"]["start"]["column"]))
+                    .collect()
+            };
             let id = declaration_id(&refs_json(&scratch, &[method, file]));
             let args = ["--verbose", "--json", "refs", "--id", id.as_str(), file];
             if pass == "cold" {
@@ -2523,14 +2671,18 @@ fn commented_imports_keep_their_bindings_in_every_report() {
             let counts = if pass == "cold" { "0 hits, 0 partial hits, 1 misses; parsed 1 files" } else { "1 hits, 0 partial hits, 0 misses; parsed 0 files" };
             assert!(stderr.contains(counts), "{pass} {file}: {stderr}");
             let report = json_of(&stdout_of(output, &args));
-            assert_eq!(rows(&report, "name_only_suggestions"), [row("Call", method, call, "NameOnly")], "{pass} {file}: {report}");
+            assert_eq!(rows(&report, "name_only_suggestions"), [], "{pass} {file}: {report}");
+            assert_eq!(resolved_of(&report), resolved, "{pass} {file}: {report}");
             assert_eq!(rows(&report, "occurrences"), Vec::new(), "{pass} {file}: {report}");
             let callers = refs_json(&scratch, &["--id", id.as_str(), "--callers", file]);
-            assert_eq!(rows(&callers, "name_only_suggestions"), [row("Call", method, call, "NameOnly")], "{pass} {file}: {callers}");
+            assert_eq!(rows(&callers, "name_only_suggestions"), [], "{pass} {file}: {callers}");
+            assert_eq!(resolved_of(&callers), resolved, "{pass} {file}: {callers}");
             let callees = refs_json(&scratch, &["--id", id.as_str(), "--callees", file]);
             assert_eq!(rows(&callees, "occurrences"), Vec::new(), "{pass} {file}: {callees}");
             let text = scratch.stdout(&["--plain", "refs", "--id", id.as_str(), file]);
-            assert!(text.contains(&format!("Call {method} {call} —")), "{pass} {file}: {text}");
+            let listed = format!("Call {method} {call}");
+            assert!(lists_row(&text, &listed), "{pass} {file}: {text}");
+            assert!(!text.contains("Name-only suggestions"), "{pass} {file}: {text}");
             assert!(!text.contains(" 1:"), "{pass} {file}: no row at the import: {text}");
         }
     }
@@ -2756,13 +2908,36 @@ fn check_semantic_name_reports(selected: &str) {
     }
 }
 
+/// Sources whose `run` calls an imported `D`, then a local binding `D` that
+/// shadows it; one test each.
+const IMPORT_AND_LOCAL_PROVENANCE_ROWS: &[(&str, &str)] = &[
+    ("shadow.ts", "import { G as D } from './types';\nfunction run(xs: (() => void)[]) { D(); for (const D of xs) { D(); } }"),
+    ("shadow.js", "import { G as D } from './types';\nfunction run(xs) { D(); for (const D of xs) { D(); } }"),
+    ("shadow.rs", "use other::G as D;\nfn run(xs: Option<fn()>) { D(); match xs { Some(mut D) => D(), _ => () } }"),
+];
+
+macro_rules! import_and_local_provenance_tests {
+    ($($name:ident => $file:literal),+ $(,)?) => {
+        const IMPORT_AND_LOCAL_PROVENANCE_TESTS: &[&str] = &[$($file),+];
+        $(#[test] fn $name() { check_import_and_local_provenance($file); })+
+    };
+}
+
+import_and_local_provenance_tests! {
+    outgoing_import_and_local_provenance_keeps_cold_warm_reports_distinct_ts => "shadow.ts",
+    outgoing_import_and_local_provenance_keeps_cold_warm_reports_distinct_js => "shadow.js",
+    outgoing_import_and_local_provenance_keeps_cold_warm_reports_distinct_rs => "shadow.rs",
+}
+
 #[test]
-fn outgoing_import_and_local_provenance_keeps_cold_warm_reports_distinct() {
-    for (file, source) in [
-        ("shadow.ts", "import { G as D } from './types';\nfunction run(xs: (() => void)[]) { D(); for (const D of xs) { D(); } }"),
-        ("shadow.js", "import { G as D } from './types';\nfunction run(xs) { D(); for (const D of xs) { D(); } }"),
-        ("shadow.rs", "use other::G as D;\nfn run(xs: Option<fn()>) { D(); match xs { Some(mut D) => D(), _ => () } }"),
-    ] {
+fn outgoing_import_and_local_provenance_tests_cover_every_row() {
+    let rows: Vec<&str> = IMPORT_AND_LOCAL_PROVENANCE_ROWS.iter().map(|(file, _)| *file).collect();
+    assert_eq!(IMPORT_AND_LOCAL_PROVENANCE_TESTS, rows);
+}
+
+fn check_import_and_local_provenance(selected: &str) {
+    for &(file, source) in IMPORT_AND_LOCAL_PROVENANCE_ROWS {
+        if file != selected { continue; }
         let scratch = Scratch::new(&[(file, source)]);
         let id = declaration_id(&refs_json(&scratch, &["run", file]));
         for direction in ["all", "--callers", "--callees"] {
@@ -3010,8 +3185,10 @@ fn check_java_single_segment_import(prefix: &str) {
                 if format == "--json" {
                     let json = json_of(&text); assert!(rows(&json, "occurrences").is_empty());
                     let body_column = "class p { void f() { ".len() + 1;
-                    let expected = if direction.is_none() { vec![row("Usage", "p", &format!("2:{body_column}"), "NameOnly")] } else { vec![] };
-                    assert_eq!(rows(&json, "name_only_suggestions"), expected, "{prefix}: {json}");
+                    // The file's own class outranks the on-demand import, so
+                    // the Java resolver proves the body use.
+                    let expected = if direction.is_none() { vec![row("Usage", "p", &format!("2:{body_column}"), "Resolved")] } else { vec![] };
+                    assert_eq!(suggested_or_resolved(&json), expected, "{prefix}: {json}");
                 } else { assert!(!text.contains("1:"), "import token is not a suggestion: {text}"); }
             }
         }
@@ -3217,4 +3394,817 @@ mod type_only_import_callers_text_has_cold_and_warm_evidence {
             .filter(|row| row.0 == "R9-F2.06" || row.0.starts_with("R9-F2.07"))
             .map(|row| row.0).collect::<Vec<_>>(), LISTED);
     }
+}
+
+/// A Rust field's references, every form in its own file and a read in
+/// another: `Point { x: 1 }`, `p.x`, `p.x = 2`, `Point { x }` (a pattern
+/// and an initializer, whose shorthand also uses a local) and
+/// `Point { x, .. }`.
+const FIELD_LIB_RS: &str = "\
+pub mod other;
+
+pub struct Point {
+    pub x: u8,
+}
+
+pub fn make() -> Point {
+    Point { x: 1 }
+}
+
+pub fn read(p: &Point) -> u8 {
+    p.x
+}
+
+pub fn write(p: &mut Point) {
+    p.x = 2;
+}
+
+pub fn split(p: Point) -> u8 {
+    let Point { x } = p;
+    x
+}
+
+pub fn rest(p: Point) -> u8 {
+    let Point { x, .. } = p;
+    x
+}
+
+pub fn short(x: u8) -> Point {
+    Point { x }
+}
+";
+
+const FIELD_OTHER_RS: &str = "use crate::Point;\n\npub fn far(p: &Point) -> u8 {\n    p.x\n}\n";
+
+fn field_scratch() -> Scratch {
+    Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", FIELD_LIB_RS),
+        ("src/other.rs", FIELD_OTHER_RS),
+    ])
+}
+
+/// `(file, written, line:column, field_access)` of each resolved row.
+fn resolved_rows(json: &Value) -> Vec<(String, String, String, String)> {
+    json["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .flat_map(|file| {
+            file["resolved"].as_array().expect("resolved").iter().map(move |row| {
+                (
+                    file["file"].as_str().expect("file").to_string(),
+                    row["written"].as_str().expect("written").to_string(),
+                    format!("{}:{}", row["span"]["start"]["line"], row["span"]["start"]["column"]),
+                    row["field_access"].as_str().unwrap_or("-").to_string(),
+                )
+            })
+        })
+        .collect()
+}
+
+/// The field's own file lists every form its package resolver proves from
+/// the written type, in place of name-only suggestions, and the proven read
+/// in another file stays; cold, warm and `--no-cache` runs agree.
+#[test]
+fn a_rust_fields_same_file_uses_are_resolved_beside_other_files() {
+    let scratch = field_scratch();
+    let args = ["--json", "refs", "src/lib.rs#Point::x", "src/**"];
+    let cold = json_of(&scratch.stdout(&args));
+    let row = |file: &str, written: &str, at: &str, access: &str| {
+        (file.to_string(), written.to_string(), at.to_string(), access.to_string())
+    };
+    assert_eq!(
+        resolved_rows(&cold),
+        [
+            row("src/lib.rs", "Point { x", "8:13", "Initializer"),
+            row("src/lib.rs", "p.x", "12:7", "Read"),
+            row("src/lib.rs", "p.x", "16:7", "Write"),
+            row("src/lib.rs", "Point { x", "20:17", "Pattern"),
+            row("src/lib.rs", "Point { x", "25:17", "Pattern"),
+            row("src/lib.rs", "Point { x", "30:13", "Initializer"),
+            row("src/other.rs", "p.x", "4:7", "Read"),
+        ],
+        "{cold}"
+    );
+    let own = &cold["files"][0];
+    assert_eq!(own["occurrences"], serde_json::json!([]), "a field is never Scoped: {own}");
+    assert_eq!(own["name_only_suggestions"], serde_json::json!([]), "each proven use leaves the suggestions: {own}");
+    let warm = json_of(&scratch.stdout(&args));
+    let uncached = json_of(&scratch.stdout(&["--json", "refs", "src/lib.rs#Point::x", "--no-cache", "src/**"]));
+    assert_eq!(warm, cold, "warm equals cold");
+    assert_eq!(uncached, cold, "--no-cache equals cold");
+
+    let text = scratch.stdout(&["refs", "src/lib.rs#Point::x", "src/**"]);
+    assert!(text.contains("Resolved (proven by package resolution)\n  src/lib.rs#make 7:1\n    - Usage Point { x 8:13"), "{text}");
+    assert!(text.contains("src/other.rs#far 3:1\n    - Usage p.x 4:7"), "{text}");
+}
+
+/// The shorthand's local stays the local's: `x` in `Point { x }` is a
+/// reference of the parameter `short::x`, never of the field.
+#[test]
+fn a_shorthand_initializer_is_also_a_use_of_its_local() {
+    let scratch = field_scratch();
+    let json = json_of(&scratch.stdout(&["--json", "refs", "src/lib.rs#short::x", "src/**"]));
+    let rows = json["files"][0]["occurrences"].as_array().expect("occurrences");
+    assert_eq!(rows.len(), 1, "{json}");
+    assert_eq!((rows[0]["span"]["start"]["line"].as_u64(), rows[0]["span"]["start"]["column"].as_u64()), (Some(30), Some(13)));
+    assert!(rows[0].get("field_use").is_none(), "the value occurrence: {json}");
+    assert_eq!(rows[0]["confidence"], "Scoped");
+    assert_eq!(resolved_rows(&json), [], "{json}");
+}
+
+/// Field uses are never calls: `--callers` of the field lists none, and
+/// `--callees` of a function using it lists only its calls.
+#[test]
+fn field_uses_are_neither_callers_nor_callees() {
+    let scratch = field_scratch();
+    let callers = json_of(&scratch.stdout(&["--json", "refs", "src/lib.rs#Point::x", "--callers", "src/**"]));
+    assert_eq!(resolved_rows(&callers), [], "{callers}");
+    assert_eq!(callers["files"][0]["name_only_suggestions"], serde_json::json!([]), "{callers}");
+    assert!(scratch.stdout(&["refs", "src/lib.rs#Point::x", "--callers", "src/**"]).contains("(no callers)"));
+    let callees = json_of(&scratch.stdout(&["--json", "refs", "src/lib.rs#write", "--callees", "src/**"]));
+    assert_eq!(callees["files"][0]["occurrences"], serde_json::json!([]), "{callees}");
+}
+
+/// A Go field's uses in its own file and in another package file: a
+/// struct literal's key, a read, a write and an increment through a
+/// selector, and a read in a method; a method call is no field use.
+const FIELD_GO_POINT: &str = "package geo\n\ntype Point struct {\n\tX int\n}\n\nfunc Make() Point {\n\treturn Point{X: 1}\n}\n\n\
+func Read(p Point) int {\n\treturn p.X\n}\n\nfunc Write(p *Point) {\n\tp.X = 2\n\tp.X++\n}\n\n\
+func (p Point) Norm() int { return p.X }\n\nfunc Call(p Point) int {\n\treturn p.Norm()\n}\n";
+
+fn go_field_scratch() -> Scratch {
+    Scratch::new(&[
+        ("go.mod", "module example.com/demo\n\ngo 1.22\n"),
+        ("geo/point.go", FIELD_GO_POINT),
+        ("app/use.go", "package app\n\nimport \"example.com/demo/geo\"\n\nfunc Far(p geo.Point) int {\n\treturn p.X\n}\n"),
+    ])
+}
+
+/// The C field `x` and function-pointer field `cb` with uses in their own
+/// header and a read in a file that includes it, and a C++ field `w`.
+fn c_field_scratch() -> Scratch {
+    Scratch::new(&[
+        (
+            "point.h",
+            "struct Point { int x; int (*cb)(void); };\n\n\
+static inline int get(struct Point *p) { return p->x; }\n\
+static inline void set(struct Point *p) { p->x = 1; (*p).x++; }\n\
+static inline int run(struct Point *p) { return p->cb(); }\n",
+        ),
+        ("use.c", "#include \"point.h\"\nint far(struct Point p) { return p.x; }\n"),
+        ("shape.cpp", "struct Shape {\n    int w;\n};\n\nint area(Shape s, Shape *p) {\n    p->w = 2;\n    return s.w;\n}\n"),
+    ])
+}
+
+/// `(line:column, access, receiver)` of each field-use occurrence of `name`
+/// in the first index of a `--json-full` report.
+fn indexed_field_uses(full: &Value, name: &str) -> Vec<(String, String, String)> {
+    full["indexes"][0]["occurrences"]
+        .as_array()
+        .expect("occurrences")
+        .iter()
+        .filter(|occurrence| occurrence["target"]["name"] == name && occurrence.get("field_use").is_some())
+        .map(|occurrence| {
+            let field = &occurrence["field_use"];
+            (
+                format!("{}:{}", occurrence["span"]["start"]["line"], occurrence["span"]["start"]["column"]),
+                field["access"].as_str().expect("access").to_string(),
+                field["receiver"].as_str().expect("receiver").to_string(),
+            )
+        })
+        .collect()
+}
+
+fn triple(at: &str, access: &str, receiver: &str) -> (String, String, String) {
+    (at.to_string(), access.to_string(), receiver.to_string())
+}
+
+fn resolved(file: &str, written: &str, at: &str, access: &str) -> (String, String, String, String) {
+    (file.to_string(), written.to_string(), at.to_string(), access.to_string())
+}
+
+/// Go field uses are occurrences of the complete index with their role
+/// and receiver, and `hug refs` on the field's own file lists each proven
+/// one as resolved beside the other file's read; cold, warm and
+/// `--no-cache` runs agree.
+#[test]
+fn go_field_uses_are_indexed_and_resolved_in_their_own_file() {
+    let scratch = go_field_scratch();
+    let full = json_of(&scratch.stdout(&["--json-full", "symbols", "geo/point.go"]));
+    assert_eq!(indexed_field_uses(&full, "X"), [
+        triple("8:15", "Initializer", "Point"),
+        triple("12:11", "Read", "p"),
+        triple("16:4", "Write", "p"),
+        triple("17:4", "Write", "p"),
+        triple("20:38", "Read", "p"),
+    ]);
+    assert!(indexed_field_uses(&full, "Norm").is_empty(), "a method call is no field use");
+    let warm_full = json_of(&scratch.stdout(&["--json-full", "symbols", "geo/point.go"]));
+    let uncached_full = json_of(&scratch.stdout(&["--json-full", "symbols", "--no-cache", "geo/point.go"]));
+    assert_eq!((&warm_full, &uncached_full), (&full, &full), "warm and --no-cache indexes equal cold");
+
+    let args = ["--json", "refs", "X", "geo/point.go"];
+    let cold = json_of(&scratch.stdout(&args));
+    assert_eq!(resolved_rows(&cold), [
+        resolved("geo/point.go", "Point{X", "8:15", "Initializer"),
+        resolved("geo/point.go", "p.X", "12:11", "Read"),
+        resolved("geo/point.go", "p.X", "16:4", "Write"),
+        resolved("geo/point.go", "p.X", "17:4", "Write"),
+        resolved("geo/point.go", "p.X", "20:38", "Read"),
+        resolved("app/use.go", "p.X", "6:11", "Read"),
+    ], "{cold}");
+    assert_eq!(cold["files"][0]["name_only_suggestions"], serde_json::json!([]), "each proven use leaves the suggestions: {cold}");
+    let warm = json_of(&scratch.stdout(&args));
+    let uncached = json_of(&scratch.stdout(&["--json", "refs", "X", "--no-cache", "geo/point.go"]));
+    assert_eq!(warm, cold, "warm equals cold");
+    assert_eq!(uncached, cold, "--no-cache equals cold");
+}
+
+/// C and C++ field uses are occurrences of the complete index with their
+/// role and receiver, and the field's own file lists each proven one as
+/// resolved; a called function-pointer field is a call, never a field use.
+/// Cold, warm and `--no-cache` runs agree.
+#[test]
+fn c_and_cpp_field_uses_are_indexed_and_resolved_in_their_own_file() {
+    let scratch = c_field_scratch();
+    let full = json_of(&scratch.stdout(&["--json-full", "symbols", "point.h"]));
+    assert_eq!(indexed_field_uses(&full, "x"), [
+        triple("3:52", "Read", "p"),
+        triple("4:46", "Write", "p"),
+        triple("4:58", "Write", "(*p)"),
+    ]);
+    assert!(indexed_field_uses(&full, "cb").is_empty(), "a called field is a call occurrence");
+    let cpp = json_of(&scratch.stdout(&["--json-full", "symbols", "shape.cpp"]));
+    assert_eq!(indexed_field_uses(&cpp, "w"), [triple("6:8", "Write", "p"), triple("7:14", "Read", "s")]);
+
+    for (args, uncached_args, expected) in [
+        (
+            ["--json", "refs", "x", "point.h"],
+            ["--json", "refs", "x", "--no-cache", "point.h"],
+            vec![
+                resolved("point.h", "p->x", "3:52", "Read"),
+                resolved("point.h", "p->x", "4:46", "Write"),
+                resolved("point.h", "(*p).x", "4:58", "Write"),
+                resolved("use.c", "p.x", "2:36", "Read"),
+            ],
+        ),
+        (
+            ["--json", "refs", "w", "shape.cpp"],
+            ["--json", "refs", "w", "--no-cache", "shape.cpp"],
+            vec![resolved("shape.cpp", "p->w", "6:8", "Write"), resolved("shape.cpp", "s.w", "7:14", "Read")],
+        ),
+    ] {
+        let cold = json_of(&scratch.stdout(&args));
+        assert_eq!(resolved_rows(&cold), expected, "{cold}");
+        assert_eq!(json_of(&scratch.stdout(&args)), cold, "{args:?}: warm equals cold");
+        assert_eq!(json_of(&scratch.stdout(&uncached_args)), cold, "{args:?}: --no-cache equals cold");
+    }
+}
+
+/// Go and C field uses are never calls: `--callers` of a field lists none,
+/// `--callees` of a function that writes one lists only its calls, and a
+/// called function-pointer field stays a caller.
+#[test]
+fn go_and_c_field_uses_are_neither_callers_nor_callees() {
+    let go = go_field_scratch();
+    let callers = json_of(&go.stdout(&["--json", "refs", "X", "--callers", "geo/point.go"]));
+    assert_eq!(resolved_rows(&callers), [], "{callers}");
+    assert_eq!(callers["files"][0]["name_only_suggestions"], serde_json::json!([]), "{callers}");
+    let callees = json_of(&go.stdout(&["--json", "refs", "Write", "--callees", "geo/point.go"]));
+    assert_eq!(callees["files"][0]["occurrences"], serde_json::json!([]), "{callees}");
+    assert_eq!(callees["files"][0]["name_only_suggestions"], serde_json::json!([]), "{callees}");
+
+    let c = c_field_scratch();
+    let callers = json_of(&c.stdout(&["--json", "refs", "x", "--callers", "point.h"]));
+    assert_eq!(resolved_rows(&callers), [], "{callers}");
+    assert_eq!(callers["files"][0]["name_only_suggestions"], serde_json::json!([]), "{callers}");
+    let callees = json_of(&c.stdout(&["--json", "refs", "set", "--callees", "point.h"]));
+    assert_eq!(callees["files"][0]["occurrences"], serde_json::json!([]), "{callees}");
+    assert_eq!(callees["files"][0]["name_only_suggestions"], serde_json::json!([]), "{callees}");
+    // The written receiver type proves the called field, so the call is
+    // one resolved caller, not a suggestion.
+    let pointer = json_of(&c.stdout(&["--json", "refs", "cb", "--callers", "point.h"]));
+    assert_eq!(own_resolved(&pointer), [("p->cb".to_string(), "Call".to_string(), "5:52".to_string(), "point.h#run".to_string())], "the called field is one caller: {pointer}");
+    assert_eq!(pointer["files"][0]["name_only_suggestions"], serde_json::json!([]), "{pointer}");
+}
+
+/// A package whose `config` (`tsconfig.json` or `jsconfig.json`) maps
+/// `@api` through `compilerOptions.paths` (`null` when `paths` is
+/// `"null"`), with `src/caller.<ext>` calling `serve` through the alias.
+fn alias_scratch(config: &str, ext: &str, paths: &str) -> Scratch {
+    let config_text = format!("{{\"compilerOptions\":{{\"baseUrl\":\".\",\"paths\":{paths}}}}}\n");
+    let serve = if ext == "ts" { "export function serve(): number { return 1; }\n" } else { "export function serve() { return 1; }\n" };
+    Scratch::new(&[
+        ("package.json", "{\"name\":\"demo\"}\n"),
+        (config, &config_text),
+        (&format!("src/api/serve.{ext}"), serve),
+        (&format!("src/caller.{ext}"), "import { serve } from '@api';\nexport function caller() { return serve(); }\n"),
+    ])
+}
+
+const VALID_PATHS: &str = "{\"@api\":[\"src/api/serve\"]}";
+
+/// The located limit a `null` `paths` leaves in `config`'s one line.
+fn null_paths_limit(config: &str) -> Value {
+    serde_json::json!([{"file": config, "pointer": "/compilerOptions/paths", "line": 1, "column": 43,
+        "reason": "must be an object"}])
+}
+
+/// Incoming and outgoing `hug refs` of one alias call agree: a valid
+/// `paths` proves it in both directions with no coverage gap, and a `null`
+/// one leaves it unproven with the same located `/compilerOptions/paths`
+/// limit and `resolver_config_limited` in every direction, for both
+/// configuration file names.
+#[test]
+fn alias_configuration_limits_reach_both_directions() {
+    for (config, ext) in [("tsconfig.json", "ts"), ("jsconfig.json", "js")] {
+        let valid = alias_scratch(config, ext, VALID_PATHS);
+        let callees = refs_json(&valid, &["--callees", "caller", "src/**"]);
+        assert_eq!(
+            callees["files"][0]["occurrences"][0]["resolved_target"]["qualified_name"],
+            format!("src/api/serve.{ext}#serve"),
+            "{config}: {callees}"
+        );
+        for args in [&["serve", "src/**"][..], &["--callers", "serve", "src/**"]] {
+            let incoming = refs_json(&valid, args);
+            assert_eq!(incoming["files"][1]["resolved"][0]["written"], "serve", "{config} {args:?}: {incoming}");
+            assert_eq!(incoming["coverage"]["config_limits"], serde_json::json!([]), "{config} {args:?}");
+            assert_eq!(incoming["coverage"]["limits"], serde_json::json!([]), "{config} {args:?}");
+        }
+        assert_eq!(callees["coverage"]["config_limits"], serde_json::json!([]), "{config}");
+        assert_eq!(callees["coverage"]["limits"], serde_json::json!([]), "{config}");
+
+        let null = alias_scratch(config, ext, "null");
+        for args in [&["serve", "src/**"][..], &["--callers", "serve", "src/**"], &["--callees", "caller", "src/**"]] {
+            let report = refs_json(&null, args);
+            assert_eq!(report["coverage"]["config_limits"], null_paths_limit(config), "{config} {args:?}: {report}");
+            assert_eq!(
+                report["coverage"]["limits"],
+                serde_json::json!(["resolver_config_limited"]),
+                "{config} {args:?}: {report}"
+            );
+            let proven = report["files"].as_array().expect("files").iter().any(|file| {
+                file["resolved"].as_array().is_some_and(|rows| !rows.is_empty())
+                    || file["occurrences"].as_array().is_some_and(|rows| rows.iter().any(|row| !row["resolved_target"].is_null()))
+            });
+            assert!(!proven, "{config} {args:?}: nothing is proven through a null `paths`: {report}");
+        }
+    }
+}
+
+/// The text report states the located configuration limit in both
+/// directions, including a `--callees` report whose call has no target.
+#[test]
+fn alias_configuration_limits_are_shown_in_text_in_both_directions() {
+    let limit = "Package configuration limited import resolution; uses depending on it are name_only:\n\
+                 \x20 - tsconfig.json:1:43 /compilerOptions/paths — must be an object\n";
+    let scratch = alias_scratch("tsconfig.json", "ts", "null");
+    let callees = scratch.stdout(&["--plain", "refs", "--callees", "caller", "src/**"]);
+    assert!(lists_row(&callees, "Call serve 2:35"), "{callees}");
+    assert!(callees.contains(limit), "{callees}");
+    let incoming = scratch.stdout(&["--plain", "refs", "serve", "src/**"]);
+    assert!(incoming.contains("(no references)"), "{incoming}");
+    assert!(incoming.contains(limit), "{incoming}");
+
+    let valid = alias_scratch("tsconfig.json", "ts", VALID_PATHS);
+    let clean = valid.stdout(&["--plain", "refs", "--callees", "caller", "src/**"]);
+    assert!(!clean.contains("Package configuration"), "{clean}");
+}
+
+/// `--callees` reports the package's parse-limited and unreadable sources
+/// as the incoming report does, in JSON and in text.
+#[test]
+fn callees_report_limited_and_unreadable_package_sources() {
+    let scratch = alias_scratch("tsconfig.json", "ts", VALID_PATHS);
+    std::fs::write(scratch.repo.path().join("src/broken.ts"), "import { a, from './x';\nexport const z = 1;\n")
+        .expect("write damaged file");
+    std::fs::write(scratch.repo.path().join("src/bad.ts"), b"\xff\xfe not utf-8").expect("write unreadable file");
+    let mut reports = Vec::new();
+    for args in [&["serve", "src/**"][..], &["--callees", "caller", "src/**"]] {
+        let mut full = vec!["--json", "refs"];
+        full.extend_from_slice(args);
+        let output = scratch.hug(&full);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: the unreadable file is an error");
+        let report = json_of(&String::from_utf8(output.stdout).expect("utf-8"));
+        assert_eq!(report["errors"][0]["file"], "src/bad.ts", "{args:?}: {report}");
+        assert_eq!(
+            report["coverage"]["limited_files"],
+            serde_json::json!([{"file": "src/broken.ts", "reasons": ["parse_error"]}]),
+            "{args:?}: {report}"
+        );
+        let inaccessible = report["coverage"]["inaccessible"].as_array().expect("inaccessible");
+        assert_eq!(inaccessible.len(), 1, "{args:?}: {report}");
+        assert_eq!(inaccessible[0]["file"], "src/bad.ts", "{args:?}: {report}");
+        reports.push(report["coverage"].clone());
+    }
+    assert_eq!(reports[0], reports[1], "both directions report the same package coverage");
+
+    let output = scratch.hug(&["--plain", "refs", "--callees", "caller", "src/**"]);
+    let text = String::from_utf8(output.stdout).expect("utf-8");
+    assert!(
+        text.contains("1 file parsed only with recovery; its references were not searched:\n  - src/broken.ts\n"),
+        "{text}"
+    );
+    assert!(text.contains("1 file could not be read and was not searched:\n  - src/bad.ts — "), "{text}");
+}
+
+/// One language's typed method call in the method's own file: the files,
+/// the method's selector, its caller's selector, the call as written, its
+/// `line:column` and the caller's owner row.
+struct TypedCall {
+    language: &'static str,
+    files: &'static [(&'static str, &'static str)],
+    method: &'static str,
+    caller: &'static str,
+    written: &'static str,
+    at: &'static str,
+    owner: &'static str,
+}
+
+const TYPED_CALLS: &[TypedCall] = &[
+    TypedCall {
+        language: "rust",
+        files: &[
+            ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+            ("src/lib.rs", "pub struct P;\nimpl P {\n    pub fn norm(&self) -> u32 {\n        1\n    }\n}\npub fn run(p: P) -> u32 {\n    p.norm()\n}\n"),
+        ],
+        method: "src/lib.rs#P::norm",
+        caller: "src/lib.rs#run",
+        written: "p.norm",
+        at: "8:7",
+        owner: "src/lib.rs#run 7:1",
+    },
+    TypedCall {
+        language: "go",
+        files: &[
+            ("go.mod", "module example.com/demo\n\ngo 1.22\n"),
+            ("geo/p.go", "package geo\n\ntype P struct{}\n\nfunc (p P) Norm() int {\n\treturn 1\n}\n\nfunc Run(p P) int {\n\treturn p.Norm()\n}\n"),
+        ],
+        method: "Norm",
+        caller: "Run",
+        written: "p.Norm",
+        at: "10:11",
+        owner: "geo/p.go#geo.Run 9:1",
+    },
+    TypedCall {
+        language: "python",
+        files: &[
+            ("pyproject.toml", "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n"),
+            ("demo/p.py", "class P:\n    def norm(self) -> int:\n        return 1\n\n\ndef run(p: P) -> int:\n    return p.norm()\n"),
+        ],
+        method: "norm",
+        caller: "run",
+        written: "p.norm",
+        at: "7:14",
+        owner: "demo/p.py#run 6:1",
+    },
+    TypedCall {
+        language: "typescript",
+        files: &[
+            ("package.json", "{\"name\":\"demo\"}\n"),
+            ("src/p.ts", "export class P {\n  norm(): number {\n    return 1;\n  }\n}\n\nexport function run(p: P): number {\n  return p.norm();\n}\n"),
+        ],
+        method: "norm",
+        caller: "run",
+        written: "p.norm",
+        at: "8:12",
+        owner: "src/p.ts#run 7:8",
+    },
+    TypedCall {
+        language: "cpp",
+        files: &[("p.cpp", "struct P {\n    int norm() {\n        return 1;\n    }\n};\n\nint run(P p) {\n    return p.norm();\n}\n")],
+        method: "norm",
+        caller: "run",
+        written: "p.norm",
+        at: "8:14",
+        owner: "p.cpp#run 7:5",
+    },
+];
+
+/// `(written, kind, line:column, owner)` of the declaring file's resolved rows.
+fn own_resolved(json: &Value) -> Vec<(String, String, String, String)> {
+    json["files"][0]["resolved"]
+        .as_array()
+        .expect("resolved")
+        .iter()
+        .map(|row| {
+            (
+                row["written"].as_str().expect("written").to_string(),
+                row["kind"].as_str().expect("kind").to_string(),
+                format!("{}:{}", row["span"]["start"]["line"], row["span"]["start"]["column"]),
+                row["owner"]["qualified_name"].as_str().expect("owner").to_string(),
+            )
+        })
+        .collect()
+}
+
+/// A method called through a typed receiver in its own file is one proven
+/// row of the incoming report and of `--callers`, in JSON and in both text
+/// renderings, in place of its name-only suggestion; `--callees` of the
+/// caller names the method as the call's `resolved_target`.
+fn check_same_file_typed_method_call(language: &str) {
+    let case = TYPED_CALLS.iter().find(|case| case.language == language).expect("listed language");
+    let scratch = Scratch::new(case.files);
+    let file = case.files.last().expect("source").0;
+    let owner = case.owner.split(' ').next().expect("owner name");
+    let expected = [(case.written.to_string(), "Call".to_string(), case.at.to_string(), owner.to_string())];
+    for direction in [None, Some("--callers")] {
+        let mut args = vec!["--json", "refs"];
+        args.extend(direction);
+        args.extend([case.method, file]);
+        let json = json_of(&scratch.stdout(&args));
+        assert_eq!(own_resolved(&json), expected, "{language} {direction:?}: {json}");
+        let own = &json["files"][0];
+        assert_eq!(own["name_only_suggestions"], serde_json::json!([]), "{language} {direction:?}: {own}");
+        assert_eq!(own["occurrences"], serde_json::json!([]), "{language} {direction:?}: {own}");
+        assert_eq!(json["files"].as_array().map(Vec::len), Some(1), "{language} {direction:?}: {json}");
+
+        let listing = format!(
+            "Resolved (proven by package resolution)\n  {}\n    - Call {} {}\n",
+            case.owner, case.written, case.at
+        );
+        for plain in [&["--plain"][..], &[]] {
+            let mut args = plain.to_vec();
+            args.push("refs");
+            args.extend(direction);
+            args.extend([case.method, file]);
+            let text = scratch.stdout(&args);
+            assert!(text.contains(&listing), "{language} {args:?}:\n{text}");
+            assert!(!text.contains("Name-only suggestions"), "{language} {args:?}:\n{text}");
+        }
+    }
+    let callees = json_of(&scratch.stdout(&["--json", "refs", "--callees", case.caller, file]));
+    let calls = callees["files"][0]["occurrences"].as_array().expect("occurrences");
+    assert_eq!(calls.len(), 1, "{language}: {callees}");
+    assert_eq!(
+        calls[0]["resolved_target"]["qualified_name"],
+        format!("{file}#{}", own_resolved_target(case)),
+        "{language}: {callees}"
+    );
+}
+
+/// The method's in-file qualified name, as `resolved_target` carries it.
+fn own_resolved_target(case: &TypedCall) -> &'static str {
+    match case.language {
+        "rust" | "cpp" => "P::norm",
+        "go" => "geo.P.Norm",
+        _ => "P.norm",
+    }
+}
+
+mod same_file_typed_method_calls_are_proven_callers {
+    use super::*;
+    refs_row_tests! { check_same_file_typed_method_call;
+        rust => "rust",
+        go => "go",
+        python => "python",
+        typescript => "typescript",
+        cpp => "cpp",
+    }
+    #[test]
+    fn every_row_is_scheduled() { assert_eq!(TYPED_CALLS.iter().map(|case| case.language).collect::<Vec<_>>(), LISTED); }
+}
+
+/// A Rust method with typed receiver calls (`self.norm()`, `p.norm()`),
+/// written paths file-local lookup binds (`Self::norm`, `P::norm`), a call
+/// in another file, a trait implemented apart from its type, a lexically
+/// bound function call and a field read.
+const OWN_FILE_LIB_RS: &str = "\
+pub mod other;
+
+pub trait Tr {
+    fn t(&self);
+}
+
+pub struct P {
+    pub x: u32,
+}
+
+impl P {
+    pub fn norm(&self) -> u32 {
+        self.x
+    }
+
+    pub fn twice(&self) -> u32 {
+        self.norm() + Self::norm(self)
+    }
+}
+
+impl Tr for P {
+    fn t(&self) {}
+}
+
+pub fn helper() -> u32 {
+    2
+}
+
+pub fn run(p: P) -> u32 {
+    p.norm() + P::norm(&p) + helper() + p.x
+}
+";
+
+fn own_file_scratch() -> Scratch {
+    Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", OWN_FILE_LIB_RS),
+        ("src/other.rs", "use crate::P;\n\npub fn far(p: P) -> u32 {\n    p.norm()\n}\n"),
+    ])
+}
+
+/// `line:column` of every row of `key` in the declaring file.
+fn own_spans(json: &Value, key: &str) -> Vec<String> {
+    json["files"][0][key]
+        .as_array()
+        .unwrap_or_else(|| panic!("{key}"))
+        .iter()
+        .map(|row| format!("{}:{}", row["span"]["start"]["line"], row["span"]["start"]["column"]))
+        .collect()
+}
+
+/// Every own-file site is listed once, by whichever lookup proves it:
+/// written paths stay established, typed receiver calls are resolved
+/// beside the other file's call, `--callers` lists the same calls, a
+/// lexically bound call and a field read keep their rows, a trait's
+/// relation adds no row beside its written name, and `--callers` of the
+/// field lists nothing.
+#[test]
+fn own_file_resolver_proofs_are_listed_once_beside_file_local_rows() {
+    let scratch = own_file_scratch();
+    for direction in [None, Some("--callers")] {
+        let mut args = vec!["--json", "refs"];
+        args.extend(direction);
+        args.extend(["src/lib.rs#P::norm", "src/**"]);
+        let json = json_of(&scratch.stdout(&args));
+        assert_eq!(own_spans(&json, "occurrences"), ["17:29", "30:19"], "{direction:?}: {json}");
+        assert_eq!(own_spans(&json, "resolved"), ["17:14", "30:7"], "{direction:?}: {json}");
+        assert_eq!(own_spans(&json, "name_only_suggestions"), Vec::<String>::new(), "{direction:?}: {json}");
+        assert_eq!(resolved_rows(&json).last().map(|row| (row.0.as_str(), row.2.as_str())), Some(("src/other.rs", "4:7")));
+    }
+
+    let helper = refs_json(&scratch, &["helper", "src/**"]);
+    assert_eq!(own_spans(&helper, "occurrences"), ["30:30"], "{helper}");
+    assert_eq!(own_spans(&helper, "resolved"), Vec::<String>::new(), "a lexical call is listed once: {helper}");
+
+    let relation = refs_json(&scratch, &["Tr", "src/**"]);
+    assert_eq!(own_spans(&relation, "occurrences"), ["21:6"], "{relation}");
+    assert_eq!(own_spans(&relation, "resolved"), Vec::<String>::new(), "no row at `P` or `t` for the relation: {relation}");
+
+    let field = refs_json(&scratch, &["src/lib.rs#P::x", "src/**"]);
+    assert_eq!(
+        resolved_rows(&field),
+        [resolved("src/lib.rs", "self.x", "13:14", "Read"), resolved("src/lib.rs", "p.x", "30:43", "Read")],
+        "{field}"
+    );
+    let callers = refs_json(&scratch, &["--callers", "src/lib.rs#P::x", "src/**"]);
+    assert_eq!(resolved_rows(&callers), [], "{callers}");
+}
+
+/// Python's file-local lookup binds neither a base in a class header nor a
+/// qualified method path; the package resolver proves both in their own
+/// file, so each is one resolved row (the base an `Extends` relation at the
+/// written name) and no suggestion, and `--callers` keeps only the call.
+#[test]
+fn python_own_file_relations_and_qualified_paths_are_resolved_once() {
+    let scratch = Scratch::new(&[
+        ("pyproject.toml", "[project]\nname = \"demo\"\n"),
+        ("demo/p.py", "class A:\n    def norm(self) -> int:\n        return 1\n\n\nclass B(A):\n    def go(self) -> int:\n        return A.norm(self)\n"),
+    ]);
+    let class = refs_json(&scratch, &["A", "demo/**"]);
+    assert_eq!(
+        own_resolved(&class),
+        [
+            ("A".to_string(), "Usage".to_string(), "6:9".to_string(), "demo/p.py#B".to_string()),
+            ("A".to_string(), "Usage".to_string(), "8:16".to_string(), "demo/p.py#B.go".to_string()),
+        ],
+        "{class}"
+    );
+    assert_eq!(own_spans(&class, "name_only_suggestions"), Vec::<String>::new(), "{class}");
+    assert_eq!(own_resolved(&refs_json(&scratch, &["--callers", "A", "demo/**"])), []);
+    for direction in [None, Some("--callers")] {
+        let mut args: Vec<&str> = direction.into_iter().collect();
+        args.extend(["demo/p.py#A.norm", "demo/**"]);
+        let method = refs_json(&scratch, &args);
+        assert_eq!(
+            own_resolved(&method),
+            [("A.norm".to_string(), "Call".to_string(), "8:18".to_string(), "demo/p.py#B.go".to_string())],
+            "{direction:?}: {method}"
+        );
+        assert_eq!(own_spans(&method, "name_only_suggestions"), Vec::<String>::new(), "{direction:?}: {method}");
+    }
+}
+
+/// A Rust `impl Tr for Q` apart from `struct Q` places the relation at the
+/// names `Q` and `t`, which do not write `Tr`: in another file as in the
+/// trait's own, the one row is the written `Tr` the resolver proves.
+#[test]
+fn a_relation_placed_at_a_declarations_name_is_no_reference() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod other;\npub trait Tr {\n    fn t(&self);\n}\n"),
+        ("src/other.rs", "use crate::Tr;\n\npub struct Q;\n\nimpl Tr for Q {\n    fn t(&self) {}\n}\n"),
+    ]);
+    let json = refs_json(&scratch, &["Tr", "src/**"]);
+    assert_eq!(resolved_rows(&json), [resolved("src/other.rs", "Tr", "5:6", "-")], "{json}");
+    let text = scratch.stdout(&["--plain", "refs", "Tr", "src/**"]);
+    assert!(!text.contains("src/other.rs#Q 3:1"), "{text}");
+}
+
+/// A `go.mod` with `geo.Add` called from `app/use.go` through its module
+/// path, `manifest` replacing the module file.
+fn go_module_scratch(manifest: &str) -> Scratch {
+    Scratch::new(&[
+        ("go.mod", manifest),
+        ("geo/point.go", "package geo\n\nfunc Add(a, b int) int { return a + b }\n"),
+        ("app/use.go", "package app\n\nimport \"example.com/demo/geo\"\n\nfunc Run() int { return geo.Add(1, 2) }\n"),
+    ])
+}
+
+/// Sniff's `go.mod` loader reaches every refs direction: the valid module
+/// proves the import route incoming and outgoing, and a repeated `go` or a
+/// malformed `require` version leaves it unproven with the located limit.
+#[test]
+fn go_module_limits_reach_both_directions() {
+    let incoming: &[&[&str]] = &[&["Add", "geo/**", "app/**"], &["--callers", "Add", "geo/**", "app/**"]];
+    let outgoing: &[&str] = &["--callees", "Run", "app/**", "geo/**"];
+    let valid = go_module_scratch("module example.com/demo\n\ngo 1.22\n");
+    for args in incoming {
+        let report = refs_json(&valid, args);
+        let resolved = report["files"].as_array().unwrap().iter().any(|file| {
+            file["file"] == "app/use.go" && file["resolved"].as_array().is_some_and(|rows| !rows.is_empty())
+        });
+        assert!(resolved, "{args:?}: {report}");
+        assert_eq!(report["coverage"]["config_limits"], serde_json::json!([]), "{args:?}");
+    }
+    let callees = refs_json(&valid, outgoing);
+    assert_eq!(callees["files"][0]["occurrences"][0]["resolved_target"]["qualified_name"], "geo/point.go#geo.Add", "{callees}");
+
+    for (manifest, pointer, line, column, reason) in [
+        ("module example.com/demo\n\ngo 1.22\ngo 1.22\n", "go", 4, 1, "go.mod repeats the `go` directive at 4:1"),
+        ("module example.com/demo\n\nrequire example.com/dep banana\n", "require", 3, 25, "go.mod has an invalid `require` version at 3:25"),
+    ] {
+        let scratch = go_module_scratch(manifest);
+        let limit = serde_json::json!([{"file": "go.mod", "pointer": pointer, "line": line, "column": column, "reason": reason}]);
+        for args in incoming.iter().copied().chain([outgoing]) {
+            let report = refs_json(&scratch, args);
+            assert_eq!(report["coverage"]["config_limits"], limit, "{manifest} {args:?}: {report}");
+            assert_eq!(report["coverage"]["limits"], serde_json::json!(["resolver_config_limited"]), "{manifest} {args:?}");
+            let proven = report["files"].as_array().expect("files").iter().any(|file| {
+                file["file"] == "app/use.go" && file["resolved"].as_array().is_some_and(|rows| !rows.is_empty())
+                    || file["occurrences"].as_array().is_some_and(|rows| rows.iter().any(|row| !row["resolved_target"].is_null()))
+            });
+            assert!(!proven, "{manifest} {args:?}: nothing is proven through the rejected go.mod: {report}");
+        }
+    }
+}
+
+const GEO_MANIFEST: &str =
+    "// swift-tools-version:5.9\nimport PackageDescription\n\nlet package = Package(\n    name: \"Geo\",\n    targets: [.target(name: \"Geo\")]\n)\n";
+
+/// Both directions search the selected Swift declaration's own package,
+/// found by its `Package.swift` under `prefix`: `area`'s caller in another
+/// file of module `Geo`, and `run`'s callee there.
+fn assert_swift_package_is_searched(prefix: &str, files: &[(&str, &str)]) {
+    let manifest = format!("{prefix}Package.swift");
+    let api = format!("{prefix}Sources/Geo/Api.swift");
+    let caller = format!("{prefix}Sources/Geo/Caller.swift");
+    let mut all = vec![
+        (manifest.as_str(), GEO_MANIFEST),
+        (api.as_str(), "public func area() -> Int { return 1 }\n"),
+        (caller.as_str(), "func run() -> Int { return area() }\n"),
+    ];
+    all.extend_from_slice(files);
+    let scratch = Scratch::new(&all);
+
+    let json = refs_json(&scratch, &["area", "--callers"]);
+    assert_eq!(json["scope"]["kind"], "package", "{json}");
+    let listed: Vec<&str> = json["files"].as_array().expect("files").iter().map(|file| file["file"].as_str().expect("file")).collect();
+    assert_eq!(listed, [api.as_str(), caller.as_str()], "{json}");
+    assert_eq!(json["files"][1]["resolved"][0]["owner"]["qualified_name"], format!("{caller}#run"), "{json}");
+
+    let json = refs_json(&scratch, &["run", "--callees"]);
+    assert_eq!(json["scope"]["kind"], "package", "{json}");
+    let target = json["files"][0]["occurrences"]
+        .as_array()
+        .expect("occurrences")
+        .iter()
+        .find(|row| row["target"]["name"] == "area")
+        .unwrap_or_else(|| panic!("no area row: {json}"))["resolved_target"]
+        .clone();
+    assert_eq!(target["file"], api.as_str(), "{json}");
+    assert_eq!(target["qualified_name"], format!("{api}#area"), "{json}");
+}
+
+#[test]
+fn swift_refs_search_the_package_of_a_root_package_swift() {
+    assert_swift_package_is_searched("", &[]);
+}
+
+#[test]
+fn swift_refs_search_a_swift_package_nested_in_a_node_package() {
+    assert_swift_package_is_searched("web/geo/", &[
+        ("web/package.json", "{\"name\": \"web\"}\n"),
+        ("web/src/index.js", "export function web() {}\n"),
+    ]);
 }

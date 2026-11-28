@@ -17,7 +17,7 @@ fn virtual_path(name: &str) -> PathBuf {
 }
 
 fn comparison(name: &str, source: &str) -> ComparisonFacts {
-    let file = SourceFile::from_historical_bytes(virtual_path(name), source.as_bytes().to_vec(), None)
+    let file = SourceFile::from_historical_bytes(virtual_path(name), source.as_bytes().to_vec(), None, |_| false)
         .expect("historical source");
     let result = file
         .query(&SymbolQuery::new().capabilities([Capability::Comparison]))
@@ -82,7 +82,9 @@ fn edit(name: &str, before: &str, after: &str, kind: SymbolKindV2, qualified_nam
 
 #[test]
 fn the_comparison_capability_is_appended_and_needs_only_declarations() {
-    assert_eq!(Capability::ALL.last(), Some(&Capability::Comparison));
+    // Appended after the earlier capabilities; `Documentation` and `Imports`
+    // follow it.
+    assert_eq!(Capability::ALL[Capability::ALL.len() - 3], Capability::Comparison);
     assert_eq!(serde_json::to_value(Capability::Comparison).expect("json"), serde_json::json!("comparison"));
     let query = SymbolQuery::new().capabilities([Capability::Comparison]);
     assert_eq!(query.required_capabilities(), [Capability::Declarations, Capability::Comparison]);
@@ -98,7 +100,7 @@ fn historical_bytes_are_never_looked_up_and_key_records_as_a_read_at_that_path()
     let query = SymbolQuery::new();
 
     let read = SourceFile::read(&path).expect("read").query(&query).expect("read query");
-    let historical = SourceFile::from_historical_bytes(path.clone(), source.as_bytes().to_vec(), None)
+    let historical = SourceFile::from_historical_bytes(path.clone(), source.as_bytes().to_vec(), None, |_| false)
         .expect("historical");
     assert_eq!(historical.path(), path.as_path());
     assert_eq!(historical.hash(), SourceFile::read(&path).expect("read").hash());
@@ -113,10 +115,10 @@ fn historical_bytes_are_never_looked_up_and_key_records_as_a_read_at_that_path()
 
     // A path that does not exist, and whose spelling is not resolved.
     let missing = virtual_path("gone/../deleted.rs");
-    let file = SourceFile::from_historical_bytes(missing.clone(), source.as_bytes().to_vec(), None).expect("missing");
+    let file = SourceFile::from_historical_bytes(missing.clone(), source.as_bytes().to_vec(), None, |_| false).expect("missing");
     assert_eq!(file.path(), missing.as_path());
     assert!(!missing.exists());
-    let forced = SourceFile::from_historical_bytes(virtual_path("script"), b"x = 1\n".to_vec(), Some(ProgrammingLanguage::Python))
+    let forced = SourceFile::from_historical_bytes(virtual_path("script"), b"x = 1\n".to_vec(), Some(ProgrammingLanguage::Python), |_| false)
         .expect("forced");
     assert_eq!(forced.forced_language(), Some(ProgrammingLanguage::Python));
 }
@@ -124,7 +126,7 @@ fn historical_bytes_are_never_looked_up_and_key_records_as_a_read_at_that_path()
 #[test]
 fn historical_bytes_that_are_not_utf8_or_of_no_language_are_refused_naming_the_path() {
     let path = virtual_path("bad.rs");
-    match SourceFile::from_historical_bytes(path.clone(), vec![b'f', 0xFF, b'n'], None) {
+    match SourceFile::from_historical_bytes(path.clone(), vec![b'f', 0xFF, b'n'], None, |_| false) {
         Err(TreeHuggerError::Io { path: named, source }) => {
             assert_eq!(named, path);
             assert_eq!(source.kind(), std::io::ErrorKind::InvalidData);
@@ -133,7 +135,7 @@ fn historical_bytes_that_are_not_utf8_or_of_no_language_are_refused_naming_the_p
     }
     let unknown = virtual_path("notes.unknown-extension");
     assert!(matches!(
-        SourceFile::from_historical_bytes(unknown.clone(), b"x".to_vec(), None),
+        SourceFile::from_historical_bytes(unknown.clone(), b"x".to_vec(), None, |_| false),
         Err(TreeHuggerError::UnsupportedLanguage { path }) if path == unknown
     ));
 }
@@ -150,7 +152,7 @@ fn twin() {}
 #[cfg(windows)]
 fn twin() {}
 ";
-    let file = SourceFile::from_historical_bytes(virtual_path("lib.rs"), source.as_bytes().to_vec(), None).expect("source");
+    let file = SourceFile::from_historical_bytes(virtual_path("lib.rs"), source.as_bytes().to_vec(), None, |_| false).expect("source");
     let query = SymbolQuery::new().capabilities([Capability::Comparison]);
     let result = file.query(&query).expect("query");
     let prefix = result.name_prefix().to_string();
@@ -181,13 +183,13 @@ fn twin() {}
     assert_eq!(&source[twin.name_span.start as usize..twin.name_span.end as usize], "twin");
 
     // The facts cover every kind whatever the query selects.
-    let narrow = SourceFile::from_historical_bytes(virtual_path("lib.rs"), source.as_bytes().to_vec(), None)
+    let narrow = SourceFile::from_historical_bytes(virtual_path("lib.rs"), source.as_bytes().to_vec(), None, |_| false)
         .expect("source")
         .query(&SymbolQuery::new().kinds([SymbolKindV2::Function]).capabilities([Capability::Comparison]))
         .expect("narrow");
     assert_eq!(narrow.index.comparison, index.comparison);
     // And exist only under the capability.
-    let without = SourceFile::from_historical_bytes(virtual_path("lib.rs"), source.as_bytes().to_vec(), None)
+    let without = SourceFile::from_historical_bytes(virtual_path("lib.rs"), source.as_bytes().to_vec(), None, |_| false)
         .expect("source")
         .query(&SymbolQuery::new())
         .expect("without");
@@ -517,7 +519,7 @@ fn a_recovered_syntax_error_makes_the_file_unanalyzable_for_comparison_only() {
     let missing = comparison("a.ts", "function f() { return (1; }\n");
     assert!(matches!(missing, ComparisonFacts::Unanalyzable { .. }), "{missing:?}");
     // Ordinary queries keep recovering.
-    let records = SourceFile::from_historical_bytes(virtual_path("lib.rs"), source.as_bytes().to_vec(), None)
+    let records = SourceFile::from_historical_bytes(virtual_path("lib.rs"), source.as_bytes().to_vec(), None, |_| false)
         .expect("source")
         .query(&SymbolQuery::new())
         .expect("query");

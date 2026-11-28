@@ -9,7 +9,7 @@ use super::records::{StoredRef, StoredSpan, decode_refs, decode_span, encode_ref
 use super::{Binding, DecodeError, EncodeError, LinkTable};
 use crate::cache::stored_evidence::import_inventory;
 use crate::shared::{
-    Confidence, CoverageState, ExportRecord, ImportRecord, LimitReason, Occurrence, OccurrenceKind,
+    Confidence, CoverageState, ExportRecord, FieldAccess, FieldUse, ImportRecord, LimitReason, Occurrence, OccurrenceKind,
     ReexportCaveat, ReexportCoverage, ReexportCoverageState, ReexportEntry, ReexportEvidence, ReexportForm,
     ReexportLimit, ReexportLimitReason, ReexportReport, ReferenceCoverage, TextSpan,
 };
@@ -290,6 +290,14 @@ struct StoredOccurrence {
     span: StoredSpan,
     kind: OccurrenceKind,
     confidence: Confidence,
+    field_use: Option<StoredFieldUse>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct StoredFieldUse {
+    access: FieldAccess,
+    receiver: String,
+    receiver_span: StoredSpan,
 }
 
 impl StoredOccurrence {
@@ -305,6 +313,11 @@ impl StoredOccurrence {
             span: StoredSpan::from(&occurrence.span),
             kind: occurrence.kind,
             confidence: occurrence.confidence,
+            field_use: occurrence.field_use.as_ref().map(|field| StoredFieldUse {
+                access: field.access,
+                receiver: field.receiver.clone(),
+                receiver_span: StoredSpan::from(&field.receiver_span),
+            }),
         })
     }
 
@@ -318,6 +331,11 @@ impl StoredOccurrence {
             span: self.span.into(),
             kind: self.kind,
             confidence: self.confidence,
+            field_use: self.field_use.map(|field| FieldUse {
+                access: field.access,
+                receiver: field.receiver,
+                receiver_span: field.receiver_span.into(),
+            }),
         }
     }
 }

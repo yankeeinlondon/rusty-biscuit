@@ -986,8 +986,8 @@ fn check_changed<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
 
 /// The boundary every `refs` report states.
 const REFS_BOUNDARY: &str = "References are resolved within the declaration's package: its own file by \
-file-local lookup, and the package's other files by import and path resolution for Rust, TypeScript, \
-JavaScript and Python. A same-named use another file does not prove is never listed.";
+file-local lookup and written types, and the package's other files by its language's import, include and path rules. \
+A same-named use another file does not prove is never listed.";
 
 /// A second file of the fixture's directory scope that imports from
 /// `geometry.ts`: `make` uses `Shape`, `outer` calls `buildShape`, and
@@ -1025,7 +1025,7 @@ fn check_refs<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
         "geometry.ts#buildShape 23:8",
         "- Usage Shape 23:31",
         "- Usage Shape 24:10",
-        "Resolved (proven from other files of the package)",
+        "Resolved (proven by package resolution)",
         "uses.ts#make 3:8",
         "- Usage Shape 3:25",
         "- Usage Shape 4:10",
@@ -1051,7 +1051,7 @@ fn check_refs<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
         );
     }
 
-    report.assert_styled("Resolved (proven from other files of the package)", "Resolved", &["1"], "a bold group heading");
+    report.assert_styled("Resolved (proven by package resolution)", "Resolved", &["1"], "a bold group heading");
     report.assert_styled("uses.ts#make 3:8", "uses.ts#make", &["1"], "a bold owner in another file");
     report.assert_styled("- Usage Shape 4:10", "4:10", &["2"], "a dim location");
     if pane.osc8 {

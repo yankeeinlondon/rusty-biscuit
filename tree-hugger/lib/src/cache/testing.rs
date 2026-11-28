@@ -5,7 +5,7 @@
 //! [`read_analysis`] gives an analysis as JSON: `coverage`, `generation`
 //! and, per section present, its stored value under the section's name
 //! (`items`, `locals`, `imports`, `occurrences`, `diagnostics`,
-//! `comparison`). Links to
+//! `comparison`, `docs`, `metrics`). Links to
 //! records are locators (`{"kind", "qualified_name", "ordinal"}`), never IDs.
 //! [`write_analysis`] stores such a value back with valid framing, so an
 //! edit reaches the reader's semantic checks rather than its checksum.
@@ -16,7 +16,9 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::sections::ItemsSection;
-use super::storage::records::{StoredDiagnostics, StoredRecordSet};
+use super::storage::records::{
+    StoredDiagnostics, StoredDocsSection, StoredMetricsSection, StoredRecordSet, identities_digest,
+};
 use super::storage::evidence::{StoredImports, StoredReferenceEvidence};
 use super::storage::comparison::StoredComparison;
 use super::storage::{self, Frame};
@@ -31,6 +33,8 @@ pub fn section_name(kind: SectionKind) -> &'static str {
         SectionKind::Occurrences => "occurrences",
         SectionKind::Diagnostics => "diagnostics",
         SectionKind::Comparison => "comparison",
+        SectionKind::Docs => "docs",
+        SectionKind::Metrics => "metrics",
     }
 }
 
@@ -106,6 +110,8 @@ fn decode_value(kind: SectionKind, frame: &Frame) -> Value {
         SectionKind::Occurrences => to_json::<StoredReferenceEvidence>(frame),
         SectionKind::Diagnostics => to_json::<StoredDiagnostics>(frame),
         SectionKind::Comparison => to_json::<StoredComparison>(frame),
+        SectionKind::Docs => to_json::<StoredDocsSection>(frame),
+        SectionKind::Metrics => to_json::<StoredMetricsSection>(frame),
     }
 }
 
@@ -121,13 +127,16 @@ fn encode_value(kind: SectionKind, value: &Value) -> Frame {
         SectionKind::Occurrences => from_json::<StoredReferenceEvidence>(value),
         SectionKind::Diagnostics => from_json::<StoredDiagnostics>(value),
         SectionKind::Comparison => from_json::<StoredComparison>(value),
+        SectionKind::Docs => from_json::<StoredDocsSection>(value),
+        SectionKind::Metrics => from_json::<StoredMetricsSection>(value),
     }
 }
 
 /// Stores `value` (as [`read_analysis`] gives it) as analysis `key`: its
 /// coverage, and exactly the sections it names, each framed validly, at its
 /// generation. Sections it does not name are deleted. Index rows are left as
-/// they are.
+/// they are. The edit is one transaction: a commit per statement made
+/// stored-data suites several times slower on Windows.
 pub fn write_analysis(db: &Path, key_hex: &str, value: &Value) {
     let analysis = key(key_hex);
     let coverage = value_coverage(&value["coverage"]);
@@ -138,15 +147,16 @@ pub fn write_analysis(db: &Path, key_hex: &str, value: &Value) {
         .map(|kind| (kind, encode_value(kind, &value[section_name(kind)])))
         .collect();
     store::with_test_connection(db, |connection| {
-        connection.execute(
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute(
             "UPDATE analysis SET coverage = ?2, generation = ?3 WHERE key = ?1",
             params![analysis.0.as_slice(), coverage, generation],
         )?;
-        connection.execute("DELETE FROM section WHERE analysis_key = ?1", params![analysis.0.as_slice()])?;
+        transaction.execute("DELETE FROM section WHERE analysis_key = ?1", params![analysis.0.as_slice()])?;
         for (kind, frame) in &frames {
-            insert_frame(connection, analysis, *kind, storage::SECTION_WIRE_VERSION, generation, frame)?;
+            insert_frame(&transaction, analysis, *kind, storage::SECTION_WIRE_VERSION, generation, frame)?;
         }
-        Ok(())
+        transaction.commit()
     })
     .expect("write the analysis");
 }
@@ -335,7 +345,11 @@ pub fn query_i64(db: &Path, sql: &str) -> i64 {
 ///   `completed_capabilities` and `diagnostics_fingerprint` from the
 ///   analysis row's coverage
 /// - `extractor`, `extractor_version` and `records` (every stored record, in
-///   analysis order, locals put back at their slots)
+///   analysis order, locals put back at their slots), each with its `docs`
+///   from the `Docs` section, the payload's doc comments back in its
+///   `kind_data` objects (as `docs`, or as a `doc_slots` list when they do
+///   not fit it), and its `metrics` from the `Metrics` section, when that
+///   section exists
 /// - `imports`, `exports`, `reexports` and `import_inventory`
 /// - `occurrences` and `reference_coverage`, only when that section exists
 /// - `diagnostics` and `diagnostics_section_fingerprint`, only when that
@@ -347,8 +361,13 @@ pub fn read_entry(db: &Path) -> Value {
 
 /// Stores `entry` (as [`read_entry`] gives it) as the only stored analysis.
 /// Records whose `scope` is `Local` go to the `Locals` section and the rest
-/// to `Items`, with the slots recomputed; the evidence, diagnostics and
-/// comparison sections exist exactly when their keys are present.
+/// to `Items`, with the slots recomputed; their `docs` and payload doc
+/// comments (a `doc_slots` list, else the `docs` of their `kind_data`
+/// objects) go to the `Docs` section and their `metrics` to the `Metrics` section, with the
+/// identity digests recomputed. Each of those two exists when a record
+/// carries its key (or, with no records, when the coverage names its
+/// capability); the evidence, diagnostics and comparison sections exist
+/// exactly when their keys are present.
 pub fn write_entry(db: &Path, entry: &Value) {
     write_analysis(db, &only_analysis_key(db), &unflatten(entry));
 }
@@ -367,7 +386,27 @@ fn flatten(analysis: &Value) -> Value {
     let coverage = &analysis["coverage"];
     let items = &analysis["items"];
     let mut records: Vec<Value> = items["records"]["records"].as_array().cloned().unwrap_or_default();
-    let locals = analysis["locals"]["records"].as_array().cloned().unwrap_or_default();
+    let mut locals = analysis["locals"]["records"].as_array().cloned().unwrap_or_default();
+    for (records, scope) in [(&mut records, "items"), (&mut locals, "locals")] {
+        if let Some(docs) = analysis.get("docs") {
+            let entries = docs[scope].as_array().cloned().unwrap_or_default();
+            for (record, entry) in records.iter_mut().zip(entries) {
+                record["docs"] = entry["docs"].clone();
+                let slots = entry["slots"].as_array().cloned().unwrap_or_default();
+                // Each payload doc comment goes back into its payload object;
+                // slots that do not fit the payload stay a list.
+                if !put_doc_slots(&mut record["kind_data"], slots) {
+                    record["doc_slots"] = entry["slots"].clone();
+                }
+            }
+        }
+        if let Some(metrics) = analysis.get("metrics") {
+            let entries = metrics[scope].as_array().cloned().unwrap_or_default();
+            for (record, entry) in records.iter_mut().zip(entries) {
+                record["metrics"] = entry;
+            }
+        }
+    }
     let slots: Vec<usize> = items["local_slots"]
         .as_array()
         .map(|slots| slots.iter().filter_map(Value::as_u64).map(|slot| slot as usize).collect())
@@ -405,11 +444,33 @@ fn flatten(analysis: &Value) -> Value {
 
 fn unflatten(entry: &Value) -> Value {
     let local = serde_json::to_value(crate::shared::SymbolScope::Local).expect("a scope value");
-    let records = entry["records"].as_array().cloned().unwrap_or_default();
+    let mut records = entry["records"].as_array().cloned().unwrap_or_default();
+    let names_capability = |name: &str| {
+        records.is_empty()
+            && entry["completed_capabilities"].as_array().is_some_and(|capabilities| capabilities.iter().any(|c| c == name))
+    };
+    let has_docs = names_capability("documentation") || records.iter().any(|record| record.get("docs").is_some());
+    let has_metrics = names_capability("metrics") || records.iter().any(|record| record.get("metrics").is_some());
+    let mut docs = Vec::new();
+    let mut metrics = Vec::new();
+    for record in &mut records {
+        let object = record.as_object_mut().expect("a record object");
+        let slots = match object.remove("doc_slots") {
+            Some(slots) => slots,
+            None => Value::Array(object.get_mut("kind_data").map(take_doc_slots).unwrap_or_default()),
+        };
+        docs.push(json!({ "docs": object.remove("docs").unwrap_or(Value::Null), "slots": slots }));
+        metrics.push(object.remove("metrics").unwrap_or(Value::Null));
+    }
     let mut items = Vec::new();
     let mut locals = Vec::new();
     let mut slots = Vec::new();
-    for (position, record) in records.into_iter().enumerate() {
+    let mut item_entries = (Vec::new(), Vec::new());
+    let mut local_entries = (Vec::new(), Vec::new());
+    for (position, ((record, docs), metrics)) in records.into_iter().zip(docs).zip(metrics).enumerate() {
+        let entries = if record["scope"] == local { &mut local_entries } else { &mut item_entries };
+        entries.0.push(docs);
+        entries.1.push(metrics);
         if record["scope"] == local {
             slots.push(position);
             locals.push(record);
@@ -417,6 +478,7 @@ fn unflatten(entry: &Value) -> Value {
             items.push(record);
         }
     }
+    let identities = (has_docs || has_metrics).then(|| (identity_of(&items), identity_of(&locals)));
     let set = |records: Vec<Value>| {
         json!({
             "extractor": entry["extractor"],
@@ -432,7 +494,6 @@ fn unflatten(entry: &Value) -> Value {
             "diagnostics_fingerprint": entry["diagnostics_fingerprint"],
         },
         "items": { "records": set(items), "local_slots": slots },
-        "locals": set(locals),
         "imports": {
             "imports": entry["imports"],
             "exports": entry["exports"],
@@ -440,6 +501,17 @@ fn unflatten(entry: &Value) -> Value {
             "import_inventory": entry["import_inventory"],
         },
     });
+    let facet = |items: Vec<Value>, locals: Vec<Value>| {
+        let (item_identity, local_identity) = identities.clone().expect("identities of the records");
+        json!({ "items": items, "items_identity": item_identity, "locals": locals, "locals_identity": local_identity })
+    };
+    if has_docs {
+        analysis["docs"] = facet(item_entries.0, local_entries.0);
+    }
+    if has_metrics {
+        analysis["metrics"] = facet(item_entries.1, local_entries.1);
+    }
+    analysis["locals"] = set(locals);
     if entry.get("occurrences").is_some() {
         analysis["occurrences"] = json!({
             "occurrences": entry["occurrences"],
@@ -454,6 +526,72 @@ fn unflatten(entry: &Value) -> Value {
         analysis["comparison"] = comparison.clone();
     }
     analysis
+}
+
+/// The payload objects of a stored `kind_data` value whose `docs` are its doc
+/// slots, visited in `SymbolKindData::doc_slots` order.
+fn visit_doc_slots(kind_data: &mut Value, visit: &mut dyn FnMut(&mut serde_json::Map<String, Value>)) {
+    let Some((variant, data)) = kind_data.as_object_mut().and_then(|object| object.iter_mut().next()) else { return };
+    let each = |list: &mut Value, visit: &mut dyn FnMut(&mut serde_json::Map<String, Value>)| {
+        for object in list.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+            visit(object);
+        }
+    };
+    match variant.as_str() {
+        "Function" => each(&mut data["parameters"], visit),
+        "Type" => each(&mut data["fields"], visit),
+        "Enum" => {
+            for variant in data["variants"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+                visit(variant);
+                if let Some(fields) = variant.get_mut("struct_fields") {
+                    each(fields, visit);
+                }
+            }
+        }
+        "Field" => {
+            if let Some(field) = data.as_object_mut() {
+                visit(field);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Removes the `docs` of every doc slot of `kind_data`, in order.
+fn take_doc_slots(kind_data: &mut Value) -> Vec<Value> {
+    let mut slots = Vec::new();
+    visit_doc_slots(kind_data, &mut |object| slots.push(object.remove("docs").unwrap_or(Value::Null)));
+    slots
+}
+
+/// Writes `slots` as the `docs` of `kind_data`'s doc slots; `false`, with
+/// nothing written, when their number differs.
+fn put_doc_slots(kind_data: &mut Value, slots: Vec<Value>) -> bool {
+    let mut count = 0;
+    visit_doc_slots(kind_data, &mut |_| count += 1);
+    if count != slots.len() {
+        return false;
+    }
+    let mut slots = slots.into_iter();
+    visit_doc_slots(kind_data, &mut |object| {
+        object.insert("docs".to_owned(), slots.next().unwrap_or(Value::Null));
+    });
+    true
+}
+
+/// The identity digest of stored records as JSON, as the `Docs` and
+/// `Metrics` sections hold it.
+fn identity_of(records: &[Value]) -> Vec<u8> {
+    let identities: Vec<(crate::shared::SymbolKindV2, String, u32)> = records
+        .iter()
+        .map(|record| {
+            let kind = serde_json::from_value(record["kind"].clone()).expect("a record kind");
+            let name = record["identity"]["qualified_name"].as_str().expect("a qualified name").to_owned();
+            let ordinal = record["ordinal"].as_u64().and_then(|ordinal| u32::try_from(ordinal).ok()).expect("an ordinal");
+            (kind, name, ordinal)
+        })
+        .collect();
+    identities_digest(identities.iter().map(|(kind, name, ordinal)| (*kind, name.as_str(), *ordinal))).to_vec()
 }
 
 #[cfg(test)]

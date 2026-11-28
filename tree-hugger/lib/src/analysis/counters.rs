@@ -20,6 +20,9 @@ static REEXPORT_EXTRACTIONS: AtomicU64 = AtomicU64::new(0);
 static BASE_SOURCE_READS: AtomicU64 = AtomicU64::new(0);
 static BASE_INVENTORY_WALKS: AtomicU64 = AtomicU64::new(0);
 static CURRENT_COMPARISON_CAPTURES: AtomicU64 = AtomicU64::new(0);
+static INVENTORY_SOURCE_READS: AtomicU64 = AtomicU64::new(0);
+static INDEX_REBUILDS: AtomicU64 = AtomicU64::new(0);
+static NAME_INDEX_FALLBACKS: AtomicU64 = AtomicU64::new(0);
 
 /// A snapshot of the process-wide work counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -76,6 +79,19 @@ pub struct WorkCounters {
     /// On-disk source files read for a changed comparison: one per distinct
     /// file identity, however many changed paths alias it.
     pub current_comparison_captures: u64,
+    /// On-disk sources a package inventory read itself: one per listed path
+    /// its caller supplied no capture for (bytes or a read failure). With
+    /// [`Self::current_comparison_captures`], the disk reads of one
+    /// blast-radius run.
+    pub inventory_source_reads: u64,
+    /// Cache name indexes (projections) rebuilt from a stored analysis's
+    /// verified sections because their marker was not trusted: one per
+    /// projection per analysis.
+    pub index_rebuilds: u64,
+    /// Package search candidates whose stored use-name or import-name index
+    /// could not answer (no stored analysis, or an untrusted index), so the
+    /// file was analyzed rather than excluded by name.
+    pub name_index_fallbacks: u64,
 }
 
 impl WorkCounters {
@@ -95,6 +111,9 @@ impl WorkCounters {
             base_inventory_walks: self.base_inventory_walks - earlier.base_inventory_walks,
             current_comparison_captures: self.current_comparison_captures
                 - earlier.current_comparison_captures,
+            inventory_source_reads: self.inventory_source_reads - earlier.inventory_source_reads,
+            index_rebuilds: self.index_rebuilds - earlier.index_rebuilds,
+            name_index_fallbacks: self.name_index_fallbacks - earlier.name_index_fallbacks,
         }
     }
 }
@@ -120,6 +139,9 @@ pub fn work_counters() -> WorkCounters {
         base_source_reads: BASE_SOURCE_READS.load(Ordering::Relaxed),
         base_inventory_walks: BASE_INVENTORY_WALKS.load(Ordering::Relaxed),
         current_comparison_captures: CURRENT_COMPARISON_CAPTURES.load(Ordering::Relaxed),
+        inventory_source_reads: INVENTORY_SOURCE_READS.load(Ordering::Relaxed),
+        index_rebuilds: INDEX_REBUILDS.load(Ordering::Relaxed),
+        name_index_fallbacks: NAME_INDEX_FALLBACKS.load(Ordering::Relaxed),
     }
 }
 
@@ -171,4 +193,16 @@ pub(crate) fn count_base_inventory_walk() {
 
 pub(crate) fn count_current_comparison_capture() {
     CURRENT_COMPARISON_CAPTURES.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn count_inventory_source_read() {
+    INVENTORY_SOURCE_READS.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn count_index_rebuilds(projections: usize) {
+    INDEX_REBUILDS.fetch_add(projections as u64, Ordering::Relaxed);
+}
+
+pub(crate) fn count_name_index_fallbacks(files: usize) {
+    NAME_INDEX_FALLBACKS.fetch_add(files as u64, Ordering::Relaxed);
 }

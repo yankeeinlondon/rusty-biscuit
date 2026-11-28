@@ -22,8 +22,8 @@ use crate::analysis::scope::LanguageRules;
 use crate::analysis::{has_semantics, semantic_facets};
 use crate::file::query::Capability;
 use crate::shared::{
-    Confidence, CoverageState, ImportRecord, LimitReason, Occurrence, OccurrenceKind, ProgrammingLanguage,
-    ReferenceCoverage, SemanticFacet, SymbolId, SymbolKindV2, SymbolRecord, SymbolRef, TextPoint,
+    Confidence, CoverageState, FieldAccess, ImportRecord, LimitReason, Occurrence, OccurrenceKind, ProgrammingLanguage,
+    ReferenceCoverage, SemanticFacet, SymbolId, SymbolKindV2, SymbolRecord, SymbolRef, SymbolScope, TextPoint,
     TextSpan,
 };
 
@@ -299,8 +299,13 @@ pub(super) fn validate_evidence(stored: &StoredEvidence<'_>) -> Result<(), &'sta
     // Retained record IDs by name, to check what an unresolving language's
     // name-only lookup over every record must have found.
     let mut ids_by_name: HashMap<&str, HashSet<&SymbolId>> = HashMap::new();
+    // The same for a field use, whose lookup takes the member fields alone.
+    let mut field_ids_by_name: HashMap<&str, HashSet<&SymbolId>> = HashMap::new();
     for record in records {
         ids_by_name.entry(record.identity.name.as_str()).or_default().insert(&record.id);
+        if record.kind == SymbolKindV2::Field && record.scope == SymbolScope::Member {
+            field_ids_by_name.entry(record.identity.name.as_str()).or_default().insert(&record.id);
+        }
     }
     let mut previous: Option<&Occurrence> = None;
     let mut scoped = HashSet::new();
@@ -339,6 +344,26 @@ pub(super) fn validate_evidence(stored: &StoredEvidence<'_>) -> Result<(), &'sta
             (Some(path), Some(path_start)) if path_start as usize == end - path.len() => {}
             _ => return Err("an occurrence whose written path disagrees with its stored start"),
         }
+        if let Some(field) = &occurrence.field_use {
+            let receiver = &field.receiver_span;
+            let shape = match field.access {
+                // A read or write's written path starts at its receiver.
+                FieldAccess::Read | FieldAccess::Write => path.is_some_and(|path| end - path.len() == receiver.start_byte as usize),
+                FieldAccess::Initializer | FieldAccess::Pattern => path.is_none(),
+            };
+            if !matches!(language, ProgrammingLanguage::Rust | ProgrammingLanguage::Go | ProgrammingLanguage::C | ProgrammingLanguage::Cpp)
+                || occurrence.kind != OccurrenceKind::Usage
+                || occurrence.confidence == Confidence::Scoped
+                || occurrence.import_span.is_some()
+                || !shape
+                || !lines.is_region(receiver)
+                || receiver.end_byte > occurrence.span.start_byte
+                || source.get(receiver.start_byte as usize..receiver.end_byte as usize) != Some(field.receiver.as_str())
+                || occurrence.candidates.iter().filter_map(retained).any(|record| record.kind != SymbolKindV2::Field)
+            {
+                return Err("a field use that is not the field written in the source");
+            }
+        }
         if occurrence.import_span.as_ref().map(|span| span.start_byte) != import_starts.get(position).copied().flatten() {
             return Err("an occurrence whose selected import disagrees with its stored start");
         }
@@ -367,6 +392,7 @@ pub(super) fn validate_evidence(stored: &StoredEvidence<'_>) -> Result<(), &'sta
         {
             return Err("an occurrence whose owner is no coverage region");
         }
+        let ids_by_name = if occurrence.field_use.is_some() { &field_ids_by_name } else { &ids_by_name };
         let consistent = match occurrence.confidence {
             Confidence::Scoped => {
                 resolves
@@ -405,7 +431,10 @@ pub(super) fn validate_evidence(stored: &StoredEvidence<'_>) -> Result<(), &'sta
         }
         if let Some(previous) = previous {
             let spans = |occurrence: &Occurrence| (occurrence.span.start_byte, occurrence.span.end_byte);
-            if spans(previous) >= spans(occurrence) || occurrence_order(previous) > occurrence_order(occurrence) {
+            // One token is at most one value and one field use, in that
+            // order (a shorthand `Point { x }`).
+            let shared = spans(previous) == spans(occurrence) && previous.field_use.is_none() && occurrence.field_use.is_some();
+            if (spans(previous) >= spans(occurrence) && !shared) || occurrence_order(previous) > occurrence_order(occurrence) {
                 return Err("occurrences out of order or repeated");
             }
         }
@@ -685,7 +714,8 @@ fn innermost_owners(occurrences: &[Occurrence], coverage: &[ReferenceCoverage]) 
 /// A `Scoped` occurrence with no target ID is bound to an import or to a
 /// binding no record reports, and either is written somewhere in the source
 /// as the same identifier: never at a record's name (that binding has an
-/// ID) and never at an occurrence (binding names are not occurrences). An
+/// ID) and never at a value occurrence (binding names are not occurrences;
+/// a field use's token may be one). An
 /// identifier with no such other spelling has lost its target.
 ///
 /// Identifiers are read as maximal runs of ASCII letters, digits, `_` and
@@ -710,8 +740,11 @@ fn unbound_names_have_a_binding(
     if checked.is_empty() {
         return Ok(());
     }
+    // A field use's token is no value reference: a shorthand pattern field
+    // (`let Point { x } = p;`) is the binding of `x` as well.
     let mut taken: Vec<(u32, u32)> = occurrences
         .iter()
+        .filter(|occurrence| occurrence.field_use.is_none())
         .map(|occurrence| &occurrence.span)
         .chain(records.iter().filter_map(|record| record.source.name_span.as_ref()))
         .map(|span| (span.start_byte, span.end_byte))

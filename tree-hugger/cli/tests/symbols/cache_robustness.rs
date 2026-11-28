@@ -1038,7 +1038,9 @@ fn the_cache_entry_records_the_coverage_it_holds() {
             "diagnostics",
             "flags",
             "metrics",
-            "reexports"
+            "reexports",
+            "documentation",
+            "imports",
         ])
     );
     assert!(entry["diagnostics_fingerprint"].is_string(), "diagnostics carry their fingerprint");

@@ -14,11 +14,12 @@ use serde::Serialize;
 use tree_hugger::change::{ChangeClass, ChangeKind, ChangeSide, ChangeSideKind, FileLevelChange, SymbolChange};
 use tree_hugger::package::checkout::ResolvedChangedBase;
 use tree_hugger::package::references::{
-    ConfigLimit, Dependent, DependentLimit, DependentOwner, EvidenceKind, EvidenceSite, NameOnlyCount, PackageScope,
+    ConfigLimit, Dependent, DependentLimit, DependentOwner, EvidenceKind, EvidenceSite, InaccessibleSource, LimitedFile,
+    NameOnlyCount, PackageScope,
     ResolutionLimit, RouteKind, ScopeKind, SeedDependents, Tier,
 };
 use tree_hugger::{
-    BlastCoverage, BlastEntry, BlastRadiusReport, LimitReason, SchemaVersion, SymbolBlast, SymbolKindV2, SymbolRecord,
+    BlastCoverage, BlastEntry, BlastRadiusReport, FieldAccess, LimitReason, SchemaVersion, SymbolBlast, SymbolKindV2, SymbolRecord,
     SymbolScope, TextSpan, portable_relative,
 };
 
@@ -140,15 +141,27 @@ impl SideMeta {
 }
 
 #[derive(Serialize)]
-struct LimitedFileMeta {
+pub(crate) struct LimitedFileMeta {
     file: String,
     reasons: Vec<LimitReason>,
 }
 
+impl LimitedFileMeta {
+    pub(crate) fn new(file: &LimitedFile, root: &Path) -> Self {
+        Self { file: portable_relative(&file.path, root), reasons: file.reasons.clone() }
+    }
+}
+
 #[derive(Serialize)]
-struct InaccessibleMeta {
+pub(crate) struct InaccessibleMeta {
     file: String,
     message: String,
+}
+
+impl InaccessibleMeta {
+    pub(crate) fn new(file: &InaccessibleSource, root: &Path) -> Self {
+        Self { file: portable_relative(&file.path, root), message: file.message.clone() }
+    }
 }
 
 #[derive(Serialize)]
@@ -161,7 +174,7 @@ struct CoverageMeta {
 }
 
 #[derive(Serialize)]
-struct ConfigLimitMeta {
+pub(crate) struct ConfigLimitMeta {
     file: String,
     pointer: String,
     line: Option<usize>,
@@ -170,7 +183,7 @@ struct ConfigLimitMeta {
 }
 
 impl ConfigLimitMeta {
-    fn new(limit: &ConfigLimit, root: &Path) -> Self {
+    pub(crate) fn new(limit: &ConfigLimit, root: &Path) -> Self {
         Self {
             file: portable_relative(&limit.path, root),
             pointer: limit.pointer.clone(),
@@ -186,16 +199,8 @@ impl CoverageMeta {
         Self {
             dependents_searched: coverage.dependents_searched,
             files_searched: coverage.files_searched,
-            limited_files: coverage
-                .limited_files
-                .iter()
-                .map(|file| LimitedFileMeta { file: portable_relative(&file.path, root), reasons: file.reasons.clone() })
-                .collect(),
-            inaccessible: coverage
-                .inaccessible
-                .iter()
-                .map(|file| InaccessibleMeta { file: portable_relative(&file.path, root), message: file.message.clone() })
-                .collect(),
+            limited_files: coverage.limited_files.iter().map(|file| LimitedFileMeta::new(file, root)).collect(),
+            inaccessible: coverage.inaccessible.iter().map(|file| InaccessibleMeta::new(file, root)).collect(),
             config_limits: coverage.config_limits.iter().map(|limit| ConfigLimitMeta::new(limit, root)).collect(),
         }
     }
@@ -222,6 +227,9 @@ struct EvidenceMeta<'a> {
     route: Vec<RouteMeta<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     limit: Option<ResolutionLimit>,
+    /// A field use's role, snake_case like the other report codes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    field_access: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -243,6 +251,12 @@ impl<'a> EvidenceMeta<'a> {
                 .map(|step| RouteMeta { kind: step.kind, file: portable_relative(&step.path, root), span: &step.span })
                 .collect(),
             limit: site.limit,
+            field_access: site.field_access.map(|access| match access {
+                FieldAccess::Read => "read",
+                FieldAccess::Write => "write",
+                FieldAccess::Initializer => "initializer",
+                FieldAccess::Pattern => "pattern",
+            }),
         }
     }
 }
@@ -371,7 +385,8 @@ fn write_json(out: &mut dyn Write, report: &BlastRadiusReport, errors: &[ReportE
     out.write_all(b"\n")
 }
 
-/// One `--jsonl` line: a change with the report's context.
+/// One `--jsonl` line: a change with the report's context, including the
+/// package coverage that bounds its dependents.
 #[derive(Serialize)]
 struct JsonLine<'a> {
     report_schema_version: u32,
@@ -379,11 +394,13 @@ struct JsonLine<'a> {
     root_dir: &'a str,
     base: BaseMeta<'a>,
     scope: ScopeMeta,
+    coverage: &'a CoverageMeta,
     change: ChangeMeta<'a>,
 }
 
 fn write_jsonl(out: &mut dyn Write, report: &BlastRadiusReport) -> io::Result<()> {
     let root_dir = biscuit_file::to_portable_string(&report.root);
+    let coverage = CoverageMeta::new(&report.coverage, &report.root);
     for entry in &report.entries {
         let line = JsonLine {
             report_schema_version: BLAST_REPORT_SCHEMA_VERSION,
@@ -391,6 +408,7 @@ fn write_jsonl(out: &mut dyn Write, report: &BlastRadiusReport) -> io::Result<()
             root_dir: &root_dir,
             base: BaseMeta::new(&report.base),
             scope: ScopeMeta::new(&report.scope, &report.root),
+            coverage: &coverage,
             change: change_meta(entry, &report.root),
         };
         serde_json::to_writer(&mut *out, &line)?;
@@ -404,14 +422,6 @@ fn write_jsonl(out: &mut dyn Write, report: &BlastRadiusReport) -> io::Result<()
 fn write_terminal(out: &mut dyn Write, renderer: &Renderer, report: &BlastRadiusReport) -> io::Result<()> {
     renderer.line(out, 0, &base_line(&report.base))?;
     renderer.line(out, 0, &scope_line(&report.scope, &report.root))?;
-    if report.coverage.dependents_searched && unresolved_languages(report) {
-        renderer.line(
-            out,
-            0,
-            "<dim>Import resolution covers Rust, TypeScript, JavaScript and Python; references from other files \
-             to declarations in other languages are matched by name only.</dim>",
-        )?;
-    }
     if report.entries.is_empty() {
         writeln!(out)?;
         renderer.line(out, 0, "<dim>(no changes)</dim>")?;
@@ -423,20 +433,10 @@ fn write_terminal(out: &mut dyn Write, renderer: &Renderer, report: &BlastRadius
             BlastEntry::FileLevel(file) => write_file_level(out, renderer, file)?,
         }
     }
-    write_coverage(out, renderer, &report.coverage)?;
+    let coverage = &report.coverage;
+    write_coverage(out, renderer, &coverage.limited_files, &coverage.config_limits, &coverage.inaccessible)?;
     writeln!(out)?;
     renderer.line(out, 0, &format!("<dim>{}</dim>", literal(&summary(report))))
-}
-
-/// Whether a searched change's language has no package resolver.
-fn unresolved_languages(report: &BlastRadiusReport) -> bool {
-    report.entries.iter().any(|entry| match entry {
-        BlastEntry::Symbol(symbol) => symbol
-            .dependents
-            .as_ref()
-            .is_some_and(|found| found.limits.contains(&DependentLimit::CrossFileResolverUnavailable)),
-        BlastEntry::FileLevel(_) => false,
-    })
 }
 
 fn base_line(base: &ResolvedChangedBase) -> String {
@@ -657,24 +657,33 @@ fn write_file_level(out: &mut dyn Write, renderer: &Renderer, file: &FileLevelCh
     renderer.line(out, 2, &format!("{}{detail}", literal(&text)))
 }
 
-fn write_coverage(out: &mut dyn Write, renderer: &Renderer, coverage: &BlastCoverage) -> io::Result<()> {
-    if !coverage.limited_files.is_empty() {
+/// The package search's limited, misconfigured and unreadable inputs, each
+/// list only when it has entries; shared with `hug refs`.
+pub(crate) fn write_coverage(
+    out: &mut dyn Write,
+    renderer: &Renderer,
+    limited_files: &[LimitedFile],
+    config_limits: &[ConfigLimit],
+    inaccessible: &[InaccessibleSource],
+) -> io::Result<()> {
+    if !limited_files.is_empty() {
         writeln!(out)?;
         renderer.line(
             out,
             0,
             &format!(
-                "<dim>{} parsed only with recovery; their references were not searched:</dim>",
-                plural(coverage.limited_files.len(), "file"),
+                "<dim>{} parsed only with recovery; {} references were not searched:</dim>",
+                plural(limited_files.len(), "file"),
+                if limited_files.len() == 1 { "its" } else { "their" },
             ),
         )?;
         let mut list = UnorderedList::empty();
-        for file in &coverage.limited_files {
+        for file in limited_files {
             list.add(Prose::new(literal(&renderer.display(&file.path))));
         }
         renderer.list(out, 2, &list)?;
     }
-    if !coverage.config_limits.is_empty() {
+    if !config_limits.is_empty() {
         writeln!(out)?;
         renderer.line(
             out,
@@ -682,7 +691,7 @@ fn write_coverage(out: &mut dyn Write, renderer: &Renderer, coverage: &BlastCove
             "<dim>Package configuration limited import resolution; uses depending on it are name_only:</dim>",
         )?;
         let mut list = UnorderedList::empty();
-        for limit in &coverage.config_limits {
+        for limit in config_limits {
             let place = match limit.location {
                 Some(location) => format!(":{}:{}", location.line, location.column),
                 None => String::new(),
@@ -697,15 +706,19 @@ fn write_coverage(out: &mut dyn Write, renderer: &Renderer, coverage: &BlastCove
         }
         renderer.list(out, 2, &list)?;
     }
-    if !coverage.inaccessible.is_empty() {
+    if !inaccessible.is_empty() {
         writeln!(out)?;
         renderer.line(
             out,
             0,
-            &format!("<dim>{} could not be read and were not searched:</dim>", plural(coverage.inaccessible.len(), "file")),
+            &format!(
+                "<dim>{} could not be read and {} not searched:</dim>",
+                plural(inaccessible.len(), "file"),
+                if inaccessible.len() == 1 { "was" } else { "were" },
+            ),
         )?;
         let mut list = UnorderedList::empty();
-        for file in &coverage.inaccessible {
+        for file in inaccessible {
             list.add(Prose::new(format!(
                 "{} <dim>— {}</dim>",
                 literal(&renderer.display(&file.path)),

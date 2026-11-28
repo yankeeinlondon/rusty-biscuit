@@ -427,6 +427,15 @@ pub(crate) fn record_qualified_name(value: &SymbolInfo) -> &str {
 }
 
 impl SymbolRecord {
+    /// Empties what [`Capability::Documentation`](crate::Capability::Documentation)
+    /// computes: the `docs` facet and the doc comments in `kind_data`.
+    pub(crate) fn clear_documentation(&mut self) {
+        self.docs = DocsFacet::default();
+        for slot in self.kind_data.doc_slots_mut() {
+            *slot = None;
+        }
+    }
+
     /// The record of `value` whose identity is `stable_key` (and the ID it
     /// hashes to): [`From<SymbolInfo>`] with the sibling ordinal the caller
     /// already knows, so no other key is built.

@@ -21,11 +21,18 @@ struct Repo {
 
 impl Repo {
     fn committed(files: &[(&str, &str)]) -> Self {
+        Self::committed_with_config(files, "")
+    }
+
+    /// Like [`Repo::committed`], with `config` appended to `.git/config`
+    /// before anything is staged, so it also governs the committed blobs.
+    fn committed_with_config(files: &[(&str, &str)], config: &str) -> Self {
         let dir = TempDir::new().unwrap();
         let mut opts = git2::RepositoryInitOptions::new();
         opts.initial_head(MAIN);
         git2::Repository::init_opts(dir.path(), &opts).unwrap();
         let repo = Self { dir };
+        configure(&repo, config);
         for (path, contents) in files {
             repo.write(path, contents);
             repo.stage(path);
@@ -62,6 +69,7 @@ impl Repo {
             cache,
             include_formatting,
             include_locals,
+            scope: None,
         })
         .unwrap()
     }
@@ -69,6 +77,38 @@ impl Repo {
     fn compare(&self) -> ChangeReport {
         self.compare_with(CachePolicy::Disabled, false, false)
     }
+
+    /// A comparison whose file filter is `inputs`.
+    fn compare_selecting(&self, inputs: &[&str]) -> ChangeReport {
+        compare_changes(ChangeRequest {
+            start: self.path(),
+            base: ChangedBase::Omitted,
+            selection: SourceSelection {
+                root: self.path().to_path_buf(),
+                inputs: inputs.iter().map(|input| input.to_string()).collect(),
+                ..SourceSelection::default()
+            },
+            cache: CachePolicy::Disabled,
+            include_formatting: false,
+            include_locals: false,
+            scope: None,
+        })
+        .unwrap()
+    }
+}
+
+/// `(base, current)` of every exact move, relative to the repository.
+fn moves(report: &ChangeReport) -> Vec<(String, String)> {
+    let relative = |path: &Option<std::path::PathBuf>| {
+        tree_hugger::portable_relative(path.as_deref().expect("a move has both paths"), &report.root)
+    };
+    report
+        .files
+        .iter()
+        .filter_map(|file| file.file_level.as_ref())
+        .filter(|level| level.moved)
+        .map(|level| (relative(&level.base_path), relative(&level.current_path)))
+        .collect()
 }
 
 /// `(kind, name, classes)` of every symbol change, in report order.
@@ -243,6 +283,140 @@ fn moves_are_exact_edited_or_ambiguous() {
     let mut names = summary(&report);
     names.sort();
     assert_eq!(names, [added("b"), added("c"), added("c"), removed("b"), removed("c")]);
+}
+
+/// Moves are paired before the file filter applies, so a filter naming
+/// either path keeps the exact move whole, and one naming neither drops it
+/// along with every other unselected source (and its errors).
+#[test]
+fn a_file_filter_naming_either_side_of_an_exact_move_keeps_the_move() {
+    let repo = Repo::committed(&[("src/old.rs", "pub fn kept() {}\n"), ("src/other.rs", "fn other() {}\n")]);
+    std::fs::remove_file(repo.path().join("src/old.rs")).unwrap();
+    repo.write("src/new.rs", "pub fn kept() {}\n");
+    repo.write("src/other.rs", "fn other( {}\n");
+    let exact = [("src/old.rs".to_string(), "src/new.rs".to_string())];
+
+    let unfiltered = repo.compare();
+    assert_eq!(moves(&unfiltered), exact);
+    assert_eq!(unfiltered.errors.len(), 1, "the unfiltered run reads the broken file");
+    for side in ["src/new.rs", "src/old.rs"] {
+        let report = repo.compare_selecting(&[side]);
+        assert_eq!(moves(&report), exact, "filter {side}");
+        assert_eq!(summary(&report), [], "filter {side}: no declaration of an exact move changed");
+        assert!(report.errors.is_empty(), "filter {side}: {:?}", report.errors);
+    }
+    let neither = repo.compare_selecting(&["src/elsewhere.rs"]);
+    assert!(neither.files.is_empty() && neither.errors.is_empty(), "{:?}", neither.files);
+}
+
+/// An edited move is still a removal and an addition, each kept or dropped
+/// by its own path.
+#[test]
+fn a_file_filter_splits_an_edited_move_by_path() {
+    let repo = Repo::committed(&[("src/old.rs", "pub fn kept() {}\n")]);
+    std::fs::remove_file(repo.path().join("src/old.rs")).unwrap();
+    repo.write("src/new.rs", "pub fn kept() { let _ = 1; }\n");
+    assert_eq!(summary(&repo.compare_selecting(&["src/new.rs"])), [added("kept")]);
+    assert_eq!(summary(&repo.compare_selecting(&["src/old.rs"])), [removed("kept")]);
+}
+
+/// Appends `section` to the repository's `.git/config`.
+fn configure(repo: &Repo, section: &str) {
+    let config = repo.path().join(".git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(section);
+    std::fs::write(config, text).unwrap();
+}
+
+const MULTILINE: &str = "pub fn text() -> &'static str {\n    \"a\n b\"\n}\n";
+
+/// An unedited move in a checkout whose line endings Git converts (by the
+/// `eol` attribute or by `core.autocrlf`) is still one exact move: the
+/// added bytes are paired in the form Git would store, while the report
+/// keeps the raw on-disk bytes.
+#[test]
+fn an_unedited_move_in_a_converting_checkout_is_one_exact_move() {
+    let crlf = MULTILINE.replace('\n', "\r\n");
+    let exact = [("src/old.rs".to_string(), "src/new.rs".to_string())];
+    for conversion in ["attribute", "autocrlf"] {
+        let repo = Repo::committed(&[("src/old.rs", MULTILINE)]);
+        match conversion {
+            "attribute" => repo.write(".gitattributes", "*.rs text eol=crlf\n"),
+            _ => configure(&repo, "[core]\n\tautocrlf = true\n"),
+        }
+        std::fs::remove_file(repo.path().join("src/old.rs")).unwrap();
+        repo.write("src/new.rs", &crlf);
+        let database = TempDir::new().unwrap();
+        let cache = SymbolCache::open(database.path().join("tree-hugger.db"));
+        for (label, report) in [
+            ("uncached", repo.compare()),
+            ("cached", repo.compare_with(CachePolicy::Use(&cache), false, false)),
+            ("new path", repo.compare_selecting(&["src/new.rs"])),
+            ("old path", repo.compare_selecting(&["src/old.rs"])),
+        ] {
+            assert_eq!(moves(&report), exact, "{conversion} {label}");
+            assert_eq!(summary(&report), [], "{conversion} {label}");
+            assert!(report.errors.is_empty(), "{conversion} {label}: {:?}", report.errors);
+            let current = report.files[0].current_source.as_ref().expect("the move's current bytes");
+            assert_eq!(current.source(), crlf, "{conversion} {label}: the raw bytes are kept");
+        }
+    }
+}
+
+/// With no conversion for the path (`-text`, or none configured), a CRLF
+/// blob moved byte for byte is still one move.
+#[test]
+fn a_raw_crlf_move_without_conversion_is_one_exact_move() {
+    let crlf = MULTILINE.replace('\n', "\r\n");
+    for attributes in [Some("*.rs -text\n"), None] {
+        // A host-wide `core.autocrlf` (Git for Windows sets it) would store
+        // the CRLF blob as LF, so the fixture pins conversion off.
+        let repo = Repo::committed_with_config(&[("src/old.rs", &crlf)], "[core]\n\tautocrlf = false\n");
+        if let Some(attributes) = attributes {
+            repo.write(".gitattributes", attributes);
+        }
+        std::fs::remove_file(repo.path().join("src/old.rs")).unwrap();
+        repo.write("src/new.rs", &crlf);
+        let report = repo.compare();
+        assert_eq!(moves(&report), [("src/old.rs".to_string(), "src/new.rs".to_string())], "{attributes:?}");
+        assert_eq!(summary(&report), [], "{attributes:?}");
+        assert!(report.errors.is_empty(), "{attributes:?}: {:?}", report.errors);
+    }
+}
+
+/// A byte-identical move of a file with a recovered syntax error is no
+/// move: each side is unanalyzable, under either file filter, cached or
+/// not, and when the move is only exact after line-ending conversion.
+#[test]
+fn a_moved_file_with_a_syntax_error_is_an_error_on_both_sides() {
+    let broken = "pub fn f(\n";
+    let sides = |report: &ChangeReport| -> Vec<(ChangeSideKind, String)> {
+        report
+            .errors
+            .iter()
+            .map(|error| (error.side, tree_hugger::portable_relative(&error.path, &report.root)))
+            .collect()
+    };
+    // In path order.
+    let expected = [(ChangeSideKind::Current, "src/new.rs".to_string()), (ChangeSideKind::Base, "src/old.rs".to_string())];
+    for crlf in [false, true] {
+        let repo = Repo::committed(&[("src/old.rs", broken)]);
+        if crlf {
+            configure(&repo, "[core]\n\tautocrlf = true\n");
+        }
+        std::fs::remove_file(repo.path().join("src/old.rs")).unwrap();
+        repo.write("src/new.rs", &if crlf { broken.replace('\n', "\r\n") } else { broken.to_string() });
+        let database = TempDir::new().unwrap();
+        let cache = SymbolCache::open(database.path().join("tree-hugger.db"));
+        for (label, report) in [
+            ("uncached", repo.compare()),
+            ("cached", repo.compare_with(CachePolicy::Use(&cache), false, false)),
+            ("new path", repo.compare_selecting(&["src/new.rs"])),
+        ] {
+            assert!(report.files.is_empty(), "crlf {crlf} {label}: {:?}", report.files);
+            assert_eq!(sides(&report), expected, "crlf {crlf} {label}");
+        }
+    }
 }
 
 #[test]

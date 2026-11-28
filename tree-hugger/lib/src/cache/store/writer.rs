@@ -10,8 +10,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use super::schema::{self, PROJECTION_REVISION, Projection};
 use super::{
     AnalysisKey, BATCH_LIMIT, COLLECTION_INTERVAL_SECONDS, COLLECTION_LEASE_SECONDS, Clock, CollectionReport,
-    Coverage, CoverageOrder, Finisher, IDLE_SECONDS, PathKey, Projections, Reply, ScopeGeneration, StoreError,
-    WriteBundle, WriteOutcome, finisher,
+    Coverage, CoverageOrder, Finisher, IDLE_SECONDS, PathKey, ProjectionRepair, Projections, RepairOutcome, Reply,
+    ScopeGeneration, StoreError, WriteBundle, WriteOutcome, finisher,
 };
 use crate::cache::storage::SECTION_WIRE_VERSION;
 
@@ -21,6 +21,7 @@ const COLLECTION_CLAIM: &str = "collection_claim";
 #[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
 pub(super) enum WriteJob {
     Publish(Box<WriteBundle>, Reply<WriteOutcome>),
+    RepairProjections(Box<ProjectionRepair>, Reply<RepairOutcome>),
     Touch(Vec<AnalysisKey>, Reply<()>),
     BeginScope(PathKey, Reply<ScopeGeneration>),
     /// `None` when the scope's generation is no longer `seen`.
@@ -63,6 +64,9 @@ impl WriteJob {
             WriteJob::Publish(bundle, reply) => {
                 finisher(reply, in_savepoint(transaction, |c| publish(c, &bundle, now)))
             }
+            WriteJob::RepairProjections(repair, reply) => {
+                finisher(reply, in_savepoint(transaction, |c| repair_projections(c, &repair)))
+            }
             WriteJob::Touch(keys, reply) => finisher(reply, in_savepoint(transaction, |c| touch(c, &keys, now))),
             WriteJob::BeginScope(root, reply) => {
                 finisher(reply, in_savepoint(transaction, |c| begin_scope(c, &root, now)))
@@ -86,6 +90,7 @@ impl WriteJob {
     fn fail(self, error: StoreError) {
         let finish = match self {
             WriteJob::Publish(_, reply) => finisher(reply, Err(error)),
+            WriteJob::RepairProjections(_, reply) => finisher(reply, Err(error)),
             WriteJob::Touch(_, reply) => finisher(reply, Err(error)),
             WriteJob::BeginScope(_, reply) => finisher(reply, Err(error)),
             WriteJob::Reconcile { reply, .. } => finisher(reply, Err(error)),
@@ -245,70 +250,103 @@ fn replace_projections(
     generation: i64,
     projections: &Projections,
 ) -> rusqlite::Result<()> {
-    let mut declarations: Vec<&(String, i64, i64)> = projections.declarations.iter().collect();
-    declarations.sort_unstable();
-    clear_projection(connection, key, Projection::Declared)?;
-    let mut canonical = Canonical::default();
-    let mut insert = connection
-        .prepare_cached("INSERT INTO declared_name (analysis_key, name, kind, scope) VALUES (?1, ?2, ?3, ?4)")?;
-    for (name, kind, scope) in &declarations {
-        insert.execute(params![key, name, kind, scope])?;
-        canonical.text(name);
-        canonical.integer(*kind);
-        canonical.integer(*scope);
-    }
-    mark_projection(connection, key, Projection::Declared, generation, declarations.len(), &canonical)?;
-
-    let mut imports: Vec<&(Option<String>, String)> = projections.imports.iter().collect();
-    imports.sort_unstable();
-    clear_projection(connection, key, Projection::Import)?;
-    let mut canonical = Canonical::default();
-    let mut insert =
-        connection.prepare_cached("INSERT INTO import_name (analysis_key, source, name) VALUES (?1, ?2, ?3)")?;
-    for (source, name) in &imports {
-        insert.execute(params![key, source, name])?;
-        canonical.optional_text(source.as_deref());
-        canonical.text(name);
-    }
-    mark_projection(connection, key, Projection::Import, generation, imports.len(), &canonical)?;
-
-    let mut exports: Vec<&String> = projections.exports.iter().collect();
-    exports.sort_unstable();
-    clear_projection(connection, key, Projection::Export)?;
-    let mut canonical = Canonical::default();
-    let mut insert = connection.prepare_cached("INSERT INTO export_name (analysis_key, name) VALUES (?1, ?2)")?;
-    for name in &exports {
-        insert.execute(params![key, name])?;
-        canonical.text(name);
-    }
-    mark_projection(connection, key, Projection::Export, generation, exports.len(), &canonical)?;
-
-    let mut members: Vec<&(String, String)> = projections.impl_members.iter().collect();
-    members.sort_unstable();
-    clear_projection(connection, key, Projection::ImplMember)?;
-    let mut canonical = Canonical::default();
-    let mut insert =
-        connection.prepare_cached("INSERT INTO impl_member (analysis_key, type_name, member) VALUES (?1, ?2, ?3)")?;
-    for (type_name, member) in &members {
-        insert.execute(params![key, type_name, member])?;
-        canonical.text(type_name);
-        canonical.text(member);
-    }
-    mark_projection(connection, key, Projection::ImplMember, generation, members.len(), &canonical)?;
-
-    clear_projection(connection, key, Projection::Used)?;
-    if let Some(used) = &projections.used_names {
-        let mut used: Vec<&String> = used.iter().collect();
-        used.sort_unstable();
-        let mut canonical = Canonical::default();
-        let mut insert = connection.prepare_cached("INSERT INTO used_name (analysis_key, name) VALUES (?1, ?2)")?;
-        for name in &used {
-            insert.execute(params![key, name])?;
-            canonical.text(name);
-        }
-        mark_projection(connection, key, Projection::Used, generation, used.len(), &canonical)?;
+    for projection in Projection::ALL {
+        write_projection(connection, key, generation, projection, projections)?;
     }
     Ok(())
+}
+
+/// Rewrites the projections `repair` names when the analysis is still at
+/// the generation its sections were read at; the guard keeps a repair from
+/// marking rows of an analysis a concurrent publish replaced.
+fn repair_projections(connection: &Connection, repair: &ProjectionRepair) -> rusqlite::Result<RepairOutcome> {
+    let key = &repair.key.0[..];
+    let stored = connection
+        .prepare_cached("SELECT generation FROM analysis WHERE key = ?1")?
+        .query_row([key], |row| row.get::<_, i64>(0))
+        .optional()?;
+    if stored != Some(repair.generation) {
+        return Ok(RepairOutcome::Superseded);
+    }
+    for &projection in &repair.rebuild {
+        write_projection(connection, key, repair.generation, projection, &repair.projections)?;
+    }
+    Ok(RepairOutcome::Repaired)
+}
+
+/// Replaces one projection's rows and marker. The use-name projection is
+/// only cleared when `projections` holds no occurrences.
+fn write_projection(
+    connection: &Connection,
+    key: &[u8],
+    generation: i64,
+    projection: Projection,
+    projections: &Projections,
+) -> rusqlite::Result<()> {
+    clear_projection(connection, key, projection)?;
+    let mut canonical = Canonical::default();
+    let rows = match projection {
+        Projection::Declared => {
+            let mut declarations: Vec<&(String, i64, i64)> = projections.declarations.iter().collect();
+            declarations.sort_unstable();
+            let mut insert = connection.prepare_cached(
+                "INSERT INTO declared_name (analysis_key, name, kind, scope) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (name, kind, scope) in &declarations {
+                insert.execute(params![key, name, kind, scope])?;
+                canonical.text(name);
+                canonical.integer(*kind);
+                canonical.integer(*scope);
+            }
+            declarations.len()
+        }
+        Projection::Import => {
+            let mut imports: Vec<&(Option<String>, String)> = projections.imports.iter().collect();
+            imports.sort_unstable();
+            let mut insert =
+                connection.prepare_cached("INSERT INTO import_name (analysis_key, source, name) VALUES (?1, ?2, ?3)")?;
+            for (source, name) in &imports {
+                insert.execute(params![key, source, name])?;
+                canonical.optional_text(source.as_deref());
+                canonical.text(name);
+            }
+            imports.len()
+        }
+        Projection::Export => {
+            let mut exports: Vec<&String> = projections.exports.iter().collect();
+            exports.sort_unstable();
+            let mut insert = connection.prepare_cached("INSERT INTO export_name (analysis_key, name) VALUES (?1, ?2)")?;
+            for name in &exports {
+                insert.execute(params![key, name])?;
+                canonical.text(name);
+            }
+            exports.len()
+        }
+        Projection::ImplMember => {
+            let mut members: Vec<&(String, String)> = projections.impl_members.iter().collect();
+            members.sort_unstable();
+            let mut insert = connection
+                .prepare_cached("INSERT INTO impl_member (analysis_key, type_name, member) VALUES (?1, ?2, ?3)")?;
+            for (type_name, member) in &members {
+                insert.execute(params![key, type_name, member])?;
+                canonical.text(type_name);
+                canonical.text(member);
+            }
+            members.len()
+        }
+        Projection::Used => {
+            let Some(used) = &projections.used_names else { return Ok(()) };
+            let mut used: Vec<&String> = used.iter().collect();
+            used.sort_unstable();
+            let mut insert = connection.prepare_cached("INSERT INTO used_name (analysis_key, name) VALUES (?1, ?2)")?;
+            for name in &used {
+                insert.execute(params![key, name])?;
+                canonical.text(name);
+            }
+            used.len()
+        }
+    };
+    mark_projection(connection, key, projection, generation, rows, &canonical)
 }
 
 fn clear_projection(connection: &Connection, key: &[u8], projection: Projection) -> rusqlite::Result<()> {

@@ -56,6 +56,24 @@ pub enum CommittedEntryKind {
     Submodule,
 }
 
+/// What a committed tree records at one path, read from tree objects alone:
+/// [`CommittedTreeSnapshot::entry_kind`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CommittedPathKind {
+    /// A regular file.
+    File {
+        /// Whether the entry's mode is `100755`.
+        executable: bool,
+    },
+    /// A symbolic link.
+    Symlink,
+    /// A directory (a tree entry).
+    Directory,
+    /// A submodule (gitlink): a commit in another repository.
+    Submodule,
+}
+
 /// One entry of [`CommittedTreeSnapshot::entries_under`]: its metadata only,
 /// with no object content loaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -313,11 +331,61 @@ impl CommittedTreeSnapshot {
         Ok(entries)
     }
 
+    /// What the pinned tree records at `path`, or `None` when it records
+    /// nothing there (the same cases [`CommittedEntry::Absent`] covers).
+    ///
+    /// Only the tree objects on the way to `path` are read; the entry's own
+    /// object (a file's or link's blob, a directory's tree) is never opened,
+    /// so a missing blob does not hide that its entry exists.
+    ///
+    /// ## Errors
+    ///
+    /// [`SniffError::Git`] tagged `"committed tree read"`: a tree object on
+    /// the way is missing or corrupt. Never reported as `None`.
+    pub fn entry_kind(&self, path: &GitPath) -> Result<Option<CommittedPathKind>> {
+        let components: Vec<&[u8]> = path.components().collect();
+        let repo = self.objects.to_thread_local();
+        Ok(self
+            .locate(&repo, &components)?
+            .map(|(kind, _)| match kind {
+                EntryKind::Tree => CommittedPathKind::Directory,
+                EntryKind::Commit => CommittedPathKind::Submodule,
+                EntryKind::Link => CommittedPathKind::Symlink,
+                EntryKind::Blob => CommittedPathKind::File { executable: false },
+                EntryKind::BlobExecutable => CommittedPathKind::File { executable: true },
+            }))
+    }
+
     fn read_components(&self, components: &[&[u8]]) -> Result<CommittedEntry> {
-        let Some(pinned) = self.pinned else {
+        let repo = self.objects.to_thread_local();
+        let Some((kind, id)) = self.locate(&repo, components)? else {
             return Ok(CommittedEntry::Absent);
         };
-        let repo = self.objects.to_thread_local();
+        Ok(match kind {
+            EntryKind::Tree => CommittedEntry::Directory,
+            EntryKind::Commit => CommittedEntry::Submodule {
+                commit_id: id.to_string(),
+            },
+            EntryKind::Link => CommittedEntry::Symlink {
+                target: read_blob(&repo, id)?,
+            },
+            EntryKind::Blob | EntryKind::BlobExecutable => CommittedEntry::Blob {
+                bytes: read_blob(&repo, id)?,
+                executable: kind == EntryKind::BlobExecutable,
+            },
+        })
+    }
+
+    /// The kind and object id of the entry at `components`, reading only the
+    /// trees on the way; `None` where the commit records nothing.
+    fn locate(
+        &self,
+        repo: &gix::Repository,
+        components: &[&[u8]],
+    ) -> Result<Option<(EntryKind, gix::ObjectId)>> {
+        let Some(pinned) = self.pinned else {
+            return Ok(None);
+        };
         let mut tree_id = pinned.tree;
         let last = components.len() - 1;
         for (position, name) in components.iter().enumerate() {
@@ -332,30 +400,18 @@ impl CommittedTreeSnapshot {
                 .iter()
                 .find(|entry| entry.filename == BStr::new(*name))
             else {
-                return Ok(CommittedEntry::Absent);
+                return Ok(None);
             };
             let kind = entry.mode.kind();
             let id = entry.oid.to_owned();
             if position < last {
                 if kind != EntryKind::Tree {
-                    return Ok(CommittedEntry::Absent);
+                    return Ok(None);
                 }
                 tree_id = id;
                 continue;
             }
-            return Ok(match kind {
-                EntryKind::Tree => CommittedEntry::Directory,
-                EntryKind::Commit => CommittedEntry::Submodule {
-                    commit_id: id.to_string(),
-                },
-                EntryKind::Link => CommittedEntry::Symlink {
-                    target: read_blob(&repo, id)?,
-                },
-                EntryKind::Blob | EntryKind::BlobExecutable => CommittedEntry::Blob {
-                    bytes: read_blob(&repo, id)?,
-                    executable: kind == EntryKind::BlobExecutable,
-                },
-            });
+            return Ok(Some((kind, id)));
         }
         unreachable!("a repository path always has a component")
     }

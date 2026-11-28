@@ -258,7 +258,7 @@ mod tests {
         assert_eq!(a.as_bytes(), b"dir/a\xffb.rs");
         assert_eq!(a.escaped(), "dir/a\\xffb.rs");
         assert_eq!(GitPath::new("café/x\\y\tz").unwrap().escaped(), "café/x\\\\y\\tz");
-        let mut sorted = vec![
+        let mut sorted = [
             GitPath::new("b").unwrap(),
             GitPath::new("a/z").unwrap(),
             GitPath::new("a.rs").unwrap(),

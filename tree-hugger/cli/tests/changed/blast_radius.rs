@@ -130,6 +130,7 @@ fn json_carries_versions_full_ids_both_sides_and_errors_last() {
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0]["base"], report["base"]);
     assert_eq!(lines[0]["scope"], report["scope"]);
+    assert_eq!(lines[0]["coverage"], report["coverage"]);
     assert_eq!(lines[0]["change"], report["changes"][0]);
 }
 
@@ -147,6 +148,15 @@ fn formatting_entries_are_listed_without_dependents() {
     assert_eq!(entries(&report), [("symbol".into(), "modified".into(), "parse".into())]);
     assert_eq!(report["changes"][0]["coverage"]["dependents_searched"], false);
     assert!(report["changes"][0]["coverage"].get("name_only_counts").is_none());
+
+    // A comment outside every declaration is a file-level entry with no
+    // classes: listed by the include alone, omitted by `--class formatting`.
+    repo.write("src/parse.rs", &format!("// a note\n{PARSE}"));
+    let included = repo.json(&["blast-radius", "--json", "--include", "formatting-changes"]);
+    assert_eq!(entries(&included).len(), 1, "{included}");
+    assert_eq!(included["changes"][0]["entry"], "file_level", "{included}");
+    let classed = repo.json(&["blast-radius", "--json", "--include", "formatting-changes", "--class", "formatting"]);
+    assert_eq!(classed["changes"], Value::Array(Vec::new()), "{classed}");
 }
 
 /// A removed declaration is matched by its base path and record.
@@ -296,6 +306,30 @@ fn reports_are_identical_across_workers_and_cache_states() {
     assert_eq!(run("1", &["blast-radius", "--plain"]), text);
 }
 
+/// The reproduction of a cache whose name indexes lost their markers while
+/// its analyses stayed sound: the next warm run reports the same bytes and
+/// restores every marker, so the run after it can exclude candidates again.
+#[test]
+fn a_warm_run_restores_deleted_cache_index_markers() {
+    use tree_hugger::cache::testing;
+    let repo = parse_package();
+    edit_signature(&repo);
+    let db = crate::db_in(repo.temp.path());
+    let run = || {
+        let output = repo.hug(&["blast-radius", "--json"]);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        output.stdout
+    };
+    let cold = run();
+    let markers = |db: &std::path::Path| testing::query_i64(db, "SELECT COUNT(*) FROM projection");
+    let written = markers(&db);
+    assert!(written > 0);
+    testing::execute(&db, "DELETE FROM projection");
+    assert_eq!(run(), cold, "the run that finds no marker");
+    assert_eq!(markers(&db), written, "every marker is restored");
+    assert_eq!(run(), cold);
+}
+
 /// A crate with a root: `cli.rs`'s uses are resolved, a removed function it
 /// still imports is a dangling dependent, and `--depth 2` adds the callers
 /// of the dependent `main`, two steps away.
@@ -365,6 +399,34 @@ fn resolved_dangling_and_deeper_dependents_are_listed_and_in_json() {
     assert!(main["evidence"][0].get("limit").is_none(), "a proven site has no limit");
 }
 
+/// A forwarding module that cannot be read: the file error and the
+/// inaccessible source are reported, and the caller of the deleted function
+/// is limited evidence, not a proven dangling use.
+#[test]
+fn an_unreadable_forwarder_is_a_file_error_and_no_dangling_proof() {
+    let repo = Repo::committed(&[
+        ("package.json", "{\"name\": \"app\"}\n"),
+        ("src/api.ts", "export function gone(): number {\n  return 1;\n}\n"),
+        ("src/entry.ts", "export { gone } from './api';\n"),
+        ("src/caller.ts", "import { gone } from './entry';\n\nexport function main(): number {\n  return gone();\n}\n"),
+    ]);
+    std::fs::remove_file(repo.dir.path().join("src/api.ts")).unwrap();
+    std::fs::write(repo.dir.path().join("src/entry.ts"), [0xff, 0xfe, 0x0a]).unwrap();
+    let output = repo.hug(&["blast-radius", "--no-cache", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let report = json_of(&String::from_utf8(output.stdout).unwrap());
+    let errors: Vec<&str> = report["errors"].as_array().unwrap().iter().filter_map(|error| error["file"].as_str()).collect();
+    assert_eq!(errors, ["src/entry.ts"]);
+    assert_eq!(report["coverage"]["inaccessible"][0]["file"], "src/entry.ts", "{}", report["coverage"]);
+    let removed = report["changes"].as_array().unwrap().iter().find(|change| change["name"] == "gone").expect("the removal");
+    let caller = &removed["dependents"][0];
+    assert_eq!(
+        (caller["tier"].as_str(), caller["dangling"].as_bool(), caller["evidence"][0]["limit"].as_str()),
+        (Some("name_only"), Some(false), Some("incomplete_sources")),
+        "{removed}"
+    );
+}
+
 /// Package configuration the resolver cannot use is reported once, located,
 /// and the uses that depend on it stay name-only with `unsupported_config`;
 /// a relative import in the same file is still proven.
@@ -402,4 +464,801 @@ fn an_unusable_tsconfig_is_a_located_config_limit() {
         .map(|dependent| (dependent["tier"].as_str().unwrap(), dependent["evidence"][0]["limit"].as_str()))
         .collect();
     assert_eq!(sites, [("resolved", None), ("name_only", Some("unsupported_config"))]);
+}
+
+/// A `null` `paths` in `tsconfig.json` or `jsconfig.json` is a located
+/// limit in the JSON report and on every `--jsonl` line, the alias use
+/// stays name-only, and `--count` still counts the change without
+/// searching; a valid `paths` resolves the use with no limit.
+#[test]
+fn an_unusable_alias_map_is_a_located_limit_in_every_json_mode_for_tsconfig() {
+    assert_alias_map_limits("tsconfig.json", "ts");
+}
+
+#[test]
+fn an_unusable_alias_map_is_a_located_limit_in_every_json_mode_for_jsconfig() {
+    assert_alias_map_limits("jsconfig.json", "js");
+}
+
+fn assert_alias_map_limits(config: &str, ext: &str) {
+    {
+        let serve = format!("src/api/serve.{ext}");
+        let caller = format!("src/caller.{ext}");
+        let files = |paths: &str| {
+            vec![
+                ("package.json".to_string(), "{\"name\": \"demo\"}\n".to_string()),
+                (config.to_string(), format!("{{\"compilerOptions\":{{\"baseUrl\":\".\",\"paths\":{paths}}}}}\n")),
+                (serve.clone(), "export function serve() {\n  return 1;\n}\n".to_string()),
+                (caller.clone(), "import { serve } from '@api';\nexport function caller() {\n  return serve();\n}\n".to_string()),
+            ]
+        };
+        for (paths, tier, limits) in [
+            ("{\"@api\":[\"src/api/serve\"]}", "resolved", serde_json::json!([])),
+            ("null", "name_only", serde_json::json!([{"file": config, "pointer": "/compilerOptions/paths", "line": 1,
+                "column": 43, "reason": "must be an object"}])),
+        ] {
+            let owned = files(paths);
+            let borrowed: Vec<(&str, &str)> = owned.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
+            let repo = Repo::committed(&borrowed);
+            repo.write(&serve, "export function serve() {\n  return 2;\n}\n");
+            let report = repo.json(&["blast-radius", "--json", "--include", "name-only"]);
+            assert_eq!(report["coverage"]["config_limits"], limits, "{config} {paths}: {report}");
+            let tiers: Vec<&str> = report["changes"][0]["dependents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|dependent| dependent["tier"].as_str().unwrap())
+                .collect();
+            assert_eq!(tiers, [tier], "{config} {paths}: {report}");
+            let lines = repo.stdout(&["blast-radius", "--jsonl", "--include", "name-only"]);
+            let lines: Vec<Value> = lines.lines().map(json_of).collect();
+            assert_eq!(lines.len(), 1);
+            assert_eq!(lines[0]["coverage"], report["coverage"], "{config} {paths}");
+            assert_eq!(repo.stdout(&["blast-radius", "--count"]), "1\n");
+        }
+    }
+}
+
+/// A `go.work` beside the module is captured: its `replace` of an imported
+/// package is a located config limit, the import route it covers stays
+/// name-only in `blast-radius`, and `hug refs` does not list it.
+#[test]
+fn a_go_workspace_replace_limits_both_reports() {
+    let repo = Repo::committed(&[
+        ("go.mod", "module example.com/demo\n\ngo 1.22\n"),
+        ("go.work", "go 1.22\n\nuse .\n\nreplace example.com/demo/geo => ./fork\n"),
+        ("geo/point.go", "package geo\n\nfunc Add(a, b int) int { return a + b }\n"),
+        ("app/use.go", "package app\n\nimport \"example.com/demo/geo\"\n\nfunc Run() int { return geo.Add(1, 2) }\n"),
+    ]);
+    repo.write("geo/point.go", "package geo\n\nfunc Add(a, b int) int { return b + a }\n");
+    let report = repo.json(&["blast-radius", "--json"]);
+    assert_eq!(
+        report["coverage"]["config_limits"],
+        serde_json::json!([{"file": "go.work", "pointer": "replace", "line": 5, "column": 9,
+            "reason": "replaces `example.com/demo/geo` for the workspace, a redirection that is not supported"}])
+    );
+    let dependent = &report["changes"][0]["dependents"][0];
+    assert_eq!((dependent["tier"].as_str(), dependent["evidence"][0]["limit"].as_str()), (Some("name_only"), Some("unsupported_config")));
+
+    let refs = repo.json(&["--json", "refs", "Add"]);
+    let files: Vec<&str> = refs["files"].as_array().unwrap().iter().map(|file| file["file"].as_str().unwrap()).collect();
+    assert_eq!(files, ["geo/point.go"], "the redirected use is never listed: {refs}");
+}
+
+/// A `Package.swift` that parses only with recovery (its target list
+/// unclosed) is a located config limit, and the cross-file call the
+/// conventional layout would prove stays name-only; the closed manifest
+/// is the control.
+#[test]
+fn a_recovered_swift_manifest_limits_layout_proof() {
+    let closed = "// swift-tools-version:5.9\nimport PackageDescription\n\nlet package = Package(\n    name: \"Demo\",\n    targets: [.target(name: \"Geo\")]\n)\n";
+    for (manifest, tier, limits) in [
+        (closed.to_string(), "resolved", serde_json::json!([])),
+        (
+            closed.replace("]\n)\n", "\n"),
+            "name_only",
+            serde_json::json!([{"file": "Package.swift", "pointer": "", "line": 4, "column": 22,
+                "reason": "has a syntax error, so its target layout is not read"}]),
+        ),
+    ] {
+        let repo = Repo::committed(&[
+            ("Package.swift", &manifest),
+            ("Sources/Geo/Point.swift", "public func add(_ a: Int, _ b: Int) -> Int { return a + b }\n"),
+            ("Sources/Geo/Twice.swift", "func twice(_ a: Int) -> Int { return add(a, a) }\n"),
+        ]);
+        repo.write("Sources/Geo/Point.swift", "public func add(_ a: Int, _ b: Int) -> Int { return b + a }\n");
+        let report = repo.json(&["blast-radius", "--json"]);
+        assert_eq!(report["coverage"]["config_limits"], limits, "{manifest}: {report}");
+        let dependent = &report["changes"][0]["dependents"][0];
+        assert_eq!(dependent["tier"].as_str(), Some(tier), "{manifest}: {report}");
+    }
+}
+
+/// A second-pass language through the shipped binary: a Go import proves
+/// one dependent, an import of an outside module keeps the same-named call
+/// name-only with its limit, and `hug refs` lists only the proven use.
+#[test]
+fn go_resolved_and_limited_dependents_agree_with_refs() {
+    let repo = Repo::committed(&[
+        ("go.mod", "module example.com/demo\n\ngo 1.22\n"),
+        ("geo/point.go", "package geo\n\nfunc Add(a, b int) int { return a + b }\n"),
+        ("app/use.go", "package app\n\nimport \"example.com/demo/geo\"\n\nfunc Run() int { return geo.Add(1, 2) }\n"),
+        ("app/outside.go", "package app\n\nimport og \"github.com/other/geo\"\n\nfunc Outside() int { return og.Add(1, 2) }\n"),
+    ]);
+    repo.write("geo/point.go", "package geo\n\nfunc Add(a, b int) int { return b + a }\n");
+    let text = repo.stdout(&["blast-radius", "--plain"]);
+    assert!(
+        text.contains(
+            "    resolved\n\
+             \x20     - app/use.go#app.Run 5:1 — Call geo.Add 5:29\n\
+             \x20   name_only\n\
+             \x20     - app/outside.go#app.Outside 5:1 — Call og.Add 5:32\n"
+        ),
+        "{text}"
+    );
+    let report = repo.json(&["blast-radius", "--json"]);
+    let dependents = report["changes"][0]["dependents"].as_array().expect("dependents");
+    let sites: Vec<(&str, &str, Option<&str>, Option<&str>)> = dependents
+        .iter()
+        .map(|dependent| {
+            let site = &dependent["evidence"][0];
+            (
+                dependent["tier"].as_str().unwrap(),
+                dependent["file"].as_str().unwrap(),
+                site["limit"].as_str(),
+                site["route"][0]["kind"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(sites, [
+        ("resolved", "app/use.go", None, Some("import")),
+        ("name_only", "app/outside.go", Some("outside_scope"), None),
+    ]);
+
+    let refs = repo.json(&["--json", "refs", "Add"]);
+    let files: Vec<&str> = refs["files"].as_array().unwrap().iter().map(|file| file["file"].as_str().unwrap()).collect();
+    assert_eq!(files, ["geo/point.go", "app/use.go"], "the limited use is never listed: {refs}");
+    assert_eq!(refs["files"][1]["resolved"][0]["written"], "geo.Add");
+    assert_eq!(refs["files"][1]["resolved"][0]["route"][0]["kind"], "import");
+}
+
+/// A call through a renamed local destructured from a literal `require` is
+/// resolved to the CommonJS export in `blast-radius`, and `hug refs` lists
+/// the same proven site.
+#[test]
+fn a_required_member_alias_is_resolved_in_both_reports() {
+    let repo = Repo::committed(&[
+        ("package.json", "{\"name\": \"calc\"}\n"),
+        ("api.js", "function read() {\n  return 1;\n}\n\nmodule.exports = { read };\n"),
+        ("use.js", "const { read: parse } = require(\"./api\");\n\nfunction run() {\n  return parse();\n}\n"),
+    ]);
+    repo.write("api.js", "function read() {\n  return 2;\n}\n\nmodule.exports = { read };\n");
+    let report = repo.json(&["blast-radius", "--json"]);
+    let dependents = report["changes"][0]["dependents"].as_array().expect("dependents");
+    let caller = dependents.iter().find(|dependent| dependent["file"] == "use.js").unwrap_or_else(|| panic!("{report}"));
+    assert_eq!(caller["tier"], "resolved", "{report}");
+    assert_eq!(caller["evidence"][0]["written"], "parse");
+    assert_eq!(caller["evidence"][0]["route"][0]["kind"], "import");
+
+    let refs = repo.json(&["--json", "refs", "read"]);
+    let use_file = refs["files"].as_array().unwrap().iter().find(|file| file["file"] == "use.js").unwrap_or_else(|| panic!("{refs}"));
+    assert_eq!(use_file["resolved"][0]["written"], "parse", "{refs}");
+    assert_eq!(use_file["resolved"][0]["span"], caller["evidence"][0]["span"]);
+}
+
+/// A type annotation on the declarator does not hide the literal `require`:
+/// the TypeScript call is resolved in both reports, as is a literal
+/// computed key. A renamed local with a default, or one destructured in a
+/// dynamic import's callback, stays a limited use of the written member,
+/// which `hug refs` does not list.
+#[test]
+fn annotated_and_defaulted_required_member_aliases_in_both_reports() {
+    let api = "function read() {\n  return 1;\n}\n\nmodule.exports = { read };\n";
+    let repo = Repo::committed(&[
+        ("package.json", "{\"name\": \"calc\"}\n"),
+        ("api.js", api),
+        ("typed.ts", "const { read: parse }: { read: () => number } = require(\"./api\");\n\nfunction run() {\n  return parse();\n}\n"),
+        ("fallback.js", "const { read: parse = () => 0 } = require(\"./api\");\n\nfunction run() {\n  return parse();\n}\n"),
+        ("keyed.js", "const { [\"read\"]: parse } = require(\"./api\");\n\nfunction run() {\n  return parse();\n}\n"),
+        ("lazy.js", "function load() {\n  return import(\"./api\").then(({ read: parse }) => parse());\n}\n"),
+    ]);
+    repo.write("api.js", &api.replace("return 1", "return 2"));
+    let report = repo.json(&["blast-radius", "--json"]);
+    let dependents = report["changes"][0]["dependents"].as_array().expect("dependents");
+    let caller = |file: &str| dependents.iter().find(|dependent| dependent["file"] == file).unwrap_or_else(|| panic!("{file}: {report}"));
+    let typed = caller("typed.ts");
+    assert_eq!(typed["tier"], "resolved", "{report}");
+    assert_eq!(typed["evidence"][0]["written"], "parse");
+    assert_eq!(typed["evidence"][0]["route"][0]["kind"], "import");
+    let fallback = caller("fallback.js");
+    assert_eq!(
+        (fallback["tier"].as_str(), fallback["evidence"][0]["written"].as_str(), fallback["evidence"][0]["limit"].as_str()),
+        (Some("name_only"), Some("parse"), Some("unsupported_form")),
+        "{report}"
+    );
+    assert_eq!(caller("keyed.js")["tier"], "resolved", "{report}");
+    let lazy = caller("lazy.js");
+    assert_eq!(
+        (lazy["tier"].as_str(), lazy["evidence"][0]["written"].as_str(), lazy["evidence"][0]["limit"].as_str()),
+        (Some("name_only"), Some("parse"), Some("dynamic_import")),
+        "{report}"
+    );
+
+    let refs = repo.json(&["--json", "refs", "read"]);
+    let files: Vec<&str> = refs["files"].as_array().unwrap().iter().map(|file| file["file"].as_str().unwrap()).collect();
+    assert_eq!(files, ["api.js", "keyed.js", "typed.ts"], "only the proven uses are listed: {refs}");
+    assert_eq!(refs["files"][2]["resolved"][0]["written"], "parse", "{refs}");
+    assert_eq!(refs["files"][2]["resolved"][0]["span"], typed["evidence"][0]["span"]);
+}
+
+/// A PHP class renamed by `class_alias` keeps its limited use under the
+/// alias's own spelling in `blast-radius`, and `hug refs` does not list it.
+#[test]
+fn a_php_class_alias_use_stays_limited_in_both_reports() {
+    let helper = "<?php\nnamespace App\\Util;\n\nfinal class Helper\n{\n    public static function twice($x)\n    {\n        return $x * 2;\n    }\n}\n";
+    let repo = Repo::committed(&[
+        ("composer.json", "{\"name\": \"demo/app\"}\n"),
+        ("src/Util/Helper.php", helper),
+        (
+            "src/Aliased/Run.php",
+            "<?php\nnamespace App\\Aliased;\n\nclass_alias('App\\Util\\Helper', 'App\\Aliased\\Alias');\n\nfunction aliased()\n{\n    return Alias::twice(1);\n}\n",
+        ),
+    ]);
+    repo.write("src/Util/Helper.php", &helper.replace("$x * 2", "2 * $x"));
+    let report = repo.json(&["blast-radius", "--no-cache", "--json"]);
+    let change = report["changes"].as_array().unwrap().iter().find(|change| change["name"] == "twice").expect("twice changed");
+    let dependent = &change["dependents"][0];
+    assert_eq!(
+        (dependent["tier"].as_str(), dependent["file"].as_str(), dependent["evidence"][0]["written"].as_str(), dependent["evidence"][0]["limit"].as_str()),
+        (Some("name_only"), Some("src/Aliased/Run.php"), Some("Alias::twice"), Some("unsupported_form")),
+        "{report}"
+    );
+
+    let refs = repo.json(&["--json", "refs", "twice"]);
+    let files: Vec<&str> = refs["files"].as_array().unwrap().iter().map(|file| file["file"].as_str().unwrap()).collect();
+    assert_eq!(files, ["src/Util/Helper.php"], "the limited use is never listed: {refs}");
+}
+
+/// An exact move is one moved file-level entry in every projection,
+/// whichever of its paths the file filter names.
+#[test]
+fn an_exact_move_survives_a_file_filter_in_every_projection() {
+    let repo = parse_package();
+    std::fs::remove_file(repo.dir.path().join("src/parse.rs")).unwrap();
+    repo.write("src/parsing.rs", PARSE);
+    for side in ["src/parsing.rs", "src/parse.rs"] {
+        assert_eq!(repo.stdout(&["blast-radius", "--count", "--file", side]), "1\n", "filter {side}");
+        assert_eq!(repo.stdout(&["blast-radius", "--count", "--no-dependents", side]), "1\n", "filter {side}");
+        let lines = repo.stdout(&["blast-radius", "--jsonl", side]);
+        let lines: Vec<Value> = lines.lines().map(json_of).collect();
+        assert_eq!(lines.len(), 1, "filter {side}: {lines:?}");
+        let change = &lines[0]["change"];
+        assert_eq!((change["entry"].as_str(), change["moved"].as_bool()), (Some("file_level"), Some(true)));
+        assert_eq!((change["base_path"].as_str(), change["current_path"].as_str()), (Some("src/parse.rs"), Some("src/parsing.rs")));
+        let text = repo.stdout(&["blast-radius", "--plain", side]);
+        assert!(text.contains("Moved\n  src/parse.rs → src/parsing.rs\n"), "filter {side}:\n{text}");
+        assert!(text.ends_with("1 change (0 declarations, 1 file-level).\n"), "filter {side}:\n{text}");
+    }
+}
+
+/// Turns on Git's line-ending conversion for `.rs` files, by attribute or
+/// by `core.autocrlf`.
+fn convert_line_endings(repo: &Repo, by: &str) {
+    match by {
+        "attribute" => repo.write(".gitattributes", "*.rs text eol=crlf\n"),
+        _ => {
+            let config = repo.dir.path().join(".git/config");
+            let mut text = std::fs::read_to_string(&config).unwrap();
+            text.push_str("[core]\n\tautocrlf = true\n");
+            std::fs::write(config, text).unwrap();
+        }
+    }
+}
+
+const MULTILINE: &str = "pub fn text() -> &'static str {\n    \"a\n b\"\n}\n";
+
+/// An unedited move in a checkout whose line endings Git converts is one
+/// moved file-level entry in the listing, JSON, JSONL and count, under
+/// either path's filter.
+fn assert_converted_move(by: &str, filter: Option<&str>) {
+    {
+        let repo = Repo::committed(&[("Cargo.toml", CARGO), ("src/old.rs", MULTILINE)]);
+        convert_line_endings(&repo, by);
+        std::fs::remove_file(repo.dir.path().join("src/old.rs")).unwrap();
+        repo.write("src/new.rs", &MULTILINE.replace('\n', "\r\n"));
+        {
+            let with = |args: &[&str]| -> Vec<String> {
+                args.iter().map(|arg| arg.to_string()).chain(filter.map(str::to_string)).collect()
+            };
+            let run = |args: &[&str]| {
+                let args = with(args);
+                repo.stdout(&args.iter().map(String::as_str).collect::<Vec<_>>())
+            };
+            let context = format!("{by}, filter {filter:?}");
+            assert_eq!(run(&["blast-radius", "--count"]), "1\n", "{context}");
+            assert_eq!(run(&["blast-radius", "--count", "--no-dependents"]), "1\n", "{context}");
+            let lines: Vec<Value> = run(&["blast-radius", "--jsonl"]).lines().map(json_of).collect();
+            assert_eq!(lines.len(), 1, "{context}: {lines:?}");
+            assert_eq!((lines[0]["change"]["entry"].as_str(), lines[0]["change"]["moved"].as_bool()), (Some("file_level"), Some(true)), "{context}");
+            let report = json_of(&run(&["blast-radius", "--json"]));
+            assert_eq!(report["changes"].as_array().map(Vec::len), Some(1), "{context}: {report}");
+            assert_eq!((report["changes"][0]["base_path"].as_str(), report["changes"][0]["current_path"].as_str()), (Some("src/old.rs"), Some("src/new.rs")), "{context}");
+            let text = run(&["blast-radius", "--plain"]);
+            assert!(text.contains("Moved\n  src/old.rs → src/new.rs\n"), "{context}:\n{text}");
+            assert!(text.ends_with("1 change (0 declarations, 1 file-level).\n"), "{context}:\n{text}");
+        }
+    }
+}
+
+/// One test per conversion and filter (`converted_moves!`), so the CLI
+/// spawns spread across nextest workers.
+macro_rules! converted_moves {
+    ($($name:ident = ($by:expr, $filter:expr)),+ $(,)?) => {
+        mod a_move_exact_after_line_ending_conversion_is_one_entry_in_every_projection {
+            $(
+                #[test]
+                fn $name() {
+                    super::assert_converted_move($by, $filter);
+                }
+            )+
+        }
+    };
+}
+
+converted_moves! {
+    attribute_unfiltered = ("attribute", None),
+    attribute_new_path = ("attribute", Some("src/new.rs")),
+    attribute_old_path = ("attribute", Some("src/old.rs")),
+    autocrlf_unfiltered = ("autocrlf", None),
+    autocrlf_new_path = ("autocrlf", Some("src/new.rs")),
+    autocrlf_old_path = ("autocrlf", Some("src/old.rs")),
+}
+
+/// A file with a recovered syntax error moved byte for byte is no move:
+/// both sides are errors and every mode exits 1, whichever path is
+/// filtered and with or without the dependent search.
+#[test]
+fn a_moved_file_with_a_syntax_error_is_a_file_error_in_every_mode() {
+    let repo = Repo::committed(&[("Cargo.toml", CARGO), ("src/old.rs", "pub fn f(\n")]);
+    std::fs::remove_file(repo.dir.path().join("src/old.rs")).unwrap();
+    repo.write("src/new.rs", "pub fn f(\n");
+    for args in [
+        vec!["blast-radius", "--json"],
+        vec!["blast-radius", "--json", "src/new.rs"],
+        vec!["blast-radius", "--json", "--no-dependents"],
+    ] {
+        let output = repo.hug(&args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        let report = json_of(&String::from_utf8(output.stdout).unwrap());
+        assert_eq!(report["changes"], Value::Array(Vec::new()), "{args:?}: {report}");
+        let errors: Vec<(&str, &str)> = report["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|error| (error["file"].as_str().unwrap(), error["kind"].as_str().unwrap()))
+            .collect();
+        assert_eq!(errors, [("src/new.rs", "current_unanalyzable"), ("src/old.rs", "base_unanalyzable")], "{args:?}");
+    }
+    let output = repo.hug(&["blast-radius", "--count", "--no-dependents", "src/old.rs"]);
+    assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(1), "0\n"));
+}
+
+/// A syntax error in a nested package's file is outside this package's
+/// report: nothing is listed and the run succeeds.
+#[test]
+fn a_syntax_error_in_a_nested_package_neither_reports_nor_fails() {
+    let repo = Repo::committed(&[
+        ("Cargo.toml", CARGO),
+        ("src/lib.rs", "pub fn root() {}\n"),
+        ("nested/Cargo.toml", "[package]\nname = \"nested\"\n"),
+        ("nested/src/lib.rs", "pub fn nested_only() {}\n"),
+    ]);
+    repo.write("nested/src/lib.rs", "pub fn nested_only( {}\n");
+    let output = repo.hug(&["blast-radius", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    let report = json_of(&String::from_utf8(output.stdout).unwrap());
+    assert_eq!(report["changes"], Value::Array(Vec::new()));
+    assert_eq!(report["errors"], Value::Array(Vec::new()));
+}
+
+/// Deletes the loose object `spec` (a `rev:path` expression) names. Git
+/// writes objects read-only, which blocks deletion on Windows.
+#[allow(clippy::permissions_set_readonly_false)]
+fn delete_object(repo: &Repo, spec: &str) {
+    let git = git2::Repository::open(repo.dir.path()).unwrap();
+    let hex = git.revparse_single(spec).unwrap().id().to_string();
+    let path = git.path().join("objects").join(&hex[..2]).join(&hex[2..]);
+    let mut permissions = std::fs::metadata(&path).expect("a loose object").permissions();
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&path, permissions).unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
+/// A nested package removed from disk stays outside the report in every
+/// output mode when only its manifest blob is unreadable (its tree entry
+/// marks the boundary), and an unreadable base tree on the way stops every
+/// mode with exit 1 and nothing on stdout.
+#[test]
+fn a_removed_nested_package_never_widens_the_scope_in_any_mode() {
+    let repo = Repo::committed(&[
+        ("Cargo.toml", CARGO),
+        ("src/lib.rs", "pub fn root() {}\n"),
+        ("nested/Cargo.toml", "[package]\nname = \"nested\"\n"),
+        ("nested/src/lib.rs", "pub fn nested_only() {}\n"),
+    ]);
+    for path in ["nested/Cargo.toml", "nested/src/lib.rs"] {
+        std::fs::remove_file(repo.dir.path().join(path)).unwrap();
+    }
+    delete_object(&repo, "HEAD:nested/Cargo.toml");
+    let modes: [&[&str]; 5] = [&["--json"], &["--jsonl"], &["--count"], &["--plain"], &["--no-dependents", "--json"]];
+    let run = |mode: &[&str]| {
+        let mut args = vec!["blast-radius", "--no-cache"];
+        args.extend_from_slice(mode);
+        repo.hug(&args)
+    };
+    for mode in modes {
+        let output = run(mode);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{mode:?}: {}", String::from_utf8_lossy(&output.stderr));
+        assert!(!stdout.contains("nested_only"), "{mode:?}: {stdout}");
+    }
+    assert_eq!(repo.json(&["blast-radius", "--no-cache", "--json"])["changes"], Value::Array(Vec::new()));
+
+    delete_object(&repo, "HEAD:nested");
+    for mode in modes {
+        let output = run(mode);
+        assert_eq!(output.status.code(), Some(1), "{mode:?}");
+        assert!(output.stdout.is_empty(), "{mode:?}: {}", String::from_utf8_lossy(&output.stdout));
+        assert!(!output.stderr.is_empty(), "{mode:?}");
+    }
+}
+
+/// A removed Rust file under `tests/` is a test exactly when the base tree
+/// held a `Cargo.toml` above it, whatever today's checkout holds, cold, warm
+/// and uncached.
+#[test]
+fn test_selectors_classify_a_removal_by_the_base_tree() {
+    let removed_integration_test = Repo::committed(&[("Cargo.toml", CARGO), ("tests/old.rs", "pub fn scenario() {}\n")]);
+    std::fs::remove_file(removed_integration_test.dir.path().join("tests/old.rs")).unwrap();
+    std::fs::remove_file(removed_integration_test.dir.path().join("Cargo.toml")).unwrap();
+
+    let manifest_added_since = Repo::committed(&[("tests/old.rs", "pub fn scenario() {}\n")]);
+    std::fs::remove_file(manifest_added_since.dir.path().join("tests/old.rs")).unwrap();
+    manifest_added_since.write("Cargo.toml", CARGO);
+
+    for (label, repo, tests_only, exclude_tests) in
+        [("removed integration test", &removed_integration_test, "1\n", "0\n"), ("manifest added since", &manifest_added_since, "0\n", "1\n")]
+    {
+        for cache in [&[][..], &[], &["--no-cache"]] {
+            let count = |selector: &str| {
+                let mut args = vec!["blast-radius", "--count", selector];
+                args.extend_from_slice(cache);
+                repo.stdout(&args)
+            };
+            assert_eq!(count("--tests-only"), tests_only, "{label} {cache:?}: --tests-only");
+            assert_eq!(count("--exclude-tests"), exclude_tests, "{label} {cache:?}: --exclude-tests");
+        }
+    }
+}
+
+/// A changed Rust field's dependents carry each field use's role in
+/// `--json` (`field_access`), in the declaring file and in another; a use
+/// that is not a field use has none.
+#[test]
+fn field_dependents_carry_their_read_write_role_in_json() {
+    let repo = Repo::committed(&[
+        ("Cargo.toml", CARGO),
+        (
+            "src/lib.rs",
+            "pub mod other;\n\npub struct Point {\n    pub x: u8,\n}\n\npub fn make() -> Point {\n    Point { x: 1 }\n}\n\n\
+             pub fn read(p: &Point) -> u8 {\n    p.x\n}\n\npub fn write(p: &mut Point) {\n    p.x = 2;\n}\n\n\
+             pub fn split(p: Point) -> u8 {\n    let Point { x } = p;\n    x\n}\n",
+        ),
+        ("src/other.rs", "use crate::Point;\n\npub fn far(p: &Point) -> u8 {\n    p.x\n}\n"),
+    ]);
+    let lib = std::fs::read_to_string(repo.dir.path().join("src/lib.rs")).expect("read lib");
+    repo.write("src/lib.rs", &lib.replace("pub x: u8", "pub x: u16"));
+    let report = repo.json(&["--json", "blast-radius"]);
+    let change = report["changes"]
+        .as_array()
+        .expect("changes")
+        .iter()
+        .find(|change| change["name"] == "x")
+        .unwrap_or_else(|| panic!("no change of `x`: {report}"));
+    let sites: Vec<(String, String, String, String)> = change["dependents"]
+        .as_array()
+        .expect("dependents")
+        .iter()
+        .flat_map(|dependent| {
+            dependent["evidence"].as_array().expect("evidence").iter().map(move |site| {
+                (
+                    dependent["tier"].as_str().expect("tier").to_string(),
+                    dependent["file"].as_str().expect("file").to_string(),
+                    site["written"].as_str().expect("written").to_string(),
+                    site["field_access"].as_str().unwrap_or("-").to_string(),
+                )
+            })
+        })
+        .collect();
+    let site = |tier: &str, file: &str, written: &str, access: &str| {
+        (tier.to_string(), file.to_string(), written.to_string(), access.to_string())
+    };
+    assert_eq!(
+        sites,
+        [
+            site("established", "src/lib.rs", "Point { x", "initializer"),
+            site("established", "src/lib.rs", "p.x", "read"),
+            site("established", "src/lib.rs", "p.x", "write"),
+            site("established", "src/lib.rs", "Point { x", "pattern"),
+            site("resolved", "src/other.rs", "p.x", "read"),
+        ],
+        "{report}"
+    );
+}
+
+/// The `cache:` lines of a run's stderr that report an unusable database.
+fn fallback_lines(output: &std::process::Output) -> Vec<String> {
+    String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .filter(|line| line.starts_with("cache: uncached fallback: "))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A database that opens and then fails every lookup: each output mode
+/// reports the fallback once under `--verbose` and not otherwise, with the
+/// uncached stdout and exit status.
+#[test]
+fn an_unusable_database_is_reported_once_under_verbose_in_every_mode() {
+    let repo = parse_package();
+    edit_signature(&repo);
+    std::fs::write(crate::db_in(repo.temp.path()), "not a database").unwrap();
+    let modes: [&[&str]; 5] = [
+        &["--json"],
+        &["--jsonl"],
+        &["--count"],
+        &["--no-dependents", "--plain"],
+        &["--plain"],
+    ];
+    for mode in modes {
+        let args = |extra: &[&'static str]| [&["blast-radius"][..], mode, extra].concat();
+        let uncached = repo.hug(&args(&["--no-cache", "--verbose"]));
+        assert!(uncached.status.success(), "{mode:?}");
+        assert_eq!(fallback_lines(&uncached), Vec::<String>::new(), "{mode:?} --no-cache");
+        for (verbose, expected) in [(true, 1), (false, 0)] {
+            let output = repo.hug(&args(if verbose { &["--verbose"] } else { &[] }));
+            assert_eq!(output.status.code(), uncached.status.code(), "{mode:?} verbose={verbose}");
+            assert_eq!(output.stdout, uncached.stdout, "{mode:?} verbose={verbose}");
+            let lines = fallback_lines(&output);
+            assert_eq!(lines.len(), expected, "{mode:?} verbose={verbose}: {lines:?}");
+            if verbose {
+                assert!(lines[0].contains("corrupt database"), "{mode:?}: {lines:?}");
+            } else {
+                assert!(output.stderr.is_empty(), "{mode:?}: {}", String::from_utf8_lossy(&output.stderr));
+            }
+        }
+    }
+}
+
+/// Every cause the store refuses keeps its own reason in the fallback line.
+#[test]
+fn the_fallback_line_keeps_each_unavailable_cause() {
+    use tree_hugger::cache::testing;
+    let repo = parse_package();
+    edit_signature(&repo);
+    let db = crate::db_in(repo.temp.path());
+    assert!(repo.hug(&["blast-radius", "--count"]).status.success());
+    let expected = repo.stdout(&["blast-radius", "--json", "--no-cache"]);
+    for (pragma, reason) in [
+        ("PRAGMA user_version = 99", "unknown Tree Hugger database layout 99"),
+        ("PRAGMA application_id = 7", "not a Tree Hugger database (foreign application id)"),
+    ] {
+        testing::execute(&db, pragma);
+        let output = repo.hug(&["blast-radius", "--json", "--verbose"]);
+        assert!(output.status.success(), "{pragma}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{pragma}");
+        assert_eq!(fallback_lines(&output), [format!("cache: uncached fallback: {reason}")], "{pragma}");
+    }
+}
+
+/// A method called through a typed receiver in its own file, in one
+/// language.
+struct TypedCall {
+    language: &'static str,
+    files: &'static [(&'static str, &'static str)],
+    /// The method's file.
+    file: &'static str,
+    /// Its body text before and after the edit.
+    edit: (&'static str, &'static str),
+    method: &'static str,
+    /// The call as written.
+    written: &'static str,
+}
+
+const TYPED_CALLS: &[TypedCall] = &[
+    TypedCall {
+        language: "rust",
+        files: &[
+            ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+            ("src/lib.rs", "pub struct P;\nimpl P {\n    pub fn norm(&self) -> u32 {\n        1\n    }\n}\npub fn run(p: P) -> u32 {\n    p.norm()\n}\n"),
+        ],
+        file: "src/lib.rs",
+        edit: ("        1\n", "        2\n"),
+        method: "norm",
+        written: "p.norm",
+    },
+    TypedCall {
+        language: "go",
+        files: &[
+            ("go.mod", "module example.com/demo\n\ngo 1.22\n"),
+            ("geo/p.go", "package geo\n\ntype P struct{}\n\nfunc (p P) Norm() int {\n\treturn 1\n}\n\nfunc Run(p P) int {\n\treturn p.Norm()\n}\n"),
+        ],
+        file: "geo/p.go",
+        edit: ("return 1", "return 2"),
+        method: "Norm",
+        written: "p.Norm",
+    },
+    TypedCall {
+        language: "python",
+        files: &[
+            ("pyproject.toml", "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n"),
+            ("demo/p.py", "class P:\n    def norm(self) -> int:\n        return 1\n\n\ndef run(p: P) -> int:\n    return p.norm()\n"),
+        ],
+        file: "demo/p.py",
+        edit: ("return 1", "return 2"),
+        method: "norm",
+        written: "p.norm",
+    },
+    TypedCall {
+        language: "typescript",
+        files: &[
+            ("package.json", "{\"name\":\"demo\"}\n"),
+            ("src/p.ts", "export class P {\n  norm(): number {\n    return 1;\n  }\n}\n\nexport function run(p: P): number {\n  return p.norm();\n}\n"),
+        ],
+        file: "src/p.ts",
+        edit: ("return 1", "return 2"),
+        method: "norm",
+        written: "p.norm",
+    },
+    TypedCall {
+        language: "cpp",
+        files: &[("p.cpp", "struct P {\n    int norm() {\n        return 1;\n    }\n};\n\nint run(P p) {\n    return p.norm();\n}\n")],
+        file: "p.cpp",
+        edit: ("return 1", "return 2"),
+        method: "norm",
+        written: "p.norm",
+    },
+];
+
+/// `(tier, file, [(evidence kind, written)])` of one dependent.
+type DependentRow<'a> = (&'a str, &'a str, Vec<(&'a str, &'a str)>);
+
+/// Editing a method's body makes its same-file typed caller an
+/// `established` dependent with the call as evidence, in every language
+/// whose resolver proves the receiver, and `hug refs --callers` lists the
+/// same call as its one resolved row.
+#[test]
+fn a_same_file_typed_method_caller_is_established() {
+    for TypedCall { language, files, file, edit: (before, after), method, written } in TYPED_CALLS {
+        let repo = Repo::committed(files);
+        let source = files.iter().find(|(path, _)| path == file).expect("source").1;
+        repo.write(file, &source.replacen(before, after, 1));
+        let report = repo.json(&["blast-radius", "--json"]);
+        let change = report["changes"]
+            .as_array()
+            .expect("changes")
+            .iter()
+            .find(|change| change["name"] == *method)
+            .unwrap_or_else(|| panic!("{language}: no change of `{method}`: {report}"));
+        let dependents: Vec<DependentRow> = change["dependents"]
+            .as_array()
+            .expect("dependents")
+            .iter()
+            .map(|dependent| {
+                let evidence = dependent["evidence"]
+                    .as_array()
+                    .expect("evidence")
+                    .iter()
+                    .map(|site| (site["kind"].as_str().expect("kind"), site["written"].as_str().expect("written")))
+                    .collect();
+                (dependent["tier"].as_str().expect("tier"), dependent["file"].as_str().expect("file"), evidence)
+            })
+            .collect();
+        assert_eq!(dependents, [("established", *file, vec![("call", *written)])], "{language}: {report}");
+        let callers = repo.json(&["refs", "--json", "--callers", method, file]);
+        let resolved = &callers["files"][0]["resolved"];
+        assert_eq!(resolved.as_array().map(Vec::len), Some(1), "{language}: {callers}");
+        assert_eq!(resolved[0]["written"], *written, "{language}: {callers}");
+        assert_eq!(callers["files"][0]["name_only_suggestions"], serde_json::json!([]), "{language}: {callers}");
+    }
+}
+
+const GEO_MANIFEST: &str =
+    "// swift-tools-version:5.9\nimport PackageDescription\n\nlet package = Package(\n    name: \"Geo\",\n    targets: [.target(name: \"Geo\")]\n)\n";
+
+/// A Swift package (`Package.swift`, module `Geo`) under `prefix`, plus
+/// `extra`, with `area()`'s body edited.
+fn edited_swift_package(prefix: &str, extra: &[(&str, &str)]) -> Repo {
+    let manifest = format!("{prefix}Package.swift");
+    let api = format!("{prefix}Sources/Geo/Api.swift");
+    let caller = format!("{prefix}Sources/Geo/Caller.swift");
+    let mut files = vec![
+        (manifest.as_str(), GEO_MANIFEST),
+        (api.as_str(), "public func area() -> Int { return 1 }\n"),
+        (caller.as_str(), "func run() -> Int { return area() }\n"),
+    ];
+    files.extend_from_slice(extra);
+    let repo = Repo::committed(&files);
+    repo.write(&api, "public func area() -> Int { return 2 }\n");
+    repo
+}
+
+/// The scope and `area`'s proven caller of a `--json area` report run in
+/// `dir` below the checkout.
+fn swift_scope_and_dependents(repo: &Repo, dir: &str) -> (Value, Vec<(String, String)>) {
+    let report = repo.json_in(&repo.dir.path().join(dir), &["blast-radius", "--json", "area"]);
+    let dependents = report["changes"][0]["dependents"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{dir}: {report}"))
+        .iter()
+        .map(|dependent| (dependent["tier"].as_str().unwrap().to_string(), dependent["file"].as_str().unwrap().to_string()))
+        .collect();
+    let mut scope = report["scope"].clone();
+    scope.as_object_mut().unwrap().remove("name");
+    (scope, dependents)
+}
+
+#[test]
+fn a_swift_package_is_the_scope_from_its_root() {
+    let repo = edited_swift_package("", &[]);
+    assert_eq!(swift_scope_and_dependents(&repo, "."), (
+        serde_json::json!({"kind": "package", "path": "."}),
+        vec![("resolved".to_string(), "Sources/Geo/Caller.swift".to_string())],
+    ));
+}
+
+#[test]
+fn a_swift_package_is_the_scope_from_a_source_directory() {
+    let repo = edited_swift_package("", &[]);
+    assert_eq!(swift_scope_and_dependents(&repo, "Sources/Geo"), (
+        serde_json::json!({"kind": "package", "path": "."}),
+        vec![("resolved".to_string(), "Sources/Geo/Caller.swift".to_string())],
+    ));
+}
+
+const NODE_PARENT: [(&str, &str); 2] =
+    [("web/package.json", "{\"name\": \"web\"}\n"), ("web/src/index.js", "export function web() {}\n")];
+
+#[test]
+fn a_swift_package_nested_in_a_node_package_is_outside_its_changes() {
+    let repo = edited_swift_package("web/geo/", &NODE_PARENT);
+    let report = repo.json_in(&repo.dir.path().join("web"), &["blast-radius", "--json"]);
+    assert_eq!(report["scope"]["name"], "web", "{report}");
+    assert_eq!(report["changes"], Value::Array(Vec::new()), "{report}");
+}
+
+#[test]
+fn a_deleted_swift_package_nested_in_a_node_package_stays_outside_by_its_base_marker() {
+    let repo = edited_swift_package("web/geo/", &NODE_PARENT);
+    std::fs::remove_dir_all(repo.dir.path().join("web/geo")).unwrap();
+    let report = repo.json_in(&repo.dir.path().join("web"), &["blast-radius", "--json"]);
+    assert_eq!(report["changes"], Value::Array(Vec::new()), "{report}");
+    assert_eq!(report["errors"], Value::Array(Vec::new()), "{report}");
+}
+
+/// Control: file-only selection is not package-scoped, so the edited inner
+/// source's current function is counted.
+#[test]
+fn changed_files_counts_an_edited_source_of_a_nested_swift_package() {
+    let repo = edited_swift_package("web/geo/", &NODE_PARENT);
+    assert_eq!(repo.stdout(&["functions", "--changed-files", "--count"]), "1\n");
+}
+
+/// The declaration commands scan the nearest package, so from `Sources/Geo`
+/// a Swift package's `Tests/` functions are counted too.
+#[test]
+fn declaration_commands_scan_the_whole_swift_package_from_a_source_directory() {
+    let repo = edited_swift_package("", &[("Tests/GeoTests/AreaTests.swift", "func testArea() -> Int { return area() }\n")]);
+    let output = repo.hug_in(&repo.dir.path().join("Sources/Geo"), &["functions", "--count"]);
+    assert_eq!(crate::stdout_of(output, &["functions", "--count"]), "3\n");
 }

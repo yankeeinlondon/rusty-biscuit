@@ -7,7 +7,6 @@
 //! resolver finds the matching record (and so its in-file qualified name)
 //! in the file's index.
 
-use std::collections::BTreeSet;
 
 use tree_sitter::{Node, Parser, Tree};
 
@@ -161,8 +160,6 @@ pub(super) struct FileFacts {
     pub modules: Vec<ModFacts>,
     /// Items declared inside bodies: `(block start, block end, name)`.
     pub block_items: Vec<(u32, u32, String)>,
-    /// Member names [`super::members`] reports sites for.
-    pub member_names: BTreeSet<String>,
 }
 
 impl FileFacts {
@@ -510,54 +507,33 @@ pub(super) fn is_identifier(text: &str) -> bool {
     chars.next().is_some_and(|c| c.is_alphabetic() || c == '_') && chars.all(|c| c.is_alphanumeric() || c == '_')
 }
 
-/// `use` declarations and items inside bodies, and the member names of the
-/// file.
+/// `use` declarations and items inside bodies.
 fn body_facts(root: Node<'_>, source: &str, facts: &mut FileFacts) {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
-        match node.kind() {
-            "field_expression" => {
-                if let Some(field) = node.child_by_field_name("field").filter(|field| field.kind() == "field_identifier") {
-                    facts.member_names.insert(text(field, source).to_string());
-                }
-            }
-            "field_initializer" | "field_pattern" => {
-                let name = node.child_by_field_name("field").or_else(|| node.child_by_field_name("name"));
-                if let Some(name) = name.filter(|name| name.kind() != "integer_literal") {
-                    facts.member_names.insert(text(name, source).to_string());
-                }
-            }
-            "shorthand_field_initializer" => {
-                let mut cursor = node.walk();
-                if let Some(name) = node.named_children(&mut cursor).find(|child| child.kind() == "identifier") {
-                    facts.member_names.insert(text(name, source).to_string());
-                }
-            }
-            "block" => {
-                let block = (node.start_byte() as u32, node.end_byte() as u32);
-                let module = facts.module_at(block.0);
-                let mut cursor = node.walk();
-                for child in node.named_children(&mut cursor) {
-                    match child.kind() {
-                        "use_declaration" => {
-                            let mut entries = Vec::new();
-                            use_tree(child.child_by_field_name("argument"), &[], source, &mut entries);
-                            let cfg = is_conditional(child, source);
-                            for (path, kind, span) in entries {
-                                facts.modules[module].uses.push(UseEntry { vis: Vis::Module, path, kind, span, cfg, block: Some(block) });
-                            }
+        if node.kind() == "block" {
+            let block = (node.start_byte() as u32, node.end_byte() as u32);
+            let module = facts.module_at(block.0);
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                match child.kind() {
+                    "use_declaration" => {
+                        let mut entries = Vec::new();
+                        use_tree(child.child_by_field_name("argument"), &[], source, &mut entries);
+                        let cfg = is_conditional(child, source);
+                        for (path, kind, span) in entries {
+                            facts.modules[module].uses.push(UseEntry { vis: Vis::Module, path, kind, span, cfg, block: Some(block) });
                         }
-                        "function_item" | "struct_item" | "enum_item" | "union_item" | "trait_item" | "const_item"
-                        | "static_item" | "type_item" | "mod_item" | "macro_definition" => {
-                            if let Some(name) = child.child_by_field_name("name") {
-                                facts.block_items.push((block.0, block.1, text(name, source).to_string()));
-                            }
-                        }
-                        _ => {}
                     }
+                    "function_item" | "struct_item" | "enum_item" | "union_item" | "trait_item" | "const_item"
+                    | "static_item" | "type_item" | "mod_item" | "macro_definition" => {
+                        if let Some(name) = child.child_by_field_name("name") {
+                            facts.block_items.push((block.0, block.1, text(name, source).to_string()));
+                        }
+                    }
+                    _ => {}
                 }
             }
-            _ => {}
         }
         let mut cursor = node.walk();
         stack.extend(node.children(&mut cursor));

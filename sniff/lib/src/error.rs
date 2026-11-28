@@ -152,6 +152,21 @@ pub enum SniffError {
         path: PathBuf,
     },
 
+    /// `refs/remotes/origin/HEAD` exists but points directly at an object
+    /// rather than at a branch, so it names no default branch.
+    #[error(
+        "the '{base}' base reads '{reference}', which is not a symbolic ref, so it names no default branch in {path}",
+        path = .path.display()
+    )]
+    BaseRefNotSymbolic {
+        /// The requested keyword: `"default"`.
+        base: &'static str,
+        /// Full name of the direct ref.
+        reference: String,
+        /// Repository root.
+        path: PathBuf,
+    },
+
     /// `HEAD` and the selected tip share no commit (unrelated histories).
     #[error("HEAD and '{tip}' have no common ancestor in {path}", path = .path.display())]
     NoMergeBase {

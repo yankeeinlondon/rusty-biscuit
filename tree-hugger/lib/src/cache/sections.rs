@@ -4,12 +4,15 @@
 //! section, locals in `Locals`, so the common declaration commands decode a
 //! third of the records. `Items` also holds where each local sits among the
 //! file's records, so a reader that loads both rebuilds the analysis order
-//! exactly. Which sections exist follows from the coverage: `Items`,
-//! `Locals` and `Imports` always, `Occurrences` exactly under the
-//! occurrences capability, `Diagnostics` exactly under diagnostics,
-//! `Comparison` exactly under comparison. A
-//! computed-empty section is a row holding an empty list; a section the
-//! coverage does not imply is no row.
+//! exactly. A record's documentation and its metrics facet are not part of
+//! it: the `Docs` and `Metrics` sections hold them per record, for the
+//! queries that ask for them. Which sections exist follows from the
+//! coverage: `Items`, `Locals`, `Imports` and `Docs` always (every analysis
+//! holds the documentation and imports), `Metrics` exactly under the
+//! metrics capability, `Occurrences` exactly under occurrences,
+//! `Diagnostics` exactly under diagnostics, `Comparison` exactly under
+//! comparison. A computed-empty section is a row holding empty lists; a
+//! section the coverage does not imply is no row.
 
 use std::collections::BTreeSet;
 
@@ -17,7 +20,9 @@ use serde::{Deserialize, Serialize};
 
 use super::storage::comparison::StoredComparison;
 use super::storage::evidence::{StoredImports, StoredReferenceEvidence};
-use super::storage::records::{StoredDiagnostics, StoredRecordSet};
+use super::storage::records::{
+    StoredDiagnostics, StoredDocsSection, StoredMetrics, StoredMetricsSection, StoredRecordDocs, StoredRecordSet,
+};
 use super::storage::{self, Binding, DecodeError, EncodeError, Frame, LinkTable};
 use super::store::{Coverage, Projections, SectionKind};
 use crate::analysis::name_identity;
@@ -39,7 +44,10 @@ pub(crate) struct ItemsSection {
 
 /// The sections `coverage` implies.
 pub(crate) fn implied_sections(coverage: &Coverage) -> BTreeSet<SectionKind> {
-    let mut sections = BTreeSet::from([SectionKind::Items, SectionKind::Locals, SectionKind::Imports]);
+    let mut sections = BTreeSet::from([SectionKind::Items, SectionKind::Locals, SectionKind::Imports, SectionKind::Docs]);
+    if coverage.capabilities.contains(&Capability::Metrics) {
+        sections.insert(SectionKind::Metrics);
+    }
     if coverage.capabilities.contains(&Capability::Occurrences) {
         sections.insert(SectionKind::Occurrences);
     }
@@ -66,19 +74,37 @@ pub(crate) fn encode_sections(
             local_slots.push(u32::try_from(position).map_err(|_| EncodeError("too many records".into()))?);
         }
     }
-    let items = index.symbols.iter().filter(|record| record.scope != SymbolScope::Local);
-    let locals = index.symbols.iter().filter(|record| record.scope == SymbolScope::Local);
+    let (locals, items): (Vec<&SymbolRecord>, Vec<&SymbolRecord>) =
+        index.symbols.iter().partition(|record| record.scope == SymbolScope::Local);
     let mut sections = vec![
         (
             SectionKind::Items,
-            storage::encode(&ItemsSection { records: StoredRecordSet::encode(items, links)?, local_slots })?,
+            storage::encode(&ItemsSection {
+                records: StoredRecordSet::encode(items.iter().copied(), links)?,
+                local_slots,
+            })?,
         ),
-        (SectionKind::Locals, storage::encode(&StoredRecordSet::encode(locals, links)?)?),
+        (SectionKind::Locals, storage::encode(&StoredRecordSet::encode(locals.iter().copied(), links)?)?),
         (
             SectionKind::Imports,
             storage::encode(&StoredImports::encode(&index.imports, &index.exports, index.reexports.as_ref(), links)?)?,
         ),
+        (
+            SectionKind::Docs,
+            storage::encode(&StoredDocsSection::encode(&items, &locals, StoredRecordDocs::encode)?)?,
+        ),
     ];
+    if implied.contains(&SectionKind::Metrics) {
+        if index.symbols.iter().any(|record| record.metrics.is_none()) {
+            return Err(EncodeError("a record without metrics under the metrics capability".into()));
+        }
+        sections.push((
+            SectionKind::Metrics,
+            storage::encode(&StoredMetricsSection::encode(&items, &locals, StoredMetrics::encode)?)?,
+        ));
+    } else if index.symbols.iter().any(|record| record.metrics.is_some()) {
+        return Err(EncodeError("metrics without the metrics capability".into()));
+    }
     if implied.contains(&SectionKind::Occurrences) {
         let evidence = StoredReferenceEvidence::encode(&index.occurrences, &index.reference_coverage, links)?;
         sections.push((SectionKind::Occurrences, storage::encode(&evidence)?));
@@ -116,6 +142,8 @@ pub(crate) struct DecodedSections {
     pub(crate) evidence: Option<EvidencePart>,
     pub(crate) diagnostics: Option<(String, Vec<Diagnostic>)>,
     pub(crate) comparison: Option<ComparisonFacts>,
+    pub(crate) docs: Option<StoredDocsSection>,
+    pub(crate) metrics: Option<StoredMetricsSection>,
 }
 
 #[derive(Debug)]
@@ -181,6 +209,9 @@ pub(crate) fn decode_section(
         SectionKind::Comparison => {
             into.comparison = Some(storage::decode::<StoredComparison>(frame)?.decode()?);
         }
+        // Applied to the records once every section is decoded.
+        SectionKind::Docs => into.docs = Some(storage::decode(frame)?),
+        SectionKind::Metrics => into.metrics = Some(storage::decode(frame)?),
     }
     Ok(())
 }

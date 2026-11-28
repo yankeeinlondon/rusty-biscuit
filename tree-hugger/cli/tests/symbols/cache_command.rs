@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use serde_json::Value;
-use tree_hugger::cache::testing::{analysis_keys, only_analysis_key};
+use tree_hugger::cache::testing::{analysis_keys, only_analysis_key, set_section_bytes};
 
 use crate::{PYTHON_FIXTURE, Scratch, json_of};
 
@@ -162,8 +162,24 @@ fn dump_after_a_scan_prints_the_stored_sections() {
         .iter()
         .map(|section| section["kind"].as_str().expect("section kind"))
         .collect();
-    for kind in ["items", "locals", "imports"] {
+    for kind in ["items", "locals", "imports", "docs", "metrics"] {
         assert!(kinds.contains(&kind), "no `{kind}` section in {kinds:?}");
+    }
+    let section = |kind: &str| &dump["sections"][kinds.iter().position(|found| *found == kind).expect(kind)];
+    for kind in ["docs", "metrics"] {
+        let ids: Vec<&Value> = section(kind)["contents"][kind]["records"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{kind} records"))
+            .iter()
+            .map(|record| &record["id"])
+            .collect();
+        let items: Vec<&Value> = section("items")["contents"]["items"]["records"]
+            .as_array()
+            .expect("item records")
+            .iter()
+            .map(|record| &record["id"])
+            .collect();
+        assert!(items.iter().all(|id| ids.contains(id)), "{kind} section misses an item: {ids:?}");
     }
     let items = &dump["sections"][kinds.iter().position(|kind| *kind == "items").expect("items")];
     let names: Vec<&Value> = items["contents"]["items"]["records"]
@@ -173,6 +189,24 @@ fn dump_after_a_scan_prints_the_stored_sections() {
         .map(|record| &record["identity"]["name"])
         .collect();
     assert!(names.contains(&&Value::from("module_function")), "{names:?}");
+}
+
+#[test]
+fn a_count_is_served_without_the_docs_metrics_and_imports_sections() {
+    let scratch = Scratch::new(&[(FILE, PYTHON_FIXTURE)]);
+    let uncached = scratch.hug(&["--json", "functions", FILE, "--no-cache"]);
+    scan_stats(scratch.hug(&["--verbose", "--json-full", "symbols", FILE]));
+    let key = only_analysis_key(&scratch.db());
+    for kind in ["docs", "metrics", "imports"] {
+        set_section_bytes(&scratch.db(), &key, kind, &[0xff]);
+    }
+
+    let count = scan_stats(scratch.hug(&["--verbose", "functions", "--count", FILE]));
+    assert!(count.starts_with(WARM), "{count}");
+    let json = scratch.hug(&["--verbose", "--json", "functions", FILE]);
+    assert!(json.status.success(), "{}", text(&json.stderr));
+    assert!(text(&json.stderr).contains("parsed 1 files"), "a damaged docs section is served: {}", text(&json.stderr));
+    assert_eq!(json_of(&text(&json.stdout)), json_of(&text(&uncached.stdout)));
 }
 
 #[test]

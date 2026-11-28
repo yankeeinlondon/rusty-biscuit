@@ -207,6 +207,7 @@ fn passes_run_once_after_their_prerequisites() {
             Capability::References,
             Capability::Occurrences,
             Capability::Semantics,
+            Capability::Imports,
         ]
     );
     assert_eq!(
@@ -218,13 +219,14 @@ fn passes_run_once_after_their_prerequisites() {
             Capability::Containment,
             Capability::References,
             Capability::Occurrences,
+            Capability::Imports,
         ]
     );
     assert_eq!(
         SymbolQuery::new()
             .capabilities([Capability::StructuredDocs, Capability::StructuredDocs])
             .required_capabilities(),
-        [Capability::Declarations, Capability::StructuredDocs]
+        [Capability::Declarations, Capability::StructuredDocs, Capability::Documentation]
     );
     // Everything the index serializes; comparison facts never are.
     let serialized: Vec<Capability> =

@@ -15,7 +15,7 @@ use tempfile::TempDir;
 
 use sniff::SniffError;
 use sniff::filesystem::git::{
-    CommittedEntry, CommittedEntryKind, CommittedTreeSnapshot, GitPath, GitRepo,
+    CommittedEntry, CommittedEntryKind, CommittedPathKind, CommittedTreeSnapshot, GitPath, GitRepo,
 };
 
 use crate::builder;
@@ -632,4 +632,37 @@ fn entries_under_a_missing_subtree_object_is_an_error() {
     delete_object(&repo, src_tree);
     assert_git_error(snapshot.entries_under(None));
     assert_git_error(snapshot.entries_under(Some(&git_path(b"src"))));
+}
+
+#[test]
+fn entry_kind_reads_tree_entries_without_their_objects() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let repo = init(root);
+    stage_blob(&repo, "pkg/Cargo.toml", MODE_FILE, b"[package]\n");
+    stage_blob(&repo, "pkg/run.sh", MODE_EXECUTABLE, b"#!/bin/sh\n");
+    stage_blob(&repo, "pkg/link", MODE_SYMLINK, b"run.sh");
+    let pinned = Oid::from_str("0123456789abcdef0123456789abcdef01234567").unwrap();
+    let mut index = repo.index().unwrap();
+    index.add(&entry("pkg/vendor", MODE_GITLINK, pinned)).unwrap();
+    index.write().unwrap();
+    let commit = commit_index(&repo, "HEAD", "tree");
+    let snapshot = discover(root).committed_tree_at(&commit.to_string()).unwrap();
+    let manifest = repo.revparse_single(&format!("{commit}:pkg/Cargo.toml")).unwrap().id();
+    delete_object(&repo, manifest);
+
+    let kind = |path: &[u8]| snapshot.entry_kind(&git_path(path)).unwrap();
+    assert_eq!(kind(b"pkg/Cargo.toml"), Some(CommittedPathKind::File { executable: false }), "its blob is gone");
+    assert_eq!(kind(b"pkg/run.sh"), Some(CommittedPathKind::File { executable: true }));
+    assert_eq!(kind(b"pkg/link"), Some(CommittedPathKind::Symlink));
+    assert_eq!(kind(b"pkg/vendor"), Some(CommittedPathKind::Submodule));
+    assert_eq!(kind(b"pkg"), Some(CommittedPathKind::Directory));
+    assert_eq!(kind(b"pkg/missing"), None);
+    assert_eq!(kind(b"pkg/run.sh/below"), None);
+    assert_git_error(snapshot.read_git_path(&git_path(b"pkg/Cargo.toml")));
+
+    let pkg_tree = repo.revparse_single(&format!("{commit}:pkg")).unwrap().id();
+    delete_object(&repo, pkg_tree);
+    assert_git_error(snapshot.entry_kind(&git_path(b"pkg/Cargo.toml")));
+    assert_eq!(snapshot.entry_kind(&git_path(b"pkg")).unwrap(), Some(CommittedPathKind::Directory));
 }

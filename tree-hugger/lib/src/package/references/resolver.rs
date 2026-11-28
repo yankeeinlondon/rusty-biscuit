@@ -20,24 +20,45 @@ use serde::Serialize;
 use super::config::{ConfigLimit, PackageConfig};
 use super::inventory::PackageScope;
 use crate::file::source_file::SourceFile;
-use crate::shared::{FileSymbolIndex, Occurrence, OccurrenceKind, ProgrammingLanguage, SymbolRecord, SymbolRef, TextSpan};
+use crate::shared::{FileSymbolIndex, Occurrence, ProgrammingLanguage, SymbolRecord, SymbolRef, TextSpan};
 
 /// The languages that share one resolver: a TypeScript file can import a
-/// JavaScript one, so both are one family.
+/// JavaScript one, a C++ file includes C headers, and a Bash script can
+/// source a Zsh one, so each pair is one family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum ResolverFamily {
     Rust,
     Ecma,
     Python,
+    Go,
+    Swift,
+    Scala,
+    Native,
+    Java,
+    CSharp,
+    Php,
+    Perl,
+    Lua,
+    Shell,
 }
 
 impl ResolverFamily {
-    pub(crate) fn of(language: ProgrammingLanguage) -> Option<Self> {
+    pub(crate) fn of(language: ProgrammingLanguage) -> Self {
+        use ProgrammingLanguage as L;
         match language {
-            ProgrammingLanguage::Rust => Some(Self::Rust),
-            ProgrammingLanguage::TypeScript | ProgrammingLanguage::JavaScript => Some(Self::Ecma),
-            ProgrammingLanguage::Python => Some(Self::Python),
-            _ => None,
+            L::Rust => Self::Rust,
+            L::TypeScript | L::JavaScript => Self::Ecma,
+            L::Python => Self::Python,
+            L::Go => Self::Go,
+            L::Swift => Self::Swift,
+            L::Scala => Self::Scala,
+            L::C | L::Cpp => Self::Native,
+            L::Java => Self::Java,
+            L::CSharp => Self::CSharp,
+            L::Php => Self::Php,
+            L::Perl => Self::Perl,
+            L::Lua => Self::Lua,
+            L::Bash | L::Zsh => Self::Shell,
         }
     }
 }
@@ -143,6 +164,11 @@ pub enum ResolutionLimit {
     /// A scope rule the resolver does not model (`global`, `nonlocal`,
     /// dynamic class mutation, reassignment).
     UnmodeledScopeRule,
+    /// A source of the language family could not be read or analyzed, or
+    /// parsed only with recovery, so the package model may lack the binding
+    /// (or a competing one), or the route passed through a recovered
+    /// source. Set by the search, never by a resolver.
+    IncompleteSources,
 }
 
 /// A resolver's answer for one written reference.
@@ -158,22 +184,10 @@ pub(crate) enum Lookup {
     Limited(ResolutionLimit),
 }
 
-/// A member use the file-local occurrences do not record (a Rust field
-/// read, write, struct-literal field or pattern field), with its lookup.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MemberSite {
-    /// The member name token.
-    pub span: TextSpan,
-    pub name: String,
-    /// As written, receiver included (`p.x`, `Point { x`).
-    pub written: String,
-    pub kind: OccurrenceKind,
-    pub lookup: Lookup,
-}
-
 /// A package resolver for one language family and side.
 pub(crate) trait PackageResolver: Send + Sync {
-    /// The binding of one file-local occurrence of `site`.
+    /// The binding of one file-local occurrence of `site`, a field-use
+    /// occurrence included (proven from the receiver's written type).
     fn resolve(&self, site: &UseSite<'_>, occurrence: &Occurrence) -> Lookup;
 
     /// The binding of a declaration's written `extends`/`implements` target.
@@ -181,21 +195,19 @@ pub(crate) trait PackageResolver: Send + Sync {
         Lookup::Limited(ResolutionLimit::UnsupportedForm)
     }
 
-    /// Member uses of `site` that are not file-local occurrences.
-    fn member_sites(&self, _site: &UseSite<'_>) -> Vec<MemberSite> {
-        Vec::new()
-    }
-
-    /// The member names [`Self::member_sites`] would report for the input at
-    /// `path`, so candidate files can be chosen before analysis.
-    fn member_names(&self, _path: &Path) -> Vec<String> {
-        Vec::new()
-    }
-
     /// Other names `target` is reachable by in the package (a re-export
     /// alias: `export { add as plus }`), so uses spelled differently are
     /// still searched.
     fn exposed_names(&self, _target: &Target) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The locals `site` binds to a module member outside its import
+    /// records (`const { read: parse } = require('./api')`), as (local name,
+    /// member's exported name, `None` for a member the file computes, which
+    /// may be any). A use of one is looked up even when the file's own
+    /// scoping binds it, and the member's name finds the alias.
+    fn module_locals(&self, _site: &UseSite<'_>) -> Vec<(String, Option<String>)> {
         Vec::new()
     }
 
@@ -230,5 +242,15 @@ pub(crate) fn build(family: ResolverFamily, cx: &ResolverContext<'_>) -> Box<dyn
         ResolverFamily::Rust => super::rust::build(cx),
         ResolverFamily::Ecma => super::ecma::build(cx),
         ResolverFamily::Python => super::python::build(cx),
+        ResolverFamily::Go => super::go::build(cx),
+        ResolverFamily::Swift => super::swift::build(cx),
+        ResolverFamily::Scala => super::scala::build(cx),
+        ResolverFamily::Native => super::c::build(cx),
+        ResolverFamily::Java => super::java::build(cx),
+        ResolverFamily::CSharp => super::csharp::build(cx),
+        ResolverFamily::Php => super::php::build(cx),
+        ResolverFamily::Perl => super::perl::build(cx),
+        ResolverFamily::Lua => super::lua::build(cx),
+        ResolverFamily::Shell => super::shell::build(cx),
     }
 }

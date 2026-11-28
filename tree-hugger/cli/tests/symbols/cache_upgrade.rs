@@ -336,6 +336,8 @@ enum OldKey {
     /// and query text, so it cannot be hard-coded; [`computed_revision_key`]
     /// rebuilds it with only the revision changed.
     Computed,
+    /// The computed key of a revision that also wrote another schema.
+    ComputedSchema { schema: SchemaVersion },
 }
 
 /// The analysis key of the file at `path` when the extractor revision is
@@ -463,6 +465,13 @@ fn assert_stale_revision_is_not_served(case: &StaleRevision) {
             // stand for an earlier revision's.
             assert_eq!(computed_revision_key(EXTRACTOR_REVISION, &path), current_key, "{label}: computed key formula");
             computed_revision_key(case.revision, &path)
+        }
+        OldKey::ComputedSchema { schema } => {
+            assert_eq!(computed_revision_key(EXTRACTOR_REVISION, &path), current_key, "{label}: computed key formula");
+            computed_key(&path, |fingerprint| {
+                fingerprint.schema_version = schema;
+                fingerprint.tree_hugger_version = format!("{}+rev.{}", env!("CARGO_PKG_VERSION"), case.revision);
+            })
         }
     };
     assert_ne!(old_key, current_key, "{label}: the revision must differ from the current one");
@@ -2475,4 +2484,64 @@ fn assert_schema_bump_entry_is_not_served(bump: &SchemaBump) {
     write_entry_at(&db, &current_key, &renamed);
     let run2 = json_of(&scratch.stdout(&args));
     assert!(names(&run2).iter().any(|name| name == RENAMED_NAME), "run 2 reads the rewritten analysis");
+}
+
+/// Revision 58 (schema 5.2) recorded no Rust field use; revision 59 (schema
+/// 5.3) records each as an occurrence with its `field_use`.
+#[test]
+fn entry_from_extractor_revision_fifty_eight_is_not_served_after_field_uses_are_recorded() {
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "58", key: OldKey::ComputedSchema { schema: SchemaVersion { major: 5, minor: 2 } },
+        file: "field.rs", language: "rust",
+        source: "pub struct Point {\n    pub x: u8,\n}\n\npub fn Sentinel(p: &Point) -> u8 {\n    p.x\n}\n".to_string(),
+        sentinel: "Sentinel",
+        probe: |out| {
+            let uses = out["indexes"][0]["occurrences"].as_array().expect("occurrences").iter();
+            Value::from(uses.filter(|occurrence| occurrence.get("field_use").is_some()).count())
+        },
+        repaired: Value::from(1), stale: Value::from(0),
+        revert: |snapshot| {
+            snapshot["occurrences"].as_array_mut().expect("occurrences").retain(|occurrence| occurrence["field_use"].is_null());
+        },
+    });
+}
+
+/// Revision 59 recorded field uses for Rust only; revision 60 records Go,
+/// C and C++ field uses as occurrences with their `field_use` too.
+#[test]
+fn entry_from_extractor_revision_fifty_nine_is_not_served_after_go_field_uses_are_recorded() {
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "59", key: OldKey::Computed, file: "field.go", language: "go",
+        source: "package geo\n\ntype Point struct {\n\tX int\n}\n\nfunc Sentinel(p Point) int {\n\treturn p.X\n}\n".to_string(),
+        sentinel: "Sentinel",
+        probe: |out| {
+            let uses = out["indexes"][0]["occurrences"].as_array().expect("occurrences").iter();
+            Value::from(uses.filter(|occurrence| occurrence.get("field_use").is_some()).count())
+        },
+        repaired: Value::from(1), stale: Value::from(0),
+        revert: |snapshot| {
+            snapshot["occurrences"].as_array_mut().expect("occurrences").retain(|occurrence| occurrence["field_use"].is_null());
+        },
+    });
+}
+
+/// Revision 60 stored each record's documentation and metrics inside its
+/// row and served the doc comment with every declaration query; revision 61
+/// stores them as their own sections, read only by the queries that ask.
+#[test]
+fn entry_from_extractor_revision_sixty_is_not_served_after_documentation_becomes_its_own_section() {
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "60", key: OldKey::Computed, file: "documented.rs", language: "rust",
+        source: "/// Its own doc.\npub fn documented() -> u8 {\n    1\n}\n\npub fn Sentinel() -> u8 {\n    2\n}\n".to_string(),
+        sentinel: "Sentinel",
+        probe: |out| {
+            let symbols = out["indexes"][0]["symbols"].as_array().expect("symbols");
+            let documented = symbols.iter().find(|record| record["identity"]["name"] == "documented").expect("documented");
+            documented["docs"]["raw_doc"].clone()
+        },
+        repaired: Value::from("Its own doc."), stale: Value::from("a stale doc"),
+        revert: |snapshot| {
+            record_named(snapshot, "documented")["docs"]["raw_doc"] = Value::from("a stale doc");
+        },
+    });
 }

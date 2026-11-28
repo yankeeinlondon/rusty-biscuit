@@ -10,7 +10,15 @@ use std::path::{Path, PathBuf};
 use crate::package::manifest::SourceLocation;
 
 /// The configuration files at a scope root that resolvers interpret.
-pub const CONFIG_FILES: &[&str] = &["Cargo.toml", "package.json", "tsconfig.json", "jsconfig.json", "pyproject.toml"];
+/// [`GO_WORK`] is also looked for above the root (see
+/// [`PackageConfig::read_live`]).
+pub const CONFIG_FILES: &[&str] =
+    &["Cargo.toml", "package.json", "tsconfig.json", "jsconfig.json", "pyproject.toml", "go.mod", "go.work", "Package.swift"];
+
+/// The Go workspace file. Go uses the nearest one at or above the module
+/// directory, so it is captured from the scope root or the nearest
+/// ancestor up to the checkout root, under this one name.
+pub const GO_WORK: &str = "go.work";
 
 /// One captured configuration file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,27 +37,43 @@ pub struct PackageConfig {
 }
 
 impl PackageConfig {
-    /// Reads the configuration files present in `root`.
+    /// Reads the configuration files present in `root`, and the nearest
+    /// [`GO_WORK`] above it when `root` has none. The upward search stops
+    /// at the first directory holding `.git` (the checkout root), so the
+    /// base side, which can read only its tree, sees the same files.
     pub fn read_live(root: &Path) -> Self {
         let mut config = Self::default();
         for name in CONFIG_FILES {
-            let path = root.join(name);
-            if !path.is_file() {
-                continue;
-            }
-            match std::fs::read(&path) {
-                Ok(bytes) => {
-                    config.files.insert((*name).to_string(), ConfigFile { path, bytes });
-                }
-                Err(error) => config.unreadable.push(ConfigLimit {
-                    path,
-                    pointer: String::new(),
-                    location: None,
-                    reason: format!("cannot be read: {error}"),
-                }),
+            config.read_live_file(name, root.join(name));
+        }
+        let mut dir = root;
+        while !config.files.contains_key(GO_WORK) && !dir.join(".git").exists() {
+            let Some(parent) = dir.parent() else { break };
+            dir = parent;
+            if config.read_live_file(GO_WORK, dir.join(GO_WORK)) {
+                break;
             }
         }
         config
+    }
+
+    /// Captures `path` under `name` when it is a file; whether it was found.
+    fn read_live_file(&mut self, name: &str, path: PathBuf) -> bool {
+        if !path.is_file() {
+            return false;
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                self.files.insert(name.to_string(), ConfigFile { path, bytes });
+            }
+            Err(error) => self.unreadable.push(ConfigLimit {
+                path,
+                pointer: String::new(),
+                location: None,
+                reason: format!("cannot be read: {error}"),
+            }),
+        }
+        true
     }
 
     pub fn get(&self, name: &str) -> Option<&ConfigFile> {

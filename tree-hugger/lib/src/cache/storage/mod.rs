@@ -28,7 +28,7 @@ pub(crate) mod records;
 /// The version of every section's encoding. A change to any stored type, or
 /// to the meaning of a stored value, bumps it; a section of another version
 /// is a miss and is recomputed.
-pub(crate) const SECTION_WIRE_VERSION: u32 = 1;
+pub(crate) const SECTION_WIRE_VERSION: u32 = 3;
 
 /// The zstd level every section is compressed at.
 const COMPRESSION_LEVEL: i32 = 3;

@@ -367,6 +367,19 @@ impl CacheStats {
         }
     }
 
+    /// With `verbose`, writes the fallback reason of a lookup `cache` made
+    /// outside this scan (a `--changed` comparison of a file the scan never
+    /// reads), unless the scan already reported one.
+    pub(crate) fn record_unreported_fallback(&mut self, cache: Option<&SymbolCache>, verbose: bool, err: &mut dyn Write) {
+        if verbose
+            && !self.reported_unavailable
+            && let Some(reason) = cache.and_then(SymbolCache::unavailable_reason)
+        {
+            self.reported_unavailable = true;
+            let _ = writeln!(err, "{}", neutralized(&format!("cache: uncached fallback: {reason}")));
+        }
+    }
+
     /// The stats line: persistent-cache hits, partial hits and misses, and
     /// the parsing and analysis work the run did.
     pub(crate) fn summary(&self) -> String {

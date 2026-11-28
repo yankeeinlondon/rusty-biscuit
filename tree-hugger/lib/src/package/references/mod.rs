@@ -17,13 +17,21 @@
 //! elsewhere (to another declaration, to a binding with no record, or to
 //! nothing in the package), when an import of the seed's own file shadows
 //! it, when a call cannot name the seed's kind, or when an explicit `Type::`
-//! qualifier names another type. Rust, TypeScript/JavaScript and Python have
-//! package resolvers ([`resolver`]); other languages stay file-local plus
-//! name-only ([`DependentLimit::CrossFileResolverUnavailable`]).
+//! qualifier names another type. Every supported language has a package
+//! resolver ([`resolver`]); what each one can prove differs, and a use it
+//! cannot prove stays name-only with its [`ResolutionLimit`].
 //!
 //! A removed seed's surviving uses are traced through the base package when
 //! one is given: a use is `dangling` when nothing binds it now and the base
 //! package bound it uniquely to the removed declaration.
+//!
+//! A side whose sources of a family are not all modeled (one is unreadable,
+//! fails analysis, or parsed only with recovery) cannot prove that nothing
+//! binds a use, and one with an unreadable source cannot prove a target in
+//! another file either. Nor is a target proven through a route that passes
+//! a recovered source, or, beside one, through a route that may not name
+//! every source deciding it. Those lookups are limited
+//! ([`ResolutionLimit::IncompleteSources`]).
 //!
 //! Candidate files come from the inventory's exact bytes: the store's
 //! use-name and import indexes answer which captured files can mention a
@@ -33,13 +41,26 @@
 //! cache state gives the same report. User contract:
 //! `tree-hugger/docs/blast-radius.md`.
 
+pub(crate) mod bash;
+pub(crate) mod c;
 pub mod config;
+pub(crate) mod cpp;
+pub(crate) mod csharp;
 pub(crate) mod ecma;
+pub(crate) mod go;
 pub mod inventory;
+pub(crate) mod java;
+pub(crate) mod lua;
+pub(crate) mod perl;
+pub(crate) mod php;
 pub(crate) mod python;
 pub mod resolver;
 pub(crate) mod rust;
+pub(crate) mod scala;
 mod search;
+pub(crate) mod shell;
+pub(crate) mod swift;
+pub(crate) mod zsh;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::NonZeroUsize;
@@ -49,10 +70,12 @@ use serde::Serialize;
 
 use crate::change::CachePolicy;
 use crate::error::TreeHuggerError;
-use crate::shared::{ImportRecord, LimitReason, ProgrammingLanguage, SymbolId, SymbolKindV2, SymbolScope, TextSpan};
+use crate::shared::{
+    FieldAccess, ImportRecord, LimitReason, ProgrammingLanguage, SymbolId, SymbolKindV2, SymbolScope, TextSpan,
+};
 
 pub use config::{ConfigFile, ConfigLimit, PackageConfig};
-pub use inventory::{InaccessibleSource, InventoryFile, PackageInventory, PackageScope, ScopeKind};
+pub use inventory::{CapturedSource, InaccessibleSource, InventoryFile, PackageInventory, PackageScope, ScopeKind};
 pub use resolver::{ResolutionLimit, RouteKind, RouteStep};
 
 use resolver::ResolverFamily;
@@ -130,6 +153,11 @@ pub struct EvidenceSite {
     /// Why a name-only site could not be proven, when a resolver said.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<ResolutionLimit>,
+    /// How a field use uses the field (read, write, initializer or
+    /// pattern), as its occurrence's `field_use` says; absent for every
+    /// other site.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_access: Option<FieldAccess>,
 }
 
 /// The declaration owning a dependent's evidence: the innermost item or
@@ -175,9 +203,6 @@ pub struct NameOnlyCount {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DependentLimit {
-    /// No import or path resolver exists for the seed's language yet, so a
-    /// reference from another file is at best `name_only`.
-    CrossFileResolverUnavailable,
     /// Uses of a member through a value (`p.norm()`) are tied to the member
     /// only where the receiver's type is written; the rest are at best
     /// `name_only`.
@@ -213,10 +238,14 @@ pub struct PackageReferenceReport {
     pub seeds: Vec<SeedDependents>,
     /// Captured files in the scope.
     pub files_searched: usize,
-    /// Candidate files that parsed only with recovery: they contribute no
-    /// evidence. In path order.
+    /// Files that parsed only with recovery, in path order: candidate files,
+    /// which contribute no evidence, and sources of a searched language
+    /// whose import or forwarding syntax is damaged. Either withholds
+    /// proofs that nothing binds a use (`incomplete_sources`).
     pub limited_files: Vec<LimitedFile>,
-    /// Scope sources that could not be read or analyzed, in path order.
+    /// Scope sources that could not be read or analyzed, in path order. One
+    /// of a searched language withholds every proof that depends on what it
+    /// holds (`incomplete_sources`).
     pub inaccessible: Vec<InaccessibleSource>,
     /// Package configuration that limited a resolver, current side first.
     pub config_limits: Vec<ConfigLimit>,
@@ -242,14 +271,15 @@ pub fn package_references(request: PackageReferenceRequest<'_>) -> Result<Packag
     if request.seeds.is_empty() {
         return Ok(report);
     }
-    let families: BTreeSet<ResolverFamily> = request.seeds.iter().filter_map(|seed| ResolverFamily::of(seed.language)).collect();
+    let families: BTreeSet<ResolverFamily> = request.seeds.iter().map(|seed| ResolverFamily::of(seed.language)).collect();
     let removed: BTreeSet<ResolverFamily> = request
         .seeds
         .iter()
         .filter(|seed| seed.id.is_none())
-        .filter_map(|seed| ResolverFamily::of(seed.language))
+        .map(|seed| ResolverFamily::of(seed.language))
         .collect();
     let mut current = Side::build(inventory, request.cache, &families);
+    absorb(&mut report, current.damaged.clone(), current.failed.clone());
     let base = request.base.filter(|_| !removed.is_empty()).map(|base| Side::build(base, request.cache, &removed));
 
     let level_seeds: Vec<LevelSeed> = request
@@ -299,22 +329,61 @@ pub struct ResolvedTarget {
     pub route: Vec<RouteStep>,
 }
 
+/// What [`package_targets`] found: the proven targets and the package
+/// coverage that bounds them, shaped as [`PackageReferenceReport`]'s.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PackageTargets {
+    /// By occurrence span, in source order. An occurrence bound within its
+    /// own file, or one no resolver proves, has no entry.
+    pub targets: Vec<(TextSpan, ResolvedTarget)>,
+    /// Captured files in the scope.
+    pub files_searched: usize,
+    /// [`DependentLimit::ResolverConfigLimited`] when the file's resolver
+    /// reported `config_limits`; nothing else applies to one file's calls.
+    pub limits: Vec<DependentLimit>,
+    /// Sources of the file's language whose import or forwarding syntax
+    /// parsed only with recovery, in path order.
+    pub limited_files: Vec<LimitedFile>,
+    /// Scope sources that could not be read, and those of the file's
+    /// language that could not be analyzed, in path order.
+    pub inaccessible: Vec<InaccessibleSource>,
+    /// Package configuration that limited the file's resolver.
+    pub config_limits: Vec<ConfigLimit>,
+}
+
 /// The package declarations the occurrences of the inventory file at `path`
-/// are proven to bind to, by occurrence span, in source order. An occurrence
-/// bound within its own file, or one no resolver proves, has no entry; a
-/// language without a package resolver yields none.
-pub fn package_targets(inventory: &PackageInventory, path: &std::path::Path, cache: CachePolicy<'_>) -> Vec<(TextSpan, ResolvedTarget)> {
-    let Some(language) = inventory.files.iter().find(|file| file.path == path).map(|file| file.source.language()) else {
-        return Vec::new();
+/// are proven to bind to, with the coverage of the search. A `path` outside
+/// the inventory has no targets and only the inventory's own coverage.
+pub fn package_targets(inventory: &PackageInventory, path: &std::path::Path, cache: CachePolicy<'_>) -> PackageTargets {
+    let mut found = PackageTargets {
+        files_searched: inventory.files.len(),
+        inaccessible: inventory.inaccessible.clone(),
+        ..PackageTargets::default()
     };
-    let families: BTreeSet<ResolverFamily> = ResolverFamily::of(language).into_iter().collect();
+    let Some(language) = inventory.files.iter().find(|file| file.path == path).map(|file| file.source.language()) else {
+        return found;
+    };
+    let families: BTreeSet<ResolverFamily> = BTreeSet::from([ResolverFamily::of(language)]);
     let mut side = Side::build(inventory, cache, &families);
-    search::file_targets(&mut side, path)
+    found.targets = search::file_targets(&mut side, path);
+    found.config_limits = side.config_limits();
+    if !found.config_limits.is_empty() {
+        found.limits.push(DependentLimit::ResolverConfigLimited);
+    }
+    found.limited_files = side.damaged;
+    for file in side.failed {
+        if !found.inaccessible.iter().any(|known| known.path == file.path) {
+            found.inaccessible.push(file);
+        }
+    }
+    found.limited_files.sort_by(|left, right| left.path.cmp(&right.path));
+    found.inaccessible.sort_by(|left, right| left.path.cmp(&right.path));
+    found
 }
 
 /// The other names `seed` is reachable by on its side.
 fn exposed_names(side: &Side<'_>, seed: &ReferenceSeed) -> Vec<String> {
-    let Some(resolver) = ResolverFamily::of(seed.language).and_then(|family| side.resolvers.get(&family)) else {
+    let Some(resolver) = side.resolvers.get(&ResolverFamily::of(seed.language)) else {
         return Vec::new();
     };
     let target = resolver::Target { path: seed.file.clone(), qualified_name: seed.qualified_name.clone() };

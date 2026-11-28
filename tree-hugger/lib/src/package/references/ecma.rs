@@ -1,7 +1,8 @@
 //! The TypeScript/JavaScript package resolver.
 //!
 //! A written reference is proven when one route binds it: an ESM import
-//! (named, default, namespace), a literal unshadowed `require`, named and
+//! (named, default, namespace), a literal unshadowed `require` (its
+//! namespace, a destructured member or a statically named member), named and
 //! wildcard re-exports followed until a cycle, local `export` lists,
 //! definite CommonJS export objects, and member access through `this` in a
 //! declared class, a written TypeScript type, or a construction in a binding
@@ -30,7 +31,7 @@ use super::resolver::{Lookup, PackageResolver, ResolutionLimit, ResolverContext,
 use crate::file::source_file::SourceFile;
 use crate::package::manifest::{ExportCondition, NodeExports, load_node_manifest};
 use crate::shared::{
-    FileSymbolIndex, Occurrence, ProgrammingLanguage, ReexportCoverageState, ReexportEvidence, ReexportForm, SymbolKindV2,
+    Confidence, FileSymbolIndex, Occurrence, ProgrammingLanguage, ReexportCoverageState, ReexportEvidence, ReexportForm, SymbolKindV2,
     SymbolRecord, SymbolRef, SymbolScope, TextSpan,
 };
 
@@ -556,10 +557,57 @@ impl EcmaResolver {
         }
         match cx.facts.receivers.get(&occurrence.span.start_byte) {
             Some(receiver) => self.member(&cx, *receiver, &occurrence.target.name),
-            // A name bound by nothing in its file: a global, which a script
-            // elsewhere may declare.
-            None => Err(limited(ResolutionLimit::UnmodeledScopeRule)),
+            None => match self.required_member(&cx, occurrence) {
+                Some(found) => found,
+                // A name bound by nothing in its file: a global, which a
+                // script elsewhere may declare.
+                None => Err(limited(ResolutionLimit::UnmodeledScopeRule)),
+            },
         }
+    }
+
+    /// What a file-locally scoped use of a required member's local binds;
+    /// `None` when the use is not scoped to such a name.
+    ///
+    /// A use scoped to a record is that record's: a required member when
+    /// the record is its local, else proven to be another local. A use the
+    /// scoping binds without a record (a renamed destructured local) is the
+    /// member's only when the file declares that name once.
+    fn required_member(&self, cx: &SiteCx<'_>, occurrence: &Occurrence) -> Option<Found> {
+        if occurrence.confidence != Confidence::Scoped {
+            return None;
+        }
+        let name = &occurrence.target.name;
+        let members = &cx.facts.required_members;
+        let binding = match &occurrence.target.id {
+            Some(id) => {
+                let record = cx.site.index.symbols.iter().find(|record| &record.id == id)?;
+                let offset = record.source.name_span.as_ref()?.start_byte;
+                match members.get(&offset) {
+                    Some(binding) => binding,
+                    None if members.values().any(|binding| &binding.local == name) => return Some(Err(Fail::Missing)),
+                    None => return None,
+                }
+            }
+            None => {
+                let mut named = members.values().filter(|binding| &binding.local == name);
+                let binding = named.next()?;
+                if named.next().is_some() || !declared_once(cx, name) {
+                    return Some(Err(limited(ResolutionLimit::UnmodeledScopeRule)));
+                }
+                binding
+            }
+        };
+        if require_shadowed(cx.site.index) {
+            return Some(Err(limited(ResolutionLimit::DynamicImport)));
+        }
+        let (None, Some(member)) = (binding.limit, &binding.member) else {
+            return Some(Err(limited(binding.limit.unwrap_or(ResolutionLimit::UnsupportedForm))));
+        };
+        let first = step(RouteKind::Import, cx.site.path, &binding.statement);
+        Some(self.module(cx.site.path, cx.typescript, &binding.specifier, Loader::Require).and_then(|module| {
+            prepend(first, self.export(module, member, &mut Vec::new()))
+        }))
     }
 }
 
@@ -587,6 +635,28 @@ fn is_container(kind: SymbolKindV2) -> bool {
         kind,
         SymbolKindV2::Class | SymbolKindV2::Interface | SymbolKindV2::Enum | SymbolKindV2::Namespace | SymbolKindV2::Module
     )
+}
+
+/// Whether the only identifier token spelling `name` that is not a use is
+/// its declaration. A token the occurrences do not cover counts as another
+/// declaration, so an unmodeled form limits rather than proves.
+fn declared_once(cx: &SiteCx<'_>, name: &str) -> bool {
+    let uses: BTreeSet<u32> = cx
+        .site
+        .index
+        .occurrences
+        .iter()
+        .filter(|occurrence| occurrence.target.name == name)
+        .map(|occurrence| occurrence.span.start_byte)
+        .collect();
+    cx.facts.member_tokens.get(name).is_some_and(|tokens| tokens.iter().filter(|token| !uses.contains(token)).count() == 1)
+}
+
+/// Whether `text` may call `import()`: the keyword followed by an opening
+/// parenthesis, wherever written. A superset (a comment or string counts),
+/// since it only selects a file for analysis.
+pub(super) fn writes_dynamic_import(text: &str) -> bool {
+    text.match_indices("import").any(|(at, _)| text[at + "import".len()..].trim_start().starts_with('('))
 }
 
 /// Whether the file binds `require` itself, so a call of it is not the
@@ -660,6 +730,16 @@ impl PackageResolver for EcmaResolver {
             }
         }
         names.into_iter().collect()
+    }
+
+    fn module_locals(&self, site: &UseSite<'_>) -> Vec<(String, Option<String>)> {
+        if !site.index.occurrences.iter().any(|occurrence| occurrence.target.name == "require")
+            && !writes_dynamic_import(site.source.source())
+        {
+            return Vec::new();
+        }
+        let Some(facts) = self.facts_of(site.source) else { return Vec::new() };
+        facts.required_members.values().map(|binding| (binding.local.clone(), binding.member.clone())).collect()
     }
 
     fn config_limits(&self) -> Vec<ConfigLimit> {

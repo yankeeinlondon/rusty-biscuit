@@ -17,10 +17,14 @@ use super::facts::{ComparisonFacts, DeclarationFacts, FileFacts};
 use super::matching::{self, ChangeClass, Matches, Tier};
 use crate::cache::SymbolCache;
 use crate::error::TreeHuggerError;
+use crate::file::extract::live_cargo_manifest;
 use crate::file::query::{Capability, SymbolQuery};
 use crate::file::source_file::SourceFile;
-use crate::package::capture::{BaseSide, BaseTree, ChangedSource, CurrentSide, capture_with_tree};
-use crate::package::checkout::{ChangeRequestError, ChangedBase, ChangedCheckout, ResolvedChangedBase, StatusPolicy};
+use crate::package::capture::{BaseSide, BaseTree, ChangedSource, CurrentSide, capture_for_comparison, historical_source};
+use crate::package::checkout::{
+    ChangeRequestError, ChangedBase, ChangedCheckout, ResolvedChangedBase, StatusPolicy,
+};
+use crate::package::references::{CapturedSource, PackageScope};
 use crate::scanner::SourceSelection;
 use sniff::filesystem::git::{EolConversion, EolReader};
 use crate::shared::{
@@ -43,9 +47,14 @@ pub struct ChangeRequest<'a> {
     /// Where repository discovery starts (the invocation directory).
     pub start: &'a Path,
     pub base: ChangedBase,
-    /// Which changed paths are eligible: the scanner's own file, language
-    /// and exclusion rules.
+    /// Which changed paths are reported: the scanner's own file, language
+    /// and exclusion rules. Exact moves are paired before the file filters
+    /// apply, and an exact move is kept when they select either path.
     pub selection: SourceSelection,
+    /// Restrict both sides to this package scope before either is read: a
+    /// current path by today's package and checkout boundaries, a base path
+    /// by the base tree's. `None` keeps every path under the root.
+    pub scope: Option<PackageScope>,
     pub cache: CachePolicy<'a>,
     /// Report matched declarations that differ only in whitespace or
     /// ordinary comments, as class [`ChangeClass::Formatting`].
@@ -105,7 +114,8 @@ pub struct FileLevelChange {
     pub current_path: Option<PathBuf>,
     pub base_ranges: Vec<TextSpan>,
     pub current_ranges: Vec<TextSpan>,
-    /// An exact move: identical bytes and language at a new path.
+    /// An exact move: identical bytes (after Git's end-of-line conversion)
+    /// and language at a new path, with no syntax error on either side.
     pub moved: bool,
     /// Only whitespace or ordinary comments differ (reported only when
     /// formatting changes were requested).
@@ -158,6 +168,9 @@ pub struct ChangeReport {
     /// The pinned base tree the comparison read, kept open for a later
     /// base-package inventory; `None` for an unborn base.
     pub base_tree: Option<BaseTree>,
+    /// Both sides of every changed source the comparison read, including
+    /// the ones no file comparison reports.
+    pub captured: CapturedSides,
 }
 
 impl ChangeReport {
@@ -178,33 +191,75 @@ impl ChangeReport {
 pub fn compare_changes(request: ChangeRequest<'_>) -> Result<ChangeReport, ChangeRequestError> {
     let checkout = ChangedCheckout::preflight(request.start, request.base.clone(), StatusPolicy::Symbols)?;
     let base_tree = BaseTree::open(&checkout)?;
-    let sources = capture_with_tree(&checkout, &request.selection, base_tree.as_ref())?;
+    let sources = capture_for_comparison(&checkout, &request.selection, request.scope.as_ref(), base_tree.as_ref())?;
     let root = checkout.root().to_path_buf();
+    let mut captured = CapturedSides::of(&sources);
     let eol = checkout.repo().eol_reader().map_err(|source| ChangeRequestError::observation(source, &root))?;
     let base = checkout.base().cloned().ok_or(ChangeRequestError::BaseNotPinned)?;
 
     let mut errors = Vec::new();
     let mut units = Vec::new();
-    for unit in pair_moves(sources) {
-        match prepare_unit(unit, &eol, &root, request.selection.language, &mut errors)? {
+    for unit in pair_moves(sources, &eol, &root)? {
+        match prepare_unit(unit, &eol, &root, base_tree.as_ref(), request.selection.language, &mut errors)? {
             Some(prepared) => units.push(prepared),
             None => continue,
         }
     }
 
-    let outcomes: Vec<Result<Option<FileComparison>, ChangeFileError>> =
+    let outcomes: Vec<Result<Option<FileComparison>, Vec<ChangeFileError>>> =
         units.into_par_iter().map(|unit| compare_unit(unit, &request)).collect();
     let mut files = Vec::new();
     for outcome in outcomes {
         match outcome {
             Ok(Some(file)) => files.push(file),
             Ok(None) => {}
-            Err(error) => errors.push(error),
+            Err(failed) => errors.extend(failed),
         }
     }
     files.sort_by(|left, right| file_order(left).cmp(file_order(right)));
     errors.sort_by(|left, right| (&left.path, left.side as u8).cmp(&(&right.path, right.side as u8)));
-    Ok(ChangeReport { base, root, files, errors, base_tree })
+    for file in &files {
+        if let (Some(path), Some(_)) = (&file.current_path, &file.current_source) {
+            captured.current.remove(path);
+        }
+    }
+    Ok(ChangeReport { base, root, files, errors, base_tree, captured })
+}
+
+/// What the comparison read of each changed source, kept whether or not
+/// the source produced a [`FileComparison`], so a later stage of the same
+/// run (a package inventory) never reads it again.
+#[derive(Debug, Default)]
+pub struct CapturedSides {
+    /// Each current side read from disk, by file identity: the raw bytes
+    /// (never their Git form) or the read failure. A file whose
+    /// [`FileComparison::current_source`] is set is left out; that source
+    /// holds the same bytes.
+    pub current: HashMap<PathBuf, CapturedSource>,
+    /// Each base blob read, by its base path (joined onto the checkout
+    /// root, as [`ChangeSide::path`] is).
+    pub base: HashMap<PathBuf, Vec<u8>>,
+}
+
+impl CapturedSides {
+    fn of(sources: &[(ChangedSource, bool)]) -> Self {
+        let mut captured = Self::default();
+        for (source, _) in sources {
+            match &source.current {
+                CurrentSide::Absent => {}
+                CurrentSide::Present { identity, bytes } => {
+                    captured.current.insert(identity.clone(), CapturedSource::Bytes(bytes.clone()));
+                }
+                CurrentSide::Error { path, message } => {
+                    captured.current.insert(crate::file_identity(path), CapturedSource::Unreadable(message.clone()));
+                }
+            }
+            if let BaseSide::Blob { path, bytes } = &source.base {
+                captured.base.insert(path.clone(), bytes.clone());
+            }
+        }
+        captured
+    }
 }
 
 fn file_order(file: &FileComparison) -> &Path {
@@ -214,23 +269,48 @@ fn file_order(file: &FileComparison) -> &Path {
 /// One comparison unit: a changed path, or an exact move's two paths.
 enum Unit {
     Path(ChangedSource),
-    Move { removed: ChangedSource, added: ChangedSource },
+    Move {
+        removed: ChangedSource,
+        added: ChangedSource,
+        /// The added bytes in Git form, when end-of-line conversion changed
+        /// them; these are what equal the removed blob.
+        git_form: Option<Vec<u8>>,
+    },
 }
 
 /// Pairs a deleted source with an added one when their exact bytes and
 /// detected language identify exactly one pair among the eligible changed
-/// paths. Edited and ambiguous moves stay a removal and an addition.
-fn pair_moves(sources: Vec<ChangedSource>) -> Vec<Unit> {
+/// paths, then keeps the units the file filters select: a path when it is
+/// selected, a move when either of its paths is. Edited and ambiguous
+/// moves stay a removal and an addition.
+///
+/// An added file's bytes are compared in the form Git would store them
+/// (`eol`'s end-of-line conversion), as every other comparison is, so an
+/// unedited move in a CRLF checkout of LF blobs is still exact.
+fn pair_moves(
+    sources: Vec<(ChangedSource, bool)>,
+    eol: &EolReader,
+    root: &Path,
+) -> Result<Vec<Unit>, ChangeRequestError> {
+    let (sources, selected): (Vec<ChangedSource>, Vec<bool>) = sources.into_iter().unzip();
     let key = |path: &Path, bytes: &[u8]| (ProgrammingLanguage::from_path(path), biscuit_hash::blake3_hash_bytes(bytes));
     let mut deleted: HashMap<_, Vec<usize>> = HashMap::new();
     let mut added: HashMap<_, Vec<usize>> = HashMap::new();
+    let mut git_forms: HashMap<usize, Vec<u8>> = HashMap::new();
     for (index, source) in sources.iter().enumerate() {
         match (&source.current, &source.base) {
             (CurrentSide::Absent, BaseSide::Blob { path, bytes }) => {
                 deleted.entry(key(path, bytes)).or_default().push(index);
             }
             (CurrentSide::Present { identity, bytes }, BaseSide::Absent) => {
-                added.entry(key(identity, bytes)).or_default().push(index);
+                let converted = eol
+                    .to_git(&source.git_path, bytes)
+                    .map_err(|error| ChangeRequestError::observation(error, root))?;
+                let compared = match converted {
+                    EolConversion::Converted(git_bytes) => git_forms.entry(index).or_insert(git_bytes).as_slice(),
+                    _ => bytes.as_slice(),
+                };
+                added.entry(key(identity, compared)).or_default().push(index);
             }
             _ => {}
         }
@@ -252,25 +332,37 @@ fn pair_moves(sources: Vec<ChangedSource>) -> Vec<Unit> {
     for index in 0..slots.len() {
         let Some(source) = slots[index].take() else { continue };
         match partner.get(&index) {
-            Some(&other) => {
-                let other = slots[other].take().expect("a move partner is taken once");
-                let (removed, added) = if matches!(source.current, CurrentSide::Absent) {
-                    (source, other)
+            Some(&other_index) if selected[index] || selected[other_index] => {
+                let other = slots[other_index].take().expect("a move partner is taken once");
+                let ((removed, added), added_index) = if matches!(source.current, CurrentSide::Absent) {
+                    ((source, other), other_index)
                 } else {
-                    (other, source)
+                    ((other, source), index)
                 };
-                units.push(Unit::Move { removed, added });
+                let git_form = git_forms.remove(&added_index);
+                units.push(Unit::Move { removed, added, git_form });
             }
-            None => units.push(Unit::Path(source)),
+            Some(&other) => {
+                slots[other] = None;
+            }
+            None if selected[index] => units.push(Unit::Path(source)),
+            None => {}
         }
     }
-    units
+    Ok(units)
 }
 
 /// A unit's sources, read and converted, ready to analyze.
 enum Prepared {
-    /// An exact move: no declaration changed.
-    Move { language: ProgrammingLanguage, base_path: PathBuf, current: SourceFile },
+    /// An exact move: no declaration changed, once its syntax is known to
+    /// be reliable.
+    Move {
+        language: ProgrammingLanguage,
+        base_path: PathBuf,
+        current: SourceFile,
+        /// The Git form of `current` when end-of-line conversion changed it.
+        git_form: Option<SourceFile>,
+    },
     Sides { base: Option<SourceFile>, current: Option<CurrentPrepared> },
 }
 
@@ -285,18 +377,24 @@ fn prepare_unit(
     unit: Unit,
     eol: &EolReader,
     root: &Path,
+    base_tree: Option<&BaseTree>,
     language: Option<ProgrammingLanguage>,
     errors: &mut Vec<ChangeFileError>,
 ) -> Result<Option<Prepared>, ChangeRequestError> {
+    // Each side's path-dependent facts come from its own tree.
     match unit {
-        Unit::Move { removed, added } => {
+        Unit::Move { removed, added, git_form } => {
             let (BaseSide::Blob { path: base_path, .. }, CurrentSide::Present { identity, bytes }) =
                 (removed.base, added.current)
             else {
                 unreachable!("moves pair a deleted blob with an added file");
             };
-            match current_source(&identity, bytes, language) {
-                Ok(current) => Ok(Some(Prepared::Move { language: current.language(), base_path, current })),
+            let prepared = current_source(&identity, bytes, language).and_then(|current| {
+                let git_form = git_form.map(|bytes| current_source(&identity, bytes, language)).transpose()?;
+                Ok(Prepared::Move { language: current.language(), base_path, current, git_form })
+            });
+            match prepared {
+                Ok(prepared) => Ok(Some(prepared)),
                 Err(error) => {
                     errors.push(error);
                     Ok(None)
@@ -307,7 +405,7 @@ fn prepare_unit(
             let mut failed = false;
             let base = match source.base {
                 BaseSide::Absent => None,
-                BaseSide::Blob { path, bytes } => match SourceFile::from_historical_bytes(path.clone(), bytes, language) {
+                BaseSide::Blob { path, bytes } => match historical_source(base_tree, path.clone(), bytes, language)? {
                     Ok(file) => Some(file),
                     Err(error) => {
                         errors.push(file_error(path, ChangeSideKind::Base, &error));
@@ -333,7 +431,7 @@ fn prepare_unit(
                             let comparison = match converted {
                                 EolConversion::Converted(git_bytes) => {
                                     let map = CrMap::new(raw.source().as_bytes(), &git_bytes);
-                                    match SourceFile::from_historical_bytes(identity.clone(), git_bytes, language) {
+                                    match SourceFile::from_historical_bytes(identity.clone(), git_bytes, language, live_cargo_manifest) {
                                         Ok(file) => Some((file, map)),
                                         Err(error) => {
                                             errors.push(file_error(identity, ChangeSideKind::Current, &error));
@@ -373,7 +471,7 @@ fn current_source(
 ) -> Result<SourceFile, ChangeFileError> {
     // The identity was verified by checkout ownership; the captured bytes
     // are the ones analyzed, so the path is not read again.
-    SourceFile::from_historical_bytes(identity.to_path_buf(), bytes, language)
+    SourceFile::from_historical_bytes(identity.to_path_buf(), bytes, language, live_cargo_manifest)
         .map_err(|error| file_error(identity.to_path_buf(), ChangeSideKind::Current, &error))
 }
 
@@ -399,8 +497,9 @@ fn analyze_side(
 ) -> Result<Analyzed, ChangeFileError> {
     let path = source.path().to_path_buf();
     let fail = |error: TreeHuggerError| file_error(path.clone(), side, &error);
-    let records_query = SymbolQuery::new();
-    let comparison_query = SymbolQuery::new().capabilities([Capability::Comparison]);
+    // A change entry's record carries its documentation.
+    let records_query = SymbolQuery::new().capabilities([Capability::Documentation]);
+    let comparison_query = SymbolQuery::new().capabilities([Capability::Comparison, Capability::Documentation]);
     let (facts, records, source) = match comparison {
         None => {
             let (result, source) = run(source, &comparison_query, cache).map_err(fail)?;
@@ -443,9 +542,10 @@ fn run(
     }
 }
 
-fn compare_unit(unit: Prepared, request: &ChangeRequest<'_>) -> Result<Option<FileComparison>, ChangeFileError> {
+fn compare_unit(unit: Prepared, request: &ChangeRequest<'_>) -> Result<Option<FileComparison>, Vec<ChangeFileError>> {
     let (base, current) = match unit {
-        Prepared::Move { language, base_path, current } => {
+        Prepared::Move { language, base_path, current, git_form } => {
+            let current = reliable_move(&base_path, current, git_form, request.cache)?;
             let current_path = current.path().to_path_buf();
             return Ok(Some(FileComparison {
                 language,
@@ -466,10 +566,12 @@ fn compare_unit(unit: Prepared, request: &ChangeRequest<'_>) -> Result<Option<Fi
         }
         Prepared::Sides { base, current } => (base, current),
     };
-    let base = base.map(|source| analyze_side(source, None, request.cache, ChangeSideKind::Base)).transpose()?;
+    let base =
+        base.map(|source| analyze_side(source, None, request.cache, ChangeSideKind::Base)).transpose().map_err(|error| vec![error])?;
     let current = current
         .map(|prepared| analyze_side(prepared.source, prepared.comparison, request.cache, ChangeSideKind::Current))
-        .transpose()?;
+        .transpose()
+        .map_err(|error| vec![error])?;
 
     let language = current.as_ref().or(base.as_ref()).map(|side| side.language).expect("a unit has a side");
     let empty = Vec::new();
@@ -500,6 +602,39 @@ fn compare_unit(unit: Prepared, request: &ChangeRequest<'_>) -> Result<Option<Fi
         current_source: current.map(|side| side.source),
         base_source: base.map(|side| side.source),
     }))
+}
+
+/// `current`, the added side of an exact move, once the syntax check every
+/// compared side passes holds for the move too; otherwise an error for each
+/// side, since recovery would hide declarations on both.
+///
+/// The Git form of the added bytes equals the removed blob and syntax
+/// reliability depends on the bytes and language alone, so one analysis
+/// answers for both sides.
+fn reliable_move(
+    base_path: &Path,
+    current: SourceFile,
+    git_form: Option<SourceFile>,
+    cache: CachePolicy<'_>,
+) -> Result<SourceFile, Vec<ChangeFileError>> {
+    let query = SymbolQuery::new().capabilities([Capability::Comparison, Capability::Documentation]);
+    let current_path = current.path().to_path_buf();
+    let fail = |error: TreeHuggerError| vec![file_error(current_path.clone(), ChangeSideKind::Current, &error)];
+    let (facts, current) = match git_form {
+        None => {
+            let (result, current) = run(current, &query, cache).map_err(fail)?;
+            (result.index.comparison, current)
+        }
+        Some(git_form) => (run(git_form, &query, cache).map_err(fail)?.0.index.comparison, current),
+    };
+    match facts {
+        Some(ComparisonFacts::Analyzable(_)) => Ok(current),
+        Some(ComparisonFacts::Unanalyzable { reason, .. }) => Err(vec![
+            ChangeFileError { path: base_path.to_path_buf(), side: ChangeSideKind::Base, message: reason.clone() },
+            ChangeFileError { path: current_path, side: ChangeSideKind::Current, message: reason },
+        ]),
+        None => unreachable!("a comparison query computes comparison facts"),
+    }
 }
 
 fn collect_changes(

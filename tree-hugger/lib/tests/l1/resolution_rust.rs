@@ -203,14 +203,22 @@ fn a_path_inside_a_macro_is_resolved_as_written() {
     assert_eq!(dependents(&report, "origin"), ["Resolved src/caller.rs#run — Usage origin@2:32"]);
 }
 
+/// Every field-use form, in another file and in the declaring one: a read
+/// and a write (`p.x`), a literal field and a shorthand initializer, and a
+/// pattern field written with and without a binding. Each is one occurrence
+/// of the field the package layer proves from the written type, with its
+/// role; a shorthand's local is a separate value use.
 #[test]
 fn field_reads_literals_and_patterns_resolve_from_written_types() {
     let repo = package(&[
         ("src/lib.rs", "pub mod point;\nmod caller;\n"),
-        ("src/point.rs", "pub struct P {\n    pub x: u8,\n    pub y: u8,\n}\n"),
+        (
+            "src/point.rs",
+            "pub struct P {\n    pub x: u8,\n    pub y: u8,\n}\n\nimpl P {\n    pub fn bump(&mut self) {\n        self.x += 1;\n    }\n}\n",
+        ),
         (
             "src/caller.rs",
-            "use crate::point::P;\n\npub fn read(p: &P) -> u8 {\n    p.x\n}\n\npub fn make() -> P {\n    let x = 1;\n    P { x, y: 2 }\n}\n\npub fn split(p: P) -> u8 {\n    let P { x, .. } = p;\n    x\n}\n\npub fn chained(p: Box<P>) -> u8 {\n    let q: P = P { x: 1, y: 2 };\n    p.x + q.y\n}\n\npub fn unwritten() -> u8 {\n    make().x\n}\n",
+            "use crate::point::P;\n\npub fn read(p: &P) -> u8 {\n    p.x\n}\n\npub fn make() -> P {\n    let x = 1;\n    P { x, y: 2 }\n}\n\npub fn split(p: P) -> u8 {\n    let P { x, .. } = p;\n    x\n}\n\npub fn chained(p: Box<P>) -> u8 {\n    let q: P = P { x: 1, y: 2 };\n    p.x + q.y\n}\n\npub fn unwritten() -> u8 {\n    make().x\n}\n\npub fn write(p: &mut P) {\n    p.x = 3;\n    let P { x: renamed, .. } = P { x: 4, y: 5 };\n    let _ = renamed;\n}\n",
         ),
     ]);
     repo.edit("src/point.rs", "pub x: u8", "pub x: u16");
@@ -218,13 +226,36 @@ fn field_reads_literals_and_patterns_resolve_from_written_types() {
     assert_eq!(
         dependents(&report, "P::x"),
         [
+            "Established src/point.rs#P::bump — Usage self.x@8:14",
             "Resolved src/caller.rs#read — Usage p.x@4:7",
             "Resolved src/caller.rs#make — Usage P { x@9:9",
             "Resolved src/caller.rs#split — Usage P { x@13:13",
             "Resolved src/caller.rs#chained — Usage P { x@18:20, Usage p.x@19:7",
+            "Resolved src/caller.rs#write — Usage p.x@27:7, Usage P { x@28:13, Usage P { x@28:36",
             "NameOnly src/caller.rs#unwritten — Usage make().x@23:12 (unwritten_receiver_type)",
         ]
     );
+    assert_eq!(
+        field_accesses(&report, "P::x"),
+        [
+            "self.x@8:14 Write",
+            "p.x@4:7 Read",
+            "P { x@9:9 Initializer",
+            "P { x@13:13 Pattern",
+            "P { x@18:20 Initializer",
+            "p.x@19:7 Read",
+            "p.x@27:7 Write",
+            "P { x@28:13 Pattern",
+            "P { x@28:36 Initializer",
+            "make().x@23:12 Read",
+        ]
+    );
+    // The shorthand's local `x` is a value use, never the field's.
+    let locals = tree_hugger::TreeFile::new(repo.path().join("src/caller.rs")).expect("parse").reference_evidence().expect("evidence");
+    let at_make: Vec<_> = locals.occurrences.iter().filter(|occurrence| occurrence.span.start.line == 9 && occurrence.target.name == "x").collect();
+    assert_eq!(at_make.len(), 2, "{at_make:#?}");
+    assert_eq!((at_make[0].field_use.is_none(), at_make[0].confidence), (true, tree_hugger::Confidence::Scoped));
+    assert!(at_make[1].field_use.is_some());
 }
 
 #[test]
@@ -514,4 +545,38 @@ fn a_glob_import_inside_a_body_is_followed() {
     let report = run(repo.path());
     assert_eq!(dependents(&report, "Circle"), ["Resolved src/caller.rs#run — Usage Circle@3:5"]);
     assert_eq!(route(&report, "Circle", "src/caller.rs", "run"), ["Glob src/caller.rs:2"]);
+}
+
+/// `crate::entry::gone()` through a forwarding module that cannot be read:
+/// the module's placement is unknown, so nothing proves the use dangling.
+#[test]
+fn a_use_through_an_unreadable_forwarding_module_is_not_dangling() {
+    let repo = package(&[
+        ("src/lib.rs", "pub mod api;\npub mod entry;\nmod caller;\n"),
+        ("src/api.rs", "pub fn gone() -> u8 {\n    1\n}\n"),
+        ("src/entry.rs", "pub use crate::api::gone;\n"),
+        ("src/caller.rs", "pub fn run() -> u8 {\n    crate::entry::gone()\n}\n"),
+    ]);
+    repo.write("src/api.rs", "");
+    repo.unreadable("src/entry.rs");
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "gone"), ["NameOnly src/caller.rs#run — Call crate::entry::gone@2:19 (module_not_in_tree)"]);
+    assert_eq!(inaccessible(&report), ["src/entry.rs"]);
+}
+
+#[test]
+fn an_uppercase_module_alias_or_type_alias_qualifier_is_resolved_or_limited() {
+    let repo = package(&[
+        ("src/lib.rs", "pub mod geo;\nmod caller;\n"),
+        ("src/geo.rs", "pub struct Point;\n\nimpl Point {\n    pub fn norm(&self) -> u8 {\n        1\n    }\n}\n\npub fn parse() -> u8 {\n    1\n}\n"),
+        (
+            "src/caller.rs",
+            "use crate::geo as Geo;\nuse crate::geo::Point;\n\ntype Other = Point;\n\npub fn run() -> u8 {\n    Geo::parse() + Other::norm(&Point) + Missing::parse()\n}\n",
+        ),
+    ]);
+    repo.edit("src/geo.rs", "1\n    }", "2\n    }");
+    repo.edit("src/geo.rs", "u8 {\n    1\n}", "u8 {\n    3\n}");
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "parse"), ["Resolved src/caller.rs#run — Call Geo::parse@7:10"]);
+    assert_eq!(dependents(&report, "Point::norm"), ["NameOnly src/caller.rs#run — Call Other::norm@7:27 (unsupported_form)"]);
 }

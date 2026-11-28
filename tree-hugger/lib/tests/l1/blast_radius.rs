@@ -210,7 +210,7 @@ fn nested_packages_and_independent_checkouts_are_outside_the_scope() {
 }
 
 #[test]
-fn shadowing_bindings_explicit_qualifiers_and_call_kinds_exclude_a_same_named_use() {
+fn shadowing_bindings_and_call_kinds_exclude_a_same_named_use() {
     let repo = Repo::committed(&[
         ("Cargo.toml", CARGO),
         ("src/parse.rs", PARSE),
@@ -230,7 +230,10 @@ fn shadowing_bindings_explicit_qualifiers_and_call_kinds_exclude_a_same_named_us
         dependents(&report, "parse"),
         [
             "Established src/parse.rs#run — Call parse@6:5",
-            // A lowercase qualifier is a module path that may lead here.
+            // No `lib.rs` declares the files, so the resolver limits both
+            // paths (`module_not_in_tree`): a written qualifier, upper or
+            // lowercase, is then no proof of another target.
+            "NameOnly src/uses.rs#qualified — Call Other::parse@6:12",
             "NameOnly src/uses.rs#moduled — Call other::parse@9:12",
         ]
     );
@@ -362,6 +365,163 @@ fn an_unreadable_source_in_the_scope_is_inaccessible_not_fatal() {
     assert_eq!(dependents(&report, "parse").len(), 3);
 }
 
+/// A run whose file filter is `inputs`, searching dependents or not.
+fn run_selecting(start: &Path, inputs: &[&str], dependents: bool) -> BlastRadiusReport {
+    let mut filtered = request(start, CachePolicy::Disabled);
+    filtered.selection.inputs = inputs.iter().map(|input| input.to_string()).collect();
+    if !dependents {
+        filtered.dependents = DependentSearch::Skip;
+    }
+    tree_hugger::blast_radius(filtered).unwrap()
+}
+
+/// `(base, current)` of a report's one file-level entry.
+fn file_level_paths(report: &BlastRadiusReport) -> Vec<(Option<String>, Option<String>, bool)> {
+    report
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            BlastEntry::FileLevel(file) => Some(file),
+            BlastEntry::Symbol(_) => None,
+        })
+        .map(|file| {
+            let relative = |path: &Option<std::path::PathBuf>| path.as_deref().map(|path| portable_relative(path, &report.root));
+            (relative(&file.base_path), relative(&file.current_path), file.moved)
+        })
+        .collect()
+}
+
+/// An exact move is one file-level entry with both paths, whichever of its
+/// paths the file filter names, with or without the dependent search.
+#[test]
+fn an_exact_move_is_one_entry_whichever_path_the_file_filter_names() {
+    let repo = parse_package();
+    repo.remove("src/parse.rs");
+    repo.write("src/parsing.rs", PARSE);
+    let moved = [(Some("src/parse.rs".to_string()), Some("src/parsing.rs".to_string()), true)];
+
+    let all = run(repo.path());
+    assert_eq!(names(&all), ["file-level src/parsing.rs"]);
+    assert_eq!(file_level_paths(&all), moved);
+    for side in ["src/parsing.rs", "src/parse.rs"] {
+        for dependents in [true, false] {
+            let report = run_selecting(repo.path(), &[side], dependents);
+            assert_eq!(file_level_paths(&report), moved, "filter {side}, dependents {dependents}");
+            assert_eq!(report.entries.len(), 1, "filter {side}: {:?}", names(&report));
+            assert!(report.errors.is_empty());
+        }
+    }
+    assert!(run_selecting(repo.path(), &["src/cli.rs"], true).entries.is_empty());
+}
+
+const NESTED_CARGO: &str = "[package]\nname = \"nested\"\n";
+const NESTED_LIB: &str = "pub fn nested_only() -> u32 {\n    7\n}\n";
+
+/// A byte-identical move out of a nested package adds its declarations to
+/// this scope; the base path, in another package, never pairs with it.
+#[test]
+fn a_move_out_of_a_nested_package_is_an_addition() {
+    let repo = Repo::committed(&[
+        ("Cargo.toml", CARGO),
+        ("src/lib.rs", "pub fn root() {}\n"),
+        ("nested/Cargo.toml", NESTED_CARGO),
+        ("nested/src/lib.rs", NESTED_LIB),
+    ]);
+    repo.remove("nested/src/lib.rs");
+    repo.write("src/moved.rs", NESTED_LIB);
+    let report = run(repo.path());
+    assert_eq!(names(&report), ["Added nested_only"]);
+    assert_eq!(symbol(&report, "nested_only").change.base, None);
+    assert!(report.errors.is_empty());
+    assert_eq!(names(&run_selecting(repo.path(), &["src/moved.rs"], false)), ["Added nested_only"]);
+}
+
+/// The reverse: a move into a nested package removes the declarations from
+/// this scope.
+#[test]
+fn a_move_into_a_nested_package_is_a_removal() {
+    let repo = Repo::committed(&[
+        ("Cargo.toml", CARGO),
+        ("src/lib.rs", "pub fn root() {}\n"),
+        ("src/moving.rs", NESTED_LIB),
+        ("nested/Cargo.toml", NESTED_CARGO),
+        ("nested/src/keep.rs", "pub fn keep() {}\n"),
+    ]);
+    repo.remove("src/moving.rs");
+    repo.write("nested/src/lib.rs", NESTED_LIB);
+    let report = run(repo.path());
+    assert_eq!(names(&report), ["Removed nested_only"]);
+    assert_eq!(symbol(&report, "nested_only").change.current, None);
+    assert!(report.errors.is_empty());
+    assert_eq!(names(&run_selecting(repo.path(), &["src/moving.rs"], false)), ["Removed nested_only"]);
+}
+
+/// A source of a nested package is never analyzed, so its syntax error is
+/// no error of this scope's report.
+#[test]
+fn a_syntax_error_in_a_nested_package_is_not_reported() {
+    let repo = Repo::committed(&[
+        ("Cargo.toml", CARGO),
+        ("src/lib.rs", "pub fn root() {}\n"),
+        ("nested/Cargo.toml", NESTED_CARGO),
+        ("nested/src/lib.rs", NESTED_LIB),
+    ]);
+    repo.write("nested/src/lib.rs", "pub fn nested_only( -> u32 {\n");
+    let report = run(repo.path());
+    assert!(report.entries.is_empty(), "{:?}", names(&report));
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+}
+
+/// Deletes the loose object of `spec` (a `rev:path` expression) from the
+/// fixture's object database. Git writes objects read-only, which blocks
+/// deletion on Windows, so the bit is cleared first.
+#[allow(clippy::permissions_set_readonly_false)]
+fn delete_object(repo: &Repo, spec: &str) {
+    let git = git2::Repository::open(repo.path()).unwrap();
+    let hex = git.revparse_single(spec).unwrap().id().to_string();
+    let path = git.path().join("objects").join(&hex[..2]).join(&hex[2..]);
+    let mut permissions = std::fs::metadata(&path).expect("a loose object").permissions();
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&path, permissions).unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
+/// A nested package removed from disk stays outside the scope whatever
+/// its manifest blob holds: the base tree's entry alone marks the boundary,
+/// so a manifest blob that cannot be read never widens the scope. A tree
+/// that cannot be read on the way fails the request.
+#[test]
+fn a_removed_nested_package_stays_outside_the_scope_by_its_tree_entry() {
+    for (manifest, source, contents) in [
+        ("nested/Cargo.toml", "nested/src/lib.rs", NESTED_LIB),
+        ("web/package.json", "web/src/index.js", "export function webOnly() {}\n"),
+    ] {
+        let repo = Repo::committed(&[
+            ("Cargo.toml", CARGO),
+            ("src/lib.rs", "pub fn root() {}\n"),
+            (manifest, "{}\n"),
+            (source, contents),
+        ]);
+        repo.remove(manifest);
+        repo.remove(source);
+        let healthy = run(repo.path());
+        assert!(healthy.entries.is_empty(), "{manifest}: {:?}", names(&healthy));
+
+        delete_object(&repo, &format!("HEAD:{manifest}"));
+        let unreadable_manifest = run(repo.path());
+        assert!(unreadable_manifest.entries.is_empty(), "{manifest}: {:?}", names(&unreadable_manifest));
+        assert!(unreadable_manifest.errors.is_empty(), "{manifest}: {:?}", unreadable_manifest.errors);
+
+        let directory = manifest.split('/').next().unwrap();
+        delete_object(&repo, &format!("HEAD:{directory}"));
+        match tree_hugger::blast_radius(request(repo.path(), CachePolicy::Disabled)) {
+            // The status walk reads the base tree first and fails there.
+            Err(ChangeRequestError::Git { .. } | ChangeRequestError::BaseRead { .. }) => {}
+            other => panic!("{manifest}: expected a Git read failure, got {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn change_and_class_filters_and_declaration_selectors_narrow_the_entries() {
     let repo = parse_package();
@@ -404,6 +564,34 @@ fn a_removal_is_selected_by_its_base_side() {
     kinds.has_declaration_selectors = true;
     kinds.selection.inputs = vec!["src/parse.rs".to_string()];
     assert_eq!(names(&tree_hugger::blast_radius(kinds).unwrap()), ["Removed parse", "Removed run"]);
+}
+
+/// A file-level entry has no classes: a comment-only edit outside every
+/// declaration is listed by `include_formatting` alone, and any class
+/// filter, `Formatting` included, omits it (as `changes` does). A formatted
+/// declaration is still selected by `Formatting`.
+#[test]
+fn a_class_filter_omits_formatting_only_file_level_changes() {
+    let repo = parse_package();
+    let commented = format!("// a note\n{}", PARSE.replace("    text.len()", "        text.len()"));
+    repo.write("src/parse.rs", &commented);
+    let run = |classes: &[ChangeClass], changes: &[ChangeKind]| {
+        let mut request = request(repo.path(), CachePolicy::Disabled);
+        request.include_formatting = true;
+        request.classes = classes.iter().copied().collect();
+        request.changes = changes.iter().copied().collect();
+        names(&tree_hugger::blast_radius(request).unwrap())
+    };
+    assert_eq!(run(&[], &[]), ["Modified parse", "file-level src/parse.rs"]);
+    assert_eq!(run(&[ChangeClass::Formatting], &[]), ["Modified parse"]);
+    assert!(run(&[ChangeClass::Body], &[]).is_empty());
+    assert_eq!(run(&[], &[ChangeKind::Modified]), ["Modified parse"]);
+
+    repo.write("src/parse.rs", format!("// a note\n{PARSE}"));
+    assert_eq!(run(&[], &[]), ["file-level src/parse.rs"]);
+    assert!(run(&[ChangeClass::Formatting], &[]).is_empty());
+    assert!(run(&[ChangeClass::Body], &[]).is_empty());
+    assert!(run(&[], &[ChangeKind::Modified]).is_empty());
 }
 
 #[test]

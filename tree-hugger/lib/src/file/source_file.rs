@@ -8,6 +8,7 @@ use tree_sitter::Parser;
 
 use crate::analysis::counters::count_parser_construction;
 use crate::error::TreeHuggerError;
+use crate::file::extract::{is_test_file, live_cargo_manifest};
 use crate::file::query::{SymbolQuery, SymbolQueryResult};
 use crate::file::tree_file::TreeFile;
 use crate::shared::ProgrammingLanguage;
@@ -44,6 +45,9 @@ pub struct SourceFile {
     hash: String,
     source: String,
     experimental_semantics: bool,
+    /// The file-wide test classification, decided once from the tree the
+    /// bytes come from.
+    is_test_file: bool,
 }
 
 impl SourceFile {
@@ -94,7 +98,7 @@ impl SourceFile {
             path: identity.to_path_buf(),
             source,
         })?;
-        Self::from_identity(identity.to_path_buf(), identity, language, source)
+        Self::from_identity(identity.to_path_buf(), identity, language, source, live_cargo_manifest)
     }
 
     /// A file from `bytes` captured elsewhere (a committed Git blob, for
@@ -103,6 +107,13 @@ impl SourceFile {
     /// deleted file) works. Give an absolute, lexical path; records, IDs and
     /// cache entries are keyed under it exactly as a read of the same text at
     /// that [`file_identity`] would be.
+    ///
+    /// `holds_cargo_manifest(dir)` answers whether directory `dir` holds a
+    /// `Cargo.toml` in the tree `bytes` come from (the base commit's tree for
+    /// a committed blob). It decides [`is_test_file`](Self::is_test_file) for
+    /// a Rust file under a package's `tests/` and is never asked for other
+    /// languages; the filesystem is not consulted, so a historical file is
+    /// classified by its own tree's layout, not today's.
     ///
     /// ## Errors
     ///
@@ -116,13 +127,14 @@ impl SourceFile {
         path: PathBuf,
         bytes: Vec<u8>,
         language: Option<ProgrammingLanguage>,
+        holds_cargo_manifest: impl FnMut(&Path) -> bool,
     ) -> Result<Self, TreeHuggerError> {
         let source = String::from_utf8(bytes).map_err(|error| TreeHuggerError::Io {
             path: path.clone(),
             source: std::io::Error::new(std::io::ErrorKind::InvalidData, error.utf8_error()),
         })?;
         let supplied = path.clone();
-        Self::from_identity(path, &supplied, language, source)
+        Self::from_identity(path, &supplied, language, source, holds_cargo_manifest)
     }
 
     /// The file [`read_with_language`](Self::read_with_language) builds from
@@ -134,16 +146,18 @@ impl SourceFile {
     ) -> Result<Self, TreeHuggerError> {
         // Resolved after the read so a missing file keeps its I/O error; the
         // bytes already read are the ones hashed and parsed.
-        Self::from_identity(file_identity(supplied), supplied, language, source)
+        Self::from_identity(file_identity(supplied), supplied, language, source, live_cargo_manifest)
     }
 
     /// The file whose identity `path` is, from `source` already read through
-    /// `supplied`; errors name `supplied`.
+    /// `supplied`; errors name `supplied`. `holds_cargo_manifest` describes
+    /// the layout of the tree `source` comes from.
     pub(crate) fn from_identity(
         path: PathBuf,
         supplied: &Path,
         language: Option<ProgrammingLanguage>,
         source: String,
+        holds_cargo_manifest: impl FnMut(&Path) -> bool,
     ) -> Result<Self, TreeHuggerError> {
         let forced_language = language.is_some();
         let language = match language {
@@ -155,6 +169,7 @@ impl SourceFile {
             })?,
         };
         let hash = format!("{:x}", xx_hash(&source));
+        let is_test_file = is_test_file(&path, language, holds_cargo_manifest);
 
         Ok(Self {
             path,
@@ -163,6 +178,7 @@ impl SourceFile {
             hash,
             source,
             experimental_semantics: false,
+            is_test_file,
         })
     }
 
@@ -186,6 +202,17 @@ impl SourceFile {
     /// detected from the path.
     pub fn forced_language(&self) -> Option<ProgrammingLanguage> {
         self.forced_language.then_some(self.language)
+    }
+
+    /// Whether every declaration of the file is test code by a file-wide rule
+    /// (Go `*_test.go`, Python `test_*.py`, JavaScript or TypeScript
+    /// `*.test.*`, Rust under a Cargo package's `tests/`), decided when the
+    /// file was built: from today's checkout for a file read from disk, from
+    /// its own tree for [`from_historical_bytes`](Self::from_historical_bytes).
+    /// Every query of this file, cached or not, marks its records with this
+    /// value; a later change to the package layout needs a new `SourceFile`.
+    pub fn is_test_file(&self) -> bool {
+        self.is_test_file
     }
 
     pub fn uses_experimental_semantics(&self) -> bool {
@@ -234,6 +261,7 @@ impl SourceFile {
             grammar_id,
         );
         tree_file.experimental_semantics = self.experimental_semantics;
+        tree_file.is_test_file = self.is_test_file;
         Ok(tree_file)
     }
 
@@ -281,8 +309,8 @@ impl SourceFile {
         self,
         run: impl FnOnce(&TreeFile) -> Result<T, TreeHuggerError>,
     ) -> Result<(T, SourceFile), TreeHuggerError> {
-        let (language, forced_language, experimental_semantics) =
-            (self.language, self.forced_language, self.experimental_semantics);
+        let (language, forced_language, experimental_semantics, is_test_file) =
+            (self.language, self.forced_language, self.experimental_semantics, self.is_test_file);
         let file = self.parse()?;
         let result = run(&file)?;
         let (path, hash, source) = file.into_source();
@@ -295,6 +323,7 @@ impl SourceFile {
                 hash,
                 source,
                 experimental_semantics,
+                is_test_file,
             },
         ))
     }

@@ -301,7 +301,8 @@ fn a_json_run_after_a_listing_widens_the_entry_by_the_flags() {
     let widened = stderr_of_success(&scratch, temp, &json);
     assert!(widened.starts_with("cache: 0 hits, 1 partial hits, 0 misses; parsed 1 files"), "{widened}");
     let entry = read_entry(&scratch.db());
-    assert_eq!(entry["completed_capabilities"], serde_json::json!(["declarations", "flags"]));
+    // Every analysis holds the documentation and imports.
+    assert_eq!(entry["completed_capabilities"], serde_json::json!(["declarations", "flags", "documentation", "imports"]));
     for args in [&listing, &json] {
         let warm = stderr_of_success(&scratch, temp, args);
         assert!(warm.starts_with("cache: 1 hits, 0 partial hits, 0 misses; parsed 0 files"), "{args:?}: {warm}");
@@ -342,4 +343,61 @@ fn json_full_reexports_agree_fresh_hit_and_from_another_scan_root() {
         assert_eq!(report, &uncached, "{label}");
         assert_eq!(markers, &uncached_markers, "{label}");
     }
+}
+
+/// Rust field uses: a read, a write, a literal field, a pattern field and a
+/// shorthand initializer.
+const FIELDS_RS: &str = "pub struct Point {\n    pub x: u8,\n}\n\n\
+pub fn make(x: u8) -> Point {\n    Point { x }\n}\n\n\
+pub fn edit(p: &mut Point) -> u8 {\n    p.x = 2;\n    let Point { x: got } = Point { x: p.x };\n    got\n}\n";
+
+/// `(line:column, access, receiver)` of each field-use occurrence of the
+/// complete index.
+fn field_uses(json: &Value) -> Vec<(String, String, String)> {
+    json["indexes"][0]["occurrences"]
+        .as_array()
+        .expect("occurrences")
+        .iter()
+        .filter_map(|occurrence| {
+            let field = occurrence.get("field_use")?;
+            Some((
+                format!("{}:{}", occurrence["span"]["start"]["line"], occurrence["span"]["start"]["column"]),
+                field["access"].as_str().expect("access").to_string(),
+                field["receiver"].as_str().expect("receiver").to_string(),
+            ))
+        })
+        .collect()
+}
+
+/// `hug --json-full` lists every field use of the complete index, and a
+/// warm hit (which parses nothing) serves exactly what a cold and an
+/// uncached run compute.
+#[test]
+fn field_uses_are_in_the_complete_index_cold_warm_and_uncached() {
+    let scratch = Scratch::new(&[("fields.rs", FIELDS_RS)]);
+    let temp = scratch.temp.path();
+    let args = ["--verbose", "--json-full", "symbols", "fields.rs"];
+    let run = |args: &[&str]| {
+        let output = scratch.hug_with_temp(temp, args);
+        assert!(output.status.success(), "hug {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        (json_of(&String::from_utf8_lossy(&output.stdout)), String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    let (cold, cold_stats) = run(&args);
+    assert!(cold_stats.starts_with("cache: 0 hits, 0 partial hits, 1 misses; parsed 1 files"), "{cold_stats}");
+    let row = |at: &str, access: &str, receiver: &str| (at.to_string(), access.to_string(), receiver.to_string());
+    assert_eq!(
+        field_uses(&cold),
+        [
+            row("6:13", "Initializer", "Point"),
+            row("10:7", "Write", "p"),
+            row("11:17", "Pattern", "Point"),
+            row("11:36", "Initializer", "Point"),
+            row("11:41", "Read", "p"),
+        ]
+    );
+    let (warm, warm_stats) = run(&args);
+    assert!(warm_stats.starts_with("cache: 1 hits, 0 partial hits, 0 misses; parsed 0 files"), "{warm_stats}");
+    let (uncached, _) = run(&["--json-full", "symbols", "--no-cache", "fields.rs"]);
+    assert_eq!(warm, cold, "warm equals cold");
+    assert_eq!(uncached, cold, "--no-cache equals cold");
 }
