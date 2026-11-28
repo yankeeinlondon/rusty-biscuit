@@ -284,6 +284,11 @@ Update alongside code changes:
       interpolated even inside a fence, so describe it in words there).
       Composition normalizes layout (tables,
       line wrapping); do not fight it
+    - write links as you would in `docs/`; publication repoints each local
+      link at the bundled copy (a skill file, the page a whole-file `::file`
+      mirror transcludes, or a non-Markdown file beside that page, which is
+      copied in) and any other repository file at GitHub's `main`, and fails
+      if a local link still would not resolve in the installed skill
 - **A caller skill never contradicts its package's `docs/`.** It is a
   summary for outsiders; where they disagree, `docs/` is right and the skill is
   fixed in the same change. The same goes between a repo skill and its caller

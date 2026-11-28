@@ -3,6 +3,8 @@
 # directory, where agents working in other repositories load them. Markdown
 # files are composed with Darkmatter first, so a skill may interpolate or
 # transclude from its package's docs; any other file is copied as written.
+# Local links are then made to resolve in the installed copy
+# (`scripts/skill_links.py`).
 
 # Build this repository's `md` and print its path. Publishing composes with
 # it rather than whatever `md` is on PATH, so the output matches this tree.
@@ -51,6 +53,11 @@ _publish_use_skills dest="":
                 cp "${file}" "${staging}/${rel}"
             fi
         done < <(find "${skill_dir}" -type f -print0)
+        # Composition spells local links from the repository root; point
+        # them at the bundled copies (or GitHub) and refuse a skill whose
+        # local links would not resolve where it is installed.
+        python3 "$(git rev-parse --show-toplevel)/scripts/skill_links.py" \
+            "$(git rev-parse --show-toplevel)" "${skill_dir}" "${staging}"
         rm -rf "${dest:?}/${skill}"
         mv "${staging}" "${dest}/${skill}"
         trap - EXIT
