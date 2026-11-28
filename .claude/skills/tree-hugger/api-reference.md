@@ -132,6 +132,23 @@ let (result, source) = SourceFile::read("src/lib.rs")?.query_retaining(&query)?;
 let (cached, source) = cache.query_retaining(source, &query)?;
 ```
 
+Text that is not a file on disk (a committed or staged version):
+`SourceFile::from_identified_source(identity: PathBuf, language, source: String) -> SourceFile`
+(no I/O; `identity` is never read), then `TreeFile::captured_rust_analysis() ->
+Result<CapturedRustAnalysis, TreeHuggerError>` (`file/captured.rs`): the
+unfinished `FileSymbolIndex` (occurrences, semantics, structured docs,
+reexports, flags; `finish()` and `is_test_file` are bypassed), syntax-error,
+attribute, doc-comment, ordinary-comment (`comment_spans`) and
+macro-invocation spans, `impl_blocks: Vec<RustImplBlock { span, header,
+trait_impl }>`, `declaration_spans: HashMap<SymbolId, TextSpan>` (every
+record's whole item node: the parent of its name node when that is a
+declaration item, else its `declaration_span`; widens the name-only records
+of `const`, `macro_rules!`, fields and enum variants), and literal
+`mod name;` declarations (`RustModuleDeclaration` with inline ancestry and
+`RustPathAttribute::{Absent, Literal, Unsupported}`). The extra spans are
+computed per call from the syntax tree and never cached, so records and
+`EXTRACTOR_REVISION` are unaffected. Used by `change-detection`.
+
 ### SymbolQuery and Capability
 
 ```rust

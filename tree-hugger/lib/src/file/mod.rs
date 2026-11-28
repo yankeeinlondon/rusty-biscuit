@@ -1,3 +1,5 @@
+/// Rust facts read from one parsed file alone (`CapturedRustAnalysis`).
+pub mod captured;
 /// Stateless tree-sitter node extraction helpers used by `tree_file`.
 pub(crate) mod extract;
 /// The one record filter behind `SymbolQuery`'s predicates.

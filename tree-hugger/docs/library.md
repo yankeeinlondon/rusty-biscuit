@@ -154,6 +154,50 @@ Methods on `TreeFile`:
 | `symbol_index_v2()` | The complete `FileSymbolIndex`: every pass, diagnostics included |
 | `query(&SymbolQuery)` | Only what the query asks for |
 | `diagnostics()`, `lint_diagnostics()`, `syntax_diagnostics()`, `dead_code()` | See [Diagnostics](#diagnostics) |
+| `captured_rust_analysis()` | Rust only: facts about text that is not a file on disk (see below) |
+
+### Analyzing text that is not on disk
+
+Some callers analyze bytes that never existed as a file in the working tree:
+an old commit's version of a file, or the staged version. Two entry points
+cover that, and neither touches the filesystem:
+
+- `SourceFile::from_identified_source(identity, language, source)` builds a
+  `SourceFile` from text you already hold. `identity` is the path the records
+  are attributed to; it need not exist, and it is never read or resolved.
+- `TreeFile::captured_rust_analysis()` returns a `CapturedRustAnalysis` for a
+  Rust file: the file's `FileSymbolIndex` with occurrences, semantics,
+  structured docs, reexports and flags, plus the spans of syntax errors,
+  attributes, doc comments, ordinary comments and macro invocations, every
+  `impl` block with its header and whether it implements a trait, and every
+  literal out-of-line `mod name;` declaration with its enclosing inline
+  modules and its `#[path]` attribute. It returns `UnsupportedLanguage` for
+  other languages.
+- `CapturedRustAnalysis::declaration_spans` maps every record's ID to its
+  whole declaration item. A record's own `source.declaration_span` is only
+  the name for a `const`, a `macro_rules!` definition, a struct or union
+  field, or an enum variant; use `declaration_spans` when you compare
+  declaration text, so an edited initializer, rule, field type or
+  discriminant falls inside the span. Outer attributes and doc comments are
+  never included.
+
+```rust
+use std::path::PathBuf;
+use tree_hugger::{ProgrammingLanguage, SourceFile};
+
+let text = String::from("pub fn parse() {}\nmod helpers;\n");
+let file = SourceFile::from_identified_source(PathBuf::from("captured.rs"), ProgrammingLanguage::Rust, text)
+    .parse()?;
+let analysis = file.captured_rust_analysis()?;
+assert_eq!(analysis.module_declarations[0].name, "helpers");
+let parse = &analysis.index.symbols[0];
+let whole = &analysis.declaration_spans[&parse.id];
+assert_eq!((whole.start_byte, whole.end_byte), (0, 17)); // `pub fn parse() {}`
+```
+
+The index is **unfinished**: names are in-file qualified names and no
+file-wide test rule is applied, because that rule looks for the nearest
+`Cargo.toml` on disk. Decide test roles from your own package facts instead.
 
 ## Selective analysis with `SymbolQuery`
 

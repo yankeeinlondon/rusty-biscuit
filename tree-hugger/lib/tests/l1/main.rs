@@ -8,6 +8,7 @@
 
 mod adapter_tests;
 mod cache_tests;
+mod captured_rust;
 mod corpus_tests;
 mod file_identity;
 mod lint_diagnostics;

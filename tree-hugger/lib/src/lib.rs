@@ -27,6 +27,10 @@ pub use dead_code::{find_dead_code_after, is_terminal_statement};
 pub use error::TreeHuggerError;
 pub use analysis::counters::{WorkCounters, work_counters};
 pub use file::EXTRACTOR_REVISION;
+pub use file::captured::{
+    CapturedRustAnalysis, RustImplBlock, RustInlineModule, RustMacroInvocation, RustModuleDeclaration,
+    RustPathAttribute,
+};
 
 /// Version of the library that produces symbol records.
 pub const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
