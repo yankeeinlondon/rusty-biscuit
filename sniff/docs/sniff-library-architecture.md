@@ -290,8 +290,40 @@ nonblank names retain their written whitespace. Invalid TOML/JSON documents or
 wrong value types cannot declare a name. JSON duplicate names retain the
 existing last-wins behavior; TOML rejects duplicate keys. Go module directives
 accept quoted or bare path tokens, require a unique name, and reject unknown
-trailing directives or unclosed blocks; this is bounded identity discovery,
-not dependency-version validation.
+trailing directives, directives without their arguments, unclosed blocks, a
+repeated `go` or `toolchain`, and version tokens outside Go's grammar; this
+is bounded identity discovery: versions are checked for their form, never
+resolved or selected.
+
+A caller that needs to know *why* a `go.mod` names no module uses
+`sniff::filesystem::repo::go::parse_go_mod(bytes)`: it returns the module
+path (and the paths `replace` directives cover, each with its line and
+column) or a `GoModError` with the 1-based line and column of the first
+defect and the directive it belongs to: a missing, empty or repeated
+`module` directive, anything but a comment after it, or any directive,
+inline or in a block, without its arguments (`require` needs a path and a
+version, `replace` needs `old [version] => new [version]`, and so on;
+`GoModErrorReason::MalformedEntry`). It also rejects a second `go` or
+`toolchain` directive (`DuplicateDirective`, located at the repeat) and a
+version token without its directive's form (`InvalidVersion`, located at
+the token), following `golang.org/x/mod/modfile`'s main-module rules:
+
+| Token | Accepted form | Rejected example |
+|---|---|---|
+| `go` | `1.23`, `1.21.0`, `1.21rc1` (`GoVersionRE`) | `go sometime` |
+| `toolchain` | `default`, `go1`, `go1.` + anything (`ToolchainRE`) | `toolchain stable` |
+| `require`, `exclude`, `retract`, `replace` versions | canonical semver `vX.Y.Z`, optional prerelease (pseudo-versions), no build suffix but `+incompatible` | `require example.com/dep banana`, `v1`, `v1.2.3+meta` |
+
+A `replace` to a directory (`./`, `../`, `/`, `.\`, `C:` and the like, in
+any OS's spelling) takes no version (`InvalidVersion`), and one to a module
+path needs one (`MissingReplacementVersion`). `parse_go_work(bytes)` reads a
+`go.work` by the same rules over the directives a workspace allows and
+returns its `use` paths and `replace` coverage; `GoModError::document`
+says which file failed. The catalog's name reader is built on
+`parse_go_mod` and keeps returning no name for an invalid file. Tree
+Hugger's Go package resolver reads captured `go.mod` and `go.work` bytes
+through them. The workspace detector's `use` listing does not; it stays a
+lenient reader of member directories.
 
 Serialized packages include `name_source: "manifest"` for declared names;
 the fallback value is omitted. An older serialized catalog without this field
@@ -457,7 +489,8 @@ every other token, uppercase `HEAD` included, is an explicit Git reference. A br
 - **Upstream** reads `branch.<name>.remote` and `branch.<name>.merge`. A remote of `.` names a local
   branch; any other remote is mapped to its tracking ref through that remote's fetch refspecs.
 - **Default** reads the local symbolic ref `refs/remotes/origin/HEAD`, so it can lag behind the
-  remote; nothing is fetched.
+  remote; nothing is fetched. The ref must be symbolic: one that points straight at a commit (as
+  `git update-ref` writes it) names no default branch and fails with `BaseRefNotSymbolic`.
 - **Unborn `HEAD`** (no first commit): `Omitted` and `Head` compare against the empty tree and report
   no commit id. Uppercase `HEAD` is an ordinary reference and fails. `upstream` and `default` need a
   `HEAD` commit, and `upstream` also needs a checked-out branch.
@@ -474,6 +507,7 @@ can supply an explicit base instead:
 | `NoUpstream` | the checked-out branch has no configured upstream |
 | `BaseNeedsBranch` | `HEAD` is detached (for `upstream`) or unborn (for either form) |
 | `MissingBaseRef` | the tracking ref, `refs/remotes/origin/HEAD`, or its target does not exist locally |
+| `BaseRefNotSymbolic` | `refs/remotes/origin/HEAD` points directly at a commit instead of at a branch |
 | `NoMergeBase` | `HEAD` and the selected ref share no history |
 | `IncompleteHistory` | a shallow repository lacks the history to find one reliable merge base |
 | `MultipleMergeBases` | a criss-cross merge left several best common ancestors (all are listed) |
@@ -701,7 +735,10 @@ match snapshot.read_file("config/policy.yaml")? {
   `entries_under(Some(&prefix))` lists every regular file, symbolic link and submodule below a
   directory (`None` lists the whole tree) as `CommittedTreeEntry { path, kind, object_id }`, in byte
   order, without loading any file content. A prefix that is not a directory in the tree lists
-  nothing.
+  nothing. `entry_kind(&GitPath)` answers what one path is (`CommittedPathKind::{File, Symlink,
+  Directory, Submodule}`, or `None` when the tree has no entry there) from the trees on the way
+  alone: the entry's own object is never opened, so a file whose blob is missing still reports
+  `File`, while a missing tree on the way is an error.
 - **Paths.** Pass repository-relative paths with `/` separators on every OS, Windows included.
   An empty path, an absolute path (`/x`, `C:/x`), an empty, `.`, or `..` component, a `\`, or a
   NUL fails with `SniffError::InvalidRepositoryPath`.

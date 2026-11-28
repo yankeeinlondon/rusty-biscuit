@@ -99,7 +99,8 @@ runs; `changed_paths`/`working_state` keep the configured pipeline. Local only â
 no fetch, line stats, patches, rename similarity, history, inventory, or blob read.
 `ChangedBase::{Omitted, Head}` make an unborn `HEAD` the empty tree;
 `Upstream`/`DefaultBranch` use gix `merge_bases_many` and require exactly one
-base (`NoUpstream`, `BaseNeedsBranch`, `MissingBaseRef`, `NoMergeBase`,
+base (`NoUpstream`, `BaseNeedsBranch`, `MissingBaseRef`, `BaseRefNotSymbolic`
+for a direct `origin/HEAD`, `NoMergeBase`,
 `IncompleteHistory` when shallow, `MultipleMergeBases`); `Reference(token)`
 compares tips directly, peels annotated tags, and `Reference("HEAD")` on unborn is
 an error. `ChangedBase::from_token` maps only lowercase `head`/`upstream`/`default`.
@@ -126,7 +127,8 @@ read the live index for attributes: use guarded `open::tree_diff_cache` for
 commit files, history, structured commits, and tip comparisons. Keep absent/valid empty
 indexes valid and metadata-only consumers independent of readable index state.
 `changed_paths_tests::index_reads` covers every shared consumer; CLI
-`changed::index_corruption` partitions the full prefix/report matrix by shape.
+`changed::index_corruption` checks every prefix by shape (main or linked) and
+the full command/report matrix at one prefix.
 
 `GitRepo::working_state()` (CLI `sniff repo state`) builds on that: `HEAD`
 plus a `PathContent` per changed path, hashed into a 16-hex `id` that is equal
@@ -151,7 +153,8 @@ tests `eol_reader_tests.rs` (`-E 'test(eol)'`).
 
 `GitRepo::committed_tree()` pins `HEAD`'s tree in a `Send + Sync` snapshot
 for reading committed bytes (`read_file`, `paths`; byte-native
-`read_git_path(&GitPath)` and metadata-only `entries_under(prefix)`) after refs move; errors are
+`read_git_path(&GitPath)`, metadata-only `entries_under(prefix)` and single-path
+`entry_kind(&GitPath)`, which opens no entry object) after refs move; errors are
 never absence. `committed_tree_at(full_hex_id)` pins a named commit instead
 (no ref names, abbreviations, or revision expressions). Darkmatter captures one
 `committed_tree()` per request (`config::load::CommittedTreeCapture`) to read the
@@ -167,6 +170,13 @@ name usability, duplicate aliases use catalog order, and paths outside the root
 return `None`. Root packages have an empty `relative` string. Use the structure
 API with root-package fallback for standalone projects; do not add another
 manifest reader. JSON duplicate names preserve existing last-wins behavior.
+`filesystem::repo::go::parse_go_mod(bytes)` is the fallible, located
+`go.mod` reader (module path, located `replace` coverage, `GoModError`
+line/column/directive; every directive's entry shape is checked, inline and
+in blocks, plus single-use `go`/`toolchain` and each version token's form
+against `modfile`'s main-module rules, never resolved); `parse_go_work` is
+its `go.work` twin (`use`, `replace`);
+`go_module_name_from_content` wraps `parse_go_mod` and stays infallible.
 
 `sniff::filesystem::query::query_path_usage` is the focused "which processes
 use this path" query: one shared budget that stops scheduling work (never a

@@ -112,7 +112,7 @@ status walk.
   `branch_remote_tracking_ref_name` in the fetch direction. Detached and unborn
   `HEAD` fail before any config read.
 - `DefaultBranch` reads the symbolic `refs/remotes/origin/HEAD` and requires its
-  target to exist; a direct (non-symbolic) `origin/HEAD` is used as is.
+  target to exist; a direct (non-symbolic) `origin/HEAD` is `BaseRefNotSymbolic`.
 - `merge_base` requires exactly one result from `merge_bases_many`. When
   `is_shallow()`, a walk error or any count other than one is
   `IncompleteHistory` (gix walks fail on a parent missing beyond the
