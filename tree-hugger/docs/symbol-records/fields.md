@@ -461,9 +461,12 @@ constructor that writes a return type. The generic fields are described in
 Every relation entry is a **symbol reference**: `name`, plus the target's
 `id` and in-file `qualified_name` when the target is a record in the same
 file. A target outside the file (an import, a base type from a library) has
-no `id`. A relation can also carry a `source_span`, used to tell a Swift
-type's own header apart from a conformance added by an extension in the same
-file.
+no `id`. A base in `extends`, `implements` or `unclassified_bases` written
+as a name path carries a `source_span`: the token of the path's last name
+(`Shape` in `geo.Shape<T>`). It tells a Swift type's own header apart from a
+conformance added by an extension in the same file, and it is where the
+package search places the relation's evidence (a Swift base that is not a
+name path spans its whole expression).
 
 | Field | Holds | Computed with |
 |---|---|---|

@@ -6,6 +6,52 @@ the output changed; the linked pages describe the current behavior.
 
 ## Package resolution in every language
 
+- **A file with a syntax error limits every lookup it could change.** A
+  removed declaration was marked dangling when its use went through a
+  forwarder now pointing at a module that ends in an unfinished
+  declaration, through an `export *` barrel whose other branch is damaged,
+  or beside a damaged file of the same Go, Swift, Scala, Java, C#, PHP,
+  C/C++, shell or Perl package; a kept declaration was proven through such
+  a barrel. These uses are now `name_only` with `incomplete_sources`, and
+  every file of a searched language that parsed with recovery is listed
+  under `limited_files`, wherever its damage is. With `src/entry.ts`
+  holding `export * from './api'; export * from './replacement';` and
+  `src/replacement.ts` ending in `function writing(`:
+
+  ```text
+  hug blast-radius   (gone removed from src/api.ts)
+  before: - src/use.ts#run 3:1 dangling — Call gone 4:10
+  after:  - src/use.ts#run 3:1 — Call gone 4:10 (incomplete_sources)
+          1 file parsed only with recovery; its references were not searched:
+            - src/replacement.ts
+  ```
+
+- **A base clause's evidence is at the base's own name.** A relation was
+  placed at the first token of the header spelled like the base, and a
+  base written with generic arguments, a qualifier or a comment
+  (`Shape<string>`, `Kid(Shape[int])`, `impl Shape<u8> for Kid`,
+  `Geo /* docs */ . Shape`) was not identified as the relation at all. Now
+  every base written as a name path records the token of its last name as
+  its `source_span` (in every language, where only Swift recorded one
+  before), the relation is that token and is identified by it, a generic
+  constraint or template default that names the type stays a `usage`, and
+  a qualifier spelled like the type (`Shape.Shape`) is not listed once the
+  clause is proven. With `src/kid.ts` holding
+  `export class Kid<T extends Shape> extends Shape {}`:
+
+  ```text
+  hug blast-radius   (Shape edited in src/api.ts)
+  before: - src/kid.ts#Kid 3:8 — Extends Shape 3:28, Usage Shape 3:43
+  after:  - src/kid.ts#Kid 3:8 — Usage Shape 3:28, Extends Shape 3:43
+  ```
+
+  `impl Shape<u8> for Kid` is now `Implements Shape<u8>` owned by `Kid`,
+  so `--depth 2` reaches the users of `Kid`; before, it was a `Usage` of
+  code without a declaration owner. `hug refs` keeps calling these rows
+  usages and leaves them out of `--callers`. Cached analyses from earlier
+  builds are recomputed. See
+  [Blast Radius](./blast-radius.md#evidence).
+
 - **`hug refs` lists every use its package resolver proves in the
   declaration's own file.** Only field uses were listed there before; a
   method called through a typed receiver, a type or function the
@@ -29,9 +75,37 @@ the output changed; the linked pages describe the current behavior.
   ```
 
   A Rust `impl Tr for Q` written apart from `struct Q` no longer adds
-  `Usage Tr` rows at the names `Q` and `t`; the written `Tr` is the row.
+  `Usage Tr` rows at the names `Q` and `t`; the written `Tr` is the row,
+  owned by `Q`. `hug blast-radius` likewise lists one `Implements Tr` at
+  the written `Tr`, owned by `Q`, where it listed a site at `Q` and
+  another at `t` (and `--depth 2` no longer follows `Q` from those).
   The JSON shape is unchanged (the refs report stays at version 2).
   See [`hug refs`](./references/hug-refs.md#what-is-listed).
+
+- **A use written inside a declaration without a body belongs to that
+  declaration.** In `hug blast-radius` and in `hug refs`' rows from the
+  package, a field's or enum variant's type, a property annotation, a type
+  alias's right-hand side, a static's initializer, a bodiless method
+  signature and a C# unclassified first base were code without a
+  declaration owner (the whole file), so `--depth 2` stopped there. Each is
+  now owned by the innermost declaration that writes it, and depth goes on
+  to that declaration's users:
+
+  ```text
+  pub struct Held(pub Box<dyn Shape>);
+  before: src/holder.rs code without a declaration owner [1:1–4:1] — Usage Shape 3:29
+  after:  src/holder.rs#Held 3:1 — Usage Shape 3:29
+          src/build.rs#keep 3:1 (2 steps) — Usage Held 3:19, Usage Held 3:28
+  ```
+
+  The trait of an `impl Tr for other::Q` in a file that does not declare
+  `Q` is one site of code without a declaration owner, where it was owned
+  by the impl's first member. `hug refs` groups its established rows in
+  the declaration's own file under the same owners (`src/lib.rs#Same` for
+  `pub struct Same(pub Box<dyn Shape>);` beside the trait, `src/lib.rs#Kid`
+  for `impl Shape for Kid` beside `struct Kid`, where both were
+  `file-level code`), in text and in the JSON row's `owner` and
+  `owner_span`. See [Dependents](./blast-radius.md#dependents).
 
 - **Locals taken from a literal `require` are followed.** A call through
   `const { read } = require("./api")`, the renamed `const { read: parse } =

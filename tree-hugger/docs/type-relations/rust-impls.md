@@ -97,6 +97,17 @@ fn g() {
 - Qualified names, `identity.container_name` and symbol IDs are not changed
   by any of this (`impl Other for &Local { fn by_ref }` is still
   `Local::by_ref`).
+- These relations carry a source span in the impl, not in the record's
+  declaration: the trait's last name (`Shape` in `impl geo::Shape<u8> for
+  Kid`). When several impls write the same trait for one type, the record
+  lists it once, with the first impl's span. Reference evidence (`hug refs`,
+  `hug blast-radius`) places them at the trait each impl header writes,
+  owned by the self type, and never at the type's or a member's name (see
+  [Blast Radius](../blast-radius.md#evidence)). When the file does not
+  declare the self type (`impl Shape for other::Kid { fn area… }`), the
+  written trait is still one site, of code without a declaration owner:
+  the impl header belongs to no declaration, and the members, which also
+  record the trait, do not write it.
 
 ## Impls and the cache
 

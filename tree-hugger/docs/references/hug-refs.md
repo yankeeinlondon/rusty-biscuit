@@ -31,7 +31,7 @@ static LAZY: fn() -> u32 = parse;
 ```
 
 the first command reports both reads in `run` (the value read and the call)
-and the read in the `static`, which belongs to file-level code:
+and the read in the `static`, which belongs to `LAZY`:
 
 ```text
 $ hug refs parse 'src/**'
@@ -43,7 +43,7 @@ Established (Scoped to this declaration)
   src/a.rs#run 5:1
     - Usage parse 6:13
     - Call parse 7:5
-  file-level code [1:1–12:1]
+  src/a.rs#LAZY 11:1
     - Usage parse 11:28
 
 1 region of this file has limited coverage; a reference there may be uncertain and is then not listed as established.
@@ -137,7 +137,12 @@ TypeScript files.
 Incoming rows come in three separate groups:
 
 - **Established**: `Scoped` occurrences in the declaration's own file whose
-  target ID is the declaration's.
+  target ID is the declaration's. Each is grouped under the owner the
+  package search gives it, which is the owner
+  [`hug blast-radius`](../blast-radius.md#dependents) lists for the same
+  site: a type written in `struct Same(Box<dyn Tr>)` is a row of `Same`,
+  and the `Tr` of `impl Tr for Q` beside `struct Q` a row of `Q`, though
+  the occurrence alone records file-level code for both.
 - **Name-only suggestions**: `NameOnly` occurrences in the declaration's own
   file that list the declaration among their candidates. They are not proven
   to refer to it. An `Unresolved` occurrence with the same name is never
@@ -154,8 +159,19 @@ Incoming rows come in three separate groups:
   suggestions, and a site already listed as established is not repeated.
   Every row is where its file writes the reference: for Rust's
   `impl Tr for Q`, written apart from `struct Q`, the row is the written
-  `Tr`, never the names `Q` or `t` that `hug blast-radius` uses to place
-  the `implements` evidence. A use the resolver cannot prove is never
+  `Tr` of the impl header, owned by `Q`, never the names `Q` or `t`; in a
+  file that does not declare `Q`, the row is code without a declaration
+  owner. A use written inside a declaration with no body is owned by the
+  innermost such declaration: the type in `struct Held(Box<dyn Tr>)` is a
+  row of `Held`, and in `struct Named { t: Box<dyn Tr> }` a row of
+  `Named::t`. A base written in a type's header is owned by
+  that type however the base is spelled: `GeoShape` in
+  `class Kid extends GeoShape` after `import { Shape as GeoShape }` is a
+  `Usage` row of `src/kid.ts#Kid`, and `--callers` leaves it out. The row
+  is at the base's last name (the second `Shape` of `extends Shape.Shape`
+  or of `class Kid<T extends Shape> extends Shape`; the constraint is a
+  row of its own). A use the
+  resolver cannot prove is never
   listed here (`hug blast-radius` lists those as `name_only`).
 
 For example, with `src/app.ts` exporting `parse` and `src/other.ts`:
@@ -233,9 +249,12 @@ The call is no longer a name-only suggestion, and `--callees` of `run`
 names the same method as its `resolved_target`.
 
 Every call site is its own row (two calls on one line are two rows), grouped
-under the region that owns it: a declaration by its qualified name, file-level
+under its owner: a declaration by its qualified name, file-level
 code as `file-level code [span]`, and an anonymous callable or an initializer
-as `code without a declaration owner [span]`. When regions of the file have
+as `code without a declaration owner [span]`. Incoming rows take the owner
+the package search gives the site, as `hug blast-radius` does, so a use
+inside a declaration with no body is under that declaration; `--callees`
+rows are the selected declaration's own calls. When regions of the file have
 `Limited` coverage, the report says how many, since a reference there may be
 uncertain and so not established.
 
@@ -307,7 +326,8 @@ Every direction, `--callees` included, ends with what limited the package
 search, even when nothing was found. Each list is printed only when it has
 entries:
 
-- files of the package that parsed only with recovery;
+- files of the package's searched languages that parsed only with
+  recovery, wherever the damage is;
 - package configuration a resolver could not use, located by file, line,
   column and JSON pointer;
 - files of the package that could not be read.
@@ -379,7 +399,12 @@ for `--callees`, holding a resolved target); `errors` comes last. For
   [occurrence](../references.md#occurrences) of the declaration's own file,
   plus `absent_id` when it has no target ID. Owner and candidate
   `qualified_name`s carry the `file#` prefix, like record names; the target
-  keeps the name as written.
+  keeps the name as written. Where the package search gives an incoming
+  site another owner than the occurrence records (a use inside a
+  declaration with no body, a base in an `impl` header), the row's `owner`
+  and `owner_span` are the search's, `owner_span` being that owner's
+  declaration span as in `resolved`; `coverage` still lists the region
+  the site lies in.
 - A `--callees` row whose call a package resolver proves carries
   `resolved_target`: the declaration's `file`, `id`, `qualified_name`,
   `kind`, `span` and the `route` that proved it (empty for a declaration
@@ -393,7 +418,14 @@ for `--callees`, holding a resolved target); `errors` comes last. For
   While a source of the call's language in the package cannot be read, it
   might hold a competing declaration, so no target in another file is
   proven and those rows carry no `resolved_target`. A source that parsed
-  only with recovery withholds the target of every route through it (see
+  only with recovery withholds the target of every route through it: the
+  selected file itself (an unfinished local after a call may be its
+  shadow), a forwarding hop, or the target's file (an unfinished
+  duplicate may be the declaration the call binds). In TypeScript,
+  JavaScript and Python so does a damaged module the lookup read on the
+  way, such as the other branch of an `export *` barrel. Every file of the
+  call's language that parsed with recovery is listed under the limited
+  files (see
   [Blast Radius](../blast-radius.md#what-is-not-covered-yet) for which routes that is).
 
 - `resolved` lists the proven uses of another file: `kind` (`Call` or

@@ -185,10 +185,14 @@ command or flag updates `docs/cli.md`, not the README.
   (incoming; the declaring file's own `Established` sites, whatever their
   evidence kind — field uses, typed method calls, written paths, relations —
   go to the match's `resolved` through `attach_own_resolved`, skipping spans
-  already in `occurrences` or `resolved` and dropping their suggestions;
-  in every file a relation site is kept only where the source writes the
-  base (`writes_relation_base`), since `relation_span` falls back to the
-  declaration's name; `--callers` keeps only `Call` sites) or `package_targets` for the callee rows' `resolved_target`.
+  already in `occurrences` or `resolved` and dropping their suggestions; a
+  span already in `occurrences` instead gives that row the search's `owner`
+  and `owner_span` when the owner IDs differ (the `search::attribute`
+  owner of a bodiless declaration's or impl header's site), so own-file
+  groups match blast radius while the extracted `Occurrence` keeps its own;
+  the library's `relation_spans` places every relation site at the
+  terminal name the source writes for the base, so refs needs no guard of its own; `--callers`
+  keeps only `Call` sites) or `package_targets` for the callee rows' `resolved_target`.
   Both fill `PackageEvidence`'s coverage (`limits`, `limited_files`,
   `inaccessible`, `config_limits`), rendered as JSON `coverage` through
   `blast_radius`'s `LimitedFileMeta`/`InaccessibleMeta`/`ConfigLimitMeta`
@@ -406,26 +410,44 @@ search and side, nothing persisted: `rust.rs`, `ecma.rs`, `python.rs`,
 C++ rules in `cpp.rs`), `java.rs` (its `java/namespaces.rs` is shared by
 `csharp.rs` and `php.rs`), `perl.rs`, `lua.rs` and `shell.rs` (the `Shell`
 family, Bash and Zsh; anchor forms in `bash.rs`/`zsh.rs`), each with a
-`<family>/facts.rs` tree-sitter fact pass; `search.rs`: `Side`, candidate selection, `settle_lookup`
+`<family>/facts.rs` tree-sitter fact pass; `search.rs`: `Side`, candidate selection (relation targets are identified by `terminal_name`, the source text at their `source_span`, never by the whole written clause, and match the seed name, `exposed_names` and the same local import/`module_locals` aliases as occurrences; an unproven alias relation is dropped like an unproven alias occurrence), `relation_spans` (a relation's evidence sites: the target's `source_span` (the terminal name token of its path, every language), plus the occurrence exactly at each terminal name `PackageResolver::relation_clauses` locates apart from the declaration (Rust's `impl` trait tokens via `ImplFacts::trait_span`, since a record lists equal spellings written in several impls once); no header text search, so a same-spelled constraint, default or qualifier is never the site, and never the declaration's name. `qualifies_proven_clause` drops a name-only occurrence that is the qualifier of a clause proven at its terminal name (the first `Shape` of `Shape.Shape`); `resolver::written_path` strips comments and whitespace from a clause for the adapters that parse its text (Ecma, Python). Member records are visited after every other record so a clause shared by a type and its impl members is the type's; a member's relation site outside the member's own span (a member-only `impl Tr for other::Q`) is attributed like its written occurrence, not to the member), `attribute` (an occurrence's owner record; an ownerless occurrence in the whole-file region goes to `enclosing_declaration`, the innermost non-`Local`, non-module/namespace record whose `declaration_span` encloses it: field and variant types, property annotations, alias right-hand sides, bodiless signatures. Variable/constant records span their name only, so their initializers stay file-level; closures and ownership-unknown initializer regions keep their region; occurrence owners themselves are unchanged), `relation_lookup` (a `resolve_relation` answer of `Limited(UnsupportedForm)`, the trait default Go, Scala and Swift keep, defers to `resolve` of the `written_occurrence` at the relation span, so the site keeps its relation kind and owner and the same-span occurrence dedups into it; Ecma's `resolve_relation` proves a two-segment `ns.A` as `member(Receiver::Identifier(ns))`, and its references queries capture the member of `extends ns.A` as `@reference.member`), `settle_lookup`
 (Unique-to-seed → Proven, other Unique or Missing → excluded, Limited →
 name-only with `limit`; a removed seed's Missing retries the base side →
-`dangling`; every lookup first passes `Side::trusted`, which turns Missing into
-`incomplete_sources` when the side's `ModelCoverage` for the family is not
-`Complete` (an inaccessible source, a failed model analysis, forwarding
-damage in the re-export report, or a limited candidate), a cross-file
-Unique into it when the coverage is `Unavailable`, and, when `Recovered`, a
-Unique whose using file, target file or any `RouteStep` path is in
-`Side::recovered`, or a cross-file Unique whose route `route_isolates`
-rejects (glob step, empty route, Rust associated item, or any family other
-than Ecma/Python/Rust); the base side and `file_targets` apply the same
-rule), tiers, exclusions, the `NAME_ONLY_LIST_LIMIT` threshold;
+`dangling`; every lookup runs through `Side::judged`, which wraps a
+resolver whose `records_consulted()` is true (Ecma, Python) in
+`resolver::consulting` (a thread-local set that `resolver::consult(path)`
+fills from `EcmaResolver::export_step`/`member_of` and Python's
+`Walk::facts`/`kinds`) and passes the set to `Side::trusted`. `trusted`
+turns Missing into `incomplete_sources` when the family's `ModelCoverage`
+is `Unavailable`, or `Recovered` and either the resolver recorded nothing
+or the using file or a consulted file is in `Side::recovered`; a cross-file
+Unique when the coverage is `Unavailable`, or `Recovered` and
+`route_isolates` rejects it (glob step, empty route, Rust associated item,
+or any family other than Ecma/Python/Rust); and any Unique whose using
+file, target file, `RouteStep` path or consulted file is in
+`Side::recovered`. `Side::recovered` (and `Side::damaged`, reported as
+`limited_files` on the current side and by `package_targets`; base files
+only limit the evidence) is filled while `Side::build` reads the model:
+every source whose `FileSymbolIndex::parsed_with_recovery` (the root's
+`has_error`, stored in the Items section) holds or whose re-export report
+has a `ParseError`/`GrammarGap` limit, plus search candidates of another
+family whose occurrence analysis has the fact. `Side::parsed_with_recovery`
+is a set lookup and never analyzes a file, so judging a target, hop or
+consulted file loads no occurrences (`WorkCounters::package_occurrence_loads`
+counts the package search's occurrence analyses); `file_targets` refuses a
+recovered selected file before loading it, tiers, exclusions, the `NAME_ONLY_LIST_LIMIT` threshold;
 `mod.rs`: `package_references`, the breadth-first `deepen` walk,
 `package_targets`). The base side is
 `PackageInventory::capture_base` over `ChangeReport::base_tree`, built only
 when a searched change is a removal (`base_inventory_walks`,
 `base_source_reads`). Both inventories take `ChangeReport::captured`
 (every side the comparison read, kept or not), so no changed source is
-read twice (`inventory_source_reads`). Candidate files come from
+read twice (`inventory_source_reads`); `capture` hands a listed root
+configuration file's outcome (bytes or read failure) to
+`PackageConfig::read_live_with`, so `Package.swift` is one snapshot for
+source and resolver (`live_config_reads` counts only unlisted configuration),
+and `classify_package_root` reads only `Cargo.toml`/`package.json`
+(`manifest_reads`). Candidate files come from
 `SymbolCache::indexed_name_matches` (the store's use-name and import
 indexes), plus `loader_mentions`: a JS/TS file using `require` (or whose text
 writes `import(`, which no index records; `ecma::writes_dynamic_import`)

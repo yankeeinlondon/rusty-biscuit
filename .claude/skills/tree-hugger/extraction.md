@@ -404,7 +404,11 @@ pins both.
   written (`WrittenBase.text`, trimmed; C++ access/`virtual` dropped) plus a
   `BasePath` (segments, generic args dropped; Rust `crate`/`self`/`super`, PHP
   leading `\`, C++ leading `::` as `PathAnchor::Root`/`SelfModule`/`Super`; a
-  Rust leading `::` is `Extern` and never resolves) when it is a name;
+  Rust leading `::` is `Extern` and never resolves) when it is a name, and
+  then `WrittenBase.source_span`, the span of the path's terminal name
+  (`relations.rs::terminal_name`, which walks the node kinds
+  `collect_segments` walks; Swift without a path keeps the whole node),
+  copied to `SymbolRef::source_span` for every language;
   `Declarations` indexes **every** record (selected or not) once by the name it
   is bound under (`Declarations::binding_name`: the in-file qualified name,
   except a PHP class/interface/trait/enum/function, which binds in its

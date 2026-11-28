@@ -77,7 +77,9 @@ pub struct ReferenceCoverage { pub owner: Option<SymbolRef>, pub span: TextSpan,
 ```
 
 The same lists sit on `FileSymbolIndex::{occurrences, reference_coverage}`
-under `Capability::Occurrences` (empty = not computed). Contract:
+under `Capability::Occurrences` (empty = not computed).
+`FileSymbolIndex::parsed_with_recovery` (never serialized) is the root's
+`has_error` for every query, stored in the Items section. Contract:
 `tree-hugger/docs/references.md`; language tables:
 `tree-hugger/docs/references/language-support.md`.
 
@@ -282,21 +284,30 @@ requested (v1 `SymbolInfo` has no recursion field, so nothing to map).
 `parser_constructions`, `definition_captures`, `shared_context_steps`,
 `relation_links`, `complexity_walks`, `reference_captures`,
 `occurrence_resolutions`, `reexport_extractions`, `base_source_reads`,
-`base_inventory_walks`, `current_comparison_captures`, `inventory_source_reads`, `index_rebuilds`,
-`name_index_fallbacks`); diff two snapshots with `WorkCounters::since`.
-`index_rebuilds` counts cache name indexes rebuilt from a served analysis's
-sections (one per projection), `name_index_fallbacks` the package-search
-candidates whose use/import index could not answer (analyzed instead of
-excluded). `base_source_reads`, `base_inventory_walks` and
+`base_inventory_walks`, `current_comparison_captures`, `inventory_source_reads`,
+`live_config_reads`, `manifest_reads`, `index_rebuilds`,
+`name_index_fallbacks`, `package_occurrence_loads`); diff two snapshots with
+`WorkCounters::since`. `index_rebuilds` counts cache name indexes rebuilt
+from a served analysis's sections (one per projection),
+`name_index_fallbacks` the package-search candidates whose use/import index
+could not answer (analyzed instead of excluded), `package_occurrence_loads`
+the files a package search loaded with occurrences (candidates and the file
+`package_targets` was asked about; never a judged target, hop or consulted
+file). `base_source_reads`, `base_inventory_walks` and
 `current_comparison_captures` count changed-source capture I/O:
 base entries read for candidate paths (ignore files excluded), base tree
 inventories (`PackageInventory::capture_base`, one per blast-radius run
 that searches a removal; each base blob it reads is a `base_source_reads`),
 and on-disk reads (one per identity). `inventory_source_reads` counts the
 sources `PackageInventory::capture` read itself (paths with no
-`CapturedSource`); a blast-radius run's disk reads are
-`current_comparison_captures + inventory_source_reads`, each file once
-(`lib/tests/l1/blast_radius_reads.rs`).
+`CapturedSource`; a root configuration file it lists, `Package.swift`, is
+read there as bytes that also become its `PackageConfig` entry or
+unreadable limit). `live_config_reads` counts the configuration files
+`PackageConfig::read_live` opened by themselves (those the walk did not
+list), and `manifest_reads` the manifests `classify_package_root` read
+(only `Cargo.toml`/`package.json`; other markers are detected by
+metadata). A blast-radius run's disk content reads are the sum of those
+four, each file once (`lib/tests/l1/blast_radius_reads.rs`).
 `reference_captures` counts references-query runs (at most one per analysis,
 shared by occurrences and diagnostics; none for declaration/containment
 queries) and `occurrence_resolutions` the occurrence resolutions (one per
@@ -543,7 +554,8 @@ one eligible same-file declaration; a Rust trait impl adds its trait as written
 to each member and to the resolved self type; see
 `tree-hugger/docs/type-relations.md`; C#/Swift/Scala retain unknown categories
 in `relations.unclassified_bases`, and Swift local-owner extensions add
-conformance with `SymbolRef::source_span` evidence). A lookup made inside one
+conformance with `SymbolRef::source_span` evidence; every base written as a
+name path carries `source_span`, the token of its terminal name). A lookup made inside one
 of several same-named owners (two Rust modules, Scala objects, C# types that
 are not fragments of one type) reads only that owner's members, imports,
 wildcard/unrecorded bindings, bases and Swift raw-type shadowing; reopened

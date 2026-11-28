@@ -39,7 +39,7 @@ file is the implementation map and the invariants.
   `<crate>+rev.<EXTRACTOR_REVISION>`, grammar identity read from the
   `Language`, grammar ID, and the effective `locals`/`imports`/`references`
   text. Kinds and capabilities are not key inputs; they are the coverage.
-- **Bump `EXTRACTOR_REVISION`** (`lib/src/file/mod.rs`, now `56`) with any
+- **Bump `EXTRACTOR_REVISION`** (`lib/src/file/mod.rs`, now `62`) with any
   change to extracted records; that is the only way a stored analysis of
   unchanged bytes stops matching. Old analyses are simply never addressed
   again (no migration, no refusal path to maintain).
@@ -63,7 +63,8 @@ file is the implementation map and the invariants.
   `SymbolKindV2`, `Capability`, `SymbolScope` or any stored enum changes
   stored meaning: bump `SECTION_WIRE_VERSION` (section types) or
   `LAYOUT_VERSION` (coverage, schema).
-- **Sections follow coverage.** Items, Locals, Imports, Docs (code 7) always
+- **Sections follow coverage.** Items (which also carries the file's parse
+  fact, `parsed_with_recovery`, for every coverage), Locals, Imports, Docs (code 7) always
   (computed-empty is a row with an empty list); Metrics (code 8) iff
   `Metrics`; Occurrences iff `Occurrences`; Diagnostics iff `Diagnostics`;
   Comparison (code 6) iff `Comparison` (`encode_sections` refuses facts or

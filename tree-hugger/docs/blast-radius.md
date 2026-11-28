@@ -93,7 +93,13 @@ flowchart TD
    that was only staged, a comment-only edit, a file your filters leave
    out, or a file that could not be compared). A file the comparison could
    not read is listed as [unreadable](#what-is-not-covered-yet) with the same
-   reason, without a second attempt. A package resolver for the declaration's
+   reason, without a second attempt. A file that is both a source and the
+   package's configuration (`Package.swift`) is read once too: the Swift
+   resolver interprets the same bytes the search analyzes, so both see one
+   version of it, and a manifest that is not UTF-8 still limits the
+   resolver's proof. Configuration that is not a source of the scope (a
+   `package.json`, or a `Package.swift` your ignore files leave out) is
+   read once on its own. A package resolver for the declaration's
    language follows imports, includes, written paths, re-exports and
    written receiver types across files; see [Tiers](#tiers).
 5. **Removed declarations.** When a searched change is a removal, the base
@@ -142,7 +148,9 @@ searched for dependents. It is chosen from the directory you run `hug` in:
   skipped, and a malformed one stops the run. Other manifests (`go.mod`,
   `pyproject.toml`, `setup.py`, `pom.xml`, `build.gradle`,
   `build.gradle.kts`, `composer.json`, `Package.swift`) count by their
-  presence: a Swift manifest the Swift resolver cannot follow still makes
+  presence, which is checked without reading them; `setup.py` and
+  `Package.swift` are also sources, read only when the comparison or the
+  dependent search needs them. A Swift manifest the Swift resolver cannot follow still makes
   its directory the package, and only limits that resolver's proof. The
   package name is the manifest's declared name, else the directory's name.
 - **A directory.** With no package on the way up, the scope is the
@@ -271,8 +279,34 @@ pub fn outer() {
 A reference inside a local declaration, such as the initializer of
 `let total`, rolls up to the item or member that encloses it (`outer`). A
 nested Rust `fn` is an item of its own, so it is its own dependent
-(`outer::inner`). Code with no declaration owner, such as a top-level
-statement, an initializer outside any declaration or an anonymous callable
+(`outer::inner`).
+
+A reference written inside a declaration that has no body is that
+declaration's too: the innermost item or member whose declaration encloses
+it. A field's or enum variant's type, a property's type annotation, a type
+alias's right-hand side, a static's initializer, a bodiless trait or
+interface method's signature and a base written in a class header all
+belong to the declaration that writes them, so `--depth 2` goes on to its
+users:
+
+```rust
+pub struct Held(pub Box<dyn Shape>);    // dependent: Held
+pub struct Named { pub s: Box<dyn Shape> } // dependent: Named::s
+pub enum Choice { One(Box<dyn Shape>) } // dependent: Choice::One
+```
+
+A module or namespace body is not such a declaration; code in it is
+file-level code. Variables and constants (a Rust `const`, a TypeScript
+`const` or `let`, a Go `var` or `const`, a Python assignment) are recorded
+at their name alone, so their initializers and annotations are file-level
+code as well.
+
+[`hug refs`](references/hug-refs.md) groups its rows under these same
+owners, in the declaration's own file as in the package's other files, so
+both commands name one owner for each site.
+
+Code with no declaration owner, such as a top-level statement, an `impl`
+header, an initializer outside any declaration or an anonymous callable
 like the closure, is reported as its region, with the region's range:
 
 ```text
@@ -320,6 +354,83 @@ Each dependent carries one or more pieces of **evidence**, in source order:
 The evidence keeps the reference as it is written, for example
 `demo::parse::parse` or `p.norm`. A relation and an occurrence at the same
 place (the `A` in `class B extends A`) count once, as the relation.
+
+A relation stays a relation however its base is spelled. After
+`import { Shape as GeoShape } from "./api"`, `class Kid extends GeoShape {}`
+is `extends` evidence written `GeoShape`, owned by `Kid`, and so is
+`extends Geo.Shape` after `import * as Geo from "./api"`. Because `Kid` is
+the owner, `--depth 2` goes on to the users of `Kid`:
+
+```text
+- src/kid.ts#Kid 3:8 — Extends GeoShape 3:26
+- src/build.ts#build 3:8 (2 steps) — Usage Kid 3:26, Call Kid 4:14
+```
+
+A relation sits at the **name of the base it writes**: the last name of the
+written path, so the `Shape` in `Shape<string>`, in `Geo.Shape<T>`, in
+`Geo /* docs */ . Shape` and in `geo::Shape<Item = u8>`. That name decides
+which declaration the clause can be, and its token is the evidence site,
+while the evidence keeps the whole clause as written. Another token of the
+header spelled the same way is not the relation:
+
+| Header | Evidence for `Shape` |
+| --- | --- |
+| `class Kid<T extends Shape> extends Shape {}` | `Usage Shape` at the constraint, `Extends Shape` at the base |
+| `class Kid extends Shape implements Shape {}` | `Extends Shape` at the first, `Implements Shape` at the second |
+| `class Kid extends Shape.Shape {}` (`import * as Shape`) | `Extends Shape.Shape` at the second `Shape` only |
+| `template <class T = Shape> class Kid : public Shape {}` | `Usage Shape` (the default), `Extends Shape` |
+
+A generic constraint (`T extends Shape`, `T: Shape`, `T <: Shape`) or a
+template default that names the type is an ordinary `usage`. A qualifier
+spelled like the type (the namespace `Shape` in `Shape.Shape`, `Shape::Shape`
+or `\Shape\Shape`) is evidence only when its own binding is proven to be
+the declaration; once the clause's last name is proven to be the
+declaration, the qualifier names its namespace, package or module and is
+not listed. A clause whose binding cannot be proven keeps its kind and its
+site, as `name_only` evidence with the limit: C++'s
+`class Kid : public Shape<int> {}` is `Extends Shape<int>` with
+`unsupported_form`.
+
+A relation is evidence only where the source writes its base, never at the
+name of the declaration that carries it. Rust writes a type's traits apart
+from the type, in `impl` blocks, and records the trait on the type and on
+each member of the impl (see
+[Rust Impls](./type-relations/rust-impls.md)). The evidence is the trait the
+impl header writes, once, owned by the type:
+
+```rust
+use crate::api::Shape;
+
+pub struct Kid;
+
+impl Shape for Kid {
+    fn area(&self) -> u32 { 1 }
+}
+```
+
+```text
+- src/child.rs#Kid 3:1 — Implements Shape 5:6
+```
+
+Neither `Kid` in `pub struct Kid;` nor `area` writes `Shape`, so neither is
+a site, and `Kid::area` is not a second dependent. Each impl block that
+writes the trait is its own site (`impl Shape for Kid<u8>` and
+`impl Shape for Kid<u16>` are two). A Swift `extension Kid: Shape {}` is
+placed the same way, at `Shape` in the extension, owned by `Kid`. Since
+`Kid` owns a proven site, `--depth 2` goes on to the users of `Kid`, the
+impl header's own `Kid` among them (code without a declaration owner).
+When the resolver cannot read the impl, the relation stays at the written
+trait as `name_only` evidence with the resolver's limit. When the file does not declare the self type
+(`impl Shape for other::Kid { fn area… }` in a file of its own), the
+written trait is still one `implements` site, of code without a
+declaration owner: the impl header belongs to no declaration, and no
+member owns it, however many the impl holds.
+
+Where a language has no rule of its own for its base lists (Go, Swift and
+Scala), the binding proven for the written name is the relation's. A C#
+first base whose kind its file cannot tell (`class Solo : GeoShape`)
+is listed in the record's `unclassified_bases`, not as a relation, so it is
+`usage` evidence.
 
 Two more fields explain a site:
 
@@ -469,13 +580,21 @@ a replacement now binds is not a dependent at all.
 
 "Binds nothing" is a proof only when the resolver saw every source that
 could carry the binding. If a source of the language could not be read
-(for example it is not UTF-8), could not be analyzed, or parsed only with
-recovery (a dependent file with a syntax error, or any file whose import or
-re-export syntax is damaged), the use stays `name_only` with the limit
-`incomplete_sources` instead of being marked dangling. The same holds for
+(for example it is not UTF-8) or could not be analyzed, the use stays
+`name_only` with the limit `incomplete_sources` instead of being marked
+dangling. So does a source that parsed only with recovery (it has a
+syntax error anywhere) and could change the answer: in TypeScript,
+JavaScript and Python, any module the lookup read on the way (a
+redirected forwarder, either branch of an `export *` barrel); in every
+other language, any file of the language, because the binding is decided
+by a package, namespace, crate, include or source set the lookup does not
+enumerate. The same holds for
 the base package: a base source that cannot be read leaves the base binding
 unproven, and a base route through a base file that parsed only with
-recovery proves no dangling use (see
+recovery proves no dangling use. That includes the base version of the
+using file itself, even when the working tree has fixed it: a caller
+committed with an unfinished `function writing(` after its call proves no
+dangling use of the `gone` the working tree removed (see
 [What is not covered yet](#what-is-not-covered-yet) for which routes that
 is). Deleting the forwarding module as well is still a proof:
 
@@ -565,11 +684,20 @@ Other boundaries:
   unreadable: such uses are `name_only` with the limit
   `incomplete_sources`, and none is marked dangling. Uses within a
   declaration's own file are still `established`.
-- **A file whose import or re-export syntax parsed only with recovery** is
+- **Any file of a searched language that parsed only with recovery** is
   listed under `limited_files` too, even when it does not mention the
-  changed name. It may hide the route a use takes, so while it is damaged
-  no use of its language is proven dangling, or excluded as binding
-  nothing. It may also hide a competing binding: a recovered forwarder
+  changed name, because its recovered tree may have dropped a declaration,
+  import or re-export. Which lookups it limits depends on the language.
+  In TypeScript, JavaScript and Python a lookup records each module whose
+  declarations or forwarding it read, so a damaged module limits exactly
+  the lookups that read it: a use whose forwarder now points at a module
+  ending in an unfinished declaration, or whose `export *` barrel has a
+  damaged second branch, is `name_only` with `incomplete_sources`, never
+  dangling, while a named route that never opens the damaged module is
+  still proven, dangling included. In every other language the damaged
+  file withholds every "binds nothing" answer of its language, so no use
+  is proven dangling, or excluded as binding nothing, while it is
+  damaged. A damaged file may also hide a competing binding: a recovered forwarder
   that re-exports `gone` validly and then breaks off in a second
   `export { gone } from` proves neither route. So a use is `name_only`
   with `incomplete_sources` when the route that found its declaration
@@ -577,6 +705,23 @@ Other boundaries:
   the declaration's own file. That holds for calls, usages, `extends` and
   `implements`, field uses, the base package's routes (no dangling proof)
   and `hug refs --callees` targets alike.
+
+  The using file, a forwarding hop and the declaration's own file are
+  also checked for damage anywhere, not only in import or re-export
+  syntax. An unfinished local after a call (`return gone(); const gone =`)
+  may be the shadow that binds the call locally, and an unfinished
+  duplicate (`export function gone() {` appended after the complete one)
+  may be the declaration the call binds, so neither route proves its
+  target. A damaged file that no route reaches still leaves the routes
+  around it proven. Every check reads the parse fact the package model
+  stored with each file's declarations, so judging a route file loads no
+  reference detail for it.
+
+  ```text
+  src/use.ts:  return gone(); const gone =       → hug refs --callees: no resolved_target
+  src/api.ts:  export function gone() {  (twice) → hug refs --callees: no resolved_target
+  base src/use.ts: … function writing(           → src/use.ts#run  name_only (incomplete_sources)
+  ```
 
   In TypeScript, JavaScript, Python and Rust a route names each module it
   passed through, so damage in a file the route never reaches leaves the
@@ -596,6 +741,9 @@ Other boundaries:
   src/other.ts: import { a, from './x';
                               → src/use.ts#run  resolved (route never reaches other.ts)
   geo/more.go:  const ( Add =  → geo/twice.go#geo.Twice  name_only (incomplete_sources)
+  src/entry.ts: export * from './api'; export * from './replacement';
+  src/replacement.ts: … function writing(
+                              → src/use.ts#run  name_only (incomplete_sources), not dangling
   ```
 
 ## Output

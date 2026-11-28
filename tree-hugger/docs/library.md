@@ -278,6 +278,22 @@ is the complete reference for queries: every capability and the pass it
 runs, kind selection, every predicate, name patterns, naming contexts and
 result reuse.
 
+Every result also says whether the file parsed cleanly:
+`index.parsed_with_recovery` is `true` when Tree-sitter met a syntax error
+or a missing token anywhere in the file and recovered, so declarations,
+imports and re-exports read from it may be incomplete. It is set whatever
+the query selects, served from the cache like the declarations, and never
+part of the serialized index.
+
+```rust
+use tree_hugger::{SourceFile, SymbolQuery};
+
+let index = SourceFile::read("src/broken.ts")?.query(&SymbolQuery::new())?.index;
+if index.parsed_with_recovery {
+    eprintln!("src/broken.ts has a syntax error; its declarations may be incomplete");
+}
+```
+
 ## Comparing two versions of a file
 
 `Capability::Comparison` fills `index.comparison` with the file's
@@ -719,6 +735,9 @@ already read, so no file is read twice: `capture` a map from file identity
 to `CapturedSource` (an analyzed `SourceFile`, the raw bytes, or the
 message of a failed read, which makes the file `inaccessible` without
 another attempt), and `capture_base` a map from base path to blob bytes.
+A configuration file at the scope root that is also a source
+(`Package.swift`) takes its `PackageConfig` entry from that same outcome,
+on both sides, so the resolver and the analysis see one version of it.
 `ChangeReport::captured` (`CapturedSides`) holds both for every changed
 source the comparison read, including those it reported nothing for;
 `blast_radius` passes them on. With `ChangeRequest::scope`, a side outside
@@ -741,7 +760,9 @@ exclusions and ordering; the per-language forms are in
 `tree_hugger::package::manifest::classify_package_root(dir)` says whether a
 directory is a package root, a workspace-only root, or neither, and fails
 with a located `ManifestError` (path, JSON Pointer, line and column) when
-the deciding manifest is malformed. `has_package_manifest` and
+the deciding manifest is malformed. It reads only a `Cargo.toml` or
+`package.json`; any other manifest (`setup.py`, `Package.swift`, `go.mod`,
+...) decides by its presence, from file metadata, without a content read. `has_package_manifest` and
 `find_package_root` keep treating a malformed manifest as "not a package".
 `load_cargo_manifest` and `load_node_manifest` read the facts a
 package-scoped resolver needs (Cargo targets and `auto*` flags; Node

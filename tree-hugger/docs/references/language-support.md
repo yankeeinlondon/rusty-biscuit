@@ -449,7 +449,7 @@ crate root, following Cargo's target rules.
 | Globs | `use crate::geo::*;`, including keyword globs (`use super::*;`), globs in a function body and cyclic globs | Proven, route `glob` |
 | Paths | `crate::a::f()`, `self::f`, `Type::f`, `Self::f`, `Enum::Variant`, and paths written inside macro calls | Proven |
 | Members | `p.x` where `p: &Point` is written; struct literals, constructors returning `Self` or the type, field chains through declared field types (`Box`, `Rc`, `Arc` unwrapped); fields in struct literals and patterns | Proven |
-| Traits | `impl Shape for Circle` with the trait in another file | Proven |
+| Traits | `impl Shape for Circle` with the trait in another file: one `implements` site at the written `Shape`, owned by `Circle` (never at `Circle`'s or a member's name); in a file that does not declare `Circle`, the site is code without a declaration owner; an instantiated trait (`impl Shape<u8> for Circle`, a supertrait `Shape<Item = u8>`) is the same site at `Shape` | Proven |
 | Shadowing | a local that hides an import | Excluded |
 | Outside | `std::`, `core::`, `alloc::`, or a first segment that names nothing in the package | Excluded |
 
@@ -484,7 +484,7 @@ importer reads `jsconfig.json` when there is one).
 | Specifiers | relative paths, probed as the exact file, the TypeScript substitution (`./a.js` → `a.ts`), added extensions, then `index` files; `paths` (exact key, then longest prefix) and `baseUrl` | Proven |
 | Self-name | `import { f } from "app/parse"` through the package's own `exports`, with the conditions the use proves (`import` or `require`, `default`, and `types` for TypeScript) | Proven |
 | Members | `m.x` through a namespace import; a static member of an imported or local class, enum or namespace; `p.x` where `p: P` or `p = new P()`; `this` in a class method | Proven |
-| Relations | `class C extends A` with `A` imported | Proven |
+| Relations | `class C extends A` and `class C implements I` with the base imported, also under an alias (`import { A as B }`, or a re-export alias imported under another); a base qualified by a namespace import (`extends ns.A`, `implements ns.I`, also with comments between the names or generic arguments: `extends ns /* c */ . A<T>`), proven as the namespace's member; an instantiated base (`extends A<string>`), proven by its name | Proven |
 | Outside | a bare specifier that is not the package's own name, `node:*`, a blocked `exports` subpath | Excluded |
 
 | Form | Limit |
@@ -566,6 +566,7 @@ func Outside() int { return og.Add(1, 2) }  // name_only (outside_scope)
 | Exported type alias | `type Key = geo.ID` | Proven to `geo.ID`, route `import` then `reexport` |
 | Members | `p.X` or `p.Norm()` where `p geo.Point`, `var p geo.Point` or `geo.Point{X: 1}` is written; each field use keeps its `field_access` | Proven |
 | Literal keys | `T{X: 1}`: the field use when `T` is a struct type, the value read when it is a map or other type | Proven |
+| Embedded interfaces | `geo.Shape` embedded in `type Kid interface`, also instantiated (`geo.Shape[int]`) or through an import named like the type (`Shape.Shape`): proven as any other use of the name, and the site, at `Shape`, stays the `extends` relation of `Kid` | Proven |
 | Shadowing | a parameter or local named like the declaration | Excluded |
 | Outside | a standard-library import (`math.Add`), a blank import | Excluded |
 
@@ -683,6 +684,7 @@ func run(s: Shape) -> Int {
 | Imports | `import Geo` then `add()` or `Geo.add()`; `import func Geo.add` | Proven, route `import` |
 | `@_exported import` | `Api` re-exporting `Geo` | Proven, route `import` then `reexport`; the feature is unofficial, so its coverage is noted |
 | Members | `p.x` where `p: Point`, `Point(x:)`, `Point.origin`, `self.x`; a stored property or `final` member of a class | Proven |
+| Relations | `struct Kid: Shape` or `struct Kid: Geo.Shape` where `Shape` is a protocol of another file of the module or an imported one: the name is proven as any other use, and the site, at `Shape`, stays the conformance of `Kid` | Proven |
 | Shadowing | a parameter or local named like the declaration | Excluded |
 
 | Form | Limit |
@@ -740,6 +742,7 @@ def area(s: Shape) = s.size // name_only (multiple_member_candidates: a trait me
 | Qualified paths | `demo.geo.add()`, `Tools.helper()` on an `object` | Proven |
 | Scala 3 exports | `export Tools.{helper as h, hidden as _, *}`, honoring exclusions | Proven, route `import` |
 | Members | `p.y` where `p: Point` or `new Point(1)` is written, for a field, a `final` member or an `object` member | Proven |
+| Relations | `class Kid extends Root with GeoShape` after `import demo.geo.{Shape => GeoShape}`: each parent is proven as any other use of its name, and the site stays the relation of `Kid` | Proven |
 
 | Form | Limit |
 |---|---|
@@ -1026,7 +1029,7 @@ not listed at all.
 | `unwritten_receiver_type` | A member use whose receiver's type is not written. | `x.parse()` where `x` comes from a call. |
 | `multiple_member_candidates` | Several members match a written type. | Two trait impls of the same type that both declare `parse`. |
 | `unmodeled_scope_rule` | A scope rule the resolver does not model. | Python `global`/`nonlocal`, or a reassigned import. |
-| `incomplete_sources` | A source of the language could not be read or analyzed, or parsed only with recovery, so the resolver cannot prove the use binds nothing; an unreadable source also withholds every target in another file, and a recovered one every target whose route passes through it (in a language whose routes do not name every file they depend on, every target in another file). Applies to every language. | A forwarding module that is not UTF-8, a re-export followed by an incomplete `export { gone } from`, or a sibling Go file with invalid bytes. |
+| `incomplete_sources` | A source of the language could not be read or analyzed, or parsed only with recovery, so the resolver cannot prove the use binds nothing; an unreadable source also withholds every target in another file, and a recovered one every target whose route passes through it (in a language whose routes do not name every file they depend on, every target in another file). A using file, forwarding hop or target file that parsed with recovery anywhere, in either the working tree or the base, withholds the target of every route through it; in TypeScript, JavaScript and Python so does any other module the lookup read (a redirected forwarder, a branch of an `export *` barrel), and in the other languages any recovered file of the language withholds every "binds nothing" answer. Applies to every language. | A forwarding module that is not UTF-8, a re-export followed by an incomplete `export { gone } from`, a sibling Go file with invalid bytes, a caller with `const gone =` left unfinished after its call, a base caller ending in `function writing(`, or a barrel whose second `export *` module ends in `function writing(`. |
 
 ## Related pages
 

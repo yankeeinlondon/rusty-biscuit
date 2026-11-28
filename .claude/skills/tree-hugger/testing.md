@@ -117,8 +117,10 @@ The behavior these tests pin is in
   only the implementation version, after asserting the same formula
   reproduces `SymbolCache::key` for the current revision) and checks it is
   never served (`OldKey::ComputedSchema` when the revision also wrote
-  another schema). Revision 61 (documentation and metrics in their own
-  sections) is the current value.
+  another schema). Revision 63 (every name-path base's `source_span` is its
+  terminal name; `revision_sixty_three_stores_and_serves_the_terminal_base_span`
+  and CLI `cache_upgrade::entry_from_extractor_revision_sixty_two_…`) is the
+  current value; revision 62 added the parse fact `parsed_with_recovery`.
 - **Store-level behavior** (identity refusals leave files byte-identical,
   generations, merge outcomes, projection markers, batches, busy timeout,
   `clear`/`probe`, collection with an injected clock) is unit-tested in
