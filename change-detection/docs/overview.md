@@ -1,0 +1,215 @@
+# How change detection works
+
+Change detection answers one question about a Git change: *what did it
+touch, and what else may it affect?* You ask it through the `change` command
+([CLI reference](cli.md)) or the `change-detection` library's `analyze`
+function. Both return the same report, described field by field in
+[the change report](report.md).
+
+This page explains the ideas behind that report: which two sides are
+compared, how a report is built, what its outcome and exit code mean, and
+how much weight each piece of evidence can bear.
+
+## Comparison modes
+
+Every report compares an **old side** with a **new side**. Pick the mode
+that matches the question you are asking:
+
+| Mode | CLI | Old side | New side | Use it to ask |
+|---|---|---|---|---|
+| `worktree` | `change` | `HEAD` | Final on-disk bytes of tracked and nonignored untracked files | "What have I changed so far, committed or not?" |
+| `staged` | `change repo --staged` | `HEAD` | The index | "What will my next commit contain?" |
+| `commits` | `change repo --base A --head B` | Commit `A`'s tree | Commit `B`'s tree | "What does this branch or release change?" |
+
+Before the first commit, `HEAD` does not exist, and the old side of
+`worktree` and `staged` is an empty tree.
+
+What each mode reads:
+
+- **`commits`** reads only the two resolved commits and their objects. The
+  working tree, the index, and the state of your checkout play no part, so
+  the same two commits give the same report on any machine.
+- **`staged`** reads `HEAD` and the index, and file contents from the object
+  store. A conflicted index (an unfinished merge) fails the comparison.
+- **`worktree`** additionally reads every tracked and nonignored untracked
+  file from disk, byte for byte, without following symbolic links and
+  without running Git filters or end-of-line conversion. A path that was
+  staged but then restored on disk is reported as `unchanged_on_disk`, with
+  what was staged kept in its `staging` record.
+
+Nothing in any mode runs a `git` process, a hook, a filter, or code from the
+repository, and nothing is written to the repository.
+
+## How a report is built
+
+```mermaid
+flowchart TD
+    req["AnalysisRequest<br/>(start directory, mode)"] --> cap["Capture both sides once"]
+    cap -->|"bad revision, conflicted index,<br/>missing object"| failed["outcome: failed"]
+    cap --> old["Old-side snapshot"]
+    cap --> new["New-side snapshot"]
+    cap --> files["File rows<br/>(added, modified, renamed, ...)"]
+    old --> analyzers
+    new --> analyzers
+    files --> analyzers
+    subgraph analyzers ["Analyzers (each reads one side at a time)"]
+        config["Config<br/>TOML, JSON, YAML keys"]
+        cargo["Cargo<br/>owners, dependencies, Cargo.lock"]
+        rust["Rust source<br/>declarations, tests"]
+        docs["Documentation<br/>blast_radius declarations"]
+    end
+    cargo --> impact["Impact join<br/>reverse dependents, source inputs,<br/>test-input facts"]
+    rust --> impact
+    docs --> impact
+    config --> report["Report<br/>sorted, deduplicated"]
+    impact --> report
+    failed --> report
+    report --> json["JSON (--json)"]
+    report --> text["Text (terminal or --plain)"]
+```
+
+1. **Capture.** Both sides are captured once, at the start. A commit is
+   pinned to its tree; the index is copied out; worktree files are read and
+   hashed. If something changes while it is being read (an editor saves a
+   file mid-capture), that path gets a `capture_changed` diagnostic and the
+   report becomes `partial`. If a side cannot be captured at all, the report
+   is `failed` and carries no results.
+2. **Snapshots.** Each side becomes a snapshot: a complete list of its
+   entries and a way to read their bytes. From here on nothing reads the live
+   checkout, so every fact describes exactly the side it was captured from.
+3. **Analyzers.** Each changed file goes to the analyzer for its type:
+   - **Config** compares TOML, JSON, and YAML files as values, key by key.
+   - **Cargo** reads every `Cargo.toml` on each side to decide which package
+     owns each file, compares dependency declarations, and compares
+     `Cargo.lock` rows.
+   - **Rust source** parses both versions of a `.rs` file (with
+     [Tree Hugger](../../tree-hugger/README.md)), pairs declarations, and
+     reports what changed in each and which tests changed.
+   - **Documentation** reads every Markdown document's `blast_radius`
+     frontmatter and matches it against the changed paths.
+
+   A problem in one analyzer (a malformed manifest, say) becomes a limit or
+   diagnostic for that path and never hides another analyzer's results.
+4. **Impact join.** On each side separately, changed packages are followed
+   backwards through Cargo path dependencies to their dependents, and
+   declared source inputs and any supplied test-input facts are matched.
+5. **Report.** Every collection is sorted and deduplicated, so the same
+   inputs produce byte-identical JSON.
+6. **Render.** The `change` command writes the report as JSON or as text;
+   the library returns it as a value.
+
+## Outcomes and exit codes
+
+| Outcome | `change` exits | Meaning |
+|---|---|---|
+| `completed` | `0` | Both sides were captured. Limits do not change this. |
+| `partial` | `1` | Some input could not be captured reliably; the rest of the report is usable. |
+| `failed` | `1` | The comparison could not be performed; no result describes it. |
+
+A usage error exits `2` with no report. See [exit codes](cli.md#exit-codes)
+for the command's streams and its one special case.
+
+## Versions and identities
+
+A report carries two version numbers. `schema_version` changes when the JSON
+shape changes; `analyzer_version` changes whenever *what* is reported
+changes, even if the shape does not. Compare two reports only when both
+match.
+
+A completed report also carries a `comparison_id`: a digest of both captured
+sides, the mode, the analyzer version, the analysis options, any supplied
+test-input facts, and how any absolute `blast_radius` path was interpreted.
+Two reports with the same `comparison_id` describe the same inputs analyzed
+the same way, so it is a safe cache key. It is the same on any machine
+unless a document declares an absolute `blast_radius` path: such a path
+names a file only inside the checkout it points into, so moving the
+repository, or analyzing a bare clone, gives a different identity. A partial
+or failed report has no `comparison_id`.
+[Comparison and identities](report.md#comparison-and-identities) gives the
+exact inputs.
+
+## What the evidence means
+
+A report keeps two kinds of statement apart.
+
+**Observed changes** are facts about the two captured sides: which files
+differ, which configuration keys, which Rust declarations (and which facet
+of each: body, signature, visibility, attributes, documentation), which
+dependency declarations, and which tests. These are as reliable as the
+capture.
+
+**Possible effects** (`relationships`) are directed links from something
+that changed to something that may be affected. Each says *why* it exists,
+its `origin`, and the strength of the evidence differs by origin:
+
+| Origin | The link exists because | Strength |
+|---|---|---|
+| `file_local` | A reference inside one Rust file resolves to a changed declaration in that file. | Established, within that file |
+| `cargo_declared` | A captured `Cargo.toml` declares a path dependency on the changed package (directly or through `via`). | Declared by the build graph |
+| `documentation_declared` | A document's `blast_radius` names the changed file. | Declared by the document's author |
+| `test_input` | Test-input facts supplied for that exact side say a test reads the changed file. | Declared by the facts' producer |
+| `candidate` | Anything weaker, such as two declarations that merely share a name. | A lead to check, not a fact |
+
+Effects are found **per side**. An effect present only on the old side
+means the change removed the connection (a dependency was dropped), and it
+stays in the report because the former consumer may still be affected.
+
+### Limits
+
+Every gap in the analysis is recorded as a **limit**, so an empty
+`relationships` list never means "nothing else is affected". The gaps you
+will meet most often:
+
+- **References across files are not resolved.** Rust references are
+  resolved within one file only (`cross_file_reference`,
+  `name_only_reference`, `unresolved_reference`).
+- **Dynamic behavior is out of reach.** Calls through a trait
+  (`trait_dispatch`), macro expansion (`macro_expansion`), `cfg`-dependent
+  code (`conditional_compilation`), build scripts, generated code, and files
+  read at run time (`runtime_input`) are flagged, not followed.
+- **Which tests read a file is unknown without test-input facts.** The
+  `change` command supplies none, so its reports always carry
+  `test_input_facts_missing`. A library caller can pass facts for each side.
+- **Only Rust, TOML, JSON, YAML, and Markdown frontmatter are analyzed in
+  detail.** Other files are reported at file level with
+  `unsupported_language` or `unsupported_format`.
+- **Size bounds.** A file larger than 8 MiB on a side, Markdown frontmatter
+  larger than 1 MiB, or more than 10,000 effects from one origin produces
+  `analysis_limit_reached`.
+
+[Limits and diagnostics](report.md#limits-and-diagnostics) and
+[Rust analysis limits](report.md#rust-analysis-limits) list every code.
+
+### What a report never contains
+
+A report never contains configuration values, source text, parser error
+messages, absolute paths, host names, or clocks. It names keys, types,
+declarations, and locations, so it is safe to log or attach to a pull
+request, and two runs on different machines can be compared byte for byte.
+
+## Using the library
+
+```rust
+use change_detection::{AnalysisRequest, Comparison, analyze};
+use change_detection::report::Outcome;
+
+let request = AnalysisRequest::new(
+    std::env::current_dir()?,
+    Comparison::Commits { base: "origin/main".into(), head: "HEAD".into() },
+);
+let report = analyze(&request);
+
+if report.outcome == Outcome::Failed {
+    eprintln!("{:?}", report.diagnostics);
+}
+for effect in &report.relationships {
+    println!("{:?} {:?} -> {:?}", effect.origin, effect.from, effect.to);
+}
+let json = serde_json::to_string_pretty(&report)?; // the same JSON `change --json` writes
+```
+
+`analyze` never panics on repository content and never fails silently: a
+comparison that cannot be performed returns a `failed` report with a
+diagnostic. `AnalysisRequest` also takes an opaque `repository_id` and
+optional `test_input_facts`, each bound to one side's `inventory_id`; facts
+whose identity matches neither side are reported as stale.

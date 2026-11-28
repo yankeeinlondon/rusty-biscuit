@@ -1,0 +1,1370 @@
+//! Capture contracts through the public `analyze` API: hermetic Git
+//! fixtures for every comparison mode and capture boundary.
+//!
+//! Committed content that a host may not be able to materialize (symbolic
+//! links, gitlinks, non-UTF-8 names, Windows-reserved names, mode bits) is
+//! written straight into Git objects with `git fast-import`,
+//! `git hash-object -w`, `git mktree`, or `git update-index --cacheinfo`,
+//! never through the filesystem, so the `commits` assertions hold on every
+//! host. Live symbolic-link and executable-bit behavior is asserted per
+//! platform. Mutation during capture is injected through
+//! `change_detection::testing::analyze_with_hooks`, never with sleeps.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
+
+use change_detection::report::{
+    DiagnosticCode, Digest, Entry, FileChange, FileKind, GitOid, GitPath, Outcome, RenameEvidence, Report,
+    SideKind, SideOrBoth,
+};
+use change_detection::testing::{CaptureHooks, analyze_with_hooks};
+use change_detection::{AnalysisRequest, Comparison};
+
+use crate::common::{Repo, assert_schema_valid};
+
+const POINTER_A: &str = "0123456789abcdef0123456789abcdef01234567";
+const POINTER_B: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+// ---------------------------------------------------------------------------
+// Fixture helpers
+
+/// `(mode, path, content)` of one committed leaf; a `160000` leaf's content
+/// is the commit id it points at.
+type TreeFile<'a> = (&'a str, &'a [u8], &'a [u8]);
+
+/// Run `git` in `cwd` with the same hermetic environment as `Repo::git`,
+/// plus `core.protectNTFS=false` so Git for Windows accepts tree names NTFS
+/// cannot hold (they are never checked out).
+fn git_raw(repo: &Repo, cwd: &Path, args: &[&str], stdin: Option<&[u8]>) -> Output {
+    let mut command = Command::new("git");
+    command
+        .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"])
+        .args(["-c", "core.autocrlf=false", "-c", "core.protectNTFS=false"])
+        .args(args)
+        .current_dir(cwd)
+        .env("HOME", &repo.home)
+        .env("XDG_CONFIG_HOME", &repo.home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", repo.home.join(".gitconfig"))
+        .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
+        .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("`git` is on PATH");
+    if let Some(bytes) = stdin {
+        use std::io::Write as _;
+        child.stdin.take().expect("piped stdin").write_all(bytes).expect("write git stdin");
+    }
+    child.wait_with_output().expect("wait for git")
+}
+
+fn git_ok(repo: &Repo, cwd: &Path, args: &[&str], stdin: Option<&[u8]>) -> String {
+    let output = git_raw(repo, cwd, args, stdin);
+    assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn fast_import(repo: &Repo, cwd: &Path, stream: &[u8]) {
+    git_ok(repo, cwd, &["fast-import", "--quiet"], Some(stream));
+}
+
+/// Write `commits` onto `refs/heads/main` of the repository at `repo.root`.
+fn import(repo: &Repo, commits: &[&[TreeFile<'_>]]) {
+    fast_import(repo, &repo.root, &commit_stream("refs/heads/main", commits, 1, None));
+}
+
+/// Import `commits` and check the last one out.
+/// One raw tree entry: name, octal mode and hex object ID.
+type RawEntry<'a> = (Vec<u8>, &'a str, String);
+
+/// A commit of regular files whose trees are written with
+/// `hash-object --literally`, so no Git path validation sees their names.
+/// Paths hold at most one directory level.
+fn literal_commit(repo: &Repo, files: &[(&[u8], &[u8])], parent: Option<&str>) -> String {
+    let write = |kind: &str, bytes: &[u8]| {
+        git_ok(repo, &repo.root, &["hash-object", "-w", "--literally", "-t", kind, "--stdin"], Some(bytes))
+    };
+    let raw_id = |hex: &str| -> Vec<u8> { (0..hex.len()).step_by(2).map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap()).collect() };
+    // Git orders tree entries by name, a directory sorting as `name/`.
+    let tree = |entries: &mut Vec<RawEntry<'_>>| {
+        entries.sort_by_key(|(name, mode, _)| if *mode == "40000" { [name.as_slice(), b"/"].concat() } else { name.clone() });
+        let mut bytes = Vec::new();
+        for (name, mode, id) in entries.iter() {
+            bytes.extend_from_slice(format!("{mode} ").as_bytes());
+            bytes.extend_from_slice(name);
+            bytes.push(0);
+            bytes.extend_from_slice(&raw_id(id));
+        }
+        write("tree", &bytes)
+    };
+    let mut root: Vec<RawEntry<'_>> = Vec::new();
+    let mut directories: std::collections::BTreeMap<Vec<u8>, Vec<RawEntry<'_>>> = Default::default();
+    for (path, content) in files {
+        let blob = write("blob", content);
+        match path.iter().position(|byte| *byte == b'/') {
+            Some(slash) => directories.entry(path[..slash].to_vec()).or_default().push((path[slash + 1..].to_vec(), "100644", blob)),
+            None => root.push((path.to_vec(), "100644", blob)),
+        }
+    }
+    for (name, mut entries) in directories {
+        root.push((name, "40000", tree(&mut entries)));
+    }
+    let root = tree(&mut root);
+    let mut args = vec!["commit-tree", root.as_str(), "-m", "fixture"];
+    if let Some(parent) = parent {
+        args.extend(["-p", parent]);
+    }
+    git_ok(repo, &repo.root, &args, None)
+}
+
+fn import_checked_out(repo: &Repo, commits: &[&[TreeFile<'_>]]) {
+    import(repo, commits);
+    repo.git(&["reset", "-q", "--hard"]);
+}
+
+fn quote(path: &[u8]) -> String {
+    let mut out = String::from("\"");
+    for byte in path {
+        match byte {
+            b'"' | b'\\' => {
+                out.push('\\');
+                out.push(*byte as char);
+            }
+            0x20..=0x7e => out.push(*byte as char),
+            _ => out.push_str(&format!("\\{byte:03o}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A fast-import stream with fixed identities and dates. Each commit lists
+/// its whole tree; `from` names the mark the first commit descends from.
+fn commit_stream(reference: &str, commits: &[&[TreeFile<'_>]], first_mark: usize, from: Option<usize>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (offset, files) in commits.iter().enumerate() {
+        let mark = first_mark + offset;
+        let message = format!("commit {mark}\n");
+        out.extend_from_slice(
+            format!(
+                "commit {reference}\nmark :{mark}\nauthor Fixture <fixture@example.invalid> 1767225600 +0000\n\
+                 committer Fixture <fixture@example.invalid> 1767225600 +0000\ndata {}\n{message}",
+                message.len()
+            )
+            .as_bytes(),
+        );
+        if offset == 0
+            && let Some(from) = from
+        {
+            out.extend_from_slice(format!("from :{from}\n").as_bytes());
+        }
+        out.extend_from_slice(b"deleteall\n");
+        for (mode, path, content) in *files {
+            if *mode == "160000" {
+                let id = std::str::from_utf8(content).unwrap();
+                out.extend_from_slice(format!("M 160000 {id} {}\n", quote(path)).as_bytes());
+            } else {
+                out.extend_from_slice(format!("M {mode} inline {}\ndata {}\n", quote(path), content.len()).as_bytes());
+                out.extend_from_slice(content);
+                out.push(b'\n');
+            }
+        }
+        out.push(b'\n');
+    }
+    out
+}
+
+fn analyze_at(start: &Path, comparison: Comparison) -> Report {
+    let report = change_detection::analyze(&AnalysisRequest::new(start, comparison));
+    assert_schema_valid(&report);
+    report
+}
+
+fn analyze(repo: &Repo, comparison: Comparison) -> Report {
+    let report = repo.analyze(comparison);
+    assert_schema_valid(&report);
+    report
+}
+
+fn analyze_hooked(repo: &Repo, comparison: Comparison, hooks: &CaptureHooks) -> Report {
+    let report = analyze_with_hooks(&AnalysisRequest::new(&repo.root, comparison), hooks);
+    assert_schema_valid(&report);
+    report
+}
+
+fn commits(base: &str, head: &str) -> Comparison {
+    Comparison::Commits {
+        base: base.into(),
+        head: head.into(),
+    }
+}
+
+fn rows_at<'a>(report: &'a Report, path: &[u8]) -> Vec<&'a FileChange> {
+    let path = GitPath::new(path.to_vec());
+    report
+        .files
+        .iter()
+        .filter(|row| row.old_path.as_ref() == Some(&path) || row.new_path.as_ref() == Some(&path))
+        .collect()
+}
+
+fn row<'a>(report: &'a Report, path: &[u8]) -> &'a FileChange {
+    let rows = rows_at(report, path);
+    assert_eq!(rows.len(), 1, "{}: expected one row in {:#?}", String::from_utf8_lossy(path), report.files);
+    rows[0]
+}
+
+/// `(kind, content_changed, mode_changed, type_changed)` of one row.
+fn flags(row: &FileChange) -> (FileKind, bool, bool, bool) {
+    (row.kind, row.content_changed, row.mode_changed, row.type_changed)
+}
+
+fn codes(report: &Report) -> Vec<DiagnosticCode> {
+    report.diagnostics.iter().map(|diagnostic| diagnostic.code).collect()
+}
+
+/// `(code, side, path)` of every diagnostic.
+fn located(report: &Report) -> Vec<(DiagnosticCode, Option<SideOrBoth>, Option<GitPath>)> {
+    report
+        .diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.code, diagnostic.side, diagnostic.path.clone()))
+        .collect()
+}
+
+fn blob(content: &[u8]) -> Entry {
+    Entry::Blob {
+        executable: false,
+        digest: Digest::of_bytes(content),
+    }
+}
+
+fn executable(content: &[u8]) -> Entry {
+    Entry::Blob {
+        executable: true,
+        digest: Digest::of_bytes(content),
+    }
+}
+
+fn symlink(target: &[u8]) -> Entry {
+    Entry::Symlink {
+        digest: Digest::of_bytes(target),
+    }
+}
+
+fn gitlink(commit: &str) -> Entry {
+    Entry::Gitlink {
+        commit: GitOid(commit.into()),
+    }
+}
+
+fn assert_failed(report: &Report) {
+    assert_eq!(report.outcome, Outcome::Failed, "{report:#?}");
+    assert!(report.files.is_empty(), "a failed comparison lists no rows");
+    assert!(report.comparison.comparison_id.is_none());
+}
+
+fn assert_partial(report: &Report) {
+    assert_eq!(report.outcome, Outcome::Partial, "{report:#?}");
+    let head = report.comparison.head.as_ref().unwrap();
+    assert!(!head.complete && head.inventory_id.is_none());
+    assert!(report.comparison.comparison_id.is_none());
+}
+
+fn assert_completed(report: &Report) {
+    assert_eq!(report.outcome, Outcome::Completed, "{:#?}", report.diagnostics);
+    assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
+    assert!(report.comparison.comparison_id.is_some());
+}
+
+fn json_bytes(report: &Report) -> Vec<u8> {
+    serde_json::to_vec(report).expect("report serializes")
+}
+
+/// The loose-object file of `id` under `git_dir`, made writable so it can
+/// be removed or overwritten (Git writes loose objects read-only).
+fn loose_object(git_dir: &Path, id: &str) -> PathBuf {
+    let path = git_dir.join("objects").join(&id[..2]).join(&id[2..]);
+    let mut permissions = std::fs::metadata(&path).expect("loose object exists").permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&path, permissions).unwrap();
+    path
+}
+
+/// Loose objects: a commit with `keep.txt`, then one adding `doomed.txt`.
+/// Returns `(base commit, head commit, doomed blob id, head tree id)`.
+fn loose_history(repo: &Repo) -> (String, String, String, String) {
+    let root = &repo.root;
+    let keep = git_ok(repo, root, &["hash-object", "-w", "--stdin"], Some(b"keep\n"));
+    let doomed = git_ok(repo, root, &["hash-object", "-w", "--stdin"], Some(b"doomed\n"));
+    let base_tree = git_ok(repo, root, &["mktree"], Some(format!("100644 blob {keep}\tkeep.txt\n").as_bytes()));
+    let head_tree = git_ok(
+        repo,
+        root,
+        &["mktree"],
+        Some(format!("100644 blob {doomed}\tdoomed.txt\n100644 blob {keep}\tkeep.txt\n").as_bytes()),
+    );
+    let base = git_ok(repo, root, &["commit-tree", &base_tree, "-m", "base"], None);
+    let head = git_ok(repo, root, &["commit-tree", &head_tree, "-p", &base, "-m", "head"], None);
+    (base, head, doomed, head_tree)
+}
+
+/// Every file, link, and directory below `root` (the `.git` directory
+/// included) with its bytes or link target.
+fn tree_snapshot(root: &Path) -> BTreeMap<PathBuf, (char, Vec<u8>)> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let relative = path.strip_prefix(root).unwrap().to_path_buf();
+            let metadata = std::fs::symlink_metadata(&path).unwrap();
+            if metadata.is_symlink() {
+                let target = std::fs::read_link(&path).unwrap();
+                out.insert(relative, ('l', target.to_string_lossy().into_owned().into_bytes()));
+            } else if metadata.is_dir() {
+                out.insert(relative, ('d', Vec::new()));
+                stack.push(path);
+            } else {
+                out.insert(relative, ('f', std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Committed objects, identical on every host
+
+/// One fixed history whose objects, and therefore whose identities, are
+/// the same on every host.
+fn exact_fixture(repo: &Repo) {
+    import(
+        repo,
+        &[
+            &[
+                ("100644", b"notes.txt", b"one\r\ntwo\n"),
+                ("100644", b"run.sh", b"#!/bin/sh\n"),
+                ("120000", b"link", b"../outside/target"),
+                ("160000", b"vendor/dep", POINTER_A.as_bytes()),
+            ],
+            &[
+                ("100644", b"notes.txt", b"one\r\ntwo, edited\n"),
+                ("100755", b"run.sh", b"#!/bin/sh\n"),
+                ("120000", b"link", b"../outside/elsewhere"),
+                ("160000", b"vendor/dep", POINTER_B.as_bytes()),
+            ],
+        ],
+    );
+}
+
+#[test]
+fn capture_exact_committed_fixture_has_host_independent_identities() {
+    let repo = Repo::new();
+    exact_fixture(&repo);
+
+    let report = analyze(&repo, commits("main~1", "main"));
+
+    assert_completed(&report);
+    let base = report.comparison.base.as_ref().unwrap();
+    let head = report.comparison.head.as_ref().unwrap();
+    assert_eq!(
+        (base.kind, base.revision.as_deref(), base.commit.as_ref().map(|id| id.0.as_str())),
+        (SideKind::Commit, Some("main~1"), Some("59a4442c2203503b797926880b9eea650c5daf5b"))
+    );
+    assert_eq!(base.tree.as_ref().map(|id| id.0.as_str()), Some("2b286d048f8323a9671abecbd89434f913fb19fb"));
+    assert_eq!(head.commit.as_ref().map(|id| id.0.as_str()), Some("5db32f5357961b03fbe3dcd5e1006fe24ac4ea72"));
+    assert_eq!(head.tree.as_ref().map(|id| id.0.as_str()), Some("b48b983ba009bdbd0c31aef8faa7b32e231d79de"));
+    // `docs/report.md`, "Identity generation 1": a commit side digests its
+    // commit and tree ids only.
+    for side in [base, head] {
+        let expected = Digest::of_json(&serde_json::json!({
+            "generation": 1,
+            "kind": "commit",
+            "commit": side.commit.as_ref().unwrap().0,
+            "tree": side.tree.as_ref().unwrap().0,
+        }));
+        assert_eq!(side.inventory_id.as_ref(), Some(&expected));
+    }
+    assert_eq!(base.inventory_id.as_ref().map(|id| id.0.as_str()), Some("97558ae9f028cbe0ff8b6a3c3018f41dddbdfd1e6ddfb1e5295f2928c2ab1ca6"));
+    assert_eq!(head.inventory_id.as_ref().map(|id| id.0.as_str()), Some("291dfa173081b77f5f4745cc7581edd9030aeea94ba510f4c2c55d1d9f58d571"));
+
+    // Raw bytes, never end-of-line converted.
+    assert_eq!(row(&report, b"notes.txt").new_entry, Some(blob(b"one\r\ntwo, edited\n")));
+    assert_eq!(row(&report, b"run.sh").new_entry, Some(executable(b"#!/bin/sh\n")));
+    assert_eq!(row(&report, b"link").new_entry, Some(symlink(b"../outside/elsewhere")));
+    assert_eq!(row(&report, b"vendor/dep").new_entry, Some(gitlink(POINTER_B)));
+
+    let again = analyze(&repo, commits("main~1", "main"));
+    assert_eq!(json_bytes(&again), json_bytes(&report), "a commits report is byte-for-byte reproducible");
+}
+
+#[test]
+fn capture_commits_reports_byte_and_windows_reserved_names() {
+    let repo = Repo::new();
+    // Git for Windows' fast-import rejects `a:b` even with
+    // `core.protectNTFS=false`, so these trees are written as raw objects.
+    let base = literal_commit(
+        &repo,
+        &[
+            (b"caf\x80.txt", b"old\n"),
+            (b"aux.txt", b"device name\n"),
+            (b"a:b", b"colon\n"),
+            (b"trailing.", b"dot\n"),
+        ],
+        None,
+    );
+    let head = literal_commit(
+        &repo,
+        &[
+            (b"caf\x80.txt", b"new\n"),
+            (b"aux.txt", b"device name, edited\n"),
+            (b"trailing.", b"dot\n"),
+            (b"con/inner.txt", b"reserved directory\n"),
+        ],
+        Some(&base),
+    );
+    git_ok(&repo, &repo.root, &["update-ref", "refs/heads/main", &head], None);
+
+    let report = analyze(&repo, commits("main~1", "main"));
+
+    assert_completed(&report);
+    assert_eq!(flags(row(&report, b"caf\x80.txt")), (FileKind::Modified, true, false, false));
+    assert_eq!(row(&report, b"aux.txt").kind, FileKind::Modified);
+    assert_eq!(row(&report, b"a:b").kind, FileKind::Deleted);
+    assert_eq!(row(&report, b"con/inner.txt").kind, FileKind::Added);
+    assert!(rows_at(&report, b"trailing.").is_empty(), "an unchanged unmaterializable leaf has no row");
+    assert_eq!(report.files.len(), 4);
+    let json = serde_json::to_value(&report).unwrap();
+    let byte_row = json["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["new_path"].get("hex").is_some())
+        .expect("a non-UTF-8 path is spelled in hex");
+    assert_eq!(byte_row["new_path"], serde_json::json!({"hex": "636166802e747874"}));
+}
+
+#[test]
+fn capture_commits_treats_symlinks_and_gitlinks_as_entry_data() {
+    let repo = Repo::new();
+    import(
+        &repo,
+        &[
+            &[
+                ("120000", b"link", b"/nonexistent/old"),
+                ("160000", b"sub", POINTER_A.as_bytes()),
+                ("160000", b"vendor/a", POINTER_A.as_bytes()),
+            ],
+            &[
+                ("120000", b"link", b"/nonexistent/new"),
+                ("160000", b"sub", POINTER_B.as_bytes()),
+                ("160000", b"vendor/b", POINTER_A.as_bytes()),
+            ],
+        ],
+    );
+
+    let report = analyze(&repo, commits("main~1", "main"));
+
+    assert_completed(&report);
+    let link = row(&report, b"link");
+    assert_eq!(flags(link), (FileKind::Modified, true, false, false));
+    assert_eq!(
+        (link.old_entry.clone(), link.new_entry.clone()),
+        (Some(symlink(b"/nonexistent/old")), Some(symlink(b"/nonexistent/new")))
+    );
+    let sub = row(&report, b"sub");
+    assert_eq!(flags(sub), (FileKind::Modified, true, false, false));
+    assert_eq!(sub.new_entry, Some(gitlink(POINTER_B)));
+    let moved = row(&report, b"vendor/b");
+    assert_eq!((moved.kind, moved.rename_evidence), (FileKind::Renamed, Some(RenameEvidence::IdenticalPointer)));
+    assert_eq!(moved.old_path, Some(GitPath::from("vendor/a")));
+}
+
+#[test]
+fn capture_commits_pairs_a_move_with_unique_identical_content() {
+    let repo = Repo::new();
+    import(
+        &repo,
+        &[
+            &[("100644", b"old/name.txt", b"unique moved content\n"), ("100644", b"stay.txt", b"x\n")],
+            &[("100644", b"new/name.txt", b"unique moved content\n"), ("100644", b"stay.txt", b"x\n")],
+        ],
+    );
+
+    let report = analyze(&repo, commits("main~1", "main"));
+
+    assert_completed(&report);
+    assert_eq!(report.files.len(), 1, "{:#?}", report.files);
+    let moved = &report.files[0];
+    assert_eq!(flags(moved), (FileKind::Renamed, false, false, false));
+    assert_eq!(moved.rename_evidence, Some(RenameEvidence::IdenticalContent));
+    assert_eq!(
+        (moved.old_path.clone(), moved.new_path.clone()),
+        (Some(GitPath::from("old/name.txt")), Some(GitPath::from("new/name.txt")))
+    );
+}
+
+#[test]
+fn capture_commits_keeps_an_ambiguous_move_as_removals_and_additions() {
+    let repo = Repo::new();
+    import(
+        &repo,
+        &[
+            &[("100644", b"one.txt", b"same\n"), ("100644", b"two.txt", b"same\n")],
+            &[("100644", b"three.txt", b"same\n")],
+        ],
+    );
+
+    let report = analyze(&repo, commits("main~1", "main"));
+
+    assert_completed(&report);
+    assert_eq!(row(&report, b"one.txt").kind, FileKind::Deleted);
+    assert_eq!(row(&report, b"two.txt").kind, FileKind::Deleted);
+    let added = row(&report, b"three.txt");
+    assert_eq!((added.kind, added.old_path.as_ref(), added.rename_evidence), (FileKind::Added, None, None));
+}
+
+#[test]
+fn capture_commits_reports_a_chmod_only_change() {
+    let repo = Repo::new();
+    import(
+        &repo,
+        &[&[("100644", b"tool", b"#!/bin/sh\n")], &[("100755", b"tool", b"#!/bin/sh\n")]],
+    );
+
+    let report = analyze(&repo, commits("main~1", "main"));
+
+    assert_completed(&report);
+    let tool = row(&report, b"tool");
+    assert_eq!(flags(tool), (FileKind::Modified, false, true, false));
+    assert_eq!(
+        (tool.old_entry.clone(), tool.new_entry.clone()),
+        (Some(blob(b"#!/bin/sh\n")), Some(executable(b"#!/bin/sh\n")))
+    );
+}
+
+#[test]
+fn capture_commits_reports_type_replacements() {
+    let repo = Repo::new();
+    import(
+        &repo,
+        &[
+            &[("100644", b"to-link", b"target"), ("100644", b"to-gitlink", b"file\n"), ("100644", b"to-dir", b"file\n")],
+            &[
+                ("120000", b"to-link", b"target"),
+                ("160000", b"to-gitlink", POINTER_A.as_bytes()),
+                ("100644", b"to-dir/inner.txt", b"inner\n"),
+            ],
+        ],
+    );
+
+    let report = analyze(&repo, commits("main~1", "main"));
+
+    assert_completed(&report);
+    let link = row(&report, b"to-link");
+    // Same bytes, different entry type: not a content change.
+    assert_eq!(flags(link), (FileKind::TypeChanged, false, true, true));
+    assert_eq!(link.new_entry, Some(symlink(b"target")));
+    let pointer = row(&report, b"to-gitlink");
+    assert_eq!((pointer.kind, pointer.type_changed), (FileKind::TypeChanged, true));
+    assert_eq!(pointer.new_entry, Some(gitlink(POINTER_A)));
+    // A file replaced by a directory is the old leaf's deletion plus the new
+    // leaves' additions.
+    assert_eq!(row(&report, b"to-dir").kind, FileKind::Deleted);
+    assert_eq!(row(&report, b"to-dir/inner.txt").kind, FileKind::Added);
+}
+
+#[test]
+fn capture_commits_compares_diverged_commits_directly() {
+    let repo = Repo::new();
+    let mut stream = commit_stream("refs/heads/main", &[&[("100644", b"shared.txt", b"ancestor\n")]], 1, None);
+    stream.extend(commit_stream(
+        "refs/heads/main",
+        &[&[("100644", b"shared.txt", b"ancestor\n"), ("100644", b"main-only.txt", b"main\n")]],
+        2,
+        None,
+    ));
+    stream.extend(commit_stream(
+        "refs/heads/topic",
+        &[&[("100644", b"shared.txt", b"topic edit\n"), ("100644", b"topic-only.txt", b"topic\n")]],
+        3,
+        Some(1),
+    ));
+    fast_import(&repo, &repo.root, &stream);
+
+    let report = analyze(&repo, commits("main", "topic"));
+
+    assert_completed(&report);
+    // Tree to tree: `main`'s own addition is visible as a deletion, which a
+    // merge-base comparison would hide.
+    let mut rows: Vec<(&str, FileKind)> = report
+        .files
+        .iter()
+        .map(|row| (row.any_path().and_then(GitPath::as_utf8).unwrap(), row.kind))
+        .collect();
+    rows.sort();
+    assert_eq!(
+        rows,
+        [
+            ("main-only.txt", FileKind::Deleted),
+            ("shared.txt", FileKind::Modified),
+            ("topic-only.txt", FileKind::Added),
+        ]
+    );
+    let head = report.comparison.head.as_ref().unwrap();
+    assert_eq!(head.commit.as_ref().map(|id| id.0.clone()), Some(repo.git(&["rev-parse", "topic"])));
+}
+
+#[test]
+fn capture_commits_json_is_identical_under_clean_and_dirty_local_state() {
+    let repo = Repo::new();
+    repo.write("a.txt", "a1\n");
+    repo.write("b.txt", "b1\n");
+    let base = repo.commit_all("base");
+    repo.write("a.txt", "a2\n");
+    let head = repo.commit_all("head");
+    let clean = analyze(&repo, commits(&base, &head));
+    assert_completed(&clean);
+
+    repo.write("a.txt", "unstaged edit\n");
+    repo.write("b.txt", "staged edit\n");
+    repo.git(&["add", "b.txt"]);
+    repo.write("ita.txt", "intent\n");
+    repo.git(&["add", "-N", "ita.txt"]);
+    repo.write("untracked.txt", "untracked\n");
+    let dirty = analyze(&repo, commits(&base, &head));
+
+    assert_eq!(
+        clean.comparison.repository, dirty.comparison.repository,
+        "the captured context is identical"
+    );
+    assert_eq!(String::from_utf8(json_bytes(&dirty)).unwrap(), String::from_utf8(json_bytes(&clean)).unwrap());
+}
+
+#[test]
+fn capture_commits_rejects_an_unknown_revision() {
+    let repo = Repo::new();
+    import(&repo, &[&[("100644", b"a.txt", b"a\n")]]);
+
+    let report = analyze(&repo, commits("main", "no-such-branch"));
+
+    assert_failed(&report);
+    assert_eq!(located(&report), [(DiagnosticCode::RevisionNotFound, Some(SideOrBoth::New), None)]);
+    let head = report.comparison.head.as_ref().unwrap();
+    assert_eq!((head.revision.as_deref(), head.complete, head.commit.as_ref()), (Some("no-such-branch"), false, None));
+    assert!(report.comparison.base.as_ref().unwrap().complete, "the resolvable side is still recorded");
+}
+
+#[test]
+fn capture_commits_rejects_a_malformed_revision() {
+    let repo = Repo::new();
+    import(&repo, &[&[("100644", b"a.txt", b"a\n")]]);
+
+    let report = analyze(&repo, commits("main..@{", "main"));
+
+    assert_failed(&report);
+    assert_eq!(located(&report), [(DiagnosticCode::RevisionNotFound, Some(SideOrBoth::Old), None)]);
+}
+
+#[test]
+fn capture_commits_rejects_tree_and_blob_revisions() {
+    let repo = Repo::new();
+    import(&repo, &[&[("100644", b"a.txt", b"a\n")]]);
+
+    let report = analyze(&repo, commits("main^{tree}", "main:a.txt"));
+
+    assert_failed(&report);
+    assert_eq!(
+        located(&report),
+        [
+            (DiagnosticCode::RevisionNotCommit, Some(SideOrBoth::Old), None),
+            (DiagnosticCode::RevisionNotCommit, Some(SideOrBoth::New), None),
+        ]
+    );
+}
+
+#[test]
+fn capture_commits_reports_a_missing_blob() {
+    let repo = Repo::new();
+    let (base, head, doomed, _) = loose_history(&repo);
+    std::fs::remove_file(loose_object(&repo.root.join(".git"), &doomed)).unwrap();
+
+    let report = analyze(&repo, commits(&base, &head));
+
+    assert_failed(&report);
+    assert_eq!(
+        located(&report),
+        [(DiagnosticCode::ObjectMissing, Some(SideOrBoth::New), Some(GitPath::from("doomed.txt")))]
+    );
+}
+
+#[test]
+fn capture_commits_reports_a_corrupt_blob() {
+    let repo = Repo::new();
+    let (base, head, doomed, _) = loose_history(&repo);
+    std::fs::write(loose_object(&repo.root.join(".git"), &doomed), b"not a zlib stream").unwrap();
+
+    let report = analyze(&repo, commits(&base, &head));
+
+    assert_failed(&report);
+    assert_eq!(
+        located(&report),
+        [(DiagnosticCode::ObjectUnreadable, Some(SideOrBoth::New), Some(GitPath::from("doomed.txt")))]
+    );
+}
+
+#[test]
+fn capture_local_modes_report_a_missing_head_tree() {
+    let repo = Repo::new();
+    let (_, head, _, head_tree) = loose_history(&repo);
+    repo.git(&["update-ref", "refs/heads/main", &head]);
+    std::fs::remove_file(loose_object(&repo.root.join(".git"), &head_tree)).unwrap();
+
+    for comparison in [Comparison::Staged, Comparison::Worktree] {
+        let report = analyze(&repo, comparison);
+        assert_failed(&report);
+        assert_eq!(located(&report), [(DiagnosticCode::ObjectMissing, Some(SideOrBoth::Old), None)]);
+    }
+}
+
+#[test]
+fn capture_staged_mode_reports_a_missing_index_blob() {
+    let repo = Repo::new();
+    repo.git(&["update-index", "--add", "--cacheinfo", &format!("100644,{POINTER_A},ghost.txt")]);
+
+    let report = analyze(&repo, Comparison::Staged);
+
+    assert_failed(&report);
+    assert_eq!(
+        located(&report),
+        [(DiagnosticCode::ObjectMissing, Some(SideOrBoth::New), Some(GitPath::from("ghost.txt")))]
+    );
+}
+
+#[test]
+fn capture_bare_repository_compares_commits_and_refuses_local_modes() {
+    let repo = Repo::new();
+    let bare = repo.root.parent().unwrap().join("bare.git");
+    git_ok(&repo, &repo.root, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()], None);
+    fast_import(
+        &repo,
+        &bare,
+        &commit_stream(
+            "refs/heads/main",
+            &[&[("100644", b"a.txt", b"one\n")], &[("100644", b"a.txt", b"two\n"), ("160000", b"sub", POINTER_A.as_bytes())]],
+            1,
+            None,
+        ),
+    );
+
+    let report = analyze_at(&bare, commits("main~1", "main"));
+    assert_completed(&report);
+    assert_eq!(row(&report, b"a.txt").kind, FileKind::Modified);
+    assert_eq!(row(&report, b"sub").new_entry, Some(gitlink(POINTER_A)));
+
+    for comparison in [Comparison::Staged, Comparison::Worktree] {
+        let report = analyze_at(&bare, comparison);
+        assert_failed(&report);
+        assert_eq!(located(&report), [(DiagnosticCode::WorktreeRequired, None, None)]);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Local modes: HEAD, the index, and final disk bytes
+
+#[test]
+fn capture_staged_mode_reads_the_index_not_disk() {
+    let repo = Repo::new();
+    repo.write("a.txt", "v1\n");
+    repo.commit_all("base");
+    repo.write("a.txt", "v2 staged\n");
+    repo.git(&["add", "a.txt"]);
+    repo.write("a.txt", "v3 on disk\n");
+    repo.write("untracked.txt", "untracked\n");
+
+    let report = analyze(&repo, Comparison::Staged);
+
+    assert_completed(&report);
+    assert_eq!(report.comparison.head.as_ref().unwrap().kind, SideKind::Index);
+    assert_eq!(report.files.len(), 1, "untracked and unstaged content is not read: {:#?}", report.files);
+    let a = row(&report, b"a.txt");
+    assert_eq!((a.kind, a.new_entry.clone()), (FileKind::Modified, Some(blob(b"v2 staged\n"))));
+    let staging = a.staging.as_ref().unwrap();
+    assert_eq!((staging.staged, staging.unstaged, staging.untracked), (true, false, false));
+}
+
+#[test]
+fn capture_worktree_mode_compares_final_disk_bytes_with_staging_facts() {
+    let repo = Repo::new();
+    repo.write("a.txt", "v1\n");
+    repo.commit_all("base");
+    repo.write("a.txt", "v2 staged\n");
+    repo.git(&["add", "a.txt"]);
+    repo.write("a.txt", "v3 on disk\n");
+    repo.write("untracked.txt", "untracked\n");
+
+    let report = analyze(&repo, Comparison::Worktree);
+
+    assert_completed(&report);
+    assert_eq!(report.comparison.head.as_ref().unwrap().kind, SideKind::Worktree);
+    let a = row(&report, b"a.txt");
+    assert_eq!((a.kind, a.new_entry.clone()), (FileKind::Modified, Some(blob(b"v3 on disk\n"))));
+    let staging = a.staging.as_ref().unwrap();
+    assert_eq!((staging.staged, staging.unstaged, staging.untracked), (true, true, false));
+    assert_eq!(staging.staged_entry, Some(blob(b"v2 staged\n")));
+    let untracked = row(&report, b"untracked.txt");
+    assert_eq!(untracked.kind, FileKind::Added);
+    assert!(untracked.staging.as_ref().unwrap().untracked);
+}
+
+#[test]
+fn capture_worktree_mode_reports_a_restored_staged_edit_as_unchanged_on_disk() {
+    let repo = Repo::new();
+    repo.write("a.txt", "v1\n");
+    repo.commit_all("base");
+    repo.write("a.txt", "staged\n");
+    repo.git(&["add", "a.txt"]);
+    repo.write("a.txt", "v1\n");
+
+    let report = analyze(&repo, Comparison::Worktree);
+
+    assert_completed(&report);
+    let a = row(&report, b"a.txt");
+    assert_eq!(flags(a), (FileKind::UnchangedOnDisk, false, false, false));
+    assert_eq!((a.old_entry.clone(), a.new_entry.clone()), (Some(blob(b"v1\n")), Some(blob(b"v1\n"))));
+    let staging = a.staging.as_ref().unwrap();
+    assert_eq!((staging.staged, staging.unstaged), (true, true));
+    assert_eq!(staging.staged_entry, Some(blob(b"staged\n")));
+    assert!(report.declarations.is_empty() && report.config_changes.is_empty());
+}
+
+#[test]
+fn capture_worktree_mode_reports_a_restored_staged_addition_as_unchanged_on_disk() {
+    let repo = Repo::new();
+    repo.write("keep.txt", "keep\n");
+    repo.commit_all("base");
+    repo.write("added.txt", "staged addition\n");
+    repo.git(&["add", "added.txt"]);
+    std::fs::remove_file(repo.root.join("added.txt")).unwrap();
+
+    let report = analyze(&repo, Comparison::Worktree);
+
+    assert_completed(&report);
+    let added = row(&report, b"added.txt");
+    assert_eq!(added.kind, FileKind::UnchangedOnDisk);
+    assert_eq!((added.old_entry.as_ref(), added.new_entry.as_ref()), (None, None));
+    assert_eq!(added.staging.as_ref().unwrap().staged_entry, Some(blob(b"staged addition\n")));
+
+    let staged = analyze(&repo, Comparison::Staged);
+    assert_eq!(row(&staged, b"added.txt").kind, FileKind::Added, "the index still holds the addition");
+}
+
+#[test]
+fn capture_intent_to_add_is_unstaged_on_disk_and_absent_from_the_index_side() {
+    let repo = Repo::new();
+    repo.write("keep.txt", "keep\n");
+    repo.commit_all("base");
+    repo.write("ita.txt", "intent\n");
+    repo.git(&["add", "-N", "ita.txt"]);
+
+    let worktree = analyze(&repo, Comparison::Worktree);
+    let staged = analyze(&repo, Comparison::Staged);
+
+    assert_completed(&worktree);
+    let intent = row(&worktree, b"ita.txt");
+    assert_eq!((intent.kind, intent.new_entry.clone()), (FileKind::Added, Some(blob(b"intent\n"))));
+    let staging = intent.staging.as_ref().unwrap();
+    assert_eq!(
+        (staging.intent_to_add, staging.staged, staging.unstaged, staging.untracked),
+        (Some(true), false, true, false)
+    );
+    assert_completed(&staged);
+    assert!(staged.files.is_empty(), "intent-to-add stages nothing: {:#?}", staged.files);
+}
+
+#[test]
+fn capture_unborn_head_uses_an_empty_base_in_local_modes() {
+    let repo = Repo::new();
+    repo.write("first.txt", "first\n");
+    repo.git(&["add", "first.txt"]);
+
+    for comparison in [Comparison::Staged, Comparison::Worktree] {
+        let report = analyze(&repo, comparison);
+        assert_completed(&report);
+        let base = report.comparison.base.as_ref().unwrap();
+        assert_eq!((base.kind, base.commit.as_ref(), base.complete), (SideKind::Empty, None, true));
+        assert_eq!(
+            base.inventory_id,
+            Some(Digest::of_json(&serde_json::json!({"generation": 1, "kind": "empty"})))
+        );
+        assert_eq!(report.comparison.head.as_ref().unwrap().index_head, None);
+        assert_eq!(row(&report, b"first.txt").kind, FileKind::Added);
+    }
+
+    // Explicit revisions must resolve, even in an unborn repository.
+    let report = analyze(&repo, commits("HEAD", "HEAD"));
+    assert_failed(&report);
+    assert_eq!(codes(&report), [DiagnosticCode::RevisionNotFound, DiagnosticCode::RevisionNotFound]);
+}
+
+#[test]
+fn capture_sparse_index_matches_the_full_index_and_invents_no_deletions() {
+    let repo = Repo::new();
+    import_checked_out(&repo, &[&[("100644", b"in/a.txt", b"a\n"), ("100644", b"out/b.txt", b"b\n")]]);
+    let full_staged = analyze(&repo, Comparison::Staged);
+    let full_worktree = analyze(&repo, Comparison::Worktree);
+
+    repo.git(&["sparse-checkout", "set", "--cone", "--sparse-index", "in"]);
+    assert!(!repo.root.join("out").exists(), "the sparse directory is not materialized");
+    assert!(
+        repo.git(&["ls-files", "--sparse"]).lines().any(|line| line == "out/"),
+        "the index holds a sparse directory entry"
+    );
+    let sparse_staged = analyze(&repo, Comparison::Staged);
+    let sparse_worktree = analyze(&repo, Comparison::Worktree);
+
+    for (full, sparse) in [(&full_staged, &sparse_staged), (&full_worktree, &sparse_worktree)] {
+        assert_completed(sparse);
+        assert!(sparse.files.is_empty(), "{:#?}", sparse.files);
+        assert_eq!(
+            sparse.comparison.head.as_ref().unwrap().inventory_id,
+            full.comparison.head.as_ref().unwrap().inventory_id,
+            "a sparse directory expands to the same leaves"
+        );
+        assert_eq!(sparse.comparison.comparison_id, full.comparison.comparison_id);
+    }
+}
+
+#[test]
+fn capture_conflicted_index_fails_both_local_modes() {
+    let repo = Repo::new();
+    let mut stream = commit_stream("refs/heads/main", &[&[("100644", b"f.txt", b"base\n")]], 1, None);
+    stream.extend(commit_stream("refs/heads/main", &[&[("100644", b"f.txt", b"ours\n")]], 2, None));
+    stream.extend(commit_stream("refs/heads/other", &[&[("100644", b"f.txt", b"theirs\n")]], 3, Some(1)));
+    fast_import(&repo, &repo.root, &stream);
+    repo.git(&["reset", "-q", "--hard"]);
+    assert!(!git_raw(&repo, &repo.root, &["merge", "-q", "other"], None).status.success(), "the merge conflicts");
+
+    for comparison in [Comparison::Staged, Comparison::Worktree] {
+        let report = analyze(&repo, comparison);
+        assert_failed(&report);
+        assert_eq!(located(&report), [(DiagnosticCode::IndexConflicted, Some(SideOrBoth::New), None)]);
+    }
+}
+
+#[test]
+fn capture_corrupt_index_fails_both_local_modes() {
+    let repo = Repo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("base");
+    std::fs::write(repo.root.join(".git/index"), b"DIRC garbage that is not an index").unwrap();
+
+    for comparison in [Comparison::Staged, Comparison::Worktree] {
+        let report = analyze(&repo, comparison);
+        assert_failed(&report);
+        assert_eq!(located(&report), [(DiagnosticCode::IndexUnreadable, Some(SideOrBoth::New), None)]);
+    }
+}
+
+#[test]
+fn capture_worktree_mode_pairs_a_moved_file_with_unique_content() {
+    let repo = Repo::new();
+    repo.write("old.txt", "unique moved content\n");
+    repo.write("dup-a.txt", "dup\n");
+    repo.commit_all("base");
+    std::fs::rename(repo.root.join("old.txt"), repo.root.join("new.txt")).unwrap();
+    // A second identical copy makes this addition ambiguous.
+    repo.write("dup-b.txt", "dup\n");
+    std::fs::remove_file(repo.root.join("dup-a.txt")).unwrap();
+    repo.write("dup-c.txt", "dup\n");
+
+    let report = analyze(&repo, Comparison::Worktree);
+
+    assert_completed(&report);
+    let moved = row(&report, b"new.txt");
+    assert_eq!((moved.kind, moved.rename_evidence), (FileKind::Renamed, Some(RenameEvidence::IdenticalContent)));
+    assert_eq!(moved.old_path, Some(GitPath::from("old.txt")));
+    let moved_staging = moved.staging.as_ref().unwrap();
+    assert!(moved_staging.unstaged || moved_staging.untracked);
+    assert_eq!(row(&report, b"dup-a.txt").kind, FileKind::Deleted);
+    assert_eq!(row(&report, b"dup-b.txt").kind, FileKind::Added);
+    assert_eq!(row(&report, b"dup-c.txt").kind, FileKind::Added);
+}
+
+#[test]
+fn capture_worktree_mode_excludes_ignored_paths() {
+    let repo = Repo::new();
+    repo.write(".gitignore", "*.log\nbuild/\n");
+    repo.commit_all("base");
+    repo.write("debug.log", "ignored\n");
+    repo.write("build/out.txt", "ignored directory\n");
+    repo.write("kept.txt", "kept\n");
+
+    let report = analyze(&repo, Comparison::Worktree);
+
+    assert_completed(&report);
+    let paths: Vec<&GitPath> = report.files.iter().filter_map(FileChange::any_path).collect();
+    assert_eq!(paths, [&GitPath::from("kept.txt")]);
+}
+
+#[test]
+fn capture_worktree_mode_excludes_nested_repositories() {
+    let repo = Repo::new();
+    repo.write("keep.txt", "keep\n");
+    repo.commit_all("base");
+    repo.write("nested/inner.txt", "inner\n");
+    git_ok(&repo, &repo.root.join("nested"), &["init", "-q"], None);
+    repo.write("plain/new.txt", "plain\n");
+
+    let report = analyze(&repo, Comparison::Worktree);
+
+    assert_completed(&report);
+    let paths: Vec<&GitPath> = report.files.iter().filter_map(FileChange::any_path).collect();
+    assert_eq!(paths, [&GitPath::from("plain/new.txt")], "an independent nested repository is not scanned");
+}
+
+/// A leaf whose name the host cannot create, present only in the index.
+#[test]
+fn capture_local_modes_with_an_unmaterializable_index_path() {
+    let repo = Repo::new();
+    repo.write("keep.txt", "keep\n");
+    repo.commit_all("base");
+    let id = git_ok(&repo, &repo.root, &["hash-object", "-w", "--stdin"], Some(b"device\n"));
+    git_ok(&repo, &repo.root, &["update-index", "--add", "--cacheinfo", &format!("100644,{id},aux.txt")], None);
+
+    let staged = analyze(&repo, Comparison::Staged);
+    assert_completed(&staged);
+    assert_eq!(row(&staged, b"aux.txt").new_entry, Some(blob(b"device\n")), "the index side needs no materialization");
+
+    let worktree = analyze(&repo, Comparison::Worktree);
+    #[cfg(windows)]
+    {
+        assert_partial(&worktree);
+        assert_eq!(
+            located(&worktree),
+            [(DiagnosticCode::PathNotMaterializable, Some(SideOrBoth::New), Some(GitPath::from("aux.txt")))]
+        );
+        assert!(rows_at(&worktree, b"aux.txt").is_empty());
+    }
+    #[cfg(not(windows))]
+    {
+        // An ordinary name here: the staged addition is simply absent on disk.
+        assert_completed(&worktree);
+        let aux = row(&worktree, b"aux.txt");
+        assert_eq!((aux.kind, aux.new_entry.as_ref()), (FileKind::UnchangedOnDisk, None));
+        assert_eq!(aux.staging.as_ref().unwrap().staged_entry, Some(blob(b"device\n")));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Live symbolic links and executable bits
+
+#[test]
+fn capture_worktree_mode_records_a_live_symlink_without_following_it() {
+    let repo = Repo::new();
+    repo.write("target.txt", "destination v1\n");
+    repo.commit_all("base");
+    let link = repo.root.join("link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("target.txt", &link).unwrap();
+    #[cfg(windows)]
+    if let Err(error) = std::os::windows::fs::symlink_file("target.txt", &link) {
+        // Without the symlink privilege the host cannot create a link at
+        // all (ERROR_PRIVILEGE_NOT_HELD); the committed-link tests cover the
+        // entry data on this host.
+        assert_eq!(error.raw_os_error(), Some(1314), "{error}");
+        return;
+    }
+    // The destination changes too; only the link text is captured.
+    repo.write("target.txt", "destination v2\n");
+
+    let report = analyze(&repo, Comparison::Worktree);
+
+    assert_completed(&report);
+    let row = row(&report, b"link");
+    assert_eq!((row.kind, row.new_entry.clone()), (FileKind::Added, Some(symlink(b"target.txt"))));
+    assert!(row.staging.as_ref().unwrap().untracked);
+    assert_eq!(rows_at(&report, b"target.txt")[0].new_entry, Some(blob(b"destination v2\n")));
+}
+
+/// With `core.symlinks=false` Git checks a committed link out as a plain
+/// file holding the link text, on every host.
+#[test]
+fn capture_worktree_mode_reads_link_text_when_core_symlinks_is_false() {
+    let repo = Repo::new();
+    import(&repo, &[&[("120000", b"link", b"target-one"), ("100644", b"keep.txt", b"keep\n")]]);
+    let config = repo.root.join(".git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("[core]\n\tsymlinks = false\n");
+    std::fs::write(&config, text).unwrap();
+    repo.git(&["reset", "-q", "--hard"]);
+    assert!(std::fs::symlink_metadata(repo.root.join("link")).unwrap().is_file());
+
+    let clean = analyze(&repo, Comparison::Worktree);
+    assert_completed(&clean);
+    assert!(clean.files.is_empty(), "the link text matches the committed link: {:#?}", clean.files);
+
+    repo.write("link", "target-two");
+    let edited = analyze(&repo, Comparison::Worktree);
+    assert_completed(&edited);
+    let link = row(&edited, b"link");
+    assert_eq!(flags(link), (FileKind::Modified, true, false, false));
+    assert_eq!(link.new_entry, Some(symlink(b"target-two")));
+}
+
+#[cfg(unix)]
+#[test]
+fn capture_worktree_mode_records_a_live_chmod() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let repo = Repo::new();
+    repo.write("tool", "#!/bin/sh\n");
+    repo.commit_all("base");
+    std::fs::set_permissions(repo.root.join("tool"), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let report = analyze(&repo, Comparison::Worktree);
+
+    assert_completed(&report);
+    let tool = row(&report, b"tool");
+    assert_eq!(flags(tool), (FileKind::Modified, false, true, false));
+    assert_eq!(tool.new_entry, Some(executable(b"#!/bin/sh\n")));
+    assert!(tool.staging.as_ref().unwrap().unstaged);
+}
+
+/// A staged `--chmod=+x` is a mode-only change in the index on every host;
+/// whether the final disk entry carries it depends on whether the host
+/// tracks the executable bit.
+#[test]
+fn capture_staged_chmod_is_mode_only_and_disk_follows_the_host() {
+    let repo = Repo::new();
+    repo.write("tool", "#!/bin/sh\n");
+    repo.commit_all("base");
+    repo.git(&["update-index", "--chmod=+x", "tool"]);
+
+    let staged = analyze(&repo, Comparison::Staged);
+    assert_completed(&staged);
+    let tool = row(&staged, b"tool");
+    assert_eq!(flags(tool), (FileKind::Modified, false, true, false));
+    assert_eq!(tool.new_entry, Some(executable(b"#!/bin/sh\n")));
+
+    let worktree = analyze(&repo, Comparison::Worktree);
+    assert_completed(&worktree);
+    let tool = row(&worktree, b"tool");
+    let staging = tool.staging.as_ref().unwrap();
+    assert_eq!(staging.staged_entry, Some(executable(b"#!/bin/sh\n")));
+    #[cfg(unix)]
+    {
+        // `core.fileMode` is on and the file on disk is not executable, so
+        // the final entry equals HEAD.
+        assert_eq!(flags(tool), (FileKind::UnchangedOnDisk, false, false, false));
+        assert!(staging.staged && staging.unstaged);
+    }
+    #[cfg(windows)]
+    {
+        // The host has no executable bit (`core.fileMode=false`): the index
+        // mode stands for the disk entry.
+        assert_eq!(flags(tool), (FileKind::Modified, false, true, false));
+        assert_eq!(tool.new_entry, Some(executable(b"#!/bin/sh\n")));
+        assert!(staging.staged && !staging.unstaged);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Capture is read-only
+
+#[test]
+fn capture_never_runs_hooks_or_filters_and_mutates_nothing() {
+    let repo = Repo::new();
+    import_checked_out(
+        &repo,
+        &[&[("100644", b".gitattributes", b"*.txt filter=marker\n"), ("100644", b"notes.txt", b"a\n")]],
+    );
+    repo.write("notes.txt", "a, edited\n");
+    repo.write("staged.txt", "staged\n");
+    repo.git(&["add", "staged.txt"]);
+    repo.write("untracked.txt", "untracked\n");
+
+    let marker = repo.root.parent().unwrap().join("marker");
+    let marker_spelling = marker.to_string_lossy().replace('\\', "/");
+    let script = format!("#!/bin/sh\necho ran >> '{marker_spelling}'\ncat\n");
+    let hooks = repo.root.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    for name in ["post-index-change", "reference-transaction", "post-checkout", "pre-commit", "fsmonitor-watchman"] {
+        let path = hooks.join(name);
+        std::fs::write(&path, &script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let config = repo.root.join(".git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    let command = format!("sh '{}'", hooks.join("pre-commit").to_string_lossy().replace('\\', "/"));
+    text.push_str(&format!(
+        "[filter \"marker\"]\n\tclean = {command}\n\tsmudge = {command}\n\trequired = true\n\
+         [core]\n\tfsmonitor = {command}\n"
+    ));
+    std::fs::write(&config, text).unwrap();
+    let before = tree_snapshot(&repo.root);
+
+    let worktree = analyze(&repo, Comparison::Worktree);
+    let staged = analyze(&repo, Comparison::Staged);
+    let committed = analyze(&repo, commits("HEAD", "HEAD"));
+
+    assert!(!marker.exists(), "capture ran a hook, filter, or fsmonitor command");
+    assert_eq!(tree_snapshot(&repo.root), before, "capture changed the worktree, index, refs, or objects");
+    assert_completed(&worktree);
+    assert_eq!(row(&worktree, b"notes.txt").new_entry, Some(blob(b"a, edited\n")), "raw, unfiltered bytes");
+    assert!(rows_at(&worktree, b"untracked.txt").len() == 1 && rows_at(&worktree, b"staged.txt").len() == 1);
+    assert_completed(&staged);
+    assert_eq!(staged.files.len(), 1);
+    assert_completed(&committed);
+    assert!(committed.files.is_empty());
+
+    #[cfg(unix)]
+    {
+        // Control: the configured filter is live when Git itself runs.
+        repo.git(&["add", "notes.txt"]);
+        assert!(marker.exists(), "the fixture filter runs through Git");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic mutation injection
+
+fn edited_pair() -> Repo {
+    let repo = Repo::new();
+    repo.write("a.txt", "one\n");
+    repo.write("b.txt", "two\n");
+    repo.commit_all("base");
+    repo.write("a.txt", "one, edited\n");
+    repo.write("b.txt", "two, edited\n");
+    repo
+}
+
+#[test]
+fn capture_a_leaf_changed_during_read_makes_the_report_partial() {
+    let repo = edited_pair();
+    let hooks = CaptureHooks {
+        after_read: Some(Arc::new(|root: &Path, path: &[u8]| {
+            if path == b"a.txt" {
+                std::fs::write(root.join("a.txt"), b"replaced while it was read, longer\n").unwrap();
+            }
+        })),
+        ..CaptureHooks::default()
+    };
+
+    let report = analyze_hooked(&repo, Comparison::Worktree, &hooks);
+
+    assert_partial(&report);
+    assert_eq!(
+        located(&report),
+        [(DiagnosticCode::CaptureChanged, Some(SideOrBoth::New), Some(GitPath::from("a.txt")))]
+    );
+    assert!(rows_at(&report, b"a.txt").is_empty(), "no row describes bytes that were not captured reliably");
+    assert_eq!(row(&report, b"b.txt").new_entry, Some(blob(b"two, edited\n")));
+}
+
+#[test]
+fn capture_a_leaf_removed_after_inventory_makes_the_report_partial() {
+    let repo = edited_pair();
+    let hooks = CaptureHooks {
+        after_inventory: Some(Arc::new(|root: &Path| std::fs::remove_file(root.join("a.txt")).unwrap())),
+        ..CaptureHooks::default()
+    };
+
+    let report = analyze_hooked(&repo, Comparison::Worktree, &hooks);
+
+    assert_partial(&report);
+    assert_eq!(
+        located(&report),
+        [(DiagnosticCode::CaptureChanged, Some(SideOrBoth::New), Some(GitPath::from("a.txt")))]
+    );
+    assert_eq!(row(&report, b"b.txt").kind, FileKind::Modified);
+}
+
+#[test]
+fn capture_a_failed_read_makes_the_report_partial() {
+    let repo = edited_pair();
+    let hooks = CaptureHooks {
+        fail_reads: vec![b"b.txt".to_vec()],
+        ..CaptureHooks::default()
+    };
+
+    let report = analyze_hooked(&repo, Comparison::Worktree, &hooks);
+
+    assert_partial(&report);
+    assert_eq!(
+        located(&report),
+        [(DiagnosticCode::CaptureFailed, Some(SideOrBoth::New), Some(GitPath::from("b.txt")))]
+    );
+    assert_eq!(row(&report, b"a.txt").kind, FileKind::Modified);
+    assert!(rows_at(&report, b"b.txt").is_empty());
+}
+
+#[test]
+fn capture_an_index_changed_after_inventory_is_a_pin_change() {
+    let repo = edited_pair();
+    let home = repo.home.clone();
+    let hooks = CaptureHooks {
+        after_inventory: Some(Arc::new(move |root: &Path| {
+            let status = Command::new("git")
+                .args(["add", "a.txt"])
+                .current_dir(root)
+                .env("HOME", &home)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", home.join(".gitconfig"))
+                .stdin(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        })),
+        ..CaptureHooks::default()
+    };
+
+    let report = analyze_hooked(&repo, Comparison::Worktree, &hooks);
+
+    assert_partial(&report);
+    assert_eq!(located(&report), [(DiagnosticCode::PinChanged, Some(SideOrBoth::New), None)]);
+    assert!(!row(&report, b"a.txt").staging.as_ref().unwrap().staged, "the pinned index, not the refreshed one");
+}
+
+#[test]
+fn capture_head_moved_after_inventory_is_a_pin_change() {
+    let repo = edited_pair();
+    let first = repo.git(&["rev-parse", "HEAD"]);
+    let second = git_ok(&repo, &repo.root, &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "moved"], None);
+    let home = repo.home.clone();
+    let hooks = CaptureHooks {
+        after_inventory: Some(Arc::new(move |root: &Path| {
+            let status = Command::new("git")
+                .args(["update-ref", "refs/heads/main", &second])
+                .current_dir(root)
+                .env("HOME", &home)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", home.join(".gitconfig"))
+                .stdin(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        })),
+        ..CaptureHooks::default()
+    };
+
+    let report = analyze_hooked(&repo, Comparison::Worktree, &hooks);
+
+    assert_eq!(report.outcome, Outcome::Partial);
+    assert_eq!(located(&report), [(DiagnosticCode::PinChanged, Some(SideOrBoth::Old), None)]);
+    let base = report.comparison.base.as_ref().unwrap();
+    assert_eq!(base.commit.as_ref().map(|id| id.0.as_str()), Some(first.as_str()), "the pinned HEAD");
+    assert!(report.comparison.comparison_id.is_none());
+}

@@ -2100,6 +2100,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "change-detection"
+version = "0.1.0"
+dependencies = [
+ "biscuit-file",
+ "biscuit-hash",
+ "biscuit-test-harness",
+ "cap-primitives",
+ "change-detection",
+ "gix",
+ "glob",
+ "jsonschema",
+ "serde",
+ "serde_json",
+ "similar",
+ "sniff",
+ "tempfile",
+ "test-toolkit",
+ "tree-hugger",
+]
+
+[[package]]
+name = "change-detection-cli"
+version = "0.1.0"
+dependencies = [
+ "biscuit-terminal",
+ "biscuit-test-harness",
+ "change-detection",
+ "clap 4.6.1",
+ "renderable",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "test-toolkit",
+]
+
+[[package]]
 name = "chromiumoxide"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,454 @@
+//! Declared versus effective dependency facts, resolved on one side.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::locator::sanitize;
+use super::manifest::{DepDecl, DepSpec, WorkspaceDecl};
+use super::paths::{join, manifest_in, utf8};
+use super::shape::{Doc, Got, field};
+use super::{Edition, ManifestRecord, PackageId, Shape};
+use crate::report::{
+    ChangedField, Conditional, DeclaredField, DependencyFacts, DependencyScope, DependencyTable, DiagnosticCode,
+    FeatureSelection, GitPath, InternalTarget, LimitCode, SourceClass, Span, Tristate,
+};
+use crate::side::Findings;
+
+/// The identity of one declaration across sides.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct DeclKey {
+    pub scope: DependencyScope,
+    pub manifest: GitPath,
+    pub table: DependencyTable,
+    pub target: Option<String>,
+    pub alias: String,
+}
+
+/// One declaration with its effective facts on this side.
+#[derive(Debug, Clone)]
+pub(super) struct Resolved {
+    pub key: DeclKey,
+    pub facts: DependencyFacts,
+    /// The full source spelling; compared across sides, never reported.
+    pub identity: String,
+    pub location: Option<Span>,
+    pub internal: Option<PackageId>,
+    /// Fields whose written value was rejected and is reported as its
+    /// default (`requirement` absent, `package` the alias). Compared across
+    /// sides so a rejected value never equals an absent one.
+    pub rejected: BTreeSet<ChangedField>,
+}
+
+impl Resolved {
+    pub(super) fn conditional(&self) -> Conditional {
+        Conditional {
+            target: self.key.target.clone(),
+            optional: match self.facts.optional {
+                Tristate::True => Some(true),
+                Tristate::False => Some(false),
+                Tristate::Unestablished => None,
+            },
+            table: Some(self.key.table),
+        }
+    }
+}
+
+/// The workspace a declaration inherits from.
+pub(super) struct Inheritance<'a> {
+    pub root: &'a ManifestRecord,
+    pub decl: &'a WorkspaceDecl,
+}
+
+struct Source {
+    class: SourceClass,
+    locator: Option<String>,
+    internal: Option<PackageId>,
+    identity: String,
+}
+
+impl Source {
+    fn unresolved(identity: impl Into<String>) -> Self {
+        Self {
+            class: SourceClass::Unresolved,
+            locator: None,
+            internal: None,
+            identity: identity.into(),
+        }
+    }
+}
+
+pub(super) struct Resolver<'a> {
+    pub doc: Doc<'a>,
+    pub record: &'a ManifestRecord,
+    pub manifests: &'a BTreeMap<Vec<u8>, ManifestRecord>,
+    pub inheritance: Option<Inheritance<'a>>,
+    pub edition: Edition,
+}
+
+impl Resolver<'_> {
+    pub(super) fn resolve(&self, decl: &DepDecl, findings: &mut Findings) -> Resolved {
+        let doc = self.doc;
+        let at = decl.at.as_ref();
+        let key = DeclKey {
+            scope: decl.scope,
+            manifest: GitPath::new(self.record.path.clone()),
+            table: decl.table,
+            target: decl.target.clone(),
+            alias: decl.alias.clone(),
+        };
+        let base_field = decl_field(decl);
+        if decl.underscore_table && self.edition == Edition::E2024 {
+            findings.diagnostic(doc.diagnostic(DiagnosticCode::InvalidField, &base_field, at));
+        }
+        let location = doc.span(at);
+        let Some(spec) = &decl.spec else {
+            return Resolved {
+                key,
+                facts: DependencyFacts {
+                    package: decl.alias.clone(),
+                    requirement: None,
+                    source_class: SourceClass::Unresolved,
+                    locator: None,
+                    internal_target: None,
+                    optional: Tristate::Unestablished,
+                    default_features: Tristate::Unestablished,
+                    features: FeatureSelection::Unestablished,
+                    workspace_inherited: false,
+                    declared_fields: Vec::new(),
+                },
+                identity: "invalid".to_owned(),
+                location,
+                internal: None,
+                rejected: BTreeSet::new(),
+            };
+        };
+        if decl.scope == DependencyScope::WorkspaceDefinition && spec.optional.is_present() {
+            findings.diagnostic(doc.diagnostic(DiagnosticCode::InvalidField, &field(&base_field, "optional"), at));
+        }
+        let declared_fields: Vec<DeclaredField> = spec.declared.iter().copied().collect();
+
+        match spec.workspace {
+            Got::Valid(true) => return self.inherited(decl, spec, key, location, declared_fields, findings),
+            Got::Valid(false) => {
+                findings.diagnostic(doc.diagnostic(DiagnosticCode::InvalidField, &field(&base_field, "workspace"), at));
+            }
+            Got::Invalid => {
+                findings.limit(doc.limit(LimitCode::UnresolvedInheritance, at));
+                return Resolved {
+                    facts: DependencyFacts {
+                        package: decl.alias.clone(),
+                        requirement: None,
+                        source_class: SourceClass::Unresolved,
+                        locator: None,
+                        internal_target: None,
+                        optional: optional(&spec.optional),
+                        default_features: Tristate::Unestablished,
+                        // Whether a workspace list joins this one is unknown.
+                        features: FeatureSelection::Unestablished,
+                        workspace_inherited: false,
+                        declared_fields,
+                    },
+                    key,
+                    identity: "inheritance-invalid".to_owned(),
+                    location,
+                    internal: None,
+                    rejected: BTreeSet::new(),
+                };
+            }
+            Got::Absent => {}
+        }
+
+        let package = expected_package(decl, spec);
+        let source = self.source(doc, &self.record.dir, spec, &package, decl, findings);
+        let default_features = match (&spec.default_features, spec.underscore_default_features) {
+            (Got::Invalid, _) => Tristate::Unestablished,
+            (_, true) if self.edition == Edition::E2024 => {
+                let name = field(&base_field, "default_features");
+                findings.diagnostic(doc.diagnostic(DiagnosticCode::InvalidField, &name, at));
+                Tristate::Unestablished
+            }
+            (Got::Valid(flag), _) => (*flag).into(),
+            (Got::Absent, _) => Tristate::True,
+        };
+        Resolved {
+            facts: DependencyFacts {
+                package,
+                requirement: spec.version.valid().map(|text| text.value.clone()),
+                source_class: source.class,
+                locator: source.locator,
+                internal_target: internal_target(&source.internal),
+                optional: optional(&spec.optional),
+                default_features,
+                features: features(spec),
+                workspace_inherited: false,
+                declared_fields,
+            },
+            key,
+            identity: source.identity,
+            location,
+            internal: source.internal,
+            rejected: rejected(spec),
+        }
+    }
+
+    fn inherited(
+        &self,
+        decl: &DepDecl,
+        spec: &DepSpec,
+        key: DeclKey,
+        location: Option<Span>,
+        declared_fields: Vec<DeclaredField>,
+        findings: &mut Findings,
+    ) -> Resolved {
+        let doc = self.doc;
+        let at = decl.at.as_ref();
+        let base_field = decl_field(decl);
+        // Cargo accepts only `features`, `optional` and `default-features`
+        // beside `workspace = true`.
+        let not_inheritable = [
+            ("version", spec.version.is_present()),
+            ("path", spec.path.is_present()),
+            ("git", spec.git.is_present()),
+            ("registry", spec.registry.is_present()),
+            ("registry-index", spec.registry_index.is_present()),
+            ("package", spec.package.is_present()),
+        ];
+        for (name, present) in not_inheritable {
+            if present {
+                findings.diagnostic(doc.diagnostic(DiagnosticCode::InvalidField, &field(&base_field, name), at));
+            }
+        }
+        let found = self.inheritance.as_ref().and_then(|inheritance| {
+            let definition = inheritance.decl.deps.iter().find(|candidate| candidate.alias == decl.alias)?;
+            Some((inheritance, definition.spec.as_ref()?))
+        });
+        let Some((inheritance, definition)) = found else {
+            findings.limit(doc.limit(LimitCode::UnresolvedInheritance, at));
+            return Resolved {
+                facts: DependencyFacts {
+                    package: decl.alias.clone(),
+                    requirement: None,
+                    source_class: SourceClass::Unresolved,
+                    locator: None,
+                    internal_target: None,
+                    optional: optional(&spec.optional),
+                    default_features: Tristate::Unestablished,
+                    // The workspace list the member's joins is unknown.
+                    features: FeatureSelection::Unestablished,
+                    workspace_inherited: true,
+                    declared_fields,
+                },
+                key,
+                identity: "inheritance-unresolved".to_owned(),
+                location,
+                internal: None,
+                rejected: BTreeSet::new(),
+            };
+        };
+        let root_doc = inheritance.root.doc(doc.side);
+        let package = expected_package(decl, definition);
+        let source = self.source(root_doc, &inheritance.root.dir, definition, &package, decl, findings);
+        let union = match (features(definition), features(spec)) {
+            (FeatureSelection::Known(mut union), FeatureSelection::Known(member)) => {
+                union.extend(member);
+                union.sort();
+                union.dedup();
+                FeatureSelection::Known(union)
+            }
+            _ => FeatureSelection::Unestablished,
+        };
+        let default_features = match (&definition.default_features, &spec.default_features) {
+            (Got::Invalid, _) | (_, Got::Invalid) => Tristate::Unestablished,
+            (Got::Valid(false), Got::Valid(true)) => Tristate::True,
+            (Got::Valid(false), _) => Tristate::False,
+            // The workspace enables default features; a member's `false`
+            // cannot disable them. Cargo ignores it before 2024 and rejects
+            // it from 2024 on.
+            (_, Got::Valid(false)) => match self.edition {
+                Edition::E2024 => {
+                    let name = field(&base_field, "default-features");
+                    findings.diagnostic(doc.diagnostic(DiagnosticCode::InvalidField, &name, at));
+                    Tristate::Unestablished
+                }
+                Edition::Unknown => Tristate::Unestablished,
+                Edition::E2015 | Edition::E2018 | Edition::E2021 => Tristate::True,
+            },
+            _ => Tristate::True,
+        };
+        Resolved {
+            facts: DependencyFacts {
+                package,
+                requirement: definition.version.valid().map(|text| text.value.clone()),
+                source_class: source.class,
+                locator: source.locator,
+                internal_target: internal_target(&source.internal),
+                optional: optional(&spec.optional),
+                default_features,
+                features: union,
+                workspace_inherited: true,
+                declared_fields,
+            },
+            key,
+            identity: format!("workspace:{}", source.identity),
+            location,
+            internal: source.internal,
+            rejected: rejected(definition),
+        }
+    }
+
+    /// Classify a non-inherited source written in `declaring_doc`, whose
+    /// relative paths resolve against `declaring_dir`.
+    fn source(
+        &self,
+        declaring_doc: Doc<'_>,
+        declaring_dir: &[u8],
+        spec: &DepSpec,
+        package: &str,
+        decl: &DepDecl,
+        findings: &mut Findings,
+    ) -> Source {
+        let at = decl.at.as_ref();
+        let invalid_source = [&spec.path, &spec.git, &spec.registry, &spec.registry_index]
+            .iter()
+            .any(|field| matches!(field, Got::Invalid));
+        if invalid_source {
+            return Source::unresolved("invalid");
+        }
+        if spec.path.is_present() && spec.git.is_present() {
+            let name = field(&decl_field(decl), "path");
+            findings.diagnostic(declaring_doc.diagnostic(DiagnosticCode::InvalidField, &name, at));
+            return Source::unresolved("ambiguous");
+        }
+        if let Got::Valid(path) = &spec.path {
+            let Some(dir) = join(declaring_dir, &path.value) else {
+                findings.limit(self.doc.limit(LimitCode::ExternalDependency, at));
+                return Source {
+                    class: SourceClass::PathExternal,
+                    locator: None,
+                    internal: None,
+                    identity: format!("path-external:{}", path.value),
+                };
+            };
+            let identity = format!("path:{}", GitPath::new(dir.clone()).display_escaped());
+            let manifest = manifest_in(&dir);
+            let target = self
+                .manifests
+                .get(&manifest)
+                .filter(|record| record.shape() == Shape::Package)
+                .and_then(ManifestRecord::package_name);
+            return match target {
+                Some(name) if name.value == package => Source {
+                    class: SourceClass::PathInternal,
+                    locator: utf8(&dir).map(|dir| if dir.is_empty() { ".".to_owned() } else { dir.to_owned() }),
+                    internal: Some(PackageId {
+                        name: name.value.clone(),
+                        manifest: GitPath::new(manifest),
+                    }),
+                    identity,
+                },
+                _ => {
+                    findings.limit(self.doc.limit(LimitCode::UnresolvedPathDependency, at));
+                    Source::unresolved(identity)
+                }
+            };
+        }
+        let locate = |raw: &super::shape::Text, findings: &mut Findings| {
+            let sanitized = sanitize(&raw.value);
+            if sanitized.is_none() {
+                let name = field(&decl_field(decl), "source");
+                findings.diagnostic(declaring_doc.diagnostic(DiagnosticCode::LocatorOmitted, &name, raw.at.as_ref()));
+            }
+            sanitized
+        };
+        if let Got::Valid(git) = &spec.git {
+            let mut identity = format!("git:{}", git.value);
+            for (kind, value) in &spec.git_reference {
+                identity.push_str(&format!(";{kind}={value}"));
+            }
+            return Source {
+                class: SourceClass::Git,
+                locator: locate(git, findings),
+                internal: None,
+                identity,
+            };
+        }
+        if let Got::Valid(index) = &spec.registry_index {
+            return Source {
+                class: SourceClass::Registry,
+                locator: locate(index, findings),
+                internal: None,
+                identity: format!("registry-index:{}", index.value),
+            };
+        }
+        let registry = spec.registry.valid().map_or("crates-io", |name| name.value.as_str());
+        Source {
+            class: SourceClass::Registry,
+            locator: None,
+            internal: None,
+            identity: format!("registry:{registry}"),
+        }
+    }
+}
+
+fn decl_field(decl: &DepDecl) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(target) = &decl.target {
+        out.push("target".to_owned());
+        out.push(target.clone());
+    }
+    out.push(
+        match (decl.scope, decl.table) {
+            (DependencyScope::WorkspaceDefinition, _) => "workspace.dependencies",
+            (_, DependencyTable::Normal) => "dependencies",
+            (_, DependencyTable::Dev) if decl.underscore_table => "dev_dependencies",
+            (_, DependencyTable::Dev) => "dev-dependencies",
+            (_, DependencyTable::Build) if decl.underscore_table => "build_dependencies",
+            (_, DependencyTable::Build) => "build-dependencies",
+        }
+        .to_owned(),
+    );
+    out.push(decl.alias.clone());
+    out
+}
+
+fn expected_package(decl: &DepDecl, spec: &DepSpec) -> String {
+    spec.package.valid().map_or_else(|| decl.alias.clone(), |text| text.value.clone())
+}
+
+fn optional(flag: &Got<bool>) -> Tristate {
+    match flag {
+        Got::Absent => Tristate::False,
+        Got::Valid(flag) => (*flag).into(),
+        Got::Invalid => Tristate::Unestablished,
+    }
+}
+
+/// The written features: none when absent, unestablished when the list or
+/// any element of it was rejected (each rejection has its own diagnostic).
+fn features(spec: &DepSpec) -> FeatureSelection {
+    match &spec.features {
+        Got::Absent => FeatureSelection::Known(Vec::new()),
+        Got::Valid(list) if !list.had_invalid => {
+            let mut out: Vec<String> = list.items.iter().map(|(_, text)| text.value.clone()).collect();
+            out.sort();
+            out.dedup();
+            FeatureSelection::Known(out)
+        }
+        Got::Valid(_) | Got::Invalid => FeatureSelection::Unestablished,
+    }
+}
+
+/// The reported fields that fell back to a default because `spec`'s value
+/// was rejected.
+fn rejected(spec: &DepSpec) -> BTreeSet<ChangedField> {
+    [(ChangedField::Requirement, &spec.version), (ChangedField::Package, &spec.package)]
+        .into_iter()
+        .filter_map(|(field, value)| matches!(value, Got::Invalid).then_some(field))
+        .collect()
+}
+
+fn internal_target(internal: &Option<PackageId>) -> Option<InternalTarget> {
+    internal.as_ref().map(|id| InternalTarget {
+        manifest: id.manifest.clone(),
+        package: Some(id.name.clone()),
+    })
+}

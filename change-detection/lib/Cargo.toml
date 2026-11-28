@@ -1,0 +1,61 @@
+[package]
+name = "change-detection"
+description = "Advisory change detection and blast-radius reports over Git comparisons."
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+repository = "https://github.com/yankeeinlondon/rusty-biscuit"
+homepage = "https://github.com/yankeeinlondon/rusty-biscuit/tree/main/change-detection"
+readme = "../README.md"
+autotests = false
+
+[lib]
+name = "change_detection"
+path = "src/lib.rs"
+bench = false
+
+[dependencies]
+# Repository discovery, pinned committed trees, the index view, worktree
+# enumeration, package-area derivation and `blast_radius` interpretation.
+sniff = { path = "../../sniff/lib" }
+# Rust declaration, occurrence and module facts from captured bytes.
+tree-hugger = { path = "../../tree-hugger/lib" }
+# Spanned TOML (`toml_crate`), strict YAML, frontmatter extraction, JSON/YAML
+# value locators and `url` for Cargo source sanitizing.
+biscuit-file = { path = "../../biscuit-file/lib", default-features = false, features = ["toml", "yaml", "url"] }
+# BLAKE3 entry digests and canonical-JSON identities.
+biscuit-hash = { path = "../../biscuit-hash/lib", default-features = false, features = ["blake3", "json"] }
+# Object reads, the index and the ignore-aware directory walk; pinned with
+# `sniff`. `parallel` makes a repository handle `Send + Sync`.
+gix = { version = "=0.90.0", default-features = false, features = ["sha1", "dirwalk", "excludes", "parallel"] }
+# Anchored, no-follow worktree reads (already locked through `cap-std`).
+cap-primitives = "4.0.3"
+# Myers line diff for changed declaration ranges.
+similar = "2.7"
+# Cargo `workspace.members` / `exclude` patterns, matched as Cargo does.
+glob = "0.3"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[features]
+# Capture-boundary injection seams and the parse log, for this package's
+# own tests only.
+test-fixtures = []
+
+[dev-dependencies]
+change-detection = { path = ".", features = ["test-fixtures"] }
+biscuit-test-harness = { path = "../../biscuit-test-harness" }
+# Validates emitted reports against `docs/change-report-v1.schema.json`.
+jsonschema = { version = "0.55", default-features = false }
+tempfile = "3"
+# `test_toolkit::test_layout`, for the layout gate in the `l1` binary.
+test-toolkit = { path = "../../tools/test-toolkit" }
+
+# `autotests = false` above, so a `tests/` file reaches a binary only through
+# this root.
+[[test]]
+name = "l1"
+path = "tests/l1/main.rs"
+
+[package.metadata.ci.tests]
+tiers = ["L1"]

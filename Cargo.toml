@@ -11,6 +11,8 @@ members = [
     "evidence-client/cli",
     "ci-planner/lib",
     "ci-planner/cli",
+    "change-detection/lib",
+    "change-detection/cli",
     "reaper/lib",
     "reaper/cli",
     "biscuit-file/cli",

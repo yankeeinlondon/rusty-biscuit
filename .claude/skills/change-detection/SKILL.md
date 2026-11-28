@@ -1,0 +1,137 @@
+---
+name: change-detection
+description: Expert knowledge for working on the change-detection package area — the `change-detection` library (`analyze`, `AnalysisRequest`, `Comparison`, the schema-version-1 `Report`) and the `change` CLI (`change-detection-cli`). Use when changing capture of the worktree/staged/commits sides, the config, Cargo, Rust source, or documentation analyzers, the impact join, report types or `change-report-v1.schema.json`, CLI rendering and exit codes, or this package's tests (`tests/l1/`, `test-fixtures`, `analyze_with_hooks`). For running `change` or calling the library from another repository, load `use-change-detection` instead.
+---
+
+# Change Detection
+
+Change detection compares two captured sides of a Git repository and returns
+one deterministic, advisory report: changed files, configuration keys, Rust
+declarations, Cargo dependencies and tests, possible effects with their
+origin, and every limit. This skill is for agents changing the package's own
+source. The behavior is documented for readers in `change-detection/docs/`:
+
+- [overview.md](../../../change-detection/docs/overview.md): modes, the
+  pipeline, outcomes, the evidence model
+- [cli.md](../../../change-detection/docs/cli.md): the `change` command
+- [report.md](../../../change-detection/docs/report.md) and
+  [change-report-v1.schema.json](../../../change-detection/docs/change-report-v1.schema.json):
+  the wire contract. When they disagree, the schema is right.
+
+Those pages are the current record; a behavior change updates them in the
+same change (and `docs/use-skills/use-change-detection/` if what a caller
+can do changes, then `just publish-skills`).
+
+## Layout
+
+| Path | Owns |
+|---|---|
+| `lib/src/lib.rs` | `analyze`, `AnalysisRequest`, `Comparison`, test-input fact types, and `assemble`, the join that routes each changed file to an analyzer and computes the outcome |
+| `lib/src/report.rs` | Every serialized type, `SCHEMA_VERSION`, `ANALYZER_VERSION`, `IDENTITY_GENERATION`, `Report::normalize`, `Report::exit_code` |
+| `lib/src/side.rs` | The `Snapshot` trait analyzers read through, `Findings` (limits + diagnostics), size bounds |
+| `lib/src/capture.rs` (+ `capture/`) | Pinning both sides once; `identity.rs` (generation-1 digests), `rows.rs` (file rows, renames), `snapshot.rs` (sides and the shared blob cache), `worktree.rs` (anchored no-follow disk reads) |
+| `lib/src/config.rs` (+ `config/`) | Strict TOML/JSON/YAML loaders into one `Value` tree, value diff, `ParseCache` |
+| `lib/src/cargo.rs` (+ `cargo/`) | `CargoSide`: workspace membership (`workspace.rs`), declared vs effective deps (`deps.rs`), targets and literal module tree (`targets.rs`), `Cargo.lock` rows (`lock.rs`), locator sanitizing (`locator.rs`), field shape validators (`shape.rs`) |
+| `lib/src/source.rs` (+ `source/`) | Rust facts from Tree Hugger (`facts.rs`) and declaration pairing, facets, changed ranges, tests, file-local effects, Rust limits (`compare.rs`) |
+| `lib/src/documentation.rs` (+ `documentation/`) | `blast_radius` candidates; `frontmatter.rs` reads only the leading fenced block |
+| `lib/src/impact.rs` | Side-local reverse Cargo dependents, declared `source-inputs`, test-input fact binding |
+| `cli/src/args.rs` | Clap definition, `--json`/`--plain` conflict check across `repo`, mode mapping, `is_bare` |
+| `cli/src/render.rs` | The one output adapter: JSON, plain, terminal text |
+| `cli/src/main.rs` | Wiring, the bare-outside-a-repository help case, exit code |
+
+Every module except `report` is private; the public surface is `lib.rs` plus
+`report`.
+
+## Invariants
+
+- **Side-bound facts.** Capture pins each side once; every analyzer reads
+  entries and bytes only through that side's `Snapshot`, never the live
+  checkout. A fact is computed from, and labeled with, the side it came
+  from. Relationships are found per side, and old-side relationships are
+  kept.
+- **No raw values.** Reports carry keys, types, names, spans, and digests;
+  never configuration values, source text, snippets, or parser/validator
+  error text. Every report type is `deny_unknown_fields`, so adding such a
+  field needs a schema change. CLI diagnostics render from fixed per-code
+  messages and typed fields; repository strings go through
+  `GitPath::display_escaped` and Prose escaping.
+- **Deterministic output.** `Report::normalize` sorts and deduplicates
+  every collection by its full `Ord`; identities never include clocks,
+  absolute paths, or host names. Field and variant order in `report.rs` is
+  therefore the sort order; changing it changes output.
+- **Root-dependent results are bound.** Only documentation reads content
+  through the repository root (Sniff strips it from rooted `blast_radius`
+  entries). `match_documents` returns every rooted entry with its
+  normalization, and `assemble` recomputes `comparison_id` with
+  `capture::bind_root_interpretation`; without rooted entries the identity
+  is unchanged. A new analyzer that consults the root or any host context
+  must be bound the same way.
+- **No side effects.** No `git` subprocess, hook, filter, or repository code
+  runs; nothing is written to the repository. Symbolic links are never
+  followed and submodule contents are never opened.
+- **Outcome downgrades.** `failed` when a side cannot be captured (no
+  results). `partial` when a required read fails during capture or analysis
+  (an error-severity `capture` diagnostic); `assemble` also drops
+  `comparison_id`. A malformed input is a located diagnostic plus a limit
+  and never changes the outcome. One analyzer's failure never suppresses
+  another's results.
+- **Versions.** Bump `ANALYZER_VERSION` for any change in what is reported,
+  even when the JSON shape is unchanged; a shape change is a schema change.
+- **One parse per distinct content.** `assemble` owns one request-scoped
+  cache per parser: `config::ParseCache` (configuration diff, Cargo
+  manifests, `Cargo.lock`), `source::RustCache` (Cargo module discovery on
+  both sides and declaration comparison), and the digest cache in
+  `documentation::match_documents`. A new reader of the same content takes
+  the existing cache as an argument; never call `FileFacts::analyze` or a
+  loader directly. Caches hold content facts only; target and module
+  context stays with the caller.
+- **Size bounds** live in `side.rs` (8 MiB per file per side, 1 MiB
+  frontmatter, 10,000 relationships per origin) and surface as
+  `analysis_limit_reached`.
+- **Advisory only.** Nothing here selects CI work or claims a test passed.
+
+Upstream APIs this package relies on: Sniff's byte-native comparison inputs
+and `parse_blast_radius_detailed` (see the `sniff` skill,
+`remote-and-repository.md`) and Tree Hugger's
+`SourceFile::from_identified_source` / `captured_rust_analysis` (see the
+`tree-hugger` skill, `api-reference.md`).
+
+## Tests
+
+Load the `rust-testing` skill before writing tests.
+
+- Both crates set `autotests = false` and declare one `[[test]]` binary,
+  `l1`, rooted at `tests/l1/main.rs`. A new file under `tests/` must be added
+  as a `mod` there; `tests/l1/test_layout.rs` (the layout gate, from
+  `test-toolkit`) fails on any test source no declared target reaches.
+- Library integration tests (`lib/tests/l1/`): `analyze.rs` (every mode,
+  schema-validated), `capture.rs` (capture boundaries; content a host cannot
+  materialize is written straight into Git objects), `analysis.rs`
+  (analyzer contracts), `robustness.rs` (the per-loader input matrix),
+  `manifest_regions.rs` (dependency decisions with an unreadable manifest
+  or dependency region, compared in both directions),
+  `root_interpretation.rs` (the comparison identity across original,
+  relocated, and bare copies when a document declares a rooted
+  `blast_radius` path).
+  `common.rs` holds the hermetic Git fixture and `assert_schema_valid`,
+  which validates against `docs/change-report-v1.schema.json` (read with
+  `include_str!`, so a schema edit schedules these tests).
+- CLI tests (`cli/tests/l1/`): `cli.rs` (arguments, streams, exit codes) and
+  `loaders.rs` (one valid and one invalid case per loader through the
+  binary), each spawned with a hermetic Git environment.
+- Unit tests sit beside modules as `<module>/tests.rs`.
+- The `test-fixtures` feature (enabled only through the self dev-dependency)
+  exposes `change_detection::testing::{analyze_with_hooks, CaptureHooks}`.
+  `CaptureHooks` injects worktree mutations after inventory
+  (`after_inventory`), after one leaf's read (`after_read`), or read
+  failures (`fail_reads`). Use it for `capture_changed`, `pin_changed`, and
+  `capture_failed` cases; never sleep or race.
+  `analyze_recording_parses` returns the report plus every parse
+  (`Parser::{Rust, Config, Documentation}` and the exact bytes), logged by
+  the extractors themselves; `tests/l1/parse_sharing.rs` uses it to prove
+  the one-parse-per-content rule through the public pipeline.
+
+```sh
+just -f change-detection/justfile test   # L1 for both crates
+just -f change-detection/justfile lint
+```

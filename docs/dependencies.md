@@ -7,6 +7,18 @@
 
 ## Recent Dependency Notes
 
+- `change-detection/lib` (`change-detection`) and `change-detection/cli`
+  (`change-detection-cli`, binary `change`) are new workspace crates
+  (2026-11-27): advisory change and blast-radius reports over Git
+  comparisons. The library uses `sniff`, `tree-hugger`, `biscuit-file`
+  (`toml`, `yaml`, `url`; default features off), `biscuit-hash` (`blake3`,
+  `json`; default features off), `gix` `=0.90.0` (`sha1`, `dirwalk`,
+  `excludes`, `parallel`; default features off), `cap-primitives` 4.0.3,
+  `similar` 2.7, `glob` 0.3, `serde`, and `serde_json`; its dev-dependencies
+  add `jsonschema` 0.55. The CLI adds `clap`, `biscuit-terminal`, and
+  `renderable`. Every external crate was already in the lockfile, so no new
+  crate enters the workspace graph. See
+  [`change-detection/docs/dependencies.md`](../change-detection/docs/dependencies.md).
 - `ci-planner/lib` (`ci-planner`) and `ci-planner/cli` (`ci-planner-cli`)
   are new workspace crates (2026-11-25), the Rust port of the now retired
   Python planner, `scripts/ci/affected_scope.py`. The library uses `evidence-client`,
@@ -723,6 +735,8 @@ This is a Rust workspace with the following modules:
 - `evidence-client/lib/Cargo.toml` - CI evidence in R2: qualification and recording (async-trait, biscuit-file, biscuit-hash, bytes, flate2, futures-core, gix, http, object_store, quick-xml, reqwest, roxmltree, rustls, thiserror, tokio, unicode-general-category, uuid, webpki-roots, zip)
 - `evidence-client/cli/Cargo.toml` - Evidence client CLI (`evidence-client`) (async-trait, biscuit-terminal, clap, renderable, reqwest, serde_json, tokio)
 - `biscuit-hash/cli/Cargo.toml` - Hashing CLI (`bh`)
+- `change-detection/lib/Cargo.toml` - Advisory change and blast-radius reports over Git comparisons (sniff, tree-hugger, biscuit-file, biscuit-hash, gix, cap-primitives, similar, glob, serde, serde_json)
+- `change-detection/cli/Cargo.toml` - Change report CLI (`change`) (clap, biscuit-terminal, renderable, serde_json)
 - `content-policy/lib/Cargo.toml` - Content policy evaluation and renewal for Markdown frontmatter (serde, serde_json, chrono, biscuit-hash, biscuit-file with only `yaml`)
 - `content-policy/cli/Cargo.toml` - Content policy CLI (`policy`) (clap, clap_complete, biscuit-terminal, chrono)
 - `biscuit-icon/lib/Cargo.toml` - Curated offline domain icons + on-demand Iconify lookup (renderable, biscuit-terminal, rusqlite bundled, reqwest, strum)
@@ -802,6 +816,18 @@ This is a Rust workspace with the following modules:
     _CLI tool for hashing files and strings._
 
     _Tags: workspace, cli, hashing_
+
+- [change-detection](./change-detection/lib) _v0.1.0_
+
+    _Advisory change detection and blast-radius reports over Git comparisons: changed files, configuration keys, Rust declarations, Cargo dependencies and tests, with declared and possible effects and the limits of the analysis. Runs no `git` process or repository code; see [`change-detection/docs/dependencies.md`](./change-detection/docs/dependencies.md)._
+
+    _Tags: workspace, library, git, change-detection_
+
+- [change-detection-cli](./change-detection/cli) _v0.1.0_
+
+    _CLI (`change`) for change reports as text or JSON._
+
+    _Tags: workspace, cli, git, change-detection_
 
 - [content-policy](./content-policy/lib) _v0.1.0_
 
@@ -1282,6 +1308,12 @@ This is a Rust workspace with the following modules:
     _Tags: file-type, mime, magic-bytes_
 
 ### Filesystem
+
+- [cap-primitives](https://github.com/bytecodealliance/cap-std) _v4.0_ [📄](https://docs.rs/cap-primitives)
+
+    _Capability-based filesystem primitives: opens beneath an anchored directory handle without following symbolic links. Used by `change-detection` for worktree capture._
+
+    _Tags: filesystem, security, io_
 
 - [dirs](https://github.com/dirs-dev/dirs-rs) _v6.0_ [📄](https://docs.rs/dirs)
 

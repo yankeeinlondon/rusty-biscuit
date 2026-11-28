@@ -1,0 +1,661 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yankeeinlondon/rusty-biscuit/change-detection/docs/change-report-v1.schema.json",
+  "title": "Change report, schema version 1",
+  "description": "One advisory change report written by the change-detection library and the `change --json` command. See report.md beside this file for the meaning of every field.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "analyzer_version",
+    "outcome",
+    "comparison",
+    "files",
+    "config_changes",
+    "declarations",
+    "dependency_changes",
+    "test_changes",
+    "relationships",
+    "limits",
+    "diagnostics"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "analyzer_version": {
+      "description": "Bumped for any change to what the analyzer reports, even when the wire schema stays compatible.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "outcome": { "enum": ["completed", "partial", "failed"] },
+    "comparison": { "$ref": "#/$defs/comparison" },
+    "files": { "type": "array", "items": { "$ref": "#/$defs/file_change" } },
+    "config_changes": { "type": "array", "items": { "$ref": "#/$defs/config_change" } },
+    "declarations": { "type": "array", "items": { "$ref": "#/$defs/declaration" } },
+    "dependency_changes": { "type": "array", "items": { "$ref": "#/$defs/dependency_change" } },
+    "test_changes": { "type": "array", "items": { "$ref": "#/$defs/test_change" } },
+    "relationships": { "type": "array", "items": { "$ref": "#/$defs/relationship" } },
+    "limits": { "type": "array", "items": { "$ref": "#/$defs/limit" } },
+    "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "outcome": { "const": "completed" } } },
+      "then": {
+        "properties": {
+          "comparison": { "required": ["comparison_id"] }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "digest": {
+      "description": "Lowercase hex BLAKE3 digest (64 characters).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "git_oid": {
+      "description": "Lowercase hex Git object ID (SHA-1 or SHA-256).",
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "side": { "enum": ["old", "new"] },
+    "side_or_both": { "enum": ["old", "new", "both"] },
+    "git_path": {
+      "description": "A repository-relative Git path. `utf8` when the bytes are valid UTF-8, otherwise `hex` (lowercase, two digits per byte). Components are separated by `/`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["utf8"],
+          "properties": { "utf8": { "type": "string", "minLength": 1 } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["hex"],
+          "properties": { "hex": { "type": "string", "pattern": "^([0-9a-f]{2})+$" } }
+        }
+      ]
+    },
+    "position": {
+      "description": "One-based line and column (column counts Unicode scalar values) plus the zero-based UTF-8 byte offset.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["line", "column", "byte"],
+      "properties": {
+        "line": { "type": "integer", "minimum": 1 },
+        "column": { "type": "integer", "minimum": 1 },
+        "byte": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "span": {
+      "description": "A half-open span. `end` is absent when the parser or locator establishes only a start.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start"],
+      "properties": {
+        "start": { "$ref": "#/$defs/position" },
+        "end": { "$ref": "#/$defs/position" }
+      }
+    },
+    "line_range": {
+      "description": "Inclusive one-based line range on one side. An insertion on the new side has an empty old-side range and is reported on the new side only.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["side", "start_line", "end_line"],
+      "properties": {
+        "side": { "$ref": "#/$defs/side" },
+        "start_line": { "type": "integer", "minimum": 1 },
+        "end_line": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "entry": {
+      "description": "A Git leaf entry descriptor. Blobs and symlinks carry the BLAKE3 digest of their raw bytes (a symlink's bytes are its target text); a gitlink carries the commit it points at.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "mode", "digest"],
+          "properties": {
+            "type": { "const": "blob" },
+            "mode": { "enum": ["100644", "100755"] },
+            "digest": { "$ref": "#/$defs/digest" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "mode", "digest"],
+          "properties": {
+            "type": { "const": "symlink" },
+            "mode": { "const": "120000" },
+            "digest": { "$ref": "#/$defs/digest" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "mode", "commit"],
+          "properties": {
+            "type": { "const": "gitlink" },
+            "mode": { "const": "160000" },
+            "commit": { "$ref": "#/$defs/git_oid" }
+          }
+        }
+      ]
+    },
+    "repository": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "id"],
+      "properties": {
+        "source": {
+          "description": "`caller`: an opaque identifier supplied in the request. `local`: a digest of the normalized common Git directory; remotes are never read.",
+          "enum": ["caller", "local"]
+        },
+        "id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "captured_side": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "complete"],
+      "properties": {
+        "kind": {
+          "description": "`commit`: a resolved commit tree. `empty`: the unborn-HEAD base of a local mode. `index`: the pinned index. `worktree`: final on-disk bytes.",
+          "enum": ["commit", "empty", "index", "worktree"]
+        },
+        "revision": {
+          "description": "The revision exactly as requested (commit mode only).",
+          "type": "string"
+        },
+        "commit": { "$ref": "#/$defs/git_oid" },
+        "tree": { "$ref": "#/$defs/git_oid" },
+        "index_head": {
+          "description": "The HEAD commit pinned with the index or worktree, when HEAD is born.",
+          "$ref": "#/$defs/git_oid"
+        },
+        "inventory_id": {
+          "description": "Content identity of the captured side (see Identities in report.md). Absent when capture failed.",
+          "$ref": "#/$defs/digest"
+        },
+        "complete": { "type": "boolean" }
+      }
+    },
+    "comparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "identity_generation"],
+      "properties": {
+        "mode": { "enum": ["worktree", "staged", "commits"] },
+        "identity_generation": { "const": 1 },
+        "repository": { "$ref": "#/$defs/repository" },
+        "base": { "$ref": "#/$defs/captured_side" },
+        "head": { "$ref": "#/$defs/captured_side" },
+        "options_digest": {
+          "description": "Digest of the serialized analysis options. The starting directory and output mode are not analysis options.",
+          "$ref": "#/$defs/digest"
+        },
+        "test_input_facts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["supplied"],
+          "properties": {
+            "supplied": { "type": "boolean" },
+            "digest": { "$ref": "#/$defs/digest" }
+          }
+        },
+        "comparison_id": {
+          "description": "Binds both side inventory IDs, mode, analyzer version, options digest and test-input facts digest. Absent unless both sides were captured completely.",
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    "owner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["membership"],
+      "properties": {
+        "package": { "type": "string", "minLength": 1 },
+        "manifest": { "$ref": "#/$defs/git_path" },
+        "workspace_root": { "$ref": "#/$defs/git_path" },
+        "area": {
+          "description": "Derived display grouping only; never an identity.",
+          "type": "string"
+        },
+        "membership": { "enum": ["member", "standalone", "excluded", "unestablished"] }
+      }
+    },
+    "owners": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "old": { "$ref": "#/$defs/owner" },
+        "new": { "$ref": "#/$defs/owner" }
+      }
+    },
+    "staging": {
+      "description": "Where the change was observed. Present in worktree and staged modes.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["staged", "unstaged", "untracked"],
+      "properties": {
+        "staged": { "type": "boolean" },
+        "unstaged": { "type": "boolean" },
+        "untracked": { "type": "boolean" },
+        "intent_to_add": { "type": "boolean" },
+        "staged_entry": {
+          "description": "The index entry, kept even when the final disk entry matches HEAD.",
+          "$ref": "#/$defs/entry"
+        }
+      }
+    },
+    "unassigned_range": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["side", "start_line", "end_line", "region"],
+      "properties": {
+        "side": { "$ref": "#/$defs/side" },
+        "start_line": { "type": "integer", "minimum": 1 },
+        "end_line": { "type": "integer", "minimum": 1 },
+        "region": { "enum": ["outside_declarations", "recovered_syntax"] }
+      }
+    },
+    "file_change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "content_changed", "mode_changed", "type_changed", "analysis"],
+      "properties": {
+        "old_path": { "$ref": "#/$defs/git_path" },
+        "new_path": { "$ref": "#/$defs/git_path" },
+        "old_entry": { "$ref": "#/$defs/entry" },
+        "new_entry": { "$ref": "#/$defs/entry" },
+        "kind": {
+          "enum": ["added", "deleted", "modified", "renamed", "type_changed", "unchanged_on_disk"]
+        },
+        "content_changed": { "type": "boolean" },
+        "mode_changed": { "type": "boolean" },
+        "type_changed": { "type": "boolean" },
+        "rename_evidence": {
+          "description": "Present only on `renamed` rows: the one-to-one pairing was verified by equal bytes or an identical gitlink pointer.",
+          "enum": ["identical_content", "identical_pointer"]
+        },
+        "staging": { "$ref": "#/$defs/staging" },
+        "owners": { "$ref": "#/$defs/owners" },
+        "analysis": {
+          "description": "Which detailed analysis ran for the row. `file_level` means only the row itself; the reason is in `limits`.",
+          "enum": ["rust", "toml", "json", "yaml", "markdown_frontmatter", "file_level"]
+        },
+        "unassigned_ranges": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/unassigned_range" }
+        }
+      }
+    },
+    "value_type": {
+      "enum": [
+        "null",
+        "boolean",
+        "integer",
+        "float",
+        "string",
+        "array",
+        "mapping",
+        "offset_datetime",
+        "local_datetime",
+        "local_date",
+        "local_time"
+      ]
+    },
+    "config_change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format", "key", "change"],
+      "properties": {
+        "old_path": { "$ref": "#/$defs/git_path" },
+        "new_path": { "$ref": "#/$defs/git_path" },
+        "format": { "enum": ["toml", "json", "yaml"] },
+        "key": {
+          "description": "Literal mapping-key segments from the document root. `[]` is the root. Arrays are compared whole, so no segment is an index.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "change": {
+          "description": "`bytes_only` (with `key: []`): the bytes differ and the parsed values are equal.",
+          "enum": ["added", "removed", "value_changed", "type_changed", "bytes_only"]
+        },
+        "old_type": { "$ref": "#/$defs/value_type" },
+        "new_type": { "$ref": "#/$defs/value_type" },
+        "old_location": { "$ref": "#/$defs/span" },
+        "new_location": { "$ref": "#/$defs/span" }
+      }
+    },
+    "container": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "name"],
+      "properties": {
+        "kind": { "type": "string" },
+        "name": { "type": "string" }
+      }
+    },
+    "facet_flags": {
+      "description": "Each facet is present only when its comparison is supported for the declaration; `true` means it changed.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "body": { "type": "boolean" },
+        "signature": { "type": "boolean" },
+        "visibility": { "type": "boolean" },
+        "attributes": { "type": "boolean" },
+        "documentation": { "type": "boolean" }
+      }
+    },
+    "declaration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["change", "kind", "name", "containment", "roles"],
+      "properties": {
+        "old_path": { "$ref": "#/$defs/git_path" },
+        "new_path": { "$ref": "#/$defs/git_path" },
+        "change": { "enum": ["added", "removed", "modified", "unchanged"] },
+        "kind": { "description": "Tree Hugger symbol kind, for example `function`.", "type": "string" },
+        "name": { "description": "In-file qualified name.", "type": "string" },
+        "containment": {
+          "description": "Parent declarations, outermost first.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/container" }
+        },
+        "old_span": { "$ref": "#/$defs/span" },
+        "new_span": { "$ref": "#/$defs/span" },
+        "facets": { "$ref": "#/$defs/facet_flags" },
+        "other_text_changed": {
+          "description": "Declaration text changed outside every supported facet.",
+          "type": "boolean"
+        },
+        "possible_interface_change": { "type": "boolean" },
+        "roles": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 1,
+          "items": { "enum": ["production", "test"] }
+        },
+        "changed_ranges": { "type": "array", "items": { "$ref": "#/$defs/line_range" } }
+      }
+    },
+    "tristate": { "enum": [true, false, "unestablished"] },
+    "dependency_facts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["package", "source_class", "optional", "default_features", "features", "workspace_inherited", "declared_fields"],
+      "properties": {
+        "package": { "type": "string" },
+        "requirement": { "type": "string" },
+        "source_class": { "enum": ["registry", "git", "path_internal", "path_external", "unresolved"] },
+        "locator": {
+          "description": "Sanitized source locator: URL without userinfo, query or fragment, or the repository-relative path of a resolved in-repository path. Absent when it cannot be sanitized (see diagnostics).",
+          "type": "string"
+        },
+        "internal_target": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["manifest"],
+          "properties": {
+            "manifest": { "$ref": "#/$defs/git_path" },
+            "package": { "type": "string" }
+          }
+        },
+        "optional": { "$ref": "#/$defs/tristate" },
+        "default_features": { "$ref": "#/$defs/tristate" },
+        "features": {
+          "description": "Effective features, sorted and deduplicated, or \"unestablished\" when a written list, any element of it, or a list it is unioned with was rejected.",
+          "oneOf": [
+            { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+            { "const": "unestablished" }
+          ]
+        },
+        "workspace_inherited": { "type": "boolean" },
+        "declared_fields": {
+          "description": "Fields written in the declaring manifest; every other value above is effective (inherited or defaulted).",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["package", "version", "source", "optional", "default_features", "features", "workspace"] }
+        }
+      }
+    },
+    "dependency_change": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["record", "scope", "table", "alias", "change"],
+          "properties": {
+            "record": { "const": "manifest" },
+            "old_manifest": { "$ref": "#/$defs/git_path" },
+            "new_manifest": { "$ref": "#/$defs/git_path" },
+            "scope": { "enum": ["workspace_definition", "package"] },
+            "table": { "enum": ["normal", "dev", "build"] },
+            "target": { "description": "Literal target expression of a `[target.<expr>]` table.", "type": "string" },
+            "alias": { "type": "string" },
+            "change": { "enum": ["added", "removed", "modified"] },
+            "changed_fields": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "enum": ["package", "requirement", "source", "optional", "default_features", "features", "workspace_inherited"] }
+            },
+            "old": { "$ref": "#/$defs/dependency_facts" },
+            "new": { "$ref": "#/$defs/dependency_facts" },
+            "old_location": { "$ref": "#/$defs/span" },
+            "new_location": { "$ref": "#/$defs/span" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["record", "name", "source_class", "change"],
+          "properties": {
+            "record": { "const": "lock" },
+            "old_path": { "$ref": "#/$defs/git_path" },
+            "new_path": { "$ref": "#/$defs/git_path" },
+            "name": { "type": "string" },
+            "source_class": { "enum": ["registry", "git", "local", "unresolved"] },
+            "locator": { "type": "string" },
+            "change": { "enum": ["added", "removed", "version_changed"] },
+            "old_version": { "type": "string" },
+            "new_version": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "test_target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "name"],
+      "properties": {
+        "kind": { "enum": ["lib", "bin", "test", "example", "bench"] },
+        "name": { "type": "string" }
+      }
+    },
+    "test_change": {
+      "description": "A candidate test identity from source. Compiled names can differ (macros, features, target conditions).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["change", "name", "targets", "module_path"],
+      "properties": {
+        "old_path": { "$ref": "#/$defs/git_path" },
+        "new_path": { "$ref": "#/$defs/git_path" },
+        "change": { "enum": ["added", "removed", "modified"] },
+        "package": { "type": "string" },
+        "targets": {
+          "description": "Every known target that may compile the test. Empty when no target is established.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/test_target" }
+        },
+        "module_path": {
+          "description": "Module path inside the target; null when it cannot be established.",
+          "oneOf": [{ "type": "null" }, { "type": "array", "items": { "type": "string" } }]
+        },
+        "name": { "type": "string" }
+      }
+    },
+    "endpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["path", "declaration", "package", "document", "test"] },
+        "path": { "$ref": "#/$defs/git_path" },
+        "package": { "type": "string" },
+        "manifest": { "$ref": "#/$defs/git_path" },
+        "name": { "type": "string" },
+        "kind": { "type": "string" },
+        "location": { "$ref": "#/$defs/span" }
+      }
+    },
+    "relationship": {
+      "description": "A directed effect from something observed to change (`from`) toward something that may be affected (`to`), on one side.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["origin", "side", "from", "to", "via"],
+      "properties": {
+        "origin": {
+          "enum": ["file_local", "cargo_declared", "documentation_declared", "test_input", "candidate"]
+        },
+        "side": { "$ref": "#/$defs/side" },
+        "from": { "$ref": "#/$defs/endpoint" },
+        "to": { "$ref": "#/$defs/endpoint" },
+        "via": {
+          "description": "Intermediate endpoints of an indirect effect, in order. Empty for a direct effect.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/endpoint" }
+        },
+        "conditional": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "target": { "type": "string" },
+            "optional": { "type": "boolean" },
+            "table": { "enum": ["normal", "dev", "build"] }
+          }
+        },
+        "evidence": { "$ref": "#/$defs/evidence" }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "confidence": { "enum": ["scoped", "name_only", "unresolved"] },
+        "occurrence": { "$ref": "#/$defs/span" },
+        "field": { "type": "string" },
+        "index": { "type": "integer", "minimum": 0 },
+        "document_exists_on_new_side": { "type": "boolean" },
+        "document_kind": { "type": "string" },
+        "rule": { "const": "ci-test-inputs-v1" },
+        "reference_line": { "type": "integer", "minimum": 1 },
+        "reference_scope": { "enum": ["test", "binary"] },
+        "transclusion": { "type": "array", "items": { "$ref": "#/$defs/git_path" } },
+        "reexport": { "type": "boolean" }
+      }
+    },
+    "analysis": {
+      "enum": ["capture", "config", "cargo", "source", "documentation", "test_input", "impact"]
+    },
+    "limit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "analysis"],
+      "properties": {
+        "code": {
+          "enum": [
+            "analysis_limit_reached",
+            "unsupported_language",
+            "unsupported_format",
+            "structured_comparison_unavailable",
+            "invalid_utf8_source",
+            "ambiguous_declaration_match",
+            "cross_file_reference",
+            "name_only_reference",
+            "unresolved_reference",
+            "trait_dispatch",
+            "macro_expansion",
+            "conditional_compilation",
+            "build_script",
+            "generated_code",
+            "runtime_input",
+            "module_path_unknown",
+            "target_unknown",
+            "membership_unestablished",
+            "ownership_ambiguous",
+            "unresolved_path_dependency",
+            "unresolved_inheritance",
+            "external_dependency",
+            "lock_resolution_unestablished",
+            "test_input_facts_missing",
+            "test_input_facts_stale",
+            "test_input_facts_incomplete",
+            "test_input_facts_unsupported",
+            "blast_radius_unresolved"
+          ]
+        },
+        "analysis": { "$ref": "#/$defs/analysis" },
+        "side": { "$ref": "#/$defs/side_or_both" },
+        "path": { "$ref": "#/$defs/git_path" },
+        "origin": { "$ref": "#/$defs/endpoint" },
+        "location": { "$ref": "#/$defs/span" }
+      }
+    },
+    "diagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "severity", "operation"],
+      "properties": {
+        "code": {
+          "enum": [
+            "not_a_repository",
+            "worktree_required",
+            "revision_not_found",
+            "revision_not_commit",
+            "index_conflicted",
+            "index_unreadable",
+            "object_missing",
+            "object_unreadable",
+            "capture_failed",
+            "capture_changed",
+            "pin_changed",
+            "path_not_materializable",
+            "path_ambiguous",
+            "gitlink_unreadable",
+            "malformed_document",
+            "duplicate_key",
+            "trailing_content",
+            "unsupported_tag",
+            "unsupported_key_type",
+            "multiple_documents",
+            "invalid_field",
+            "invalid_element",
+            "locator_omitted",
+            "membership_invalid",
+            "member_missing",
+            "member_glob_unmatched",
+            "duplicate_package",
+            "conflicting_workspace_claims",
+            "blast_radius_invalid_entry",
+            "kind_invalid"
+          ]
+        },
+        "severity": { "enum": ["error", "warning"] },
+        "operation": { "$ref": "#/$defs/analysis" },
+        "side": { "$ref": "#/$defs/side_or_both" },
+        "path": { "$ref": "#/$defs/git_path" },
+        "location": { "$ref": "#/$defs/span" },
+        "field": {
+          "description": "Literal key segments of the offending field.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "index": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}
