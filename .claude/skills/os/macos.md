@@ -126,6 +126,20 @@ rerun: list the binaries with `cargo nextest list -p <pkg> --message-format
 json` (`rust-suites.*.binary-path`), run each with `--list` once (about
 3 min for 31 binaries), then the same `just test` passes at normal speed.
 
+Nextest's own listing already runs every test binary once with no timeout,
+so it absorbs the test binaries' first-exec cost: with four freshly
+re-created binaries under a flood of 150 fresh execs, listing took 69 s and
+every test then ran at normal speed (2026-11-27). Wholesale timeouts
+therefore mean process start itself is stalled host-wide, typically while
+several validations run at once. `.config/nextest.toml`'s `exec-preflight`
+setup script (`scripts/exec-preflight.sh`) runs before the first test of
+every macOS nextest run, and `scripts/ci/suite_runner.py` runs it before a
+Python contract suite. It starts a fresh executable, reports a start of
+2 s or more, writes a `sample` of a probe still waiting after 5 s to
+`target/exec-stall/`, and refuses the run past 60 s before any test starts.
+When it reports, read that run's slow tests as host waits and rerun once it
+is quiet, one validation at a time.
+
 Measured 2026-11-11. On this host `/usr/bin/git` is also Xcode's `xcrun`
 launcher: about 12 ms a call against 5 ms for
 `/Library/Developer/CommandLineTools/usr/bin/git`, which a fixture that

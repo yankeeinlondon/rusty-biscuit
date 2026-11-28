@@ -152,7 +152,11 @@ python3`. Non-obvious entries:
   binaries link.
 - **`python3`** runs `scripts/ci/completion.py` inside the guest, because the
   reports and listing live on guest ext4 the host cannot read. It is stdlib
-  Python because there is no compiler there.
+  Python because there is no compiler there. It also runs
+  `scripts/ci/companion_suites.py` as the `biscuit` user, so a maintenance
+  check's Bash cases run on the guest. A companion-only row (`cargo_work`
+  empty in the cell contract) skips every archive step and needs no Linux
+  producer.
 - Both are proven executable in the step that installs them, so a broken
   package fails provisioning instead of looking like a validator defect later.
 

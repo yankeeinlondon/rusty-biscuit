@@ -100,7 +100,7 @@ activation`, printed as `evidence generations: …`). Unless it is `active`
 the script requests version-1 records, which are still filed for
 `wsl2-ubuntu` and `windows-latest` only, so a Linux or macOS leg prints
 `<environment> is not a rig environment for a version-1 record`; `active`
-passes `--plan-generation 11` and `--proof-writes attempt-proof`, and any
+passes `--plan-generation 13` and `--proof-writes attempt-proof`, and any
 environment can then be filed. When the activation refuses writes, no leg is
 offered to the client at all. It publishes a `rig` observation for the leg's own
 environment only when all of these hold:

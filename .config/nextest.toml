@@ -121,6 +121,21 @@ platform = { host = "cfg(target_os = \"macos\")" }
 filter = 'package(claudine-cli)'
 setup = 'claudine-first-exec'
 
+# A backlogged macOS code-signing check stalls every fresh executable before
+# `main`, and a run started then reports `TIMEOUT [30s]` on 0.01 s tests that
+# pass on rerun (2026-11-27). This probe starts a fresh executable once before
+# any test, so that wait is reported, sampled, and past its 60 s bound refused
+# with a diagnosis instead of charged to whichever tests start first. A
+# checkout without the script runs no probe.
+[scripts.setup.exec-preflight]
+command = '''sh -c 'script="$NEXTEST_WORKSPACE_ROOT/scripts/exec-preflight.sh"; if [ -f "$script" ]; then exec bash "$script"; fi; exit 0' '''
+capture-stderr = false
+
+[[profile.default.scripts]]
+platform = { host = "cfg(target_os = \"macos\")" }
+filter = 'all()'
+setup = 'exec-preflight'
+
 [test-groups]
 # Claudine's L1 library tests repeatedly perform repository discovery, so CI
 # keeps their concurrency bounded on contended runners. Local runs use the
