@@ -60,16 +60,26 @@ fix +args:
         fi
     }
 
+    pick_one() {
+        # fzf defaults can switch a picker to non-interactive filtering.
+        FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= fzf --no-multi "$@"
+    }
+
     if [[ ! -f "${spec}" ]]; then
         dirs=()
-        for d in features fixes; do [[ -d "${d}" ]] && dirs+=("${d}"); done
+        if [[ -e .git ]]; then
+            dirs=(.)
+        else
+            for d in features fixes; do [[ -d "${d}" ]] && dirs+=("${d}"); done
+        fi
         if [[ ${#dirs[@]} -eq 0 ]]; then
             echo -e "{{ red }}ERROR:{{ reset }} no features/ or fixes/ directory in $(pwd)" >&2
             exit 1
         fi
-        matches="$(fd -g '*spec*.md' "${dirs[@]}" --exclude '_completed' --exclude '_unscheduled' | rg -F -- "${spec}" || true)"
+        matches="$(fd -g '*spec*.md' "${dirs[@]}" --exclude '_completed' --exclude '_unscheduled' \
+            | rg '(^|/)(features|fixes)/' | rg -F -- "${spec}" || true)"
         if [[ -z "${matches}" ]]; then
-            echo -e "{{ red }}ERROR:{{ reset }} no active spec in ${dirs[*]} matches '${spec}'" >&2
+            echo -e "{{ red }}ERROR:{{ reset }} no active spec matches '${spec}'" >&2
             exit 1
         fi
         if [[ "${matches}" != *$'\n'* ]]; then
@@ -80,7 +90,7 @@ fix +args:
             exit 1
         else
             open_prompt_input
-            spec="$(printf '%s\n' "${matches}" | fzf --height=15 --border --border-label 'Choose the spec to fix')"
+            spec="$(printf '%s\n' "${matches}" | pick_one --height=15 --border --border-label 'Choose the spec to fix')"
             exec 3<&-
         fi
     fi
@@ -121,23 +131,77 @@ fix +args:
         # The shared agent list still contains Roo, which Claudine no longer accepts.
         {
             printf '%s\n' "${default}"
-            printf '%s\n' "{{ agents }}" antigravity | grep -Fvx -e "${default}" -e roo -e ''
-        } | fzf --sync --no-multi --height=12 --border --border-label "${label} agent (default: ${default})"
+            printf '%s\n' "{{ agents }}" antigravity pi | grep -Fvx -e "${default}" -e roo -e ''
+        } | pick_one --sync --height=12 --border --border-label "${label} agent (default: ${default})"
     }
+
+    configured_models() {
+        local file
+        for file in "$@"; do
+            [[ -f "${file}" ]] || continue
+            {
+                if [[ "${file}" == *.jsonc ]] && command -v bf >/dev/null; then
+                    bf --json --input-format json5 "${file}"
+                else
+                    cat -- "${file}"
+                fi
+            } 2>/dev/null | jq -r '
+                (.provider // .providers // {}) | to_entries[] | .key as $provider
+                | .value.models
+                | if type == "object" then keys[] elif type == "array" then .[].id else empty end
+                | strings | select(length > 0) | "\($provider)/\(.)" | select(test("[[:cntrl:]]") | not)
+            ' 2>/dev/null || true
+        done
+    }
+
+    model_choices() {
+        local config_dir repo
+        case "$1" in
+            claude) printf '%s\n' fable opus sonnet haiku ;;
+            codex) printf '%s\n' gpt-6.2-sol gpt-6.2-astra gpt-6.1-terra gpt-6-luna ;;
+            antigravity) printf '%s\n' gemini-4-argon gemini-4-carbon gemini-4-hydrogen gemini-4-neon ;;
+            opencode)
+                printf '%s\n' zai-coding-plan/glm-5.4 kimi-for-coding/k3 minimax/MiniMax-M3
+                config_dir="${XDG_CONFIG_HOME:-${HOME}/.config}/opencode"
+                repo="$(git rev-parse --show-toplevel)"
+                configured_models "${config_dir}/opencode.json" "${config_dir}/opencode.jsonc" \
+                    "${OPENCODE_CONFIG:-}" "${repo}/opencode.json" "${repo}/opencode.jsonc" \
+                    "${repo}/.opencode/opencode.json" "${repo}/.opencode/opencode.jsonc"
+                ;;
+            pi)
+                printf '%s\n' minimax/MiniMax-M3 kimi-for-coding/k3 zai-coding-plan/glm-5.4
+                configured_models "${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}/models.json"
+                ;;
+            *)
+                claudine providers --describe --format json 2>/dev/null \
+                    | jq -r --arg agent "$1" '.[] | select(.binary == $agent) | .expected_offerings[].id' \
+                    || true
+                ;;
+        esac
+    }
+
     choose_model() {
-        local label="$1" agent="$2" default="" answer
+        local label="$1" agent="$2" default="" choice answer
         case "${agent}" in
             codex) default="${codex_model}" ;;
             claude) default="${claude_model}" ;;
-            antigravity)
-                printf '%s\n' gemini-4-argon gemini-4-carbon gemini-4-hydrogen gemini-4-neon \
-                    | fzf --sync --no-multi --height=10 --border --border-label "${label} model for antigravity"
-                return
-                ;;
         esac
-        printf '%b' "${label} model for ${agent} [{{ bold }}${default:-provider default}{{ reset }}]: " >&2
-        read -r answer <&3 || return
-        printf '%s\n' "${answer:-${default}}"
+        choice="$(
+            {
+                printf '%s\n' "${default:-Provider default}" 'Other'
+                model_choices "${agent}"
+            } | awk '{ sub(/\r$/, "") } NF && !seen[$0]++' \
+                | pick_one --sync --height=12 --border --border-label "${label} model for ${agent}"
+        )" || return
+        case "${choice}" in
+            'Provider default') printf '\n' ;;
+            Other)
+                printf '%s' "Enter a model for ${agent}: " >&2
+                read -r answer <&3 || return
+                printf '%s\n' "${answer:-${default}}"
+                ;;
+            *) printf '%s\n' "${choice}" ;;
+        esac
     }
 
     compose_prompt() {

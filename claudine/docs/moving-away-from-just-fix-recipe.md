@@ -44,19 +44,24 @@ and by several area justfiles, so it runs from the repository root or from an
 area directory. It accepts exactly one spec, plus an optional `--use-defaults`.
 
 1. **Resolve the spec.** An existing file path is used as is. Otherwise the
-   recipe lists `*spec*.md` under `features/` and `fixes/` (skipping
-   `_completed` and `_unscheduled`) and filters by the argument. A single
-   match is selected automatically. With multiple matches, pick one in `fzf`
-   or pass an exact spec path if you are using `--use-defaults`.
+   recipe searches active `features/` and `fixes/` directories. From the
+   repository root it includes package areas, so you can pass a package spec's
+   short name from there. From a package area it searches that area's
+   directories. The search skips `_completed` and `_unscheduled`. A single
+   match is selected automatically. With multiple matches, pick one in
+   `fzf` or pass an exact spec path if you are using `--use-defaults`.
 2. **Check it is worth running.** The spec's `implemented` must be `true`.
    If the latest review is already `ready: true`, or the spec is
    `completed: true`, the recipe stops with success.
-3. **Choose agents and models.** For review and implementation, select an agent.
-   With Antigravity, pick `gemini-4-argon`, `gemini-4-carbon`, `gemini-4-hydrogen`,
-   or `gemini-4-neon` from the model menu. For other agents, enter a model or
-   press Enter to accept the displayed default. Pass `--use-defaults` to skip
-   the prompts and use `codex` / `gpt-6.2-sol` for review and `claude` / `opus`
-   for implementation.
+3. **Choose agents and models.** For each role, pick an agent in `fzf`, then
+   pick a model from that agent's list or choose **Other** to type a model ID.
+   The first choice is `gpt-6.2-sol` for Codex, `opus` for Claude, and
+   **Provider default** for the other agents. The OpenCode and Pi lists also
+   include explicitly configured models, including local ones. OpenCode
+   reads user and project configuration and uses `bf` for JSONC comments.
+   Pi reads `models.json` from its agent directory. Pass `--use-defaults` to
+   skip the pickers and use `codex` / `gpt-6.2-sol` for review and
+   `claude` / `opus` for implementation.
 4. **Loop for at most five cycles.**
 
 The "latest review" is `review-{N}.md` beside the spec, where `N` is the
