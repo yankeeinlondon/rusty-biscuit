@@ -12,10 +12,13 @@ reviewed_by: codex/gpt-6.2-sol
 recurrence: true
 created: "2026-11-28T17:29:55-08:00"
 spec: 2026-11-26-blast-radius/spec.md
-implemented: false
+implemented: true
 description: "A **feature** review of `2026-11-26-blast-radius/spec.md`"
 feature: 2026-11-26-blast-radius/review-13.md
 previous: 2026-11-26-blast-radius/review-12.md
+next: 2026-11-26-blast-radius/review-14.md
+log: '/home/build/wt/rusty-biscuit/feat-symbol-blast-radius/tree-hugger/features/2026-11-26-blast-radius/log.md'
+implemented_by: codex/gpt-6.2-sol
 ---
 
 # Blast Radius Review 13
