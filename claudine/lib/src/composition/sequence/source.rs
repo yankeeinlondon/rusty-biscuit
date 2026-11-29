@@ -298,7 +298,11 @@ fn plan_referenced(
         return Ok((recovered, authored_items));
     }
 
-    let source = SequenceSource::DataFile { path: path.to_path_buf(), list: list_property.to_string() };
+    let source = SequenceSource::DataFile {
+        path: path.to_path_buf(),
+        list: list_property.to_string(),
+        operator: reference.operator.clone(),
+    };
     if recover {
         let recovered = super::normalize::normalize_plan_recovering_at(
             &items, source, invocation_path, document_fail_fast, list_property,
@@ -353,12 +357,23 @@ fn line_delimited_label(path: &Path) -> String {
 /// A document is a *formal* sequence when its root carries `sequence:` and the
 /// reference reads that root directly. Reaching into it with an offset, or
 /// reshaping it with an operator, means the caller is treating it as data.
-fn is_formal_sequence(document: &Value, reference: &SequenceReference) -> bool {
+pub(crate) fn is_formal_sequence(document: &Value, reference: &SequenceReference) -> bool {
     reference.offset.is_none()
         && reference.operator.is_none()
         && document
             .as_object()
             .is_some_and(|root| root.contains_key("sequence"))
+}
+
+/// A whole referenced document supplies authored rows. Source strings are
+/// interpreted only at the invocation root.
+pub(super) fn formal_sequence_items<'a>(root: &'a Map<String, Value>, path: &Path) -> Result<&'a [Value], CompositionError> {
+    let list = &root["sequence"];
+    list.as_array().map(Vec::as_slice).ok_or_else(|| CompositionError::SequenceSourceShape {
+        actual_type: super::super::json_util::json_type_name(list),
+        list_only: true,
+        site: Box::new(SequenceSite::at(path, "sequence")),
+    })
 }
 
 /// Narrow a loaded document to the item list the plan is built from.
@@ -379,8 +394,7 @@ fn select_items(
     };
 
     if formal {
-        let list = root.get("sequence").expect("formal implies `sequence`");
-        return data::expect_list(list, Some("sequence"));
+        return formal_sequence_items(root, path).map(<[_]>::to_vec);
     }
 
     // Clean break (RATIFIED 2026-07-12): the external-only `kind: sequence` +

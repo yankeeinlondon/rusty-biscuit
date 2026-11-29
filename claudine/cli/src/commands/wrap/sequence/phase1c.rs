@@ -176,6 +176,8 @@ pub(crate) struct RootSequence<'a> {
     /// The root document as authored, with its `$state`/`template:` and its
     /// inline containers' declarations, which the composition view drops.
     pub(crate) authored: ResolvedCompositionSource,
+    /// The authored YAML parse for a whole-YAML sequence invocation.
+    pub(crate) yaml: Option<std::sync::Arc<biscuit_file::serde_yaml_ng::Value>>,
     /// Expander for a `$( … )` source.
     pub(crate) shell_runner: claudine::composition::ShellSourceRunner<'a>,
 }

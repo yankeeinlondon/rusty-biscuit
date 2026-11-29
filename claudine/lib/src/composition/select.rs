@@ -505,7 +505,7 @@ where
     E: Fn(&str) -> Option<String>,
 {
     // 1. CLI --model
-    if let Some(model) = cli_model {
+    if let Some(model) = cli_model.filter(|model| !model.is_empty()) {
         return (Some(model.to_string()), ModelResolutionReason::ExplicitCli);
     }
 

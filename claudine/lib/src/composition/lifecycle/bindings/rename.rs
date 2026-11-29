@@ -12,7 +12,7 @@ use darkmatter::markdown::compose::expression::{
 use serde_json::Value;
 
 use super::{AuthoredDocument, super::LifecycleConfig};
-use crate::composition::error::CompositionError;
+use crate::composition::error::{CompositionError, SequenceSite};
 
 /// Section 7's retired roots and their replacements. Member-specific `state`
 /// replacements are resolved from the parsed path.
@@ -34,16 +34,11 @@ pub fn retired_names_present(values: &serde_json::Map<String, Value>) -> u16 {
         .fold(0, |present, (bit, _)| present | (1 << bit))
 }
 
-/// The first retired sequence read of `expr` whose root `declared` does not
-/// claim, as `(removed, replacement)`, in source order.
-///
-/// `removed` is the read's static path
-/// ([`static_path`](darkmatter::markdown::compose::expression::StaticAccessRead::static_path)):
-/// a string key extends it like a member, which matters for
-/// `state['sequence_id']`, where the member changes the replacement; a
-/// numeric or computed index ends it.
-fn read(expr: &Expr, declared: &impl Fn(&str) -> bool) -> Option<(String, String)> {
-    static_access_reads(expr).iter().find_map(|access| {
+/// Retired sequence reads whose root `declared` does not claim, in source
+/// order. A string selector extends its path like a member, which matters
+/// for `state['sequence_id']`; a numeric or computed index ends it.
+fn reads(expr: &Expr, declared: &impl Fn(&str) -> bool) -> impl Iterator<Item = (String, String)> {
+    static_access_reads(expr).into_iter().filter_map(|access| {
         let path = access.static_path();
         let (root, suffix) = path.split_once('.').unwrap_or((&path, ""));
         if declared(root) { return None; }
@@ -52,18 +47,22 @@ fn read(expr: &Expr, declared: &impl Fn(&str) -> bool) -> Option<(String, String
             "seq.run_id".to_string()
         } else if suffix.is_empty() { replacement.to_string() }
         else { format!("{replacement}.{suffix}") };
-        Some((path.clone(), replacement))
+        Some((path, replacement))
     })
 }
 
-fn reject(source: &Path, path: String, found: Option<(String, String)>) -> Result<(), CompositionError> {
-    if let Some((removed, replacement)) = found {
-        return Err(CompositionError::RemovedGrammar {
-            source_path: source.to_path_buf(), path, removed,
-            replacement: format!("use `{replacement}`"),
-        });
+fn text_reads(text: &str, declared: &impl Fn(&str) -> bool) -> impl Iterator<Item = (String, String)> {
+    ExpressionFinder::find_all_plain(text).into_iter().flat_map(|span| {
+        parse(span.expression.trim()).ok().into_iter().flat_map(|expr| reads(&expr, declared).collect::<Vec<_>>())
+    })
+}
+
+fn removed_read(source: &Path, path: String, site: SequenceSite, (removed, replacement): (String, String)) -> CompositionError {
+    CompositionError::RemovedGrammar {
+        source_path: source.to_path_buf(), path, removed,
+        replacement: format!("use `{replacement}`"),
+        site: Some(Box::new(site)),
     }
-    Ok(())
 }
 
 /// Reject retired roots in `lifecycle`'s events alone: the part of
@@ -79,22 +78,55 @@ pub fn reject_removed_lifecycle_reads(
     supplied: Option<&Value>,
     lifecycle: &LifecycleConfig,
 ) -> Result<(), CompositionError> {
+    visit_lifecycle_reads(source, frontmatter, supplied, lifecycle, &mut Err)
+}
+
+fn visit_lifecycle_reads(
+    source: &Path,
+    frontmatter: &Value,
+    supplied: Option<&Value>,
+    lifecycle: &LifecycleConfig,
+    report: &mut impl FnMut(CompositionError) -> Result<(), CompositionError>,
+) -> Result<(), CompositionError> {
     let declared = |key: &str| frontmatter.get(key).is_some()
         || supplied.is_some_and(|values| values.get(key).is_some());
-    let text_read = |text: &str| ExpressionFinder::find_all_plain(text).iter()
-        .find_map(|span| parse(span.expression.trim()).ok().and_then(|expr| read(&expr, &declared)));
+    use darkmatter::lifecycle::{AuthoredSegment, LifecycleSourceMap};
+    let mut sources = None;
     for signal in super::super::LifecycleSignal::ALL {
-        let mut found = None;
+        let mut result = Ok(());
         darkmatter::lifecycle::walk_stack(lifecycle.stack(signal), &mut |path, surface| {
-            if found.is_none() {
-                let retired = match surface.expr {
-                    Expr::StringLiteral(text) if !surface.predicate => text_read(text),
-                    expr => read(expr, &declared),
-                };
-                found = retired.map(|retired| (path.to_string(), retired));
+            if result.is_err() {
+                return;
             }
+            let mut emit = |found| {
+                let property = path.to_string();
+                // The walker includes implicit operand names for scalar
+                // shorthand. Use the scalar the parser actually read.
+                let source_map = sources.get_or_insert_with(|| LifecycleSourceMap::from_frontmatter(frontmatter));
+                let authored = source_map.location(path).map(|segments| {
+                    let mut authored = String::new();
+                    for segment in segments {
+                        match segment {
+                            AuthoredSegment::Key(key) => {
+                                if !authored.is_empty() {
+                                    authored.push('.');
+                                }
+                                authored.push_str(key);
+                            }
+                            AuthoredSegment::Index(index) => authored.push_str(&format!("[{index}]")),
+                        }
+                    }
+                    authored
+                });
+                let site = SequenceSite::at(source, authored.as_deref().unwrap_or(""));
+                report(removed_read(source, property, site, found))
+            };
+            result = match surface.expr {
+                Expr::StringLiteral(text) if !surface.predicate => text_reads(text, &declared).try_for_each(emit),
+                expr => reads(expr, &declared).try_for_each(&mut emit),
+            };
         });
-        if let Some((path, found)) = found { reject(source, path, Some(found))?; }
+        result?;
     }
     Ok(())
 }
@@ -104,51 +136,97 @@ pub fn reject_removed_lifecycle_reads(
 /// sequence state. Presence, rather than truthiness, preserves authored data.
 ///
 /// # Errors
-/// Returns `RemovedGrammar` with the authored surface and replacement.
+/// Returns `RemovedGrammar` with the first authored surface and replacement.
 pub fn reject_removed_sequence_reads(
     source: &Path,
     document: AuthoredDocument<'_>,
     supplied: Option<&Value>,
     lifecycle: Option<&LifecycleConfig>,
 ) -> Result<(), CompositionError> {
+    visit_sequence_reads(source, document, supplied, lifecycle, &mut Err)
+}
+
+/// Every independently provable retired read, using the same order and
+/// applicability as the launch barrier.
+pub(crate) fn removed_sequence_reads(
+    source: &Path,
+    document: AuthoredDocument<'_>,
+    supplied: Option<&Value>,
+    lifecycle: Option<&LifecycleConfig>,
+) -> Vec<CompositionError> {
+    let mut failures = Vec::new();
+    let _ = visit_sequence_reads(source, document, supplied, lifecycle, &mut |error| {
+        failures.push(error);
+        Ok(())
+    });
+    failures
+}
+
+fn visit_sequence_reads(
+    source: &Path,
+    document: AuthoredDocument<'_>,
+    supplied: Option<&Value>,
+    lifecycle: Option<&LifecycleConfig>,
+    report: &mut impl FnMut(CompositionError) -> Result<(), CompositionError>,
+) -> Result<(), CompositionError> {
     let declared = |key: &str| document.frontmatter.get(key).is_some()
         || supplied.is_some_and(|values| values.get(key).is_some());
-    let text_read = |text: &str| ExpressionFinder::find_all_plain(text).iter()
-        .find_map(|span| parse(span.expression.trim()).ok().and_then(|expr| read(&expr, &declared)));
     fn strings(
-        source: &Path, value: &Value, path: String,
-        text_read: &impl Fn(&str) -> Option<(String, String)>,
+        source: &Path, value: &Value, property: String, declared: &impl Fn(&str) -> bool,
+        report: &mut impl FnMut(CompositionError) -> Result<(), CompositionError>,
     ) -> Result<(), CompositionError> {
         match value {
-            Value::String(text) => reject(source, path, text_read(text)),
+            Value::String(text) => text_reads(text, declared).try_for_each(|found| {
+                let site = SequenceSite::at(source, &property);
+                report(removed_read(source, format!("frontmatter.{property}"), site, found))
+            }),
             Value::Array(items) => {
-                for (i, item) in items.iter().enumerate() { strings(source, item, format!("{path}[{i}]"), text_read)?; }
+                for (i, item) in items.iter().enumerate() {
+                    strings(source, item, format!("{property}[{i}]"), declared, report)?;
+                }
                 Ok(())
             }
             Value::Object(map) => {
-                for (key, item) in map { strings(source, item, format!("{path}.{key}"), text_read)?; }
+                for (key, item) in map {
+                    let child = if property.is_empty() { key.clone() } else { format!("{property}.{key}") };
+                    strings(source, item, child, declared, report)?;
+                }
                 Ok(())
             }
             _ => Ok(()),
         }
     }
-    strings(source, document.frontmatter, "frontmatter".into(), &text_read)?;
+    strings(source, document.frontmatter, String::new(), &declared, report)?;
     for condition in ["while", "until"] {
-        if let Some(text) = document.frontmatter.get("loop").and_then(|v| v.get(condition)).and_then(Value::as_str) {
-            reject(source, format!("loop.{condition}"), parse(text).ok().and_then(|expr| read(&expr, &declared)))?;
+        if let Some(text) = document.frontmatter.get("loop").and_then(|v| v.get(condition)).and_then(Value::as_str)
+            && let Ok(expr) = parse(text)
+        {
+            let property = format!("loop.{condition}");
+            for found in reads(&expr, &declared) {
+                report(removed_read(source, property.clone(), SequenceSite::at(source, &property), found))?;
+            }
         }
     }
     if let Some(lifecycle) = lifecycle {
-        reject_removed_lifecycle_reads(source, document.frontmatter, supplied, lifecycle)?;
+        visit_lifecycle_reads(source, document.frontmatter, supplied, lifecycle, report)?;
     }
     if document.body.contains("::") {
         let context = biscuit_terminal::errors::SourceContext::new(
             source.to_path_buf(), source.to_path_buf(), document.body.to_string());
-        let condition_read = |text: &str| parse(text).ok().and_then(|expr| read(&expr, &declared));
+        let mut inspect_condition = |line: usize, condition: &str| -> Result<(), CompositionError> {
+            if let Ok(expr) = parse(condition) {
+                let line = line + document.body_line_offset;
+                for found in reads(&expr, &declared) {
+                    let site = SequenceSite::file(source).at_position(line, 1);
+                    report(removed_read(source, format!("body:{line}.when"), site, found))?;
+                }
+            }
+            Ok(())
+        };
         if let Ok(directives) = darkmatter::markdown::compose::transclusion::parse_directives(document.body, context.clone()) {
             for directive in directives {
                 if let Some(condition) = directive.options.when_expr {
-                    reject(source, format!("body:{}.when", directive.line + document.body_line_offset), condition_read(&condition))?;
+                    inspect_condition(directive.line, &condition)?;
                 }
             }
         }
@@ -165,7 +243,7 @@ pub fn reject_removed_sequence_reads(
             let mut conditions = Vec::new();
             page_conditions(&regions, &mut conditions);
             for (line, condition) in conditions {
-                reject(source, format!("body:{}.when", line + document.body_line_offset), condition_read(condition))?;
+                inspect_condition(line, condition)?;
             }
         }
     }
@@ -173,9 +251,14 @@ pub fn reject_removed_sequence_reads(
         ExpressionFinder::find_all_plain(document.body)
     } else { ExpressionFinder::new(document.body).find_all() };
     for span in spans {
-        let found = parse(span.expression.trim()).ok().and_then(|expr| read(&expr, &declared));
-        let line = document.body[..span.start].matches('\n').count() + 1 + document.body_line_offset;
-        reject(source, format!("body:{line}"), found)?;
+        if let Ok(expr) = parse(span.expression.trim()) {
+            for found in reads(&expr, &declared) {
+                let (line, column) = biscuit_file::source_position(document.body, span.start).expect("expression boundary");
+                let line = line + document.body_line_offset;
+                let site = SequenceSite::file(source).at_position(line, column);
+                report(removed_read(source, format!("body:{line}"), site, found))?;
+            }
+        }
     }
     Ok(())
 }

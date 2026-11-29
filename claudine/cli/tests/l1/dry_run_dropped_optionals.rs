@@ -96,11 +96,7 @@ fn referenced_body() -> Vec<(&'static str, String)> {
 
 fn staged(name: &str, files: &[(&str, String)]) -> CliProcessFixture {
     let fixture = CliProcessFixture::named(name);
-    fs::copy(
-        biscuit_test_harness::bin_exe!("claudine-fake-goose"),
-        fixture.bin_dir().join(format!("goose{}", std::env::consts::EXE_SUFFIX)),
-    )
-    .expect("the fake provider is built with `test-fixtures`");
+    fixture.install_fake_provider("goose");
     for (path, text) in files {
         fs::write(fixture.cwd().join(path), text).unwrap();
     }

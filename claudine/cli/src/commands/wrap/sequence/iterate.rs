@@ -145,6 +145,9 @@ pub(super) enum StepOutcome {
         /// container's `failure` event refusing its own action after a child
         /// failed. Reported after the step's own failure line.
         secondary: Vec<claudine::composition::lifecycle::context::LifecycleErrorInfo>,
+        /// The rendered block of the launch refusal that failed the step,
+        /// shown under its status line; `None` for any other failure.
+        launch_block: Option<String>,
     },
     Interrupted {
         agent_perf: Option<crate::perf::AgentExecutionPerf>,
@@ -213,6 +216,7 @@ pub(super) fn run_sequence_steps(
         let skipped = matches!(outcome, StepOutcome::Skipped);
 
         let mut secondary = Vec::new();
+        let mut launch_block = None;
         let (success, error, error_snapshot, providers, agent_perf, compose_perf, tasks) =
             match outcome {
             StepOutcome::Succeeded {
@@ -228,8 +232,10 @@ pub(super) fn run_sequence_steps(
                 compose_perf,
                 tasks,
                 secondary: also,
+                launch_block: block,
             } => {
                 secondary = also;
+                launch_block = block;
                 (
                     false,
                     Some(message),
@@ -293,6 +299,9 @@ pub(super) fn run_sequence_steps(
             emit_step_skipped(step_index, total_steps);
         } else if !run.silent {
             emit_step_status(step_index, total_steps, success, &error, &providers);
+            if let Some(block) = &launch_block {
+                log::message(block);
+            }
             let subject = format!("step {}/{}", step_index + 1, total_steps);
             for info in &secondary {
                 claudine::composition::lifecycle::report::report_container_failure(
@@ -563,8 +572,16 @@ fn run_one_step(
             compose_perf,
             tasks: Vec::new(),
             secondary: Vec::new(),
+            launch_block: None,
         },
         Err(error) => StepOutcome::Failed {
+            // The step composes and launches the document's own body: the
+            // step is the task.
+            launch_block: launch_refusal_block(&error, claudine::composition::LaunchTask {
+                name: &run.plan.steps[step_index].name,
+                trail: &claudine::composition::sequence::preflight::TaskIdentity::root(step_index).authored_trail(),
+                prompt: &live.resolved_path,
+            }),
             message: error.to_string(),
             // `Report` boxes its source rather than discarding it, so the typed
             // diagnostic is still reachable by downcast here — the last point
@@ -762,8 +779,16 @@ impl StepOutcome {
             compose_perf: None,
             tasks: Vec::new(),
             secondary: Vec::new(),
+            launch_block: None,
         }
     }
+}
+
+/// The rendered block of a launch refusal in `error`'s chain, raised by
+/// `task`; `None` when the chain holds none.
+pub(super) fn launch_refusal_block(error: &color_eyre::Report, task: claudine::composition::LaunchTask<'_>) -> Option<String> {
+    let term = log::terminal();
+    error.chain().find_map(|cause| cause.downcast_ref::<CompositionError>()?.launch_block_in_task(task, &term))
 }
 
 /// List a group step's member tasks with their outcome and timing.

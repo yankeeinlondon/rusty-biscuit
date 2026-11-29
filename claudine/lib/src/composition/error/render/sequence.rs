@@ -90,6 +90,14 @@ fn parts(err: &CompositionError) -> Option<(String, String)> {
             "invalid sequence definition".into(),
             "Correct the value named above: a sequence is a list of steps, a file reference, an expression, or a shell expansion.".into(),
         ),
+        E::SequenceSourceShape { list_only, .. } => (
+            "invalid sequence definition".into(),
+            if *list_only {
+                "Write the referenced document's `sequence:` as a list of tasks."
+            } else {
+                "Write `sequence:` as a list of tasks, or give it a reference, expression, or shell expansion that produces a list."
+            }.into(),
+        ),
         E::SequenceEmpty { .. } => ("empty sequence".into(), "Add at least one step to the list.".into()),
         E::SequenceReferenceResolution { field, reference, resolution, source, .. } => match source {
             SequenceLoadCause::NotFound { glob_hint } => (
@@ -164,11 +172,11 @@ fn parts(err: &CompositionError) -> Option<(String, String)> {
             "task field not valid here".into(),
             format!("Remove `{field}`, or use an executable that accepts it instead of `{executable}`."),
         ),
-        E::SequenceUnknownTaskField { key, suggestion, allowed, .. } => (
+        E::SequenceUnknownTaskField { key, suggestion, .. } => (
             "unknown task field".into(),
             match suggestion {
                 Some(suggestion) => format!("Did you mean `{suggestion}`? Rename `{key}`."),
-                None => format!("Remove `{key}`, or use one of {}.", allowed.join(", ")),
+                None => format!("Remove `{key}`."),
             },
         ),
         E::SequenceSourceSyntax { .. } => (
@@ -214,7 +222,18 @@ fn parts(err: &CompositionError) -> Option<(String, String)> {
         E::SequenceShellFailed { source, .. } => (
             "sequence shell source failed".into(),
             match source {
-                SequenceShellCause::Approval(_) => "Approve the command, or add it to the shell whitelist.".into(),
+                SequenceShellCause::Refused { refusal, .. }
+                    if matches!(
+                        refusal.as_ref(),
+                        E::ShellApprovalUnavailable { failure: ShellApprovalFailure::Blacklisted(_), .. }
+                    ) =>
+                {
+                    // No approval or whitelist entry can admit a blacklisted command.
+                    "Replace the blacklisted command with one that prints the list.".into()
+                }
+                SequenceShellCause::Approval(_) | SequenceShellCause::Refused { .. } => {
+                    "Approve the command, or add it to the shell whitelist.".into()
+                }
                 SequenceShellCause::Spawn(_) => "Check that the command's executable exists and is runnable.".into(),
                 SequenceShellCause::Exited { .. } => "Fix the command; it must exit 0 and print the list.".into(),
                 SequenceShellCause::Unavailable => {
@@ -281,7 +300,7 @@ fn parts(err: &CompositionError) -> Option<(String, String)> {
         E::SequenceGroupInvalid { .. } => ("invalid group".into(), "Correct the group as the message says.".into()),
         E::SequenceWriteBackCollision { .. } => (
             "parallel write-back collision".into(),
-            "Give each task of the parallel group its own inline-compose target, or run the group sequentially.".into(),
+            "Give the parallel legs distinct inline-compose targets. To write to the same file, put the writers in one nested `sequence:`.".into(),
         ),
         E::SequenceShellLateBinding { root, .. } => (
             "shell command reads a value it cannot have".into(),

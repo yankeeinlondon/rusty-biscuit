@@ -338,3 +338,15 @@ fn a_bad_row_in_a_root_reference_keeps_its_typed_failure() {
             &["task two (sequence[1])", "this task names more than one executable"]);
     }
 }
+
+#[test]
+fn an_all_invalid_list_keeps_its_primary_failure_and_each_authored_item() {
+    let source = format!("---\nagent: goose\nmode: true\nsequence:\n  - null\n  - null\n{FINALIZE}---\n");
+    let outcome = run(&[("seq.md", &source)]);
+    assert_baseline(&outcome, 1, "composition.failed composition correctable author",
+        "sequence item 1 is null",
+        &["/mode:", "at seq.md:3:7", "sequence item 1 is null", "at seq.md:5:5", "sequence item 2 is null", "at seq.md:6:5"]);
+    let stderr = flat(&outcome.stderr);
+    assert!(stderr.contains("Sequence preflight found 3 errors and 0 warnings; no task ran"), "{stderr}");
+    assert!(!stderr.contains("/sequence/"), "{stderr}");
+}

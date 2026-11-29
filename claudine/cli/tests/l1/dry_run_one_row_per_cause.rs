@@ -8,7 +8,8 @@
 //! the dry run prints: code, the noun its message names, and the authored
 //! position. Its fixed control (the file created, the slot legal) checks
 //! clean. Distinct authored sections, and repeated task occurrences of one
-//! file, stay distinct rows.
+//! file, stay distinct rows. When a schema cannot be prepared, its one
+//! error stays separate from the launch checks that need its values.
 //!
 //! - an inline prompt's `prologue:`/`epilogue:` is the section's, at the
 //!   frontmatter value, though its generated body is composed apart from the
@@ -34,6 +35,10 @@ const SCHEMA_PARSE: &str = "composition.schema_parse";
 const SCHEMA_VALIDATION: &str = "composition.schema_validation";
 const NO_EXECUTABLE: &str = "composition.no_executable";
 const NOT_CHECKED: &str = "dm.check.not_checked";
+const LAUNCH_UNCHECKED: &str = "not checked: launch controls (the launch schema could not be prepared)";
+const TIMEOUTS_UNCHECKED: &str = "not checked: timeouts (the launch schema could not establish the effective value)";
+const INLINE_UNCHECKED: &str = "not checked: interactive inline composition (the launch schema could not establish the effective value)";
+const INTERACTIVE_TIMEOUT_UNCHECKED: &str = "not checked: interactive timeout (the launch schema could not establish the effective value)";
 
 /// One expected row: its code, a phrase its message names, where it is
 /// (`file`, line, column), and the property of the task it is under.
@@ -148,6 +153,9 @@ fn assert_rows(actual: &[Value], expected: &[Row]) {
     assert_eq!(actual.len(), expected.len(), "{actual:#?}");
     for (actual, expected) in actual.iter().zip(expected) {
         assert_eq!(actual["code"], expected.code, "{actual:#?}");
+        if expected.code == NOT_CHECKED {
+            assert_eq!(actual["severity"], "info", "{actual:#?}");
+        }
         let message = actual["message"].as_str().unwrap();
         assert!(message.contains(expected.noun), "`{}` names `{}`: {actual:#?}", expected.code, expected.noun);
         match expected.at {
@@ -220,17 +228,34 @@ one_row_per_cause! {
         [row(NO_EXECUTABLE, "composes the body", None, Some("sequence[0]"))];
 
     // R2-F3.5: an illegal slot is the slot's own row, once per occurrence.
-    direct_slot_is_one_typed_row: bad_slot(single("doc.md", SLOT_DIRECT)), ["compose", "doc.md"] => 2,
-        [row(FORBIDDEN_BINDING, "cannot read `choices`", Some(("s.yaml", 3, 20)), None)];
-    inline_slot_is_one_typed_row: bad_slot(single("notes.md", SLOT_INLINE)), ["inline-compose", "notes.md"] => 2,
-        [row(FORBIDDEN_BINDING, "cannot read `choices`", Some(("s.yaml", 3, 20)), None)];
+    direct_slot_is_one_typed_row: bad_slot(single("doc.md", SLOT_DIRECT)), ["compose", "doc.md"] => 2, [
+        row(FORBIDDEN_BINDING, "cannot read `choices`", Some(("s.yaml", 3, 20)), None),
+        row(NOT_CHECKED, LAUNCH_UNCHECKED, None, None),
+        row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, None),
+        row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, None),
+    ];
+    inline_slot_is_one_typed_row: bad_slot(single("notes.md", SLOT_INLINE)), ["inline-compose", "notes.md"] => 2, [
+        row(FORBIDDEN_BINDING, "cannot read `choices`", Some(("s.yaml", 3, 20)), None),
+        row(NOT_CHECKED, LAUNCH_UNCHECKED, None, None),
+        row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, None),
+        row(NOT_CHECKED, INLINE_UNCHECKED, None, None),
+        row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, None),
+    ];
     prompt_task_slot_is_one_typed_row_per_occurrence: bad_slot(tasks(&["doc.md", "doc.md"], "doc.md", SLOT_DIRECT)),
         ["sequence", "seq.md"] => 2, [
         row(FORBIDDEN_BINDING, "cannot read `choices`", Some(("s.yaml", 3, 20)), Some("sequence[0]")),
+        row(NOT_CHECKED, LAUNCH_UNCHECKED, None, Some("sequence[0]")),
+        row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, Some("sequence[0]")),
+        row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, Some("sequence[0]")),
         row(FORBIDDEN_BINDING, "cannot read `choices`", Some(("s.yaml", 3, 20)), Some("sequence[1]")),
+        row(NOT_CHECKED, LAUNCH_UNCHECKED, None, Some("sequence[1]")),
+        row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, Some("sequence[1]")),
+        row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, Some("sequence[1]")),
     ];
     sequence_root_slot_is_one_typed_row: bad_slot(single("seq.md", SLOT_ROOT)), ["sequence", "seq.md"] => 2, [
         row(FORBIDDEN_BINDING, "cannot read `choices`", Some(("s.yaml", 3, 20)), None),
+        // Phase 1c composes the root against that verdict (R7-F1.2).
+        row(NOT_CHECKED, "composition (seq.md failed its own checks)", None, None),
         row(NOT_CHECKED, "inputs and preview", None, Some("sequence[0]")),
     ];
     direct_legal_slot_checks_clean: legal_slot(single("doc.md", SLOT_DIRECT)), ["compose", "doc.md"] => 0, [];
@@ -240,14 +265,31 @@ one_row_per_cause! {
 
     // R2-F3.6: a `$schema` that cannot be prepared is the launch check's
     // class, at the `$schema` value.
-    direct_missing_schema_is_one_row: single("doc.md", MISSING_SCHEMA), ["compose", "doc.md"] => 2,
-        [row(SCHEMA_LOAD, "could not resolve $schema reference", Some(("doc.md", 2, 10)), None)];
-    inline_missing_schema_is_one_row: single("notes.md", MISSING_SCHEMA_INLINE), ["inline-compose", "notes.md"] => 2,
-        [row(SCHEMA_LOAD, "could not resolve $schema reference", Some(("notes.md", 2, 10)), None)];
-    prompt_task_missing_schema_is_one_row: tasks(&["doc.md"], "doc.md", MISSING_SCHEMA), ["sequence", "seq.md"] => 2,
-        [row(SCHEMA_LOAD, "could not resolve $schema reference", Some(("doc.md", 2, 10)), Some("sequence[0]"))];
-    direct_unparsed_schema_is_one_row: single("doc.md", UNPARSED_SCHEMA), ["compose", "doc.md"] => 2,
-        [row(SCHEMA_PARSE, "unterminated constraint list", Some(("doc.md", 3, 10)), None)];
+    direct_missing_schema_is_one_row: single("doc.md", MISSING_SCHEMA), ["compose", "doc.md"] => 2, [
+        row(SCHEMA_LOAD, "could not resolve $schema reference", Some(("doc.md", 2, 10)), None),
+        row(NOT_CHECKED, LAUNCH_UNCHECKED, None, None),
+        row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, None),
+        row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, None),
+    ];
+    inline_missing_schema_is_one_row: single("notes.md", MISSING_SCHEMA_INLINE), ["inline-compose", "notes.md"] => 2, [
+        row(SCHEMA_LOAD, "could not resolve $schema reference", Some(("notes.md", 2, 10)), None),
+        row(NOT_CHECKED, LAUNCH_UNCHECKED, None, None),
+        row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, None),
+        row(NOT_CHECKED, INLINE_UNCHECKED, None, None),
+        row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, None),
+    ];
+    prompt_task_missing_schema_is_one_row: tasks(&["doc.md"], "doc.md", MISSING_SCHEMA), ["sequence", "seq.md"] => 2, [
+        row(SCHEMA_LOAD, "could not resolve $schema reference", Some(("doc.md", 2, 10)), Some("sequence[0]")),
+        row(NOT_CHECKED, LAUNCH_UNCHECKED, None, Some("sequence[0]")),
+        row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, Some("sequence[0]")),
+        row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, Some("sequence[0]")),
+    ];
+    direct_unparsed_schema_is_one_row: single("doc.md", UNPARSED_SCHEMA), ["compose", "doc.md"] => 2, [
+        row(SCHEMA_PARSE, "unterminated constraint list", Some(("doc.md", 3, 10)), None),
+        row(NOT_CHECKED, LAUNCH_UNCHECKED, None, None),
+        row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, None),
+        row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, None),
+    ];
 
     // R2-F3.7: a body step does not meet its own document's failed verdict
     // again.
@@ -255,6 +297,9 @@ one_row_per_cause! {
         row(FORBIDDEN_BINDING, "cannot read `choices`", Some(("s.yaml", 3, 20)), None),
         row(NO_EXECUTABLE, "composes the body", None, Some("sequence[0]")),
         row(NOT_CHECKED, "preview (seq.md failed its own checks)", None, Some("sequence[0]")),
+        row(NOT_CHECKED, LAUNCH_UNCHECKED, None, Some("sequence[0]")),
+        row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, Some("sequence[0]")),
+        row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, Some("sequence[0]")),
     ];
     body_step_of_a_root_with_an_invalid_value_is_not_previewed: single("seq.md", ROOT_INVALID_BODY), ["sequence", "seq.md"] => 2, [
         row(SCHEMA_VALIDATION, "is not one of", Some(("seq.md", 3, 8)), None),
@@ -265,5 +310,8 @@ one_row_per_cause! {
         row(SCHEMA_LOAD, "could not resolve $schema reference", Some(("seq.md", 3, 10)), None),
         row(NO_EXECUTABLE, "composes the body", None, Some("sequence[0]")),
         row(NOT_CHECKED, "preview (seq.md failed its own checks)", None, Some("sequence[0]")),
+        row(NOT_CHECKED, LAUNCH_UNCHECKED, None, Some("sequence[0]")),
+        row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, Some("sequence[0]")),
+        row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, Some("sequence[0]")),
     ];
 }

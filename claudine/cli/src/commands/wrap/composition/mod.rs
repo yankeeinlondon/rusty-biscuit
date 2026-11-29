@@ -47,6 +47,7 @@ use crate::log;
 pub(crate) mod launch;
 mod pipeline;
 mod preflight;
+pub(crate) mod interactivity;
 pub(crate) mod prep_context;
 pub(crate) mod runner;
 pub(crate) mod selection;
@@ -69,8 +70,7 @@ pub(crate) use target::picker_scope_for_state;
 #[cfg(test)]
 pub(crate) use target::resolve_live_target_with_tty;
 pub(crate) use timeouts::{
-    TimeoutResolutionInput, build_prompt_timing_context, format_interactive_timeout_conflict,
-    frontmatter_timeout_duration, resolve_single_timeout, resolve_stall_timeout, resolve_timeouts,
+    TimeoutResolutionInput, build_prompt_timing_context, frontmatter_timeout_duration, resolve_single_timeout, resolve_stall_timeout, resolve_timeouts,
 };
 
 use launch::enforce_repo_launch_detection;

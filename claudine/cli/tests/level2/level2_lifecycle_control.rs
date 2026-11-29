@@ -1788,6 +1788,7 @@ fn level2_lifecycle_retry_launches_the_refreshed_mode_and_permission() {
     let doc = r#"---
 title: retry flips session mode
 agent: opencode
+model: opencode/deepseek-v4-flash-free
 failure:
   - {append_line: ["events.log", "failure"]}
   - {set_frontmatter: ["doc.md", "interactive", true]}
@@ -1798,38 +1799,31 @@ finalize:
 Body
 "#;
     let staged = stage_launch_recording(doc);
-    write_launch_recorder(&staged.bin_dir, "opencode", &staged.events_log, 1);
+    write_full_launch_recorder(&staged.bin_dir, "opencode", &staged.events_log, 1);
 
     let pane = run_compose_await_exit_with_args(&staged, "--yolo");
 
-    let flags: Vec<String> = event_lines(&staged)
-        .into_iter()
-        .filter_map(|line| line.strip_prefix("flags=").map(str::to_string))
-        .collect();
-    let yolo: Vec<String> = event_lines(&staged)
-        .into_iter()
-        .filter_map(|line| line.strip_prefix("env-yolo=").map(str::to_string))
-        .collect();
-
+    let attempts = recorded_attempts(&staged);
     assert_eq!(
-        flags.len(),
+        attempts.len(),
         2,
         "fixture check: both the original and the retried attempt must have \
-         launched; got {flags:?}; pane:\n{pane}"
+         launched; pane:\n{pane}"
+    );
+    let structured = |attempt: &RecordedAttempt| attempt.has_flag("--print-logs") || attempt.has_flag("--log-level");
+    assert!(
+        structured(&attempts[0]),
+        "fixture check: the non-interactive opening attempt carries OpenCode's \
+         structured-stream flags; pane:\n{pane}"
     );
     assert!(
-        flags[0].contains("--print-logs") || flags[0].contains("--log-level"),
-        "fixture check: the non-interactive opening attempt carries OpenCode's \
-         structured-stream flags; got {flags:?}; pane:\n{pane}"
+        !structured(&attempts[1]),
+        "the interactive retry drops the structured-stream flags; pane:\n{pane}"
     );
-    assert_ne!(
-        flags[0], flags[1],
-        "the retried attempt's argv must be rebuilt for the refreshed session \
-         mode, not replayed from the invocation; got {flags:?}; pane:\n{pane}"
-    );
+    let yolo: Vec<_> = attempts.iter().map(|attempt| attempt.env_value("YOLO")).collect();
     assert_eq!(
         yolo,
-        vec!["true".to_string(), "false".to_string()],
+        [Some("true"), Some("false")],
         "OpenCode's bypass is non-interactive only, so the refreshed interactive \
          attempt must launch with the permission mode it actually achieved; \
          got {yolo:?}; pane:\n{pane}"

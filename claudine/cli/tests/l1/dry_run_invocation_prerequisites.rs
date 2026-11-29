@@ -153,7 +153,8 @@ fn an_invalid_network_setting_is_one_row_in_the_human_report_too() {
 
 /// Malformed YAML, a duplicate key, and a second document: one located
 /// `dm.config.invalid` under the root for the invocation. In a sequence the
-/// named body task and the prompt task each have one `not checked` row
+/// named body task, the prompt task, and the root's composition at the
+/// prompt task's position (Phase 1c) each have one `not checked` row
 /// blocked by it, never their own copy.
 fn load_failure_cell(command: &str, file: &str, darkmatter: &str, line: u64, column: u64) {
     let fixture = fixture(darkmatter);
@@ -165,7 +166,7 @@ fn load_failure_cell(command: &str, file: &str, darkmatter: &str, line: u64, col
             .into_iter()
             .filter(|row| row["message"].as_str().is_some_and(|message| message.contains("(the configuration does not load)")))
             .collect();
-        assert_eq!(blocked.len(), 2, "{envelope:#}");
+        assert_eq!(blocked.len(), 3, "{envelope:#}");
         for blocked in &blocked {
             assert_eq!(code(blocked), "dm.check.not_checked", "{blocked:#}");
             assert_eq!(located(&blocked["related"][0]), (".darkmatter.yaml".to_string(), Some(line), Some(column)));

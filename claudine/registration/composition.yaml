@@ -6,8 +6,9 @@
 # It selects a document that writes `kind: sequence` or sets `sequence`,
 # `start`, `blocked`, `success`, `failure`, `loop`, `prompt`, `agent`, or
 # `model` to a non-null value, unless inline-composition.yaml selects it. The
-# exclusion repeats inline-composition.yaml's whole condition, so exactly one
-# of the two applies to a Claudine document. Each key is matched once per
+# exclusion repeats inline-composition.yaml's condition for prompts and
+# sections. Explicit task, group and group-catalog kinds have their own
+# triggers. Each key is matched once per
 # non-null YAML type, so a value of the wrong type still selects this schema
 # and the payload then rejects it. The shared Darkmatter events
 # `initialize`, `cancelled`, and `finalize` never select it on their own.
@@ -22,6 +23,10 @@ name: composition
 description: Claudine's controls for a document that is not an inline composition
 match:
     all:
+        - none:
+              - kind: literal(task; required)
+              - kind: literal(group; required)
+              - kind: literal(group-catalog; required)
         - none:
               - all:
                     - group:

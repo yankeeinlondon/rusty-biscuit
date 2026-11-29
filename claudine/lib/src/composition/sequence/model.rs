@@ -196,6 +196,8 @@ pub enum SequenceSource {
         /// The authored property of the selected list in the file (`rows`
         /// for `-> rows`); empty for the file's root list.
         list: String,
+        /// The operator that reshaped the selected rows, if any.
+        operator: Option<super::grammar::SourceOperator>,
     },
     /// A whole-value `{{ … }}` expression in the invoking frontmatter.
     Expression,
@@ -230,7 +232,7 @@ impl SequenceSource {
     /// reshape items one for one, so the index is the authored one.
     pub fn data_row(&self, index: usize) -> Option<(PathBuf, String)> {
         match self {
-            Self::DataFile { path, list } => Some((path.clone(), format!("{list}[{index}]"))),
+            Self::DataFile { path, list, .. } => Some((path.clone(), format!("{list}[{index}]"))),
             _ => None,
         }
     }

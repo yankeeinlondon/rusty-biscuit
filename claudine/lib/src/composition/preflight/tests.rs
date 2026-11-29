@@ -1461,3 +1461,49 @@ fn a_property_source_projects_its_property_and_a_null_line() {
         assert!(!error.to_string().contains("line 0"), "{error}");
     }
 }
+
+/// The approval family's mapping, shared by pre-flight's audit and a
+/// `$( … )` sequence source: a decline is `denied` only when a handler
+/// could ask, else `no_handler`; a blacklist hit is `blacklisted`; any other
+/// gate error is outside the family.
+#[test]
+fn shell_approval_refusal_maps_each_reason_and_nothing_else() {
+    use crate::harness::HarnessError;
+    let denied = || HarnessError::ShellCommandDenied { command: "echo a".to_string() };
+    let with_handler = ShellApprovalOptions {
+        approval_handler: Some(Arc::new(CapturingHandler::new())),
+        ..Default::default()
+    };
+    let headless = ShellApprovalOptions::default();
+    let blacklisted = HarnessError::ShellCommandBlacklisted { command: "dd".to_string(), reason: "dangerous".to_string() };
+    let cases = [
+        (denied(), &with_handler, Some("denied")),
+        (denied(), &headless, Some("no_handler")),
+        (blacklisted, &headless, Some("blacklisted")),
+        (HarnessError::RepoRootRequired { path: "/tmp/x".to_string() }, &headless, None),
+    ];
+    for (error, options, reason) in cases {
+        let refusal = shell_approval_refusal(&error, "echo a", Path::new("seq.md"), 0, Some("sequence".to_string()), options);
+        assert_eq!(refusal.as_ref().map(Diagnostic::code), reason.map(|_| "composition.shell_approval"), "{error:?}");
+        if let (Some(refusal), Some(reason)) = (refusal, reason) {
+            let detail = refusal.detail();
+            assert_eq!(
+                (&detail["reason"], &detail["command"], &detail["source_path"], &detail["property"], &detail["line"]),
+                (&serde_json::json!(reason), &serde_json::json!("echo a"), &serde_json::json!("seq.md"), &serde_json::json!("sequence"), &serde_json::Value::Null),
+            );
+        }
+    }
+}
+
+/// A `$( … )` list the built-in blacklist refuses is the error the real
+/// expansion raises, judged without running it; an allowed command, and one
+/// the gate could not even read as words, are no refusal.
+#[test]
+fn a_blacklisted_shell_source_is_refused_as_the_run_refuses_it() {
+    let refusal = shell_source_blacklist_refusal("dd if=a of=b", Path::new("seq.md")).expect("`dd` is blacklisted");
+    assert_eq!(refusal.code(), "composition.shell_approval");
+    assert_eq!(refusal.detail()["reason"], serde_json::json!("blacklisted"));
+    assert!(refusal.to_string().starts_with("sequence shell source `$(dd if=a of=b)` failed: "), "{refusal}");
+    assert!(shell_source_blacklist_refusal("echo a", Path::new("seq.md")).is_none());
+    assert!(shell_source_blacklist_refusal("dd if=a | cat", Path::new("seq.md")).is_none());
+}

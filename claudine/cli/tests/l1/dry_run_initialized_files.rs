@@ -40,6 +40,9 @@ enum Dry {
     /// Exit 2 with an error of this code, and exactly these checks `not
     /// checked` as known only at launch.
     Refused(&'static str, &'static [&'static str]),
+    /// Exit 2 with errors of exactly these codes, in order, and no `not
+    /// checked` row as known only at launch.
+    RefusedWith(&'static [&'static str]),
 }
 
 /// One side of a row: the dry run's conclusion and the real run's exit code
@@ -299,6 +302,19 @@ fn assert_dry(code: Option<i32>, envelope: &Value, expected: &Dry) {
             assert_eq!(code, Some(2), "{rows:#?}");
             assert_eq!(errors, [*expected], "{rows:#?}");
             unchecked(checks);
+        }
+        Dry::RefusedWith(expected) => {
+            assert_eq!(code, Some(2), "{rows:#?}");
+            assert_eq!(errors, *expected, "{rows:#?}");
+            // One cause, one row: no second row under the generic reference
+            // failure or the catch-all code, at any severity.
+            for generic in ["dm.reference.failure", "composition.failed"] {
+                assert!(
+                    expected.contains(&generic) || !rows.iter().any(|(code, _, _)| code == generic),
+                    "a second row for one cause: {rows:#?}"
+                );
+            }
+            unchecked(&[]);
         }
     }
 }
@@ -626,4 +642,119 @@ outside_root! {
         [("seq.md", format!("---\nagent: goose\n{}sequence:\n  - name: body\n---\n\n{READS_OUTSIDE}", ensure(OUTSIDE)))], SEQUENCE;
     a_sequence_initializer_outside_the_mutation_root_creates_nothing_for_a_prompt:
         sequence_with_child(&ensure(OUTSIDE), READS_OUTSIDE), SEQUENCE;
+}
+
+/// R4-F1.15a: a root `initialize` ensuring `target` holds an H2.
+fn ensure_heading(target: &str) -> String {
+    format!("initialize:\n  - ensure_file: [{target}, \"## New\"]\n")
+}
+
+/// A compose of `body` whose own `initialize` ensures `target` with an H2,
+/// beside an existing `fallback.md`.
+fn toc_compose(body: &'static str) -> impl Fn(&str) -> Vec<(&'static str, String)> {
+    move |target| {
+        vec![
+            ("doc.md", format!("---\nagent: goose\n{}---\n\nRead:\n\n{body}", ensure_heading(target))),
+            ("fallback.md", "## Old\n".to_string()),
+        ]
+    }
+}
+
+fn toc_inline_compose(target: &str) -> Vec<(&'static str, String)> {
+    let prompt = "prompt: \"Read:\\n\\n::toc-linking ./gen/notes.md\\n\"\n";
+    vec![("doc.md", format!("---\nagent: goose\n{}{prompt}---\n", ensure_heading(target)))]
+}
+
+fn toc_inline_chain(target: &str) -> Vec<(&'static str, String)> {
+    let prompt = "prompt: \"Read:\\n\\n::toc-linking \\\"./gen/notes.md | ./gone.md\\\"\\n\"\n";
+    vec![("doc.md", format!("---\nagent: goose\n{}{prompt}---\n", ensure_heading(target)))]
+}
+
+fn toc_root_body(target: &str) -> Vec<(&'static str, String)> {
+    vec![("seq.md", format!("---\nagent: goose\n{}sequence:\n  - name: body\n---\n\nRead:\n\n{TOC}", ensure_heading(target)))]
+}
+
+/// A compose whose body is only `body`, over an existing blank
+/// `gen/blank.md` and a `gen/listed/` folder holding no Markdown file; its
+/// own `initialize` writes `file` with `action` (or, unrelated, writes
+/// `elsewhere/new.md`).
+fn blank_body(body: &'static str, action: &'static str, file: &'static str) -> impl Fn(&str) -> Vec<(&'static str, String)> {
+    move |target| {
+        let writes = if target == GENERATED { file } else { "elsewhere/new.md" };
+        vec![
+            ("doc.md", format!("---\nagent: goose\ninitialize:\n  - {action}: [{writes}, '## New']\n---\n\n{body}")),
+            ("gen/blank.md", String::new()),
+            ("gen/listed/notes.txt", String::new()),
+        ]
+    }
+}
+
+const TOC: &str = "::toc-linking ./gen/notes.md\n";
+const TOC_CHAIN: &str = "::toc-linking \"./gen/notes.md | ./fallback.md\"\n";
+const TOC_OPTIONAL: &str = "::toc-linking \"./gen/notes.md | false\"\n";
+const TOC_MISSING_CHAIN: &str = "::toc-linking \"./gen/notes.md | ./gone.md\"\n";
+const TOC_MALFORMED: &str = "::toc-linking ./gen/notes.md level=h9\n";
+/// A real missing `::toc-linking` target: the reference check's row alone.
+/// Approval discovery's own `TocLinkingError::Unresolved` (under
+/// `dm.reference.failure`, or the catch-all code in an inline `prompt`) is
+/// the same cause at the chain's first alternative, so it is no second row.
+const MISSING_TOC: Side = Side { dry: Dry::RefusedWith(&[MISSING_INCLUSION]), real: 1, launched: 0 };
+const MALFORMED_TOC: Side = Side { dry: Dry::RefusedWith(&["dm.toc_linking.invalid_level"]), real: 1, launched: 0 };
+
+// R4-F1.15a: approval discovery, the reference check, and the preview all
+// leave a `::toc-linking` primary the root initializer creates to launch;
+// an unrelated creation keeps the missing target, the existing fallback,
+// and a trailing `false`'s suppression.
+initialized! {
+    a_direct_compose_toc_target_the_initializer_creates_is_not_checked: toc_compose(TOC), COMPOSE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: MISSING_TOC;
+    an_inline_compose_toc_target_the_initializer_creates_is_not_checked: toc_inline_compose, INLINE_COMPOSE,
+        generated: Side { dry: Dry::Unchecked(&["transclusion"]), real: 1, launched: 1 }, unrelated: MISSING_TOC;
+    a_root_body_toc_target_the_initializer_creates_is_not_checked: toc_root_body, SEQUENCE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: MISSING_TOC;
+    a_toc_chain_selects_its_created_primary_at_launch_or_its_fallback: toc_compose(TOC_CHAIN), COMPOSE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: reads(Dry::Proven);
+    an_optional_toc_chain_selects_its_created_primary_at_launch_or_nothing: toc_compose(TOC_OPTIONAL), COMPOSE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: reads(Dry::Proven);
+    // A chain whose fallback is missing too is one missing reference.
+    a_toc_chain_with_a_missing_fallback_is_one_missing_reference: toc_compose(TOC_MISSING_CHAIN), COMPOSE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: MISSING_TOC;
+    // A malformed directive is proven whatever the initializer creates.
+    a_malformed_toc_directive_stays_an_error_beside_a_created_target: toc_compose(TOC_MALFORMED), COMPOSE,
+        generated: MALFORMED_TOC, unrelated: MALFORMED_TOC;
+    an_inline_toc_chain_with_a_missing_fallback_is_one_missing_reference: toc_inline_chain, INLINE_COMPOSE,
+        generated: Side { dry: Dry::Unchecked(&["transclusion"]), real: 1, launched: 1 }, unrelated: MISSING_TOC;
+    // R4-F1.15b: an appended H2 gives the blank target headings; an
+    // unrelated write leaves the body empty.
+    an_appended_toc_target_leaves_the_body_verdict_to_launch: blank_body("::toc-linking ./gen/blank.md\n", "append_line", "gen/blank.md"), COMPOSE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(EMPTY_BODY);
+    // R4-F1.15c: a created listed file extends the listing; one outside it
+    // leaves the listing empty.
+    a_file_listing_the_initializer_extends_is_not_checked: blank_body("::file-links ./gen/listed/*.md\n", "ensure_file", "gen/listed/new.md"), COMPOSE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(EMPTY_BODY);
+}
+
+/// R6-F5: a frontmatter verb rewrites an existing file; its deferral names
+/// a change to the file's contents, never an append.
+#[test]
+fn a_frontmatter_rewrite_is_reported_as_a_change_not_an_append() {
+    let files = [
+        (
+            "doc.md",
+            "---\nagent: goose\ninitialize:\n  - set_frontmatter: [gen/facts.md, ready, true]\n---\n\n::block when=\"frontmatter('gen/facts.md').ready\"\nRead.\n::end-block\n".to_string(),
+        ),
+        ("gen/facts.md", "---\nready: false\n---\nFacts.\n".to_string()),
+    ];
+    let fixture = staged("init-files-frontmatter-rewrite-reason", &files);
+    let (code, envelope) = dry_run(&fixture, &COMPOSE);
+    assert_dry(code, &envelope, &Dry::Unchecked(BLOCK));
+    let message = envelope["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["message"].as_str())
+        .find(|message| message.contains("known only at launch"))
+        .unwrap();
+    assert!(message.contains("whose contents the run changes before this point"), "{message}");
+    assert!(!message.contains("append"), "{message}");
 }

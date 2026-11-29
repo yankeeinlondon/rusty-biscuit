@@ -245,6 +245,8 @@ pub struct PromptTaskRequest {
     /// The task's place in the preflight graph, which its per-task provider
     /// choice is keyed by.
     pub task_identity: super::preflight::TaskIdentity,
+    /// The task's authored `name`, else its generated label.
+    pub task_name: String,
 }
 
 /// A composition run opened for a group member or a whole parallel group.
@@ -949,13 +951,7 @@ impl TaskExecution<'_> {
                 .unwrap_or_else(super::preflight::sequence_deferred_roots),
             path: path.to_path_buf(),
             reference: reference.to_string(),
-            // The referenced document's own frontmatter decides the mode: a
-            // string `prompt:` there makes composing it an inline-compose run
-            // that rewrites its body.
-            inline_compose: self
-                .graph
-                .prompt_document(path)
-                .is_some_and(|document| document.inline_compose),
+            inline_compose: self.graph.prompt_mode(path) == crate::composition::CompositionMode::InlineFrontmatterPrompt,
             set_overrides: self.layered_overrides(&with),
             with,
             with_origin_path: self.task.origin_path.clone(),
@@ -970,6 +966,7 @@ impl TaskExecution<'_> {
             document: self.document.cloned(),
             loop_values: self.stack.loop_values.cloned(),
             task_identity: self.task.identity.clone(),
+            task_name: self.task.name.clone().unwrap_or_else(|| self.task.label.clone()),
         })
     }
 

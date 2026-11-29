@@ -520,6 +520,11 @@ task two (sequence[1])
 The run stopped at: <the message of the error the run returned>
 ```
 
+One report pass reuses the observed source for each file. For example, when
+two tasks select rows from the same JSON5 file, both can report a typo at
+the same authored key. Each finding keeps its own task trail and the
+coordinates come from one source index.
+
 These are the points where preflight can refuse a run, in the order it
 meets them, and what the report collects beside the failure:
 
@@ -555,10 +560,16 @@ Run `claudine sequence <file> --dry-run` to see those up front.
 
 When preflight passes, the run prints, once and before the first task, the
 warnings no earlier stage shows: near-miss keys in the sequence and the files
-it reads (`promt:` beside `prompt:`), and a step's own `agent:` or `model:`,
+it reads (`wth:` beside `prompt:`), and a step's own `agent:` or `model:`,
 which the task reads as data rather than as its provider. Inputs and providers
 are settled by then, so no warning here waits on an answer you already gave.
 A `--silent` run does not print them.
+
+A step with `wth: {}` beside `prompt:` gets the same spelling advice inline
+or in a referenced list. The report names the file and key to edit. If
+`sequence: "./steps.yaml -> rows"` selects a list, the check reports keys
+from `rows`. When `map(wth, with)` uses the original spelling to supply
+`with:`, the check keeps that input spelling out of its rename advice.
 
 At its turn, each task captures its environment and re-reads its document;
 composition is just in time. Filled commands and prior composed output are

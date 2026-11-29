@@ -120,7 +120,7 @@ Who supplies a finding's code follows who owns the fact:
 | Fact | Code namespace | Examples |
 |------|----------------|----------|
 | true of a document whatever agent runs it | `dm.*`, from Darkmatter's catalog | `dm.reference.missing_document`, `dm.schema.removed_key`, `dm.compose.empty_body`, `dm.check.not_checked` |
-| needs the task tree, a provider, or the lifecycle | `composition.*`, from Claudine's registry | `composition.provider_unresolved`, `composition.selection_key_as_data`, `composition.no_executable`, `composition.model_required`, `composition.missing_properties` |
+| needs the task tree, a provider, or the lifecycle | `composition.*`, from Claudine's registry | `composition.provider_unresolved`, `composition.selection_key_as_data`, `composition.no_executable`, `composition.model_required`, `composition.inline_interactive_unsupported`, `composition.interactive_timeout_conflict`, `composition.provider_tail_mismatch`, `composition.shell_approval`, `composition.missing_properties` |
 | an error no projector classifies | `internal.bug` | a defect in Claudine, never in the document |
 
 A finding's code is a **report code**, not an `err.code`. A lifecycle
@@ -390,6 +390,30 @@ today.
 6. **`code → disposition` is 1:1 and stable.** If two failures would need
    different dispositions, they are different codes — not one code with a
    discriminant. (A `Category` is *not* disposition-uniform; only a code is.)
+7. **A wrapper that only adds where its cause failed speaks with its
+   cause's identity.** These wrappers hold their typed cause, or a snapshot
+   of it when the cause crossed an erased `Report` boundary:
+
+   | Wrapper | Adds | Holds |
+   |---------|------|-------|
+   | `SequenceTaskPromptLaunch` | the `prompt:` task that could not launch | snapshot |
+   | `LoopIterationFailed` | the loop pass whose pre-spawn wiring failed | snapshot |
+   | `LifecyclePrepFailed` | the `prep` call whose target failed | snapshot |
+   | `PreFlightShellAuditFailed` | the pre-flight shell audit | `HarnessError` |
+   | `SequenceTaskTimeoutInvalid` | the task whose `timeout:` is not a duration | `HarnessError` |
+   | `LoopEvaluationFailed` | the `loop:` key and pass that failed | `CompositionError` |
+   | `SequenceShellFailed` | the `$( … )` task list whose command approval refused | `CompositionError` (`ShellCommandDenied` or `ShellApprovalUnavailable`) |
+
+   When the cause's code is registered and is not `composition.failed`, the
+   wrapper's `code`, `detail`, category, disposition, and origin are the
+   cause's, and only its message adds the location, so
+   `when: "err.code == 'composition.model_required'"` matches a task with no
+   model, or a `prep` target with none, exactly as it matches `compose`. A
+   held cause is not reported again as the wrapper's own `err.cause`. With no
+   cause, or one whose code is unregistered or the catch-all, the wrapper
+   stays `composition.failed`. `carried_identity` in
+   `claudine/lib/src/composition/error/render/mod.rs` is the one place that
+   lists them.
 
 ### Reasons a new code is (and is not) justified
 
@@ -509,6 +533,44 @@ sequence error standard may be listed (today, other variants that still reach
 the generic block); an entry naming a `Sequence…` variant or a `render/` file
 is refused, because every sequence error has its site and its own block. An
 unlisted variant and an entry matching no variant both fail.
+
+The refusals a launch makes before it spawns the provider
+(`InlineInteractiveUnsupported`, `InteractiveTimeoutConflict`,
+`ProviderTailMismatch`, `ModelRequired`) are not listed either: each renders
+through `render/launch.rs` with a heading of its own, a row naming who
+supplied the setting (`SettingOrigin`: the document key at its line and
+column, or the caller), and `CompositionError::launch_remedy` as its hint,
+the same hint the dry run's row carries. A new refusal on that path joins
+that renderer rather than the allowlist:
+
+```text
+⤫ CompositionError: provider argument does not fit Claude
+┃
+┃ provider argument `-c` takes no further value for Claude (…)
+┃
+┃ argument: `-c x=y` supplied by the command line, before `--`
+┃
+┃ pass the provider arguments after `--` to forward them as written
+```
+
+A sequence task (or a root step composing the document's body) that meets
+one of these refusals keeps its step-failure line, and the same block
+follows it, with two more rows: the task and its place under the root, and
+the prompt document whose keys the origin rows locate
+(`CompositionError::launch_block_in_task`):
+
+```text
+⤫ step 1/1 failed: task `child.md` could not run prompt `/w/child.md`: No model specified! …
+⤫ CompositionError: OpenCode needs a model
+┃ …
+┃ provider: from `agent` at /w/child.md:2:1
+┃
+┃ in: task child (sequence[0])
+┃ prompt: /w/child.md
+┃
+┃ pass `-m <model>`, set `OPENCODE_MODEL`, or add `model:` to the prompt's
+┃ frontmatter
+```
 
 Both D8 allowlists (`error_guards/transport-allow.toml`,
 `error_guards/boxed-diagnostic-allow.toml`) key an entry to an **enclosing

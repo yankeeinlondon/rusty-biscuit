@@ -15,10 +15,164 @@ use claudine::composition::{
 };
 use darkmatter::findings::TrailFrame;
 use darkmatter::markdown::compose::passive::DeferralReason;
+use simplified_schema::{ValidationEvidence, ValidationProblem, ValidationProblemCode, ValidationProblemKind};
+use simplified_schema::validation::ScalarRejection;
 
 use super::*;
-use super::inputs::MissingRow;
-use super::keys::{KeyVerdict, key_owners, pointer_segments};
+use super::inputs::{MissingRow, prompt_inputs_location};
+use super::keys::{AuthoredKey, KeyVerdict, key_owners, property_pointer};
+
+type ChildShape<'a> = (Option<&'a str>, &'a Path, Vec<String>, ChildShapeKind);
+type ChildKey<'a> = (Option<&'a str>, &'a Path, &'a str, &'a str, &'a str);
+
+#[derive(Default)]
+struct ChildGrammar<'a> {
+    shapes: HashSet<ChildShape<'a>>,
+    keys: HashSet<ChildKey<'a>>,
+}
+
+pub(super) struct CoveredOwnerSchema {
+    occurrence: Option<String>,
+    document: PathBuf,
+    problems: Vec<ValidationProblem>,
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum ChildShapeKind {
+    Type,
+    NonBlank,
+    MissingGroupTasks,
+    EmptyGroupTasks,
+    ParallelMinimum,
+    LoopCap,
+}
+
+/// The graph and key pass have reached these authored children. The
+/// owner verdict can arrive before the child's subject is rendered.
+fn child_grammar<'a>(
+    check: &'a SequenceCheck, root: &ResolvedCompositionSource, task_keys: &[Vec<&'a KeyVerdict>],
+) -> ChildGrammar<'a> {
+    let nested: HashSet<_> = check.owner_failures.iter().filter_map(|owner| {
+        Some((owner.task.as_ref()?.as_str(), owner.document.as_path()))
+    }).collect();
+    let root_inline = root.markdown.frontmatter().as_map().get("sequence").is_some_and(Value::is_array);
+    let mut grammar = ChildGrammar::default();
+    for (task, keys) in check.tasks.iter().zip(task_keys) {
+        let file = task.site.file.as_path();
+        // A selection or expression produces rows at launch addresses,
+        // which do not describe values authored at those schema paths.
+        if task.site.row.is_some() || (file == root.resolved_path && !root_inline) {
+            continue;
+        }
+        let owner_for = |file: &Path| task.site.frames.iter().rev().map(|frame| frame.identity.as_str())
+            .find(|identity| nested.contains(&(*identity, file)));
+        let owner = owner_for(file);
+        for failure in &task.failures {
+            if let Some((property, kind)) = child_shape(task, &failure.error) {
+                grammar.shapes.insert((owner, file, property, kind));
+            }
+        }
+        for verdict in keys.iter().filter(|verdict| verdict.refusal) {
+            for key in &verdict.offending_keys {
+                grammar.keys.insert((owner_for(&verdict.file), &verdict.file, &verdict.instance_path, key, verdict.row.code.as_str()));
+            }
+        }
+    }
+    grammar
+}
+
+fn child_shape(task: &CheckedTask, error: &CompositionError) -> Option<(Vec<String>, ChildShapeKind)> {
+    use ChildShapeKind::{EmptyGroupTasks, MissingGroupTasks, NonBlank, ParallelMinimum, Type};
+    use CompositionError as Error;
+
+    let file = task.site.file.as_path();
+    let property = match error {
+        Error::LifecycleWithNotMapping { source_path, property, path, .. } if source_path == file => {
+            let mut pointer = property_pointer(property);
+            pointer.extend(property_pointer(path));
+            return Some((pointer, Type));
+        }
+        Error::TaskWhenInvalid { source_path, property, source: None, .. }
+        | Error::LifecycleStackInvalidShape { source_path, property, .. }
+        | Error::LoopInvalid { source_path, property, .. } if source_path == file => property,
+        error => {
+            let site = error.sequence_site()?;
+            if site.file.as_deref() != Some(file) {
+                return None;
+            }
+            site.property.as_ref()?
+        }
+    };
+    let pointer = property_pointer(property);
+    let task_pointer = property_pointer(&task.site.property);
+    let tail = pointer.strip_prefix(task_pointer.as_slice())?;
+    let value = tail.iter().try_fold(&task.item, |value, segment| {
+        if value.is_array() { value.get(segment.parse::<usize>().ok()?) } else { value.get(segment) }
+    });
+    let last = pointer.last().map(String::as_str);
+    let blank = value.and_then(Value::as_str).is_some_and(|text| text.trim().is_empty());
+    let kind = match error {
+        Error::SequenceStepNameWrongType { .. } | Error::TaskWhenInvalid { .. } if blank => NonBlank,
+        Error::SequenceNullItem { .. } | Error::SequenceSourceShape { .. } | Error::SequenceStepNameWrongType { .. } => Type,
+        Error::SequenceInvalid { .. } if tail.is_empty() && !task.item.is_object() && !task.item.is_string() => Type,
+        Error::SequenceInvalid { .. } if last == Some("sequence") && value.is_some_and(|value| !value.is_array() && !value.is_string()) => Type,
+        Error::SequenceReferenceInvalid { .. } if last == Some("prompt") && value.is_some_and(|value| !value.is_string()) => Type,
+        Error::TaskWhenInvalid { .. } if value.is_some_and(|value| !value.is_string()) => Type,
+        Error::LoopInvalid { .. } if last == Some("loop") && value.is_some_and(|value| !value.is_object()) => Type,
+        Error::LoopInvalid { .. } if matches!(last, Some("while" | "until"))
+            && value.is_some_and(|value| !value.is_string()) => Type,
+        Error::LoopInvalid { .. } if loop_cap_property(&pointer) => ChildShapeKind::LoopCap,
+        Error::LifecycleStackInvalidShape { .. } => Type,
+        Error::SequenceGroupInvalid { .. } => match (last, value) {
+            (_, Some(value)) if tail.is_empty() && !value.is_object() => Type,
+            (Some("group"), Some(Value::Object(group))) if !group.contains_key("tasks") => MissingGroupTasks,
+            (Some("group"), Some(value)) if !value.is_object() && !value.is_string() => Type,
+            (Some("tasks"), Some(Value::Array(tasks))) if tasks.is_empty() => EmptyGroupTasks,
+            (Some("tasks"), Some(value)) if !value.is_array() => Type,
+            (Some("fail_fast"), Some(value)) if !value.is_boolean() => Type,
+            (Some("variables"), Some(value)) if !value.is_object() => Type,
+            (Some("max_parallel"), Some(value)) if !value.is_number()
+                || value.as_f64().is_some_and(|number| number.fract() != 0.0) => Type,
+            (Some("max_parallel"), Some(value)) if value.as_f64().is_some_and(|number| number < 1.0) => ParallelMinimum,
+            (Some("name"), Some(_)) if blank => NonBlank,
+            (Some("name"), Some(value)) if !value.is_string() => Type,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some((pointer, kind))
+}
+
+fn authored_shape(problem: &ValidationProblem) -> bool {
+    problem.kind == ValidationProblemKind::Type
+        || problem.evidence == Some(ValidationEvidence::UnionTypeMismatch)
+        || matches!(&problem.evidence, Some(ValidationEvidence::UnionScalarRejections(arms))
+            if arms.iter().all(|arm| arm.iter().any(|rule| matches!(rule, ScalarRejection::Type(_)))))
+}
+
+fn loop_cap_property(path: &[String]) -> bool {
+    matches!(path, [.., owner, cap] if owner == "loop" && cap == "max")
+}
+
+/// The shipped cap accepts a positive integer or one whole interpolation.
+/// Match the rules that actually rejected the value in every alternative.
+fn loop_cap_constraint(problem: &ValidationProblem) -> bool {
+    use ScalarRejection::{MinimumNumber, Pattern, Type};
+
+    let Some(ValidationEvidence::UnionScalarRejections(arms)) = &problem.evidence else { return false };
+    let [nullable, integer, interpolation] = arms.as_slice() else { return false };
+    if nullable.as_slice() != [Type("null")] {
+        return false;
+    }
+    match (integer.as_slice(), interpolation.as_slice()) {
+        ([Type("integer")], [Type("string")]) => true,
+        ([Type("integer")], [Pattern(pattern)]) => pattern == r"^\s*\x7b\x7b[\s\S]*\x7d\x7d\s*$",
+        ([MinimumNumber(limit)] | [Type("integer"), MinimumNumber(limit)] | [MinimumNumber(limit), Type("integer")], [Type("string")]) => {
+            limit.as_u64() == Some(1)
+        }
+        _ => false,
+    }
+}
 
 /// A missing required input.
 pub(crate) const MISSING_INPUT: &str = "composition.missing_properties";
@@ -46,6 +200,29 @@ pub(super) fn property_segments(property: &str) -> Vec<YamlPathSegment> {
         }
     }
     segments
+}
+
+/// Maps a parser's execution address back to the selected row's authored
+/// pointer, including literal offset keys that contain bracket characters.
+fn authored_parser_owner<'a>(file: &'a Path, property: &str, task: Option<&'a TaskSite>) -> (&'a Path, Vec<String>) {
+    if let Some(task) = task
+        && let Some(pointer) = &task.row_pointer
+        && let Some((authored_file, authored_property)) = &task.row
+    {
+        for (address_file, address) in [(authored_file, authored_property), (&task.file, &task.property)] {
+            if file == address_file && let Some(suffix) = property.strip_prefix(address) {
+                if suffix.is_empty() {
+                    return (authored_file, pointer.clone());
+                }
+                if let Some(suffix) = suffix.strip_prefix('.') {
+                    let mut owner = pointer.clone();
+                    owner.extend(property_pointer(suffix));
+                    return (authored_file, owner);
+                }
+            }
+        }
+    }
+    (file, property_pointer(property))
 }
 
 /// Whether `property` names an item of a `sequence` list (where `agent` and
@@ -92,6 +269,17 @@ fn hints_of(path: &Path, frontmatter: &Map<String, Value>) -> Option<(PathBuf, c
 }
 
 impl Check {
+    /// Top-level body steps compose the invocation document, even when
+    /// another file authored their rows. Nested bodies use the sequence
+    /// document at their own turn.
+    fn body_prompt_path<'a>(&'a self, site: &'a TaskSite) -> &'a Path {
+        if site.frames.is_empty() {
+            &self.root_ref().resolved_path
+        } else {
+            &site.file
+        }
+    }
+
     /// The root's selection hints under the caller's setters, as the real
     /// run's `collect_sites` reads them, when they name an `agent`.
     fn root_hints(&self) -> Option<(PathBuf, claudine::composition::EffectiveSelectionHints)> {
@@ -105,9 +293,7 @@ impl Check {
     /// A `prompt:` task's prediction and its enclosing sequence documents,
     /// nearest first, ending with the root, as `collect_sites` gathers them.
     fn task_hints(&self, task: &CheckedTask) -> selection::TaskHints {
-        let documents: Vec<_> = task.site.frames.iter().rev()
-            .filter_map(|frame| self.sequence_documents.get(frame.identity.as_str()))
-            .collect();
+        let documents: Vec<_> = self.enclosing_sequence_documents(&task.site).collect();
         let mut enclosing: Vec<_> =
             documents.iter().filter_map(|(path, frontmatter)| hints_of(path, frontmatter)).collect();
         enclosing.extend(self.root_hints());
@@ -116,12 +302,37 @@ impl Check {
         selection::TaskHints::Task { prediction: task.provider.clone().map(Box::new), enclosing, consulted }
     }
 
+    fn enclosing_sequence_documents<'a>(&'a self, site: &'a TaskSite)
+        -> impl Iterator<Item = &'a (PathBuf, Map<String, Value>)>
+    {
+        site.frames.iter().rev().filter_map(|frame| self.sequence_documents.get(frame.identity.as_str()))
+    }
+
+    /// A nested body selects the nearest sequence agent even when it
+    /// composes a different document. A root body uses the invocation's
+    /// hints under the caller's setters.
+    fn body_hints(&self, site: &TaskSite) -> selection::TaskHints {
+        use crate::commands::wrap::sequence::providers::OwnHints;
+
+        let own = if let Some(container) = site.frames.last() {
+            let nearest = self.enclosing_sequence_documents(site)
+                .find_map(|(path, frontmatter)| hints_of(path, frontmatter))
+                .or_else(|| self.root_hints());
+            let immediate = self.sequence_documents.get(container.identity.as_str());
+            OwnHints::nested_body(self.body_prompt_path(site), immediate.map(|(_, frontmatter)| frontmatter),
+                self.setters.contains_key("agent"), nearest)
+        } else {
+            OwnHints::Body(self.root_hints())
+        };
+        selection::TaskHints::Body(Box::new(own))
+    }
+
     pub(super) fn check_sequence(&mut self) {
         let root = self.root_ref().clone();
         // The root's own keys are the root's; a verdict inside its list
         // waits for the task it belongs to.
         let (mut pending, own): (Vec<_>, Vec<_>) = self
-            .judge_keys(&root.resolved_path)
+            .judge_keys(&root.resolved_path, None)
             .into_iter()
             .partition(|verdict| verdict.owner.len() > 1 && verdict.owner[0] == "sequence");
         let root_subject = self.root_subject();
@@ -146,28 +357,11 @@ impl Check {
                     code,
                     Severity::Error,
                     error.to_string(),
-                    "remove `interactive: true`; a sequence always runs its tasks non-interactively",
+                    CompositionError::SEQUENCE_INTERACTIVE_REMEDY,
                 )
                 .with_source(source),
             );
         }
-        if let Some(other) = frontmatter.get("sequence").filter(|value| !value.is_array() && !value.is_string()) {
-            let subject = self.root_subject();
-            let source = self.locate(&[YamlPathSegment::Key("sequence".into())], true);
-            self.sink.push(
-                subject,
-                Diagnostic::actionable(
-                    SEQUENCE_SHAPE,
-                    Severity::Error,
-                    format!("`sequence` is {}, not a list of tasks or a file reference", json_kind(other)),
-                    "write `sequence:` as a list of tasks",
-                )
-                .with_source(source),
-            );
-            self.not_checked(subject, "tasks", "`sequence` is not a list", None);
-            return;
-        }
-
         let Some(invocation) = self.invocation.clone() else {
             self.push_key_rows(root_subject, &Trail::default(), &pending.iter().collect::<Vec<_>>(), false);
             return;
@@ -218,29 +412,33 @@ impl Check {
         // Each loaded document is judged once, however many tasks use it,
         // and each verdict goes to every occurrence it belongs to.
         for file in &check.files {
-            if *file != root.resolved_path {
-                pending.extend(self.judge_keys(file));
+            if *file != root.resolved_path && let Some(observed) = check.document(file) {
+                self.locations.observed(file, &observed);
+                pending.extend(self.judge_keys(file, Some(observed)));
             }
         }
+        pending.extend(self.selected_key_rows(&check));
         let mut task_keys: Vec<Vec<&KeyVerdict>> = check.tasks.iter().map(|_| Vec::new()).collect();
         let mut root_keys = Vec::new();
+        let root_reference = check.inventory.as_ref().ok().and_then(|inventory| inventory.owners.iter().find(|owner| {
+            owner.role == claudine::composition::InputOwnerRole::RootReference
+        })).map(|owner| &owner.path);
         for verdict in &pending {
             let owners = key_owners(&check.tasks, verdict);
-            if owners.is_empty() && verdict.file != root.resolved_path {
+            // If a whole referenced owner refuses its plan, the file still
+            // supplies authoring findings even though no task is available
+            // to own them. A readable list supplies its own occurrences.
+            let root_reference_key = root_reference == Some(&verdict.file)
+                && (check.list != RootList::Read || !verdict.owner.first().is_some_and(|key| key == "sequence"));
+            if owners.is_empty() && verdict.file != root.resolved_path && !root_reference_key {
                 continue;
-            }
-            // Known before any failure is pushed, so a root failure for the
-            // same key is held back too.
-            if verdict.refusal {
-                self.key_problem_paths.entry(verdict.file.clone()).or_default().insert(verdict.instance_path.clone());
-                if let Some(key) = &verdict.key {
-                    self.keyed.entry((verdict.file.clone(), key.clone())).or_default();
-                }
             }
             if owners.is_empty() {
                 root_keys.push(verdict);
             }
             for index in owners {
+                // Parent failures may be published before their children.
+                self.cover_keys(verdict, Some(&check.tasks[index].site.identity));
                 task_keys[index].push(verdict);
             }
         }
@@ -248,9 +446,9 @@ impl Check {
 
         let mut blocker = None;
         for failure in &check.root_failures {
-            if let Some(id) = self.push_failure(root_subject, failure, Trail::default(), None) {
-                blocker.get_or_insert(id);
-            }
+            // For an unread list, the source failure follows the independent
+            // root checks. That source failure alone blocks the task walk.
+            blocker = self.push_failure(root_subject, failure, Trail::default(), None, None);
         }
         // The root's supplied files are judged on their own, before the walk
         // (`sequence_supplied_files`); the same verdict is not a second row.
@@ -259,8 +457,18 @@ impl Check {
             CompositionError::ComposeFailed(darkmatter::markdown::MarkdownError::SchemaValidationFailed { problems, .. })
                 if !problems.is_empty() && problems.iter().all(|problem| problem.caller_file.is_some())
         ) && owner.document == root.resolved_path;
+        // The real run leaves the root's own verdict to Phase 1c, which
+        // composes the root under each root step's target: a failure that
+        // only a launch identity decides is each position's own row, which
+        // its probe reports.
+        let positions = check.tasks.iter().any(|task| task.site.frames.is_empty());
+        let child_grammar = child_grammar(&check, &root, &task_keys);
         for owner in check.owner_failures.iter().filter(|owner| owner.task.is_none()).filter(|owner| !supplied_only(owner)) {
-            if let Some(id) = self.push_owner_failure(root_subject, owner, Trail::default()) {
+            if positions && owner.document == root.resolved_path && self.root_verdict_awaits_launch(&root) {
+                self.root_verdict_deferred = true;
+                continue;
+            }
+            if let Some(id) = self.push_owner_failure(root_subject, owner, Trail::default(), &child_grammar) {
                 self.owner_blocks.push((None, id, owner.document.clone()));
             }
         }
@@ -342,8 +550,17 @@ impl Check {
             }
             RootList::Read => {
                 for (task, keys) in check.tasks.iter().zip(&task_keys) {
-                    self.check_owned_task(task, keys, &check, &mut rows);
+                    self.check_owned_task(task, keys, &check, &child_grammar, &mut rows);
                 }
+                self.probe_root(&check);
+            }
+        }
+        if check.list != RootList::Read && self.purpose != Purpose::Advisory {
+            let task = self.root_probe_task(&root, root_subject);
+            if let Some((_, blocker)) = self.config_rows.first() {
+                self.not_checked(root_subject, "transclusion", "the configuration does not load", Some(*blocker));
+            } else {
+                self.reference_rows(&task, &[]);
             }
         }
         self.owner_inputs(&check, &mut rows);
@@ -376,21 +593,42 @@ impl Check {
         failure: &CheckFailure,
         trail: Trail,
         source: Option<DiagnosticSource>,
+        task: Option<&TaskSite>,
     ) -> Option<FindingId> {
-        // The same refusal is the same file and key: the parser and the
-        // schema spell the enclosing property differently (`tasks[i]` in a
-        // real run's root, `sequence[i]` here).
-        let key = match &failure.error {
-            CompositionError::RemovedGrammar { source_path, removed, .. } => Some((source_path.clone(), removed.clone())),
-            CompositionError::SequenceUnknownTaskField { key, site, .. } => site.file.clone().map(|file| (file, key.clone())),
+        let parser_key = match &failure.error {
+            CompositionError::RemovedGrammar { source_path, removed, site: Some(site), .. } => {
+                Some((source_path, removed, site, ValidationProblemCode::RemovedKey))
+            }
+            CompositionError::SequenceUnknownTaskField { key, site, .. } => {
+                site.file.as_ref().map(|file| (file, key, site, ValidationProblemCode::UnknownKey))
+            }
             _ => None,
         };
-        if let Some(rows) = key.and_then(|key| self.keyed.get(&key)) {
-            return rows.iter().find(|(held, _)| *held == subject).map(|(_, id)| *id);
+        if let Some((file, key, site, code)) = parser_key
+            && let Some(property) = &site.property
+            && let Some(owner) = property.strip_suffix(key)
+            && (owner.is_empty() || owner.ends_with('.'))
+        {
+            let owner = owner.strip_suffix('.').unwrap_or(owner);
+            let (file, owner) = authored_parser_owner(file, owner, task);
+            let owner = simplified_schema::validation::JsonPointer::from_segments(owner).as_pointer_string();
+            if self.key_is_covered(&AuthoredKey {
+                file: file.to_path_buf(), owner: owner.clone(), key: key.clone(), code: code.diagnostic_code(),
+            }, task) {
+                return self.keyed.get(&(file.to_path_buf(), key.clone()))?.iter()
+                    .find(|row| row.subject == subject && row.path == owner)
+                    .map(|row| row.id);
+            }
         }
-        if let CompositionError::SchemaValidation { source_path, problems, .. } = &failure.error
-            && !problems.is_empty()
-            && self.key_problem_paths.get(source_path).is_some_and(|paths| problems.iter().all(|path| paths.contains(path)))
+        if let CompositionError::SchemaValidation { source_path, violations, .. } = &failure.error
+            && !violations.is_empty()
+            && violations.iter().all(|problem| {
+                matches!(problem.code, ValidationProblemCode::RemovedKey | ValidationProblemCode::UnknownKey)
+                    && !problem.offending_properties.is_empty()
+                    && problem.offending_properties.iter().all(|key| self.key_is_covered(&AuthoredKey {
+                        file: source_path.clone(), owner: problem.path.clone(), key: key.clone(), code: problem.code.diagnostic_code(),
+                    }, task))
+            })
         {
             return None;
         }
@@ -403,9 +641,12 @@ impl Check {
             self.not_checked(subject, check, &reason.describe(), None);
             return None;
         }
-        match &failure.finding {
+        let id = match &failure.finding {
             Some(finding) => {
                 let finding = finding.clone().with_trail(trail);
+                let source = source.or_else(|| {
+                    finding.source.is_none().then(|| self.error_source(&failure.error)).flatten()
+                });
                 let finding = match source {
                     Some(source) => finding.with_source(source),
                     None => finding,
@@ -413,7 +654,21 @@ impl Check {
                 Some(self.sink.push(subject, finding))
             }
             None => self.push_error(subject, &failure.error, trail),
+        };
+        if let Some(id) = id {
+            let authored = match &failure.error {
+                CompositionError::SequenceSourceShape { site, .. } => site.file.as_ref().zip(site.property.as_deref()),
+                CompositionError::LifecycleStackInvalidShape { source_path, property, .. }
+                | CompositionError::LoopInvalid { source_path, property, .. } => Some((source_path, property.as_str())),
+                _ => None,
+            };
+            if let Some((file, property)) = authored {
+                let pointer = property_pointer(property);
+                let loop_cap = matches!(&failure.error, CompositionError::LoopInvalid { .. }) && loop_cap_property(&pointer);
+                self.grammar_rows.insert((subject, file.clone(), pointer), (id, loop_cap));
+            }
         }
+        id
     }
 
     /// The authored position of `property` in `file` (its key, a child
@@ -423,56 +678,192 @@ impl Check {
         if let Some(key) = key {
             path.push(YamlPathSegment::Key(key.to_string()));
         }
-        let is_root = self.root.as_ref().is_some_and(|root| root.resolved_path == file);
-        if is_root {
-            return self.locate(&path, value);
-        }
-        let located = composition::read_local_text(file).ok().and_then(|text| locate_authored(file, &text, &path, value));
-        match located {
-            Some((line, column)) => DiagnosticSource::at(Some(file.to_path_buf()), line, column),
-            None => DiagnosticSource::file_only(Some(file.to_path_buf())),
-        }
+        self.locate_path(file, &path, value)
     }
 
     /// The findings of one task the walk reached.
     /// [`Self::check_task`], knowing which failed sequence document, if any,
     /// owns the task: the real run stops at that document's own verdict, so
     /// what reads its values (inputs, preview) is not checked.
-    fn check_owned_task(&mut self, task: &CheckedTask, keys: &[&KeyVerdict], check: &SequenceCheck, rows: &mut Vec<MissingRow>) {
+    fn check_owned_task(
+        &mut self, task: &CheckedTask, keys: &[&KeyVerdict], check: &SequenceCheck,
+        child_grammar: &ChildGrammar<'_>, rows: &mut Vec<MissingRow>,
+    ) {
         let identity = task.site.identity.as_str();
-        self.owner_blocked = self.owner_blocks.iter()
-            .find(|(owner, _, _)| owner.as_deref().is_none_or(|owner| identity.starts_with(&format!("{owner}.sequence["))))
+        let body_prompt = task.executable.is_none().then(|| self.body_prompt_path(&task.site));
+        // The row's list can fail independently of the document its body
+        // step composes. Prefer the latter when attributing a blocked preview.
+        let owner_blocked = self.owner_blocks.iter()
+            .filter(|(owner, _, _)| owner.as_deref().is_none_or(|owner| identity.starts_with(&format!("{owner}.sequence["))))
+            .min_by_key(|(_, _, document)| body_prompt.is_some_and(|path| path != document))
             .map(|(_, id, document)| (*id, document.clone()));
+        self.covered_body_owner = body_prompt.and_then(|body_prompt| {
+            self.covered_owner_schemas.iter().rposition(|covered| {
+                covered.document == body_prompt && covered.occurrence.as_deref().is_none_or(|owner| {
+                    task.site.frames.iter().any(|frame| frame.identity.as_str() == owner)
+                })
+            })
+        });
+        self.owner_blocked = owner_blocked;
         self.check_task(task, keys, rows);
         self.owner_blocked = None;
+        self.covered_body_owner = None;
         // The task's own document failed: its subject exists now.
         for owner in check.owner_failures.iter().filter(|owner| owner.task.as_ref().is_some_and(|own| own.as_str() == identity)) {
             let Some(&subject) = self.task_subjects.get(identity) else { continue };
             let trail = site_trail(&task.site);
-            if let Some(id) = self.push_owner_failure(subject, owner, trail) {
+            if let Some(id) = self.push_owner_failure(subject, owner, trail, child_grammar) {
                 self.owner_blocks.push((Some(identity.to_string()), id, owner.document.clone()));
             }
         }
     }
 
-    /// A sequence document's own preparation failure, located at the first
-    /// value its `$schema` refused when it names one.
-    fn push_owner_failure(&mut self, subject: SubjectId, owner: &OwnerFailure, trail: Trail) -> Option<FindingId> {
-        let CompositionError::SchemaValidation { source_path, problems, .. } = &owner.failure.error else {
-            return self.push_failure(subject, &owner.failure, trail, None);
+    /// Remove grammar verdicts already represented at their authored
+    /// occurrence. An independent owner verdict can block checks that
+    /// use its values. A child-only duplicate leaves the siblings' checks
+    /// available.
+    fn push_owner_failure(
+        &mut self, subject: SubjectId, owner: &OwnerFailure, trail: Trail, child_grammar: &ChildGrammar<'_>,
+    ) -> Option<FindingId> {
+        let CompositionError::SchemaValidation { source_path, problems, violations, .. } = &owner.failure.error else {
+            return self.push_failure(subject, &owner.failure, trail, None, None);
         };
-        let Some(first) = problems.first().filter(|pointer| pointer.starts_with('/')) else {
-            return self.push_failure(subject, &owner.failure, trail, None);
+        let held = |problem: &ValidationProblem| {
+            use simplified_schema::ValidationProblemCode;
+
+            if matches!(problem.code, ValidationProblemCode::RemovedKey | ValidationProblemCode::UnknownKey) {
+                let mut rows = problem.offending_properties.iter().map(|key| {
+                    self.keyed.get(&(source_path.clone(), key.clone()))?.iter()
+                        .find(|row| row.subject == subject && row.path == problem.path
+                            && self.sink.get(row.id).is_some_and(|record| record.code == problem.code.diagnostic_code()))
+                        .map(|row| row.id)
+                });
+                let first = rows.next().flatten()?;
+                return rows.all(|row| row.is_some()).then_some(first);
+            }
+            let (id, loop_cap) = self.grammar_rows.get(&(subject, source_path.clone(), problem.instance_path.segments().to_vec()))?;
+            (problem.default.is_none() && problem.caller_file.is_none()
+                && if *loop_cap { loop_cap_constraint(problem) } else { authored_shape(problem) }).then_some(*id)
         };
-        let path: Vec<YamlPathSegment> = pointer_segments(first).into_iter().map(YamlPathSegment::Key).collect();
-        let source = match composition::read_local_text(source_path).ok().and_then(|text| locate_authored(source_path, &text, &path, true)) {
-            Some((line, column)) => DiagnosticSource::at(Some(source_path.clone()), line, column),
+        let mut represented = None;
+        let remaining: Vec<_> = violations.iter().filter(|problem| {
+            if let Some(id) = held(problem) {
+                represented.get_or_insert(id);
+                return false;
+            }
+            let occurrence = owner.task.as_ref().map(|task| task.as_str());
+            let held_at = |kind| child_grammar.shapes.contains(&(
+                occurrence, source_path.as_path(),
+                problem.instance_path.segments().to_vec(), kind,
+            ));
+            if problem.default.is_some() || problem.caller_file.is_some() {
+                return true;
+            }
+            let child_equivalent = match &problem.evidence {
+                _ if held_at(ChildShapeKind::LoopCap) => loop_cap_constraint(problem),
+                Some(ValidationEvidence::MinimumItems(1)) => held_at(ChildShapeKind::EmptyGroupTasks),
+                Some(ValidationEvidence::MinimumNumber(limit)) if limit.as_u64() == Some(1) => {
+                    held_at(ChildShapeKind::ParallelMinimum)
+                }
+                Some(ValidationEvidence::Pattern(pattern)) if pattern == r"\S" => held_at(ChildShapeKind::NonBlank),
+                Some(ValidationEvidence::UnionMissingRequired(key)) if key == "tasks" => held_at(ChildShapeKind::MissingGroupTasks),
+                _ if matches!(problem.code, ValidationProblemCode::RemovedKey | ValidationProblemCode::UnknownKey) => {
+                    !problem.offending_properties.is_empty() && problem.offending_properties.iter().all(|key| child_grammar.keys.contains(&(
+                        occurrence, source_path.as_path(), problem.path.as_str(), key.as_str(), problem.code.diagnostic_code(),
+                    )))
+                }
+                _ if problem.code == ValidationProblemCode::MissingRequired && problem.property.as_deref() == Some("tasks") => {
+                    held_at(ChildShapeKind::MissingGroupTasks)
+                }
+                _ => authored_shape(problem) && held_at(ChildShapeKind::Type),
+            };
+            !child_equivalent
+        }).collect();
+        if remaining.is_empty() && !violations.is_empty() {
+            if represented.is_none() {
+                self.covered_owner_schemas.push(CoveredOwnerSchema {
+                    occurrence: owner.task.as_ref().map(ToString::to_string),
+                    document: owner.document.clone(),
+                    problems: violations.clone(),
+                });
+            }
+            return represented;
+        }
+        let narrowed = remaining.len() < violations.len();
+        let first = if narrowed { remaining.first().map(|problem| &problem.path) } else { problems.first() };
+        if !narrowed && first.is_none_or(|pointer| !pointer.starts_with('/')) {
+            return self.push_failure(subject, &owner.failure, trail, None, None);
+        }
+        let source = match first.filter(|pointer| pointer.starts_with('/')) {
+            Some(first) => {
+                let property = super::launch::pointer_property(first);
+                let value = self.locate_in(source_path, &property, None, true);
+                if value.line.is_some() { value } else { self.locate_in(source_path, &property, None, false) }
+            }
             None => DiagnosticSource::file_only(Some(source_path.clone())),
         };
         let code = claudine::diagnostics::as_diagnostic(&owner.failure.error).map_or(INTERNAL_BUG, |known| known.code());
         let hint = owner.failure.error.sequence_hint();
-        let diagnostic = Diagnostic::projected(code, Severity::Error, owner.failure.error.to_string(), hint).with_source(source);
-        Some(self.sink.push(subject, if trail.is_empty() { diagnostic } else { diagnostic.with_trail(trail) }))
+        let message = if narrowed {
+            let problems = remaining.iter().map(|problem| {
+                if problem.path.is_empty() { problem.message.clone() } else { format!("{}: {}", problem.path, problem.message) }
+            }).collect::<Vec<_>>().join("; ");
+            format!("schema validation failed for {}: {problems}", biscuit_file::to_forward_slash_string(source_path))
+        } else {
+            owner.failure.error.to_string()
+        };
+        let diagnostic = Diagnostic::projected(code, Severity::Error, message, hint).with_source(source);
+        let id = self.sink.push(subject, if trail.is_empty() { diagnostic } else { diagnostic.with_trail(trail) });
+        let properties = if narrowed { remaining.iter().map(|problem| problem.path.clone()).collect() } else { problems.clone() };
+        self.owner_schema_fields.insert(id, properties);
+        Some(id)
+    }
+
+    /// A body preview or root probe can reach schema evidence already
+    /// reported by the grammar. Preserve independent schema constraints.
+    pub(super) fn report_repeated_body_schema(
+        &mut self, task: &PromptTask<'_>, error: &CompositionError, stopped_preview: bool,
+    ) -> bool {
+        let Some(covered) = self.covered_body_owner.and_then(|index| self.covered_owner_schemas.get(index)) else {
+            return false;
+        };
+        let document = &task.prompt.resolved_path;
+        if covered.document != *document {
+            return false;
+        }
+        let violations = match error.presented() {
+            CompositionError::SchemaValidation { source_path, violations, .. } if source_path == document => violations,
+            CompositionError::ComposeFailed(darkmatter::markdown::MarkdownError::SchemaValidationFailed { problems, .. }) => problems,
+            _ => return false,
+        };
+        let covered_here = |problem: &ValidationProblem| {
+            problem.default.is_none() && problem.caller_file.is_none() && covered.problems.iter().any(|held| {
+                held.code == problem.code && held.path == problem.path && held.evidence == problem.evidence
+                    && held.property == problem.property && held.schema_path == problem.schema_path
+                    && held.offending_properties == problem.offending_properties
+            })
+        };
+        let remaining: Vec<_> = violations.iter().filter(|problem| !covered_here(problem)).collect();
+        if remaining.len() == violations.len() {
+            return false;
+        }
+        if let Some(first) = remaining.first() {
+            let details = remaining.iter().map(|problem| format!("{}: {}", problem.path, problem.message)).collect::<Vec<_>>().join("; ");
+            let message = format!("schema validation failed for {}: {details}", biscuit_file::to_forward_slash_string(document));
+            let source = self.locate_in(document, &super::launch::pointer_property(&first.path), None, true);
+            let code = claudine::diagnostics::as_diagnostic(error).map_or(INTERNAL_BUG, |known| known.code());
+            self.push_row(task.subject, Diagnostic::projected(code, Severity::Error, message, first.hint.clone())
+                .with_source(source).with_trail(task.trail.clone()));
+        } else if stopped_preview && let Some(first) = violations.first() {
+            let source = self.locate_in(document, &super::launch::pointer_property(&first.path), None, true);
+            let reason = format!("{} has a task failure already reported by the sequence check", shown(document, self.launch_dir.as_deref()));
+            let id = self.not_checked(task.subject, "preview", &reason, None);
+            self.sink.add_related(id, darkmatter::findings::DiagnosticRelated {
+                message: "the sequence check reported the task failure here".to_string(),
+                source,
+            });
+        }
+        true
     }
 
     fn check_task(&mut self, task: &CheckedTask, keys: &[&KeyVerdict], rows: &mut Vec<MissingRow>) {
@@ -500,33 +891,54 @@ impl Check {
         // A verdict on an object this task's file authors names its key in
         // the trail; one on a file the task's reference read names the task.
         let (inside, read): (Vec<&KeyVerdict>, Vec<&KeyVerdict>) =
-            keys.iter().partition(|verdict| verdict.file == site.file);
+            keys.iter().partition(|verdict| verdict.file == authored_file);
         self.push_key_rows(subject, &trail, &inside, true);
         self.push_key_rows(subject, &trail, &read, false);
         let step = task.item.as_object().cloned().unwrap_or_default();
 
+        let executables: Vec<ExecutableField> = step.keys().filter_map(|key| ExecutableField::from_key(key)).collect();
+        let referenced_prompt = match task.referenced_task.as_ref() {
+            Some((ExecutableField::Prompt, path)) => Some(path.as_path()),
+            _ => None,
+        };
         if is_sequence_item(&site.property) {
             for (key, noun) in [("agent", "provider"), ("model", "model")] {
                 if let Some(value) = step.get(key) {
                     let written = scalar_text(value);
+                    let template_property = task.template_source.as_ref()
+                        .filter(|(_, keys)| keys.iter().any(|name| name == key))
+                        .map(|(pointer, _)| super::launch::pointer_property(pointer));
                     let mut key_trail = trail.frames().to_vec();
                     if let Some(TrailFrame::Host { property, .. }) = key_trail.last_mut() {
-                        *property = format!("{}.{key}", site.property);
+                        *property = format!("{}.{key}", template_property.as_deref().unwrap_or(&site.property));
                     }
                     let finding = Diagnostic::actionable(
                         SELECTION_KEY_AS_DATA,
                         Severity::Warning,
                         format!("`{key}: {written}` is step data (read as `seq.{key}`), not the task's {noun}"),
-                        format!("to choose the {noun}, move it into the task's inputs: `with: {{ {key}: {written} }}`"),
+                        match (executables.as_slice(), task.referenced_task.as_ref()) {
+                            ([], _) => format!("to choose the {noun}, set `{key}:` in the frontmatter of the document this step composes"),
+                            ([ExecutableField::Prompt], _) => format!("to choose the {noun}, set `{key}:` in the task's `with:`"),
+                            ([ExecutableField::Task], Some((ExecutableField::Prompt, _))) => {
+                                let location = prompt_inputs_location(referenced_prompt, self.launch_dir.as_deref());
+                                format!("to choose the {noun}, set `{key}:` in {location}")
+                            }
+                            ([ExecutableField::Group | ExecutableField::Sequence], _)
+                            | ([ExecutableField::Task], Some((ExecutableField::Group | ExecutableField::Sequence, _))) => {
+                                format!("to choose the {noun}, put `{key}:` in the `with:` of the child prompt task that needs it")
+                            }
+                            _ => format!("remove `{key}:` if the sequence does not read `seq.{key}`"),
+                        },
                     )
-                    .with_source(self.locate_in(authored_file, authored_property, Some(key), false))
+                    .with_source(self.locate_in(
+                        authored_file, template_property.as_deref().unwrap_or(authored_property), Some(key), false,
+                    ))
                     .with_trail(Trail::new(key_trail));
                     self.sink.push(subject, finding);
                 }
             }
         }
 
-        let executables: Vec<ExecutableField> = step.keys().filter_map(|key| ExecutableField::from_key(key)).collect();
         if executables.len() > 1 {
             let keys: Vec<String> = executables.iter().map(|field| format!("`{}`", field.key())).collect();
             self.sink.push(
@@ -547,6 +959,7 @@ impl Check {
 
         if !task.failures.is_empty() {
             let mut blocker = None;
+            let mut list_blocker = None;
             for failure in &task.failures {
                 // A reference finding points at the reference as written,
                 // when the task itself wrote it (not a task file it names).
@@ -568,8 +981,11 @@ impl Check {
                     }
                     _ => trail.clone(),
                 };
-                if let Some(id) = self.push_failure(subject, failure, failure_trail, source) {
+                if let Some(id) = self.push_failure(subject, failure, failure_trail, source, Some(site)) {
                     blocker.get_or_insert(id);
+                    if matches!(&failure.error, CompositionError::SequenceSourceShape { list_only: true, .. }) {
+                        list_blocker = Some(id);
+                    }
                 }
             }
             // A task whose prompt was read (a refused lifecycle literal) is
@@ -583,14 +999,16 @@ impl Check {
                     };
                     self.not_checked(subject, "provider", reason, blocker);
                     self.not_checked(subject, "inputs", reason, blocker);
+                } else if task.executable == Some(ExecutableField::Sequence) && list_blocker.is_some() {
+                    self.not_checked(subject, "tasks", "the sequence list could not be read", list_blocker);
                 }
                 return;
             }
         }
 
-        let step_agent = step.get("agent").map(scalar_text);
+        let step_agent = step.get("agent");
         match (task.executable, &task.prompt) {
-            (None, _) => self.check_body_task(task, subject, trail, step, step_agent, rows),
+            (None, _) => self.check_body_task(task, subject, trail, &step, rows),
             (_, Some(prompt)) => {
                 let Some(document) = self.load_document(subject, prompt, &trail) else { return };
                 // An input its sequence is missing reaches the task as that
@@ -607,9 +1025,12 @@ impl Check {
                     subject,
                     trail,
                     prompt: &document,
+                    mode: task.prompt_mode.expect("an explicit prompt has a graph-backed mode"),
                     with_evaluated: task.with_evaluated.clone(),
+                    with_source: Some(referenced_prompt.map_or_else(|| site.authored(), |path| (path, ""))),
                     with_late: task.with_late.clone(),
                     step_agent,
+                    referenced_prompt,
                     selection: self.task_hints(task),
                     label: site.name.clone(),
                     task_path: site.file.clone(),
@@ -623,6 +1044,16 @@ impl Check {
                     drops_invalid_optionals: false,
                     earlier: task.reference.clone().map_or(EarlierCheck::None, EarlierCheck::Discovery),
                     turn_writes: task.turn_writes.clone(),
+                    allow_empty_body: false,
+                    launch: LaunchStage::Task,
+                    // A group's direct leg without its own takes the group's.
+                    operation: match step.get("operation") {
+                        Some(Value::String(operation)) => TaskOperation::Known(operation.clone()),
+                        _ if site.frames.last().is_some_and(|frame| frame.executable == Some(ExecutableField::Group)) => {
+                            TaskOperation::FromGroup
+                        }
+                        _ => TaskOperation::None,
+                    },
                 };
                 self.check_task_prompt(&prompt_task, rows);
             }
@@ -638,20 +1069,23 @@ impl Check {
         }
     }
 
-    /// A task with no executable, which composes the body of the document
-    /// that declares it.
+    /// A task with no executable, which composes its document's body or
+    /// inline prompt together with the document's sections.
     fn check_body_task(
         &mut self,
         task: &CheckedTask,
         subject: SubjectId,
         trail: Trail,
-        step: Map<String, Value>,
-        step_agent: Option<String>,
+        step: &Map<String, Value>,
         rows: &mut Vec<MissingRow>,
     ) {
         let site = &task.site;
-        let is_root = self.root.as_ref().is_some_and(|root| root.resolved_path == site.file);
-        let document = if is_root {
+        let root_step = site.frames.is_empty();
+        let prompt_path = self.body_prompt_path(site);
+        let is_root = self.root_ref().resolved_path == prompt_path;
+        // A root step can compose a YAML invocation. A nested body goes
+        // through the prompt task runner's Markdown reader.
+        let document = if is_root && (root_step || !composition::is_yaml_source(prompt_path)) {
             self.root_ref().clone()
         } else {
             match self.load_document(subject, &site.file, &trail) {
@@ -660,10 +1094,27 @@ impl Check {
             }
         };
         let label = shown(&document.resolved_path, self.launch_dir.as_deref());
-        // A string `prompt:` makes the step an inline composition of it,
-        // which needs no body.
-        let inline = matches!(document.markdown.frontmatter().as_map().get("prompt"), Some(Value::String(_)));
+        let authored = document.markdown.frontmatter().as_map();
+        let mode = if root_step {
+            self.root_prompt_mode()
+        } else {
+            task.prompt_mode.expect("a nested body step has a graph-backed mode")
+        };
+        let inline = mode == composition::CompositionMode::InlineFrontmatterPrompt;
+        // Composition reads sections from the document. A caller setter
+        // or step overlay alone cannot add one.
+        let has_sections = authored.contains_key("prologue") || authored.contains_key("epilogue");
+        // Phase 1c judges root steps before any task runs. A nested body is
+        // first opened at its turn, after its container's entry events.
+        let has_late_text = !root_step && {
+            let path = &document.resolved_path;
+            let session = self.prompt_turn_session(path, task.turn_writes.as_ref());
+            ["prologue", "epilogue"].iter().any(|key| session.rewritten_field(path, key).is_some())
+                || session.appended_body(path).is_some()
+        };
         let bodyless = !inline
+            && !has_sections
+            && !has_late_text
             && (composition::is_yaml_source(&document.resolved_path)
                 || darkmatter::markdown::render_tree::embedded::without_embedded_metadata(document.markdown.content())
                     .trim()
@@ -709,47 +1160,35 @@ impl Check {
             )
             .with_trail(trail.clone()),
         );
-        let with = step.get("with").and_then(Value::as_object).cloned().unwrap_or_default();
-        // A body task's `with:` is not evaluated by the walk: a literal value
-        // is data, and a template is known only at the task's turn.
-        let (with_late, with_evaluated): (Vec<_>, Map<_, _>) = {
-            let (late, known): (Vec<_>, Vec<_>) =
-                with.iter().partition(|(_, value)| value.as_str().is_some_and(|text| text.contains("{{")));
-            (late.into_iter().map(|(key, _)| key.clone()).collect(), known.into_iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-        };
-        // A body step composes the document that declares it, whose `agent`
-        // is its own: the root's under the caller's setters, a referenced
-        // sequence document's as written.
-        let own = if is_root {
-            self.root_hints()
-        } else {
-            let frontmatter: Map<String, Value> = document.markdown.frontmatter().as_map().iter()
-                .map(|(key, value)| (key.clone(), value.clone())).collect();
-            hints_of(&document.resolved_path, &frontmatter)
-        };
         let prompt_task = PromptTask {
             subject,
             trail,
             prompt: &document,
-            with_evaluated,
-            with_late,
-            step_agent,
-            selection: selection::TaskHints::Body { document: own },
+            mode,
+            with_evaluated: Map::new(),
+            with_source: None,
+            with_late: Vec::new(),
+            step_agent: None,
+            referenced_prompt: None,
+            selection: self.body_hints(site),
             label: site.name.clone(),
-            task_path: site.file.clone(),
+            task_path: document.resolved_path.clone(),
             written: self.written_before(task),
             in_loop: self.looping.contains(task.site.identity.as_str()),
             in_group: task.in_group(),
             seq: task.seq.clone(),
             // A root step composes the root as a direct composition does; a
             // nested body step runs through a prompt task's barrier.
-            drops_invalid_optionals: is_root && task.site.frames.is_empty(),
-            earlier: if is_root && task.site.frames.is_empty() {
+            drops_invalid_optionals: root_step,
+            earlier: if root_step {
                 EarlierCheck::Probe { written: self.probe_written(&document) }
             } else {
                 EarlierCheck::None
             },
             turn_writes: task.turn_writes.clone(),
+            allow_empty_body: false,
+            launch: if root_step { LaunchStage::RootStep } else { LaunchStage::Task },
+            operation: TaskOperation::None,
             // The document's own inputs are its owner's, reported once.
             absent: if is_root {
                 self.root_absent.clone()
@@ -762,11 +1201,201 @@ impl Check {
                     .collect()
             },
         };
-        if is_root {
+        if root_step {
+            // This preview is Phase 1c's probe at the step's position.
+            self.root_positions.recording = Some(subject);
+            self.check_prompt_task(&prompt_task);
+            self.root_positions.recording = None;
+        } else if is_root {
             self.check_prompt_task(&prompt_task);
         } else {
             self.check_task_prompt(&prompt_task, rows);
         }
+    }
+
+    fn root_prompt_mode(&self) -> composition::CompositionMode {
+        if self.root_ref().markdown.frontmatter().as_map().get("prompt").is_some_and(Value::is_string) {
+            composition::CompositionMode::InlineFrontmatterPrompt
+        } else {
+            composition::CompositionMode::ChainedDocument
+        }
+    }
+
+    /// The invocation document before a step position or launch target is
+    /// bound. Its passive reference walk also uses this view of the root.
+    fn root_probe_task<'a>(&self, root: &'a ResolvedCompositionSource, subject: SubjectId) -> PromptTask<'a> {
+        PromptTask {
+            subject,
+            trail: Trail::default(),
+            prompt: root,
+            mode: self.root_prompt_mode(),
+            with_evaluated: Map::new(),
+            with_source: None,
+            with_late: Vec::new(),
+            step_agent: None,
+            referenced_prompt: None,
+            selection: selection::TaskHints::Document,
+            label: self.root_label(),
+            task_path: root.resolved_path.clone(),
+            seq: None,
+            absent: self.root_absent.clone(),
+            written: Vec::new(),
+            in_loop: false,
+            in_group: false,
+            drops_invalid_optionals: true,
+            earlier: EarlierCheck::None,
+            turn_writes: None,
+            allow_empty_body: true,
+            launch: LaunchStage::Probe(LaunchIdentity::None),
+            operation: TaskOperation::None,
+        }
+    }
+
+    /// Phase 1c's probe of the invocation document, which a real run makes
+    /// at every root step's position, in order, before any task starts,
+    /// whatever executable the step names (a step naming one accepts an
+    /// empty body), and which stops the run at the first position it
+    /// refuses. A root step composing the root's own body makes the probe
+    /// at its position in its preview ([`EarlierCheck::Probe`]); every
+    /// other position is probed here, reporting under the root what no
+    /// body step's preview already reported ([`RootPositions`]).
+    ///
+    /// Each reachable position is probed, a refusing one's successors
+    /// too, since no position's composition reads another's. The
+    /// independent inclusion walk needs no valid position, as a real
+    /// run's pre-flight walks it with none bound. The walk also runs
+    /// when the root's own verdict failed, leaving the composition
+    /// `not checked`. An empty plan probes nothing.
+    fn probe_root(&mut self, check: &SequenceCheck) {
+        if self.purpose == Purpose::Advisory {
+            return;
+        }
+        let root = self.root_ref().clone();
+        let steps: Vec<&CheckedTask> = check.tasks.iter().filter(|task| task.site.frames.is_empty()).collect();
+        if steps.is_empty() {
+            return;
+        }
+        let subject = self.root_subject();
+        let written = self.probe_written(&root);
+        // Explicit steps that launch a provider probe under its identity.
+        let identity_at = |check: &Self, step: &CheckedTask| {
+            let selected = check.task_subjects.get(step.site.identity.as_str()).and_then(|subject| check.identities.get(subject));
+            match (selected, step.executable) {
+                (Some(identity), _) => identity.clone(),
+                (None, Some(ExecutableField::Prompt)) => LaunchIdentity::AtLaunch,
+                (None, _) => LaunchIdentity::None,
+            }
+        };
+        let probe_at = |check: &Self, step: &CheckedTask| PromptTask {
+            seq: step.seq.clone(),
+            written: written.clone(),
+            in_loop: check.looping.contains(step.site.identity.as_str()),
+            launch: LaunchStage::Probe(identity_at(check, step)),
+            ..check.root_probe_task(&root, subject)
+        };
+        let probed: Vec<&CheckedTask> = steps
+            .iter()
+            .copied()
+            .filter(|step| step.executable.is_some())
+            .collect();
+        // A child verdict can already represent every failure from this
+        // schema. The probe still checks its own inputs against that evidence.
+        let covered = self.covered_owner_schemas.iter().rposition(|verdict| {
+            verdict.occurrence.is_none() && verdict.document == root.resolved_path
+        });
+        let owner_failed = !self.root_verdict_deferred
+            && covered.is_none()
+            && check.owner_failures.iter().any(|owner| owner.task.is_none() && owner.document == root.resolved_path);
+        let blocker = self
+            .owner_blocks
+            .iter()
+            .find(|(owner, _, document)| owner.is_none() && *document == root.resolved_path)
+            .map(|(_, id, _)| *id);
+        // When all positions are invalid, no body preview reached the
+        // independent reference walk.
+        if probed.is_empty() && steps.iter().any(|step| step.failures.is_empty()) {
+            return;
+        }
+        self.root_positions.probing = Some(subject);
+        // A configuration that does not load is what the walk itself reads
+        // (`network`, the permissions), so nothing is walked under it.
+        let walked = match blocker {
+            Some(blocker) if self.configuration_blocks(blocker) => Vec::new(),
+            _ => {
+                let task = self.root_probe_task(&root, subject);
+                self.reference_rows(&task, &[])
+            }
+        };
+        if owner_failed {
+            let reason = match blocker {
+                Some(blocker) => self.blocked_reason(blocker, &root.resolved_path),
+                None => format!("{} failed its own checks", shown(&root.resolved_path, self.launch_dir.as_deref())),
+            };
+            self.not_checked(subject, "composition", &reason, blocker);
+            self.root_positions.probing = None;
+            return;
+        }
+        let several = steps.len() > 1;
+        self.covered_body_owner = covered;
+        for step in probed {
+            if several {
+                let (file, property) = step.site.authored();
+                let source = match self.locate_in(file, property, Some("name"), false) {
+                    located if located.line.is_some() => located,
+                    _ => self.locate_in(file, property, None, true),
+                };
+                self.root_positions.position = Some(darkmatter::findings::DiagnosticRelated {
+                    message: format!("met composing {} for step `{}` ({property})", self.root_label(), step.site.name),
+                    source,
+                });
+            }
+            let task = probe_at(self, step);
+            self.probe(&task, &walked);
+            self.root_positions.position = None;
+        }
+        self.covered_body_owner = None;
+        self.root_positions.probing = None;
+    }
+
+    /// Whether the root's own values prepare once what the launch identity
+    /// decides (`AGENT`, `MODEL`, `ctx.agent`, `ctx.model`) is left for
+    /// launch: the failure the walk's discovery met, which binds no
+    /// identity, is then Phase 1c's to decide at each position.
+    fn root_verdict_awaits_launch(&mut self, root: &ResolvedCompositionSource) -> bool {
+        let task = PromptTask {
+            subject: self.root_subject(),
+            trail: Trail::default(),
+            prompt: root,
+            mode: self.root_prompt_mode(),
+            with_evaluated: Map::new(),
+            with_source: None,
+            with_late: Vec::new(),
+            step_agent: None,
+            referenced_prompt: None,
+            selection: selection::TaskHints::Document,
+            label: self.root_label(),
+            task_path: root.resolved_path.clone(),
+            seq: None,
+            absent: Vec::new(),
+            written: self.probe_written(root),
+            in_loop: false,
+            in_group: false,
+            drops_invalid_optionals: true,
+            earlier: EarlierCheck::None,
+            turn_writes: None,
+            allow_empty_body: true,
+            launch: LaunchStage::Probe(LaunchIdentity::AtLaunch),
+            operation: TaskOperation::None,
+        };
+        let session = self.session();
+        for name in &task.written {
+            session.defer_written(name, DeferralReason::WrittenAtLaunch { name: name.clone() });
+        }
+        let Some(options) = self.passive_prepare_options(&task, session, true) else { return false };
+        matches!(
+            composition::sequence::document::prepare_sequence_document_values(root, options, task.mode),
+            Ok(_) | Err(CompositionError::MissingProperties { .. })
+        )
     }
 
     /// What `task`'s prompt reads that the run writes before the task
@@ -827,12 +1456,24 @@ impl Check {
             })
     }
 
-    /// The provider, model, inputs, and preview checks of a task's prompt.
+    /// The provider, inputs, preview, and launch checks of a task's prompt.
     /// A missing input is its own finding; the preview keeps what reads it
     /// as written and composes the rest.
     pub(super) fn check_task_prompt(&mut self, task: &PromptTask<'_>, rows: &mut Vec<MissingRow>) {
         self.check_selection(task);
+        self.check_task_inputs_and_preview(task, rows);
+        self.check_launch(task);
+    }
+
+    /// The inputs and preview checks of a task's prompt, unless its owner's
+    /// verdict failed.
+    fn check_task_inputs_and_preview(&mut self, task: &PromptTask<'_>, rows: &mut Vec<MissingRow>) {
         if let Some((blocker, document)) = self.owner_blocked.clone() {
+            // The real run's pre-flight walks the prompt's inclusions before
+            // it judges the owner, so a failed owner does not hide them.
+            if self.purpose != Purpose::Advisory && !self.configuration_blocks(blocker) {
+                self.reference_rows(task, &[]);
+            }
             let reason = self.blocked_reason(blocker, &document);
             self.not_checked(task.subject, "inputs and preview", &reason, Some(blocker));
             return;

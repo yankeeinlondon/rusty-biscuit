@@ -67,30 +67,45 @@ pub fn root_declarations<'a>(
     root: &'a Map<String, Value>,
     source_path: &Path,
 ) -> Result<OwnerDeclarations<'a>, CompositionError> {
-    if !matches!(root.get("sequence"), Some(Value::Array(_)))
-        && let Some(key) = reserved::SEQUENCE_DECLARATION_KEYS.iter().find(|key| root.contains_key(**key))
-    {
-        return Err(CompositionError::SequenceDeclarationMisplaced {
-            source_path: source_path.to_path_buf(),
-            property: (*key).to_string(),
-            hint: format!(
-                "`{key}` declares the document's own inline `sequence:` list; this document's \
-                 `sequence:` is not a list, so put `{key}` in the referenced whole document, \
-                 beside its list"
-            ),
-        });
+    visit_root_declarations(root, source_path, &mut Err)
+}
+
+/// The root declaration rules in launch order. A passive caller can retain
+/// each refusal before continuing to the next declaration.
+pub(super) fn visit_root_declarations<'a>(
+    root: &'a Map<String, Value>,
+    source_path: &Path,
+    report: &mut impl FnMut(CompositionError) -> Result<(), CompositionError>,
+) -> Result<OwnerDeclarations<'a>, CompositionError> {
+    if !matches!(root.get("sequence"), Some(Value::Array(_))) {
+        for key in reserved::SEQUENCE_DECLARATION_KEYS.iter().filter(|key| root.contains_key(**key)) {
+            report(CompositionError::SequenceDeclarationMisplaced {
+                source_path: source_path.to_path_buf(),
+                property: (*key).to_string(),
+                hint: format!(
+                    "`{key}` declares the document's own inline `sequence:` list; this document's \
+                     `sequence:` is not a list, so put `{key}` in the referenced whole document, \
+                     beside its list"
+                ),
+            })?;
+        }
+        return Ok(OwnerDeclarations::default());
     }
-    Ok(OwnerDeclarations {
-        state: root
-            .get(STATE_KEY)
-            .map(|value| schema_shape(value, source_path, STATE_KEY).map(|()| value))
-            .transpose()?,
-        template: root
-            .get(TEMPLATE_KEY)
-            .map(|value| template_shape(value, source_path, TEMPLATE_KEY))
-            .transpose()?,
-        check: None,
-    })
+    let state = match root.get(STATE_KEY).map(|value| schema_shape(value, source_path, STATE_KEY).map(|()| value)).transpose() {
+        Ok(state) => state,
+        Err(error) => {
+            report(error)?;
+            None
+        }
+    };
+    let template = match root.get(TEMPLATE_KEY).map(|value| template_shape(value, source_path, TEMPLATE_KEY)).transpose() {
+        Ok(template) => template,
+        Err(error) => {
+            report(error)?;
+            None
+        }
+    };
+    Ok(OwnerDeclarations { state, template, check: None })
 }
 
 /// Read and judge a sequence task's declarations.

@@ -94,23 +94,10 @@ pub(crate) fn resolve_model_source(
 }
 
 /// The pre-launch error for a provider that requires a model in
-/// non-interactive mode when no source supplied one.
+/// non-interactive mode when no source supplied one: the typed
+/// `composition.model_required` refusal.
 pub(crate) fn no_model_error(provider: claudine::provider::Provider) -> color_eyre::eyre::Error {
-    let env_vars = claudine::provider::provider_info(provider).model_env_vars;
-    let env_hint = if env_vars.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "\n  • set {} to a valid model name",
-            env_vars.join(" or ")
-        )
-    };
-    eyre!(
-        "No model specified! {provider} requires a model in non-interactive mode.\n\
-         You can set one with any of the following methods:\n\
-         \n  • use the CLI switch --model <model>{env_hint}\
-         \n  • add a model entry to {provider}'s own configuration"
-    )
+    color_eyre::eyre::Report::new(claudine::composition::CompositionError::model_required(provider, None))
 }
 
 /// Extract a prompt from raw passthrough args, returning the cleaned

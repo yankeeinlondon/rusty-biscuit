@@ -18,9 +18,10 @@
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-use biscuit_file::yaml::{YamlPathSegment, locate_yaml_key, locate_yaml_value};
+use biscuit_file::yaml::YamlPathSegment;
 use biscuit_file::{FileReference, FileResolutionContext, to_forward_slash_string};
 use claudine::composition::{self, CompositionError, ExecutableField, ResolvedCompositionSource};
+use claudine::composition::sequence::preflight::TaskIdentity;
 use claudine::invocation_context::InvocationContext;
 use claudine::provider::{Provider, provider_info};
 use darkmatter::findings::reference::{DocumentCheck, DocumentConstruct, ListingMemo, check_document};
@@ -38,7 +39,9 @@ use crate::args::Commands;
 mod choice;
 mod inputs;
 mod keys;
+mod launch;
 mod outcome;
+mod positions;
 mod preview;
 mod selection;
 mod tasks;
@@ -52,16 +55,12 @@ pub(crate) const SELECTION_KEY_AS_DATA: &str = "composition.selection_key_as_dat
 pub(crate) const NO_EXECUTABLE: &str = "composition.no_executable";
 /// A task naming more than one executable.
 pub(crate) const MULTIPLE_EXECUTABLES: &str = "composition.multiple_executables";
-/// A `sequence` value or item of the wrong shape.
-pub(crate) const SEQUENCE_SHAPE: &str = "composition.sequence_shape";
 /// No provider is chosen by any link of the selection chain.
 pub(crate) const PROVIDER_UNRESOLVED: &str = "composition.provider_unresolved";
 /// A provider name no provider answers to.
 pub(crate) const PROVIDER_UNKNOWN: &str = "composition.provider_unknown";
 /// A chosen provider whose binary is not on `PATH`.
 pub(crate) const PROVIDER_NOT_INSTALLED: &str = "composition.provider_not_installed";
-/// A provider that needs a model for this launch, with no model found.
-pub(crate) const MODEL_REQUIRED: &str = "composition.model_required";
 /// The command-line positionals do not parse.
 pub(crate) const INVALID_ARGUMENTS: &str = "composition.invalid_arguments";
 /// A file reference that names no file but matches files a real run on
@@ -187,13 +186,20 @@ struct PromptTask<'a> {
     subject: SubjectId,
     trail: Trail,
     prompt: &'a ResolvedCompositionSource,
+    /// The routing decision stays fixed while passive preparation projects
+    /// which contributions are known at the read.
+    mode: composition::CompositionMode,
     /// The `with:` values known before the run, evaluated as the task's turn
     /// will see them.
     with_evaluated: Map<String, Value>,
+    /// The task's authored object, which may come from a selected data row.
+    with_source: Option<(&'a Path, &'a str)>,
     /// The `with:` keys known only at the task's turn.
     with_late: Vec<String>,
     /// The task's step-level `agent:` as written, which it reads as data.
-    step_agent: Option<String>,
+    step_agent: Option<&'a Value>,
+    /// The file owning the prompt task when this occurrence uses `task:`.
+    referenced_prompt: Option<&'a Path>,
     /// Where its provider hints come from.
     selection: selection::TaskHints,
     /// The label provider errors name the task by.
@@ -230,6 +236,117 @@ struct PromptTask<'a> {
     /// the checks made at the task's turn read ([`Check::turn_session`]);
     /// `None` when no earlier task writes a file.
     turn_writes: Option<PassiveSession>,
+    /// Whether a body that composes to nothing is accepted: Phase 1c's
+    /// probe of the invocation document for a step that names another
+    /// executable.
+    allow_empty_body: bool,
+    /// The live stage whose launch identity the task's later passes
+    /// compose under.
+    launch: LaunchStage,
+    /// A `prompt:` task's `operation`, which its document reads as
+    /// `env.OPERATION` when it runs its own `loop:`.
+    operation: TaskOperation,
+}
+
+/// A `prompt:` task's effective `operation`.
+#[derive(Clone)]
+enum TaskOperation {
+    /// None: the stage installs no `OPERATION`.
+    None,
+    /// The task's own.
+    Known(String),
+    /// A group leg's default, from its group: not read by the check.
+    FromGroup,
+}
+
+/// The live stage a prompt task's passes rehearse, which decides the launch
+/// environment (`AGENT`, `MODEL`, `YOLO`, and through them `ctx.agent` and
+/// `ctx.model`) those passes compose under. Only a stage with a selected
+/// target installs one; a pass made before any target is selected (a
+/// sequence's pre-flight reference walk, a `prompt:` document's approval
+/// discovery) composes with the environment as it is.
+#[derive(Clone)]
+enum LaunchStage {
+    /// `compose` or `inline-compose` (`compose/prep.rs`): the chosen
+    /// target, and `YOLO` from `--yolo` or the document's `yolo:`.
+    Direct,
+    /// A root step composing the invocation document, at its turn and at
+    /// Phase 1c's probe of its position (`wrap/sequence::root_step_env`):
+    /// its own target, and the `--yolo` flag.
+    RootStep,
+    /// A `prompt:` task, or a nested body step, at its turn
+    /// (`wrap/sequence::task_env`): its own target, and the `--yolo` flag.
+    Task,
+    /// Phase 1c's probe at a root step naming another executable: that
+    /// step's planned target, and the `--yolo` flag.
+    Probe(LaunchIdentity),
+}
+
+/// What a task's selection decided, as its launch environment reads it.
+#[derive(Clone)]
+enum LaunchIdentity {
+    /// No provider site: the stage installs no `AGENT` or `MODEL`.
+    None,
+    /// The target the stage launches.
+    Known(claudine::composition::ResolvedExecutionTarget),
+    /// Chosen only when the task launches (decided at launch, a picker or
+    /// review, a selection that fails): what reads it is not checked.
+    AtLaunch,
+}
+
+/// Phase 1c's probe of the invocation document, which a real run makes at
+/// every root step's position, in order, before any task starts, and stops
+/// at the first position it refuses. A root step composing the root's own
+/// body makes that probe in its preview ([`EarlierCheck::Probe`]), under
+/// the step's subject; the probe at a step naming another executable is
+/// made by [`Check::probe_root`], under the root's. The check probes every
+/// position, past one that refuses, since each position's failure is its
+/// own. A cause that fails every position alike (a missing `::file`, a
+/// constant division by zero) is one row: what a body step's preview
+/// reported is not reported again by the probe, nor (an error or warning)
+/// by a later body step's preview, and the probe's own row is held once,
+/// naming the first position that met it.
+#[derive(Default)]
+struct RootPositions {
+    /// The subject of the root body step whose preview is running.
+    recording: Option<SubjectId>,
+    /// The rows the root body steps' previews reported.
+    reported: Vec<FindingId>,
+    /// The root's subject while the probe at another step's position runs.
+    probing: Option<SubjectId>,
+    /// The step whose position the probe is at, which its error and
+    /// warning rows name, when the plan has more than one position.
+    position: Option<darkmatter::findings::DiagnosticRelated>,
+}
+
+impl RootPositions {
+    fn note(&mut self, subject: SubjectId, id: FindingId) {
+        if self.recording == Some(subject) && !self.reported.contains(&id) {
+            self.reported.push(id);
+        }
+    }
+}
+
+/// A retired global read established at an authored property or body span.
+struct RetiredReadRow {
+    subject: SubjectId,
+    site: claudine::composition::SequenceSite,
+    removed: String,
+    id: FindingId,
+}
+
+impl RetiredReadRow {
+    fn matches(&self, site: &claudine::composition::SequenceSite, removed: &str) -> bool {
+        self.removed == removed
+            && self.site.file.as_deref().zip(site.file.as_deref()).is_some_and(|(first, second)| {
+                biscuit_file::PathIdentity::new(first) == biscuit_file::PathIdentity::new(second)
+            })
+            && match (&self.site.property, &site.property) {
+                (Some(first), Some(second)) => first == second,
+                (None, None) => self.site.position.is_some() && self.site.position == site.position,
+                _ => false,
+            }
+    }
 }
 
 /// A real sequence's pass over a task's prompt before any task starts. A
@@ -254,6 +371,14 @@ enum EarlierCheck {
     /// launch; and, before it, the root's approval discovery, as for
     /// [`EarlierCheck::Approval`].
     Probe { written: Vec<String> },
+}
+
+impl PromptTask<'_> {
+    /// A nested body is first walked at its task's turn. The invocation
+    /// and explicitly referenced prompts also have preflight readers.
+    fn references_at_turn(&self) -> bool {
+        matches!(self.launch, LaunchStage::Task) && matches!(self.earlier, EarlierCheck::None)
+    }
 }
 
 /// What a [`Check`] is run for.
@@ -284,6 +409,8 @@ struct Check {
     memo: ListingMemo,
     root_subject: Option<SubjectId>,
     root: Option<ResolvedCompositionSource>,
+    root_yaml: Option<std::sync::Arc<biscuit_file::serde_yaml_ng::Value>>,
+    locations: positions::Locations,
     setters: Map<String, Value>,
     invocation: Option<InvocationContext>,
     /// The user configuration, read passively; `None` when it is invalid
@@ -294,6 +421,17 @@ struct Check {
     tasks: usize,
     /// Each walked task's subject, by its identity.
     task_subjects: std::collections::HashMap<String, SubjectId>,
+    /// What each prompt task's selection decided, by its subject.
+    identities: std::collections::HashMap<SubjectId, LaunchIdentity>,
+    /// The target each prompt task's selection chose, by its subject, kept
+    /// for the launch checks made after its preview ([`Check::check_launch`]).
+    selected: std::collections::HashMap<SubjectId, claudine::composition::ResolvedExecutionTarget>,
+    /// Each previewed prompt task's launch values, by its subject, read
+    /// from its preview's preparation ([`Check::launch_values`]).
+    prepared_launch: std::collections::HashMap<SubjectId, launch::LaunchValues>,
+    /// Whether the root's own failed verdict waits for Phase 1c, since only
+    /// a launch identity decides it ([`Check::root_verdict_awaits_launch`]).
+    root_verdict_deferred: bool,
     /// Each `sequence:` task's sequence document and frontmatter, by its
     /// identity.
     sequence_documents: std::collections::HashMap<String, (PathBuf, Map<String, Value>)>,
@@ -314,22 +452,38 @@ struct Check {
     /// as unusable; their document's schema verdict on that same `agent`
     /// is not reported again.
     agent_reported: std::collections::HashSet<SubjectId>,
+    /// The selection hints (`agent`, `model`, `interactive`, `yolo`) a
+    /// subject's run refuses before it composes, each already one row: a
+    /// preview's refusal of the same key's composed value is not a second.
+    hint_refused: std::collections::HashSet<(SubjectId, &'static str)>,
     /// Each task occurrence's trail, which its `not checked` rows carry so
     /// occurrences sharing a file stay apart in data output.
     subject_trails: std::collections::HashMap<SubjectId, Trail>,
     /// The rows reported for each removed or unknown key, by `(file, key)`,
-    /// with the subject each went to, so the parser's refusal of the same
-    /// key is not reported again.
-    keyed: std::collections::HashMap<(PathBuf, String), Vec<(SubjectId, FindingId)>>,
-    /// The instance paths of the key problems reported for each file, which
-    /// a formal file's aggregate schema refusal is judged against.
-    key_problem_paths: std::collections::HashMap<PathBuf, std::collections::HashSet<String>>,
+    /// with the subject and owning object's pointer, so a second verdict
+    /// on the same authored key can reuse the finding.
+    keyed: std::collections::HashMap<(PathBuf, String), Vec<keys::KeyedRow>>,
+    /// The authored keys with a shared verdict scheduled for publication.
+    covered_keys: std::collections::HashMap<keys::AuthoredKey, Vec<Option<TaskIdentity>>>,
     /// Each sequence document whose own preparation failed, by the identity
     /// of the `sequence:` task that reached it (`None` for the root), with
     /// its finding: the tasks it owns are not input-checked or previewed.
     owner_blocks: Vec<(Option<String>, FindingId, PathBuf)>,
     /// The owner failure the task being checked waits on.
     owner_blocked: Option<(FindingId, PathBuf)>,
+    /// Authored grammar failures at each occurrence and whether they refused a loop cap.
+    grammar_rows: std::collections::HashMap<(SubjectId, PathBuf, Vec<String>), (FindingId, bool)>,
+    /// The schema properties an owner's reported verdict already refused.
+    owner_schema_fields: std::collections::HashMap<FindingId, Vec<String>>,
+    /// Owner schema problems already reported by the grammar or key check.
+    covered_owner_schemas: Vec<tasks::CoveredOwnerSchema>,
+    /// Which covered schema the current body preview or root probe would validate again.
+    covered_body_owner: Option<usize>,
+    /// Retired reads already reported at each authored site and occurrence.
+    retired_read_rows: Vec<RetiredReadRow>,
+    /// Phase 1c's probe of the invocation document, which a real run makes
+    /// at every root step's position ([`RootPositions`]).
+    root_positions: RootPositions,
     /// Each `(document, property)` a dropped-optional row was reported for:
     /// a sequence drops the root's at its start and again at every root
     /// step, which is one row.
@@ -381,6 +535,8 @@ impl Check {
             memo: ListingMemo::new(),
             root_subject: None,
             root: None,
+            root_yaml: None,
+            locations: positions::Locations::default(),
             setters: Map::new(),
             invocation: None,
             config: None,
@@ -388,19 +544,30 @@ impl Check {
             previews: Vec::new(),
             tasks: 0,
             task_subjects: std::collections::HashMap::new(),
+            identities: std::collections::HashMap::new(),
+            selected: std::collections::HashMap::new(),
+            prepared_launch: std::collections::HashMap::new(),
+            root_verdict_deferred: false,
             sequence_documents: std::collections::HashMap::new(),
             waiting_prompts: std::collections::HashMap::new(),
             root_absent: Vec::new(),
             runtime_written: Vec::new(),
             looping: std::collections::HashSet::new(),
             owner_missing: std::collections::HashMap::new(),
+            root_positions: RootPositions::default(),
             agent_reported: std::collections::HashSet::new(),
+            hint_refused: std::collections::HashSet::new(),
             subject_trails: std::collections::HashMap::new(),
             keyed: std::collections::HashMap::new(),
-            key_problem_paths: std::collections::HashMap::new(),
+            covered_keys: std::collections::HashMap::new(),
             schema_reported: std::collections::HashSet::new(),
             owner_blocks: Vec::new(),
             owner_blocked: None,
+            grammar_rows: std::collections::HashMap::new(),
+            owner_schema_fields: std::collections::HashMap::new(),
+            covered_owner_schemas: Vec::new(),
+            covered_body_owner: None,
+            retired_read_rows: Vec::new(),
             dropped_reported: std::collections::HashSet::new(),
             config_error: None,
             config_rows: Vec::new(),
@@ -418,10 +585,35 @@ impl Check {
         self.observations.sharing_observations()
     }
 
-    /// [`Self::session`] for a check made at `task`'s turn: one that also
-    /// reads the files earlier tasks write ([`PromptTask::turn_writes`]).
+    /// The observation at the prompt's reread, including earlier task
+    /// writes and the sequence root's own initializer when it is the
+    /// prompt document.
     fn turn_session(&self, task: &PromptTask<'_>) -> PassiveSession {
-        task.turn_writes.as_ref().map_or_else(|| self.session(), PassiveSession::sharing_observations)
+        self.prompt_turn_session(&task.prompt.resolved_path, task.turn_writes.as_ref())
+    }
+
+    fn prompt_turn_session(&self, path: &Path, turn_writes: Option<&PassiveSession>) -> PassiveSession {
+        let session = turn_writes.map_or_else(|| self.session(), PassiveSession::sharing_observations);
+        if self.mode == Mode::Sequence && !self.root_rewrites.is_empty()
+            && self.root.as_ref().is_some_and(|root| root.resolved_path == path)
+        {
+            let session = session.forking_declarations();
+            self.declare_root_rewrites(&session, path, &self.root_rewrites);
+            return session;
+        }
+        session
+    }
+
+    fn declare_root_rewrites(
+        &self, session: &PassiveSession, path: &Path, rewrites: &claudine::composition::initializer_writes::DocumentWrites,
+    ) {
+        for key in &rewrites.keys {
+            session.declare_rewritten_field(path, Some(key), DeferralReason::WrittenAtLaunch { name: key.clone() });
+        }
+        if rewrites.unknown_keys {
+            let label = shown(path, self.launch_dir.as_deref());
+            session.declare_rewritten_field(path, None, DeferralReason::ChangedAtLaunch { path: label });
+        }
     }
 
     /// Declares to every pass ([`Self::observations`]) each file the root's
@@ -456,7 +648,11 @@ impl Check {
     /// composes: its keys ([`Self::root_rewrites`]) are written for a
     /// templated destination as a `set` key is, and one whose keys are
     /// known only when it runs leaves every templated destination
-    /// unresolved.
+    /// unresolved. For a `compose` or `inline-compose`, the same keys (or,
+    /// for unknown keys, every key) are declared rewritten in the root
+    /// ([`PassiveSession::declare_rewritten_field`]), so a pass that selects
+    /// a structural field by name from the loaded root (`prologue`,
+    /// `epilogue`, an inline `prompt`, `ignore_invalid`) leaves it to launch.
     fn declare_initialized_files(&mut self) {
         let (Some(invocation), Some(root)) = (&self.invocation, &self.root) else { return };
         let Ok(source) = invocation.derive_composition_source(root) else { return };
@@ -512,6 +708,15 @@ impl Check {
                 }
             }
         }
+        // A `compose` or `inline-compose` rereads the document after its
+        // `initialize`, so a structural field it selects by name from the
+        // document (`prologue`, `epilogue`, an inline `prompt`) is the
+        // rewritten one; the passes that read the loaded copy ask the
+        // session. The sequence's root checks its loaded copy before any
+        // task runs, then its body tasks reread through `turn_session`.
+        if self.mode != Mode::Sequence {
+            self.declare_root_rewrites(&self.observations, &root.resolved_path, &rewrites);
+        }
         self.root_rewrites = rewrites;
     }
 
@@ -533,8 +738,58 @@ impl Check {
 
     /// [`FindingSink::not_checked`] carrying `subject`'s occurrence trail.
     fn not_checked(&mut self, subject: SubjectId, check: &str, reason: &str, blocked_by: Option<FindingId>) -> FindingId {
+        let row = Diagnostic::projected(NOT_CHECKED_CODE, Severity::Info, format!("not checked: {check} ({reason})"), None);
+        if let Some(held) = self.reported_at_another_position(subject, &row) {
+            return held;
+        }
         let trail = self.subject_trails.get(&subject).cloned().unwrap_or_default();
-        self.sink.not_checked_within(subject, check, reason, blocked_by, trail)
+        let id = self.sink.not_checked_within(subject, check, reason, blocked_by, trail);
+        self.root_positions.note(subject, id);
+        id
+    }
+
+    /// Records `finding` for `subject`: [`FindingSink::push`], except that
+    /// the probe of the invocation document at one root step's position
+    /// does not report again a cause a root body step's preview reported
+    /// ([`RootPositions`]), whose row it returns, and an error or warning
+    /// it does report names the step at whose position it was met.
+    fn push_row(&mut self, subject: SubjectId, mut finding: Diagnostic) -> FindingId {
+        if let Some(held) = self.reported_at_another_position(subject, &finding) {
+            return held;
+        }
+        if self.root_positions.probing == Some(subject)
+            && finding.severity != Severity::Info
+            && let Some(position) = &self.root_positions.position
+        {
+            finding.related.push(position.clone());
+        }
+        let id = self.sink.push(subject, finding);
+        self.root_positions.note(subject, id);
+        id
+    }
+
+    /// The row a root body step's preview reported for the cause of
+    /// `finding`, when the probe of the invocation document at another
+    /// position is reporting it for `subject`: the probe at a step naming
+    /// another executable, or another root body step's preview, for an
+    /// error or warning (a `not checked` row of a body step is about its
+    /// own checks).
+    fn reported_at_another_position(&self, subject: SubjectId, finding: &Diagnostic) -> Option<FindingId> {
+        let positions = &self.root_positions;
+        let shared = positions.probing == Some(subject)
+            || (positions.recording == Some(subject) && finding.severity != Severity::Info);
+        if !shared {
+            return None;
+        }
+        positions.reported.iter().copied().find(|id| {
+            self.sink.get(*id).is_some_and(|held| {
+                held.code == finding.code
+                    && held.severity == finding.severity
+                    && held.source == finding.source
+                    && held.span == finding.span
+                    && held.message == finding.message
+            })
+        })
     }
 
     fn finish(self) -> Outcome {
@@ -559,20 +814,20 @@ impl Check {
         id
     }
 
+    /// Records the caller's arguments as unreadable and every document
+    /// check as `not checked`, since each one reads the caller's values.
+    fn invalid_arguments(&mut self, message: String, hint: &str) {
+        let subject = self.root_subject();
+        let blocker =
+            self.sink.push(subject, Diagnostic::actionable(INVALID_ARGUMENTS, Severity::Error, message, hint));
+        self.not_checked(subject, "document", "the caller's arguments could not be read", Some(blocker));
+    }
+
     fn run(&mut self, args: &[String]) {
         let parsed = match super::compose::parse_composition_positionals(args) {
             Ok(parsed) => parsed,
             Err(error) => {
-                let subject = self.root_subject();
-                self.sink.push(
-                    subject,
-                    Diagnostic::actionable(
-                        INVALID_ARGUMENTS,
-                        Severity::Error,
-                        error.to_string(),
-                        "write each setter as `key=value` after the file",
-                    ),
-                );
+                self.invalid_arguments(error.to_string(), "write each setter as `key=value` after the file");
                 return;
             }
         };
@@ -624,16 +879,7 @@ impl Check {
         {
             Ok(parsed) => parsed,
             Err(error) => {
-                let subject = self.root_subject();
-                self.sink.push(
-                    subject,
-                    Diagnostic::actionable(
-                        INVALID_ARGUMENTS,
-                        Severity::Error,
-                        error.to_string(),
-                        "write each setter as `key=value`",
-                    ),
-                );
+                self.invalid_arguments(error.to_string(), "write each setter as `key=value`");
                 return;
             }
         };
@@ -645,16 +891,7 @@ impl Check {
             Ok(Some(Value::Object(values))) => self.setters = values,
             Ok(_) => {}
             Err(error) => {
-                let subject = self.root_subject();
-                self.sink.push(
-                    subject,
-                    Diagnostic::actionable(
-                        INVALID_ARGUMENTS,
-                        Severity::Error,
-                        error.to_string(),
-                        "pass `--set` a JSON object, and write setters as `key=value`",
-                    ),
-                );
+                self.invalid_arguments(error.to_string(), "pass `--set` a JSON object, and write setters as `key=value`");
                 return;
             }
         }
@@ -689,7 +926,10 @@ impl Check {
             }
         }
         let loaded = match self.mode {
-            Mode::Sequence => super::sequence::resolve_sequence_source(file, context),
+            Mode::Sequence => super::sequence::resolve_sequence_source(file, context).map(|source| {
+                self.root_yaml = source.yaml;
+                source.document
+            }),
             Mode::Compose | Mode::InlineCompose => composition::resolve_composition_source_in_context(file, context),
         };
         match loaded {
@@ -740,6 +980,28 @@ impl Check {
         {
             return self.push_error_in(subject, composition.presented(), trail, document);
         }
+        if let Some(CompositionError::RemovedGrammar { site: Some(site), removed, .. }) = error.downcast_ref::<CompositionError>() {
+            let root_pass = self.root_positions.recording == Some(subject) || self.root_positions.probing == Some(subject);
+            if let Some(row) = self.retired_read_rows.iter().find(|row| {
+                (row.subject == subject || (root_pass && self.root_subject == Some(row.subject)))
+                    && row.matches(site, removed)
+            }) {
+                return Some(row.id);
+            }
+            let code = claudine::diagnostics::as_diagnostic(error).map_or(INTERNAL_BUG, |known| known.code());
+            let source = self.authored_read_source(site);
+            let row = Diagnostic::projected(code, Severity::Error, error.to_string(), None)
+                .with_source(source).with_trail(trail);
+            let id = self.push_row(subject, row);
+            self.retired_read_rows.push(RetiredReadRow { subject, site: *site.clone(), removed: removed.clone(), id });
+            return Some(id);
+        }
+        if let Some(key) = error.downcast_ref::<CompositionError>().and_then(selection::hint_key)
+            && (self.hint_refused.contains(&(subject, key)) || (key == "agent" && self.agent_reported.contains(&subject)))
+        {
+            // The run stops at the first refusal of the key, already a row.
+            return None;
+        }
         if self.agent_reported.contains(&subject)
             && let Some(CompositionError::SchemaValidation { problems, .. }) = error.downcast_ref::<CompositionError>()
             && !problems.is_empty()
@@ -748,6 +1010,31 @@ impl Check {
             // Selection's row names the `agent` value and its fix; the
             // schema's verdict on the same value says less.
             return None;
+        }
+        if let Some(CompositionError::ShellApprovalUnavailable {
+            command,
+            source_file,
+            line,
+            property,
+            failure: claudine::composition::ShellApprovalFailure::Blacklisted(reason),
+        }) = error.downcast_ref::<CompositionError>()
+        {
+            // The live message names the document by its absolute path; the
+            // row's source already says where, so the message says what.
+            let source = match property {
+                _ if *line > 0 => DiagnosticSource::at(Some(source_file.clone()), *line, 1),
+                Some(property) => self.locate_in(source_file, property, None, true),
+                None => DiagnosticSource::file_only(Some(source_file.clone())),
+            };
+            let diagnostic = Diagnostic::actionable(
+                "composition.shell_approval",
+                Severity::Error,
+                format!("shell command `{command}` is refused by the built-in blacklist: {reason}"),
+                "remove the command or run another; no approval or `--yolo` runs a blacklisted command",
+            )
+            .with_source(source);
+            let diagnostic = if trail.is_empty() { diagnostic } else { diagnostic.with_trail(trail) };
+            return Some(self.push_row(subject, diagnostic));
         }
         // A slot refusal is reported by each slot's own typed, located
         // record, as the preview's preparation reports it; the launch-time
@@ -772,7 +1059,7 @@ impl Check {
                 }
                 let diagnostic = self.relate_to_permissions(diagnostic);
                 let diagnostic = if trail.is_empty() { diagnostic } else { diagnostic.with_trail(trail.clone()) };
-                let id = self.sink.push(subject, diagnostic);
+                let id = self.push_row(subject, diagnostic);
                 first.get_or_insert(id);
             }
             return first;
@@ -783,7 +1070,10 @@ impl Check {
             // hint, at its file.
             Some(known) => {
                 let hint = composition.and_then(CompositionError::sequence_hint);
-                let diagnostic = Diagnostic::projected(known.code(), Severity::Error, error.to_string(), hint);
+                let mut diagnostic = Diagnostic::projected(known.code(), Severity::Error, error.to_string(), hint);
+                if let Some(CompositionError::SequenceSourceShape { actual_type, .. }) = composition {
+                    diagnostic.actual_type = Some((*actual_type).to_string());
+                }
                 match composition.and_then(|composition| self.error_source(composition)) {
                     Some(source) => diagnostic.with_source(source),
                     None => diagnostic,
@@ -798,7 +1088,7 @@ impl Check {
             });
         }
         let diagnostic = if trail.is_empty() { diagnostic } else { diagnostic.with_trail(trail) };
-        Some(self.sink.push(subject, diagnostic))
+        Some(self.push_row(subject, diagnostic))
     }
 
     fn root_ref(&self) -> &ResolvedCompositionSource {
@@ -808,12 +1098,7 @@ impl Check {
     /// The authored position of the key (or, with `value`, the value) at
     /// `path` in the root's frontmatter; file-only when not proven.
     fn locate(&self, path: &[YamlPathSegment], value: bool) -> DiagnosticSource {
-        let root = self.root_ref();
-        let file = Some(root.resolved_path.clone());
-        match locate_authored(&root.resolved_path, &root.original_text, path, value) {
-            Some((line, column)) => DiagnosticSource::at(file, line, column),
-            None => DiagnosticSource::file_only(file),
-        }
+        self.locate_path(&self.root_ref().resolved_path, path, value)
     }
 
     /// Where `error` was written, as far as it is proven: its site's file at
@@ -828,11 +1113,31 @@ impl Check {
                 return Some(DiagnosticSource::at(Some(file), line, column));
             }
             return Some(match &site.property {
-                Some(property) => self.locate_in(&file, property, None, true),
+                Some(property) => {
+                    let located = self.locate_in(&file, property, None, true);
+                    if located.line.is_none() && matches!(error, CompositionError::SequenceSourceShape { .. }) {
+                        self.locate_in(&file, property, None, false)
+                    } else {
+                        located
+                    }
+                }
                 None => DiagnosticSource::file_only(Some(file)),
             });
         }
         match error {
+            CompositionError::LifecycleStackInvalidShape { source_path, property, .. }
+            | CompositionError::LoopInvalid { source_path, property, .. }
+            | CompositionError::TaskWhenInvalid { source_path, property, .. } => {
+                return Some(self.locate_in(source_path, property, None, true));
+            }
+            CompositionError::LifecycleWithNotMapping { source_path, property, path, .. } => {
+                let property = if property.is_empty() { path.clone() } else { format!("{property}.{path}") };
+                return Some(self.locate_in(source_path, &property, None, true));
+            }
+            CompositionError::WhenMisplaced { source_path, property, .. }
+            | CompositionError::SequenceDeclarationMisplaced { source_path, property, .. } => {
+                return Some(self.locate_in(source_path, property, None, false));
+            }
             // At the `$schema` the document wrote, when it wrote one.
             CompositionError::SchemaLoad { source_path, .. } => {
                 return Some(self.locate_in(source_path, "$schema", None, true));
@@ -862,6 +1167,18 @@ impl Check {
         Some(located.unwrap_or_else(|| DiagnosticSource::file_only(Some(path.clone()))))
     }
 
+    fn authored_read_source(&self, site: &claudine::composition::SequenceSite) -> DiagnosticSource {
+        if let Some((line, column)) = site.position {
+            return DiagnosticSource::at(site.file.clone(), line, column);
+        }
+        if let (Some(file), Some(property)) = (&site.file, &site.property)
+            && let Some((line, column)) = self.locate_read_path(file, &tasks::property_segments(property))
+        {
+            return DiagnosticSource::at(site.file.clone(), line, column);
+        }
+        DiagnosticSource::file_only(site.file.clone())
+    }
+
     fn root_label(&self) -> String {
         shown(&self.root_ref().resolved_path, self.launch_dir.as_deref())
     }
@@ -875,9 +1192,16 @@ impl Check {
             subject,
             trail: Trail::default(),
             prompt: &root,
+            mode: if self.mode == Mode::InlineCompose {
+                composition::CompositionMode::InlineFrontmatterPrompt
+            } else {
+                composition::CompositionMode::ChainedDocument
+            },
             with_evaluated: Map::new(),
+            with_source: None,
             with_late: Vec::new(),
             step_agent: None,
+            referenced_prompt: None,
             selection: selection::TaskHints::Document,
             label: self.root_label(),
             task_path: root.resolved_path.clone(),
@@ -893,21 +1217,34 @@ impl Check {
             drops_invalid_optionals: true,
             earlier: EarlierCheck::Approval,
             turn_writes: None,
+            allow_empty_body: false,
+            launch: LaunchStage::Direct,
+            operation: TaskOperation::None,
         };
         let mut rows = Vec::new();
         self.check_task_prompt(&task, &mut rows);
         self.push_missing_rows(rows);
     }
 
-    /// The provider, model, and preview checks of one prompt task.
+    /// The provider, preview, and launch checks of one prompt task.
     fn check_prompt_task(&mut self, task: &PromptTask<'_>) {
         self.check_selection(task);
+        self.check_prompt_preview(task);
+        self.check_launch(task);
+    }
+
+    /// The preview of one prompt task, unless its owner's verdict failed.
+    fn check_prompt_preview(&mut self, task: &PromptTask<'_>) {
         // A body step composes the document whose own verdict already
         // failed, and the real run stops at that verdict: the preview would
-        // meet the same failure again.
+        // meet the same failure again. Its inclusions are walked whatever
+        // that verdict, as the real run's pre-flight walks them before it.
         if let Some((blocker, document)) = self.owner_blocked.clone()
             && document == task.prompt.resolved_path
         {
+            if self.purpose != Purpose::Advisory && !self.configuration_blocks(blocker) {
+                self.reference_rows(task, &[]);
+            }
             let reason = self.blocked_reason(blocker, &document);
             self.not_checked(task.subject, "preview", &reason, Some(blocker));
             return;
@@ -931,7 +1268,18 @@ impl Check {
     fn read_config(&mut self, invocation: &InvocationContext) {
         let repository = invocation.launch_repository();
         match claudine::dispatch::loader::load_claudine_config_passive(None, repository.repo_root()) {
-            Ok(loaded) => self.config = Some(loaded.config),
+            Ok(loaded) => {
+                self.config = Some(loaded.config);
+                // Before a provider launches, the runaway guards read the
+                // user file alone (`wrap/runaway_guard.rs::resolve_guard_inputs`),
+                // so a user setting the repository's replaces is still
+                // refused when it is invalid.
+                if repository.repo_root().is_some()
+                    && let Err(error) = claudine::dispatch::loader::load_claudine_config_passive(None, None)
+                {
+                    self.config_error = Some(error);
+                }
+            }
             Err(error) => self.config_error = Some(error),
         }
     }
@@ -1016,6 +1364,13 @@ impl Check {
             let subject = self.root_subject();
             self.push_error(subject, &error, Trail::default());
         }
+        // A real run refuses a duration flag before it reads the document.
+        if self.purpose == Purpose::DryRun
+            && let Some(error) = self.shared.invalid_duration_flag()
+        {
+            let subject = self.root_subject();
+            self.push_error(subject, &error, Trail::default());
+        }
     }
 
     /// Reports each schema trigger the invocation's discovery skipped as
@@ -1073,10 +1428,17 @@ impl Check {
         diagnostic
     }
 
+    /// Whether `blocker` is the invocation's configuration failing to load,
+    /// which every check that reads a file (`network`, the permissions)
+    /// reads too.
+    pub(super) fn configuration_blocks(&self, blocker: FindingId) -> bool {
+        self.config_rows.iter().any(|(_, id)| *id == blocker)
+    }
+
     /// Why a check of a task owned by a document whose own preparation
     /// failed (`blocker`) did not run.
     pub(super) fn blocked_reason(&self, blocker: FindingId, document: &Path) -> String {
-        if self.config_rows.iter().any(|(_, id)| *id == blocker) {
+        if self.configuration_blocks(blocker) {
             return "the configuration does not load".to_string();
         }
         format!("{} failed its own checks", shown(document, self.launch_dir.as_deref()))
@@ -1086,7 +1448,9 @@ impl Check {
 
 /// The state a real sequence run is in where its passive report is taken.
 pub(crate) struct RunState<'a> {
-    pub(crate) root: &'a ResolvedCompositionSource,
+    /// The plan's authored document, including its sequence declarations.
+    pub(crate) authored_root: &'a ResolvedCompositionSource,
+    pub(crate) root_yaml: Option<&'a std::sync::Arc<biscuit_file::serde_yaml_ng::Value>>,
     pub(crate) invocation: &'a InvocationContext,
     pub(crate) shared: &'a SharedComposeArgs,
     /// The caller's values, then every runtime write so far (the root's
@@ -1118,7 +1482,8 @@ fn run_for(purpose: Purpose, state: &RunState<'_>) -> FindingReport {
     check.launch_dir = Some(state.invocation.launch_cwd().to_path_buf());
     check.read_config(state.invocation);
     check.invocation = Some(state.invocation.clone());
-    check.root = Some(state.root.clone());
+    check.root = Some(state.authored_root.clone());
+    check.root_yaml = state.root_yaml.cloned();
     check.report_configuration();
     check.setters = state.values.clone();
     check.check_sequence();
@@ -1182,78 +1547,6 @@ pub(crate) fn render_preflight_report(
     out
 }
 
-/// The one-based line and column, in `file`'s frame, where the value at
-/// `path` (with `!value`, its key) was written in `text`, the content of
-/// `file`: a YAML file, a Markdown file's frontmatter, or a JSON, JSON5,
-/// JSONL, or NDJSON file. `None` when not proven.
-///
-/// A YAML mapping written over several lines has no single-line value, so
-/// it is located at its first authored key. A JSON-family key is located at
-/// its value, the only position its locators prove.
-fn locate_authored(file: &Path, text: &str, path: &[YamlPathSegment], value: bool) -> Option<(usize, usize)> {
-    let extension = file.extension().and_then(|extension| extension.to_str()).unwrap_or("").to_ascii_lowercase();
-    let pointer = || {
-        path.iter().fold(String::new(), |pointer, segment| match segment {
-            YamlPathSegment::Key(key) => format!("{pointer}/{}", key.replace('~', "~0").replace('/', "~1")),
-            YamlPathSegment::Index(index) => format!("{pointer}/{index}"),
-        })
-    };
-    let offset = match extension.as_str() {
-        "json" | "json5" => biscuit_file::locate_json5(text, &pointer()),
-        "jsonl" | "ndjson" => biscuit_file::locate_jsonl(text, &pointer()),
-        _ => {
-            let (frontmatter, first_line) = frontmatter_of(file, text);
-            let offset = if value {
-                locate_yaml_value(&frontmatter, path)
-                    .map(|location| location.span.start)
-                    .or_else(|| first_key_offset(&frontmatter, path))
-            } else {
-                locate_yaml_key(&frontmatter, path).map(|span| span.start)
-            }?;
-            let (line, column) = darkmatter::markdown::compose::expression::one_based_position(&frontmatter, offset)?;
-            return Some((line + first_line - 1, column));
-        }
-    };
-    biscuit_file::source_position(text, offset?)
-}
-
-/// The offset of the first key written in the YAML mapping at `path` of
-/// `yaml`; `None` when the value there is not a mapping or no key is found.
-fn first_key_offset(yaml: &str, path: &[YamlPathSegment]) -> Option<usize> {
-    use biscuit_file::serde_yaml_ng::Value as Yaml;
-    let mut node = biscuit_file::serde_yaml_ng::from_str::<Yaml>(yaml).ok()?;
-    for segment in path {
-        node = match (segment, node) {
-            (YamlPathSegment::Key(key), Yaml::Mapping(mut map)) => map.remove(key.as_str())?,
-            (YamlPathSegment::Index(index), Yaml::Sequence(mut items)) if *index < items.len() => items.swap_remove(*index),
-            _ => return None,
-        };
-    }
-    let Yaml::Mapping(map) = node else { return None };
-    map.keys()
-        .filter_map(Yaml::as_str)
-        .filter_map(|key| {
-            let mut at = path.to_vec();
-            at.push(YamlPathSegment::Key(key.to_string()));
-            locate_yaml_key(yaml, &at).map(|span| span.start)
-        })
-        .min()
-}
-
-/// The YAML text of `path`'s authored data (`text`): a YAML file whole, a
-/// Markdown file's frontmatter, and the one-based line it starts on.
-fn frontmatter_of(path: &Path, text: &str) -> (String, usize) {
-    if composition::is_yaml_source(path) {
-        return (text.to_string(), 1);
-    }
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) else {
-        return (String::new(), 1);
-    };
-    let end = rest.find("\n---").map_or(rest.len(), |index| index + 1);
-    (rest[..end].to_string(), 2)
-}
-
 /// The first located problem of a configuration error, else its file.
 fn config_source(error: &claudine::error::ClaudineError) -> DiagnosticSource {
     use claudine::error::ClaudineError;
@@ -1275,23 +1568,11 @@ fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(|| to_forward_slash_string(path), |name| name.to_string_lossy().into_owned())
 }
 
-/// A frontmatter value as an author wrote it: a string bare, anything else
-/// as JSON.
+/// A display value for a diagnostic. This is not an authored YAML token.
 fn scalar_text(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         other => other.to_string(),
-    }
-}
-
-fn json_kind(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "a boolean",
-        Value::Number(_) => "a number",
-        Value::String(_) => "a string",
-        Value::Array(_) => "a list",
-        Value::Object(_) => "a mapping",
     }
 }
 

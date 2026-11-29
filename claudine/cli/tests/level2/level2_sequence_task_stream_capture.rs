@@ -48,9 +48,8 @@
 //!
 //! ## Capture caveats honored here
 //!
-//! - **tmux collapses SGR.** No assertion compares raw bytes. Color checks go
-//!   through [`bar_color`], which extracts the `38;2;R;G;B` triple painting the
-//!   bar and compares *triples*, not escape sequences.
+//! - **tmux collapses SGR.** [`bar_color`] reads the active foreground at the
+//!   gutter as an indexed or RGB color, so attribution checks compare colors.
 //! - **`capture()` sees the visible pane only, never scrollback.** Every
 //!   fixture is sized so its whole run fits in the pane, and each run starts
 //!   from a cleared pane.
@@ -482,17 +481,81 @@ fn finish_in_pane(harness: &mut TmuxHarness, deadline: Duration) -> Capture {
     capture
 }
 
-/// The `R;G;B` triple of the truecolor foreground painting this line's bar.
-///
-/// tmux re-emits SGR in its own form, so the *sequence* is not stable across
-/// captures — the color triple is. Returns `None` for a line whose bar is not
-/// colored, which is the whole assertion under `NO_COLOR`.
-fn bar_color(line: &str) -> Option<String> {
-    let bar = line.find('│')?;
-    let open = line[..bar].rfind("\u{1b}[38;2;")?;
-    let start = open + "\u{1b}[38;2;".len();
-    let end = start + line[start..].find('m')?;
-    Some(line[start..end].to_string())
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum BarColor {
+    Indexed(u8),
+    Rgb(u8, u8, u8),
+}
+
+/// The foreground tmux's semicolon-form SGR leaves active at the gutter.
+fn bar_color(line: &str) -> Option<BarColor> {
+    let (before_bar, _) = line.split_once('│')?;
+    let mut foreground = None;
+    for sequence in before_bar.split("\x1b[").skip(1) {
+        let Some(end) = sequence.find(|ch| ('@'..='~').contains(&ch)) else { continue };
+        if sequence.as_bytes()[end] != b'm' {
+            continue;
+        }
+        let mut params = sequence[..end].split(';');
+        while let Some(param) = params.next() {
+            match param {
+                "" | "0" | "39" => foreground = None,
+                "38" | "48" | "58" => {
+                    let mode = params.next();
+                    let mut channel = || params.next().and_then(|value| value.parse::<u8>().ok());
+                    let color = match mode {
+                        Some("5") => channel().map(BarColor::Indexed),
+                        Some("2") => match (channel(), channel(), channel()) {
+                            (Some(red), Some(green), Some(blue)) => Some(BarColor::Rgb(red, green, blue)),
+                            _ => None,
+                        },
+                        _ => break,
+                    };
+                    if param == "38" && color.is_some() {
+                        foreground = color;
+                    }
+                }
+                _ => match param.parse::<u8>() {
+                    Ok(code @ 30..=37) => foreground = Some(BarColor::Indexed(code - 30)),
+                    Ok(code @ 90..=97) => foreground = Some(BarColor::Indexed(code - 90 + 8)),
+                    _ => {}
+                },
+            }
+        }
+    }
+    foreground
+}
+
+#[test]
+fn level2_gutter_color_follows_foreground_changes_in_tmux() {
+    require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
+
+    let mut harness = TmuxHarness::shared_or_spawn().expect("tmux harness");
+    harness.send_text(concat!(
+        "printf '\\033[1;38;5;45m│indexed\\033[0m\\n",
+        "\\033[38;2;3;4;5m│rgb\\033[0m\\n",
+        "\\033[38;5;45mprefix\\033[39m│default\\033[0m\\n",
+        "\\033[38;2;3;4;5mprefix\\033[0m│reset\\n",
+        "\\033[38;5;45;48;2;39;0;0m│background\\033[0m\\n",
+        "\\033[48;5;45m│background-only\\033[0m\\n",
+        "\\033[31m│basic\\033[0m\\n\\033[93m│bright\\033[0m\\n'; echo claudine_rc:$?\n",
+    ).as_bytes()).expect("paint sample gutters");
+    let capture = wait_for_exit_marker(&mut harness, Duration::from_secs(10));
+    assert_eq!(capture.exit_code, 0);
+    for (visible, expected) in [
+        ("│indexed", Some(BarColor::Indexed(45))),
+        ("│rgb", Some(BarColor::Rgb(3, 4, 5))),
+        ("prefix│default", None),
+        ("prefix│reset", None),
+        ("│background", Some(BarColor::Indexed(45))),
+        ("│background-only", None),
+        ("│basic", Some(BarColor::Indexed(1))),
+        ("│bright", Some(BarColor::Indexed(11))),
+    ] {
+        let line = capture.frame.raw.lines().find(|line| strip_ansi(line) == visible)
+            .unwrap_or_else(|| panic!("missing `{visible}` in pane: {:?}", capture.frame.raw));
+        assert_eq!(bar_color(line), expected, "foreground at {line:?}");
+    }
 }
 
 /// The column `needle` starts at, counting characters rather than bytes.
@@ -569,6 +632,14 @@ const INTERLEAVED_OWNERS: [(&str, &str); 4] = [
     ("beta-out", "emit-two"),
 ];
 
+// A cold harness can force optimistic color into the pane. Pin the actual
+// capability inputs for the indexed attribution fixtures on warm panes too.
+const INDEXED_COLOR_ENV: &[(&str, &str)] = &[
+    ("TERM", "xterm-256color"),
+    ("COLORTERM", ""),
+    ("FORCE_COLOR", "0"),
+];
+
 /// The single pane line carrying `marker`, asserting it is carried exactly once
 /// and shares that line with no other marker.
 ///
@@ -607,11 +678,25 @@ fn sole_line_with<'a>(lines: &[&'a str], marker: &str) -> &'a str {
 #[test]
 #[serial(level2_terminal)]
 fn level2_interleaved_shell_streams_arrive_live_and_attributed_in_tmux() {
+    assert_interleaved_shell_attribution(&[
+        ("TERM", "xterm-256color"),
+        ("COLORTERM", "truecolor"),
+        ("FORCE_COLOR", "0"),
+    ], true);
+}
+
+#[test]
+#[serial(level2_terminal)]
+fn level2_interleaved_shell_streams_keep_indexed_attribution_in_tmux() {
+    assert_interleaved_shell_attribution(INDEXED_COLOR_ENV, false);
+}
+
+fn assert_interleaved_shell_attribution(env: &[(&str, &str)], rgb: bool) {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
     let mut harness = TmuxHarness::shared_or_spawn().expect("tmux harness");
     let staged = stage("claudine-l2-taskstream-interleaved", INTERLEAVED_DOC);
-    let capture = run_in_pane(&mut harness, &staged, 100, 50, &[]);
+    let capture = run_in_pane(&mut harness, &staged, 100, 50, env);
 
     assert_eq!(
         capture.exit_code, 0,
@@ -648,6 +733,12 @@ fn level2_interleaved_shell_streams_arrive_live_and_attributed_in_tmux() {
             .unwrap_or_else(|| panic!("no header for `{task}`.\nregion:\n{lines:#?}"));
         let header_color = bar_color(header)
             .unwrap_or_else(|| panic!("header for `{task}` drew no colored bar: {header:?}"));
+        let expected_depth = if rgb {
+            matches!(header_color, BarColor::Rgb(..))
+        } else {
+            matches!(header_color, BarColor::Indexed(16..=255))
+        };
+        assert!(expected_depth, "header for `{task}` drew an unexpected color: {header:?}");
         let line = sole_line_with(&lines, marker);
         let line_color = bar_color(line)
             .unwrap_or_else(|| panic!("`{marker}` reached the pane with no bar: {line:?}"));
@@ -744,7 +835,7 @@ fn level2_parallel_task_bodies_carry_their_own_bar_color_in_tmux() {
 
     let mut harness = TmuxHarness::shared_or_spawn().expect("tmux harness");
     let staged = stage("claudine-l2-taskstream-color", PARALLEL_DOC);
-    let capture = run_in_pane(&mut harness, &staged, 100, 50, &[]);
+    let capture = run_in_pane(&mut harness, &staged, 100, 50, INDEXED_COLOR_ENV);
 
     assert_eq!(
         capture.exit_code, 0,
@@ -812,7 +903,7 @@ fn level2_parallel_prompt_streams_keep_task_attribution_in_tmux() {
     );
     // A tall pane, because `capture()` has no scrollback and a prompt run
     // renders two system-prompt panels on top of the task stream.
-    let capture = run_in_pane(&mut harness, &staged, 110, 130, &[]);
+    let capture = run_in_pane(&mut harness, &staged, 110, 130, INDEXED_COLOR_ENV);
 
     assert_eq!(
         capture.exit_code, 0,
@@ -846,7 +937,7 @@ fn level2_parallel_prompt_streams_keep_task_attribution_in_tmux() {
         ("provider reasoning (status)", "weighing-options"),
         ("provider tool status (status)", "stub-tool-call"),
     ] {
-        let painted: Vec<String> = lines
+        let painted: Vec<BarColor> = lines
             .iter()
             .filter(|line| line.contains(marker))
             .map(|line| {
@@ -855,7 +946,7 @@ fn level2_parallel_prompt_streams_keep_task_attribution_in_tmux() {
                 })
             })
             .collect();
-        let mut distinct: Vec<String> = painted.clone();
+        let mut distinct = painted.clone();
         distinct.sort();
         distinct.dedup();
         let mut expected = header_colors.clone();
@@ -921,7 +1012,7 @@ fn level2_mega_merge_s10_parallel_proxy_failure_task_integrity() {
         "---\nstart:\n  info: 'shared is {{ shared }}'\n---\n\nRead merged state.\n",
     );
 
-    let capture = run_in_pane(&mut harness, &staged, 120, 160, &[]);
+    let capture = run_in_pane(&mut harness, &staged, 120, 160, INDEXED_COLOR_ENV);
     assert_eq!(
         capture.exit_code, 0,
         "the tolerant group must continue after the failed proxied target.\nplain:\n{}",
@@ -960,7 +1051,7 @@ fn level2_mega_merge_s10_parallel_proxy_failure_task_integrity() {
     let marker_position = |marker: &str| {
         raw_lines
             .iter()
-            .position(|line| line.contains(marker) && bar_color(line).as_deref() == Some(&survivor_bar))
+            .position(|line| line.contains(marker) && bar_color(line) == Some(survivor_bar))
             .unwrap_or_else(|| panic!("`{marker}` missing from the surviving task's stream"))
     };
     let reasoning = marker_position("weighing-options");
@@ -999,12 +1090,13 @@ fn level2_prompt_idle_flush_keeps_the_task_bar_in_tmux() {
         IDLE_FLUSH_DOC,
         &claude_idle_stub(),
     );
+    let env = [INDEXED_COLOR_ENV, &[("CLAUDINE_IDLE_FLUSH_INTERVAL", IDLE_FLUSH_INTERVAL)]].concat();
     launch_in_pane(
         &mut harness,
         &staged,
         110,
         130,
-        &[("CLAUDINE_IDLE_FLUSH_INTERVAL", IDLE_FLUSH_INTERVAL)],
+        &env,
     );
     // Hold the provider until the block is visible: while it stalls, only the
     // idle flush can put the block in the pane. Release it either way, so a

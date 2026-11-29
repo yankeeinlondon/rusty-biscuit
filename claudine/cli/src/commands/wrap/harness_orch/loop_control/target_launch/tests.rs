@@ -1565,6 +1565,14 @@ fn a_document_without_a_model_launches_the_planned_model() {
     assert_eq!(value_of(&rebuilt.env_overrides, "MODEL"), Some("planned-model"));
 }
 
+#[test]
+fn an_empty_cli_model_does_not_replace_the_planned_model() {
+    let intent = intent_with_planned_model("planned-model");
+    let rebuilt =
+        rebuild_launch_identity(&intent, Some(""), None, &target_with_model(None), None).unwrap();
+    assert_eq!(value_of(&rebuilt.env_overrides, "MODEL"), Some("planned-model"));
+}
+
 /// `--model` outranks the planned model.
 #[test]
 fn an_explicit_cli_model_outranks_the_planned_model() {

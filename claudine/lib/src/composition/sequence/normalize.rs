@@ -335,9 +335,8 @@ fn parse_object_step(
 
     let executable = match executable_field {
         Some(field) => {
-            let allowed = reserved::allowed_task_options(field);
             for option_key in options.keys() {
-                if !allowed.contains(&option_key.as_str()) {
+                if !reserved::allows_task_option(field, &map[field.key()], option_key) {
                     return Err(CompositionError::SequenceInvalidTaskField {
                         index,
                         field: option_key.clone(),

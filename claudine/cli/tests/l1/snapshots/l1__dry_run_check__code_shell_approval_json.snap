@@ -1,0 +1,31 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: envelope
+---
+{
+  "file": "/work/doc.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "composition.shell_approval",
+      "severity": "error",
+      "message": "shell command `dd if=doc.md of=ran.txt` is refused by the built-in blacklist: 'dd' is a dangerous command",
+      "source": {
+        "file": "/work/doc.md",
+        "line": null,
+        "column": null,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "remove the command or run another; no approval or `--yolo` runs a blacklisted command"
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  }
+}

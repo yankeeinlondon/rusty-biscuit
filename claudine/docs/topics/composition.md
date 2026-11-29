@@ -172,7 +172,19 @@ Give `-c` a separate provider value, or put intentional provider arguments after
 ```
 
 The message names the switch, the parameter, and the provider, but never the
-setter's value. When the `$schema` is written as an expression, its parameter
+setter's value. Every refusal of this kind, at the first launch or at a later
+`retry`, `proxy`, or `resume` launch, has the code
+`composition.provider_tail_mismatch`, with `err.detail.provider`,
+`err.detail.switch`, and `err.detail.reason` (`missing_value`,
+`extra_value`, `too_few_values`, or `attached_only`). `--dry-run` reports it
+as an error row under the task, because the real run stops there before any
+agent starts:
+
+```sh
+# agent: [claude, codex] -- codex reads x=y as -c's value, claude does not
+claudine compose plan.md -c x=y --dry-run
+#   ✗ provider argument `-c` takes no further value for Claude …   (exit 2)
+``` When the `$schema` is written as an expression, its parameter
 names are not known before it runs, so a `key=value` a switch could take is
 an error asking you to put the provider value after `--` or pass the setter
 with `--set`.
@@ -1001,7 +1013,7 @@ model: gpt-4o
 model: [gpt-4o, o3-mini]
 ```
 
-List-valued `agent` is treated as author preference order: the first installed provider wins. A frontmatter `model` is always forwarded to the provider: the provider is the authority on which ids it accepts, and Claudine's compiled model catalog is a drift signal, not a gate. A list-valued `model` resolves to the first entry the catalog recognizes, else to its first entry. When the resolved frontmatter model is outside the provider's expected offerings (for OpenCode that baseline is the `opencode/*` aggregator ids, so any provider configured in `opencode.jsonc`, such as `minimax/…` or `zai-coding-plan/…`, qualifies), composition prints one `warning: [model] …` naming the value and the provider, suppressed by `--silent`, and launches with the value unchanged. `--dry-run` resolves the same way without printing the warning.
+With an `agent` list, Claudine chooses the first installed provider. Claudine forwards a selected frontmatter `model` to the provider, which decides which IDs it accepts. A list-valued `model` resolves to the first nonempty entry the catalog recognizes, or the first nonempty entry if it recognizes none. When the resolved frontmatter model is outside the provider's expected offerings (for OpenCode that baseline is the `opencode/*` aggregator ids, so any provider configured in `opencode.jsonc`, such as `minimax/…` or `zai-coding-plan/…`, qualifies), composition prints one `warning: [model] …` naming the value and the provider, suppressed by `--silent`, and launches with the value unchanged. `--dry-run` resolves the same way without printing the warning.
 
 ### Model Resolution
 
@@ -1010,8 +1022,16 @@ Model selection follows a single chain independent of TTY mode:
 1. **CLI `--model`**
 2. **Provider-specific env var** (`CODEX_MODEL`, `CLAUDE_MODEL`, `OPENCODE_MODEL`, etc.)
 3. **Generic `MODEL` env var**
-4. **Frontmatter `model`** (always forwarded; the catalog orders list hints and warns on an unrecognized value)
+4. **Frontmatter `model`** (the catalog orders list hints and warns on an unrecognized value)
 5. **Provider default** (`None` — let the provider choose)
+
+Empty strings and environment values that cannot be read as text
+contribute no model. For example, `MODEL=` lets the lookup
+continue to the document's hint, and `model: ["", "opencode/model"]` offers
+only `opencode/model`. For non-interactive OpenCode, both dry run and live
+launch require a model. A native option such as
+`claudine compose plan.md -- --model=opencode/model` meets the requirement
+when it names a value.
 
 ### Providers That Require a Model in Non-Interactive Mode
 
@@ -1020,6 +1040,24 @@ A provider whose catalog sets `model_required_in_non_tty` (OpenCode today) canno
 ```
 No model specified! OpenCode requires a model in non-interactive mode.
 ```
+
+Its block (`OpenCode needs a model`) keeps those methods and, when the
+document's `agent` chose the provider, names that key at its line and
+column; its last line is the fix the dry run's row gives too:
+
+```text
+⤫ CompositionError: OpenCode needs a model
+┃ …
+┃ provider: from `agent` at plan.md:2:1
+┃
+┃ pass `-m <model>`, set `OPENCODE_MODEL`, or add `model:` to the prompt's
+┃ frontmatter
+```
+
+The refusal's code is `composition.model_required`, with the provider's
+display name in `err.detail.provider`. A sequence task that meets it fails
+with the same code, so a `failure` handler can react to it; see
+[Sequences — a task that cannot launch](flow-control/sequences.md#a-task-that-cannot-launch).
 
 ### Shorthand Flags
 
@@ -1056,12 +1094,59 @@ Session interactivity is resolved from (highest to lowest precedence):
 
 1. `--no-interactive` CLI flag
 2. `-i` / `--interactive` CLI flag
-3. `interactive` frontmatter property (`true` / `false`)
+3. `interactive` as the document composes it: a caller's `interactive=`
+   setter (or `--set`), else a sequence task's `with: interactive`, else the
+   document's own `interactive` frontmatter property (`true` / `false`)
 4. Default: non-interactive
 
-`--interactive` and `--no-interactive` are mutually exclusive; clap rejects `-i --no-interactive` at parse time. The `interactive` frontmatter property is honored by `compose` and `inline-compose`; `claudine sequence` rejects `interactive: true` because a sequence is serial automation and must be driven by the explicit `--interactive` override when needed.
+For example, `claudine compose plan.md interactive=true` runs an interactive
+session even though `plan.md` says nothing about it, and
+`claudine compose plan.md --no-interactive` runs a non-interactive one even
+when `plan.md` says `interactive: true`.
 
-> **Note:** `inline-compose -i` is provider-gated. Claudine allows it only when the selected provider can recover the final assistant message for the inline rewrite path. When interactive mode is triggered by frontmatter `interactive: true`, the diagnostic names `frontmatter` as the source so the remediation is clear.
+`--interactive` and `--no-interactive` are mutually exclusive; clap rejects `-i --no-interactive` at parse time. The `interactive` frontmatter property is honored by `compose`, `inline-compose`, and the documents a sequence's `prompt:` tasks run; `claudine sequence` rejects `interactive: true` in the sequence document itself, under every flag, because a sequence is serial automation: remove the key, then choose the session mode per run with `--interactive`/`--no-interactive` or per task.
+
+An interactive session cannot launch in two cases. Each is refused before the
+provider starts, with its own code, and a [dry run](#dry-run) reports the
+same refusal as an error:
+
+| Code | When | Example |
+| --- | --- | --- |
+| `composition.inline_interactive_unsupported` | an inline composition (`inline-compose`, or a sequence task whose document has a `prompt:`) runs interactively on a provider that cannot capture the final assistant message the new body is written from (every provider but Codex today) | `inline-compose` of a document with `agent: goose` and `interactive: true` |
+| `composition.interactive_timeout_conflict` | the session is interactive and a wall-clock or step-silence timeout was asked for, by `--timeout`/`--step-timeout`, by the frontmatter's `timeout`/`step_timeout`, or by `CLAUDINE_TIMEOUT`/`CLAUDINE_STEP_TIMEOUT`; the built-in step-silence default never conflicts | `interactive: true` with `timeout: 5m` |
+
+The message names where the interactive mode came from (`from frontmatter`
+for the document, a setter, or `with:`; `from --interactive` for the flag),
+and `detail.source` carries the same word. The refusal's block also says who
+supplied each setting it names: the document's key at its line and column,
+or the caller (the flag, an `interactive=` setter, the sequence that runs the
+task, a timeout's environment variable). Its last line is the one fix the
+dry run's row gives too:
+
+```text
+⤫ CompositionError: interactive session given a timeout
+┃
+┃ interactive mode (from frontmatter) cannot be used with --timeout
+┃
+┃ interactive: from `interactive` at plan.md:3:1
+┃ timeout: from `timeout` at plan.md:4:1
+┃
+┃ drop the timeout, or run it non-interactively (`--no-interactive`, or
+┃ `interactive: false`)
+```
+
+A sequence's `failure` handler tells the two refusals apart by code:
+
+```yaml
+failure:
+  - when: "err.code == 'composition.interactive_timeout_conflict'"
+    then:
+      - say: "the review step cannot run interactively with a timeout"
+```
+
+`-i` written beside `--timeout` or `--step-timeout` on the command line is a
+usage error instead: clap rejects it at parse time with exit `2` and its
+usage message, in a dry run too.
 
 ### The `--exclude` Flag
 
@@ -1089,11 +1174,15 @@ A dry run is passive. Even with `--yolo` it:
 - fires no lifecycle event, follows no `proxy`, and runs no `prep` target or
   loop pass; a file the document's own `initialize` creates
   (`ensure_file: [gen/notes.md, "…"]`, a `{{ … }}` target resolved from
-  the document's values) and that does not exist yet, or appends to, is
-  read as known only at launch: an inclusion, `$schema`, `load_data`,
+  the document's values) and that does not exist yet, or whose contents
+  it changes (an append or a frontmatter rewrite), is read as known only
+  at launch: an inclusion, `$schema`, `load_data`,
   `file_exists`, `find_files`, or another reader whose verdict the write
   changes is a not-checked row, not a missing file or a verdict on its
-  current bytes
+  current bytes. A known write can also add a section to the document
+  itself. For example, `set_frontmatter: [./release.md, epilogue, ./notes.md]`
+  in `release.md`'s `initialize` leaves that epilogue unchecked even when
+  the author has yet to declare it
   (see [Files the root's `initialize` creates](flow-control/sequences.md#files-the-roots-initialize-creates));
 - launches no provider and asks no question (no agent picker, no
   missing-input prompt, no provider review screen);
@@ -1130,9 +1219,40 @@ release.md
 ### What it checks
 
 Each prompt is prepared exactly as the real command prepares it: references,
-`$schema` and missing inputs, removed or misspelled keys, the provider, and
-a model the provider requires. The provider is chosen by the same rules a
-real run uses, and its finding lists each source it read, in order:
+`$schema` and missing inputs, removed or misspelled keys, the provider, a
+model the provider requires, and the refusals of an interactive session
+(see [the `--interactive` flags](#the---interactive-and---no-interactive-flags)).
+The session is interactive or not by the same flags, setters, `with:`
+values, and prepared frontmatter the real run reads (after interpolation and
+schema defaults), so `claudine compose plan.md interactive=true --dry-run`
+does not ask OpenCode for a model, a `$schema` default of
+`interactive: true` does not either, and `inline-compose` of an
+`interactive: true` Goose document is an error. The timeouts are judged on
+their prepared values too: `timeout: "{{ duration }}"` in an interactive
+session is the same conflict as `timeout: 5m`, and an invalid duration is
+refused at its field (see
+[Timeouts → What is refused before launch](timeouts.md#what-is-refused-before-launch)).
+Every other setting Claudine reads from the prepared document is judged the
+same way, by the schema check the run makes before it starts the provider:
+`mode: true`, or `choice: true` with `mode: "{{ choice }}"`, is
+`composition.schema_validation` at `mode`, as are `exit_expressions: 5`, a
+`description` list, and a lifecycle action's argument of the wrong type
+(`length: [true]`); an `exit_expressions` rule the runaway guards cannot use
+is `config.invalid` (see
+[Timeouts → Configuration surface](timeouts.md#configuration-surface)).
+A failed prompt preview still reports launch settings the early schema can
+judge. For example, `mode: true` beside a body containing `{{ 3 / 0 }}` produces
+a schema finding at `mode` and an expression finding in the body. A known
+schema default also still applies. An OpenCode prompt with
+`interactive: boolean(default(true))` in its `$schema` keeps its interactive
+session mode when the body fails to preview. A setting that still depends on
+rendering leaves the checks that use it marked `not checked`.
+When the document's own `initialize` rewrites `interactive`, a timeout, or
+any of these settings, the checks that read it are `not checked` (for
+example ``not checked: launch control `mode` ``), except that a timeout a flag
+or `CLAUDINE_TIMEOUT`/`CLAUDINE_STEP_TIMEOUT` requests still conflicts with
+an interactive session. The provider is chosen by the same rules a real run uses,
+and its finding lists each source it read, in order:
 
 ```text
 release.md
@@ -1142,6 +1262,14 @@ release.md
       hint: add `agent: <provider>` to release.md, or run with `--provider
             <provider>`
 ```
+
+The chosen provider is also what the document composes with, as in a
+real run: `env.AGENT`, `env.MODEL`, `ctx.agent`, and `ctx.model` name it,
+and `env.YOLO` is `--yolo` or the document's `yolo:`. A Goose document
+whose body sits under `::block when="env.AGENT == 'goose'"` is previewed;
+under `ctx.agent == 'claude'` it is an empty prompt in both runs. When no
+provider is chosen before launch (the picker asks), what reads them is
+`not checked`.
 
 Before it composes, a real run walks the document to approve its
 commands, and the dry run makes the same walk. That walk refuses a
@@ -1171,8 +1299,10 @@ document, never repeated per task: a configuration file that does not load
 (`network: aswk` is an error even for a prompt that reads nothing remote,
 and a remote read it refuses names that setting as its related location), a
 schema trigger that fails to load, the repository's retired inline
-guardrails, and a launch directory whose repository or folder cannot be
-read. An absent or `null` setting takes its default and is no finding. The
+guardrails, a launch directory whose repository or folder cannot be
+read, and a `--timeout`, `--step-timeout`, or `--stall-timeout` value that
+is not a duration (`--timeout abc`), which a real run refuses before it
+starts. An absent or `null` setting takes its default and is no finding. The
 check goes on with the defaults after a Claudine configuration error. See
 [`claudine sequence` — Dry run](../cli/sequence.md#dry-run) for each case.
 
@@ -2247,7 +2377,7 @@ The following interfaces have been removed and replaced by the two canonical com
 
 ## Sequence Composition
 
-Sequences use one unified step/task model. A task declares exactly one executable: a prompt file reference, shell command, side effect, group, nested sequence, or task file reference. A step with no executable composes the source document body.
+Sequences use one unified step/task model. A task can declare a prompt file reference, shell command, side effect, group, nested sequence, or task file reference. A top-level step with no executable composes the invocation's prompt, including any authored sections, even when a separate file supplies its row. A nested step with no executable composes its enclosing sequence document.
 
 Execution has two phases:
 

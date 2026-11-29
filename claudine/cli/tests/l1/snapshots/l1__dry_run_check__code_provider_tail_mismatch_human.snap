@@ -1,0 +1,15 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: human.stderr
+---
+Dry run of doc.md (no commands run)
+
+doc.md
+  ✗ provider argument `-c` takes no further value for Claude (at its root
+    command), but `x=y` was forwarded as its value because another candidate
+    agent reads it as one. Name the provider (for example `--codex`), or pass
+    provider arguments after `--`.
+      hint: pass the provider arguments after `--` to forward them as
+            written
+
+Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 1 of 1 task.

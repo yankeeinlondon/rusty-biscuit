@@ -393,6 +393,31 @@ step_timeout_warn: 10m      # warn at 10m of silence, kill at 30m
 See the [Composition](composition.md#timing-surface) Timing Surface
 section for the exact wording of the warning lines.
 
+### What is refused before launch
+
+The four fields are judged on the values the run launches with: after
+`{{ … }}` interpolation, schema defaults, a task's `with:` values, and
+`key=value` setters. So `duration: 5m` with `timeout: "{{ duration }}"` is
+the same `timeout: 5m` as a literal. Before the provider starts, a run
+refuses:
+
+| Value | Example | Error code |
+| --- | --- | --- |
+| not text, or empty | `timeout: 5`, `timeout: ""`, `timeout: "{{ 1 + 1 }}"` | `composition.schema_validation` |
+| not a duration, `null`, or zero | `timeout: banana`, `timeout:`, `timeout: 0s` | `composition.lifecycle_invalid` |
+| a step timeout above the timeout | `timeout: 5m` with `step_timeout: 6m` | `composition.lifecycle_invalid` |
+| a warning not below its timeout | `timeout: 5m` with `timeout_warn: 5m` | `composition.lifecycle_invalid` |
+
+Zero is invalid only in frontmatter: `CLAUDINE_TIMEOUT=0s` turns the rule off,
+and an environment value that does not parse is ignored.
+
+`--dry-run` reports each known refusal at its field. For example,
+`interactive: true` with `timeout: 25s` and `step_timeout_warn: banana`
+reports the interactive conflict at `timeout` and the malformed duration
+at `step_timeout_warn`. Each relationship is checked when both durations
+are known and valid. A value that depends on a launch-time result, such as
+a field the document's own `initialize` rewrites, is reported as `not checked`.
+
 ## Termination path
 
 When either rule fires, the ticker sends a termination request
@@ -1014,6 +1039,26 @@ The repetition/volume scalar settings use last-writer precedence
 (frontmatter > repo > user > built-in), like `timeout` / `step_timeout`.
 Only the list-typed `exit_expressions` carries a per-layer combine mode
 (repo defaults to `override`, frontmatter to `merge`).
+
+A document's `exit_expressions` and `guard_settings` are judged before the
+provider starts, on the values the run launches with (after `{{ … }}`
+interpolation, `with:` values, and setters), in two steps:
+
+| Value | Example | Error code |
+| --- | --- | --- |
+| a shape the schema refuses | `exit_expressions: 5`, `exit_expressions: [{ pattern: done }, 5]`, `guard_settings: { volume: { max_lines: -1 } }` | `composition.schema_validation` |
+| a rule the guards cannot use | `patterns: []`, `scope: bogus`, `pattern: "("` with `kind: regex` | `config.invalid` |
+
+`--dry-run` reports both, located at the field (the rule, for a schema
+problem inside the list). A value the document's own `initialize` rewrites
+is `not checked`.
+
+The same rules in a configuration file refuse every run that launches a
+provider (`config.invalid`). The user file's rules are judged even when the
+repository's replace them: with `patterns: []` in `~/.claudine/config.yaml`
+and a valid list in the repository's `.claudine/config.yaml`, the run still
+refuses. `--dry-run` reports each such file once, as a configuration error
+of the invocation.
 
 ### False-positive posture
 

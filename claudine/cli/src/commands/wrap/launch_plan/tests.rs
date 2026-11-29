@@ -619,6 +619,28 @@ fn moving_the_session_mode_moves_structured_streaming() {
     );
 }
 
+#[test]
+fn replay_uses_the_recorded_environment_model_verdict() {
+    let mut inputs = inputs();
+    let facets = DocumentLaunchFacets { provider: Provider::OpenCode, ..inputs.invocation.facets.clone() };
+    let xdg = tempfile::tempdir().unwrap();
+    let _xdg = test_toolkit::EnvGuard::set_safe("XDG_CONFIG_HOME", xdg.path());
+
+    // Provider-shaped writes on the opening attempt cannot supply the model
+    // for a new attempt. The caller's original decision is the replay input.
+    inputs.invocation.env_overlay.push(("MODEL".into(), "opening/model".into()));
+    let Err(LaunchPlanError::ProducerReport { report, .. }) = build_launch_plan(&inputs, &facets) else {
+        panic!("a moved OpenCode launch should check its model requirement");
+    };
+    assert!(matches!(
+        report.downcast_ref::<claudine::composition::CompositionError>(),
+        Some(claudine::composition::CompositionError::ModelRequired { .. })
+    ));
+
+    inputs.has_model_env = true;
+    assert!(build_launch_plan(&inputs, &facets).is_ok());
+}
+
 /// `--yolo` is a request; the plan records what the provider actually achieved,
 /// and the `YOLO` environment overlay agrees with it by construction.
 #[test]

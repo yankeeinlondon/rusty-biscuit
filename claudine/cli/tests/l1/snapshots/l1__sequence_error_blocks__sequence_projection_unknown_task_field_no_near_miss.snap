@@ -11,6 +11,6 @@ expression: projection(&err)
     "source_path": null
   },
   "snapshot_cause": null,
-  "message": "`zzz` is not a field of a `shell` task; expected one of name, shell, when",
-  "hint": "Remove `zzz`, or use one of name, shell, when."
+  "message": "`zzz` is not a field of a `shell` task",
+  "hint": "Remove `zzz`."
 }

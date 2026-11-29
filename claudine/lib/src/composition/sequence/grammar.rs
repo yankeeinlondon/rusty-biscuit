@@ -85,17 +85,18 @@ impl SourceOperator {
 ///
 /// ## Errors
 ///
-/// Returns [`CompositionError::SequenceInvalid`] for a value that is neither a
+/// Returns [`CompositionError::SequenceSourceShape`] for a value that is neither a
 /// list nor a string, and the typed suffix-syntax variants for a malformed
 /// reference suffix.
 pub fn classify_source(value: &Value) -> Result<SequenceSourceSpec, CompositionError> {
     match value {
         Value::Array(items) => Ok(SequenceSourceSpec::Inline(items.clone())),
         Value::String(raw) => classify_string_source(raw),
-        other => Err(CompositionError::sequence_invalid(
-            format!("expected a list, a file reference, an expression, or a shell expansion, got {}", json_type_name(other)),
-            SequenceSite::unlocated(),
-        )),
+        other => Err(CompositionError::SequenceSourceShape {
+            actual_type: json_type_name(other),
+            list_only: false,
+            site: Box::new(SequenceSite::unlocated()),
+        }),
     }
 }
 
@@ -501,22 +502,23 @@ fn validate_task_grammar_at(
     property: &str,
     descend: bool,
 ) -> Result<(), CompositionError> {
-    super::removed::refuse_removed(super::removed::RemovedOwner::Task, map, origin)?;
+    super::removed::refuse_removed(super::removed::RemovedOwner::Task, map, origin, property)?;
     let inline = matches!(map.get("sequence"), Some(Value::Array(_)));
     if !inline && let Some(key) = CONTAINER_EVENT_KEYS.iter().find(|key| map.contains_key(**key)) {
         return Err(CompositionError::RemovedGrammar {
             source_path: origin.to_path_buf(), path: (*key).into(), removed: (*key).into(),
             replacement: "container events belong on an inline `sequence:` list or inside a `group:` object; put referenced sequence events in its target document".into(),
+            site: None,
         });
     }
     super::declarations::task_declarations(map, origin, property)?;
-    validate_container_events(map, origin)?;
+    validate_container_events(map, origin, property)?;
     task_when(map, origin, property)?;
     task_with(map, origin, property)?;
     task_loop(map, origin, property)?;
     if let Some(Value::Object(group)) = map.get("group") {
         let group_property = child_property(property, "group");
-        validate_container_events(group, origin)?;
+        validate_container_events(group, origin, &group_property)?;
         group_object_grammar(group, origin, &group_property)?;
         let legs = if descend { group.get("tasks").and_then(Value::as_array) } else { None };
         for (index, leg) in legs.into_iter().flatten().enumerate() {
@@ -682,14 +684,27 @@ pub(crate) fn group_object_grammar(group: &serde_json::Map<String, Value>, origi
 /// [`CompositionError::WhenMisplaced`] for a root `when`, the declaration
 /// placement and shape errors, and the loop parser's errors for a root `loop`.
 pub fn validate_sequence_root(root: &serde_json::Map<String, Value>, origin: &std::path::Path) -> Result<(), CompositionError> {
+    visit_sequence_root(root, origin, &mut Err)
+}
+
+/// The authored root rules in launch order. The dry walk keeps independent
+/// errors without imposing the launch's fail-fast boundary on the report.
+pub(super) fn visit_sequence_root(
+    root: &serde_json::Map<String, Value>,
+    origin: &std::path::Path,
+    report: &mut impl FnMut(CompositionError) -> Result<(), CompositionError>,
+) -> Result<(), CompositionError> {
     if root.contains_key("when") {
-        return Err(CompositionError::WhenMisplaced {
+        report(CompositionError::WhenMisplaced {
             source_path: origin.to_path_buf(), property: "when".into(),
             hint: "a sequence document's body is not a step, so its root takes no guard; `when` is a task key, written beside a step's executable".into(),
-        });
+        })?;
     }
-    super::declarations::root_declarations(root, origin)?;
-    container_loop(root, LoopOwner::Sequence, &LoopLocation::document_root(origin)).map(drop)
+    super::declarations::visit_root_declarations(root, origin, report)?;
+    if let Err(error) = container_loop(root, LoopOwner::Sequence, &LoopLocation::document_root(origin)) {
+        report(error)?;
+    }
+    Ok(())
 }
 
 /// Parse the container `loop:` in `map`, if any, with `owner`'s grammar, so
@@ -701,12 +716,20 @@ pub(crate) fn container_loop(
 }
 
 /// Parse each container event `map` carries, one at a time.
-fn validate_container_events(map: &serde_json::Map<String, Value>, origin: &std::path::Path) -> Result<(), CompositionError> {
+fn validate_container_events(
+    map: &serde_json::Map<String, Value>, origin: &std::path::Path, property: &str,
+) -> Result<(), CompositionError> {
     for key in CONTAINER_EVENT_KEYS {
         if let Some(value) = map.get(*key) {
             let mut root = serde_json::Map::new();
             root.insert((*key).into(), value.clone());
-            super::super::lifecycle::parse_lifecycle_config(&Value::Object(root), origin)?;
+            if let Err(mut error) = super::super::lifecycle::parse_lifecycle_config(&Value::Object(root), origin) {
+                // The event parser reads a synthetic top-level stack.
+                if let CompositionError::LifecycleStackInvalidShape { property: node, .. } = &mut error {
+                    *node = child_property(property, node);
+                }
+                return Err(error);
+            }
         }
     }
     Ok(())

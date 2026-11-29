@@ -10,12 +10,14 @@ use claudine::composition::sequence::preflight::TaskIdentity;
 use claudine::composition::sequence::preflight::providers::{HintState, LaunchDecision, ProviderPrediction};
 use claudine::composition::{
     AgentResolutionState, EffectiveSelectionHints, InstalledProviderSnapshot, ResolvedExecutionTarget,
-    SequenceTaskProviderProblem,
+    ResolvedSessionInteractivity, SequenceTaskProviderProblem,
 };
+use claudine::diagnostics::Diagnostic as _;
 use claudine::model_catalog::ModelCatalogService;
 
+use super::launch::LaunchValues;
 use super::*;
-use crate::commands::wrap::composition::{ModelResolveMode, TargetDecision, TargetInputs, decide_target};
+use crate::commands::wrap::composition::{ModelResolveMode, TargetDecision, TargetInputs, decide_target, interactivity};
 use crate::commands::wrap::selection_trace::{LinkState, SelectionTrace};
 use crate::commands::wrap::sequence::providers::{
     self as sequence_providers, OwnHints, SelectionInputs, SelectionSite, TaskTarget,
@@ -34,9 +36,8 @@ pub(super) enum TaskHints {
         enclosing: Vec<(PathBuf, EffectiveSelectionHints)>,
         consulted: Vec<PathBuf>,
     },
-    /// A sequence step that composes its document's body: the nearest
-    /// sequence document's hints, when it names an `agent`.
-    Body { document: Option<(PathBuf, EffectiveSelectionHints)> },
+    /// A body step's sequence-scoped launch hints.
+    Body(Box<OwnHints>),
 }
 
 /// The selection observations every task shares: built once per check.
@@ -59,6 +60,14 @@ impl SelectionEnv {
     }
 }
 
+/// A task's session mode.
+pub(super) enum SessionMode {
+    /// Decided before the run.
+    Known(ResolvedSessionInteractivity),
+    /// Decided when the task launches, for this reason.
+    AtLaunch(String),
+}
+
 /// How a task's provider was decided.
 enum Selected {
     /// The provider it launches.
@@ -70,16 +79,24 @@ enum Selected {
 }
 
 impl Check {
-    /// The provider and model checks of one task, decided as its real run
-    /// would decide them. A provider known only at launch leaves the model
-    /// requirement unchecked for the same reason.
+    /// The provider check of one task, decided as its real run would decide
+    /// it. A provider known only at launch leaves the model requirement
+    /// unchecked for the same reason; a chosen one is kept for the launch
+    /// checks made from the prepared document ([`Self::check_launch`]).
     pub(super) fn check_provider_and_model(&mut self, task: &PromptTask<'_>) {
         let selected = match &task.selection {
             TaskHints::Document => self.select_document(task),
-            TaskHints::Task { .. } | TaskHints::Body { .. } => self.select_sequence_task(task),
+            TaskHints::Task { .. } | TaskHints::Body(_) => self.select_sequence_task(task),
         };
+        let identity = match &selected {
+            Selected::Provider(target) => LaunchIdentity::Known(target.clone()),
+            Selected::AtLaunch(_) | Selected::None => LaunchIdentity::AtLaunch,
+        };
+        self.identities.insert(task.subject, identity);
         match selected {
-            Selected::Provider(target) => self.check_model(task, &target),
+            Selected::Provider(target) => {
+                self.selected.insert(task.subject, target);
+            }
             Selected::AtLaunch(reason) => {
                 self.not_checked(task.subject, "provider", &reason, None);
                 self.not_checked(task.subject, "model requirement", &reason, None);
@@ -135,7 +152,18 @@ impl Check {
                 self.not_checked(task.subject, "provider", "the task's `agent` could not be predicted", None);
                 return Selected::None;
             }
-            TaskHints::Body { document } => OwnHints::Body(document.clone()),
+            TaskHints::Body(own)
+                if let OwnHints::BodyEmptyAgentList(path) = own.as_ref()
+                    && let Some((blocker, document)) = &self.owner_blocked
+                    && document == path
+                    && self.owner_schema_fields.get(blocker).is_some_and(|fields| fields.iter().any(|field| field == "/agent")) =>
+            {
+                // The owner already reported the empty agent list at its
+                // source. Selecting an outer provider would hide that refusal.
+                self.not_checked(task.subject, "provider", "the sequence document's agent failed its schema check", Some(*blocker));
+                return Selected::None;
+            }
+            TaskHints::Body(own) => own.as_ref().clone(),
             TaskHints::Document => unreachable!("a document has no sequence site"),
         };
         let (enclosing, consulted) = match &task.selection {
@@ -192,6 +220,13 @@ impl Check {
                     && (property == "agent" || property.ends_with(".agent"))
                 {
                     self.agent_reported.insert(task.subject);
+                }
+                // The run stops at this selection: the preview's read of the
+                // composed `model` is not a second row for it.
+                if let CompositionError::SequenceTaskProviderSelection { problem, .. } = &error
+                    && let SequenceTaskProviderProblem::WrongType { key, .. } = problem.as_ref()
+                {
+                    self.hint_refused.insert((task.subject, key));
                 }
                 if let CompositionError::SequenceTaskProviderSelection { problem, .. } = &error
                     && let SequenceTaskProviderProblem::Unresolvable { state, .. } = problem.as_ref()
@@ -254,6 +289,10 @@ impl Check {
         severity: Severity,
         consequence: &str,
     ) {
+        // A run that fails here never reads the composed `agent`.
+        if severity == Severity::Error {
+            self.hint_refused.insert((task.subject, "agent"));
+        }
         let noun = if self.mode == Mode::Sequence { "task" } else { "document" };
         let decisive = trace.links().iter().rev().find_map(|link| match &link.state {
             LinkState::Unusable { value, .. } => Some((link.source.clone(), value.clone())),
@@ -291,11 +330,25 @@ impl Check {
             (AgentResolutionState::ListMultipleInstalled { .. }, Some((source, _))) => (
                 PROVIDER_UNRESOLVED,
                 format!("more than one provider listed in {source} is installed; {consequence}"),
-                format!("run with `--provider <provider>`, or list one installed provider in {prompt_name}"),
+                "run with `--provider <provider>` to choose one installed provider".to_string(),
             ),
             _ => {
-                let hint = match &task.step_agent {
-                    Some(written) => format!("add `with: {{ agent: {written} }}`, or run with `--provider {written}`"),
+                let hint = match task.step_agent {
+                    Some(value) => {
+                        let provider = match value {
+                            Value::Array(names) if names.len() == 1 => names[0].as_str(),
+                            other => other.as_str(),
+                        }.and_then(Provider::parse_cli_name)
+                            .filter(|provider| self.selection_env().snapshot.runnable.contains(provider));
+                        let location = super::inputs::prompt_inputs_location(task.referenced_prompt, self.launch_dir.as_deref());
+                        match provider {
+                            Some(provider) => format!(
+                                "move `agent:` and its value into {location}, or run with `--provider {}`",
+                                provider.as_slug(),
+                            ),
+                            None => format!("set `agent:` to an installed provider in {location}, or run with `--provider <provider>`"),
+                        }
+                    }
                     None => format!("add `agent: <provider>` to {prompt_name}, or run with `--provider <provider>`"),
                 };
                 (PROVIDER_UNRESOLVED, format!("no provider for this {noun}; {consequence}"), hint)
@@ -312,10 +365,14 @@ impl Check {
     /// by the precedence `exec_prep::resolve_model_and_validate` applies: the
     /// resolved model (the `-m` flag, the provider's variables, `MODEL`, the
     /// hints), then the provider's own variables and configured default.
-    pub(super) fn check_model(&mut self, task: &PromptTask<'_>, target: &ResolvedExecutionTarget) {
+    pub(super) fn check_model(&mut self, task: &PromptTask<'_>, target: &ResolvedExecutionTarget, launch: &LaunchValues) {
         let provider = target.provider;
         let info = provider_info(provider);
-        if !(self.non_interactive(task) && info.model_required_in_non_tty) {
+        if !info.model_required_in_non_tty {
+            return;
+        }
+        let session = self.session_interactivity(launch);
+        if matches!(session, SessionMode::Known(resolved) if resolved.value) {
             return;
         }
         let environment = self.environment();
@@ -327,8 +384,8 @@ impl Check {
                     || profile.configured_default_model(),
                 )
                 .is_some()
-            })
-            || self.shared.provider_tail.launch_args().iter().any(|arg| arg == "--model" || arg == "-m" || arg.starts_with("--model="));
+                    || crate::commands::wrap::flags::has_forwarded_model(profile, self.shared.provider_tail.launch_args())
+            });
         if found {
             return;
         }
@@ -337,41 +394,192 @@ impl Check {
             self.not_checked(task.subject, "model requirement", &reason, None);
             return;
         }
-        let variables = info.model_env_vars.iter().map(|var| format!("`{var}`")).collect::<Vec<_>>();
-        let hint = if variables.is_empty() {
-            "pass `-m <model>`, or add `model:` to the prompt's frontmatter".to_string()
-        } else {
-            format!("pass `-m <model>`, set {}, or add `model:` to the prompt's frontmatter", variables.join(" or "))
-        };
-        self.sink.push(
-            task.subject,
-            Diagnostic::actionable(
-                MODEL_REQUIRED,
-                Severity::Error,
-                format!("{provider} needs a model in a non-interactive run, and none was found"),
-                hint,
-            )
-            .with_trail(task.trail.clone()),
+        if let SessionMode::AtLaunch(reason) = session {
+            self.not_checked(task.subject, "model requirement", &reason, None);
+            return;
+        }
+        let chosen_by_document = matches!(
+            target.provider_reason,
+            claudine::composition::ProviderResolutionReason::FrontmatterSingle
+                | claudine::composition::ProviderResolutionReason::FrontmatterList
         );
+        let origin = chosen_by_document
+            .then(|| match self.layered_supplier(task, "agent") {
+                Some(supplier) => Some(claudine::composition::SettingOrigin::supplied(supplier)),
+                None => claudine::composition::SettingOrigin::document_key(&task.prompt.resolved_path, "agent"),
+            })
+            .flatten();
+        let refusal = CompositionError::model_required(provider, origin);
+        let message = format!("{provider} needs a model in a non-interactive run, and none was found");
+        self.push_launch_refusal(task, &refusal, message);
     }
 
-    /// Whether the task launches non-interactively: always in a sequence;
-    /// for a document, as `SharedComposeArgs::resolve_session_interactivity`
-    /// decides from the flags and the document's `interactive`.
-    fn non_interactive(&self, task: &PromptTask<'_>) -> bool {
-        if self.mode == Mode::Sequence {
-            return true;
+    /// The task's session mode, as `SharedComposeArgs::resolve_session_interactivity`
+    /// decides it at launch from the flags and the prepared document's
+    /// `interactive` hint (the caller's setter, else the task's `with:`
+    /// value, else the document's own, after interpolation and schema
+    /// defaults); a hint known only at launch leaves the mode to launch
+    /// unless the flags decide it.
+    pub(super) fn session_interactivity(&self, launch: &LaunchValues) -> SessionMode {
+        let decided_by_flags = self.shared.resolve_session_interactivity(Some(true)).value
+            == self.shared.resolve_session_interactivity(Some(false)).value;
+        if decided_by_flags {
+            return SessionMode::Known(self.shared.resolve_session_interactivity(None));
         }
-        let interactive = task.prompt.markdown.frontmatter().as_map().get("interactive")
-            .map(composition::parse_interactive_hint)
-            .and_then(Result::ok)
-            .flatten();
-        !self.shared.resolve_session_interactivity(interactive).value
+        if let Some(reason) = launch.late("interactive") {
+            return SessionMode::AtLaunch(reason.to_string());
+        }
+        SessionMode::Known(self.shared.resolve_session_interactivity(launch.interactive()))
+    }
+
+    /// The refusals an interactive session makes before it launches, by the
+    /// executor's own rules (`wrap/composition/interactivity.rs`): an inline
+    /// composition on a `provider` that cannot capture the final assistant
+    /// message, and an explicit timeout, from a flag, the environment, or
+    /// either independently parsed hard timeout. A session whose mode, or
+    /// a timeout whose value, is known only at launch leaves a refusal it
+    /// would meet not checked; a timeout a flag or the environment requests
+    /// conflicts whatever the frontmatter's.
+    pub(super) fn check_interactive_session(
+        &mut self,
+        task: &PromptTask<'_>,
+        provider: Option<Provider>,
+        launch: &LaunchValues,
+        durations: &claudine::harness::HarnessDurationChecks,
+    ) {
+        let late_timeout = ["timeout", "step_timeout"].into_iter().find_map(|key| launch.late(key));
+        let supplier = |key: &str| self.layered_supplier(task, key);
+        let document = interactivity::LaunchDocument { path: &task.prompt.resolved_path, supplier: &supplier };
+        let refusals = |session| {
+            let inline = provider.and_then(|provider| {
+                interactivity::inline_interactive_refusal(provider, session, task.mode == composition::CompositionMode::InlineFrontmatterPrompt, &document)
+            });
+            let timeout = interactivity::interactive_timeout_conflict(
+                session,
+                self.shared.timeout.as_deref(),
+                self.shared.step_timeout.as_deref(),
+                durations.timeout,
+                durations.step_timeout,
+                &document,
+            );
+            [inline, timeout]
+        };
+        match self.session_interactivity(launch) {
+            SessionMode::Known(session) => {
+                let [inline, timeout] = refusals(session);
+                if session.value
+                    && timeout.is_none()
+                    && let Some(reason) = late_timeout
+                {
+                    self.not_checked(task.subject, "interactive timeout", reason, None);
+                }
+                for refusal in [inline, timeout].into_iter().flatten() {
+                    self.push_launch_refusal(task, &refusal, refusal.to_string());
+                }
+            }
+            SessionMode::AtLaunch(reason) => {
+                let interactive = ResolvedSessionInteractivity {
+                    value: true,
+                    source: claudine::composition::SessionInteractivitySource::Frontmatter,
+                };
+                let [inline, timeout] = refusals(interactive);
+                let timeout = timeout.is_some() || late_timeout.is_some();
+                for (refused, check) in [(inline.is_some(), "interactive inline composition"), (timeout, "interactive timeout")] {
+                    if refused {
+                        self.not_checked(task.subject, check, &reason, None);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The resolved-provider check a real run makes of the forwarded
+    /// provider arguments before it launches `provider`
+    /// ([`SwitchContext::check`](crate::commands::wrap::provider_tail_report::SwitchContext::check)),
+    /// at the command path the launch uses. A sequence checks every task
+    /// whose provider is known before its first task, as a non-interactive
+    /// launch; `compose` and `inline-compose` check at the session's mode,
+    /// which a mode known only at launch leaves not checked when the two
+    /// modes disagree.
+    pub(super) fn check_provider_tail(&mut self, task: &PromptTask<'_>, provider: Provider, launch: &LaunchValues) {
+        use crate::commands::wrap::provider_tail_report::SwitchContext;
+        let Some(profile) = crate::commands::wrap::profile::profile_for_provider(provider) else { return };
+        let check = |non_interactive| SwitchContext::for_launch(profile, non_interactive).check(&self.shared.provider_tail).err();
+        let mismatch = match (self.mode, self.session_interactivity(launch)) {
+            (Mode::Sequence, _) => check(true),
+            (_, SessionMode::Known(session)) => check(!session.value),
+            (_, SessionMode::AtLaunch(reason)) => match (check(true), check(false)) {
+                (Some(mismatch), Some(_)) => Some(mismatch),
+                (None, None) => None,
+                _ => {
+                    self.not_checked(task.subject, "provider arguments", &reason, None);
+                    None
+                }
+            },
+        };
+        let Some(error) = mismatch else { return };
+        self.push_launch_refusal(task, &error, error.to_string());
+    }
+
+    /// The row of a refusal the launch makes before it spawns the provider:
+    /// `message` and the remedy its live block gives
+    /// ([`CompositionError::launch_remedy`]), located at the document key
+    /// that supplied the setting it names, when the document did.
+    fn push_launch_refusal(&mut self, task: &PromptTask<'_>, refusal: &CompositionError, message: String) {
+        let hint = refusal.launch_remedy().unwrap_or_default();
+        let mut finding =
+            Diagnostic::actionable(refusal.code(), Severity::Error, message, hint).with_trail(task.trail.clone());
+        let origin = match refusal {
+            CompositionError::InlineInteractiveUnsupported { origin, .. } => origin.as_deref(),
+            // The timeout is what to drop; the mode is the alternative.
+            CompositionError::InteractiveTimeoutConflict { timeout_origin, interactive_origin, .. } => {
+                timeout_origin.as_deref().or(interactive_origin.as_deref())
+            }
+            CompositionError::ModelRequired { provider_origin, .. } => provider_origin.as_deref(),
+            _ => None,
+        };
+        if let Some(claudine::composition::SettingOrigin::Document { file, line, column, .. }) = origin {
+            finding = finding.with_source(DiagnosticSource::at(Some(file.clone()), *line, *column));
+        }
+        self.sink.push(task.subject, finding);
+    }
+
+    /// Who layered frontmatter `key` over `task`'s prompt document, as the
+    /// live launch names it (`interactivity::caller_supplier`): a caller
+    /// setter, or a task's `with:` value.
+    fn layered_supplier(&self, task: &PromptTask<'_>, key: &str) -> Option<String> {
+        let layered = self.setters.contains_key(key) || task.with_evaluated.contains_key(key);
+        layered.then(|| interactivity::supplier_phrase(key, self.mode == Mode::Sequence))
     }
 
     /// The document's selection hints under the caller's setters, as a real
     /// run reads them; a hint of the wrong type is recorded.
+    ///
+    /// `compose` and `inline-compose` first read the hints as the document
+    /// writes them, before any setter (`compose/prep.rs`'s eager target
+    /// resolution), so a hint of the wrong type there refuses the run even
+    /// when a setter replaces it (`interactive: 5` beside
+    /// `interactive=false`). The launch environment reads the same hints
+    /// (`preview.rs::launch_env`), relying on this row.
+    ///
+    /// Before that read, the route's launch check judges the document's
+    /// schema, so a literal hint the schema refuses (`yolo: 5`) is that
+    /// verdict, located at the key; one the check sets aside for
+    /// composition (`yolo: "{{ n }}"`) is the hint's own refusal. Either is
+    /// the one row for the key: the preview's later read of the composed
+    /// value is not a second ([`Self::hint_refused`]).
     fn document_hints(&mut self, task: &PromptTask<'_>) -> Option<EffectiveSelectionHints> {
+        if matches!(task.launch, LaunchStage::Direct)
+            && let Err(error) = composition::parse_selection_hints_from_frontmatter(task.prompt.markdown.frontmatter())
+        {
+            if !self.push_launch_schema_refusal(task, &error) {
+                self.push_error(task.subject, &error, task.trail.clone());
+            }
+            if let Some(key) = hint_key(&error) {
+                self.hint_refused.insert((task.subject, key));
+            }
+            return None;
+        }
         let mut frontmatter = task.prompt.markdown.frontmatter().clone();
         for key in ["agent", "model", "interactive"] {
             if let Some(value) = self.setters.get(key) {
@@ -385,6 +593,48 @@ impl Check {
                 None
             }
         }
+    }
+
+    /// When `error` refuses a selection hint whose value the launch's
+    /// schema check refuses first, that verdict as `task`'s row, located at
+    /// the key, and the key held as reported ([`Self::hint_refused`]);
+    /// `false` when the run reaches `error` itself.
+    pub(super) fn push_launch_schema_refusal(&mut self, task: &PromptTask<'_>, error: &CompositionError) -> bool {
+        let Some(key) = hint_key(error) else { return false };
+        if self.hint_refused.contains(&(task.subject, key)) || (key == "agent" && self.agent_reported.contains(&task.subject)) {
+            return false;
+        }
+        let Some(verdict) = self.launch_schema_refusal(task, key) else { return false };
+        let code = claudine::diagnostics::as_diagnostic(&verdict).map_or("composition.schema_validation", |known| known.code());
+        let row = Diagnostic::projected(code, Severity::Error, verdict.to_string(), None)
+            .with_source(self.locate_in(&task.prompt.resolved_path, key, None, true));
+        let row = if task.trail.is_empty() { row } else { row.with_trail(task.trail.clone()) };
+        self.push_row(task.subject, row);
+        self.hint_refused.insert((task.subject, key));
+        true
+    }
+
+    /// The schema verdict a launch reaches before it reads `task`'s hint
+    /// `key`, when that verdict refuses the key: `compose`/`inline-compose`'s
+    /// launch check (`compose/prep.rs`) over the document as written, and a
+    /// `prompt:` task's barrier (`task_run.rs::validate`) over its `with:`
+    /// values and the caller's. `None` where that check does not judge
+    /// first: a `compose` document that authors `initialize` (its staged
+    /// boot judges the reread) or given caller values (the verdict waits for
+    /// the composition), and a root step, whose document's hints are read
+    /// before any check.
+    fn launch_schema_refusal(&mut self, task: &PromptTask<'_>, key: &str) -> Option<CompositionError> {
+        match task.launch {
+            LaunchStage::Direct => {
+                if crate::commands::wrap::composition::staged_boot::authors_initialize(task.prompt) || !self.setters.is_empty() {
+                    return None;
+                }
+            }
+            LaunchStage::Task => {}
+            LaunchStage::RootStep | LaunchStage::Probe(_) => return None,
+        }
+        let options = self.passive_prepare_options(task, self.turn_session(task), false)?;
+        composition::authored_launch_hint_refusal(task.prompt, &options, task.mode, key).ok()?
     }
 
     fn environment(&self) -> claudine::invocation_context::DocumentEnvironment {
@@ -419,5 +669,17 @@ fn launch_reason(task: &PromptTask<'_>, key: &str) -> Option<String> {
             format!("known only at launch: the task's `{key}` reads `seq`, `loop`, `group`, or `current`")
         }
         LaunchDecision::ShellSubstitution => format!("the task's `{key}` depends on a shell expansion"),
+    })
+}
+
+/// The frontmatter key a selection hint refusal names; `None` for any other
+/// error.
+pub(super) fn hint_key(error: &CompositionError) -> Option<&'static str> {
+    Some(match error.presented() {
+        CompositionError::AgentHintWrongType(_) => "agent",
+        CompositionError::ModelHintWrongType(_) => "model",
+        CompositionError::InteractiveHintWrongType(_) => "interactive",
+        CompositionError::YoloHintWrongType(_) => "yolo",
+        _ => return None,
     })
 }

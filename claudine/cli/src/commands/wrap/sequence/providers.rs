@@ -75,14 +75,30 @@ pub(crate) struct SelectionSite {
 pub(crate) enum OwnHints {
     /// A `prompt:` task's prediction.
     Task(ProviderPrediction),
-    /// A body step composes its sequence document, so that document's hints
-    /// are its own. `None` when the document names no `agent`.
+    /// The nearest sequence document's hints naming an `agent`.
     Body(Option<(PathBuf, EffectiveSelectionHints)>),
     /// A body step composing a referenced sequence document (named here)
     /// whose static `agent` is `[]`, which no caller setter replaces: the
     /// launch schema would reject the composed document after earlier tasks
     /// ran, so selection fails it instead.
     BodyEmptyAgentList(PathBuf),
+}
+
+impl OwnHints {
+    pub(crate) fn nested_body(
+        path: &Path,
+        immediate: Option<&Map<String, Value>>,
+        caller_sets_agent: bool,
+        nearest: Option<(PathBuf, EffectiveSelectionHints)>,
+    ) -> Self {
+        if !caller_sets_agent && immediate.and_then(|frontmatter| frontmatter.get("agent"))
+            .and_then(Value::as_array).is_some_and(Vec::is_empty)
+        {
+            Self::BodyEmptyAgentList(path.to_path_buf())
+        } else {
+            Self::Body(nearest)
+        }
+    }
 }
 
 /// How a task's provider is decided.
@@ -264,15 +280,11 @@ fn visit(
                 .and_then(|frontmatter| hints_from_map(frontmatter).ok())
                 .filter(EffectiveSelectionHints::names_agent)
                 .map(|hints| (sequence.origin_path.clone(), hints));
-            let empty_agent_list = !caller_sets_agent
-                && sequence
-                    .frontmatter
-                    .as_ref()
-                    .and_then(|frontmatter| frontmatter.get("agent"))
-                    .and_then(Value::as_array)
-                    .is_some_and(Vec::is_empty);
             let inner: Vec<(PathBuf, EffectiveSelectionHints)> =
                 own.into_iter().chain(enclosing.iter().cloned()).collect();
+            let body_hints = OwnHints::nested_body(
+                &sequence.origin_path, sequence.frontmatter.as_ref(), caller_sets_agent, inner.first().cloned(),
+            );
             let inner_consulted: Vec<PathBuf> = sequence
                 .frontmatter
                 .is_some()
@@ -293,11 +305,7 @@ fn visit(
                         task_path: sequence.origin_path.clone(),
                         prompt: None,
                         containers: nested.clone(),
-                        own: if empty_agent_list {
-                            OwnHints::BodyEmptyAgentList(sequence.origin_path.clone())
-                        } else {
-                            OwnHints::Body(inner.first().cloned())
-                        },
+                        own: body_hints.clone(),
                         enclosing: Vec::new(),
                         consulted: Vec::new(),
                     }),
@@ -397,7 +405,7 @@ fn model_decided_above_hints(target: &TaskTarget, inputs: &SelectionInputs<'_>) 
                 | ModelResolutionReason::GenericEnv
         ),
         TaskTarget::AtLaunch(_) | TaskTarget::Unresolved { .. } => {
-            inputs.cli_model.is_some()
+            inputs.cli_model.is_some_and(|model| !model.is_empty())
                 || inputs.environment.lookup("MODEL").is_some_and(|model| !model.is_empty())
         }
     }

@@ -55,12 +55,6 @@ reason = "renders through the generic composition-failed block; not a sequence e
 
 [[allow]]
 guard = "catch_all"
-variant = "InlineInteractiveUnsupported"
-tag = "outside-scope"
-reason = "renders through the generic composition-failed block; not a sequence error, so outside this standard"
-
-[[allow]]
-guard = "catch_all"
 variant = "InlineRollbackFailed"
 tag = "outside-scope"
 reason = "renders through the generic composition-failed block; not a sequence error, so outside this standard"

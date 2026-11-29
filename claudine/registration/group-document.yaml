@@ -1,0 +1,9 @@
+kind: schema-trigger
+name: group-document
+description: The keys of a referenced group written in Markdown frontmatter
+match:
+    kind: literal(group; required)
+$schema:
+    $extends: group@./sequence.yaml
+    kind: literal(group; required) -> the document kind
+    $constraints: { closed: true }

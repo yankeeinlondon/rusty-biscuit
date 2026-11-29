@@ -895,20 +895,11 @@ fn eager_shell_preflight(
     Ok(DocumentBoot::Eager(preflight, approval_options.clone()))
 }
 
-/// Validate timeout flags against interactive mode and parse their values.
+/// Parse the `--timeout` value before any expensive prep work begins.
 ///
-/// Early validation gives fast syntax feedback before any expensive prep
-/// work begins. The authoritative interactive/timeout conflict check also
-/// runs inside the executor against the *resolved* session mode.
+/// `-i` beside a timeout flag is clap's usage error; the executor refuses a
+/// timeout for a session the document makes interactive.
 fn validate_timeout_flags(shared: &SharedComposeArgs) -> Result<()> {
-    if shared.timeout.is_some() && shared.interactive {
-        return Err(eyre!("--timeout cannot be used with --interactive mode"));
-    }
-    if shared.step_timeout.is_some() && shared.interactive {
-        return Err(eyre!(
-            "--step-timeout cannot be used with --interactive mode"
-        ));
-    }
     if let Some(ref raw) = shared.timeout {
         claudine::harness::parse_timeout(raw, std::path::Path::new("<--timeout>"))
             .wrap_err("invalid --timeout value")?;

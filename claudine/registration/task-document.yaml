@@ -1,0 +1,9 @@
+kind: schema-trigger
+name: task-document
+description: The keys of a referenced task written in Markdown frontmatter
+match:
+    kind: literal(task; required)
+$schema:
+    $extends: leg@./sequence.yaml
+    kind: literal(task; required) -> the document kind
+    $constraints: { closed: true }

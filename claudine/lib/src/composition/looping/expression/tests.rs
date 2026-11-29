@@ -89,7 +89,7 @@ fn a_condition_reading_a_retired_loop_name_is_removed_grammar() {
         ),
     ] {
         let error = evaluate_condition(&condition, &lookup).unwrap_err();
-        let CompositionError::RemovedGrammar { source_path, path: authored, removed: got, replacement: hint } = &error else {
+        let CompositionError::RemovedGrammar { source_path, path: authored, removed: got, replacement: hint, .. } = &error else {
             panic!("expected RemovedGrammar, got {error:?}");
         };
         assert_eq!(source_path, path);

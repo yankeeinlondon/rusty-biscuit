@@ -16,6 +16,14 @@ pub(super) struct MissingRow {
     pub(super) hint: String,
 }
 
+/// The object whose `with:` the prompt actually reads.
+pub(super) fn prompt_inputs_location(referenced: Option<&Path>, launch_dir: Option<&Path>) -> String {
+    match referenced {
+        Some(path) => format!("`with:` beside `prompt:` in `{}`", shown(path, launch_dir)),
+        None => "the task's `with:`".to_string(),
+    }
+}
+
 impl Check {
     /// The missing inputs of a prompt task's document, prepared passively
     /// under the caller's setters and the task's `with:`.
@@ -47,22 +55,20 @@ impl Check {
             self.not_checked(task.subject, "schema", &reason.describe(), None);
             return;
         }
-        let Some(options) = self.passive_prepare_options(task, session) else { return };
+        // The input check is part of the stage's own composition, under its
+        // target.
+        let Some(options) = self.passive_prepare_options(task, session.clone(), true) else { return };
+        let (source, _) = self.prompt_at_read(task, &session, true);
         // Judged by the mode the task composes in, so an inline prompt's
         // completion-only required value may stay absent, as at its launch.
-        let mode = if self.composes_inline(task) {
-            composition::CompositionMode::InlineFrontmatterPrompt
-        } else {
-            composition::CompositionMode::ChainedDocument
-        };
-        match composition::sequence::document::prepare_sequence_document_values(task.prompt, options, mode) {
+        match composition::sequence::document::prepare_sequence_document_values(&source, options, task.mode) {
             Ok(_) => {}
             Err(CompositionError::MissingProperties { source_path, missing, .. }) => {
                 // A value the task already waits for (its sequence's own
                 // missing input) is reported once, by its owner.
                 let waits = |name: &str| task.absent.iter().any(|(absent, _)| absent == name) || task.with_late.iter().any(|key| key == name);
                 for property in missing.into_iter().filter(|property| !waits(&property.name)) {
-                    if task.written.contains(&property.name) {
+                    if session.written_value(&property.name).is_some() {
                         self.not_checked(
                             task.subject,
                             &format!("input `{}`", property.name),
@@ -72,7 +78,8 @@ impl Check {
                         continue;
                     }
                     let hint = if self.mode == Mode::Sequence {
-                        format!("add `{}` to the task's `with:`, or pass `{}=<value>` after the file", property.name, property.name)
+                        let location = prompt_inputs_location(task.referenced_prompt, self.launch_dir.as_deref());
+                        format!("add `{}` to {location}, or pass `{}=<value>` after the file", property.name, property.name)
                     } else {
                         format!("pass `{}=<value>` after the file, or give it a default", property.name)
                     };
@@ -111,8 +118,8 @@ impl Check {
     /// (the value, or an entry of a list of them) is a file the root's
     /// `initialize`, or an earlier task, writes before this task: one that
     /// resolves to no file and whose candidate the run creates
-    /// ([`PassiveSession::created_among`]), or an existing one it appends
-    /// to ([`PassiveSession::initializer_changes`]).
+    /// ([`PassiveSession::created_among`]), or an existing one whose
+    /// contents it changes ([`PassiveSession::initializer_changes`]).
     pub(super) fn schema_created_later(&self, task: &PromptTask<'_>) -> Option<DeferralReason> {
         let invocation = self.invocation.as_ref()?;
         let context = invocation.derive_composition_source(task.prompt).ok()?;
@@ -150,6 +157,8 @@ impl Check {
         if let Some(initialize) = self.root_ref().markdown.frontmatter().as_map().get("initialize") {
             claudine::composition::collect_written_keys(initialize, &mut initialized);
         }
+        let root_list_missing = check.root_failures.iter()
+            .any(|failure| matches!(failure.error, CompositionError::SequenceUndefined { .. }));
         for owner in &inventory.owners {
             let Some(entry) = &owner.missing else { continue };
             let (subject, trail) = match owner.role {
@@ -169,6 +178,13 @@ impl Check {
                 }
             };
             for property in &entry.missing {
+                // The sequence grammar's own refusal already owns this absent
+                // value. Other inputs the schema discovers are independent.
+                if root_list_missing && owner.role == claudine::composition::InputOwnerRole::Root
+                    && property.name == "sequence"
+                {
+                    continue;
+                }
                 if initialized.contains(&property.name) {
                     self.not_checked(subject, &format!("input `{}`", property.name), "the root's `initialize` writes it when it runs", None);
                     continue;

@@ -85,3 +85,70 @@ impl SequenceSite {
         }
     }
 }
+
+/// Who supplied a launch setting that a refusal names (the session's
+/// `interactive` mode, a timeout, the provider), so its block can say where
+/// to change it.
+///
+/// A value is the document's only when the document writes the key and no
+/// caller layered one over it; anything else is attributed to its supplier,
+/// never to the document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingOrigin {
+    /// The frontmatter key `key` the document at `file` writes, at the
+    /// one-based `line` and `column` of the key in that file.
+    Document {
+        /// The document that writes the key.
+        file: PathBuf,
+        /// The top-level frontmatter key.
+        key: String,
+        /// The key's line in `file`.
+        line: usize,
+        /// The key's column in `file`.
+        column: usize,
+    },
+    /// A value supplied from outside the document.
+    Supplied {
+        /// Who supplied it, as a noun phrase that completes "supplied by …",
+        /// for example ``the command line (`--timeout 5m`)``.
+        supplier: String,
+    },
+}
+
+impl SettingOrigin {
+    /// A value supplied from outside the document by `supplier` (see
+    /// [`Self::Supplied`]).
+    #[must_use]
+    pub fn supplied(supplier: impl Into<String>) -> Self {
+        Self::Supplied { supplier: supplier.into() }
+    }
+
+    /// The document at `file`'s own top-level frontmatter `key`, located
+    /// where the file writes it; `None` when the file cannot be read or does
+    /// not write the key (a schema default, a value an `initialize` rewrite
+    /// produced), which is then nobody's to name.
+    #[must_use]
+    pub fn document_key(file: &Path, key: &str) -> Option<Self> {
+        let text = crate::composition::read_local_text(file).ok()?;
+        let (frontmatter, first_line) = frontmatter_text(file, &text)?;
+        let span = biscuit_file::yaml::locate_yaml_key(
+            frontmatter,
+            &[biscuit_file::yaml::YamlPathSegment::Key(key.to_string())],
+        )?;
+        let (line, column) = biscuit_file::source_position(frontmatter, span.start)?;
+        Some(Self::Document { file: file.to_path_buf(), key: key.to_string(), line: line + first_line - 1, column })
+    }
+}
+
+/// The YAML text of `file`'s frontmatter and the line of `text` it starts
+/// on: a YAML source is all frontmatter; a Markdown document's is the block
+/// between its `---` fences.
+fn frontmatter_text<'t>(file: &Path, text: &'t str) -> Option<(&'t str, usize)> {
+    if crate::composition::is_yaml_source(file) {
+        return Some((text, 1));
+    }
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let rest = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n"))?;
+    let end = rest.find("\n---").map_or(rest.len(), |index| index + 1);
+    Some((&rest[..end], 2))
+}

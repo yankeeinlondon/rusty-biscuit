@@ -20,7 +20,7 @@ expression: envelope
       "actual_type": null,
       "span": null,
       "iteration_path": [],
-      "hint": "to choose the provider, move it into the task's inputs: `with: { agent: opencode }`",
+      "hint": "to choose the provider, set `agent:` in the task's `with:`",
       "trail": [
         {
           "kind": "host",
@@ -44,7 +44,7 @@ expression: envelope
       "actual_type": null,
       "span": null,
       "iteration_path": [],
-      "hint": "to choose the model, move it into the task's inputs: `with: { model: gemini/neon }`",
+      "hint": "to choose the model, set `model:` in the task's `with:`",
       "trail": [
         {
           "kind": "host",
@@ -63,7 +63,7 @@ expression: envelope
       "actual_type": null,
       "span": null,
       "iteration_path": [],
-      "hint": "add `with: { agent: opencode }`, or run with `--provider opencode`",
+      "hint": "set `agent:` to an installed provider in the task's `with:`, or run with `--provider <provider>`",
       "notes": [
         "1. --provider flag             not given",
         "2. agent= setter               not given",

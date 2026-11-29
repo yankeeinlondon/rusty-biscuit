@@ -4,8 +4,6 @@
 //! are shared by the composition executor, the harness loop, and the direct
 //! wrapper path through the `composition::` re-exports.
 
-use claudine::composition::SessionInteractivitySource;
-
 /// Build a [`PromptTimingContext`] from a resolved prompt path, the
 /// effective repo root (when any), and the optional warn thresholds
 /// parsed from harness frontmatter.
@@ -197,35 +195,18 @@ pub(crate) fn resolve_prompt_display_path(
     biscuit_file::to_forward_slash_string(path)
 }
 
-/// Format the timeout-conflict error message, attributing the resolved
-/// interactive mode to its source so users can tell a frontmatter-driven
-/// conflict from a flag-driven one, and naming the conflicting timeout flag
-/// (`--timeout` or `--step-timeout`).
-pub(crate) fn format_interactive_timeout_conflict(
-    source: SessionInteractivitySource,
-    flag: &str,
-) -> String {
-    format!("interactive mode (from {source}) cannot be used with {flag}")
-}
-
 /// Extract a top-level frontmatter timeout duration (`timeout` /
 /// `step_timeout`) for the resolved-interactive conflict check.
 ///
-/// Returns `None` when the key is absent or its value is not a parseable
-/// duration string. A malformed value is surfaced later by
-/// [`claudine::harness::parse_harness_plan`], so swallowing the parse error
-/// here is intentional — the syntax diagnostic takes precedence over the
-/// interactive conflict.
+/// A refused field cannot prove an interactive conflict. A valid field can
+/// stop an interactive launch before full-plan validation, which would
+/// otherwise report the malformed value.
 pub(crate) fn frontmatter_timeout_duration(
     frontmatter: &serde_json::Value,
     key: &str,
     source_path: &std::path::Path,
 ) -> Option<std::time::Duration> {
-    frontmatter
-        .as_object()
-        .and_then(|obj| obj.get(key))
-        .and_then(|v| v.as_str())
-        .and_then(|raw| claudine::harness::parse_timeout(raw, source_path).ok())
+    claudine::harness::parse_harness_duration(frontmatter.get(key), key, source_path).ok().flatten()
 }
 
 #[cfg(test)]

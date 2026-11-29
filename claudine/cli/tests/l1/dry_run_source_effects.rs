@@ -174,3 +174,40 @@ fn owner_values_with_values_and_prompt_frontmatter_call_no_effectful_function() 
     assert!(report.contains("Previewed 1 of 1 task."), "report:\n{report}");
     assert!(stdout.contains("Ask."), "stdout:\n{stdout}");
 }
+
+#[test]
+fn live_collision_lookahead_does_not_execute_later_expression_probes() {
+    let case = case("live-collision-lookahead");
+    let shell = case.marker.with_file_name("bash");
+    fs::write(&shell, format!("#!/bin/sh\nprintf '%s\\n' \"$DARKMATTER_SHELL_PROBE_NAME\" >> '{}'\nprintf 'darkmatter-shell-probe:alias\\n'\n", case.marker.display())).unwrap();
+    fs::write(case.fixture.cwd().join("child.md"), "---\nprompt: Rewrite\nrows: [{name: body}]\n---\nBefore.\n").unwrap();
+    fs::write(case.fixture.cwd().join("seq.md"), r#"---
+agent: claude
+start: [{shell: "echo {{ has_alias('root-probe') }}"}]
+sequence:
+  - name: readers
+    group:
+      tasks:
+        - {name: first, sequence: './child.md -> rows'}
+        - {name: second, sequence: 'child.md -> rows'}
+  - {name: refused, group: {max_parallel: 0, tasks: [{name: pass, prompt: ./ask.md}]}}
+  - name: probe
+    prompt: ./ask.md
+    with:
+      observed: "{{ has_alias('post-refusal-probe') }}"
+  - {name: writer, prompt: ./child.md}
+finalize:
+  - append_line: [cause.log, '{{ err.msg }}']
+---
+"#).unwrap();
+    let result = case.fixture.command()
+        .env("SHELL", case.marker.with_file_name("bash"))
+        .args(["sequence", "seq.md"])
+        .output().unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let cause = fs::read_to_string(case.fixture.cwd().join("cause.log")).unwrap_or_else(|error| panic!("{error}: {result:?}"));
+    assert!(cause.contains("child.md") && cause.contains("write back"), "{cause}");
+    let probes = fs::read_to_string(&case.marker).expect("the root start was prepared by the live walk");
+    assert!(probes.lines().any(|line| line == "root-probe"), "{probes:?}");
+    assert!(!probes.lines().any(|line| line == "post-refusal-probe"), "{probes:?}");
+}

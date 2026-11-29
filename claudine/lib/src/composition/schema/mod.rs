@@ -555,7 +555,175 @@ fn post_shell_validate(
         message: "post-shell schema validation failed".to_string(),
         problems: report.problems.iter().map(|p| p.path.clone()).collect(),
         failures: translate::resolution_failures(&report.problems),
+        violations: report.problems,
     })
+}
+
+/// The refusal a real launch's post-shell verdict makes of a Claudine
+/// control, judged on `prepared`'s completed frontmatter: every problem on
+/// a top-level property whose winning declaration is Claudine's
+/// ([`bundle::is_claudine_owned`]: `exit_expressions: 5`, `mode: true`,
+/// `timeout: ""`, a lifecycle action's operand), which a launch never drops.
+///
+/// The composition stage judges no Claudine control (its schema has no
+/// Claudine registration, and the lifecycle events are excluded from it),
+/// and a passive preparation makes no post-shell pass
+/// ([`prepare_passive_with_schema`]), so these are exactly the launch
+/// verdict's problems a dry run's preview cannot report. `authored` is what
+/// the author wrote (the source frontmatter under the caller's values), so
+/// a lifecycle flag the schema filled counts as written only where the
+/// author wrote it, as the launch judges it. A property `judged` refuses
+/// (one whose value is known only at launch) is never judged. `None` when
+/// no schema was retained or no judged control is refused.
+#[must_use]
+pub fn launch_control_refusal(
+    prepared: &PreparedComposition,
+    authored: &serde_json::Value,
+    judged: impl Fn(&str) -> bool,
+) -> Option<CompositionError> {
+    let launch = prepared.launch_schema.as_ref()?;
+    let report = match launch.effective.validate_completed(&prepared.effective_frontmatter, authored, launch.phase) {
+        Ok(report) => report,
+        Err(error) => {
+            return Some(schema_error_to_composition_error(&prepared.resolved_path, error.to_string(), Some(&error)));
+        }
+    };
+    let refused: Vec<ValidationProblem> = report
+        .problems
+        .into_iter()
+        .filter(|problem| {
+            top_level_pointer_segment(&problem.path)
+                .is_some_and(|name| judged(&name) && bundle::is_claudine_owned(&launch.effective, &name))
+        })
+        .collect();
+    (!refused.is_empty()).then(|| build_schema_validation_error(&prepared.resolved_path, &refused))
+}
+
+/// Whether `property` is a Claudine control of `prepared`: its winning
+/// declaration is Claudine's ([`bundle::is_claudine_owned`]), so the
+/// launch's own verdict, never the composition's, judges it
+/// ([`launch_control_refusal`]). `false` when no schema was retained.
+#[must_use]
+pub fn is_launch_control(prepared: &PreparedComposition, property: &str) -> bool {
+    prepared.launch_schema.as_ref().is_some_and(|launch| bundle::is_claudine_owned(&launch.effective, property))
+}
+
+/// The launch controls whose authored values can be judged without a prompt
+/// preview. One refusal per top-level property, alongside the controls
+/// whose values still need rendering.
+#[derive(Default)]
+pub struct AuthoredLaunchControls {
+    /// Claudine-owned properties refused by the early launch schema.
+    pub refusals: Vec<(String, CompositionError)>,
+    /// Controls or requested value keys whose inputs or rendering are pending.
+    pub pending: Vec<String>,
+    /// Values supplied by schema defaults, including authored declarations.
+    pub defaults: Vec<simplified_schema::AppliedDefault>,
+    /// The stored validator could not finish applying defaults.
+    pub defaults_unavailable: bool,
+}
+
+/// Check the authored values with the launch's stored-value validator.
+///
+/// `judged` excludes properties the invocation will replace before launch.
+/// The validator can still report a literal problem beside a template in
+/// the same collection. Only Claudine-owned refusals are projected because
+/// input discovery and composition own the other schema findings.
+/// `value_keys` identifies launch settings the caller consumes even when
+/// another schema layer owns their declaration.
+///
+/// ## Errors
+///
+/// Returns the effective schema's preparation or validation error when no
+/// control verdict can be established.
+pub fn authored_launch_controls(
+    source: &ResolvedCompositionSource,
+    options: &PrepareOptions,
+    mode: CompositionMode,
+    value_keys: &[&str],
+    judged: impl Fn(&str) -> bool,
+) -> Result<AuthoredLaunchControls, CompositionError> {
+    authored_launch_verdict(source, options, mode, bundle::is_claudine_owned, value_keys, judged)
+}
+
+/// The early schema's refusal of a selection hint, wherever its winning
+/// declaration comes from. Other properties have their own verdicts.
+///
+/// ## Errors
+///
+/// Returns the effective schema's preparation or validation error.
+pub fn authored_launch_hint_refusal(
+    source: &ResolvedCompositionSource,
+    options: &PrepareOptions,
+    mode: CompositionMode,
+    key: &str,
+) -> Result<Option<CompositionError>, CompositionError> {
+    let verdict = authored_launch_verdict(source, options, mode, |_, name| name == key, &[], |_| true)?;
+    Ok(verdict.refusals.into_iter().next().map(|(_, refusal)| refusal))
+}
+
+fn authored_launch_verdict(
+    source: &ResolvedCompositionSource,
+    options: &PrepareOptions,
+    mode: CompositionMode,
+    includes: impl Fn(&EffectiveSchema, &str) -> bool,
+    value_keys: &[&str],
+    judged: impl Fn(&str) -> bool,
+) -> Result<AuthoredLaunchControls, CompositionError> {
+    let session = options.passive.as_ref();
+    let _scope = session.map(|session| super::passive_scope::enter(session.clone()));
+    let slots = session.map(|session| {
+        super::passive_slot_session(options.invocation_context.as_ref(), &options.file_resolution_context, session.observations())
+    }).transpose()?;
+    let instance = build_effective_instance(source, options.set_overrides.as_ref());
+    let Some(effective) = load_effective_schema(
+        source,
+        Some(&instance),
+        options.file_ref_fallback_dir.as_deref(),
+        &options.file_resolution_context,
+        &options.schema_caller_records(),
+        &options.trigger_findings(),
+        slots.as_ref(),
+    )? else {
+        return Ok(AuthoredLaunchControls::default());
+    };
+    let is_control = |name: &str| includes(&effective, name);
+    let (_, report) = validate_authored_values(source, &effective, &instance, launch_phase_for_mode(mode))?;
+    let defaults_unavailable = report.problems.iter().any(|problem| {
+        problem.evidence == Some(simplified_schema::ValidationEvidence::DefaultPreparationFailed)
+    });
+    let defaults = report.defaults.into_iter().filter(|applied| {
+        let key = &applied.path.segments()[0];
+        value_keys.contains(&key.as_str())
+            && judged(key)
+            && !report.problems.iter().any(|problem| applied.holds(&problem.instance_path))
+    }).collect();
+    let pending_inputs = report.problems.iter()
+        .filter(|problem| problem.kind == ValidationProblemKind::Missing && problem.instance_path.is_empty())
+        .filter_map(|problem| problem.property.as_ref())
+        .filter(|key| value_keys.contains(&key.as_str()))
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut problems_by_key = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for problem in report.problems.into_iter().filter(|problem| {
+        is_composition_independent(problem, &instance, &options.data_override_keys, &report.deferred)
+    }) {
+        if let Some(name) = top_level_pointer_segment(&problem.path).filter(|name| is_control(name) && judged(name)) {
+            problems_by_key.entry(name).or_default().push(problem);
+        }
+    }
+    let pending = instance.as_object().into_iter().flatten()
+        .filter(|(key, value)| {
+            (is_control(key) || value_keys.contains(&key.as_str())) && (!judged(key)
+                || (!options.data_override_keys.contains(*key) && value_needs_composition(Some(value))))
+        })
+        .map(|(key, _)| key.clone())
+        .chain(pending_inputs)
+        .collect();
+    let refusals = problems_by_key.into_iter()
+        .map(|(key, problems)| (key, build_schema_validation_error(&source.resolved_path, &problems)))
+        .collect();
+    Ok(AuthoredLaunchControls { refusals, pending, defaults, defaults_unavailable })
 }
 
 fn instance_map(instance: &serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
@@ -1051,19 +1219,7 @@ fn pre_validate_verdict(
         }
         Err(err) => return Err(err),
     };
-    // Darkmatter decodes the stored tokens itself, so it judges their text
-    // without ever deferring it as a template.
-    let mut instance = raw_instance.clone();
-    normalize_file_array_values(&mut instance, Some(&effective));
-    let report = effective
-        .validate_stored(&instance, &PositionMap::new(), phase)
-        .map_err(|error| {
-            schema_error_to_composition_error(
-                &source.resolved_path,
-                error.to_string(),
-                Some(&error),
-            )
-        })?;
+    let (instance, report) = validate_authored_values(&source, &effective, &raw_instance, phase)?;
     if report.valid {
         return Ok(PreValidatedSchema {
             source,
@@ -1162,6 +1318,7 @@ fn pre_validate_verdict(
             .map(|p| p.path.clone())
             .collect(),
         failures: translate::resolution_failures(&composition_independent),
+        violations: composition_independent,
     })
 }
 
@@ -1182,6 +1339,22 @@ pub(super) fn build_effective_instance(
         }
     }
     serde_json::Value::Object(map)
+}
+
+/// Darkmatter decodes stored literal tokens itself so it never defers them
+/// as templates. Both the early launch check and passive fallback use this
+/// representation and normalize schema-defined file arrays before judging.
+fn validate_authored_values(
+    source: &ResolvedCompositionSource,
+    effective: &EffectiveSchema,
+    authored: &serde_json::Value,
+    phase: Option<SchemaPhase>,
+) -> Result<(serde_json::Value, ValidationReport), CompositionError> {
+    let mut instance = authored.clone();
+    normalize_file_array_values(&mut instance, Some(effective));
+    let report = effective.validate_stored(&instance, &PositionMap::new(), phase)
+        .map_err(|error| schema_error_to_composition_error(&source.resolved_path, error.to_string(), Some(&error)))?;
+    Ok((instance, report))
 }
 
 /// Normalize scalar string values into single-element arrays for `file[]`

@@ -365,7 +365,9 @@ pub const CODES: &[CodeSpec] = &[
         category: Category::Composition,
         disposition: Disposition::Correctable,
         origin: Origin::Author,
-        dry_run_report: false,
+        // The dry run reports the built-in blacklist's refusals, which no
+        // answer changes; the other reasons need an approval it never asks.
+        dry_run_report: true,
         severity_override: None,
         // A shell command the author wrote could not be approved. Every reason
         // — the user declined, the catalog blacklists it, no handler was
@@ -452,7 +454,7 @@ pub const CODES: &[CodeSpec] = &[
         severity_override: None,
         detail: &[],
     },
-    // A `sequence` value or item of the wrong shape.
+    // A `sequence` source that is neither a list nor a string.
     CodeSpec {
         code: "composition.sequence_shape",
         category: Category::Composition,
@@ -460,7 +462,7 @@ pub const CODES: &[CodeSpec] = &[
         origin: Origin::Author,
         dry_run_report: true,
         severity_override: None,
-        detail: &[],
+        detail: &["actual_type"],
     },
     // The file run as a sequence declares no `sequence` list.
     CodeSpec {
@@ -510,7 +512,41 @@ pub const CODES: &[CodeSpec] = &[
         origin: Origin::Author,
         dry_run_report: true,
         severity_override: None,
-        detail: &[],
+        detail: &["provider"],
+    },
+    // A provider argument after the composition file that the resolved
+    // provider's researched switch types refuse.
+    CodeSpec {
+        code: "composition.provider_tail_mismatch",
+        category: Category::Composition,
+        disposition: Disposition::Correctable,
+        origin: Origin::Author,
+        dry_run_report: true,
+        severity_override: None,
+        detail: &["provider", "switch", "reason"],
+    },
+    // An `inline-compose` session resolved to interactive mode on a provider
+    // that cannot capture the final assistant message the body is written
+    // from.
+    CodeSpec {
+        code: "composition.inline_interactive_unsupported",
+        category: Category::Composition,
+        disposition: Disposition::Correctable,
+        origin: Origin::Author,
+        dry_run_report: true,
+        severity_override: None,
+        detail: &["provider", "source"],
+    },
+    // A session resolved to interactive mode with a wall-clock or
+    // step-silence timeout from a flag, the frontmatter, or the environment.
+    CodeSpec {
+        code: "composition.interactive_timeout_conflict",
+        category: Category::Composition,
+        disposition: Disposition::Correctable,
+        origin: Origin::Author,
+        dry_run_report: true,
+        severity_override: None,
+        detail: &["source", "flag"],
     },
     // Command-line positionals that do not parse.
     CodeSpec {
@@ -897,7 +933,7 @@ mod tests {
         // A launch-only refusal: the dry run reports a slot by its own code.
         assert!(!code_spec("composition.schema_slot_failed").unwrap().dry_run_report);
         assert!(!code_spec("internal.bug").unwrap().dry_run_report);
-        assert_eq!(scoped.len(), 13, "{scoped:?}");
+        assert_eq!(scoped.len(), 17, "{scoped:?}");
     }
 
     #[test]
@@ -919,8 +955,12 @@ mod tests {
         // pending file choice (`composition.file_choice_pending`) → 62, plus
         // a sequence run of a file with no `sequence`
         // (`composition.sequence_undefined`) → 63, plus the dry run's
-        // dropped optional (`composition.optional_dropped`) → 64.
+        // dropped optional (`composition.optional_dropped`) → 64, plus the
+        // interactive-session refusals `composition.inline_interactive_unsupported`
+        // and `composition.interactive_timeout_conflict` → 66, plus a
+        // forwarded provider argument the resolved provider refuses
+        // (`composition.provider_tail_mismatch`) → 67.
         // This pins the count so an accidental drop or duplicate is caught.
-        assert_eq!(CODES.len(), 64);
+        assert_eq!(CODES.len(), 67);
     }
 }

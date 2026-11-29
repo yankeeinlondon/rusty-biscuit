@@ -166,18 +166,21 @@ fn judge_memory(schemas: &DarkmatterSchemas, frontmatter: &str) -> (EffectiveSch
 
 #[test]
 fn embedded_files_are_the_repository_files_byte_for_byte() {
-    let repository: [(&str, &str); 11] = [
+    let repository: [(&str, &str); 14] = [
         ("action.yaml", include_str!("../../../registration/action.yaml")),
         ("claudine-config.yaml", include_str!("../../../registration/claudine-config.yaml")),
         ("composition.yaml", include_str!("../../../registration/composition.yaml")),
         ("content-policy.yaml", include_str!("../../../registration/content-policy.yaml")),
         ("document.yaml", include_str!("../../../registration/document.yaml")),
+        ("group-catalog-document.yaml", include_str!("../../../registration/group-catalog-document.yaml")),
+        ("group-document.yaml", include_str!("../../../registration/group-document.yaml")),
         ("inline-composition.yaml", include_str!("../../../registration/inline-composition.yaml")),
         ("lifecycle-events.yaml", include_str!("../../../registration/lifecycle-events.yaml")),
         ("linking.yaml", include_str!("../../../registration/linking.yaml")),
         ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml")),
         ("sequence.yaml", include_str!("../../../registration/sequence.yaml")),
         ("shared.yaml", include_str!("../../../registration/shared.yaml")),
+        ("task-document.yaml", include_str!("../../../registration/task-document.yaml")),
     ];
     let embedded: Vec<(&str, &str)> = RegistrationInventory::claudine()
         .members()
@@ -201,8 +204,7 @@ fn embedded_files_are_the_repository_files_byte_for_byte() {
             .unwrap_or_else(|| panic!("{name} is a schema library"));
         assert_eq!(library.envelope, StandaloneSchemaEnvelope::Tagged, "{name} is a `kind: schema` library");
     }
-    assert_eq!(triggers, CLAUDINE_TRIGGER_FILES, "exactly the three trigger files are trigger envelopes");
-    assert_eq!((embedded.len(), triggers.len()), (11, 3), "eleven trigger and library files, three of them triggers");
+    assert_eq!(triggers, CLAUDINE_TRIGGER_FILES, "registered trigger members are trigger envelopes");
     let registered: Vec<&str> = claudine_profile().triggers().iter().map(|trigger| trigger.bundle_path.as_str()).collect();
     let expected: Vec<String> = CLAUDINE_TRIGGER_FILES.iter().map(|file| format!("schemas/{file}")).collect();
     assert_eq!(registered, expected, "the compiled profile registers exactly the trigger members");

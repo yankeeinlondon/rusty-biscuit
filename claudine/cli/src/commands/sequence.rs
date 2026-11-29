@@ -84,6 +84,13 @@ fn reject_sequence_interactive(
     Ok(())
 }
 
+/// The resolved sequence and its retained whole-file YAML parse, if any.
+#[derive(Debug)]
+pub(crate) struct SequenceSource {
+    pub(crate) document: ResolvedCompositionSource,
+    pub(crate) yaml: Option<std::sync::Arc<biscuit_file::serde_yaml_ng::Value>>,
+}
+
 /// Resolve a sequence source, accepting both Markdown files and raw YAML
 /// sequence files.
 ///
@@ -96,10 +103,10 @@ fn reject_sequence_interactive(
 pub(crate) fn resolve_sequence_source(
     file_ref: &str,
     context: &biscuit_file::FileResolutionContext,
-) -> Result<ResolvedCompositionSource, CompositionError> {
+) -> Result<SequenceSource, CompositionError> {
     // Markdown files use the standard resolution path.
     match composition::resolve_composition_source_in_context(file_ref, context) {
-        Ok(source) => return Ok(source),
+        Ok(document) => return Ok(SequenceSource { document, yaml: None }),
         Err(CompositionError::NotMarkdown(_)) => {}
         Err(e) => return Err(e),
     }
@@ -145,22 +152,19 @@ pub(crate) fn resolve_sequence_source(
         ));
     }
 
-    // The same conversion the just-in-time re-read performs, so a step composes
-    // against the document its preflight validated.
-    let markdown = composition::load_yaml_document(&resolved_path)?;
-
-    let original_text = std::fs::read_to_string(&resolved_path).map_err(|e| {
+    let original_text = composition::read_local_text(&resolved_path).map_err(|e| {
         CompositionError::MarkdownLoad {
             path: resolved_path.clone(),
-            source: MarkdownLoadCause::Read(e),
+            source: MarkdownLoadCause::Yaml(biscuit_file::YamlError::Io(e)),
         }
     })?;
 
-    Ok(ResolvedCompositionSource {
-        original_ref: file_ref.to_string(),
-        resolved_path,
-        original_text,
-        markdown,
+    let (markdown, yaml) = composition::load_yaml_document_from_text(&resolved_path, &original_text)?;
+    Ok(SequenceSource {
+        document: ResolvedCompositionSource {
+            original_ref: file_ref.to_string(), resolved_path, original_text, markdown,
+        },
+        yaml: Some(std::sync::Arc::new(yaml.value().clone())),
     })
 }
 
@@ -190,14 +194,29 @@ pub(crate) fn emit_empty_sequence_notice(path: &std::path::Path) {
 #[allow(clippy::result_large_err)]
 fn expand_shell_source(
     command: &str,
+    source_file: &std::path::Path,
     options: &claudine::harness::ShellApprovalOptions,
 ) -> std::result::Result<String, CompositionError> {
-    let approved = claudine::harness::shell::validate_and_approve_command(command, options)
-        .map_err(|e| CompositionError::SequenceShellFailed {
+    let approved = claudine::harness::shell::validate_and_approve_command(command, options).map_err(|e| {
+        // A refusal pre-flight would make speaks with pre-flight's identity
+        // (`composition.shell_approval` and its `reason`), not the gate's.
+        let source = match claudine::composition::preflight::shell_approval_refusal(
+            &e,
+            command,
+            source_file,
+            0,
+            Some("sequence".to_string()),
+            options,
+        ) {
+            Some(refusal) => SequenceShellCause::Refused { refusal: Box::new(refusal), harness: e },
+            None => SequenceShellCause::Approval(e),
+        };
+        CompositionError::SequenceShellFailed {
             command: command.to_string(),
             site: Box::new(claudine::composition::SequenceSite::unlocated()),
-            source: SequenceShellCause::Approval(e),
-        })?;
+            source,
+        }
+    })?;
 
     let mut child = claudine::child_environment::command(&approved.executable).map_err(|e| {
         CompositionError::SequenceShellFailed {
@@ -248,14 +267,6 @@ fn run_sequence_inner(
         args,
     } = args;
 
-    if shared.timeout.is_some() && shared.interactive {
-        return Err(eyre!("--timeout cannot be used with --interactive mode"));
-    }
-    if shared.step_timeout.is_some() && shared.interactive {
-        return Err(eyre!(
-            "--step-timeout cannot be used with --interactive mode"
-        ));
-    }
     // Early validation: both flags share the same duration grammar.
     if let Some(ref raw) = shared.timeout {
         claudine::harness::parse_timeout(raw, std::path::Path::new("<--timeout>"))
@@ -284,7 +295,7 @@ fn run_sequence_inner(
     let _trigger_warnings =
         super::compose::TriggerWarningDrain::new(invocation.trigger_findings(), shared.silent);
     let file_resolution_context = invocation.launch_file_resolution_context().clone();
-    let source = match resolve_sequence_source(&file, &file_resolution_context) {
+    let SequenceSource { document: source, yaml } = match resolve_sequence_source(&file, &file_resolution_context) {
         Ok(source) => source,
         Err(no_match @ CompositionError::FileReferenceNoMatch { .. }) => {
             match crate::completion::operation_file::recover_operation_file(&file, no_match) {
@@ -386,7 +397,9 @@ fn run_sequence_inner(
         )),
         shared.yolo,
     );
-    let shell_runner = |command: &str| expand_shell_source(command, &shell_options);
+    let shell_runner = |command: &str, source_file: &std::path::Path| {
+        expand_shell_source(command, source_file, &shell_options)
+    };
 
     // The root's declarations and every item of an inline root list are
     // judged now, before `initialize`; the plan itself is filled at preflight
@@ -437,6 +450,7 @@ fn run_sequence_inner(
     let root_sequence = super::wrap::sequence::RootSequence {
         sequence_id,
         authored: authored_source,
+        yaml,
         shell_runner: &shell_runner,
     };
     super::compose::emit_trigger_warnings(invocation.trigger_findings(), shared.silent);

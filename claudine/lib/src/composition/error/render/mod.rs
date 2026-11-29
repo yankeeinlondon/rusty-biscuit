@@ -9,6 +9,8 @@
 
 use super::*;
 
+mod launch;
+pub use launch::LaunchTask;
 mod lifecycle;
 mod provider;
 mod schema;
@@ -117,6 +119,7 @@ impl BlockError for CompositionError {
 
             // Sequence errors: a block per variant, its site as data.
             CompositionError::SequenceInvalid { .. }
+            | CompositionError::SequenceSourceShape { .. }
             | CompositionError::SequenceEmpty { .. }
             | CompositionError::SequenceReferenceResolution { .. }
             | CompositionError::SequenceSourceRead { .. }
@@ -173,6 +176,12 @@ impl BlockError for CompositionError {
             | CompositionError::SequenceTaskWithReserved { .. }
             | CompositionError::SequenceTaskValueResolution { .. }
             | CompositionError::SequenceTaskUnsupported { .. } => sequence::status_block(self),
+
+            // Refusals a launch makes before it spawns the provider.
+            CompositionError::InlineInteractiveUnsupported { .. }
+            | CompositionError::InteractiveTimeoutConflict { .. }
+            | CompositionError::ProviderTailMismatch(_)
+            | CompositionError::ModelRequired { .. } => launch::status_block(self),
 
             // Provider / execution / file-reference family, plus the generic
             // catch-all for every variant without a dedicated block.
@@ -479,7 +488,10 @@ impl Diagnostic for CompositionError {
             // cause's identity, so the cause must not appear a second time
             // as its own `err.cause`.
             CompositionError::CheckFailed { cause, .. } => checked_diagnostic(cause).diagnostic_source(),
-            other => std::error::Error::source(other),
+            other => match carried_identity(other) {
+                Some((_, Carried::Typed(cause))) => cause.diagnostic_source(),
+                _ => std::error::Error::source(other),
+            },
         }
     }
 
@@ -501,6 +513,19 @@ impl Diagnostic for CompositionError {
             CompositionError::CompletionBodyUnchanged { .. } => "composition.body_unchanged",
             CompositionError::LifecycleEditFailed { .. } => "composition.lifecycle_edit_failed",
             CompositionError::SequenceUndefined { .. } => "composition.sequence_undefined",
+            CompositionError::SequenceSourceShape { .. } => "composition.sequence_shape",
+            CompositionError::InlineInteractiveUnsupported { .. } => {
+                "composition.inline_interactive_unsupported"
+            }
+            CompositionError::InteractiveTimeoutConflict { .. } => {
+                "composition.interactive_timeout_conflict"
+            }
+            CompositionError::ProviderTailMismatch(_) => "composition.provider_tail_mismatch",
+            CompositionError::ModelRequired { .. } => "composition.model_required",
+            // A wrapper that carried a registered cause speaks with that
+            // cause's identity, so a `when:` clause can tell a task that
+            // never launched for a missing model from any other.
+            other if let Some((code, _)) = carried_identity(other) => code,
             // The agent produced the document, so its output postcondition
             // failed, not the author's document.
             CompositionError::InlineAgentFrontmatterRejected { .. } => {
@@ -609,6 +634,9 @@ impl Diagnostic for CompositionError {
         // optional still projects its key (error-catalog §2.5). Explicit arms
         // overwrite the keys they can populate; variants with no extractable
         // specifics keep the all-`null` base.
+        if let Some((_, carried)) = carried_identity(self) {
+            return carried.detail();
+        }
         let mut base = null_detail_for(self.code());
 
         match self {
@@ -617,6 +645,9 @@ impl Diagnostic for CompositionError {
                 return inner.detail();
             }
             CompositionError::CheckFailed { cause, .. } => return checked_diagnostic(cause).detail(),
+            CompositionError::SequenceSourceShape { actual_type, .. } => {
+                base["actual_type"] = json!(actual_type);
+            }
             CompositionError::ComposeFailed(MarkdownError::Interpolation {
                 cause,
                 expression,
@@ -794,6 +825,29 @@ impl Diagnostic for CompositionError {
             // is the one key that code declares.
             CompositionError::InlineBaselineUnstampable { path, .. } => {
                 base["source_path"] = json!(biscuit_file::to_forward_slash_string(path));
+            }
+            // `composition.inline_interactive_unsupported` declares
+            // `provider`, `source`.
+            CompositionError::InlineInteractiveUnsupported { provider, source_kind, .. } => {
+                base["provider"] = json!(provider);
+                base["source"] = json!(source_kind.to_string());
+            }
+            // `composition.interactive_timeout_conflict` declares `source`,
+            // `flag`.
+            CompositionError::InteractiveTimeoutConflict { source_kind, flag, .. } => {
+                base["source"] = json!(source_kind.to_string());
+                base["flag"] = json!(flag);
+            }
+            // `composition.provider_tail_mismatch` declares `provider`,
+            // `switch`, `reason`.
+            CompositionError::ProviderTailMismatch(mismatch) => {
+                base["provider"] = json!(mismatch.provider.to_string());
+                base["switch"] = json!(mismatch.switch);
+                base["reason"] = json!(mismatch.kind.as_str());
+            }
+            // `composition.model_required` declares `provider`.
+            CompositionError::ModelRequired { provider, .. } => {
+                base["provider"] = json!(provider);
             }
             // `io.read_failed` declares `path`.
             CompositionError::InlineArtifactUnreadable { path, .. } => {
@@ -1028,6 +1082,60 @@ impl Diagnostic for CompositionError {
 
         base
     }
+}
+
+/// The cause a wrapper speaks for, when the wrapper adds only where the
+/// cause failed: a task, a loop pass, a `prep` call, a pre-flight stage, a
+/// `$( … )` sequence source.
+enum Carried<'a> {
+    /// A cause that crossed an erased `Report` boundary as a snapshot.
+    Snapshot(&'a DiagnosticSnapshot),
+    /// A typed cause the wrapper holds, as the selector would choose it.
+    Typed(&'a (dyn Diagnostic + 'static)),
+}
+
+impl Carried<'_> {
+    fn detail(&self) -> Value {
+        match self {
+            Carried::Snapshot(snapshot) => snapshot.detail.clone(),
+            Carried::Typed(cause) => cause.detail(),
+        }
+    }
+}
+
+/// The registered code, and the cause it comes from, that a wrapper takes
+/// as its own identity, so `err.code`, `err.detail`, and the facets are the
+/// cause's while the message still names the wrapper's task or pass.
+///
+/// `None` for every other variant, and for a wrapper with no cause or one
+/// whose code is unregistered or the catch-all itself: that wrapper keeps
+/// `composition.failed`.
+fn carried_identity(err: &CompositionError) -> Option<(&'static str, Carried<'_>)> {
+    let carried = match err {
+        CompositionError::SequenceTaskPromptLaunch { snapshot: Some(snapshot), .. }
+        | CompositionError::LoopIterationFailed { snapshot: Some(snapshot), .. }
+        | CompositionError::LifecyclePrepFailed { snapshot: Some(snapshot), .. } => Carried::Snapshot(snapshot),
+        CompositionError::PreFlightShellAuditFailed { source }
+        | CompositionError::SequenceTaskTimeoutInvalid { source, .. } => Carried::Typed(effective(source)),
+        CompositionError::LoopEvaluationFailed { source, .. } => Carried::Typed(effective(source.as_ref())),
+        CompositionError::SequenceShellFailed {
+            source: SequenceShellCause::Refused { refusal, .. }, ..
+        } => Carried::Typed(refusal.as_ref()),
+        _ => return None,
+    };
+    let code = match &carried {
+        Carried::Snapshot(snapshot) => code_spec(&snapshot.code)?.code,
+        Carried::Typed(cause) => code_spec(cause.code())?.code,
+    };
+    (code != "composition.failed").then_some((code, carried))
+}
+
+/// The diagnostic the selector chooses for `cause` alone, looking through
+/// a transparent wrapper; `cause` itself when it chooses none.
+fn effective<E: Diagnostic + 'static>(cause: &E) -> &(dyn Diagnostic + 'static) {
+    crate::diagnostics::select_effective_diagnostic(cause)
+        .and_then(crate::diagnostics::EffectiveDiagnostic::diagnostic)
+        .unwrap_or(cause)
 }
 
 /// The diagnostic that speaks for a [`CompositionError::CheckFailed`]'s

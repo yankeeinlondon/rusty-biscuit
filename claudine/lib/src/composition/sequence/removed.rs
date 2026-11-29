@@ -11,7 +11,7 @@
 //! it always refused the key, and takes only the advice from here.
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::Value;
 use simplified_schema::REMOVED_KEYS_ANNOTATION;
@@ -48,9 +48,10 @@ pub fn refuse_removed(
     owner: RemovedOwner,
     map: &serde_json::Map<String, Value>,
     origin: &std::path::Path,
+    property: &str,
 ) -> Result<(), CompositionError> {
     match removed_keys_of(owner).find(|key| map.contains_key(*key)) {
-        Some(key) => Err(removed_key(owner, key, &map[key], origin)),
+        Some(key) => Err(removed_key_at(owner, key, &map[key], origin, property)),
         None => Ok(()),
     }
 }
@@ -61,6 +62,13 @@ pub fn refuse_removed(
 /// value-specific sentence the parser has always given it, since ordered work
 /// has a concrete spelling.
 pub fn removed_key(owner: RemovedOwner, key: &str, value: &Value, origin: &std::path::Path) -> CompositionError {
+    removed_key_at(owner, key, value, origin, "")
+}
+
+/// A removed key on the object at `property` in `origin`.
+pub(super) fn removed_key_at(
+    owner: RemovedOwner, key: &str, value: &Value, origin: &std::path::Path, property: &str,
+) -> CompositionError {
     let advice = replacement(owner, key)
         .unwrap_or_else(|| panic!("`{key}` is declared `removed(…)` on {owner:?} in Claudine's shipped schemas"));
     let replacement = if key == "execution" && value.as_str() == Some("serial") {
@@ -68,8 +76,10 @@ pub fn removed_key(owner: RemovedOwner, key: &str, value: &Value, origin: &std::
     } else {
         advice.to_string()
     };
+    let property = if property.is_empty() { key.to_string() } else { format!("{property}.{key}") };
     CompositionError::RemovedGrammar {
         source_path: origin.to_path_buf(),
+        site: Some(Box::new(crate::composition::SequenceSite::at(origin, &property))),
         path: key.into(),
         removed: key.into(),
         replacement,
@@ -81,28 +91,29 @@ type RemovedTable = BTreeMap<RemovedOwner, indexmap::IndexMap<String, String>>;
 fn removed_keys() -> &'static RemovedTable {
     static TABLE: OnceLock<RemovedTable> = OnceLock::new();
     TABLE.get_or_init(|| {
-        let payload = sequence_payload();
         let mut table = RemovedTable::new();
-        collect(&payload, true, &mut table);
+        collect(sequence_payload(), true, &mut table);
         table
     })
 }
 
 /// The prepared JSON Schema of the sequence-document trigger, which reaches
 /// the root, every task, and every group declaration.
-fn sequence_payload() -> Value {
-    const PATH: &str = "schemas/sequence-document.yaml";
-    if let Some(payload) = super::super::schema::shipped::registered_payload(PATH) {
-        return payload.json_schema.as_ref().clone();
-    }
-    // A refused artifact: prepare the trigger from its compiled text, as
-    // registration does.
-    super::super::schema::shipped::prepare_registered()
-        .ok()
-        .and_then(|records| records.into_iter().find(|record| record.path == PATH))
-        .and_then(|record| record.payload)
-        .map(|payload| payload.json_schema)
-        .unwrap_or_else(|| panic!("Claudine's shipped `{PATH}` prepares"))
+pub(super) fn sequence_payload() -> &'static Value {
+    static PAYLOAD: OnceLock<Arc<Value>> = OnceLock::new();
+    PAYLOAD.get_or_init(|| {
+        const PATH: &str = "schemas/sequence-document.yaml";
+        if let Some(payload) = super::super::schema::shipped::registered_payload(PATH) {
+            return payload.json_schema;
+        }
+        // A refused artifact is prepared once for both grammar catalogs.
+        super::super::schema::shipped::prepare_registered()
+            .ok()
+            .and_then(|records| records.into_iter().find(|record| record.path == PATH))
+            .and_then(|record| record.payload)
+            .map(|payload| Arc::new(payload.json_schema))
+            .unwrap_or_else(|| panic!("Claudine's shipped `{PATH}` prepares"))
+    })
 }
 
 /// Records every removal annotation in `node`, classifying its owner by the

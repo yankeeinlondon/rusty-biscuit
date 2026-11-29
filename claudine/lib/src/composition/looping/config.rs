@@ -353,6 +353,7 @@ fn check_loop_keys(
             path: location.key("fail_fast"),
             removed: "fail_fast".to_string(),
             replacement: FAIL_FAST_REPLACEMENT.to_string(),
+            site: None,
         });
     }
     Ok(())

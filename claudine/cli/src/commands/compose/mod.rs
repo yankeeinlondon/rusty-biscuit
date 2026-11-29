@@ -127,7 +127,7 @@ pub struct SharedComposeArgs {
     pub yolo: bool,
 
     /// Run the provider session in interactive mode.
-    #[arg(short = 'i', long)]
+    #[arg(short = 'i', long, conflicts_with_all = ["timeout", "step_timeout"])]
     pub interactive: bool,
 
     /// Run the provider session in non-interactive mode.
@@ -366,6 +366,26 @@ impl SharedComposeArgs {
             }
             None => Ok(None),
         }
+    }
+
+    /// The refusal of the first of `--timeout`, `--step-timeout`, and
+    /// `--stall-timeout` whose value the duration grammar rejects, in the
+    /// order `compose`, `inline-compose`, and `sequence` check them before
+    /// they start. The dry run reports it.
+    pub(crate) fn invalid_duration_flag(&self) -> Option<claudine::harness::HarnessError> {
+        let flag = |raw: Option<&str>, flag: &str, allow_zero: bool| {
+            let raw = raw?;
+            let path = std::path::Path::new(flag);
+            let parsed = if allow_zero {
+                claudine::harness::parse_timeout_allow_zero(raw, path)
+            } else {
+                claudine::harness::parse_timeout(raw, path)
+            };
+            parsed.err()
+        };
+        flag(self.timeout.as_deref(), "<--timeout>", false)
+            .or_else(|| flag(self.step_timeout.as_deref(), "<--step-timeout>", false))
+            .or_else(|| flag(self.stall_timeout.as_deref(), "<--stall-timeout>", true))
     }
 
     /// Resolve the session interactivity from CLI flags and frontmatter.

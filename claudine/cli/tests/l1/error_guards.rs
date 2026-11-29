@@ -1092,6 +1092,7 @@ mod corpus {
                     property: "prompt".to_string(),
                     message: "`::shell-block` is never closed with `::end-block`".to_string(),
                     command: None,
+                    cause: None,
                 }),
             ),
             (
@@ -1139,6 +1140,7 @@ mod corpus {
                     source_path: PathBuf::from("run.md"),
                     message: "agent must be a string".to_string(),
                     problems: Vec::new(),
+                    violations: Vec::new(),
                     failures: Vec::new(),
                 }),
             ),
@@ -1180,6 +1182,52 @@ mod corpus {
             (
                 "CompositionError::SequenceUndefined",
                 Box::new(CompositionError::sequence_undefined(std::path::Path::new("prompt.md"))),
+            ),
+            (
+                "CompositionError::SequenceSourceShape",
+                Box::new(CompositionError::SequenceSourceShape {
+                    actual_type: "number",
+                    list_only: false,
+                    site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("prompt.md"), "sequence")),
+                }),
+            ),
+            // The refusals of an interactive session.
+            (
+                "CompositionError::InlineInteractiveUnsupported",
+                Box::new(CompositionError::InlineInteractiveUnsupported {
+                    provider: "OpenCode".to_string(),
+                    source_kind: claudine::composition::SessionInteractivitySource::Frontmatter,
+                    origin: None,
+                }),
+            ),
+            (
+                "CompositionError::InteractiveTimeoutConflict",
+                Box::new(CompositionError::InteractiveTimeoutConflict {
+                    source_kind: claudine::composition::SessionInteractivitySource::InteractiveFlag,
+                    flag: "--step-timeout",
+                    interactive_origin: None,
+                    timeout_origin: None,
+                }),
+            ),
+            // A launch the resolved provider cannot make.
+            (
+                "CompositionError::ProviderTailMismatch",
+                Box::new(CompositionError::ProviderTailMismatch(claudine::composition::TailMismatch {
+                    provider: claudine::provider::Provider::Claude,
+                    command_path: Vec::new(),
+                    switch: "-c".to_string(),
+                    kind: claudine::composition::ownership::MismatchKind::ExtraValue,
+                    value: Some("x=y".to_string()),
+                    declared_setter: None,
+                })),
+            ),
+            (
+                "CompositionError::ModelRequired",
+                Box::new(CompositionError::ModelRequired {
+                    provider: "OpenCode".to_string(),
+                    env_vars: vec!["OPENCODE_MODEL".to_string()],
+                    provider_origin: None,
+                }),
             ),
             // The completion verdict's two halves.
             (

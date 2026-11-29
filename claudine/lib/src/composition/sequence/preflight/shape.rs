@@ -127,6 +127,16 @@ impl TaskIdentity {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The task's place under the sequence root as the document spells it:
+    /// a root step is the document's `sequence[i]` (`sequence[0].group.tasks[1]`).
+    #[must_use]
+    pub fn authored_trail(&self) -> String {
+        match self.0.strip_prefix("tasks[") {
+            Some(rest) => format!("sequence[{rest}"),
+            None => self.0.clone(),
+        }
+    }
 }
 
 impl std::fmt::Display for TaskIdentity {

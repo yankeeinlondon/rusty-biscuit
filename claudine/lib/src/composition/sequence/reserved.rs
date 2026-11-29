@@ -10,6 +10,12 @@
 //! See `claudine/features/2026-07-11-sequence-plus/spec.md` → *Reserved step
 //! keys* and *Execution Architecture* for the ratified contract.
 
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+use serde_json::Value;
+use simplified_schema::validation::{KEY_ADVICE_SCOPE_ANNOTATION, KeyAdviceScope};
+
 use super::model::ExecutableField;
 
 /// The six mutually-exclusive executable fields. Exactly one may appear on a
@@ -101,26 +107,57 @@ pub fn is_declaration_write(key: &str) -> bool {
     declaration_written_by(key).is_some()
 }
 
-/// The task-option keys that are meaningful for a given executable. A task
-/// declaring an option outside this set is a typed authoring error rather than
-/// a silently-ignored field (spec → *Task Resolution and Lifecycle Semantics*).
-///
-/// Lifecycle events, `loop`, and the declarations apply only to inline
-/// sequence containers (the task grammar refuses them beside a sequence
-/// reference, which shares this executable); every
-/// task may carry a `when` guard. External task
-/// references may carry a leg name; their target still supplies the executable
-/// and its options.
+/// Options meaningful for this executable, including options it can take
+/// when it owns an inline list. Admission checks the payload shape as well.
 pub fn allowed_task_options(field: ExecutableField) -> &'static [&'static str] {
-    match field {
-        ExecutableField::Prompt => &["name", "with", "operation", "flow", "when"],
-        ExecutableField::Shell => &["name", "timeout", "when"],
-        ExecutableField::SideEffect => &["name", "when"],
-        ExecutableField::Group => &["name", "when"],
-        ExecutableField::Task => &["name", "when"],
-        ExecutableField::Sequence => &[
-            "name", "when", "loop", "initialize", "start", "success", "failure", "blocked", "cancelled", "finalize",
-            "$schema", "$state", "template",
-        ],
+    static OPTIONS: LazyLock<HashMap<&'static str, Vec<&'static str>>> = LazyLock::new(|| {
+        let scope = task_advice_scope();
+        scope.cases.keys().map(|key| {
+            let options = std::iter::once("name").chain(scope.options(key, true)).collect();
+            (key.as_str(), options)
+        }).collect()
+    });
+    &OPTIONS[field.key()]
+}
+
+/// Options the selected executable can consume at this site.
+pub(super) fn allows_task_option(field: ExecutableField, payload: &Value, key: &str) -> bool {
+    key == "name" || task_advice_scope().options(field.key(), payload.is_array()).any(|name| name == key)
+}
+
+/// The same placement metadata the CLI and editor use for spelling advice.
+fn task_advice_scope() -> &'static KeyAdviceScope {
+    static SCOPE: LazyLock<KeyAdviceScope> = LazyLock::new(|| {
+        fn scope_node(node: &Value) -> Option<&Value> {
+            match node {
+                Value::Object(map) => map.get(KEY_ADVICE_SCOPE_ANNOTATION).or_else(|| map.values().find_map(scope_node)),
+                Value::Array(items) => items.iter().find_map(scope_node),
+                _ => None,
+            }
+        }
+
+        let node = scope_node(super::removed::sequence_payload()).expect("the shipped sequence task schema has an advice scope");
+        serde_json::from_value(node.clone()).expect("the shipped sequence task advice scope is valid")
+    });
+    &SCOPE
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advice_places_every_reserved_executable_and_option() {
+        let scope = task_advice_scope();
+        assert_eq!(scope.cases.keys().map(String::as_str).collect::<Vec<_>>(), EXECUTABLE_KEYS);
+        let mut named: Vec<_> = std::iter::once("name")
+            .chain(EXECUTABLE_KEYS.iter().flat_map(|selector| scope.options(selector, true)))
+            .collect();
+        named.sort_unstable();
+        named.dedup();
+        let mut reserved = TASK_OPTION_KEYS.to_vec();
+        reserved.sort_unstable();
+        assert_eq!(named, reserved);
     }
 }

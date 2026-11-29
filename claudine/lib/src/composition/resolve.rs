@@ -270,6 +270,27 @@ pub fn load_yaml_document(path: &Path) -> Result<Markdown, CompositionError> {
         path: path.to_path_buf(),
         source: MarkdownLoadCause::Yaml(e),
     })?;
+    yaml_as_frontmatter(path, &yaml)
+}
+
+/// Returns the parsed YAML of `path` and its frontmatter view, so callers
+/// locating diagnostics can reuse the authored YAML value.
+///
+/// ## Errors
+///
+/// As [`load_yaml_document`] when the text does not parse as a YAML mapping.
+pub fn load_yaml_document_from_text(
+    path: &Path, text: &str,
+) -> Result<(Markdown, biscuit_file::Yaml), CompositionError> {
+    let yaml = biscuit_file::Yaml::from_str(text).map_err(|e| CompositionError::MarkdownLoad {
+        path: path.to_path_buf(),
+        source: MarkdownLoadCause::Yaml(e),
+    })?;
+    let markdown = yaml_as_frontmatter(path, &yaml)?;
+    Ok((markdown, yaml))
+}
+
+fn yaml_as_frontmatter(path: &Path, yaml: &biscuit_file::Yaml) -> Result<Markdown, CompositionError> {
     let json_value = yaml.as_json().map_err(|e| CompositionError::MarkdownLoad {
         path: path.to_path_buf(),
         source: MarkdownLoadCause::Yaml(e),
@@ -449,7 +470,7 @@ pub fn reload_authored_source(
             source: MarkdownLoadCause::Read(e),
         })?;
     let markdown = if is_yaml_source(&source.resolved_path) {
-        load_yaml_document(&source.resolved_path)?
+        load_yaml_document_from_text(&source.resolved_path, &original_text)?.0
     } else {
         Markdown::try_from(source.resolved_path.as_path())
             .map_err(|e| map_load_error(&source.resolved_path, e))?

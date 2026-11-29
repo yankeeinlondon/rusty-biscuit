@@ -285,7 +285,8 @@ pub(crate) struct HintLayers<'a> {
 /// document's early-binding state (its frontmatter under the evaluated `with`
 /// and the caller's setters); it is called only for a value that reads
 /// nothing late, nothing circular, and no shell substitution. Its inner error
-/// is the value's evaluation failure, which the prediction records; its outer
+/// is the value's evaluation failure, which the prediction records; an inner
+/// `None` is a value the evaluation could not settle, decided at launch; its outer
 /// error is a resolution context that could not be built, which fails
 /// preflight.
 ///
@@ -361,13 +362,15 @@ fn reject_empty_agent_list(state: HintState) -> HintState {
 }
 
 /// What [`predict`] evaluates a document value with.
-pub(crate) type Evaluator<'a> = dyn FnMut(
-        &Value,
-        &Map<String, Value>,
-    ) -> Result<
-        Result<Value, crate::composition::lifecycle_context::LifecycleCause>,
-        crate::composition::CompositionError,
-    > + 'a;
+pub(crate) type Evaluator<'a> = dyn FnMut(&Value, &Map<String, Value>) -> EvaluatedHint + 'a;
+
+/// One [`Evaluator`] result: `Ok(Ok(Some(value)))` is the value,
+/// `Ok(Ok(None))` an evaluation that left something as written (a check's
+/// read of a file the run writes first), known only at launch.
+pub(crate) type EvaluatedHint = Result<
+    Result<Option<Value>, crate::composition::lifecycle_context::LifecycleCause>,
+    crate::composition::CompositionError,
+>;
 
 fn predict_key(
     key: &str,
@@ -448,7 +451,8 @@ fn predict_key(
         return Ok(HintState::Static { value: value.clone(), source });
     }
     Ok(match evaluate(value, states.early(layers))? {
-        Ok(value) => HintState::Static { value, source },
+        Ok(Some(value)) => HintState::Static { value, source },
+        Ok(None) => HintState::DecidedAtLaunch { source, reason: LaunchDecision::LateValue },
         Err(cause) => HintState::Failed { source, cause },
     })
 }

@@ -38,6 +38,7 @@ impl RuntimeFixture {
             sanitize(&mut value);
             self.documents.insert(path, Arc::new(ReferencedDocument {
                 text: Vec::new(), value, orders: Arc::new(loaded.orders),
+                markdown: None, yaml: None, json_lines: None,
                 checked: std::sync::Mutex::new(Vec::new()), catalog_index: std::sync::OnceLock::new(),
             }));
         }

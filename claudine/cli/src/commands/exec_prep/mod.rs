@@ -57,7 +57,7 @@ impl ModelStageError {
 ///    mode.
 ///
 /// `has_model_env` is whether the caller's env plan already carries a
-/// `MODEL` entry; env writes go through `env_sink` (the wrapper pushes
+/// nonempty `MODEL` value. Env writes go through `env_sink` (the wrapper pushes
 /// onto `env_overrides`, composition inserts into `env_plan.env`) and
 /// unsupported-model warnings through `warn_sink` (deferred vs. logged
 /// immediately). The returned [`ModelSource`] feeds the wrapper's preflight
@@ -81,7 +81,7 @@ pub(crate) fn resolve_model_and_validate(
     let info = provider_info(provider);
     let must_find_model = non_interactive && info.model_required_in_non_tty;
 
-    let source = match model {
+    let source = match model.filter(|model| !model.is_empty()) {
         Some(model) => Some(ModelSource::CliSwitch(model.to_string())),
         None if must_find_model => resolve_model_source(
             info.model_env_vars,
@@ -107,10 +107,7 @@ pub(crate) fn resolve_model_and_validate(
             }
         }
         None => {
-            let has_model_arg = child_args
-                .iter()
-                .any(|arg| arg == "--model" || arg == "-m" || arg.starts_with("--model="));
-            if must_find_model && !has_model_arg && !has_model_env {
+            if must_find_model && !has_model_env && !super::wrap::flags::has_forwarded_model(profile, child_args) {
                 return Err(ModelStageError::NoModel(no_model_error(provider)));
             }
         }

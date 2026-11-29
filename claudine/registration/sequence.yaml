@@ -16,8 +16,8 @@
 # `removed(…)` (refused whenever present, `null` included, with the
 # replacement as the hint); the task parser reads its replacements from here.
 # A sequence step's `task` is open: an undeclared key is authored step data,
-# read as `seq.<key>`, and it opts into near-miss advice (`promt` beside
-# `prompt`) except for `agent` and `model`, which have their own check. A group
+# read as `seq.<key>`, and it opts into near-miss advice for legal edits
+# (`wth` on a prompt step). `agent` and `model` have their own check. A group
 # leg (`leg`) is the same fields closed, as the task parser reads a leg.
 # `$schema`, `$state`, and `template` are an inline sequence's own
 # declarations; the task parser refuses them on any other task. A group object
@@ -36,6 +36,18 @@ types:
         - boolean
         - task
     task-fields:
+        $key-advice-scope:
+            cases:
+                prompt: [with, operation, flow, when]
+                shell: [timeout, when]
+                side_effect: [when]
+                group: [when]
+                task: [when]
+                sequence: [when]
+            inline-lists:
+                sequence: [loop, initialize, start, success, failure, blocked, cancelled, finalize, $schema, $state, template]
+            list-defaults:
+                sequence: template
         name: "string(not-empty) -> the step or leg name"
         when: "string(not-empty) -> the task's guard, a condition expression read at the task's turn; false skips the task"
         with: "object -> a prompt task's frontmatter values for the document it runs"
@@ -90,3 +102,6 @@ types:
         failure: "stack@./lifecycle-events.yaml -> actions run after the group fails"
         cancelled: "cancelled-stack@./lifecycle-events.yaml -> opt into cancellation; actions run when cancelled"
         finalize: "stack@./lifecycle-events.yaml -> actions run last, whatever the outcome"
+    group-catalog-file:
+        description: string -> the catalog's summary
+        groups: "group[](required) -> the catalog's groups, each selected by its `name`"

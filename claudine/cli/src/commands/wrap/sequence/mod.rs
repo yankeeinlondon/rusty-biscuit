@@ -131,6 +131,27 @@ fn approve_preflight_graph(
     Ok(result.approved_commands)
 }
 
+/// The environment overrides a root step composes the invocation document
+/// under, at Phase 1c's probe and at its turn: `target` (the step's planned
+/// target, if it has one) as `AGENT`/`MODEL`, and the `--yolo` flag. A dry
+/// run composes the same stages with them.
+pub(crate) fn root_step_env(
+    shared: &SharedComposeArgs,
+    target: Option<&claudine::composition::ResolvedExecutionTarget>,
+) -> std::collections::BTreeMap<String, String> {
+    jit::step_env_overrides(false, shared, target)
+}
+
+/// The environment overrides a task composes its document under at its
+/// turn: its root step's, with `AGENT`/`MODEL` naming `target` (neither
+/// when it has none). A dry run composes the task's turn with them.
+pub(crate) fn task_env(
+    shared: &SharedComposeArgs,
+    target: Option<&claudine::composition::ResolvedExecutionTarget>,
+) -> std::collections::BTreeMap<String, String> {
+    task_run::identity_env(jit::step_env_overrides(false, shared, None), target)
+}
+
 /// The request a sequence's approval discovery composes `reference`'s
 /// document with ([`composition::resolve_graph_shell_approvals`]): the
 /// graph's launch snapshot extended for the document, the lifecycle subtree
@@ -353,7 +374,10 @@ pub(crate) fn execute_sequence(
         let outcome = match outcome {
             Err(error) if !root.started => {
                 let values = preflight_values(root.collected_overrides.clone().flatten().or_else(|| user_set_overrides.clone()), &runtime);
-                Err(with_preflight_report(error, &crate::commands::document_check::RunState { root: source, invocation: &invocation, shared, values }))
+                Err(with_preflight_report(error, &crate::commands::document_check::RunState {
+                    authored_root: &root_sequence.authored, root_yaml: root_sequence.yaml.as_ref(),
+                    invocation: &invocation, shared, values,
+                }))
             }
             other => other,
         };
@@ -922,7 +946,8 @@ fn execute_sequence_inner(
     // settled by now, so nothing reported here waits on an answer.
     if first_preflight && !silent {
         let state = crate::commands::document_check::RunState {
-            root: source,
+            authored_root: &root_sequence.authored,
+            root_yaml: root_sequence.yaml.as_ref(),
             invocation: &prep_context.invocation,
             shared,
             values: preflight_values(validated.resolved_overrides.clone(), &root.runtime),

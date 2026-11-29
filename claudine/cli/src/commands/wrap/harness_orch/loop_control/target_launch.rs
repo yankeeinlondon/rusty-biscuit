@@ -644,7 +644,7 @@ fn resolve_launch_model(
     repo_root: Option<&Path>,
     hints: &claudine::composition::EffectiveSelectionHints,
 ) -> (Option<String>, ModelResolutionReason) {
-    if cli_model.is_none()
+    if cli_model.is_none_or(str::is_empty)
         && hints.model.is_none()
         && provider == intent.fallback_provider
         && let Some((model, reason)) = &intent.fallback_model

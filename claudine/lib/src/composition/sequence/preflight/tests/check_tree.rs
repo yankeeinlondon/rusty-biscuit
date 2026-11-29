@@ -65,6 +65,33 @@ fn check_files(files: &[(&str, &str)]) -> SequenceCheck {
     check(dir.path(), "seq.md")
 }
 
+#[test]
+fn an_unread_root_list_does_not_hide_loaded_owner_schema_evidence() {
+    let unread = "---\nkind: sequence\nmode: true\nsequence: null\n---\n";
+    let readable = "---\nkind: sequence\nmode: true\nsequence: []\n---\n";
+    let selected = "---\nkind: sequence\nmode: true\nsequence: null\nrows: []\n---\n";
+    let reference = "---\nsequence: ./owner.md\n---\n";
+    for (files, list, owner) in [
+        (vec![("seq.md", unread)], RootList::Unread, Some("seq.md")),
+        (vec![("seq.md", readable)], RootList::Read, Some("seq.md")),
+        (vec![("seq.md", reference), ("owner.md", unread)], RootList::Unread, Some("owner.md")),
+        (vec![("seq.md", reference), ("owner.md", readable)], RootList::Read, Some("owner.md")),
+        (vec![("seq.md", "---\nsequence: './owner.md -> rows'\n---\n"), ("owner.md", selected)], RootList::Read, None),
+    ] {
+        let check = check_files(&files);
+        assert_eq!(check.list, list, "{files:?}");
+        assert!(check.tasks.is_empty(), "{files:?}");
+        let owner_failures: Vec<_> = check.owner_failures.iter().map(|failure| {
+            assert!(matches!(&failure.failure.error, crate::composition::CompositionError::SchemaValidation {
+                problems, ..
+            } if problems.iter().any(|path| path == "/mode")), "{failure:?}");
+            assert!(failure.task.is_none(), "{failure:?}");
+            failure.document.file_name().unwrap().to_str().unwrap()
+        }).collect();
+        assert_eq!(owner_failures, owner.into_iter().collect::<Vec<_>>(), "{files:?}");
+    }
+}
+
 /// Every failure's message, task by task, then the root's.
 fn messages(check: &SequenceCheck) -> Vec<String> {
     check.tasks.iter().flat_map(|task| &task.failures)
@@ -196,17 +223,17 @@ fn each_task_records_the_files_its_reference_read() {
         ("cat.yaml", "kind: group-catalog\ngroups:\n  - name: first\n    tasks:\n      - name: f\n        prompt: ./ok.md\n  - name: second\n    tasks:\n      - name: s\n        prompt: ./ok.md\n"),
         ("seq.md", "---\nsequence:\n  - name: t\n    task: ./t.yaml\n  - name: q\n    sequence: ./child.yaml\n  - name: g\n    group: second@./cat.yaml\n---\n"),
     ]);
-    let loaded: Vec<(String, Vec<(String, String)>)> = check
+    let loaded: Vec<_> = check
         .tasks
         .iter()
         .map(|task| {
             let files = task.loaded.iter()
                 .map(|loaded| (loaded.path.file_name().unwrap().to_string_lossy().into_owned(), loaded.property.clone()))
-                .collect();
+                .collect::<Vec<_>>();
             (task.site.name.clone(), files)
         })
         .collect();
-    let file = |name: &str, property: &str| vec![(name.to_string(), property.to_string())];
+    let file = |name: &str, property: &str| vec![(name.to_string(), Some(property.to_string()))];
     assert_eq!(loaded, vec![
         ("t".to_string(), file("t.yaml", "")),
         ("q".to_string(), file("child.yaml", "")),
@@ -244,11 +271,15 @@ fn a_command_backed_root_list_is_left_unread() {
 /// is the real run's refusal.
 #[test]
 fn the_root_list_shape_decides_what_is_read() {
-    for (text, kind) in [("5", "number"), ("null", "null")] {
+    for (text, kind) in [("5", "number"), ("null", "null"), ("", "null"), ("true", "boolean"), ("{name: task}", "object")] {
         let check = check_files(&[("seq.md", &format!("---\nsequence: {text}\n---\n"))]);
         assert_eq!(check.list, RootList::Unread, "sequence: {text}");
         assert!(check.tasks.is_empty());
-        assert_eq!(root_codes(&check), ["composition.failed"]);
+        assert_eq!(root_codes(&check), ["composition.sequence_shape"]);
+        let error = &check.root_failures[0].error;
+        assert!(matches!(error, CompositionError::SequenceSourceShape { actual_type, .. } if *actual_type == kind));
+        assert_eq!(error.detail()["actual_type"], kind);
+        assert_eq!(error.sequence_site().and_then(|site| site.property.as_deref()), Some("sequence"));
         assert_message(&check, &format!("expected a list, a file reference, an expression, or a shell expansion, got {kind}"));
     }
     let empty = check_files(&[("seq.md", "---\nsequence: []\n---\n")]);
@@ -430,6 +461,65 @@ fn root_refusals_are_made_before_the_list_is_read() {
     let read = check_files(&[OK, ("seq.md", "---\nsequence:\n  - name: one\n    prompt: ./ok.md\n---\n{{ outputs }}\n")]);
     assert_eq!(root_codes(&read), ["composition.lifecycle_invalid"], "reported once: {:#?}", messages(&read));
     assert_rows(&read, &["tasks[0] one sequence[0] seq.md"]);
+}
+
+#[test]
+fn malformed_referenced_lists_keep_independent_authoring_refusals() {
+    let child = (
+        "child.yaml",
+        "kind: sequence\nsequence: null\nwhen: true\nstart: 5\n",
+    );
+    let directly_referenced = check_files(&[child, ("seq.md", "---\nsequence: ./child.yaml\n---\n")]);
+    assert_eq!(directly_referenced.list, RootList::Unread);
+    assert!(directly_referenced.tasks.is_empty());
+    let assert_failures = |failures: &[CheckFailure]| {
+        assert!(matches!(&failures[0].error, CompositionError::WhenMisplaced { property, .. } if property == "when"));
+        assert!(matches!(&failures[1].error, CompositionError::LifecycleStackInvalidShape { property, .. } if property == "start"));
+        assert!(matches!(&failures[2].error, CompositionError::SequenceSourceShape { actual_type: "null", list_only: true, site }
+            if site.property.as_deref() == Some("sequence") && site.file.as_ref().is_some_and(|file| file.ends_with("child.yaml"))));
+        assert_eq!(failures.len(), 3, "{failures:#?}");
+    };
+    assert_failures(&directly_referenced.root_failures);
+
+    let nested = check_files(&[OK, child, ("seq.md", &referencing("child.yaml"))]);
+    assert_eq!(nested.list, RootList::Read);
+    assert!(nested.root_failures.is_empty(), "{:#?}", messages(&nested));
+    assert_eq!(nested.tasks.len(), 2);
+    assert_failures(&nested.tasks[0].failures);
+    assert!(nested.tasks[1].failures.is_empty());
+}
+
+#[test]
+fn malformed_markdown_lists_keep_retired_reads_from_the_loaded_document() {
+    let root = ("seq.md", "---\nsequence: ./child.md\n---\n");
+    let body = ("child.md", "---\nkind: sequence\nsequence: null\n---\n{{ outputs }}\n");
+    let direct = check_files(&[root, body]);
+    assert_eq!(root_codes(&direct), ["composition.lifecycle_invalid", "composition.sequence_shape"]);
+    assert_message(&direct, "seq.outputs");
+
+    let invoking = referencing("child.md");
+    let nested = check_files(&[OK, body, ("seq.md", &invoking)]);
+    assert_rows(&nested, &[
+        "tasks[0] rs sequence[0] seq.md ! composition.lifecycle_invalid ! composition.sequence_shape",
+        "tasks[1] tail sequence[1] seq.md",
+    ]);
+    assert_message(&nested, "seq.outputs");
+
+    let legal = ("child.md", "---\nkind: sequence\nsequence: null\n---\n{{ seq.outputs }}\n");
+    let direct = check_files(&[root, legal]);
+    assert_eq!(root_codes(&direct), ["composition.sequence_shape"]);
+    let nested = check_files(&[OK, legal, ("seq.md", &invoking)]);
+    assert_rows(&nested, &[
+        "tasks[0] rs sequence[0] seq.md ! composition.sequence_shape",
+        "tasks[1] tail sequence[1] seq.md",
+    ]);
+
+    let frontmatter = ("child.md", "---\nkind: sequence\nsequence: null\ntitle: '{{ outputs }}'\n---\n");
+    let nested = check_files(&[OK, frontmatter, ("seq.md", &invoking)]);
+    assert_rows(&nested, &[
+        "tasks[0] rs sequence[0] seq.md ! composition.lifecycle_invalid ! composition.sequence_shape",
+        "tasks[1] tail sequence[1] seq.md",
+    ]);
 }
 
 /// A referenced prompt whose single-pass lifecycle literal nests a span is
@@ -860,4 +950,477 @@ fn referenced_data_documents_are_opened_once_for_each_occurrence_count() {
         assert!(check.root_failures.is_empty(), "{:?}", rows(&check));
         assert_eq!(opens, [1, 1, 1, 1, 1], "{occurrences} occurrence(s)");
     }
+}
+
+/// Whether the turn `task` (by name) reads in the walk of `root` holds
+/// `gen/facts.md` as created at launch.
+fn turn_creates_facts(root: &str, task: &str) -> bool {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "seq.md", root);
+    write(dir.path(), "ok.md", "Do it.\n");
+    let check = check(dir.path(), "seq.md");
+    assert!(check.root_failures.is_empty(), "{:?}", messages(&check));
+    assert!(check.tasks.iter().all(|task| task.failures.is_empty()), "{:?}", messages(&check));
+    let task = check.tasks.iter().find(|candidate| candidate.site.name == task).unwrap();
+    task.turn_writes.as_ref().is_some_and(|turn| turn.created_file(&dir.path().join("gen/facts.md")).is_some())
+}
+
+/// `events` (a container's event keys, at `indent`) ensuring `gen/facts.md`.
+fn facts_events(event: &str) -> String {
+    let stack = "[{ ensure_file: [gen/facts.md, Generated] }]";
+    if event == "loop" { format!("loop: {{ until: \"true\", max: 1, gate: {stack} }}") } else { format!("{event}: {stack}") }
+}
+
+/// A nested list or group `box` whose `event` writes `gen/facts.md`, with
+/// its child `inside` and the sibling `after` running `ok.md`.
+fn container_root(group: bool, event: &str) -> String {
+    let events = facts_events(event);
+    let children = "[{ name: inside, prompt: ok.md }]";
+    let task = if group { format!("group:\n      tasks: {children}\n      {events}") } else { format!("sequence: {children}\n    {events}") };
+    format!("---\nsequence:\n  - name: box\n    {task}\n  - name: after\n    prompt: ok.md\n---\n")
+}
+
+/// R6-F1.2–.4: every event of a container reaches the task after it; only
+/// its entry events reach its child.
+macro_rules! container_event_turns {
+    ($($name:ident: $group:expr, $event:expr, inside: $inside:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            let root = container_root($group, $event);
+            assert!(turn_creates_facts(&root, "after"), "the sibling after the container reads its `{}`", $event);
+            assert_eq!(turn_creates_facts(&root, "inside"), $inside, "the child's turn and the container's `{}`", $event);
+        }
+    )*};
+}
+
+container_event_turns! {
+    a_nested_lists_initialize_reaches_its_child_and_its_sibling: false, "initialize", inside: true;
+    a_nested_lists_start_reaches_its_child_and_its_sibling: false, "start", inside: true;
+    a_nested_lists_success_reaches_only_its_sibling: false, "success", inside: false;
+    a_nested_lists_blocked_reaches_only_its_sibling: false, "blocked", inside: false;
+    a_nested_lists_failure_reaches_only_its_sibling: false, "failure", inside: false;
+    a_nested_lists_cancelled_reaches_only_its_sibling: false, "cancelled", inside: false;
+    a_nested_lists_finalize_reaches_only_its_sibling: false, "finalize", inside: false;
+    a_nested_lists_loop_gate_reaches_only_its_sibling: false, "loop", inside: false;
+    a_groups_initialize_reaches_its_leg_and_its_sibling: true, "initialize", inside: true;
+    a_groups_start_reaches_its_leg_and_its_sibling: true, "start", inside: true;
+    a_groups_success_reaches_only_its_sibling: true, "success", inside: false;
+    a_groups_blocked_reaches_only_its_sibling: true, "blocked", inside: false;
+    a_groups_failure_reaches_only_its_sibling: true, "failure", inside: false;
+    a_groups_cancelled_reaches_only_its_sibling: true, "cancelled", inside: false;
+    a_groups_finalize_reaches_only_its_sibling: true, "finalize", inside: false;
+    a_groups_loop_gate_reaches_only_its_sibling: true, "loop", inside: false;
+}
+
+/// R6-F1.1: the root's `start` reaches every task's turn; its
+/// `initialize` is the invocation's observation, not the walk's; its
+/// completion events and loop gate fire after its tasks.
+macro_rules! root_event_turns {
+    ($($name:ident: $event:expr, $reaches:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            let root = format!("---\n{}\nsequence:\n  - name: first\n    prompt: ok.md\n---\n", facts_events($event));
+            assert_eq!(turn_creates_facts(&root, "first"), $reaches);
+        }
+    )*};
+}
+
+root_event_turns! {
+    a_root_start_reaches_the_first_tasks_turn: "start", true;
+    a_root_initialize_is_left_to_the_invocations_observation: "initialize", false;
+    a_root_success_does_not_reach_a_task: "success", false;
+    a_root_finalize_does_not_reach_a_task: "finalize", false;
+    a_root_loop_gate_does_not_reach_a_task: "loop", false;
+}
+
+/// What writes `gen/facts.md` before the readers: an earlier task, or the
+/// root's `initialize` (declared on the session, as the CLI declares it).
+#[derive(Clone, Copy, PartialEq)]
+enum FactsWriter {
+    Task,
+    RootInitialize,
+}
+
+const FACTS_EXISTS: &str = "{{ file_exists('gen/facts.md') }}";
+
+/// The walk of a root whose tasks (`tasks`, YAML list items at the list's
+/// indentation) follow `writer`'s write of `gen/facts.md`.
+fn check_after_facts_write(writer: FactsWriter, tasks: &str) -> SequenceCheck {
+    check_after_facts_write_with(writer, tasks, &[])
+}
+
+/// [`check_after_facts_write`] with `files` beside the root.
+fn check_after_facts_write_with(writer: FactsWriter, tasks: &str, files: &[(&str, &str)]) -> SequenceCheck {
+    let dir = TempDir::new().unwrap();
+    for (name, text) in files {
+        write(dir.path(), name, text);
+    }
+    let writer_task = if writer == FactsWriter::Task {
+        "  - name: writer\n    side_effect:\n      ensure_file: [gen/facts.md, Generated]\n"
+    } else {
+        ""
+    };
+    write(dir.path(), "seq.md", &format!("---\nsequence:\n{writer_task}{tasks}---\n"));
+    write(dir.path(), "ok.md", "Do it.\n");
+    let path = dir.path().join("seq.md");
+    let source = crate::composition::resolve_fixture_source(&path.display().to_string()).unwrap();
+    let invocation = InvocationContext::capture_at(&crate::test_support::snapshot(), dir.path()).unwrap();
+    let source_context = invocation.derive_composition_source(&source).unwrap();
+    let compose_context = invocation.capture_launch_context(&ContextRequirements::for_document(&source.markdown));
+    let session = darkmatter::markdown::compose::passive::PassiveSession::new();
+    if writer == FactsWriter::RootInitialize {
+        session.declare_initializer_write(
+            &dir.path().join("gen/facts.md"),
+            darkmatter::markdown::compose::passive::InitializerChange::CreatesIfAbsent,
+            darkmatter::markdown::compose::passive::DeferralReason::CreatedAtLaunch { path: "gen/facts.md".into() },
+        );
+    }
+    let check = check_sequence_tree(SequenceCheckRequest {
+        source: &source,
+        compose_context,
+        invocation: &invocation,
+        source_context: &source_context,
+        caller_layers: None,
+        launch_dir: Some(dir.path()),
+        session: Some(&session),
+    });
+    assert!(check.root_failures.is_empty(), "{:?}", messages(&check));
+    check
+}
+
+/// A reader task `name` running `ok.md` with `with` (a YAML flow mapping).
+fn reader(name: &str, with: &str) -> String {
+    format!("  - name: {name}\n    prompt: ok.md\n    with: {with}\n")
+}
+
+/// A reader's name, its late `with:` keys, and the keys its approval
+/// reference (what document discovery reads) holds as late.
+type LateBinding = (String, Vec<String>, Vec<String>);
+
+/// Each reader's [`LateBinding`], in task order.
+fn late_bindings(check: &SequenceCheck) -> Vec<LateBinding> {
+    check
+        .tasks
+        .iter()
+        .filter(|task| task.site.name != "writer")
+        .map(|task| {
+            let reference = task.reference.as_ref().map(|reference| reference.deferred_with.clone()).unwrap_or_default();
+            (task.site.name.clone(), task.with_late.clone(), reference)
+        })
+        .collect()
+}
+
+fn names(keys: &[&str]) -> Vec<String> {
+    keys.iter().map(|key| (*key).to_string()).collect()
+}
+
+/// R6-F2.1/.2/.4/.6: every evaluation of a `with:` value that reads a file
+/// the run writes first is late by its own record, however often the same
+/// text was evaluated before. A root `initialize` write is known before
+/// approval, so the approval reference holds the value as late too; an
+/// earlier task's write only at the task's turn, so approval keeps its own
+/// observation (the file absent).
+macro_rules! repeated_binding_cases {
+    ($($name:ident: $writer:expr, $tasks:expr, late: [$(($task:literal, [$($late:literal),*], [$($approval:literal),*])),* $(,)?];)*) => {$(
+        #[test]
+        fn $name() {
+            let check = check_after_facts_write($writer, &$tasks);
+            let expected: Vec<LateBinding> =
+                vec![$(($task.to_string(), names(&[$($late),*]), names(&[$($approval),*]))),*];
+            assert_eq!(late_bindings(&check), expected);
+        }
+    )*};
+}
+
+repeated_binding_cases! {
+    two_tasks_binding_one_expression_after_a_task_write_are_both_late_at_their_turn: FactsWriter::Task,
+        format!("{}{}", reader("first", &format!("{{ ready: \"{FACTS_EXISTS}\" }}")), reader("second", &format!("{{ ready: \"{FACTS_EXISTS}\" }}"))),
+        late: [("first", ["ready"], []), ("second", ["ready"], [])];
+    a_renamed_receiving_field_is_late_too: FactsWriter::Task,
+        format!("{}{}", reader("first", &format!("{{ ready: \"{FACTS_EXISTS}\" }}")), reader("second", &format!("{{ done: \"{FACTS_EXISTS}\" }}"))),
+        late: [("first", ["ready"], []), ("second", ["done"], [])];
+    a_second_binding_in_parentheses_is_late_too: FactsWriter::Task,
+        format!("{}{}", reader("first", &format!("{{ ready: \"{FACTS_EXISTS}\" }}")), reader("second", "{ ready: \"{{ (file_exists('gen/facts.md')) }}\" }")),
+        late: [("first", ["ready"], []), ("second", ["ready"], [])];
+    a_second_binding_of_an_unrelated_path_stays_evaluated: FactsWriter::Task,
+        format!("{}{}", reader("first", &format!("{{ ready: \"{FACTS_EXISTS}\" }}")), reader("second", "{ ready: \"{{ file_exists('gen/other.md') }}\" }")),
+        late: [("first", ["ready"], []), ("second", [], [])];
+    two_bindings_in_one_task_after_a_task_write_are_both_late: FactsWriter::Task,
+        reader("both", &format!("{{ other: \"{FACTS_EXISTS}\", ready: \"{FACTS_EXISTS}\" }}")),
+        late: [("both", ["other", "ready"], [])];
+    two_tasks_binding_one_expression_after_a_root_initialize_write_are_both_late: FactsWriter::RootInitialize,
+        format!("{}{}", reader("first", &format!("{{ ready: \"{FACTS_EXISTS}\" }}")), reader("second", &format!("{{ ready: \"{FACTS_EXISTS}\" }}"))),
+        late: [("first", ["ready"], ["ready"]), ("second", ["ready"], ["ready"])];
+    two_bindings_in_one_task_after_a_root_initialize_write_are_both_late: FactsWriter::RootInitialize,
+        reader("both", &format!("{{ other: \"{FACTS_EXISTS}\", ready: \"{FACTS_EXISTS}\" }}")),
+        late: [("both", ["other", "ready"], ["other", "ready"])];
+    a_root_initialize_write_of_an_unrelated_path_leaves_the_bindings_evaluated: FactsWriter::RootInitialize,
+        format!("{}{}", reader("first", "{ ready: \"{{ file_exists('gen/other.md') }}\" }"), reader("second", "{ ready: \"{{ file_exists('gen/other.md') }}\" }")),
+        late: [("first", [], []), ("second", [], [])];
+}
+
+/// Each task's predicted `agent`, as `static <value>` or `launch`.
+fn predicted_agents(check: &SequenceCheck) -> Vec<String> {
+    check
+        .tasks
+        .iter()
+        .filter(|task| task.site.name != "writer")
+        .map(|task| match task.provider.as_ref().map(|prediction| &prediction.agent) {
+            Some(super::providers::HintState::Static { value, .. }) => format!("static {value}"),
+            Some(super::providers::HintState::DecidedAtLaunch { .. }) => "launch".to_string(),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+const GOOSE_IF_FACTS: &str = "{{ file_exists('gen/facts.md') ? 'goose' : 'nope' }}";
+
+/// R6-F2.5: an `agent` that reads a file the root's `initialize` writes is
+/// decided at launch at every occurrence, as a `with:` value or a prompt
+/// document's own; one an earlier task writes keeps its pre-flight value,
+/// which the real run's selection judges before any task runs.
+macro_rules! repeated_agent_cases {
+    ($($name:ident: $writer:expr, $files:expr, $tasks:expr, [$($agent:literal),*];)*) => {$(
+        #[test]
+        fn $name() {
+            let check = check_after_facts_write_with($writer, &$tasks, $files);
+            assert_eq!(predicted_agents(&check), [$($agent),*]);
+        }
+    )*};
+}
+
+const AGENT_DOCUMENT: &[(&str, &str)] = &[("agent.md", "---\nagent: \"{{ file_exists('gen/facts.md') ? 'goose' : 'nope' }}\"\n---\nDo it.\n")];
+const DOCUMENT_TASKS: &str = "  - name: first\n    prompt: agent.md\n  - name: second\n    prompt: agent.md\n";
+
+fn with_agent() -> String {
+    format!("{}{}", reader("first", &format!("{{ agent: \"{GOOSE_IF_FACTS}\" }}")), reader("second", &format!("{{ agent: \"{GOOSE_IF_FACTS}\" }}")))
+}
+
+repeated_agent_cases! {
+    a_with_agent_reading_a_root_initialize_write_is_decided_at_launch_at_every_occurrence:
+        FactsWriter::RootInitialize, &[], with_agent(), ["launch", "launch"];
+    a_document_agent_reading_a_root_initialize_write_is_decided_at_launch_at_every_occurrence:
+        FactsWriter::RootInitialize, AGENT_DOCUMENT, DOCUMENT_TASKS, ["launch", "launch"];
+    a_with_agent_reading_a_task_write_keeps_its_preflight_value:
+        FactsWriter::Task, &[], with_agent(), ["static \"nope\"", "static \"nope\""];
+    a_document_agent_reading_a_task_write_keeps_its_preflight_value:
+        FactsWriter::Task, AGENT_DOCUMENT, DOCUMENT_TASKS, ["static \"nope\"", "static \"nope\""];
+}
+
+/// Whether the turn `task` (by name) reads in the walk of `root`, beside
+/// `files`, holds `gen/facts.md` as changed at launch: created if absent,
+/// or rewritten if it exists ([`PassiveSession::initializer_changes`]).
+///
+/// [`PassiveSession::initializer_changes`]: darkmatter::markdown::compose::passive::PassiveSession::initializer_changes
+fn turn_changes_facts(root: &str, files: &[(&str, &str)], task: &str) -> bool {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join("gen")).unwrap();
+    write(dir.path(), "seq.md", root);
+    write(dir.path(), "ok.md", "Do it.\n");
+    for (name, text) in files {
+        write(dir.path(), name, text);
+    }
+    let check = check(dir.path(), "seq.md");
+    assert!(check.root_failures.is_empty(), "{:?}", messages(&check));
+    assert!(check.tasks.iter().all(|task| task.failures.is_empty()), "{:?}", messages(&check));
+    let task = check.tasks.iter().find(|candidate| candidate.site.name == task).unwrap();
+    task.turn_writes.as_ref().is_some_and(|turn| turn.initializer_changes(&dir.path().join("gen/facts.md")).is_some())
+}
+
+/// Each verb that writes a file, with the existing `gen/facts.md` it needs
+/// (a frontmatter verb refuses an absent file).
+const WRITING_VERBS: &[(&str, Option<&str>)] = &[
+    ("ensure_file: [gen/facts.md, Generated]", None),
+    ("append_line: [gen/facts.md, Generated]", None),
+    ("append_jsonl: [gen/facts.md, \"{{ {row: 1} }}\"]", None),
+    ("set_frontmatter: [gen/facts.md, ready, true]", Some("---\nready: false\n---\n")),
+    ("merge_frontmatter: [gen/facts.md, \"{{ {ready: true} }}\"]", Some("---\nready: false\n---\n")),
+    ("delete_frontmatter: [gen/facts.md, ready]", Some("---\nready: false\n---\n")),
+];
+
+/// R6-F1 sweep: every writing verb in a container's entry event reaches
+/// its child, and in its completion event the sibling after it only.
+#[test]
+fn every_writing_verb_in_a_container_event_reaches_its_boundary() {
+    for (verb, existing) in WRITING_VERBS {
+        let files: Vec<(&str, &str)> = existing.iter().map(|text| ("gen/facts.md", *text)).collect();
+        for group in [false, true] {
+            let children = "[{ name: inside, prompt: ok.md }]";
+            for (event, inside) in [("start", true), ("success", false)] {
+                let events = format!("{event}: [{{ {verb} }}]");
+                let task = if group { format!("group:\n      tasks: {children}\n      {events}") } else { format!("sequence: {children}\n    {events}") };
+                let root = format!("---\nsequence:\n  - name: box\n    {task}\n  - name: after\n    prompt: ok.md\n---\n");
+                assert!(turn_changes_facts(&root, &files, "after"), "`{verb}` in `{event}` (group: {group}) reaches the sibling");
+                assert_eq!(turn_changes_facts(&root, &files, "inside"), inside, "`{verb}` in `{event}` (group: {group}) and the child");
+            }
+        }
+    }
+}
+
+/// R6-F1 sweep: a whole referenced Markdown sequence document's own events
+/// are its container's: `start` reaches its child, `success` only the
+/// sibling after it.
+#[test]
+fn a_referenced_markdown_sequences_events_reach_their_boundaries() {
+    let root = "---\nsequence:\n  - name: box\n    sequence: child.md\n  - name: after\n    prompt: ok.md\n---\n";
+    for (event, inside) in [("initialize", true), ("start", true), ("success", false), ("finalize", false)] {
+        let child = format!(
+            "---\n{event}: [{{ ensure_file: [gen/facts.md, Generated] }}]\nsequence:\n  - name: inside\n    prompt: ok.md\n---\n"
+        );
+        let files = [("child.md", child.as_str())];
+        assert!(turn_changes_facts(root, &files, "after"), "the referenced document's `{event}` reaches the sibling");
+        assert_eq!(turn_changes_facts(root, &files, "inside"), inside, "the referenced document's `{event}` and its child");
+    }
+}
+
+/// R6-F1 sweep: an outer container's entry events reach the children of a
+/// container nested in it.
+#[test]
+fn an_outer_containers_entry_events_reach_a_nested_containers_child() {
+    let start = "start: [{ ensure_file: [gen/facts.md, Generated] }]";
+    let inner = "[{ name: inner, sequence: [{ name: deep, prompt: ok.md }] }]";
+    for outer in [format!("group:\n      tasks: {inner}\n      {start}"), format!("sequence: {inner}\n    {start}")] {
+        let root = format!("---\nsequence:\n  - name: outer\n    {outer}\n---\n");
+        assert!(turn_changes_facts(&root, &[], "deep"), "`{outer}`'s `start` reaches a nested child");
+    }
+}
+
+/// A group's legs are walked in declaration order and each leg reads the
+/// legs before it: a leg's write may or may not have landed when its
+/// sibling reads, so the later reader is left to the run rather than judged
+/// on the file as it was. An earlier leg never reads a later one's.
+#[test]
+fn a_group_leg_reads_the_writes_of_the_legs_before_it() {
+    let root = "---\nsequence:\n  - name: box\n    group:\n      tasks:\n        - { name: first, prompt: ok.md }\n        - { name: writer, side_effect: { ensure_file: [gen/facts.md, Generated] } }\n        - { name: last, prompt: ok.md }\n---\n";
+    assert!(!turn_changes_facts(root, &[], "first"));
+    assert!(turn_changes_facts(root, &[], "last"));
+}
+
+#[test]
+fn nested_body_preview_mode_requires_an_admitted_registration() {
+    use crate::composition::CompositionMode;
+
+    let child = ("child.md", "---\nprompt: 'Rewrite the body'\nrows: [{name: body}]\n---\nBody.\n");
+    for (start, expected_mode, expected_refusal) in [
+        ("'echo {{ err.msg }}'", CompositionMode::ChainedDocument, true),
+        ("'echo start'", CompositionMode::InlineFrontmatterPrompt, false),
+    ] {
+        let seq = format!("---
+sequence:
+  - {{name: reader, sequence: './child.md -> rows'}}
+  - name: registering
+    group:
+      start: [{{shell: {start}}}]
+      tasks: [{{name: writer, prompt: ./child.md}}]
+---
+");
+        let checked = check_files(&[("seq.md", &seq), child]);
+        let body = checked.tasks.iter().find(|task| task.site.name == "body").unwrap();
+        assert_eq!(body.prompt_mode, Some(expected_mode), "{:#?}", checked.tasks);
+        let container = checked.tasks.iter().find(|task| task.site.name == "registering").unwrap();
+        assert_eq!(!container.failures.is_empty(), expected_refusal, "{:#?}", container.failures);
+        let writer = checked.tasks.iter().find(|task| task.site.name == "writer").unwrap();
+        assert!(writer.prompt.as_ref().is_some_and(|path| path.ends_with("child.md")));
+    }
+}
+
+#[test]
+fn cached_prompt_does_not_admit_an_occurrence_in_its_own_ancestry() {
+    let seq = "---
+sequence:
+  - {name: register, prompt: ./child.md}
+  - {name: selected, sequence: './child.md -> rows'}
+---
+";
+    let child = "---
+prompt: Rewrite
+rows:
+  - {name: recursive, prompt: ./child.md}
+  - {name: independent, prompt: ./ok.md}
+---
+Before.
+";
+    let check = check_files(&[("seq.md", seq), ("child.md", child), OK]);
+    let [registered, _, recursive, independent] = check.tasks.as_slice() else {
+        panic!("unexpected task walk: {:#?}", check.tasks);
+    };
+    assert!(registered.prompt.as_ref().is_some_and(|path| path.ends_with("child.md")));
+    assert!(registered.failures.is_empty());
+    assert!(recursive.prompt.is_none());
+    assert!(matches!(recursive.failures.as_slice(), [failure]
+        if matches!(failure.error, CompositionError::SequenceReferenceCycle { .. })));
+    assert!(independent.prompt.as_ref().is_some_and(|path| path.ends_with("ok.md")));
+    assert!(independent.failures.is_empty());
+}
+
+#[test]
+fn a_refused_row_does_not_promote_later_event_preparation_to_first() {
+    let seq = "---
+sequence:
+  - name: enclosing
+    $state: {needed: 'string(required)'}
+    sequence:
+      - {name: failed}
+      - name: registering
+        needed: yes
+        group:
+          start: [{shell: '{{ \"echo\" }} hello'}]
+          tasks: [{name: writer, prompt: ./child.md}]
+  - {name: reader, sequence: './child.md -> rows'}
+---
+";
+    let child = ("child.md", "---\nprompt: Rewrite\nrows: [{name: body}]\n---\nBefore.\n");
+    let first = seq.replace("      - {name: failed}\n", "");
+    for (seq, mode) in [
+        (seq, crate::composition::CompositionMode::ChainedDocument),
+        (first.as_str(), crate::composition::CompositionMode::InlineFrontmatterPrompt),
+    ] {
+        let checked = check_files(&[("seq.md", seq), child]);
+        let registering = checked.tasks.iter().find(|task| task.site.name == "registering").unwrap();
+        match mode {
+            crate::composition::CompositionMode::ChainedDocument => {
+                assert!(matches!(registering.failures.as_slice(), [failure]
+                    if matches!(failure.error, CompositionError::SequenceShellResolution { .. })), "{:#?}", checked.tasks);
+            }
+            crate::composition::CompositionMode::InlineFrontmatterPrompt => {
+                assert!(registering.failures.is_empty(), "{:#?}", registering.failures);
+            }
+        }
+        let body = checked.tasks.iter().find(|task| task.site.name == "body").unwrap();
+        assert_eq!(body.prompt_mode, Some(mode));
+    }
+}
+
+#[test]
+fn a_refused_root_row_preserves_the_following_groups_authored_position() {
+    let seq = "---
+sequence:
+  - null
+  - name: registering
+    group:
+      start: [{shell: '{{ \"echo\" }} hello'}]
+      tasks: [{name: writer, prompt: ./child.md}]
+  - {name: reader, sequence: './child.md -> rows'}
+---
+";
+    let child = ("child.md", "---\nprompt: Rewrite\nrows: [{name: body}]\n---\nBefore.\n");
+    let checked = check_files(&[("seq.md", seq), child]);
+    let registering = checked.tasks.iter().find(|task| task.site.name == "registering").unwrap();
+    assert!(matches!(registering.failures.as_slice(), [failure]
+        if matches!(failure.error, CompositionError::SequenceShellResolution { .. })), "{:#?}", checked.tasks);
+    let body = checked.tasks.iter().find(|task| task.site.name == "body").unwrap();
+    assert_eq!(body.prompt_mode, Some(crate::composition::CompositionMode::ChainedDocument));
+}
+
+#[test]
+fn successful_root_reference_records_the_observed_rows() {
+    let authored = "{kind: 'sequence', sequence: [{name: 'step', prompt: './ok.md', wth: {},}],}\n";
+    let check = check_files(&[OK, ("seq.md", "---\nsequence: ./steps.json5\n---\n"), ("steps.json5", authored)]);
+    let [file] = check.files.as_slice() else { panic!("unexpected file observations: {:?}", check.files) };
+    assert_eq!(file.file_name().unwrap(), "steps.json5");
+    let observed = check.document(file).expect("the successful root reference retains its parse");
+    assert_eq!(observed.text, authored);
+    assert_eq!(observed.value["sequence"][0]["wth"], serde_json::json!({}));
+    assert_eq!(check.tasks.len(), 1);
+    assert_eq!(check.tasks[0].site.authored(), (file.as_path(), "sequence[0]"));
 }

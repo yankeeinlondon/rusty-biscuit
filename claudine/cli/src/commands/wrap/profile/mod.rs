@@ -583,14 +583,6 @@ pub(crate) trait WrapperProfile: Send + Sync {
         None
     }
 
-    /// Whether Claudine can recover a final assistant body after an
-    /// interactive session ends for inline composition closure.
-    ///
-    /// Default: reads the central catalog.
-    fn supports_interactive_inline_closure(&self) -> bool {
-        provider_info(self.provider()).supports_interactive_inline_closure
-    }
-
     // -- Prompt argv conventions --------------------------------------------
 
     /// Describe how this provider represents a prompt on argv.

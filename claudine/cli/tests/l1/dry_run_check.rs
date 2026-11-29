@@ -347,7 +347,7 @@ fn removed_unknown_and_near_miss_keys_are_findings_with_their_hints() {
     fs::write(fixture.cwd().join("ask.md"), "ask\n").unwrap();
     fs::write(
         fixture.cwd().join("seq.md"),
-        "---\nfail_fast: null\nsequence:\n  - name: ask\n    promt: ./other.md\n    prompt: ./ask.md\n    agent: claude\n  - name: checks\n    group:\n      fail_fast: false\n      execution: parallel\n      max_paralel: 2\n      tasks:\n        - name: lint\n          shell: just lint\n          teardown: ./clean.md\n---\n",
+        "---\nfail_fast: null\nsequence:\n  - name: ask\n    promt: ./other.md\n    prompt: ./ask.md\n    wth: {}\n    agent: claude\n  - name: checks\n    group:\n      fail_fast: false\n      execution: parallel\n      max_paralel: 2\n      tasks:\n        - name: lint\n          shell: just lint\n          teardown: ./clean.md\n---\n",
     )
     .unwrap();
     let run = run(&fixture, &["sequence", "seq.md", "--dry-run"]);
@@ -359,13 +359,14 @@ fn removed_unknown_and_near_miss_keys_are_findings_with_their_hints() {
         "omit execution; use a nested sequence for ordered work",
         "use a group's `finalize:`; wrap a single task in a group of one",
         "did you mean `max_parallel`?",
-        "key `promt` is not a declared field, so it is kept as data",
-        "did you mean `prompt`?",
+        "key `wth` is not a declared field, so it is kept as data",
+        "did you mean `with`?",
     ] {
         assert!(stderr.contains(expected), "{expected:?} in stderr:\n{}", run.stderr);
     }
     assert_eq!(stderr.matches("key `fail_fast` has been removed").count(), 1, "stderr:\n{}", run.stderr);
     assert!(!stderr.contains("key `agent`"), "`agent` has its own finding: {}", run.stderr);
+    assert!(!stderr.contains("key `promt`"), "the prompt slot is occupied: {}", run.stderr);
 }
 
 /// A formal YAML sequence file is judged by its kind's definition.
@@ -596,6 +597,28 @@ fn a_setter_naming_a_declaration_is_a_finding() {
     assert!(prose(&run.stderr).contains("template"), "stderr:\n{}", run.stderr);
 }
 
+/// Arguments the check cannot read leave every document check `not checked`
+/// rather than skipping them silently.
+#[test]
+fn unreadable_arguments_leave_the_document_not_checked() {
+    let fixture = CliProcessFixture::named("dry-run-unreadable-arguments");
+    fs::write(fixture.cwd().join("seq.yaml"), "sequence:\n  - name: run\n    shell: just test\n").unwrap();
+    let run = run(&fixture, &["sequence", "seq.yaml", "--dry-run", "--json", "--set", "[1]"]);
+    assert_eq!(run.status.code(), Some(2), "stderr:\n{}", run.stderr);
+    let envelope: Value = serde_json::from_str(&run.stdout).unwrap();
+    let rows = envelope["diagnostics"].as_array().unwrap();
+    let codes: Vec<&str> = rows.iter().map(|row| row["code"].as_str().unwrap()).collect();
+    assert_eq!(codes, ["composition.invalid_arguments", "dm.check.not_checked"], "{envelope:#}");
+    assert!(rows[1]["message"].as_str().unwrap().contains("document"), "{envelope:#}");
+
+    let control = self::run(&fixture, &["sequence", "seq.yaml", "--dry-run", "--json", "--set", "{\"x\": 1}"]);
+    let envelope: Value = serde_json::from_str(&control.stdout).unwrap();
+    assert!(
+        envelope["diagnostics"].as_array().unwrap().iter().all(|row| row["code"] != "composition.invalid_arguments"),
+        "{envelope:#}"
+    );
+}
+
 /// Every file under `dir`, relative to it, sorted.
 fn files_under(dir: &Path) -> Vec<String> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
@@ -812,6 +835,10 @@ mod codes {
         provider_unknown,
         provider_not_installed,
         model_required,
+        provider_tail_mismatch,
+        shell_approval,
+        inline_interactive_unsupported,
+        interactive_timeout_conflict,
         invalid_arguments,
         missing_properties,
         file_choice_pending,
@@ -1355,9 +1382,7 @@ fn an_unknown_task_field_offers_its_near_miss() {
     assert_eq!(rows[0].2.as_deref(), Some("did you mean `when`?"));
 }
 
-/// The control of [`an_unknown_task_field_offers_its_near_miss`]: a key near
-/// nothing is still one row, whose hint is to remove the key or use one of
-/// the task's declared keys.
+/// A key with no close candidate still produces one row with a removal hint.
 #[test]
 fn an_unknown_task_field_near_nothing_is_one_row() {
     let seq = "---\nagent: goose\nsequence:\n  - name: t\n    task: ./t.yaml\n---\n";
@@ -1370,11 +1395,7 @@ fn an_unknown_task_field_near_nothing_is_one_row() {
     assert_eq!(rows.len(), 1, "{envelope:#}");
     assert_eq!(rows[0].0, "dm.schema.unknown_key", "{envelope:#}");
     assert!(rows[0].1.contains("'zzzzzz' was unexpected"), "{envelope:#}");
-    assert_eq!(
-        rows[0].2.as_deref(),
-        Some("remove `zzzzzz`, or use one of `name`, `when`, `with`, `prompt`, `shell`, `side_effect`, `task`, `sequence`, …"),
-        "{envelope:#}"
-    );
+    assert_eq!(rows[0].2.as_deref(), Some("remove `zzzzzz`"), "{envelope:#}");
 }
 
 /// `agent: []` in a prompt document: one row, the provider selection's.
@@ -1412,7 +1433,9 @@ fn an_empty_agent_list_from_with_is_reported_once() {
     assert!(prose(&inline_run.stderr).contains("found 1 error"), "{}", inline_run.stderr);
 }
 
-/// Control: a second schema problem in the same file keeps its schema row.
+/// Control: a second schema problem in the same file keeps its schema row,
+/// the task barrier's verdict, which refuses the literal `yolo` before the
+/// hint is read.
 #[test]
 fn another_schema_problem_beside_an_empty_agent_list_keeps_its_row() {
     let control = sequence_fixture(
@@ -1422,6 +1445,6 @@ fn another_schema_problem_beside_an_empty_agent_list_keeps_its_row() {
     let control_run = run(&control, &["sequence", "seq.md", "--dry-run"]);
     let stderr = prose(&control_run.stderr);
     assert!(stderr.contains("an `agent` list needs at least one entry"), "{}", control_run.stderr);
-    assert!(stderr.contains("`yolo` must be a boolean"), "{}", control_run.stderr);
+    assert!(stderr.contains("/yolo: \"maybe\" is not of type \"boolean\""), "{}", control_run.stderr);
     assert!(stderr.contains("found 2 errors"), "{}", control_run.stderr);
 }

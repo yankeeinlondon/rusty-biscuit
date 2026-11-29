@@ -128,19 +128,27 @@ pub(crate) fn agent_value_names_a_hint(value: &serde_json::Value) -> bool {
 
 /// Parse the `model` frontmatter value into a typed `ModelHint`.
 ///
-/// Accepts a single string or an array of strings. Model identifiers
-/// are stored verbatim; validation against provider catalogs happens
-/// later in the resolution pipeline.
-pub(super) fn parse_model_hint(
+/// Accepts a single string or an array of strings. Empty strings name no
+/// model. Other identifiers are stored verbatim for the resolution pipeline.
+///
+/// ## Errors
+///
+/// Returns [`CompositionError::ModelHintWrongType`] for an unsupported value
+/// or a non-string list element.
+pub fn parse_model_hint(
     value: &serde_json::Value,
 ) -> Result<Option<ModelHint>, CompositionError> {
     match value {
-        serde_json::Value::String(s) => Ok(Some(ModelHint::Single(s.clone()))),
+        serde_json::Value::String(s) => Ok((!s.is_empty()).then(|| ModelHint::Single(s.clone()))),
         serde_json::Value::Array(arr) => {
             let mut models = Vec::with_capacity(arr.len());
             for item in arr {
                 match item {
-                    serde_json::Value::String(s) => models.push(s.clone()),
+                    serde_json::Value::String(s) => {
+                        if !s.is_empty() {
+                            models.push(s.clone());
+                        }
+                    }
                     other => {
                         return Err(CompositionError::ModelHintWrongType(
                             json_type_name(other).to_string(),

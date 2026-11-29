@@ -1,0 +1,26 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: envelope
+---
+{
+  "file": "/work/doc.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "composition.provider_tail_mismatch",
+      "severity": "error",
+      "message": "provider argument `-c` takes no further value for Claude (at its root command), but `x=y` was forwarded as its value because another candidate agent reads it as one. Name the provider (for example `--codex`), or pass provider arguments after `--`.",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "pass the provider arguments after `--` to forward them as written"
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  }
+}

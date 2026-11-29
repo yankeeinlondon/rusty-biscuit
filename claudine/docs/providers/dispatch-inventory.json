@@ -18,10 +18,10 @@
     "reference": "code merely names a provider (fixtures, constructor arguments); nothing to migrate"
   },
   "totals": {
-    "sites": 1840,
-    "provider_refs": 2025,
+    "sites": 1845,
+    "provider_refs": 2030,
     "by_form": {
-      "direct-ref": 1765,
+      "direct-ref": 1770,
       "eq-comparison": 20,
       "match-provider": 8,
       "matches-macro": 26,
@@ -30,7 +30,7 @@
     },
     "by_dispatch_class": {
       "conditional": 75,
-      "reference": 1765
+      "reference": 1770
     }
   },
   "sites": [
@@ -126,7 +126,7 @@
     },
     {
       "path": "claudine/cli/src/commands/exec_prep/mod.rs",
-      "line": 186,
+      "line": 183,
       "form": "ne-comparison",
       "dispatch_class": "conditional",
       "providers": [
@@ -900,7 +900,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/composition/tests.rs",
-      "line": 1027,
+      "line": 1022,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -910,7 +910,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/composition/tests.rs",
-      "line": 1038,
+      "line": 1034,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -920,7 +920,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/composition/tests.rs",
-      "line": 1672,
+      "line": 1669,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -930,7 +930,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/composition/tests.rs",
-      "line": 1685,
+      "line": 1682,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -940,7 +940,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/composition/tests.rs",
-      "line": 1702,
+      "line": 1699,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -950,7 +950,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/composition/tests.rs",
-      "line": 1727,
+      "line": 1724,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -960,7 +960,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/composition/tests.rs",
-      "line": 1753,
+      "line": 1750,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -1801,6 +1801,16 @@
       "exempt_candidate": true
     },
     {
+      "path": "claudine/cli/src/commands/wrap/flags/tests.rs",
+      "line": 305,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "OpenCode"
+      ],
+      "exempt_candidate": true
+    },
+    {
       "path": "claudine/cli/src/commands/wrap/harness_orch/attempt.rs",
       "line": 282,
       "form": "eq-comparison",
@@ -2146,7 +2156,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs",
-      "line": 1573,
+      "line": 1581,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -2156,7 +2166,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs",
-      "line": 1583,
+      "line": 1591,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -2166,7 +2176,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs",
-      "line": 1594,
+      "line": 1602,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -2176,7 +2186,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs",
-      "line": 1598,
+      "line": 1606,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -2186,7 +2196,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs",
-      "line": 1601,
+      "line": 1609,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -2196,7 +2206,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs",
-      "line": 1639,
+      "line": 1647,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -2206,7 +2216,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs",
-      "line": 1674,
+      "line": 1682,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -2999,7 +3009,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/launch_plan/tests.rs",
-      "line": 628,
+      "line": 625,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -3009,7 +3019,17 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/launch_plan/tests.rs",
-      "line": 695,
+      "line": 650,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "OpenCode"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/cli/src/commands/wrap/launch_plan/tests.rs",
+      "line": 717,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -3019,7 +3039,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/launch_plan/tests.rs",
-      "line": 745,
+      "line": 767,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -3029,7 +3049,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/launch_plan/tests.rs",
-      "line": 754,
+      "line": 776,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -3039,7 +3059,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/launch_plan/tests.rs",
-      "line": 785,
+      "line": 807,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -3049,7 +3069,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/launch_plan/tests.rs",
-      "line": 797,
+      "line": 819,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -3059,7 +3079,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/launch_plan/tests.rs",
-      "line": 913,
+      "line": 935,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -3069,7 +3089,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/launch_plan/tests.rs",
-      "line": 931,
+      "line": 953,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -7157,7 +7177,7 @@
     },
     {
       "path": "claudine/lib/src/composition/error/tests.rs",
-      "line": 667,
+      "line": 671,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -7167,32 +7187,11 @@
     },
     {
       "path": "claudine/lib/src/composition/error/tests.rs",
-      "line": 669,
+      "line": 673,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
         "Claude"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/lib/src/composition/error/tests.rs",
-      "line": 678,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
-        "Claude",
-        "Codex"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/lib/src/composition/error/tests.rs",
-      "line": 679,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
-        "Gemini"
       ],
       "exempt_candidate": true
     },
@@ -7202,13 +7201,14 @@
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
-        "Claude"
+        "Claude",
+        "Codex"
       ],
       "exempt_candidate": true
     },
     {
       "path": "claudine/lib/src/composition/error/tests.rs",
-      "line": 696,
+      "line": 683,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -7218,7 +7218,7 @@
     },
     {
       "path": "claudine/lib/src/composition/error/tests.rs",
-      "line": 699,
+      "line": 686,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -7228,7 +7228,17 @@
     },
     {
       "path": "claudine/lib/src/composition/error/tests.rs",
-      "line": 709,
+      "line": 700,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Gemini"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/error/tests.rs",
+      "line": 703,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -7238,7 +7248,7 @@
     },
     {
       "path": "claudine/lib/src/composition/error/tests.rs",
-      "line": 711,
+      "line": 713,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -7248,7 +7258,17 @@
     },
     {
       "path": "claudine/lib/src/composition/error/tests.rs",
-      "line": 3577,
+      "line": 715,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Claude"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/error/tests.rs",
+      "line": 3747,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -7259,7 +7279,7 @@
     },
     {
       "path": "claudine/lib/src/composition/error/tests.rs",
-      "line": 3583,
+      "line": 3753,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -7270,11 +7290,31 @@
     },
     {
       "path": "claudine/lib/src/composition/error/tests.rs",
-      "line": 3593,
+      "line": 3763,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
         "Claude"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/error/tests.rs",
+      "line": 4087,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Claude"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/error/tests.rs",
+      "line": 4102,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "OpenCode"
       ],
       "exempt_candidate": true
     },
@@ -7946,7 +7986,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 290,
+      "line": 281,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -7956,7 +7996,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 292,
+      "line": 299,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -7966,7 +8006,17 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 312,
+      "line": 301,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "OpenCode"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/select/tests.rs",
+      "line": 321,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -7976,7 +8026,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 332,
+      "line": 341,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -7986,39 +8036,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 349,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
-        "Codex"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 365,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
-        "Claude",
-        "Codex",
-        "Gemini"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 372,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
-        "Claude"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 373,
+      "line": 358,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8032,17 +8050,19 @@
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
+        "Claude",
+        "Codex",
         "Gemini"
       ],
       "exempt_candidate": true
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 380,
+      "line": 381,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
-        "Gemini"
+        "Claude"
       ],
       "exempt_candidate": true
     },
@@ -8052,72 +8072,82 @@
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
-        "Claude",
-        "Codex",
-        "Gemini"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 387,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
-        "Gemini"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 398,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
-        "Claude",
-        "Gemini"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 402,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
-        "Claude",
-        "Codex",
-        "Gemini"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 408,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
-        "Gemini"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 409,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
-        "Claude"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 410,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
         "Codex"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/select/tests.rs",
+      "line": 383,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Gemini"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/select/tests.rs",
+      "line": 389,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Gemini"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/select/tests.rs",
+      "line": 391,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Claude",
+        "Codex",
+        "Gemini"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/select/tests.rs",
+      "line": 396,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Gemini"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/select/tests.rs",
+      "line": 407,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Claude",
+        "Gemini"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/select/tests.rs",
+      "line": 411,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Claude",
+        "Codex",
+        "Gemini"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/select/tests.rs",
+      "line": 417,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Gemini"
       ],
       "exempt_candidate": true
     },
@@ -8127,15 +8157,13 @@
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
-        "Claude",
-        "Codex",
-        "Gemini"
+        "Claude"
       ],
       "exempt_candidate": true
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 422,
+      "line": 419,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8145,27 +8173,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 423,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
-        "Codex"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 433,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
-        "Gemini"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 435,
+      "line": 427,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8177,7 +8185,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 439,
+      "line": 431,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8187,7 +8195,17 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 441,
+      "line": 432,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Codex"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/select/tests.rs",
+      "line": 442,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8197,11 +8215,13 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 447,
+      "line": 444,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
-        "Goose"
+        "Claude",
+        "Codex",
+        "Gemini"
       ],
       "exempt_candidate": true
     },
@@ -8211,6 +8231,36 @@
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
+        "Codex"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/select/tests.rs",
+      "line": 450,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Gemini"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/select/tests.rs",
+      "line": 456,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Goose"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/select/tests.rs",
+      "line": 457,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
         "Claude",
         "Codex"
       ],
@@ -8218,33 +8268,11 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 452,
+      "line": 461,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
         "Claude"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 480,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
-        "Claude",
-        "Codex"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 487,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
-        "Claude",
-        "Codex"
       ],
       "exempt_candidate": true
     },
@@ -8254,13 +8282,25 @@
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
+        "Claude",
         "Codex"
       ],
       "exempt_candidate": true
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 495,
+      "line": 496,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Claude",
+        "Codex"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/select/tests.rs",
+      "line": 498,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8270,7 +8310,17 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 502,
+      "line": 504,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Codex"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/lib/src/composition/select/tests.rs",
+      "line": 511,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8280,7 +8330,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 517,
+      "line": 526,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8290,7 +8340,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 519,
+      "line": 528,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8300,7 +8350,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 525,
+      "line": 534,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8310,7 +8360,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 533,
+      "line": 542,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8322,7 +8372,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 538,
+      "line": 547,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8333,7 +8383,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 543,
+      "line": 552,
       "form": "matches-macro",
       "dispatch_class": "conditional",
       "providers": [
@@ -8344,7 +8394,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 557,
+      "line": 566,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8355,7 +8405,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 560,
+      "line": 569,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8366,7 +8416,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 565,
+      "line": 574,
       "form": "matches-macro",
       "dispatch_class": "conditional",
       "providers": [
@@ -8377,7 +8427,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 579,
+      "line": 588,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8388,7 +8438,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 582,
+      "line": 591,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8398,7 +8448,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 587,
+      "line": 596,
       "form": "matches-macro",
       "dispatch_class": "conditional",
       "providers": [
@@ -8408,7 +8458,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 601,
+      "line": 610,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8418,7 +8468,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 622,
+      "line": 631,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8428,7 +8478,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 643,
+      "line": 652,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8438,7 +8488,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 658,
+      "line": 667,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8448,7 +8498,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 661,
+      "line": 670,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8459,7 +8509,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 666,
+      "line": 675,
       "form": "matches-macro",
       "dispatch_class": "conditional",
       "providers": [
@@ -8470,7 +8520,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 678,
+      "line": 687,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8480,7 +8530,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 681,
+      "line": 690,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8490,7 +8540,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 686,
+      "line": 695,
       "form": "matches-macro",
       "dispatch_class": "conditional",
       "providers": [
@@ -8500,7 +8550,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 701,
+      "line": 710,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8510,7 +8560,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 707,
+      "line": 716,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8520,7 +8570,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 719,
+      "line": 728,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8530,7 +8580,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 725,
+      "line": 734,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8540,7 +8590,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 731,
+      "line": 740,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8550,7 +8600,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 756,
+      "line": 765,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -8560,7 +8610,7 @@
     },
     {
       "path": "claudine/lib/src/composition/select/tests.rs",
-      "line": 758,
+      "line": 767,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [

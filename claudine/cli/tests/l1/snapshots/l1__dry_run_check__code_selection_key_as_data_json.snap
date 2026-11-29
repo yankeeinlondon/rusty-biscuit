@@ -20,7 +20,7 @@ expression: envelope
       "actual_type": null,
       "span": null,
       "iteration_path": [],
-      "hint": "to choose the provider, move it into the task's inputs: `with: { agent: claude }`",
+      "hint": "to choose the provider, set `agent:` in the task's `with:`",
       "trail": [
         {
           "kind": "host",

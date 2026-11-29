@@ -94,8 +94,15 @@ pub struct LoadedDocument {
 /// parser). Both are sited at the file; the caller that knows which construct
 /// referenced it names it ([`CompositionError::referenced_as`]).
 pub fn load_document(path: &Path) -> Result<LoadedDocument, CompositionError> {
+    load_document_with_markdown(path).map(|(document, _)| document)
+}
+
+/// The data projection and, for Markdown, the parse that supplied it.
+pub(crate) fn load_document_with_markdown(
+    path: &Path,
+) -> Result<(LoadedDocument, Option<darkmatter::markdown::Markdown>), CompositionError> {
     if is_markdown(path) {
-        return load_markdown_document(path).map(|(document, _)| document);
+        return load_markdown_document(path).map(|(document, markdown)| (document, Some(markdown)));
     }
     let text = crate::composition::read_local_text(path).map_err(|source| CompositionError::SequenceSourceRead {
         field: None,
@@ -103,7 +110,7 @@ pub fn load_document(path: &Path) -> Result<LoadedDocument, CompositionError> {
         site: Box::new(SequenceSite::file(path)),
         source,
     })?;
-    load_document_from_text(path, &text)
+    load_document_from_text(path, &text).map(|document| (document, None))
 }
 
 /// The [`CompositionError::SequenceSourceParse`] of `path` failing at `stage`.
@@ -150,17 +157,7 @@ fn yaml_error_offset(error: &biscuit_file::YamlError) -> Option<usize> {
 /// As [`load_document`], with the same text for the same content.
 pub fn load_document_from_text(path: &Path, text: &str) -> Result<LoadedDocument, CompositionError> {
     match SourceFormat::for_path(path) {
-        SourceFormat::Yaml => {
-            let yaml = biscuit_file::Yaml::from_str(text).map_err(|e| {
-                let offset = yaml_error_offset(&e);
-                at_offset(parse_failure(path, SourceParseStage::Yaml, SequenceLoadCause::Yaml(e)), text, offset)
-            })?;
-            let orders = MappingOrders::collect(yaml.value());
-            let value = yaml
-                .as_json()
-                .map_err(|e| parse_failure(path, SourceParseStage::YamlConversion, SequenceLoadCause::Yaml(e)))?;
-            Ok(LoadedDocument { value, orders })
-        }
+        SourceFormat::Yaml => load_yaml_data(path, text).map(|(loaded, _)| loaded),
         SourceFormat::Json | SourceFormat::Json5 => {
             let json5 = biscuit_file::Json5::from_str(text).map_err(|e| {
                 let error = parse_failure(path, SourceParseStage::Json5, SequenceLoadCause::Json5(e));
@@ -182,10 +179,22 @@ pub fn load_document_from_text(path: &Path, text: &str) -> Result<LoadedDocument
             })
         }
         SourceFormat::LineDelimited => Ok(LoadedDocument {
-            value: parse_line_delimited(path, text)?,
+            value: load_line_delimited(path, text)?.0,
             orders: MappingOrders::default(),
         }),
     }
+}
+
+pub(super) fn load_yaml_data(path: &Path, text: &str) -> Result<(LoadedDocument, biscuit_file::Yaml), CompositionError> {
+    let yaml = biscuit_file::Yaml::from_str(text).map_err(|error| {
+        let offset = yaml_error_offset(&error);
+        at_offset(parse_failure(path, SourceParseStage::Yaml, SequenceLoadCause::Yaml(error)), text, offset)
+    })?;
+    let orders = MappingOrders::collect(yaml.value());
+    let value = yaml.as_json().map_err(|error| {
+        parse_failure(path, SourceParseStage::YamlConversion, SequenceLoadCause::Yaml(error))
+    })?;
+    Ok((LoadedDocument { value, orders }, yaml))
 }
 
 /// `true` for a `.md`/`.markdown` path, whose data is its frontmatter.
@@ -194,9 +203,10 @@ pub(crate) fn is_markdown(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown"))
 }
 
-/// A Markdown file's frontmatter in the common value model, with the text
-/// Darkmatter's read parsed (`None` only if it retained none).
-pub(crate) fn load_markdown_document(path: &Path) -> Result<(LoadedDocument, Option<String>), CompositionError> {
+/// A Markdown file's frontmatter in the common value model, with its parse.
+pub(crate) fn load_markdown_document(
+    path: &Path,
+) -> Result<(LoadedDocument, darkmatter::markdown::Markdown), CompositionError> {
     let markdown = darkmatter::markdown::Markdown::try_from(path).map_err(|source| CompositionError::MarkdownLoad {
         path: path.to_path_buf(),
         source: super::super::error::MarkdownLoadCause::Parse(Box::new(source)),
@@ -205,7 +215,7 @@ pub(crate) fn load_markdown_document(path: &Path) -> Result<(LoadedDocument, Opt
         value: super::super::prepare::frontmatter_to_value(markdown.frontmatter()),
         orders: markdown.frontmatter().mapping_orders().clone(),
     };
-    Ok((document, markdown.loaded_text().map(str::to_owned)))
+    Ok((document, markdown))
 }
 
 /// Parse JSONL/NDJSON `text` into an array, one entry per non-blank line.
@@ -213,10 +223,14 @@ pub(crate) fn load_markdown_document(path: &Path) -> Result<(LoadedDocument, Opt
 /// A failure is placed in the file's frame: a record's parser column counts
 /// bytes of the trimmed record, so it is moved to the record's start in
 /// `text` before it becomes a position.
-fn parse_line_delimited(path: &Path, text: &str) -> Result<Value, CompositionError> {
+pub(super) fn load_line_delimited(
+    path: &Path, text: &str,
+) -> Result<(Value, Vec<biscuit_file::json_lines::JsonLineRecord>), CompositionError> {
     let mut items = Vec::new();
+    let mut records = Vec::new();
     let mut line_start = 0;
     for (offset, raw) in text.split_inclusive('\n').enumerate() {
+        let offset_in_source = line_start;
         let record_start = line_start + (raw.len() - raw.trim_start().len());
         line_start += raw.len();
         let line = raw.trim();
@@ -245,8 +259,11 @@ fn parse_line_delimited(path: &Path, text: &str) -> Result<Value, CompositionErr
         }
         let value: Value = serde_json::from_str(line).map_err(line_failure)?;
         items.push(value);
+        records.push(biscuit_file::json_lines::JsonLineRecord {
+            line: offset + 1, offset: offset_in_source, text: record_start..record_start + line.len(),
+        });
     }
-    Ok(Value::Array(items))
+    Ok((Value::Array(items), records))
 }
 
 /// The first key a JSON-family document repeats within one object, found by

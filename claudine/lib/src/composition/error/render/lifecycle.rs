@@ -173,6 +173,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
             path,
             removed,
             replacement,
+            ..
         } => {
             let file_link = render_file_link(source_path);
             let body = format!(

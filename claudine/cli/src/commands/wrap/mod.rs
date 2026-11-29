@@ -458,7 +458,8 @@ fn run_provider_wrapper_inner(
     // shared prep stage (see `commands::exec_prep`). Only the no-model
     // presentation stays wrapper-specific: render the agent error report and
     // end with exit `1` instead of propagating.
-    let has_model_env = env_overrides.iter().any(|(k, _)| k == "MODEL");
+    let has_model_env = env_overrides.iter().rev().find(|(key, _)| key == "MODEL")
+        .is_some_and(|(_, model)| !model.is_empty());
     let model_source: Option<profile::ModelSource> =
         match crate::commands::exec_prep::resolve_model_and_validate(
             provider,

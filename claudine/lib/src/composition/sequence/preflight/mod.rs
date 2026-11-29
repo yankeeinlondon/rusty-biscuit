@@ -65,7 +65,7 @@ pub use inputs::{
     SequenceInputInventory, discover_sequence_inputs,
 };
 pub use check::{
-    CheckFailure, CheckedTask, LAUNCH_TIME_SEQ_MEMBERS, LoadedDocument, OwnerFailure, RootList, SequenceCheck, SequenceCheckRequest, SiteFrame, TaskSite, check_sequence_tree,
+    CheckFailure, CheckedSource, CheckedTask, LAUNCH_TIME_SEQ_MEMBERS, LoadedDocument, OwnerFailure, RootList, SequenceCheck, SequenceCheckRequest, SiteFrame, TaskSite, check_sequence_tree,
 };
 pub use reapproval::PreflightApproval;
 pub use shape::{
@@ -233,6 +233,18 @@ pub struct PromptDocument {
     /// `true` when the document declares a `$schema`, so its required-property
     /// gaps join this run's aggregated collection pass.
     pub has_schema: bool,
+}
+
+impl PromptDocument {
+    pub(crate) fn mode(&self) -> crate::composition::CompositionMode {
+        use crate::composition::CompositionMode;
+
+        if self.inline_compose {
+            CompositionMode::InlineFrontmatterPrompt
+        } else {
+            CompositionMode::ChainedDocument
+        }
+    }
 }
 
 /// The approvals the graph audit granted, with the captured permissions they
@@ -570,6 +582,14 @@ impl PreflightGraph {
         self.prompt_index.get(path).map(|&index| &self.prompt_documents[index])
     }
 
+    /// The mode of a task's prompt at its turn. Body steps can share a
+    /// document registered by an explicit prompt task anywhere in the graph.
+    pub fn prompt_mode(&self, path: &Path) -> crate::composition::CompositionMode {
+        use crate::composition::CompositionMode;
+
+        self.prompt_document(path).map_or(CompositionMode::ChainedDocument, PromptDocument::mode)
+    }
+
     /// Reject a nested `{{ … }}` span inside a single-pass lifecycle literal in
     /// any referenced prompt document, before the first step runs.
     ///
@@ -879,13 +899,27 @@ impl NestedSources {
                 return Ok(cached);
             }
         }
-        let (loaded, parsed) = if super::data::is_markdown(path) {
-            let (loaded, parsed) = super::data::load_markdown_document(path)?;
-            (loaded, parsed.map(String::into_bytes))
+        let (loaded, parsed, markdown, yaml, json_lines) = if super::data::is_markdown(path) {
+            let (loaded, markdown) = super::data::load_markdown_document(path)?;
+            let parsed = markdown.loaded_text().map(|text| text.as_bytes().to_vec());
+            (loaded, parsed, Some(markdown), None, None)
         } else if let Some(text) = read.and_then(|read| std::str::from_utf8(read).ok()) {
-            (super::data::load_document_from_text(path, text)?, Some(text.as_bytes().to_vec()))
+            use super::data::SourceFormat;
+            let (loaded, yaml, json_lines) = match SourceFormat::for_path(path) {
+                SourceFormat::Yaml => {
+                    let (loaded, yaml) = super::data::load_yaml_data(path, text)?;
+                    (loaded, Some(Arc::new(yaml.value().clone())), None)
+                }
+                SourceFormat::LineDelimited => {
+                    let (value, offsets) = super::data::load_line_delimited(path, text)?;
+                    let loaded = super::data::LoadedDocument { value, orders: Default::default() };
+                    (loaded, None, Some(Arc::from(offsets)))
+                }
+                _ => (super::data::load_document_from_text(path, text)?, None, None),
+            };
+            (loaded, Some(text.as_bytes().to_vec()), None, yaml, json_lines)
         } else {
-            (super::data::load_document(path)?, None)
+            (super::data::load_document(path)?, None, None, None, None)
         };
         crate::note_work!(ReferencedDocumentParse, 1);
         crate::note_work!(ReferencedDocumentNodes, crate::work_counters::nodes(&loaded.value));
@@ -894,6 +928,9 @@ impl NestedSources {
             text: parsed.unwrap_or_default(),
             value: loaded.value,
             orders: Arc::new(loaded.orders),
+            markdown,
+            yaml,
+            json_lines,
             checked: std::sync::Mutex::new(Vec::new()),
             catalog_index: std::sync::OnceLock::new(),
         });
@@ -913,6 +950,9 @@ pub(crate) struct ReferencedDocument {
     text: Vec<u8>,
     value: Value,
     orders: Arc<darkmatter::markdown::MappingOrders>,
+    markdown: Option<Markdown>,
+    yaml: Option<Arc<serde_yaml_ng::Value>>,
+    json_lines: Option<Arc<[biscuit_file::json_lines::JsonLineRecord]>>,
     /// The retired-name presence sets
     /// ([`retired_names_present`](crate::composition::lifecycle::bindings::retired_names_present))
     /// of caller values the document's retired-read check has passed under:
@@ -1135,6 +1175,8 @@ struct Loader<'a> {
     source: &'a ResolvedCompositionSource,
     /// The invoking document's canonical path, used for write-back collisions.
     source_path: PathBuf,
+    /// Candidate collisions in graph walk order, one per group and target.
+    pending_write_back: Vec<WriteBackCollision>,
     /// Captured once: rebuilding it per shell command would re-probe the
     /// environment for every string in the graph.
     context: ComposeContext,
@@ -1214,16 +1256,32 @@ struct Loader<'a> {
     owner_values: HashMap<PathBuf, Arc<Map<String, Value>>>,
     /// Set for a check ([`check_sequence_tree`]): each task's failure is
     /// recorded at it and the walk continues with its siblings. `None` for
-    /// every real run, whose first failure ends the walk.
+    /// the live graph, where only the first failure determines the stop point.
     check: Option<Box<check::CheckState>>,
-    /// A check's prompt documents, shared by its discovery passes and its
-    /// walk, so each prompt file is read once per check. `None` for every
-    /// real run.
+    /// A failed live walk can settle earlier provisional conflicts in a
+    /// recovering walk of the same plan, without changing its stop point.
+    recovering_write_back: bool,
+    /// Prompt tasks that reached graph admission with inline write-back.
+    inline_registrations: HashSet<PathBuf>,
+    /// Dry-run diagnostics can inspect children after their container's
+    /// event preparation refused admission.
+    write_back_suppressed: bool,
+    /// Cached prompt parses shared by check discovery and graph walks,
+    /// and supplied to live lookahead by the strict graph.
     prompt_memo: Option<PromptMemo>,
 }
 
 /// The prompt documents one check has read, by canonical path.
 pub(crate) type PromptMemo = Arc<std::sync::Mutex<HashMap<PathBuf, PromptDocument>>>;
+
+struct WriteBackCollision {
+    slot: Option<usize>,
+    target: PathBuf,
+    group: String,
+    site: SequenceSite,
+    first: String,
+    second: String,
+}
 
 /// Where in the sequence a task being loaded sits.
 #[derive(Clone, Copy)]
@@ -1246,6 +1304,7 @@ impl<'a> Loader<'a> {
             documents: HashMap::new(),
             source,
             source_path: canonical(&source.resolved_path),
+            pending_write_back: Vec::new(),
             owner: canonical(&source.resolved_path),
             context,
             file_resolution_context,
@@ -1268,6 +1327,9 @@ impl<'a> Loader<'a> {
             refresh: false,
             owner_values: HashMap::new(),
             check: None,
+            recovering_write_back: false,
+            inline_registrations: HashSet::new(),
+            write_back_suppressed: false,
             prompt_memo: None,
         }
     }
@@ -1296,6 +1358,7 @@ impl<'a> Loader<'a> {
             documents: HashMap::new(),
             source,
             source_path: source_path.clone(),
+            pending_write_back: Vec::new(),
             owner: source_path.clone(),
             context,
             file_resolution_context: source_context.file_resolution_context().clone(),
@@ -1318,11 +1381,60 @@ impl<'a> Loader<'a> {
             refresh: false,
             owner_values: HashMap::new(),
             check: None,
+            recovering_write_back: false,
+            inline_registrations: HashSet::new(),
+            write_back_suppressed: false,
             prompt_memo: None,
         }
     }
 
     fn walk_plan(&mut self, plan: &SequencePlan) -> Result<(), CompositionError> {
+        let walked = self.walk_plan_inner(plan);
+        if walked.is_err() && !self.checking() && self.pending_write_back.iter()
+            .find(|candidate| self.inline_registrations.contains(&candidate.target)
+                || self.graph.prompt_document(&candidate.target)
+                    .is_none_or(|document| document.inline_compose))
+            .is_some_and(|candidate| !self.inline_registrations.contains(&candidate.target))
+        {
+            let registrations = self.recover_inline_registrations(plan);
+            self.inline_registrations.extend(registrations);
+        }
+        self.finish_write_back_checks()?;
+        walked
+    }
+
+    /// Only a registered inline prompt can settle a provisional body-step
+    /// conflict. A graph refusal may precede the task that registers it.
+    /// Recover eligible occurrences from the same resolved rows and caches;
+    /// only the original walk supplies candidates and their order.
+    fn recover_inline_registrations(&self, plan: &SequencePlan) -> HashSet<PathBuf> {
+        let mut recovery = Loader::new(self.source, self.context.clone(), self.file_resolution_context.clone());
+        recovery.invocation = self.invocation;
+        recovery.source_contexts = self.source_contexts.clone();
+        recovery.caller_setters = self.caller_setters.clone();
+        recovery.caller_layers = self.caller_layers.clone();
+        recovery.owner_values = self.owner_values.clone();
+        recovery.graph.nested_sources = self.graph.nested_sources.clone();
+        recovery.graph.authored_sources = self.graph.authored_sources.clone();
+        recovery.documents = self.documents.clone();
+        recovery.checked_group_owners = self.checked_group_owners.clone();
+        recovery.prompt_memo = Some(Arc::new(std::sync::Mutex::new(self.graph.prompt_documents.iter()
+            .map(|document| (document.path.clone(), document.clone())).collect())));
+        recovery.recovering_write_back = true;
+        // Lookahead may prepare expressions past the live stop point, but
+        // cannot dispatch effects or open approvals for those tasks.
+        let _passive = crate::composition::passive_scope::enter(
+            darkmatter::markdown::compose::passive::PassiveSession::new(),
+        );
+        let _ = recovery.walk_plan_inner(plan);
+        recovery.inline_registrations
+    }
+
+    fn recovering_rows(&self) -> bool {
+        self.checking() || self.recovering_write_back
+    }
+
+    fn walk_plan_inner(&mut self, plan: &SequencePlan) -> Result<(), CompositionError> {
         let source_path = self.source.resolved_path.clone();
         self.capture_source(&source_path);
         let mut authored = crate::composition::prepare::frontmatter_to_value(self.source.markdown.frontmatter());
@@ -1355,17 +1467,23 @@ impl<'a> Loader<'a> {
         crate::note_work!(PreflightStepFrontmatterNodes, crate::work_counters::value_nodes(self.step_frontmatter.iter()));
         crate::note_work!(PreflightDeferredScanNodes, crate::work_counters::value_nodes(self.step_frontmatter.iter()));
         self.step_derived = derived_deferred_keys(self.step_frontmatter.iter(), &sequence_deferred_roots(), &root_late);
-        let state = reapproval::early_binding_state(&self.step_frontmatter, self.context.clone())?;
-        let mut lifecycle = match parse_lifecycle_config(&authored, &source_path) {
-            Ok(lifecycle) => lifecycle,
-            // A check reported it before reading the list.
-            Err(_) if self.checking() => crate::composition::LifecycleConfig::default(),
-            Err(error) => return Err(error),
-        };
-        let events = self.prepare_container_events(&mut lifecycle, &source_path, "root sequence", &state,
-            Placement { position: TaskPosition::First, in_group: false });
-        self.recover_root(events)?;
-        self.graph.root_lifecycle = Some(lifecycle);
+        // An earlier candidate proves the live walk passed this boundary.
+        // Lookahead proceeds directly to the resolved rows.
+        if !self.recovering_write_back {
+            let state = reapproval::early_binding_state(&self.step_frontmatter, self.context.clone())?;
+            let mut lifecycle = match parse_lifecycle_config(&authored, &source_path) {
+                Ok(lifecycle) => lifecycle,
+                // A check reported it before reading the list.
+                Err(_) if self.checking() => crate::composition::LifecycleConfig::default(),
+                Err(error) => return Err(error),
+            };
+            let events = self.prepare_container_events(&mut lifecycle, &source_path, "root sequence", &state,
+                Placement { position: TaskPosition::First, in_group: false });
+            self.recover_root(events)?;
+            // The root's `start` fires after preflight and before task one.
+            self.note_container_entry_writes(&lifecycle, &[crate::composition::lifecycle::LifecycleSignal::Start], &source_path);
+            self.graph.root_lifecycle = Some(lifecycle);
+        }
         // A whole document's rows resolve their references from the file that
         // declares them, which a root `sequence:` reference makes a file other
         // than the source; a selection of data rows has no document of its
@@ -1393,7 +1511,7 @@ impl<'a> Loader<'a> {
             // The root sequence is first, so its first step is; a nested
             // sequence would apply the same rule to its own children.
             let placement = Placement {
-                position: TaskPosition::First.child(index),
+                position: TaskPosition::First.child(ordinal),
                 in_group: false,
             };
             let seed = check::SiteSeed {
@@ -1402,6 +1520,8 @@ impl<'a> Loader<'a> {
                 executable: step.executable.as_ref().map(|executable| executable.field),
                 seq: self.step_frontmatter.get("seq").cloned(),
                 row: plan.source.data_row(ordinal),
+                data_source: Some(&plan.source),
+                authored_list: (!plan.source.is_dynamic()).then_some((&plan.authored, ordinal)),
             };
             let task = self.check_task(seed, |loader| {
                 let state = reapproval::early_binding_state(&loader.step_frontmatter, loader.context.clone())?;
@@ -1692,6 +1812,12 @@ impl<'a> Loader<'a> {
             guard: None,
         };
         self.collect_lifecycle_shell(&mut task, &site)?;
+        if !self.write_back_suppressed
+            && let PreflightAction::Prompt { path, .. } = &task.action
+            && self.graph.prompt_document(path).is_some_and(|document| document.inline_compose)
+        {
+            self.inline_registrations.insert(path.clone());
+        }
         Ok(task)
     }
 
@@ -1755,7 +1881,7 @@ impl<'a> Loader<'a> {
                         let owner = super::formal::FormalOwner {
                             keys, declaring_path: origin, list_property: &list_property, values: &*values,
                         };
-                        if self.checking() {
+                        if self.recovering_rows() {
                             let recovered = super::formal::normalize_formal_plan_recovering(
                                 items.clone(), owner, state_schema.as_ref(), super::model::SequenceSource::Inline,
                                 origin, true, &resolution,
@@ -1778,12 +1904,14 @@ impl<'a> Loader<'a> {
             SequenceSourceSpec::Reference(reference) => {
                 let path = self.resolve_reference(&reference.reference, origin, ExecutableField::Sequence)?;
                 self.enter(&path)?;
-                let (document, order) = self.load_data_document(&path, ExecutableField::Sequence)?;
-                if let Some(offset) = &reference.offset {
-                    self.note_loaded_part(&path, offset);
-                }
+                let unread_owner = self.checking().then_some(&reference);
+                let (document, order) = self.load_data_document(&path, ExecutableField::Sequence, unread_owner)?;
+                let formal = source_resolution::is_formal_sequence(&document.value, &reference);
                 let whole = reference.offset.is_none() && reference.operator.is_none();
-                let formal_root = document.value.as_object().filter(|root| whole && root.contains_key("sequence"));
+                let formal_root = document.value.as_object().filter(|_| formal);
+                if !formal {
+                    self.note_loaded_part(&path, None);
+                }
                 let plan = match (refresh, formal_root) {
                     // A reread whole document's declarations are judged
                     // again, and its rows are read as authored, for
@@ -1791,12 +1919,22 @@ impl<'a> Loader<'a> {
                     (true, Some(root)) => {
                         super::grammar::validate_sequence_root(root, &path)?;
                         super::formal::formal_keys(root, &path)?;
-                        let items = super::data::expect_list(&root["sequence"], Some("sequence"))?;
+                        let items = source_resolution::formal_sequence_items(root, &path)?;
                         super::normalize::normalize_plan_at(
-                            &items, super::model::SequenceSource::External { path: path.clone() }, origin, true, "sequence",
+                            items, super::model::SequenceSource::External { path: path.clone() }, origin, true, "sequence",
                         )?
                     }
                     _ => {
+                        if self.checking() {
+                            let authored = crate::composition::lifecycle::bindings::AuthoredDocument {
+                                frontmatter: &document.value,
+                                body: document.markdown.as_ref().map_or("", Markdown::content),
+                                body_line_offset: document.markdown.as_ref().map_or(0, Markdown::frontmatter_line_count),
+                            };
+                            for error in check::unread_referenced_root_failures(&reference, &path, authored, &self.caller_setters) {
+                                self.recover_in_task(Err(error))?;
+                            }
+                        }
                         // A whole referenced document's `template:` reads its
                         // own values under the invocation's supplied ones,
                         // never the referrer's frontmatter.
@@ -1806,7 +1944,7 @@ impl<'a> Loader<'a> {
                         let mut options = super::SequenceSourceOptions::new(&resolution).with_compose_context(&self.context);
                         if let Some(supplied) = &supplied { options = options.with_caller_layers(supplied); }
                         if let Some(invocation) = self.invocation { options = options.with_invocation(invocation); }
-                        if self.checking() {
+                        if self.recovering_rows() {
                             let (recovered, items) = source_resolution::plan_referenced_sequence_recovering(
                                 &reference, &path, &document.value, Arc::clone(&document.orders),
                                 origin, &self.step_frontmatter, true, &options,
@@ -1910,7 +2048,8 @@ impl<'a> Loader<'a> {
         // A check records a failed event at the container's task and still
         // reads its children.
         let events = self.prepare_container_events(lifecycle, child_origin, label, state, placement);
-        self.recover_in_task(events)?;
+        self.recover_container_events(events)?;
+        self.note_container_entry_writes(lifecycle, &check::CONTAINER_ENTRY, child_origin);
         let child_property = |index: usize| if entered { format!("sequence[{index}]") }
             else { property_child(property, &format!("sequence[{index}]")) };
         let (ordinals, failures) = recovered_items.unzip();
@@ -1921,7 +2060,7 @@ impl<'a> Loader<'a> {
         for (index, step) in plan.steps.iter().enumerate() {
             let ordinal = ordinals.as_ref().and_then(|ordinals| ordinals.get(index).copied()).unwrap_or(index);
             while let Some((failed, item, error)) = failures.next_if(|(failed, ..)| *failed < ordinal) {
-                self.record_child_item_failure(failed, &item, error, child_origin, &child_property);
+                self.record_child_item_failure(failed, &item, error, child_origin, &child_property, &plan.source);
             }
             let child_label = format!("{label} → step {} (`{}`)", ordinal + 1, step.state.id);
             let child_property = child_property(ordinal);
@@ -1932,16 +2071,18 @@ impl<'a> Loader<'a> {
                 seq: self.checking().then(|| super::build_step_overlay(plan, index).as_set_overrides(None)
                     .get("seq").cloned()).flatten(),
                 row: plan.source.data_row(ordinal),
+                data_source: Some(&plan.source),
+                authored_list: (!plan.source.is_dynamic()).then_some((child_authored, ordinal)),
             };
             let task = self.check_task(seed, |loader| step.executable.as_ref().map(|executable| loader.load_step_task(
                 executable, child_origin, &child_label, &child_property,
                 &child_authored.at(ordinal), state, None,
-                Placement { position: placement.position.child(index), in_group: placement.in_group },
+                Placement { position: placement.position.child(ordinal), in_group: placement.in_group },
             )).transpose())?;
             steps.push(PreflightStep { index, id: step.state.id.clone(), name: step.name.clone(), task });
         }
         for (failed, item, error) in failures {
-            self.record_child_item_failure(failed, &item, error, child_origin, &child_property);
+            self.record_child_item_failure(failed, &item, error, child_origin, &child_property, &plan.source);
         }
         Ok(steps)
     }
@@ -1950,11 +2091,12 @@ impl<'a> Loader<'a> {
     fn record_child_item_failure(
         &mut self, index: usize, item: &Value, error: CompositionError, origin: &Path,
         property: &dyn Fn(usize) -> String,
+        source: &super::model::SequenceSource,
     ) {
         let seed = check::SiteSeed {
             slot: check::Slot::SequenceChild(index), name: check::item_name(item, index), file: origin,
             property: property(index), item, executable: check::item_executable(item),
-            seq: None, row: None,
+            seq: None, row: source.data_row(index), data_source: Some(source), authored_list: None,
         };
         self.record_item_failure(seed, error);
     }
@@ -1974,11 +2116,12 @@ impl<'a> Loader<'a> {
         placement: Placement,
     ) -> Result<PreflightTask, CompositionError> {
         let path = self.resolve_reference(reference, origin, ExecutableField::Task)?;
-        let (document, authored) = self.load_data_document(&path, ExecutableField::Task)?;
+        let (document, authored) = self.load_data_document(&path, ExecutableField::Task, None)?;
         let root = expect_object(&document.value, "task file", &path)?;
 
         expect_kind(root, "task", &path)?;
         let (field, value, options) = parse_task_object(root, &path, "")?;
+        self.note_referenced_task(field, &path);
 
         let nested_label = format!(
             "{label} → task `{}`",
@@ -2027,6 +2170,10 @@ impl<'a> Loader<'a> {
         // before it reached the group, and a reread must not read it again.
         self.capture_log.push(origin.to_path_buf());
         let mut group = self.load_group_unrecorded(value, origin, label, property, authored, state, position)?;
+        // A reread retains the audited legs and prompt registrations.
+        if !self.refresh && !self.recovering_write_back && !self.write_back_suppressed {
+            self.collect_write_back_collisions(&group, label);
+        }
         let mut seen = HashSet::new();
         group.sources = self.capture_log[start..].iter()
             .filter(|path| seen.insert(path.as_path())).cloned().collect();
@@ -2051,7 +2198,7 @@ impl<'a> Loader<'a> {
             Value::String(raw) => {
                 let (name, reference) = split_catalog_reference(raw);
                 let path = self.resolve_reference(&reference, origin, ExecutableField::Group)?;
-                let (document, document_authored) = self.load_data_document(&path, ExecutableField::Group)?;
+                let (document, document_authored) = self.load_data_document(&path, ExecutableField::Group, None)?;
                 let root = expect_object(&document.value, "group file", &path)?;
 
                 // A catalog selects one named entry, so the group's authored
@@ -2059,8 +2206,9 @@ impl<'a> Loader<'a> {
                 let selected_entry = name.clone();
                 let (group_map, group_authored, group_property) = match name {
                     Some(name) => {
+                        self.note_loaded_part(&path, None);
                         let (index, map) = select_catalog_group(&document, root, &name, &path)?;
-                        self.note_loaded_part(&path, &format!("groups[{index}]"));
+                        self.note_loaded_part(&path, Some(format!("groups[{index}]")));
                         (map, document_authored.child("groups").at(index), format!("groups[{index}]"))
                     }
                     None => {
@@ -2119,11 +2267,14 @@ impl<'a> Loader<'a> {
             Some(Value::String(s)) => s.clone(),
             _ => "<inline>".to_string(),
         };
-        let invalid = |problem: String| CompositionError::SequenceGroupInvalid {
-            group: name.clone(),
-            origin: origin.to_path_buf(),
-            problem,
-            site: Box::new(SequenceSite::at(origin, property).in_task(label)),
+        let invalid = |field: &str, problem: String| {
+            let property = if field.is_empty() { property.to_string() } else { property_child(property, field) };
+            CompositionError::SequenceGroupInvalid {
+                group: name.clone(),
+                origin: origin.to_path_buf(),
+                problem,
+                site: Box::new(SequenceSite::at(origin, &property).in_task(label)),
+            }
         };
 
         // A group file or catalog entry reaches the group grammar only here;
@@ -2131,12 +2282,12 @@ impl<'a> Loader<'a> {
         super::grammar::group_object_grammar(map, origin, property)?;
 
         if let Some(value) = map.get("execution") {
-            return Err(super::removed::removed_key(super::removed::RemovedOwner::Group, "execution", value, origin));
+            return Err(super::removed::removed_key_at(super::removed::RemovedOwner::Group, "execution", value, origin, property));
         }
         let fail_fast = match map.get("fail_fast") {
             None => true,
             Some(Value::Bool(value)) => *value,
-            Some(_) => return Err(invalid("`fail_fast` must be a boolean".into())),
+            Some(_) => return Err(invalid("fail_fast", "`fail_fast` must be a boolean".into())),
         };
         let execution = GroupExecution::Parallel;
         let mut event_root = Map::new();
@@ -2151,7 +2302,8 @@ impl<'a> Loader<'a> {
                 Box::new(PreflightLoop { config: block.config, location: loop_location })
             });
         let events = self.prepare_container_events(&mut lifecycle, origin, label, state, Placement { position, in_group: true });
-        self.recover_in_task(events)?;
+        self.recover_container_events(events)?;
+        self.note_container_entry_writes(&lifecycle, &check::CONTAINER_ENTRY, origin);
         let source_owner;
         let referenced_owner = self.documents.get(origin).cloned();
         let owner = match &referenced_owner {
@@ -2181,7 +2333,7 @@ impl<'a> Loader<'a> {
             None | Some(Value::Null) => None,
             Some(value) => {
                 let cap = value.as_u64().filter(|n| *n >= 1).ok_or_else(|| {
-                    invalid(format!(
+                    invalid("max_parallel", format!(
                         "`max_parallel` must be an integer >= 1, got {}",
                         render_scalar(value)
                     ))
@@ -2193,10 +2345,10 @@ impl<'a> Loader<'a> {
         let variables = match map.get("variables") {
             None => Map::new(),
             Some(Value::Object(map)) => map.clone(),
-            Some(_) => return Err(invalid("`variables` must be an object".into())),
+            Some(_) => return Err(invalid("variables", "`variables` must be an object".into())),
         };
         for key in ["legs", "succeeded", "failed", "cancelled"] {
-            if variables.contains_key(key) { return Err(invalid(format!("`variables.{key}` is reserved for group outcomes; choose another variable name"))); }
+            if variables.contains_key(key) { return Err(invalid(&format!("variables.{key}"), format!("`variables.{key}` is reserved for group outcomes; choose another variable name"))); }
         }
         let defaults = GroupDefaults {
             operation: option_string(map, "operation"),
@@ -2205,11 +2357,14 @@ impl<'a> Loader<'a> {
 
         let raw_tasks = match map.get("tasks") {
             Some(Value::Array(items)) if !items.is_empty() => items.clone(),
-            Some(Value::Array(_)) | None => {
-                return Err(invalid("`tasks` must declare at least one task".to_string()));
+            Some(Value::Array(_)) => {
+                return Err(invalid("tasks", "`tasks` must declare at least one task".to_string()));
+            }
+            None => {
+                return Err(invalid("", "`tasks` must declare at least one task".to_string()));
             }
             Some(other) => {
-                return Err(invalid(format!(
+                return Err(invalid("tasks", format!(
                     "`tasks` must be a list, got {}",
                     json_type_name(other)
                 )));
@@ -2223,24 +2378,20 @@ impl<'a> Loader<'a> {
             let seed = check::SiteSeed {
                 slot: check::Slot::Leg(index), name: check::item_name(raw, index), file: origin,
                 property: task_property.clone(), item: raw, executable: check::item_executable(raw),
-                seq: None, row: None,
+                seq: None, row: None, data_source: None, authored_list: None,
             };
             // A check records a bad leg at the leg and reads its siblings.
             let leg = self.check_task(seed, |loader| {
                 let task_map = raw.as_object().ok_or_else(|| {
-                    invalid(format!(
-                        "task {} must be an object, got {}",
-                        index + 1,
-                        json_type_name(raw)
-                    ))
+                    invalid(&format!("tasks[{index}]"), format!("task {} must be an object, got {}", index + 1, json_type_name(raw)))
                 })?;
                 let leg_name = task_map.get("name").and_then(Value::as_str)
                     .filter(|name| !name.trim().is_empty())
-                    .ok_or_else(|| invalid(format!("tasks[{index}].name must be a non-empty string; every leg needs a name")))?;
-                if !leg_names.insert(leg_name.to_string()) { return Err(invalid(format!("duplicate leg name `{leg_name}` at tasks[{index}]; use unique names"))); }
-                // A real run judged an inline group's legs with the task
-                // that holds it; a check judges each one here, at the leg.
-                if inline && loader.checking() {
+                    .ok_or_else(|| invalid(&format!("tasks[{index}].name"), format!("tasks[{index}].name must be a non-empty string; every leg needs a name")))?;
+                if !leg_names.insert(leg_name.to_string()) { return Err(invalid(&format!("tasks[{index}].name"), format!("duplicate leg name `{leg_name}` at tasks[{index}]; use unique names"))); }
+                // The strict plan judged an inline group's legs with the
+                // enclosing task. Recovery judges each leg at its boundary.
+                if inline && loader.recovering_rows() {
                     super::grammar::validate_task_grammar_shallow(task_map, origin, &task_property)?;
                 }
                 let (field, value, options) = parse_task_object(task_map, origin, &task_property)?;
@@ -2267,7 +2418,7 @@ impl<'a> Loader<'a> {
             tasks.extend(leg);
         }
 
-        let group = PreflightGroup {
+        Ok(PreflightGroup {
             name,
             execution,
             fail_fast,
@@ -2278,71 +2429,76 @@ impl<'a> Loader<'a> {
             origin_path: origin.to_path_buf(),
             loop_config,
             sources: Vec::new(),
-        };
-
-        if group.execution == GroupExecution::Parallel {
-            self.check_write_back_collisions(&group)?;
-        }
-        Ok(group)
+        })
     }
 
-    /// Reject two siblings in a parallel group that would rewrite one file.
-    ///
-    /// The sequence source document counts as an occupied target: an
-    /// inline-compose sequence rewrites its own body between steps, so a
-    /// concurrent task pointed at it would race the orchestrator itself.
-    fn check_write_back_collisions(
-        &self,
-        group: &PreflightGroup,
-    ) -> Result<(), CompositionError> {
-        let mut claimed: HashMap<PathBuf, String> = HashMap::new();
-        if self.source_inline_compose() {
-            claimed.insert(self.source_path.clone(), "the sequence source".to_string());
-        }
+    /// An implicit body step names an executable document either way, but
+    /// can only claim write-back once its document is explicitly registered.
+    fn collect_write_back_collisions(&mut self, group: &PreflightGroup, label: &str) {
+        use crate::composition::CompositionMode;
 
-        for task in &group.tasks {
-            let owner = task.name.clone().unwrap_or_else(|| task.label.clone());
-            let mut pending = vec![task];
+        if group.execution != GroupExecution::Parallel {
+            return;
+        }
+        let mut claimed = HashMap::<&Path, &str>::new();
+        if self.source.markdown.frontmatter().as_map().get("prompt").is_some_and(Value::is_string) {
+            claimed.insert(&self.source_path, "the sequence source");
+        }
+        let mut collided = HashSet::new();
+        let slot = self.check.as_ref().and_then(|check| check.open.last().copied());
+        for leg in &group.tasks {
+            let owner = leg.name.as_deref().unwrap_or(&leg.label);
+            let mut remaining = vec![leg];
             let mut targets = std::collections::BTreeSet::new();
-            while let Some(task) = pending.pop() {
+            while let Some(task) = remaining.pop() {
                 match &task.action {
                     PreflightAction::Prompt { path, .. } => {
-                        if self.graph.prompt_document(path).is_some_and(|document| document.inline_compose) {
-                            targets.insert(path.clone());
+                        if self.graph.prompt_mode(path) == CompositionMode::InlineFrontmatterPrompt {
+                            targets.insert(path.as_path());
                         }
                     }
-                    PreflightAction::Group(nested) => pending.extend(nested.tasks.iter()),
+                    PreflightAction::Group(nested) => remaining.extend(&nested.tasks),
                     PreflightAction::Sequence(nested) => {
-                        pending.extend(nested.steps.iter().filter_map(|step| step.task.as_ref()));
-                        if nested.steps.iter().any(|step| step.task.is_none()) {
-                            let inline = self.documents.get(&nested.origin_path)
-                                .is_some_and(|document| document.value.get("prompt").is_some_and(Value::is_string))
-                                || (nested.origin_path == self.source_path && self.source_inline_compose());
-                            if inline { targets.insert(nested.origin_path.clone()); }
+                        remaining.extend(nested.steps.iter().filter_map(|step| step.task.as_ref()));
+                        // The recovering walk also leaves a failed explicit task
+                        // without a graph node. Its plan still names that executable.
+                        if nested.plan.steps.iter().any(|step| step.executable.is_none())
+                            && self.graph.prompt_document(&nested.origin_path)
+                                .is_none_or(|document| document.mode() == CompositionMode::InlineFrontmatterPrompt)
+                        {
+                            targets.insert(nested.origin_path.as_path());
                         }
                     }
                     PreflightAction::Shell { .. } | PreflightAction::SideEffect { .. } => {}
                 }
             }
             for path in targets {
-                if let Some(first) = claimed.get(&path) {
-                    return Err(CompositionError::SequenceWriteBackCollision {
-                        group: group.name.clone(), target: path,
-                        first: first.clone(), second: owner.clone(),
-                        site: Box::new(SequenceSite::file(&group.origin_path)),
-                    });
+                if let Some(first) = claimed.get(path) {
+                    if collided.insert(path) {
+                        self.pending_write_back.push(WriteBackCollision {
+                            slot,
+                            group: group.name.clone(), target: path.to_path_buf(),
+                            first: first.to_string(), second: owner.to_string(),
+                            site: SequenceSite::file(&group.origin_path).in_task(label),
+                        });
+                    }
+                } else {
+                    claimed.insert(path, owner);
                 }
-                claimed.insert(path, owner.clone());
+            }
+        }
+    }
+
+    fn finish_write_back_checks(&mut self) -> Result<(), CompositionError> {
+        for candidate in std::mem::take(&mut self.pending_write_back) {
+            if self.inline_registrations.contains(&candidate.target) {
+                self.record_preflight_failure(candidate.slot, CompositionError::SequenceWriteBackCollision {
+                    group: candidate.group, target: candidate.target, first: candidate.first, second: candidate.second,
+                    site: Box::new(candidate.site),
+                })?;
             }
         }
         Ok(())
-    }
-
-    fn source_inline_compose(&self) -> bool {
-        matches!(
-            self.source.markdown.frontmatter().as_map().get("prompt"),
-            Some(Value::String(_))
-        )
     }
 
     /// Load a `prompt:` document as a graph leaf.
@@ -2351,6 +2507,7 @@ impl<'a> Loader<'a> {
     /// the explicit `sequence:` executable so its container owns the lifecycle.
     fn load_prompt(&mut self, reference: &str, origin: &Path) -> Result<PathBuf, CompositionError> {
         let path = self.resolve_reference(reference, origin, ExecutableField::Prompt)?;
+        self.check_cycle(&path)?;
         if self.graph.prompt_document(&path).is_none()
             && let Some(document) = self.memoized_prompt(&path)
         {
@@ -2370,7 +2527,6 @@ impl<'a> Loader<'a> {
         let read = crate::composition::read_local_source(&path).ok();
         self.graph.authored_sources.entry(path.clone()).or_insert_with(|| read.as_ref().map(|read| read.bytes.to_vec()));
         self.capture_log.push(path.clone());
-        self.check_cycle(&path)?;
 
         // The referenced document is loaded through the ordinary Markdown load
         // error so a malformed prompt reports the same typed parse failure it
@@ -3038,6 +3194,15 @@ impl<'a> Loader<'a> {
     /// `with` otherwise binds only at the task's turn, but [`PreparedWith`]
     /// keeps its cause so provider prediction can fail a selection input that
     /// reads it instead of mistaking it for a late value.
+    ///
+    /// In a check, an entry whose evaluation left something as written is
+    /// late too: under the invocation's session for approval (a root
+    /// `initialize` write), and again under the task's turn writes for
+    /// [`CheckedTask::with_late`](check::CheckedTask::with_late) only. Each
+    /// evaluation is judged by its own
+    /// [`recording_scope`](darkmatter::markdown::compose::passive::PassiveSession::recording_scope),
+    /// so a value repeating an expression another binding already deferred
+    /// is late as well.
     fn record_prompt_reference(
         &mut self,
         path: &Path,
@@ -3075,34 +3240,29 @@ impl<'a> Loader<'a> {
                 .unwrap_or(&self.file_resolution_context)
                 .clone();
             // A check's value that left something as written (a read of a
-            // missing input, a skipped command) is known only at the task's
-            // turn.
-            let session = crate::composition::passive_scope::current().map(|session| {
-                let mark = session.mark();
-                (session, mark)
-            });
-            match reapproval::compose_approval_value(
-                value,
-                origin,
-                state,
-                &self.context,
-                &file_resolution_context,
-            ) {
+            // missing input, a skipped command, a file the root's
+            // `initialize` writes) is known only at the task's turn. Each
+            // evaluation reads its own record: the session's list holds a
+            // deferral another value already made only once.
+            let recording =
+                crate::composition::passive_scope::current().map(|session| session.recording_scope());
+            let initial =
+                reapproval::compose_approval_value(value, origin, state, &self.context, &file_resolution_context);
+            let initial_deferred = recording.is_some_and(|recording| recording.deferred());
+            match initial {
                 // A whole value the task's guard proves present, but missing
                 // now, binds at the task's turn: the document treats it as late
                 // rather than as a `null` it would refuse.
                 Ok(Ok(Value::Null)) if guard_proves_whole_value(value, &types) => deferred.push(key.clone()),
-                Ok(Ok(_)) if session.as_ref().is_some_and(|(session, mark)| session.mark() > *mark) => {
-                    deferred.push(key.clone());
-                }
+                Ok(Ok(_)) if initial_deferred => deferred.push(key.clone()),
                 Ok(Ok(resolved)) => {
                     if let Some(turn) = &turn
                         && providers::reads_expression(value)
                     {
                         let _turn = crate::composition::passive_scope::enter(turn.clone());
-                        let mark = turn.mark();
+                        let recording = turn.recording_scope();
                         let _ = reapproval::compose_approval_value(value, origin, state, &self.context, &file_resolution_context);
-                        if turn.mark() > mark {
+                        if recording.deferred() {
                             turn_late.push(key.clone());
                         }
                     }
@@ -3185,7 +3345,13 @@ impl<'a> Loader<'a> {
             // the sequence.
             crate::note_work!(EarlyBindingStateNodes, crate::work_counters::value_nodes(values.iter()));
             let state = reapproval::early_binding_state(&values.clone().into(), context.clone())?;
-            Ok(reapproval::compose_approval_value(value, document, &state, context, &file_resolution_context)?
+            // The value's own record decides whether it is known now, as for
+            // a `with:` value ([`Self::record_prompt_reference`]).
+            let recording = crate::composition::passive_scope::current().map(|session| session.recording_scope());
+            let evaluated = reapproval::compose_approval_value(value, document, &state, context, &file_resolution_context)?;
+            let deferred = recording.is_some_and(|recording| recording.deferred());
+            Ok(evaluated
+                .map(|value| (!deferred).then_some(value))
                 .map_err(|error| crate::composition::lifecycle_context::LifecycleCause::new(Box::new(error).into())))
         };
         providers::predict(&layers, &mut evaluate)
@@ -3436,14 +3602,25 @@ impl<'a> Loader<'a> {
         &mut self,
         path: &Path,
         field: ExecutableField,
+        unread_owner: Option<&super::grammar::SequenceReference>,
     ) -> Result<(Arc<ReferencedDocument>, AuthoredOrder), CompositionError> {
         self.capture_source(path);
         self.note_loaded_file(path);
-        if let Some(document) = self.documents.get(path) {
-            return Ok((Arc::clone(document), AuthoredOrder::at_root(Arc::clone(&document.orders))));
+        if let Some(document) = self.documents.get(path).cloned() {
+            self.note_observed_document(path, &document);
+            let orders = Arc::clone(&document.orders);
+            return Ok((document, AuthoredOrder::at_root(orders)));
         }
         let read = self.graph.authored_sources.get(path).and_then(Option::as_deref);
         let document = self.graph.nested_sources.document(path, read).map_err(|error| error.referenced_as(field))?;
+        self.note_observed_document(path, &document);
+        // The unread-list path records independent authoring errors and the
+        // list failure under the task. The fail-fast check below would hide
+        // both the malformed list and later authoring errors from that path.
+        if unread_owner.is_some_and(|reference| check::malformed_referenced_root(reference, path, &document.value)) {
+            let orders = Arc::clone(&document.orders);
+            return Ok((document, AuthoredOrder::at_root(orders)));
+        }
         let present = crate::composition::lifecycle::bindings::retired_names_present(&self.caller_setters);
         if !document.checked_under(present) {
             crate::note_work!(ReferencedDocumentNodes, crate::work_counters::nodes(&document.value));
@@ -3761,15 +3938,20 @@ fn parse_task_object(
         }
     };
 
-    let allowed = reserved::allowed_task_options(field);
+    let payload = &map[field.key()];
     let mut options = Map::new();
     for (key, value) in map {
         if reserved::is_executable_key(key) || key == "kind" {
             continue;
         }
         if !reserved::is_task_option_key(key) {
-            let allowed: Vec<String> = allowed.iter().map(|key| (*key).to_string()).collect();
-            let suggestion = darkmatter::catalog::suggest_strings(&allowed, key, 1).first().map(|key| (*key).to_string());
+            let allowed: Vec<String> = reserved::allowed_task_options(field).iter().copied()
+                .filter(|option| !map.contains_key(*option) && reserved::allows_task_option(field, payload, option))
+                .map(str::to_string).collect();
+            let suggestion = simplified_schema::validation::suggest::nearest(
+                key, reserved::TASK_OPTION_KEYS.iter().chain(reserved::EXECUTABLE_KEYS).copied(),
+            ).filter(|option| !map.contains_key(*option) && reserved::allows_task_option(field, payload, option))
+                .map(str::to_string);
             return Err(CompositionError::SequenceUnknownTaskField {
                 key: key.clone(),
                 executable: field,
@@ -3778,7 +3960,7 @@ fn parse_task_object(
                 site: Box::new(SequenceSite::at(origin, &property_child(property, key))),
             });
         }
-        if !allowed.contains(&key.as_str()) {
+        if !reserved::allows_task_option(field, payload, key) {
             return Err(invalid(format!(
                 "`{key}` is meaningless for a `{}` task",
                 field.key()

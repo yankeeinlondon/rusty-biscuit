@@ -96,6 +96,35 @@ mod dry_run_initialized_files;
 mod dry_run_task_turn_writes;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
+mod dry_run_root_probe;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_root_independent;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_body_sections;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_body_source;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_body_mode;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_duration_flags;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_interactive_session;
+// Copies the compiled fake Goose and Codex, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_launch_values;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_loop_caps;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_launch_refusals;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_launch_identity;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
 mod dry_run_collection_deferrals;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
@@ -167,6 +196,9 @@ mod inline_prompt_shell_preflight;
 // `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod invalid_trigger_warnings;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod launch_refusal_blocks;
 #[cfg(feature = "test-fixtures")]
 mod launch_network_slots;
 #[cfg(feature = "test-fixtures")]
@@ -205,6 +237,9 @@ mod lifecycle_directive_matrix;
 // Records prompts with the Unix-only `launch_recorder`.
 #[cfg(unix)]
 mod lifecycle_prep;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod lifecycle_wrapper_identity;
 // Records launches with the Unix-only `launch_recorder`.
 #[cfg(unix)]
 mod lifecycle_initialize_zero_attempts;

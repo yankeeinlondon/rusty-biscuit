@@ -273,6 +273,15 @@ fn model_frontmatter_list_used() {
     assert!(matches!(reason, ModelResolutionReason::FrontmatterList));
 }
 
+#[test]
+fn empty_model_values_leave_the_first_populated_hint_available() {
+    let mut frontmatter = darkmatter::markdown::Frontmatter::new();
+    frontmatter.insert("model", serde_json::json!(["", "opencode/model", "other/model"])).unwrap();
+    let hints = super::super::hints::parse_selection_hints_from_frontmatter(&frontmatter).unwrap();
+    let resolved = resolve_model_with_env(Provider::OpenCode, &hints, Some(""), |_| Some(String::new()), None);
+    assert_eq!(resolved, (Some("opencode/model".to_string()), ModelResolutionReason::FrontmatterList));
+}
+
 // -- Catalog-aware model resolution tests ----------------------------------
 
 /// The 2026-09-08 regression input: an OpenCode model the user configured in

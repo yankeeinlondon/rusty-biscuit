@@ -50,9 +50,11 @@ area directory. It accepts exactly one spec, plus an optional `--use-defaults`.
 2. **Check it is worth running.** The spec's `implemented` must be `true`.
    If the latest review is already `ready: true`, or the spec is
    `completed: true`, the recipe stops with success.
-3. **Choose agents and models.** It picks one agent and model for reviewing
-   (default `codex` / `gpt-6.1-sol`) and one for implementing (default
-   `claude` / `opus`); `--use-defaults` skips the prompts.
+3. **Choose agents and models.** Pick the review agent and the implementation
+   agent in `fzf`. After each pick, enter a model or press Enter to accept the
+   displayed default. The review defaults are `codex` and `gpt-6.2-sol`, and
+   the implementation defaults are `claude` and `opus`. Pass `--use-defaults`
+   to skip these prompts. To also skip spec selection, pass the spec's file path.
 4. **Loop for at most five cycles.**
 
 The "latest review" is `review-{N}.md` beside the spec, where `N` is the

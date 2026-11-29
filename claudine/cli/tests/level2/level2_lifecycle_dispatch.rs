@@ -408,9 +408,10 @@ fn level2_lifecycle_blocked_preflight_shell_audit_fires_blocked_and_finalize_sta
 /// event stack, the preflight-blocked pair, and a proxied target's stack — is
 /// armed against the same `events.log`.
 ///
-/// The check must report the router clean, having written no marker at all,
-/// and its preview must be the router's body rather than the hand-off
-/// target's.
+/// The check must report the one refusal the live run would stop at (the
+/// blacklisted `start` command, as a row rather than a `blocked` event),
+/// having written no marker at all, and its preview must be the router's body
+/// rather than the hand-off target's.
 ///
 /// Completion is polled on process exit, not on a marker: the whole point is
 /// that no marker is ever written.
@@ -451,10 +452,12 @@ fn level2_lifecycle_dry_run_fires_no_lifecycle_events_and_no_proxy_traversal() {
     // Anti-vacuity: an early abort would also leave `events.log` unwritten, so
     // first prove the check ran to its end and previewed the router's body.
     assert!(
-        pane.contains("Dry run found 0 errors and 0 warnings") && pane.contains("ROUTER-BODY"),
-        "the dry run must have reported the router clean and previewed its \
-         body (otherwise the no-side-effect assertions below are vacuous); \
-         pane:\n{pane}"
+        pane.contains("Dry run found 1 error and 0 warnings")
+            && pane.contains("refused by the built-in")
+            && pane.contains("ROUTER-BODY"),
+        "the dry run must have reported only the blacklisted `start` command \
+         and previewed the router's body (otherwise the no-side-effect \
+         assertions below are vacuous); pane:\n{pane}"
     );
 
     let lines = event_lines(&staged);

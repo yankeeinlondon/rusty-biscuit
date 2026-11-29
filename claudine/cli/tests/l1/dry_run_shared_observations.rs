@@ -145,6 +145,26 @@ fn inline_compose_schema_slot() {
     assert_once(&server, dry_run(&fixture, "inline-compose", "doc.md"), &["/os.yaml"]);
 }
 
+#[test]
+fn failed_preview_shares_schema_slot_reads_with_the_launch_verdict() {
+    let server = Responder::start();
+    let fixture = fixture("allow");
+    write_slot_schema(&fixture, &server);
+    fs::write(
+        fixture.cwd().join("doc.md"),
+        "---\nagent: claude\n$schema: ./schema.yaml\nos: macOS\nmode: true\n---\n{{ 3 / 0 }}\n",
+    ).unwrap();
+    let (code, envelope) = dry_run(&fixture, "compose", "doc.md");
+    assert_eq!(code, Some(2), "{envelope:#}");
+    let errors: Vec<_> = envelope["diagnostics"].as_array().unwrap().iter()
+        .filter(|row| row["severity"] == "error")
+        .map(|row| (row["code"].as_str().unwrap(), row["source"]["line"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(errors, [("dm.expression.evaluation_failure", 7), ("composition.schema_validation", 5)], "{envelope:#}");
+    assert_eq!(server.hits("/os.yaml"), 1, "{envelope:#}");
+    assert_eq!(server.requests(), 1, "{envelope:#}");
+}
+
 /// R2-F5.5: two occurrences read the slot once, and each keeps its own
 /// verdict: the second's `with:` value is outside the enum.
 fn sequence_schema_slot() {
@@ -463,9 +483,11 @@ mod one_preparation_per_schema {
         sequence_of(&fixture, &[("t0", "ask.md", 2), ("t1", "ask.md", 3)]);
         let (code, rows, _, two) = preparations(&fixture, &["ask.md"]);
         assert_eq!(code, Some(0), "{rows:#?}");
-        // Measured 2 (two distinct preparation inputs across the passes);
-        // before the memo every pass prepared again, 14 times per task.
-        assert!((1..=2).contains(&one[0]), "the prompt's schema is prepared once per distinct input: {one:?}");
+        // Measured 3 (three distinct preparation inputs across the passes:
+        // the passes made before any target is selected, and those made
+        // under the task's launch identity, whose context differs); before
+        // the memo every pass prepared again, 14 times per task.
+        assert!((1..=3).contains(&one[0]), "the prompt's schema is prepared once per distinct input: {one:?}");
         assert_eq!(one, two, "a second task of the same prompt prepares nothing new");
     }
 

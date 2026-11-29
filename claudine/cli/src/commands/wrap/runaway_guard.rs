@@ -308,17 +308,9 @@ pub(crate) fn resolve_guard_inputs(
     // Frontmatter layer — exit-expressions + guard-settings declared inline
     // on the prompt document. A malformed declaration aborts; an absent one
     // is `None`.
-    let fm_map = frontmatter.and_then(Value::as_object);
-    let fm_exit = match fm_map {
-        Some(m) => extract_frontmatter_exit_expressions(m)?,
-        None => None,
-    };
-    if let Some(exit) = fm_exit.as_ref() {
-        validate_exit_expressions(exit.rules())?;
-    }
-    let fm_guards = match fm_map {
-        Some(m) => extract_frontmatter_guard_settings(m)?,
-        None => None,
+    let (fm_exit, fm_guards) = match frontmatter.and_then(Value::as_object) {
+        Some(map) => frontmatter_guard_layer(map)?,
+        None => (None, None),
     };
 
     let entries = resolve_exit_expressions(
@@ -346,6 +338,26 @@ pub(crate) fn resolve_guard_inputs(
         guards,
         automatic_steering,
     })
+}
+
+/// The frontmatter layer of the guards: the prompt document's
+/// `exit_expressions` (read and validated: a non-empty `patterns`, a known
+/// `scope` agent, a regex that compiles) and `guard_settings`. The launch
+/// reads it from the prepared frontmatter before the provider starts, and a
+/// dry run judges the same values with it.
+///
+/// ## Errors
+///
+/// [`ClaudineError::ConfigValidation`] (or its `WithCause` form) for a
+/// present value the layer refuses, `exit_expressions` first.
+pub(crate) fn frontmatter_guard_layer(
+    map: &Map<String, Value>,
+) -> Result<(Option<claudine::runaway::ExitExpressionsValue>, Option<GuardSettings>)> {
+    let exit = extract_frontmatter_exit_expressions(map)?;
+    if let Some(exit) = exit.as_ref() {
+        validate_exit_expressions(exit.rules())?;
+    }
+    Ok((exit, extract_frontmatter_guard_settings(map)?))
 }
 
 /// Whether a (possibly absent) `scope` string matches `(provider, model)`.

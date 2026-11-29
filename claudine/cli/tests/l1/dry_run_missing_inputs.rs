@@ -185,3 +185,39 @@ fn a_referenced_sequence_body_reports_its_input_once_and_is_previewed() {
     assert_eq!(control.code, Some(0), "stderr:\n{}", control.stderr);
     assert_eq!(control.stdout.trim(), "Child body about docs.", "stderr:\n{}", control.stderr);
 }
+
+#[test]
+fn a_referenced_task_names_the_file_that_accepts_its_missing_input() {
+    let fixture = fixture("dry-run-missing-referenced-task-input");
+    let task = "kind: task\nprompt: ./prompt.md\n";
+    fs::write(fixture.cwd().join("review.yaml"), task).unwrap();
+    fs::write(fixture.cwd().join("prompt.md"), "---\n$schema:\n  topic: string(required)\n---\nTopic is {{ topic }}.\n").unwrap();
+    let sequence = "---\nagent: claude\nsequence: [{name: ask, task: ./review.yaml}]\n---\n";
+    fs::write(fixture.cwd().join("seq.md"), sequence).unwrap();
+    let missing = run(&fixture, &["sequence", "seq.md", "--dry-run"]);
+    assert_eq!(missing.code, Some(2), "{}", missing.stderr);
+    assert!(prose(&missing.stderr).contains(
+        "add `topic` to `with:` beside `prompt:` in `review.yaml`, or pass `topic=<value>` after the file"
+    ), "{}", missing.stderr);
+    fs::write(fixture.cwd().join("review.yaml"), format!("{task}with: {{topic: docs}}\n")).unwrap();
+    let fixed = run(&fixture, &["sequence", "seq.md", "--dry-run"]);
+    assert_eq!(fixed.code, Some(0), "{}", fixed.stderr);
+    assert_eq!(fixed.stdout.trim(), "Topic is docs.");
+}
+
+#[test]
+fn a_group_prompt_leg_accepts_the_mapping_named_in_the_missing_input_hint() {
+    let fixture = fixture("dry-run-missing-group-leg-input");
+    fs::write(fixture.cwd().join("prompt.md"), "---\n$schema:\n  topic: string(required)\n---\nTopic is {{ topic }}.\n").unwrap();
+    let sequence = |additional: &str| format!(
+        "---\nagent: claude\nsequence:\n  - name: group\n    group:\n      tasks:\n        - name: leg\n          prompt: ./prompt.md\n{additional}---\n"
+    );
+    fs::write(fixture.cwd().join("seq.md"), sequence("")).unwrap();
+    let missing = run(&fixture, &["sequence", "seq.md", "--dry-run"]);
+    assert_eq!(missing.code, Some(2), "{}", missing.stderr);
+    assert!(prose(&missing.stderr).contains("add `topic` to the task's `with:`"), "{}", missing.stderr);
+    fs::write(fixture.cwd().join("seq.md"), sequence("          with: {topic: docs}\n")).unwrap();
+    let fixed = run(&fixture, &["sequence", "seq.md", "--dry-run"]);
+    assert_eq!(fixed.code, Some(0), "{}", fixed.stderr);
+    assert_eq!(fixed.stdout.trim(), "Topic is docs.");
+}

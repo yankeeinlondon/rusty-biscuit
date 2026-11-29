@@ -318,18 +318,10 @@ fn document(hints: Value, filler: usize) -> FrontmatterMap {
 
 /// The evaluator `predict` calls for an evaluable document value: it answers
 /// `codex` and counts its calls.
-fn evaluator(
-    calls: &mut usize,
-) -> impl FnMut(
-    &Value,
-    &Map<String, Value>,
-) -> Result<
-    Result<Value, crate::composition::lifecycle_context::LifecycleCause>,
-    crate::composition::CompositionError,
-> + '_ {
+fn evaluator(calls: &mut usize) -> impl FnMut(&Value, &Map<String, Value>) -> super::super::EvaluatedHint + '_ {
     move |_, _| {
         *calls += 1;
-        Ok(Ok(json!("codex")))
+        Ok(Ok(Some(json!("codex"))))
     }
 }
 

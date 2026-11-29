@@ -97,6 +97,7 @@ pub(super) fn run_step_task(
                 compose_perf,
                 tasks: Vec::new(),
                 secondary: Vec::new(),
+                launch_block: None,
             };
         }
     };
@@ -125,6 +126,7 @@ pub(super) fn run_step_task(
                 compose_perf,
                 tasks: Vec::new(),
                 secondary: Vec::new(),
+                launch_block: None,
             };
         }
     };
@@ -224,6 +226,7 @@ pub(super) fn run_step_task(
             tasks,
         },
         TaskStatus::Failed => StepOutcome::Failed {
+            launch_block: outcome.error.as_ref().and_then(|d| prompt_runner.launch_block(&d.info.msg)),
             message: outcome
                 .error
                 .as_ref()
@@ -539,6 +542,10 @@ struct WrapperPromptRunner<'a> {
     /// sibling threads; the step summary carries one record, so the last writer
     /// wins exactly as it did when only one task could run at a time.
     last_run: std::sync::Mutex<PromptRunRecord>,
+    /// The block of each launch refusal a prompt run of this step raised,
+    /// keyed by the message of the task failure that carries it, for the
+    /// step status line (see [`Self::launch_block`]).
+    launch_blocks: std::sync::Mutex<Vec<(String, String)>>,
 }
 
 /// What a prompt run reports back out of band, for the step's perf report.
@@ -591,13 +598,7 @@ impl<'a> WrapperPromptRunner<'a> {
             document,
             source_context,
         )
-        .map_err(|error| CompositionError::SequenceTaskPromptLaunch {
-            task: request.reference.clone(),
-            path: request.path.clone(),
-            message: error.to_string(),
-            snapshot: DiagnosticSnapshot::select(error.as_ref()).map(Box::new),
-            site: Box::new(claudine::composition::SequenceSite::file(&request.path).in_task(request.reference.clone())),
-        })?;
+        .map_err(|error| self.launch_failure(request, &error))?;
         Ok(PromptRunOutcome {
             withheld: final_output.is_none(),
             stdout: final_output.unwrap_or_default(),
@@ -621,7 +622,46 @@ impl<'a> WrapperPromptRunner<'a> {
             prewarm,
             launches: claudine::composition::LaunchLog::default(),
             last_run: std::sync::Mutex::new(PromptRunRecord::default()),
+            launch_blocks: std::sync::Mutex::default(),
         }
+    }
+
+    /// The task failure for a prompt run whose wrapper failed with `error`,
+    /// recording the block of a launch refusal in its chain.
+    fn launch_failure(&self, request: &PromptTaskRequest, error: &color_eyre::Report) -> CompositionError {
+        let failure = CompositionError::SequenceTaskPromptLaunch {
+            task: request.reference.clone(),
+            path: request.path.clone(),
+            message: error.to_string(),
+            // `Report` boxes its source rather than discarding it, so the typed
+            // diagnostic the wrapper raised is still reachable by downcast here
+            // — the last point that has it.
+            snapshot: DiagnosticSnapshot::select(error.as_ref()).map(Box::new),
+            site: Box::new(claudine::composition::SequenceSite::file(&request.path).in_task(request.reference.clone())),
+        };
+        // A root step's task is named by its step, as the dry run names it.
+        let step_name = self.run.plan.steps.iter().enumerate()
+            .find(|(index, _)| claudine::composition::sequence::preflight::TaskIdentity::root(*index) == request.task_identity)
+            .map(|(_, step)| step.name.as_str());
+        let task = claudine::composition::LaunchTask {
+            name: step_name.unwrap_or(&request.task_name),
+            trail: &request.task_identity.authored_trail(),
+            prompt: &request.path,
+        };
+        if let Some(block) = super::iterate::launch_refusal_block(error, task) {
+            // Keyed as the task's diagnostic reads it: `err.msg`'s one line.
+            let message = <claudine::composition::lifecycle::context::LifecycleErrorInfo as claudine::composition::LifecycleErrorInfoExt>::from_composition_error(&failure).msg;
+            self.launch_blocks.lock().expect("launch blocks poisoned").push((message, block));
+        }
+        failure
+    }
+
+    /// The block of the launch refusal behind the task failure whose
+    /// message is `message`, the most recent one when a retry raised it
+    /// again; `None` when that failure was not a launch refusal.
+    fn launch_block(&self, message: &str) -> Option<String> {
+        let blocks = self.launch_blocks.lock().expect("launch blocks poisoned");
+        blocks.iter().rev().find(|(raised, _)| raised == message).map(|(_, block)| block.clone())
     }
 
     fn record(&self) -> std::sync::MutexGuard<'_, PromptRunRecord> {
@@ -704,8 +744,9 @@ impl<'a> WrapperPromptRunner<'a> {
             let document_model = match &selection.site.own {
                 super::providers::OwnHints::Task(prediction) => matches!(
                     &prediction.model,
-                    claudine::composition::sequence::preflight::providers::HintState::Static { source, .. }
+                    claudine::composition::sequence::preflight::providers::HintState::Static { value, source }
                         if source.layer == claudine::composition::sequence::preflight::providers::HintLayer::Document
+                            && claudine::composition::hints::parse_model_hint(value).is_ok_and(|hint| hint.is_some())
                 ),
                 super::providers::OwnHints::Body(Some((_, hints))) => hints.model.is_some(),
                 _ => false,
@@ -789,7 +830,7 @@ impl WrapperPromptRunner<'_> {
 }
 
 /// `env` with `AGENT`/`MODEL` naming `target`; with no target, neither.
-fn identity_env(
+pub(super) fn identity_env(
     mut env: BTreeMap<String, String>,
     target: Option<&ResolvedExecutionTarget>,
 ) -> BTreeMap<String, String> {
@@ -1148,16 +1189,7 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
             }
             Ok(outcome)
         })
-        .map_err(|error| CompositionError::SequenceTaskPromptLaunch {
-            task: request.reference.clone(),
-            path: request.path.clone(),
-            message: error.to_string(),
-            // `Report` boxes its source rather than discarding it, so the typed
-            // diagnostic the wrapper raised is still reachable by downcast here
-            // — the last point that has it.
-            snapshot: DiagnosticSnapshot::select(error.as_ref()).map(Box::new),
-            site: Box::new(claudine::composition::SequenceSite::file(&request.path).in_task(request.reference.clone())),
-        })?;
+        .map_err(|error| self.launch_failure(request, &error))?;
 
         *self.record() = PromptRunRecord {
             perf: outcome.agent_perf,

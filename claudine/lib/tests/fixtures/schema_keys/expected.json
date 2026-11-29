@@ -45,12 +45,30 @@
     "column": 30
   },
   {
+    "code": "dm.schema.unknown_key",
+    "severity": "error",
+    "message": "Additional properties are not allowed ('wth' was unexpected)",
+    "hint": "remove `wth`",
+    "instance_path": "/sequence/6/group/tasks/0",
+    "line": 23,
+    "column": 40
+  },
+  {
     "code": "dm.schema.near_miss_key",
     "severity": "warning",
-    "message": "key `promt` is not a declared field, so it is kept as data",
-    "hint": "did you mean `prompt`?",
+    "message": "key `wth` is not a declared field, so it is kept as data",
+    "hint": "did you mean `with`?",
     "instance_path": "/sequence/0",
     "line": 5,
     "column": 5
+  },
+  {
+    "code": "dm.schema.near_miss_key",
+    "severity": "warning",
+    "message": "key `wth` is not a declared field, so it is kept as data",
+    "hint": "did you mean `with`?",
+    "instance_path": "/sequence/7/sequence/0",
+    "line": 28,
+    "column": 9
   }
 ]

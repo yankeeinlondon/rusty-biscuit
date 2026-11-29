@@ -956,6 +956,28 @@ mod group_schema {
         );
     }
 
+    #[test]
+    fn closed_task_parser_uses_only_an_available_spelling() {
+        for (task, expected) in [
+            (json!({"sequence": [], "looop": {"until": "true"}}), Some("loop")),
+            (json!({"sequence": "./child.yaml", "looop": {"until": "true"}}), None),
+            (json!({"shell": "echo ok", "wth": {}}), None),
+            (json!({"prompt": "./prompt.md", "with": {}, "wth": {}}), None),
+            (json!({"prompt": "./prompt.md", "wth": {}}), Some("with")),
+        ] {
+            let error = group_error(json!({"name": "test", "tasks": [task]}));
+            let CompositionError::SequenceUnknownTaskField { key, site, suggestion, allowed, .. } = error else {
+                panic!("{error}");
+            };
+            assert!(site.property.as_deref().unwrap().ends_with(&format!(".{key}")));
+            assert_eq!(suggestion.as_deref(), expected, "{task}");
+            assert!(!allowed.iter().any(|key| task.get(key).is_some()), "{task}: {allowed:?}");
+            if task["sequence"].is_string() {
+                assert!(!allowed.iter().any(|key| key == "loop"), "{allowed:?}");
+            }
+        }
+    }
+
     /// A field that cannot affect the chosen task type is a typed error rather
     /// than a silently ignored key.
     #[test]
@@ -1121,6 +1143,107 @@ mod write_back {
             "Body.\n",
         );
         assert!(matches!(err_for(&source), CompositionError::SequenceWriteBackCollision {..}));
+    }
+
+    #[test]
+    fn direct_graph_builders_require_an_admitted_group_registration() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write_source(root, "child.md", &[("rows", json!([{"name":"body"}])),
+            ("prompt", json!("write back"))], "Body");
+        inline_prompt(root, "second.md");
+        let first = json!({"name":"first","group":{"tasks":[
+            {"name":"left","sequence":"./child.md -> rows"},
+            {"name":"right","sequence":"child.md -> rows"}
+        ]}});
+        let compose = ComposeContext::capture_for_content(root, "");
+        for (cap, target, expected) in [
+            (None, "./child.md", true),
+            (Some(Value::Null), "./child.md", true),
+            (Some(json!(1)), "./child.md", true),
+            (Some(json!(0)), "./child.md", false),
+            (Some(json!(0)), "./second.md", false),
+            (Some(json!(-1)), "./child.md", false),
+            (Some(json!(1.5)), "./child.md", false),
+            (Some(json!("1")), "./child.md", false),
+            (Some(json!(true)), "./child.md", false),
+            (Some(json!("")), "./child.md", false),
+            (Some(json!([])), "./child.md", false),
+            (Some(json!({})), "./child.md", false),
+        ] {
+            let mut registering = json!({"tasks":[{"name":"writer","prompt":target}]});
+            if let Some(cap) = cap {
+                registering["max_parallel"] = cap;
+            }
+            let source = write_source(root, "seq.md", &[("sequence", json!([
+                first, {"name":"registering","group":registering}
+            ]))], "");
+            let source = crate::composition::resolve_fixture_source(&source).unwrap();
+            let resolution = crate::test_support::context_for(&source.resolved_path);
+            let plan = resolve_sequence_plan(&source, &resolution).unwrap().unwrap();
+            for result in [
+                build_preflight_graph(&plan, &source, &resolution),
+                build_preflight_graph_with_context(&plan, &source, compose.clone(), &resolution),
+            ] {
+                match (expected, result.unwrap_err()) {
+                    (true, CompositionError::SequenceWriteBackCollision { group, target, .. }) => {
+                        assert_eq!(group, "<inline>");
+                        assert_eq!(target.file_name().unwrap(), "child.md");
+                    }
+                    (false, CompositionError::SequenceGroupInvalid { site, .. }) => {
+                        assert!(site.property.as_deref().unwrap().ends_with("group.max_parallel"), "{site:?}");
+                    }
+                    (_, error) => panic!("unexpected error for {registering}: {error}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn direct_graph_settles_late_registration_before_a_later_graph_refusal() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write_source(root, "child.md", &[("rows", json!([{"name":"body"}])),
+            ("prompt", json!("write back"))], "Body");
+        let first = json!({"name":"first","group":{"tasks":[
+            {"name":"left","sequence":"./child.md -> rows"},
+            {"name":"right","sequence":"child.md -> rows"}
+        ]}});
+        let broken = json!({"name":"broken","group":{"tasks":[]}});
+        let register = json!({"name":"register","prompt":"./child.md"});
+        let source = write_source(root, "seq.md", &[("sequence", json!([first, broken, register]))], "");
+        let CompositionError::SequenceWriteBackCollision { target, first, second, site, .. } = err_for(&source)
+            else { panic!("earlier collision should take precedence") };
+        assert_eq!(target.file_name().unwrap(), "child.md");
+        assert_eq!((first.as_str(), second.as_str()), ("left", "right"));
+        assert_eq!(site.task.as_deref(), Some("step 1 (`first`)"));
+    }
+
+    #[test]
+    fn direct_graph_looks_up_a_late_registration_in_its_referenced_owner() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write_source(root, "child.md", &[("rows", json!([{"name":"body"}])),
+            ("prompt", json!("write back"))], "Body");
+        write_source(root, "steps.md", &[
+            ("kind", json!("sequence")),
+            ("picked", json!("./child.md")),
+            ("sequence", json!([
+                {"name":"first","group":{"tasks":[
+                    {"name":"left","sequence":"./child.md -> rows"},
+                    {"name":"right","sequence":"child.md -> rows"}
+                ]}},
+                {"name":"broken","group":{"tasks":[]}},
+                {"name":"later","template":{"prompt":"{{ picked }}"},"sequence":[{"name":"register"}]}
+            ])),
+        ], "");
+        let source = write_source(root, "seq.md", &[
+            ("picked", json!("./absent.md")), ("sequence", json!("./steps.md")),
+        ], "");
+        let CompositionError::SequenceWriteBackCollision { target, site, .. } = err_for(&source)
+            else { panic!("the referenced owner's template registers the earlier collision") };
+        assert_eq!(target.file_name().unwrap(), "child.md");
+        assert_eq!(site.file.as_deref().and_then(Path::file_name).unwrap(), "steps.md");
     }
 }
 

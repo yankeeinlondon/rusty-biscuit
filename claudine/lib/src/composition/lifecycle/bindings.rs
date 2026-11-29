@@ -28,6 +28,7 @@ mod rename;
 
 pub use containers::{GroupBinding, GroupLegResult, LegOutcome, SequenceBinding};
 pub use rename::{reject_removed_lifecycle_reads, reject_removed_sequence_reads, retired_names_present, RETIRED_SEQUENCE_NAMES};
+pub(crate) use rename::removed_sequence_reads;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -443,9 +444,24 @@ pub(crate) fn removed_loop_read_in_composition(
         let suffix = read.path.strip_prefix(&read.root).unwrap_or("");
         let replacement = if read.path == "state.sequence_id" { "seq.run_id".to_string() }
             else { format!("{replacement}{suffix}") };
+        use darkmatter::markdown::{MarkdownError, SourceRef};
+        fn authored_site(error: &MarkdownError) -> Option<crate::composition::SequenceSite> {
+            match error {
+                MarkdownError::InIteration(failure) => authored_site(&failure.error),
+                MarkdownError::Interpolation { key, source, .. } => match source.as_ref() {
+                    SourceRef::OnDiskSpan { context, span } => Some(
+                        crate::composition::SequenceSite::at(&context.absolute, key.as_deref().unwrap_or(""))
+                            .at_position(span.line(), span.column()),
+                    ),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
         return Some(CompositionError::RemovedGrammar {
             source_path: source_path.to_path_buf(), path: "render".into(),
             removed: read.path.clone(), replacement: format!("use `{replacement}`"),
+            site: authored_site(error).map(Box::new),
         });
     }
     if read.reason.code() != REMOVED_LOOP_NAME {
@@ -576,6 +592,7 @@ pub(crate) fn removed_loop_grammar(
         path,
         removed: removed.to_string(),
         replacement: format!("use `{LOOP_ROOT}.{member}`"),
+        site: None,
     }
 }
 

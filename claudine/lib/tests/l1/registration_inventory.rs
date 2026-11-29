@@ -160,6 +160,8 @@ fn the_inventory_installs_whole_and_its_content_policy_copy_is_exact() {
         ("document.yaml", include_str!("../../../registration/document.yaml")),
         ("formal-sequence-file.yaml", include_str!("../../../registration/formal-sequence-file.yaml")),
         ("group.yaml", include_str!("../../../registration/group.yaml")),
+        ("group-catalog-document.yaml", include_str!("../../../registration/group-catalog-document.yaml")),
+        ("group-document.yaml", include_str!("../../../registration/group-document.yaml")),
         ("inline-composition.yaml", include_str!("../../../registration/inline-composition.yaml")),
         ("lifecycle-events.yaml", include_str!("../../../registration/lifecycle-events.yaml")),
         ("linking.yaml", include_str!("../../../registration/linking.yaml")),
@@ -167,6 +169,7 @@ fn the_inventory_installs_whole_and_its_content_policy_copy_is_exact() {
         ("seq.yaml", include_str!("../../../registration/seq.yaml")),
         ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml")),
         ("sequence.yaml", include_str!("../../../registration/sequence.yaml")),
+        ("task-document.yaml", include_str!("../../../registration/task-document.yaml")),
         ("shared.yaml", include_str!("../../../registration/shared.yaml")),
     ];
     // Loading refuses an import outside the listed members or the built-in
@@ -176,7 +179,7 @@ fn the_inventory_installs_whole_and_its_content_policy_copy_is_exact() {
     let mut triggers: Vec<String> =
         profile.triggers().iter().map(|trigger| trigger.path().file_name().unwrap().to_string_lossy().into_owned()).collect();
     triggers.sort();
-    assert_eq!(triggers, ["composition.yaml", "inline-composition.yaml", "sequence-document.yaml"]);
+    assert_eq!(triggers, ["composition.yaml", "group-catalog-document.yaml", "group-document.yaml", "inline-composition.yaml", "sequence-document.yaml", "task-document.yaml"]);
 
     assert_eq!(
         include_str!("../../../registration/content-policy.yaml"),
@@ -392,6 +395,8 @@ const ALL_MEMBERS: &Files<'_> = &[
     ("group.yaml", include_str!("../../../registration/group.yaml")),
     ("group-catalog-file.yaml", include_str!("../../../registration/group-catalog-file.yaml")),
     ("group-file.yaml", include_str!("../../../registration/group-file.yaml")),
+    ("group-catalog-document.yaml", include_str!("../../../registration/group-catalog-document.yaml")),
+    ("group-document.yaml", include_str!("../../../registration/group-document.yaml")),
     ("inline-composition.yaml", include_str!("../../../registration/inline-composition.yaml")),
     ("lifecycle-events.yaml", include_str!("../../../registration/lifecycle-events.yaml")),
     ("linking.yaml", include_str!("../../../registration/linking.yaml")),
@@ -399,6 +404,7 @@ const ALL_MEMBERS: &Files<'_> = &[
     ("seq.yaml", include_str!("../../../registration/seq.yaml")),
     ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml")),
     ("sequence.yaml", include_str!("../../../registration/sequence.yaml")),
+    ("task-document.yaml", include_str!("../../../registration/task-document.yaml")),
     ("shared.yaml", include_str!("../../../registration/shared.yaml")),
     ("task-file.yaml", include_str!("../../../registration/task-file.yaml")),
 ];
@@ -457,6 +463,22 @@ fn a_group_catalog_file_types_each_entry_as_a_group() {
             ("kind: group-catalog\n", &[""]),
         ],
     );
+}
+
+#[test]
+fn referenced_markdown_kinds_select_only_their_own_trigger() {
+    let installed = Installed::new(ALL_MEMBERS);
+    for (frontmatter, trigger) in [
+        ("kind: task\nprompt: ./review.md\n", "task-document.yaml"),
+        ("kind: task\nsequence: [review]\n", "task-document.yaml"),
+        ("kind: group\nstart: [{say: hello}]\ntasks: [{name: review, shell: x}]\n", "group-document.yaml"),
+        ("kind: group-catalog\nprompt: metadata\nsequence: metadata\ngroups: []\n", "group-catalog-document.yaml"),
+        ("prompt: hello\n", "inline-composition.yaml"),
+        ("agent: goose\n", "composition.yaml"),
+    ] {
+        assert_eq!(installed.selected(frontmatter), [trigger], "{frontmatter}");
+        assert!(installed.problems(frontmatter).is_empty(), "{frontmatter}");
+    }
 }
 
 #[test]

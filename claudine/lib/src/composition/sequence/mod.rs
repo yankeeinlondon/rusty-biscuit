@@ -67,8 +67,9 @@ use model::SequenceSource as Source;
 /// Injected rather than called directly so the library never owns the approval
 /// prompt: the CLI supplies a runner backed by the shared approval cache and
 /// the interactive handler. Without one, a `$( … )` source is a typed error
-/// rather than a silent unapproved execution.
-pub type ShellSourceRunner<'a> = &'a dyn Fn(&str) -> Result<String, CompositionError>;
+/// rather than a silent unapproved execution. The runner is given the command
+/// and the file whose `sequence` wrote it.
+pub type ShellSourceRunner<'a> = &'a dyn Fn(&str, &Path) -> Result<String, CompositionError>;
 
 /// Caller-supplied capabilities for sequence-source resolution.
 ///
@@ -178,10 +179,11 @@ fn validate_formal_sequence_file(
     if !claims_sequence || !super::resolve::is_yaml_source(&source.resolved_path) {
         return Ok(());
     }
-    let refused = |message: String, problems: Vec<String>| CompositionError::SchemaValidation {
+    let refused = |message: String, violations: Vec<simplified_schema::ValidationProblem>| CompositionError::SchemaValidation {
         source_path: source.resolved_path.clone(),
         message,
-        problems,
+        problems: violations.iter().map(|problem| problem.path.clone()).collect(),
+        violations,
         failures: Vec::new(),
     };
     let kind = crate::composition::schema::shipped::formal_sequence_kind();
@@ -211,7 +213,7 @@ fn validate_formal_sequence_file(
         .join("; ");
     Err(refused(
         format!("not a valid `kind: sequence` file: {message}"),
-        problems.iter().map(|problem| problem.path.clone()).collect(),
+        problems.to_vec(),
     ))
 }
 
@@ -258,7 +260,9 @@ fn resolve_root_plan(
     // The root's `when` and `loop` are judged before the source is expanded,
     // so a refused root runs no `$( … )` source either.
     grammar::validate_sequence_root(&frontmatter, &source.resolved_path)?;
-    let mut plan = match grammar::classify_source(&sequence_value)? {
+    let spec = grammar::classify_source(&sequence_value)
+        .map_err(|error| error.locate_sequence(&source.resolved_path, "sequence", None))?;
+    let mut plan = match spec {
         // An authored list is the document's own, in Markdown frontmatter or a
         // YAML root alike, and takes the one formal pipeline.
         SequenceSourceSpec::Inline(items) => {
@@ -379,7 +383,7 @@ fn resolve_shell_source(
             site: Box::new(super::error::SequenceSite::at(invocation_path, "sequence")),
         })?;
 
-    let output = runner(command)?;
+    let output = runner(command, invocation_path)?;
     let items = classify_string_items(&output);
     normalize::normalize_plan(&items, Source::Shell, invocation_path, fail_fast)
 }

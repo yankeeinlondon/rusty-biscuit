@@ -935,28 +935,23 @@ fn agent_prompt_message_is_none_for_picker_only_states() {
 
 #[test]
 fn timeout_conflict_message_names_source_and_flag() {
+    let message = |source_kind, flag| CompositionError::InteractiveTimeoutConflict { source_kind, flag, interactive_origin: None, timeout_origin: None }.to_string();
     assert_eq!(
-        format_interactive_timeout_conflict(SessionInteractivitySource::Frontmatter, "--timeout"),
+        message(SessionInteractivitySource::Frontmatter, "--timeout"),
         "interactive mode (from frontmatter) cannot be used with --timeout"
     );
     assert_eq!(
-        format_interactive_timeout_conflict(
-            SessionInteractivitySource::InteractiveFlag,
-            "--timeout"
-        ),
+        message(SessionInteractivitySource::InteractiveFlag, "--timeout"),
         "interactive mode (from --interactive) cannot be used with --timeout"
     );
     assert_eq!(
-        format_interactive_timeout_conflict(SessionInteractivitySource::Default, "--timeout"),
+        message(SessionInteractivitySource::Default, "--timeout"),
         "interactive mode (from default) cannot be used with --timeout"
     );
     // The step-silence flag is named distinctly so a `--step-timeout`
     // conflict does not mis-report as `--timeout`.
     assert_eq!(
-        format_interactive_timeout_conflict(
-            SessionInteractivitySource::Frontmatter,
-            "--step-timeout"
-        ),
+        message(SessionInteractivitySource::Frontmatter, "--step-timeout"),
         "interactive mode (from frontmatter) cannot be used with --step-timeout"
     );
 }
@@ -1026,6 +1021,7 @@ fn inline_interactive_unsupported_names_frontmatter_source() {
     let err = CompositionError::InlineInteractiveUnsupported {
         provider: Provider::Claude.to_string(),
         source_kind: SessionInteractivitySource::Frontmatter,
+        origin: None,
     };
     let msg = err.to_string();
     assert!(msg.contains("Claude"), "{msg}");
@@ -1037,6 +1033,7 @@ fn inline_interactive_unsupported_names_flag_source() {
     let err = CompositionError::InlineInteractiveUnsupported {
         provider: Provider::Claude.to_string(),
         source_kind: SessionInteractivitySource::InteractiveFlag,
+        origin: None,
     };
     let msg = err.to_string();
     assert!(msg.contains("Claude"), "{msg}");

@@ -157,9 +157,10 @@ fn invalid_sequence_type_fails() {
     let source = make_source(&dir, &[("sequence", json!(42))], "Prompt");
     let err = resolve_sequence_plan(&source, &crate::test_support::context_for(&source.resolved_path)).unwrap_err();
     assert!(
-        matches!(err, CompositionError::SequenceInvalid { .. }),
+        matches!(err, CompositionError::SequenceSourceShape { actual_type: "number", .. }),
         "got: {err}"
     );
+    assert_eq!(err.sequence_site().and_then(|site| site.property.as_deref()), Some("sequence"));
 }
 
 // -- resolve_sequence_plan: fail_fast frontmatter -------------------------
@@ -1564,7 +1565,7 @@ mod grammar_tests {
     #[test]
     fn non_list_non_string_values_are_rejected() {
         let error = classify_source(&json!(42)).unwrap_err();
-        assert!(matches!(error, CompositionError::SequenceInvalid { .. }), "got: {error}");
+        assert!(matches!(error, CompositionError::SequenceSourceShape { actual_type: "number", .. }), "got: {error}");
     }
 
     // -- negative suffix syntax --------------------------------------------
@@ -2156,7 +2157,7 @@ mod dynamic_sources {
         let dir = TempDir::new().unwrap();
         let source = make_source(&dir, &[("sequence", json!("$(echo one two)"))], "Prompt");
 
-        let runner = |command: &str| {
+        let runner = |command: &str, _: &Path| {
             assert_eq!(command, "echo one two");
             Ok("one\ntwo\n".to_string())
         };
@@ -2177,7 +2178,7 @@ mod dynamic_sources {
     fn a_failing_shell_runner_propagates() {
         let dir = TempDir::new().unwrap();
         let source = make_source(&dir, &[("sequence", json!("$(false)"))], "Prompt");
-        let runner = |command: &str| {
+        let runner = |command: &str, _: &Path| {
             Err(CompositionError::SequenceShellFailed {
                 command: command.to_string(),
                 source: crate::composition::error::SequenceShellCause::Exited {
@@ -2701,7 +2702,7 @@ mod task_guards_and_container_loops {
         let data = std::path::PathBuf::from("/work/tasks.jsonl");
         let error = normalize::normalize_plan_at(
             &[json!({"name": "a", "shell": "x", "when": ""})],
-            SequenceSource::DataFile { path: data.clone(), list: String::new() }, &origin(), true, "",
+            SequenceSource::DataFile { path: data.clone(), list: String::new(), operator: None }, &origin(), true, "",
         ).unwrap_err();
         assert!(
             matches!(&error, CompositionError::TaskWhenInvalid { source_path, property, .. } if source_path == &data && property == "[0].when"),
@@ -2874,7 +2875,7 @@ mod robustness_matrix {
         assert!(resolve(&dir, json!([])).unwrap().unwrap().steps.is_empty());
         for value in [json!(null), json!(true), json!(4.5), json!({ "name": "a" })] {
             let error = resolve(&dir, value.clone()).unwrap_err();
-            assert!(matches!(error, CompositionError::SequenceInvalid { .. }), "{value}: {error:?}");
+            assert!(matches!(error, CompositionError::SequenceSourceShape { .. }), "{value}: {error:?}");
         }
     }
 

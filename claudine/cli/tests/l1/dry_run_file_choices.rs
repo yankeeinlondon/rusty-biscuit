@@ -228,7 +228,12 @@ fn a_sequence_roots_supplied_partial_is_its_refusal_on_a_terminal() {
     .unwrap();
     fs::write(fixture.cwd().join("plain.md"), "---\nagent: claude\n---\nplain\n").unwrap();
     let partial = run(&fixture, TERMINAL, &["sequence", "seq.md", "spec=spec", "--dry-run", "--json"]);
-    assert_eq!(partial.rows(), [("composition.schema_validation".into(), "error".into())]);
+    // Phase 1c composes the root only past that verdict (R7-F1.2).
+    assert_eq!(
+        partial.rows(),
+        [("composition.schema_validation".into(), "error".into()), ("dm.check.not_checked".into(), "info".into())]
+    );
+    assert!(partial.stdout.contains("not checked: composition (seq.md failed its own checks)"), "{}", partial.stdout);
     let exact = run(&fixture, TERMINAL, &["sequence", "seq.md", "spec=deep/spec.md", "--dry-run", "--json"]);
     assert_eq!(exact.code, Some(0), "{}", exact.stdout);
 }

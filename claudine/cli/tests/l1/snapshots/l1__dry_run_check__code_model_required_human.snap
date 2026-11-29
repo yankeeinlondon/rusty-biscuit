@@ -6,6 +6,7 @@ Dry run of doc.md (no commands run)
 
 doc.md
   ✗ OpenCode needs a model in a non-interactive run, and none was found
+      at doc.md:2:1
       hint: pass `-m <model>`, set `OPENCODE_MODEL`, or add `model:` to
             the prompt's frontmatter
 

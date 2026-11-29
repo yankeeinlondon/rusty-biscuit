@@ -608,6 +608,9 @@ macro_rules! shipped_bundle {
             ("linking.yaml", include_str!("../../../registration/linking.yaml").to_string()),
             ("document.yaml", include_str!("../../../registration/document.yaml").to_string()),
             ("composition.yaml", include_str!("../../../registration/composition.yaml").to_string()),
+            ("group-catalog-document.yaml", include_str!("../../../registration/group-catalog-document.yaml").to_string()),
+            ("group-document.yaml", include_str!("../../../registration/group-document.yaml").to_string()),
+            ("task-document.yaml", include_str!("../../../registration/task-document.yaml").to_string()),
             ("inline-composition.yaml", include_str!("../../../registration/inline-composition.yaml").to_string()),
             ("sequence.yaml", include_str!("../../../registration/sequence.yaml").to_string()),
             ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml").to_string()),
@@ -957,11 +960,11 @@ fn every_file_loads_and_every_export_resolves() {
         }
     }
 
-    // The three triggers load, and each payload resolves: an inline
+    // The six triggers load, and each payload resolves: an inline
     // composition gets every common attribute, and a sequence document gets
     // composition.yaml's and sequence-document.yaml's properties.
     let discovered = repo.discover().expect("the shipped bundle loads");
-    assert_eq!(discovered.profile.triggers().len(), 3);
+    assert_eq!(discovered.profile.triggers().len(), 6);
     assert!(discovered.schemas.trigger_registry().expect("registry").triggers.is_empty(), "no schema-root trigger");
     let path = repo.write_document("both.md", "---\nprompt: hi\n---\n");
     let judged = discovered

@@ -322,8 +322,8 @@ pub(crate) struct LaunchPlanInputs {
     /// Codex implements it and Goose does not, so the request is
     /// invocation-fixed and the rendering is per-rebuild.
     pub(crate) sandbox_requested: bool,
-    /// Whether the caller's env plan already carries a `MODEL` entry, which is
-    /// the model stage's `has_model_env` input.
+    /// Whether the caller's original env plan carried nonempty model text
+    /// in `MODEL` before the model stage installed any value it resolved.
     pub(crate) has_model_env: bool,
     /// The launching document's captured environment, which the model stage's
     /// provider-variable fallback reads.

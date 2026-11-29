@@ -5,8 +5,8 @@
 //! names. A dry run turns them into observations two ways: the frontmatter
 //! keys a stack rewrites in the document that runs it
 //! ([`writes_to_document`]), which a live run rereads afterwards, and the
-//! files a stack writes before a later reader ([`declare_writes`]), which
-//! that reader's checks must leave to launch.
+//! files a stack writes before a later reader ([`declare_writes`]), with
+//! the affected keys for a document that reader composes from a cached copy.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -69,15 +69,28 @@ pub fn writes_to_document(created: &[CreatedFile], document: &Path, context: &Fi
 /// literal destination resolved as the effect resolves it, a templated one
 /// as every location its fixed text allows ([`CreatedFile::pattern`]),
 /// since a value the stack reads is known only when it runs. A destination
-/// the effect refuses (outside `mutation_root`) is not declared.
+/// the effect refuses (outside `mutation_root`) is not declared. A
+/// frontmatter write also records the keys a later composition would reread.
 pub fn declare_writes(session: &PassiveSession, created: &[CreatedFile], source: &Path, context: &FileResolutionContext, mutation_root: &Path) {
     for write in created {
         let reason = DeferralReason::CreatedAtLaunch { path: write.reference.clone() };
+        let fields = write.properties.iter().flatten().map(|key| Some(key.as_str()))
+            .chain(write.properties.is_none().then_some(None));
+        let field_reason = |key: Option<&str>| match key {
+            Some(name) => DeferralReason::WrittenAtLaunch { name: name.to_string() },
+            None => DeferralReason::ChangedAtLaunch { path: write.reference.clone() },
+        };
         if write.template {
             if let Some(pattern) = write.pattern(source, context, mutation_root) {
+                for key in fields {
+                    session.declare_unresolved_rewrite(pattern.clone(), key, field_reason(key));
+                }
                 session.declare_unresolved_write(pattern, write.change(), reason);
             }
         } else if let Some(target) = write.target(source, context, mutation_root) {
+            for key in fields {
+                session.declare_rewritten_field(&target, key, field_reason(key));
+            }
             session.declare_initializer_write(&target, write.change(), reason);
         }
     }

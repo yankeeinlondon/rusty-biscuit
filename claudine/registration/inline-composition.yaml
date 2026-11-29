@@ -5,7 +5,8 @@
 #
 # It selects a document that writes `kind: inline-compose` or sets `prompt` or
 # `sections` to a non-null value, unless the document is a sequence
-# (`kind: sequence` or a non-null `sequence`). Each presence test is matched
+# (`kind: sequence` or a non-null `sequence`) or a referenced task, group,
+# or group catalog selected by its own kind. Each presence test is matched
 # once per non-null YAML type, so a value of the wrong type still selects
 # this schema and the payload then rejects it. composition.yaml excludes
 # exactly these documents.
@@ -34,6 +35,9 @@ match:
               - prompt: object(required)
               - prompt: "unknown[](required)"
         - none:
+              - kind: literal(task; required)
+              - kind: literal(group; required)
+              - kind: literal(group-catalog; required)
               - sequence: string(required)
               - sequence: number(required)
               - sequence: boolean(required)

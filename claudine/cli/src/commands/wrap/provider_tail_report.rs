@@ -86,11 +86,13 @@ impl SwitchContext {
     ///
     /// ## Errors
     ///
-    /// The [`claudine::composition::TailMismatch`] the researched types
-    /// establish; it fails before the spawn and never reaches the native-exit
-    /// report.
-    pub(crate) fn check(&self, tail: &ProviderTail) -> Result<(), claudine::composition::TailMismatch> {
+    /// [`CompositionError::ProviderTailMismatch`](claudine::composition::CompositionError::ProviderTailMismatch)
+    /// carrying the mismatch the researched types establish; it fails before
+    /// the spawn and never reaches the native-exit report.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn check(&self, tail: &ProviderTail) -> Result<(), claudine::composition::CompositionError> {
         claudine::composition::check_launch_tail(tail, self.provider, &self.path())
+            .map_err(claudine::composition::CompositionError::ProviderTailMismatch)
     }
 
     /// The command path as a reader names it.

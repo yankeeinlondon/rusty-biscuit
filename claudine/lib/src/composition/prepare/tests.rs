@@ -2231,7 +2231,7 @@ fn assert_shell_failure_at_prompt(shell: &darkmatter::markdown::compose::ShellEx
 fn assert_published_at_prompt(case: &str, error: &CompositionError, source: &ResolvedCompositionSource) {
     match error {
         CompositionError::ShellExpansionFailed { error: shell, .. } => assert_shell_failure_at_prompt(shell, source),
-        CompositionError::InlinePromptDirectiveFailed { source_path, property, message, command } => {
+        CompositionError::InlinePromptDirectiveFailed { source_path, property, message, command, .. } => {
             assert!(same_file(source_path, &source.resolved_path), "{case}: {source_path:?}");
             assert_eq!(property, "prompt", "{case}");
             assert!(!message.contains("line"), "{case}: no generated line in {message:?}");
@@ -2520,4 +2520,139 @@ fn inline_prompt_transcluding_its_own_source_is_a_cycle() {
         .expect("no site is discovered, so none is refused")
         .approved_commands;
     assert!(!approved.contains_exact("mkdir ran") && !approved.contains_exact("echo unpermitted"), "{approved:?}");
+}
+
+/// A dry run whose session declares the inline document's own `prompt`
+/// rewritten before it composes (its `initialize` replaces it) delivers no
+/// stale text and calls nothing empty: the prompt is a deferred
+/// frontmatter value. A caller's `prompt` still wins, and a rewrite of
+/// another document's `prompt` keeps the empty verdict.
+#[test]
+fn an_inline_prompt_rewritten_in_the_document_itself_is_left_to_launch() {
+    use darkmatter::markdown::compose::passive::{DeferralReason, DeferredConstruct, PassiveSession};
+
+    let prepare = |declared_in: &str, caller_prompt: Option<&str>| {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("other.md"), "---\nprompt: \"\"\n---\n").unwrap();
+        let source = raw_source(&dir, "---\nagent: goose\nprompt: \"Stale ::file ./missing.md\"\n---\n");
+        let session = PassiveSession::new();
+        let reason = DeferralReason::WrittenAtLaunch { name: "prompt".to_string() };
+        session.declare_rewritten_field(&dir.path().join(declared_in), Some("prompt"), reason.clone());
+        let mut options = repo_options(&dir);
+        options.passive = Some(session.clone());
+        options.set_overrides = caller_prompt.map(|prompt| serde_json::json!({ "prompt": prompt }));
+        let prepared = prepare_inline(&source, options);
+        let deferred = session
+            .deferrals()
+            .iter()
+            .any(|deferral| deferral.construct == DeferredConstruct::FrontmatterValue && deferral.key.as_deref() == Some("prompt") && deferral.reason == reason);
+        (prepared, deferred)
+    };
+
+    let (prepared, deferred) = prepare("inline.md", None);
+    let prompt = prepared.expect("nothing proves the rewritten prompt empty").prompt;
+    assert!(!prompt.contains("Stale"), "{prompt}");
+    assert!(deferred);
+
+    let (prepared, deferred) = prepare("inline.md", Some("From the caller."));
+    assert!(prepared.expect("the caller's prompt composes").prompt.contains("From the caller."));
+    assert!(!deferred);
+
+    let source_with_empty = |declared_in: &str| {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("other.md"), "---\nprompt: \"\"\n---\n").unwrap();
+        let source = raw_source(&dir, "---\nagent: goose\nprompt: \"\"\n---\n");
+        let session = PassiveSession::new();
+        session.declare_rewritten_field(&dir.path().join(declared_in), Some("prompt"), DeferralReason::WrittenAtLaunch { name: "prompt".to_string() });
+        let mut options = repo_options(&dir);
+        options.passive = Some(session);
+        prepare_inline(&source, options)
+    };
+    assert!(source_with_empty("inline.md").is_ok());
+    assert!(matches!(source_with_empty("other.md"), Err(CompositionError::ComposedBodyEmpty { .. })));
+}
+
+/// What a dry-run preparation's shared session already holds before it
+/// starts: nothing, or a `prologue` another preparation left unread.
+#[derive(Clone, Copy)]
+enum Earlier {
+    Nothing,
+    UnreadPrologue,
+}
+
+/// A direct dry-run preparation of `text` on a session that already holds
+/// `earlier`'s deferral and declares `missing` absent.
+fn prepare_after(earlier: Earlier, text: &str) -> Result<PreparedComposition, CompositionError> {
+    use darkmatter::markdown::compose::passive::{Deferral, DeferralReason, DeferredConstruct, PassiveSession};
+
+    let dir = TempDir::new().unwrap();
+    let source = raw_source(&dir, text);
+    let session = PassiveSession::new();
+    session.defer_absent("missing", DeferralReason::MissingInput { name: "missing".to_string() });
+    if matches!(earlier, Earlier::UnreadPrologue) {
+        session.record(Deferral {
+            construct: DeferredConstruct::Transclusion,
+            reason: DeferralReason::MissingInput { name: "elsewhere".to_string() },
+            authored: "./{{ elsewhere }}.md".to_string(),
+            key: Some("prologue".to_string()),
+            line: None,
+        });
+    }
+    let mut options = repo_options(&dir);
+    options.passive = Some(session);
+    prepare_direct(&source, options)
+}
+
+const EMPTY_BODY_DOCUMENT: &str = "---\nagent: goose\n---\n\n";
+const DEFERRED_PROLOGUE_DOCUMENT: &str = "---\nagent: goose\nprologue: \"./{{ missing }}.md\"\n---\n\n";
+
+/// R6-F2 sweep: a preparation's empty-body verdict reads its own
+/// deferrals, never a `prologue` another preparation on the shared session
+/// already left unread.
+macro_rules! own_deferral_cases {
+    ($($name:ident: $earlier:expr, $text:expr, empty: $empty:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            let prepared = prepare_after($earlier, $text);
+            assert_eq!(
+                matches!(prepared, Err(CompositionError::ComposedBodyEmpty { .. })),
+                $empty,
+                "{:?}",
+                prepared.map(|prepared| prepared.prompt)
+            );
+            assert!(prepared.is_ok() || $empty, "only the empty body refuses");
+        }
+    )*};
+}
+
+own_deferral_cases! {
+    an_empty_body_is_empty_on_a_fresh_session: Earlier::Nothing, EMPTY_BODY_DOCUMENT, empty: true;
+    an_empty_body_is_empty_after_another_preparations_unread_prologue: Earlier::UnreadPrologue, EMPTY_BODY_DOCUMENT, empty: true;
+    an_empty_body_beside_its_own_unread_prologue_is_left_to_launch: Earlier::Nothing, DEFERRED_PROLOGUE_DOCUMENT, empty: false;
+}
+
+/// R6-F2 sweep: whether a preparation left its `$schema` template
+/// unchecked is its own record's to say. A composition that fails to load
+/// its schema refuses before this verdict is read, so the decision is
+/// pinned on the record itself: a template another preparation on the
+/// shared session left unchecked, recorded before this one's record opened,
+/// tolerates nothing here.
+#[test]
+fn a_schema_template_deferral_counts_only_in_the_preparation_that_made_it() {
+    use darkmatter::markdown::compose::passive::{Deferral, DeferralReason, DeferredConstruct, PassiveSession};
+
+    let template = Deferral {
+        construct: DeferredConstruct::SchemaTemplate,
+        reason: DeferralReason::MissingInput { name: "elsewhere".to_string() },
+        authored: "{{ elsewhere }}".to_string(),
+        key: None,
+        line: None,
+    };
+    let session = PassiveSession::new();
+    session.record(template.clone());
+    let later = session.recording_scope();
+    assert!(!dry_run_deferred_schema(Some(&later)), "another preparation's template");
+    session.record(template);
+    assert!(dry_run_deferred_schema(Some(&later)), "the same template, deferred again by this preparation");
+    assert!(!dry_run_deferred_schema(None), "a real run");
 }

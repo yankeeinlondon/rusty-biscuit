@@ -60,7 +60,7 @@ pub(super) fn status_block(err: &CompositionError, term: &Terminal) -> StatusBlo
             // boundary instead of being flattened by the catch-all arm.
             error.status_block(term)
         }
-        CompositionError::InlinePromptDirectiveFailed { source_path, property, message, command } => match command {
+        CompositionError::InlinePromptDirectiveFailed { source_path, property, message, command, .. } => match command {
             // A block command's own block, already reported at the property.
             Some(command) => command.status_block(term),
             None => StatusBlock::new(StatusState::Error)

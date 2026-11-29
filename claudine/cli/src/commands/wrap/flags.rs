@@ -1,5 +1,5 @@
 use clap::Args;
-use claudine::provider::{OutputFormatSelector, Provider, provider_info};
+use claudine::provider::{OutputFormatSelector, Provider, SwitchAttachment, match_switch_token, provider_info};
 use color_eyre::eyre::{Result, eyre};
 
 /// Shared wrapper args for provider subcommands.
@@ -214,20 +214,26 @@ pub(crate) fn has_explicit_native_output_request(provider: Provider, args: &[Str
         })
 }
 
-#[allow(dead_code)]
-fn model_value_from_args(args: &[String]) -> Option<String> {
-    for (index, arg) in args.iter().enumerate() {
-        if arg == "--model" || arg == "-m" {
-            return args.get(index + 1).cloned();
-        }
-        if let Some(value) = arg.strip_prefix("--model=") {
-            return Some(value.to_string());
-        }
-        if let Some(value) = arg.strip_prefix("-m=") {
-            return Some(value.to_string());
-        }
-    }
-    None
+/// Whether the provider's non-interactive argv names a nonempty model.
+/// Only switch spellings and attachments established for its entrypoint
+/// count. A literal provider-side `--` ends option recognition.
+pub(crate) fn has_forwarded_model(profile: &dyn super::profile::WrapperProfile, args: &[String]) -> bool {
+    let provider = profile.provider();
+    let Some(model_flag) = provider_info(provider).model_cli_flag else { return false };
+    let context = super::provider_tail_report::SwitchContext::for_launch(profile, true);
+    let path: Vec<_> = context.command_path.iter().map(String::as_str).collect();
+    args.iter().take_while(|arg| arg.as_str() != "--").enumerate().any(|(index, arg)| {
+        let Some(token) = match_switch_token(provider, &path, arg).filter(|token| token.switch.flag == model_flag)
+        else { return false };
+        let value = match token.attached {
+            Some((_, value)) => Some(value),
+            None if token.switch.accepts(SwitchAttachment::Space) => {
+                args.get(index + 1).map(String::as_str).filter(|value| !value.starts_with('-'))
+            }
+            None => None,
+        };
+        value.is_some_and(|value| !value.is_empty())
+    })
 }
 
 pub(crate) fn print_wrapper_help(provider: Provider) {

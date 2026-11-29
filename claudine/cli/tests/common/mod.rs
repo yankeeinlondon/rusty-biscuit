@@ -378,6 +378,23 @@ impl CliProcessFixture {
             .unwrap_or_else(|error| panic!("install fake echo at {}: {error}", target.display()));
     }
 
+    /// Install the compiled `claudine-fake-goose` in the fixture `bin` as
+    /// `provider` (`goose`, `opencode`, …); it appends one line per launch to
+    /// `PROVIDER_MARKER`.
+    ///
+    /// A hard link where the volume allows one: native Windows Defender scans
+    /// each freshly copied executable at its first run (about 0.3 s), while a
+    /// link to the binary that has already run is scanned once.
+    #[cfg(feature = "test-fixtures")]
+    pub fn install_fake_provider(&self, provider: &str) {
+        let source = biscuit_test_harness::bin_exe!("claudine-fake-goose");
+        let target = self.bin_dir.join(format!("{provider}{}", std::env::consts::EXE_SUFFIX));
+        if fs::hard_link(&source, &target).is_err() {
+            fs::copy(&source, &target)
+                .unwrap_or_else(|error| panic!("install the fake provider at {}: {error}", target.display()));
+        }
+    }
+
     pub fn initialize_repository(&self) {
         assert!(
             init_git_repo(&self.cwd),

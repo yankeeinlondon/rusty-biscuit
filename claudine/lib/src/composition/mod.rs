@@ -81,10 +81,10 @@ pub use coordinator::{
 pub use darkmatter::markdown::compose::shell_expansion::{ShellCommandOrigin, ShellExpansionError};
 pub use error::{
     ActionExprError, CompositionError, DroppedOptional, DroppedOptionalSource, SequenceTaskProviderProblem,
-    DroppedOptionalStage, FileReferenceContext, InteractiveShape, LOOP_RATE_LIMITED_EXIT_CODE,
+    DroppedOptionalStage, FileReferenceContext, InteractiveShape, LOOP_RATE_LIMITED_EXIT_CODE, LaunchTask,
     LifecycleEvaluationReason, LoopExpressionCause, MarkdownLoadCause, MissingProperty,
     SequenceExpressionCause,
-    SequenceLoadCause, SequenceMissingPropertiesEntry, SequenceMissingSubject, SequenceShellCause, SequenceSite, SourceParseStage,
+    SequenceLoadCause, SequenceMissingPropertiesEntry, SequenceMissingSubject, SequenceShellCause, SequenceSite, SettingOrigin, SourceParseStage,
     ShellApprovalFailure, TextFormat,
 };
 pub use file_detail::{FileDetail, extract_markdown_detail, extract_yaml_sequence_detail};
@@ -132,13 +132,13 @@ pub use looping::{
 };
 pub use mismatch::{capture_frontmatter_yaml, is_inline_sequence_mismatch};
 pub use preflight::{
-    PreFlightResult, discover_prompt_document, reads_sequence_late_root, resolve_graph_shell_approvals, resolve_lifecycle_shell_approvals,
+    PreFlightResult, discover_prompt_document, reads_root, reads_sequence_late_root, resolve_graph_shell_approvals, resolve_lifecycle_shell_approvals, lifecycle_blacklist_refusals,
     resolve_shell_approvals,
 };
 pub use prepare::{
     BootstrapPreparation, BootstrapRequest, DocumentEntryReason, DocumentPreparation,
     LoopOwnership, PreparationStages, PrepareOptions, PromptSource, SchemaStage, SourceBasis,
-    approve_document_shell, discover_document_shell, unresolved_inclusions, validate_document_shell_late_values, bind_agent_workspace, preflight_bootstrap_shell, preflight_document_shell,
+    approve_document_shell, discover_document_shell, document_shell_blacklist, unresolved_inclusions, validate_document_shell_late_values, bind_agent_workspace, preflight_bootstrap_shell, preflight_document_shell,
     prepare_bootstrap, prepare_direct, prepare_document, prepare_document_selecting, prepare_inline, prepare_loop_seed, prepare_sequence_probe,
     read_selection_hints, replace_env_overrides, ResolvedIdentitySelector,
 };
@@ -148,7 +148,7 @@ pub use resolve::{
     build_prompt_reference, build_prompt_resolution_context, capture_file_resolution_context,
     derive_request_context_for_source,
     enrich_composition_source_load_error_in_context,
-    is_yaml_source, load_yaml_document, prompt_magic_fallback_roots, prompt_magic_roots,
+    is_yaml_source, load_yaml_document, load_yaml_document_from_text, prompt_magic_fallback_roots, prompt_magic_roots,
     reload_authored_source, reload_composition_source,
     resolve_composition_source, resolve_composition_source_in_context, validate_file_permissions,
     with_prompt_magic_roots, without_formal_sequence_keys,
@@ -158,9 +158,10 @@ pub use runtime_state::{
     layered_set_overrides, trim_transport_newline,
 };
 pub use schema::{
-    InteractiveSchemaOptions, TriggerFindings, TriggerWarning, authored_schema_parameters, PreValidatedSchema, PropertyState, PropertyStatus,
+    InteractiveSchemaOptions, TriggerFindings, TriggerWarning, authored_launch_controls, authored_launch_hint_refusal,
+    authored_schema_parameters, PreValidatedSchema, PropertyState, PropertyStatus,
     SchemaStatusReport, build_schema_status_report, build_schema_status_report_for_mode,
-    description_suffix, drop_invalid_optionals, escape_schema_prose, launch_phase_for_mode,
+    description_suffix, drop_invalid_optionals, escape_schema_prose, is_launch_control, launch_control_refusal, launch_phase_for_mode,
     pre_validate_layered_for_mode, pre_validate_schema, pre_validate_schema_for_mode,
     prepare_direct_with_schema, prepare_direct_with_schema_selecting,
     prepare_direct_with_schema_and_prompt, prepare_inline_with_schema,
@@ -278,6 +279,21 @@ pub fn launch_slot_session(
     handler: Option<std::sync::Arc<dyn darkmatter::markdown::compose::shell_expansion::ShellApprovalHandler>>,
 ) -> Result<std::sync::Arc<darkmatter::markdown::schemas::slots::SlotSession>, CompositionError> {
     slot_session_observing(invocation, context, handler, None)
+}
+
+/// The [`launch_slot_session`] a dry run judges a launch with: no approval
+/// handler, so an `ask` read is refused rather than asked, and every read
+/// through the run's shared `observations`.
+///
+/// ## Errors
+///
+/// As [`launch_slot_session`].
+pub fn passive_slot_session(
+    invocation: Option<&crate::invocation_context::InvocationContext>,
+    context: &biscuit_file::FileResolutionContext,
+    observations: &darkmatter::markdown::compose::passive::PassiveObservations,
+) -> Result<std::sync::Arc<darkmatter::markdown::schemas::slots::SlotSession>, CompositionError> {
+    slot_session_observing(invocation, context, None, Some(observations))
 }
 
 /// [`launch_slot_session`] reading through a dry run's shared

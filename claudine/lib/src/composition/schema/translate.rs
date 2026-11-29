@@ -244,6 +244,7 @@ pub(super) fn translate_schema_failure(
         message: summary,
         problems: problems.iter().map(|p| p.path.clone()).collect(),
         failures: resolution_failures(&problems),
+        violations: problems,
     })
 }
 
@@ -340,6 +341,7 @@ pub(super) fn handle_retry_error(
         message: summary,
         problems: problems.iter().map(|p| p.path.clone()).collect(),
         failures: resolution_failures(&problems),
+        violations: problems,
     })
 }
 
@@ -383,6 +385,7 @@ pub(super) fn build_schema_validation_error(
         message,
         problems,
         failures: resolution_failures(invalid),
+        violations: invalid.to_vec(),
     }
 }
 

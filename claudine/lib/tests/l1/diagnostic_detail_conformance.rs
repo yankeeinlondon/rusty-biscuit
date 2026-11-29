@@ -147,6 +147,7 @@ fn composition_representatives() -> Vec<CompositionError> {
             source_path: PathBuf::from("p.md"),
             message: "validation failed".to_string(),
             problems: vec!["/spec".to_string()],
+            violations: Vec::new(),
             failures: Vec::new(),
         },
         // composition.missing_properties

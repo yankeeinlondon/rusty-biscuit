@@ -122,7 +122,11 @@ claudine/registration/                 (authored, in the repository)
 ├── composition.yaml                   trigger
 ├── inline-composition.yaml            trigger
 ├── sequence-document.yaml             trigger
+├── task-document.yaml, group-document.yaml, group-catalog-document.yaml
+│                                      triggers
 ├── formal-sequence-file.yaml          yaml-schema
+├── task-file.yaml, group-file.yaml, group-catalog-file.yaml
+│                                      yaml-schema
 ├── group.yaml, loop.yaml, seq.yaml    namespace-schema
 └── action.yaml, claudine-config.yaml, content-policy.yaml, document.yaml,
     lifecycle-events.yaml, linking.yaml, sequence.yaml, shared.yaml
@@ -134,8 +138,8 @@ these four:
 
 | `kind` | What it does | Files |
 |---|---|---|
-| `schema-trigger` | selects a Markdown document by its frontmatter (`match:`) and types it (`$schema`) | `composition.yaml`, `inline-composition.yaml`, `sequence-document.yaml` |
-| `yaml-schema` | defines a YAML document kind | `formal-sequence-file.yaml` (a `kind: sequence` YAML file) |
+| `schema-trigger` | selects a Markdown document by its frontmatter (`match:`) and types it (`$schema`) | `composition.yaml`, `sequence-document.yaml`, `task-document.yaml` |
+| `yaml-schema` | defines a YAML document kind | `formal-sequence-file.yaml`, `task-file.yaml` |
 | `namespace-schema` | declares one expression global that Claudine provides | `group.yaml`, `loop.yaml`, `seq.yaml` |
 | `schema` with a non-empty `types` and no `$schema` | supplies reusable named types, reached only through imports | the other eight |
 
@@ -154,7 +158,8 @@ imports always use the path.
 | [`inline-composition.yaml`](../../registration/inline-composition.yaml) | the catalog for an inline composition: exactly one of `prompt` or `sections` (see [Inline compositions: `prompt` or `sections`](#inline-compositions-prompt-or-sections)) |
 | [`sequence-document.yaml`](../../registration/sequence-document.yaml) | the sequence keys of a Markdown sequence document (`sequence`, `template`, `$state`, and the removed root `fail_fast`); requires `sequence` |
 | [`formal-sequence-file.yaml`](../../registration/formal-sequence-file.yaml) | a `kind: sequence` YAML file run directly (see [Sequence declarations](#sequence-declarations)) |
-| [`task-file.yaml`](../../registration/task-file.yaml), [`group-file.yaml`](../../registration/group-file.yaml), [`group-catalog-file.yaml`](../../registration/group-catalog-file.yaml) | a `kind: task`, `kind: group`, or `kind: group-catalog` YAML file a sequence references: a task file is a closed `leg`, a group file a closed `group`, and a catalog's `groups:` entries are groups beneath an open root |
+| [`task-file.yaml`](claudine/registration/task-file.yaml), [`group-file.yaml`](claudine/registration/group-file.yaml), [`group-catalog-file.yaml`](claudine/registration/group-catalog-file.yaml) | a `kind: task`, `kind: group`, or `kind: group-catalog` YAML file a sequence references: a task file is a closed `leg`, a group file a closed `group`, and a catalog's `groups:` entries are groups beneath an open root |
+| [`task-document.yaml`](claudine/registration/task-document.yaml), [`group-document.yaml`](claudine/registration/group-document.yaml), [`group-catalog-document.yaml`](claudine/registration/group-catalog-document.yaml) | the same declarations applied to Markdown frontmatter by `kind:`. A task's `prompt:` or `sequence:` belongs to the task schema |
 | [`shared.yaml`](../../registration/shared.yaml) | `common-attributes`: every control a Claudine Markdown document shares (provider and model, run controls, the lifecycle events, linking keys, managed metadata); declares Darkmatter's `composed` and `failed` as errors naming `start` and `blocked` |
 | [`document.yaml`](../../registration/document.yaml) | the document metadata types `prompt`, `sections`, `hash`, and `last_updated` |
 | [`lifecycle-events.yaml`](../../registration/lifecycle-events.yaml) | the stack types (`stack`, `initialize-stack`, `cancelled-stack`) and the `loop:` block type |
@@ -681,7 +686,7 @@ sequence:
       sequence:
           - name: compile
             shell: "just build"
-            with: [release]              # invalid: `with` is a mapping
+            with: { profile: release }   # invalid: shell tasks take no `with:`
     - group:
           name: checks
           execution: parallel            # invalid: removed, with its replacement as the hint
@@ -693,7 +698,7 @@ sequence:
     - name: docs
       prompt: ./docs.md
       owner: docs-team                   # valid: step data, read as `seq.owner`
-      promt: ./other.md                  # valid, with a near-miss warning: did you mean `prompt`?
+      wth: { audience: developers }     # valid step data, with a suggestion to use `with:`
 ```
 
 A **group object is closed**, so a removed key (`execution`) or a misspelled
@@ -705,10 +710,28 @@ else, as the task parser reads a leg.
 
 A **sequence step is open**: a key Claudine does not reserve, such as `params`
 or `owner`, is authored step data, never a schema error. Because a typo would
-also be kept as data, a step key one edit from a single declared field (`promt`
-beside `prompt`) gets a `dm.schema.near_miss_key` **warning** in the editor and
-in `md compose`'s findings; the step still runs. `agent` and `model` are never
-advised on, since Claudine reports them on their own.
+also be kept as data, a step key close to a single declared field gets a
+`dm.schema.near_miss_key` **warning** in the CLI and editor when the
+selected task accepts the corrected key. For example, `wth` on a prompt
+step can become `with`.
+An inline list's `template:` participates in that decision. A template
+that supplies `prompt:` lets a row get `with:` advice, and a template
+that supplies `shell:` keeps a misspelled `promt:` as step data.
+If the step already has `with`, that rename would repeat an existing key.
+If the owning list's `template:` supplies the prompt executable, the same
+correction is available. A template-supplied shell step takes no `with:`.
+The step still runs with its authored data. Claudine reports step-level
+`agent` and `model` separately.
+
+A whole-file reference gives the same key advice as an inline list. For
+example, moving a prompt step with `wth: {}` into `steps.yaml` and using
+`sequence: ./steps.yaml` points the warning at `wth` in that file. This
+also applies to a formal Markdown, JSON, or JSON5 source. A raw list or an
+offset such as `./steps.yaml -> rows` gets advice on the selected authored
+rows. An operator can consume the spelling or provide the destination.
+For example, `./steps.yaml -> rows::map(wth, with)` uses `wth` to supply
+`with`, so the check leaves that spelling alone. Lists computed by an
+expression do not have an authored row to edit.
 
 ### Removed keys
 

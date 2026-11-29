@@ -2,9 +2,11 @@
 //!
 //! Accepts timeout-related keys and builds a typed [`HarnessPlan`].
 
+use std::convert::Infallible;
 use std::path::Path;
+use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tracing::debug;
 
 use crate::harness::error::HarnessError;
@@ -30,12 +32,58 @@ pub fn has_harness_properties(frontmatter: &Value) -> bool {
     obj.keys().any(|key| HARNESS_KEYS.contains(&key.as_str()))
 }
 
+/// Parse one harness duration without making any assumptions about its peers.
+///
+/// An omitted value contributes no duration. An explicit null, a non-string,
+/// or an invalid duration is a refusal attributed to `key`.
+///
+/// ## Errors
+///
+/// Returns the field's shape or duration error.
+pub fn parse_harness_duration(
+    value: Option<&Value>,
+    key: &str,
+    source_path: &Path,
+) -> Result<Option<Duration>, HarnessError> {
+    value.map(|value| {
+        let raw = value.as_str().ok_or_else(|| HarnessError::InvalidFrontmatter {
+            source_path: source_path.to_path_buf(),
+            property: key.to_string(),
+            detail: format!("{key} must be a string (e.g. \"30s\", \"5m\")"),
+        })?;
+        parse_timeout(raw, source_path)
+    }).transpose()
+}
+
+/// Independent results from checking known harness durations.
+pub struct HarnessDurationChecks {
+    /// A parsed wall-clock timeout, even if another check refused.
+    pub timeout: Option<Duration>,
+    /// A parsed silence timeout, even if another check refused.
+    pub step_timeout: Option<Duration>,
+    /// Each refusal in validation order, paired with the field it judges.
+    pub refusals: Vec<(&'static str, HarnessError)>,
+}
+
+/// Check every known duration and check a relationship only when both of
+/// its operands parsed. Omit unresolved values when passing frontmatter.
+pub fn check_harness_durations(frontmatter: &Map<String, Value>, source_path: &Path) -> HarnessDurationChecks {
+    let mut refusals = Vec::new();
+    let plan = match read_harness_plan(frontmatter, source_path, |key, error| {
+        refusals.push((key, error));
+        Ok::<(), Infallible>(())
+    }) {
+        Ok(plan) => plan,
+        Err(never) => match never {},
+    };
+    HarnessDurationChecks { timeout: plan.timeout, step_timeout: plan.step_timeout, refusals }
+}
+
 /// Parse composed frontmatter into a [`HarnessPlan`].
 ///
 /// ## Errors
 ///
-/// Returns [`HarnessError`] for any structural or semantic issue found at parse
-/// time, including invalid timeout strings.
+/// Returns the first structural or semantic refusal in validation order.
 pub fn parse_harness_plan(
     frontmatter: &Value,
     source_path: &Path,
@@ -47,38 +95,39 @@ pub fn parse_harness_plan(
             property: "(root)".to_string(),
             detail: "frontmatter must be an object".to_string(),
         })?;
+    let plan = read_harness_plan(obj, source_path, |_, error| Err(error))?;
+    debug!(
+        source = %source_path.display(),
+        timeout_secs = plan.timeout.map(|d| d.as_secs()),
+        "parsed harness plan",
+    );
+    Ok(plan)
+}
 
-    // Parse timeout
-    let timeout = if let Some(v) = obj.get("timeout") {
-        let raw = v.as_str().ok_or_else(|| HarnessError::InvalidFrontmatter {
-            source_path: source_path.to_path_buf(),
-            property: "timeout".to_string(),
-            detail: "timeout must be a string (e.g. \"30s\", \"5m\")".to_string(),
-        })?;
-        Some(parse_timeout(raw, source_path)?)
-    } else {
-        None
+/// The live launcher stops at the first refusal. The passive check retains
+/// later evidence by returning success from its refusal handler.
+fn read_harness_plan<E, F>(
+    frontmatter: &Map<String, Value>,
+    source_path: &Path,
+    mut refuse: F,
+) -> Result<HarnessPlan, E>
+where
+    F: FnMut(&'static str, HarnessError) -> Result<(), E>,
+{
+    let read = |key: &'static str, refuse: &mut F| match parse_harness_duration(frontmatter.get(key), key, source_path) {
+        Ok(duration) => Ok(duration),
+        Err(error) => {
+            refuse(key, error)?;
+            Ok(None)
+        }
     };
 
-    // Parse step_timeout (silence deadline). Same syntax as `timeout`.
-    let step_timeout = if let Some(v) = obj.get("step_timeout") {
-        let raw = v.as_str().ok_or_else(|| HarnessError::InvalidFrontmatter {
-            source_path: source_path.to_path_buf(),
-            property: "step_timeout".to_string(),
-            detail: "step_timeout must be a string (e.g. \"30s\", \"5m\")".to_string(),
-        })?;
-        Some(parse_timeout(raw, source_path)?)
-    } else {
-        None
-    };
-
-    // Relational validation: step_timeout must not exceed the wall-clock
-    // timeout when both are present. A step budget greater than the wall
-    // clock is always unreachable.
+    let timeout = read("timeout", &mut refuse)?;
+    let step_timeout = read("step_timeout", &mut refuse)?;
     if let (Some(step), Some(total)) = (step_timeout, timeout)
         && step > total
     {
-        return Err(HarnessError::InvalidTimeout {
+        refuse("step_timeout", HarnessError::InvalidTimeout {
             source_path: source_path.to_path_buf(),
             raw: format_duration(step),
             detail: format!(
@@ -86,43 +135,14 @@ pub fn parse_harness_plan(
                 format_duration(step),
                 format_duration(total),
             ),
-        });
+        })?;
     }
 
-    // Parse timeout_warn (wall-clock warning threshold). Same syntax as
-    // `timeout`.
-    let timeout_warn = if let Some(v) = obj.get("timeout_warn") {
-        let raw = v.as_str().ok_or_else(|| HarnessError::InvalidFrontmatter {
-            source_path: source_path.to_path_buf(),
-            property: "timeout_warn".to_string(),
-            detail: "timeout_warn must be a string (e.g. \"30s\", \"5m\")".to_string(),
-        })?;
-        Some(parse_timeout(raw, source_path)?)
-    } else {
-        None
-    };
-
-    // Parse step_timeout_warn (silence warning threshold). Same syntax as
-    // `step_timeout`.
-    let step_timeout_warn = if let Some(v) = obj.get("step_timeout_warn") {
-        let raw = v.as_str().ok_or_else(|| HarnessError::InvalidFrontmatter {
-            source_path: source_path.to_path_buf(),
-            property: "step_timeout_warn".to_string(),
-            detail: "step_timeout_warn must be a string (e.g. \"30s\", \"5m\")".to_string(),
-        })?;
-        Some(parse_timeout(raw, source_path)?)
-    } else {
-        None
-    };
-
-    // Relational validation: each `*_warn` must be strictly less than its
-    // corresponding hard threshold when both are present. A warn equal
-    // to or greater than the hard timeout would never fire before the
-    // kill signal, defeating the purpose of an early warning. Rejection
-    // is a preflight hard error and emits a `tracing::error!` adjacent
-    // to the user-facing message per the timing feature spec.
+    let timeout_warn = read("timeout_warn", &mut refuse)?;
+    let step_timeout_warn = read("step_timeout_warn", &mut refuse)?;
     if let (Some(warn), Some(hard)) = (timeout_warn, timeout)
         && warn >= hard
+        && let Err(error) = refuse("timeout_warn", warning_refusal(source_path, "timeout_warn", warn, "timeout", hard))
     {
         tracing::error!(
             source_path = %source_path.display(),
@@ -130,18 +150,11 @@ pub fn parse_harness_plan(
             timeout_secs = hard.as_secs(),
             "preflight rejection: timeout_warn must be less than timeout",
         );
-        return Err(HarnessError::InvalidTimeout {
-            source_path: source_path.to_path_buf(),
-            raw: format_duration(warn),
-            detail: format!(
-                "timeout_warn ({}) must be less than timeout ({})",
-                format_duration(warn),
-                format_duration(hard),
-            ),
-        });
+        return Err(error);
     }
     if let (Some(warn), Some(hard)) = (step_timeout_warn, step_timeout)
         && warn >= hard
+        && let Err(error) = refuse("step_timeout_warn", warning_refusal(source_path, "step_timeout_warn", warn, "step_timeout", hard))
     {
         tracing::error!(
             source_path = %source_path.display(),
@@ -149,30 +162,27 @@ pub fn parse_harness_plan(
             step_timeout_secs = hard.as_secs(),
             "preflight rejection: step_timeout_warn must be less than step_timeout",
         );
-        return Err(HarnessError::InvalidTimeout {
-            source_path: source_path.to_path_buf(),
-            raw: format_duration(warn),
-            detail: format!(
-                "step_timeout_warn ({}) must be less than step_timeout ({})",
-                format_duration(warn),
-                format_duration(hard),
-            ),
-        });
+        return Err(error);
     }
 
-    let plan = HarnessPlan {
+    Ok(HarnessPlan {
         source_path: source_path.to_path_buf(),
         timeout,
         step_timeout,
         timeout_warn,
         step_timeout_warn,
-    };
-    debug!(
-        source = %source_path.display(),
-        timeout_secs = plan.timeout.map(|d| d.as_secs()),
-        "parsed harness plan",
-    );
-    Ok(plan)
+    })
+}
+
+fn warning_refusal(source_path: &Path, key: &str, warning: Duration, hard_key: &str, hard: Duration) -> HarnessError {
+    let warning = format_duration(warning);
+    let hard = format_duration(hard);
+    let detail = format!("{key} ({warning}) must be less than {hard_key} ({hard})");
+    HarnessError::InvalidTimeout {
+        source_path: source_path.to_path_buf(),
+        raw: warning,
+        detail,
+    }
 }
 
 #[cfg(test)]
@@ -265,5 +275,44 @@ mod tests {
             matches!(err, HarnessError::InvalidTimeout { .. }),
             "expected InvalidTimeout, got {err:?}"
         );
+    }
+
+    #[test]
+    fn a_bad_duration_leaves_independent_durations_and_relationships() {
+        let source = test_source_path();
+        let frontmatter = json!({
+            "timeout": "banana",
+            "step_timeout": "30s",
+            "timeout_warn": "1h",
+            "step_timeout_warn": "30s",
+        });
+        let checks = check_harness_durations(frontmatter.as_object().unwrap(), &source);
+        assert_eq!(checks.timeout, None);
+        assert_eq!(checks.step_timeout, Some(Duration::from_secs(30)));
+        assert!(matches!(&checks.refusals[..], [
+            ("timeout", HarnessError::InvalidTimeout { raw, .. }),
+            ("step_timeout_warn", HarnessError::InvalidTimeout { detail, .. }),
+        ] if raw == "banana" && detail == "step_timeout_warn (30s) must be less than step_timeout (30s)"));
+    }
+
+    #[test]
+    fn the_full_plan_keeps_the_existing_first_refusal() {
+        let source = test_source_path();
+        let frontmatter = json!({
+            "timeout": "25s",
+            "step_timeout": "30s",
+            "timeout_warn": "banana",
+            "step_timeout_warn": null,
+        });
+        let checks = check_harness_durations(frontmatter.as_object().unwrap(), &source);
+        assert_eq!(checks.timeout, Some(Duration::from_secs(25)));
+        assert_eq!(checks.step_timeout, Some(Duration::from_secs(30)));
+        assert!(matches!(&checks.refusals[..], [
+            ("step_timeout", HarnessError::InvalidTimeout { detail, .. }),
+            ("timeout_warn", HarnessError::InvalidTimeout { raw, .. }),
+            ("step_timeout_warn", HarnessError::InvalidFrontmatter { property, .. }),
+        ] if detail == "step_timeout (30s) must not exceed timeout (25s)" && raw == "banana" && property == "step_timeout_warn"));
+        let error = parse_harness_plan(&frontmatter, &source).unwrap_err();
+        assert_eq!(error.to_string(), checks.refusals[0].1.to_string());
     }
 }

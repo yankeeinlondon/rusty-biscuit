@@ -1,5 +1,6 @@
 # The sequence document's catalog, applied to any Markdown document that sets
-# `sequence` to a non-null value or declares `kind: sequence`.
+# `sequence` to a non-null value or declares `kind: sequence`. Referenced
+# tasks, groups, and group catalogs are selected by their own kinds.
 # Hand-maintained; see claudine/docs/topics/schemas.md.
 #
 # `sequence` is matched once per non-null YAML type, so a value of the wrong
@@ -21,13 +22,18 @@ kind: schema-trigger
 name: sequence-document
 description: the sequence keys of a Markdown sequence document
 match:
-    group:
-        - kind: literal(sequence; required)
-        - sequence: string(required)
-        - sequence: number(required)
-        - sequence: boolean(required)
-        - sequence: object(required)
-        - sequence: "unknown[](required)"
+    all:
+        - none:
+              - kind: literal(task; required)
+              - kind: literal(group; required)
+              - kind: literal(group-catalog; required)
+        - group:
+              - kind: literal(sequence; required)
+              - sequence: string(required)
+              - sequence: number(required)
+              - sequence: boolean(required)
+              - sequence: object(required)
+              - sequence: "unknown[](required)"
 $schema:
     sequence: "steps(required)@./sequence.yaml -> the sequence's steps: an inline list, or a reference to one"
     template: |-

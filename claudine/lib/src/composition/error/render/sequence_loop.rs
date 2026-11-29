@@ -57,12 +57,13 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
                 .body(format!(
                     "The document {file_link} sets <cyan>`interactive: true`</cyan> in its \
                      frontmatter, but a <cyan>`sequence`</cyan> is serial automation and does \
-                     not support interactive sessions.\n\n\
+                     not support interactive sessions. No flag overrides the key: the run is \
+                     refused with <cyan>`--interactive`</cyan> and \
+                     <cyan>`--no-interactive`</cyan> alike.\n\n\
                      Use <cyan>`claudine compose`</cyan> or <cyan>`claudine inline-compose`</cyan> \
-                     for dialog-shaped prompts. To run an individual sequence step \
-                     interactively, use the <cyan>`--interactive`</cyan> CLI flag — this remains \
-                     the only explicit override."
+                     for dialog-shaped prompts."
                 ))
+                .hint(CompositionError::SEQUENCE_INTERACTIVE_REMEDY)
         }
         CompositionError::InlineComposeSequenceMismatch { source_path } => {
             render_inline_sequence_mismatch_block(source_path)
