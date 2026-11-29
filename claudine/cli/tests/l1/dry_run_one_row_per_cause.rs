@@ -29,6 +29,8 @@ use serde_json::Value;
 use crate::common::CliProcessFixture;
 
 const REFERENCE: &str = "dm.reference.missing_transclusion";
+const REPEATED_MAP: &str = "items: [clip, clip-long, clip]\n$schema:\n  items: string[]\n";
+const MAP_BODY: &str = "::map items \"i => i\"\n::file ./{{ i }}.md\n::end-map\n";
 const FORBIDDEN_BINDING: &str = "dm.schema.slot_forbidden_binding";
 const SCHEMA_LOAD: &str = "composition.schema_load";
 const SCHEMA_PARSE: &str = "composition.schema_parse";
@@ -146,6 +148,87 @@ fn staged(name: &str, files: &[(&str, String)]) -> CliProcessFixture {
         fs::write(fixture.cwd().join(file), text).unwrap();
     }
     fixture
+}
+
+macro_rules! repeated_inclusions {
+    ($($name:ident($shape:literal, $tolerates:literal)),+ $(,)?) => {$(
+        #[test]
+        fn $name() {
+            check_repeated_inclusions($shape, $tolerates);
+        }
+    )+};
+}
+
+repeated_inclusions!(
+    reference_walk_preserves_collection_occurrences("map", false),
+    reference_walk_preserves_repeated_child_occurrences("children", false),
+    recovery_warnings_preserve_collection_occurrences("map", true),
+    recovery_warnings_preserve_repeated_child_occurrences("children", true),
+    recovery_warnings_preserve_repeated_unsupported_inclusions("unsupported", true),
+    recovery_warnings_preserve_repeated_child_failures("expression", true),
+);
+
+fn check_repeated_inclusions(shape: &str, tolerates: bool) {
+    let policy = if tolerates { "ignore_invalid: true\n" } else { "" };
+    let (frontmatter, body, child, names): (&str, &str, &str, &[_]) = match shape {
+        "map" => (REPEATED_MAP, MAP_BODY, "", &["./clip.md", "./clip-long.md", "./clip.md"]),
+        "children" => ("prologue: [./child.md, ./child.md]\n", "", "::file ./clip.md\n", &["./clip.md", "./clip.md"]),
+        "unsupported" => ("", "::file ./child.md\n\n::file ./child.md\n", "::file ./wrong.txt\n", &["wrong.txt", "wrong.txt"]),
+        "expression" => ("", "::file ./child.md\n\n::file ./child.md\n", "{{ 1 / 0 }}\n", &["Division by zero", "Division by zero"]),
+        _ => unreachable!(),
+    };
+    let text = format!("---\nagent: claude\n{policy}{frontmatter}---\nVisible.\n\n{body}");
+    let fixture = staged("repeated-inclusion-occurrences", &[
+        ("doc.md", text), ("child.md", child.to_string()), ("wrong.txt", "Text.\n".to_string()),
+    ]);
+    let check = || {
+        let output = fixture.command().args(["compose", "doc.md", "--dry-run", "--json"]).output().unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.code(), report)
+    };
+    let code = if matches!(shape, "unsupported" | "expression") { "dm.transclusion.failure" } else { REFERENCE };
+    let (exit, report) = check();
+    assert_eq!(exit, Some(2), "{report:#?}");
+    let rows = report["diagnostics"].as_array().unwrap();
+    let cases: Vec<_> = rows.iter().filter(|row| row["code"] == code).collect();
+    assert_eq!(cases.len(), names.len(), "{report:#?}");
+    for (row, name) in cases.into_iter().zip(names) {
+        assert_eq!(row["severity"], if tolerates { "warning" } else { "error" }, "{row:#?}");
+        if tolerates {
+            assert!(row["message"].as_str().unwrap().contains(name), "{row:#?}");
+        } else {
+            assert_eq!(row["reference"], *name, "{row:#?}");
+        }
+        let file = row["source"]["file"].as_str().unwrap();
+        assert!(file.ends_with(if matches!(shape, "map" | "expression") { "doc.md" } else { "child.md" }), "{row:#?}");
+        if matches!(shape, "children" | "unsupported") {
+            assert_eq!(row["trail"][0]["kind"], "included", "{row:#?}");
+        }
+    }
+    fs::write(fixture.cwd().join("clip.md"), "Clip.\n").unwrap();
+    fs::write(fixture.cwd().join("clip-long.md"), "Long clip.\n").unwrap();
+    if matches!(shape, "unsupported" | "expression") {
+        fs::write(fixture.cwd().join("child.md"), "::file ./clip.md\n").unwrap();
+    }
+    let (exit, fixed) = check();
+    assert_eq!(exit, Some(0), "{fixed:#?}");
+    assert!(fixed["diagnostics"].as_array().unwrap().iter().all(|row| row["code"] != code), "{fixed:#?}");
+}
+
+#[test]
+fn root_body_positions_and_live_preflight_keep_the_same_reference_occurrences() {
+    let doc = format!("---\nagent: claude\nsequence: [{{name: one}}, {{name: two}}]\n{REPEATED_MAP}---\nVisible.\n\n{MAP_BODY}");
+    let fixture = staged("root-body-repeated-inclusions", &[("seq.md", doc)]);
+    let dry = fixture.command().args(["sequence", "seq.md", "--dry-run", "--json"]).output().unwrap();
+    let report: Value = serde_json::from_slice(&dry.stdout).unwrap();
+    let targets: Vec<_> = report["diagnostics"].as_array().unwrap().iter()
+        .filter(|row| row["code"] == REFERENCE).map(|row| row["reference"].as_str().unwrap()).collect();
+    assert_eq!(dry.status.code(), Some(2), "{report:#?}");
+    assert_eq!(targets, ["./clip.md", "./clip-long.md", "./clip.md"], "{report:#?}");
+    let live = fixture.command().args(["sequence", "seq.md"]).output().unwrap();
+    assert_eq!(live.status.code(), Some(1), "{live:?}");
+    let stderr = String::from_utf8_lossy(&live.stderr);
+    assert_eq!(stderr.matches("file not found in").count(), 3, "{stderr}");
 }
 
 /// Asserts that `actual` is exactly `expected`, row for row.

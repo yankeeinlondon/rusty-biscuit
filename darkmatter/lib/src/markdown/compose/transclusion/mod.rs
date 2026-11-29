@@ -10,6 +10,7 @@ mod engine;
 mod parser;
 mod resolver;
 mod types;
+pub(crate) use types::PENDING_SECTION_TARGET_HINT;
 mod wrappers;
 
 pub use code::{ensure_vertical_spacing, generate_safe_fence, infer_language, wrap_in_code_block};

@@ -182,20 +182,22 @@ fn warnings_and_a_typeless_failure_name_the_document() {
     let (status, warned) = report(&fixture, &document);
 
     assert_eq!(status, Some(0), "{warned:#}");
-    let sources = |report: &Value| -> Vec<(u64, Option<u64>)> {
+    let sources = |report: &Value| -> Vec<(Option<u64>, Option<u64>)> {
         report["diagnostics"]
             .as_array()
             .unwrap()
             .iter()
             .map(|diagnostic| {
                 assert_eq!(file_of(&diagnostic["source"]["file"]).file_name().unwrap(), "warns.md", "{diagnostic:#}");
-                (diagnostic["source"]["line"].as_u64().unwrap(), diagnostic["source"]["column"].as_u64())
+                (diagnostic["source"]["line"].as_u64(), diagnostic["source"]["column"].as_u64())
             })
             .collect()
     };
-    // The body composes to nothing, so the empty-body warning names the
-    // excluded block that accounts for it.
-    assert_eq!(sources(&warned), [(7, Some(1)), (5, None), (7, Some(1))], "{warned:#}");
+    // The interpolation and the false block both contribute to emptiness.
+    assert_eq!(sources(&warned), [(Some(7), Some(1)), (Some(5), None), (None, None)], "{warned:#}");
+    let empty = &warned["diagnostics"][2];
+    assert_eq!(empty["code"], "dm.compose.empty_body", "{warned:#}");
+    assert_eq!(empty["message"], "the composed body is empty: the document rendered to nothing", "{empty:#}");
 
     let output = fixture
         .command()
@@ -205,7 +207,7 @@ fn warnings_and_a_typeless_failure_name_the_document() {
         .unwrap();
     let blocked: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(1), "{blocked:#}");
-    assert_eq!(sources(&blocked), [(7, Some(1))], "the stop is before the undeclared read is judged: {blocked:#}");
+    assert_eq!(sources(&blocked), [(Some(7), Some(1))], "the stop is before the undeclared read is judged: {blocked:#}");
 
     // The typed target failure names the directive that wrote the target.
     fixture.write_file("cwd/picture.png", "x");

@@ -773,6 +773,34 @@ impl Check {
         id
     }
 
+    /// Publishes each reference the traversal reached. A root step probe
+    /// consumes an earlier position's matching rows one at a time.
+    fn push_reference_occurrences(&mut self, subject: SubjectId, findings: impl IntoIterator<Item = Diagnostic>) {
+        let previous = self.root_positions.reported.len();
+        let shared = self.root_positions.probing == Some(subject) || self.root_positions.recording == Some(subject);
+        let mut matched = std::collections::HashSet::new();
+        for mut finding in findings {
+            if shared
+                && let Some(id) = self.root_positions.reported[..previous].iter().copied().find(|id| {
+                    !matched.contains(id) && self.sink.get(*id).is_some_and(|held| {
+                        held.code == finding.code && held.severity == finding.severity
+                            && held.source == finding.source && held.span == finding.span
+                            && held.reference_details == finding.reference_details
+                            && held.included_via() == finding.included_via()
+                    })
+                })
+            {
+                matched.insert(id);
+                continue;
+            }
+            if self.root_positions.probing == Some(subject) && let Some(position) = &self.root_positions.position {
+                finding.related.push(position.clone());
+            }
+            let id = self.sink.push_occurrence(subject, finding);
+            self.root_positions.note(subject, id);
+        }
+    }
+
     /// The row a root body step's preview reported for the cause of
     /// `finding`, when the probe of the invocation document at another
     /// position is reporting it for `subject`: the probe at a step naming
@@ -1308,12 +1336,10 @@ impl Check {
 
         let (row, source) = match error {
             CompositionError::PromptPropertyWrongType(actual) => {
-                let hint = if self.mode == Mode::Sequence && self.root_subject == Some(subject) {
-                    "write `prompt:` as a string, or remove it to compose the Markdown body"
-                } else {
-                    "write a string such as `prompt: Review this draft.`"
-                };
-                let mut row = Diagnostic::actionable(ValidationProblemCode::TypeMismatch.diagnostic_code(), Severity::Error, error.to_string(), hint);
+                let mut row = Diagnostic::actionable(
+                    ValidationProblemCode::TypeMismatch.diagnostic_code(), Severity::Error, error.to_string(),
+                    "write a string such as `prompt: Review this draft.`",
+                );
                 row.expected_type = Some("string".into());
                 row.actual_type = Some(actual.clone());
                 let value = self.locate_in(file, "prompt", None, true);
@@ -1413,7 +1439,7 @@ impl Check {
             && document == task.prompt.resolved_path
         {
             if self.purpose != Purpose::Advisory && !self.configuration_blocks(blocker) {
-                self.reference_rows(task, &[]);
+                self.reference_only_rows(task, &[]);
             }
             let reason = self.blocked_reason(blocker, &document);
             self.not_checked(task.subject, "preview", &reason, Some(blocker));
@@ -1682,7 +1708,7 @@ fn retain_severities(report: &FindingReport, keep: &[Severity]) -> FindingReport
         }
         let Some(subject) = report.subject(entry.subject()) else { continue };
         let id = *subjects.entry(entry.subject()).or_insert_with(|| sink.register_subject(subject.clone()));
-        sink.push(id, entry.diagnostic().clone());
+        sink.push_occurrence(id, entry.diagnostic().clone());
     }
     sink.finish()
 }

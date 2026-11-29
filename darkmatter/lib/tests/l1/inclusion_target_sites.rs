@@ -21,6 +21,52 @@ use tempfile::TempDir;
 const REFERENCE_FAILURE: &str = "dm.reference.failure";
 const MISSING_TRANSCLUSION: &str = "dm.reference.missing_transclusion";
 
+#[test]
+fn child_recoveries_keep_distinct_parent_sites_on_cache_reuse() {
+    use darkmatter::markdown::compose::CacheAccessMode;
+    use darkmatter::markdown::reference::validate::reconcile_recovered_inclusions;
+
+    let repo = repository();
+    document(&repo, "child.md", "::file ./gone.md\n");
+    let text = "---\nprologue: [./child.md, ./child.md]\n---\nVisible.\n";
+    let root = document(&repo, "doc.md", text);
+    for mode in [CacheAccessMode::Off, CacheAccessMode::ReadWrite] {
+        let request = request(repo.path()).map_options(|options| {
+            options.with_cache_access_mode(mode).with_allow_missing_transclusions(true)
+        });
+        let check = request.clone().map_options(ComposeOptions::for_reference_check);
+        let checked = root.validate_references(ReferenceValidationOptions::with_graph(
+            ReferenceGraphOptions::with_compose(&check)
+        )).unwrap();
+        let [first, second] = checked.issues.as_slice() else { panic!("{checked:#?}") };
+        assert_eq!(first.included_via[0].authored_offset, text.find("./child.md"));
+        assert_eq!(second.included_via[0].authored_offset, text.rfind("./child.md"));
+        assert!(checked.issues.iter().all(|issue| issue.reference_display == "./gone.md"));
+        let (composed, report) = root.compose_with(&request).unwrap();
+        assert!(composed.content().contains("Visible."));
+        assert_eq!(report.cache_stats.unwrap().hits > 0, matches!(mode, CacheAccessMode::ReadWrite), "{mode:?}");
+        let warnings: Vec<_> = report.warnings.iter().filter(|warning| warning.recovered_reference() == Some("./gone.md")).collect();
+        assert_eq!(warnings.len(), 2, "{mode:?}");
+        for (index, warning) in warnings.into_iter().enumerate() {
+            let mut own = vec![warning];
+            reconcile_recovered_inclusions(&checked.issues[index..=index], &mut own);
+            assert!(own.is_empty(), "{mode:?}, occurrence {index}");
+            let mut adjacent = vec![warning];
+            let other = 1 - index;
+            reconcile_recovered_inclusions(&checked.issues[other..=other], &mut adjacent);
+            assert_eq!(adjacent.len(), 1, "{mode:?}, occurrence {index}");
+        }
+    }
+    document(&repo, "gone.md", "Nested excerpt.\n");
+    for mode in [CacheAccessMode::Off, CacheAccessMode::ReadWrite] {
+        let request = request(repo.path()).map_options(|options| options.with_cache_access_mode(mode));
+        let (composed, report) = root.compose_with(&request).unwrap();
+        assert_eq!(composed.content().matches("Nested excerpt.").count(), 2, "{mode:?}");
+        assert!(report.warnings.iter().all(|warning| !warning.is_recovered_inclusion()), "{mode:?}");
+        assert_eq!(report.cache_stats.unwrap().hits > 0, matches!(mode, CacheAccessMode::ReadWrite), "{mode:?}");
+    }
+}
+
 /// A temporary repository holding the existing `side.md`.
 fn repository() -> TempDir {
     let repo = TempDir::new().unwrap();
@@ -398,4 +444,105 @@ fn a_tolerated_child_parse_failure_is_reported_at_its_inclusion() {
         assert!(report.warnings.is_empty(), "+{n}: {:#?}", report.warnings);
         assert!(composed.content().contains("part text"), "+{n}");
     }
+}
+
+const PENDING_SECTION: &str = "dm.transclusion.pending_section_target";
+
+#[test]
+fn pending_section_targets_in_preflight_and_reference_walk() {
+    let repo = repository();
+    let pending = [
+        ("prologue: '$(echo ./side.md)'", 2, "prologue"),
+        ("path: '$(echo ./side.md)'\nprologue: '{{ path }}'", 3, "path"),
+        ("path: '$(echo ./side.md)'\nalias: '{{ fm.path }}'\nepilogue: '{{ alias }}'", 4, "alias"),
+        ("path: '$(echo ./side.md)'\nprologue: ['./side.md', '{{ path }}']", 3, "path"),
+        ("path: '$(echo ./side.md)'\nprologue: \"{{ path == 'a' }}\"", 3, "path"),
+    ];
+    for (frontmatter, line, dependency) in pending {
+        let doc = document(&repo, "doc.md", &format!("---\n{frontmatter}\n---\nVisible.\n"));
+        let request = request(repo.path());
+        let error = doc.compose_preflight(&request).unwrap_err();
+        assert_located(&error, PENDING_SECTION, "doc.md", line, frontmatter);
+        let row = &error_diagnostics(&error)[0];
+        assert!(row.message.contains(&format!("`{dependency}`")), "{row:#?}");
+        assert!(row.hint.as_deref().is_some_and(|hint| hint.contains("static file reference")), "{row:#?}");
+
+        let check = request.map_options(ComposeOptions::for_reference_check);
+        let graph = ReferenceGraphOptions::with_compose(&check);
+        let report = doc.validate_references(ReferenceValidationOptions::with_graph(graph)).unwrap();
+        assert!(report.issues.is_empty(), "{:#?}", report.issues);
+    }
+}
+
+#[test]
+fn pending_section_targets_inherited_by_a_child_respect_its_own_value() {
+    let repo = repository();
+    let root = document(&repo, "doc.md", "---\npath: '$(echo ./side.md)'\n---\n::file ./child.md\n");
+    for (body, pending) in [
+        ("---\nprologue: '{{path}}'\n---\nVisible.\n", true),
+        ("---\npath: ./side.md\nprologue: '{{path}}'\n---\nVisible.\n", false),
+    ] {
+        document(&repo, "child.md", body);
+        let request = request(repo.path());
+        match root.compose_preflight(&request) {
+            Err(error) if pending => assert_located(&error, PENDING_SECTION, "child.md", 2, body),
+            result => assert!(!pending && result.is_ok(), "{result:?}"),
+        }
+        let check = request.map_options(ComposeOptions::for_reference_check);
+        let graph = ReferenceGraphOptions::with_compose(&check);
+        let report = root.validate_references(ReferenceValidationOptions::with_graph(graph)).unwrap();
+        assert!(report.issues.is_empty(), "{:#?}", report.issues);
+        assert_eq!(report.documents.len(), if pending { 2 } else { 3 });
+    }
+}
+
+#[test]
+fn pending_section_targets_do_not_include_literal_command_shaped_data() {
+    let repo = repository();
+    for frontmatter in [
+        "prologue: ['$(echo ./side.md)']",
+        "prologue: \"{{ '$(echo ./side.md)' }}\"",
+    ] {
+        let doc = document(&repo, "doc.md", &format!("---\n{frontmatter}\n---\nVisible.\n"));
+        let request = request(repo.path());
+        let error = doc.compose_preflight(&request).unwrap_err();
+        assert_located(&error, MISSING_TRANSCLUSION, "doc.md", 2, frontmatter);
+        let check = request.map_options(ComposeOptions::for_reference_check);
+        let graph = ReferenceGraphOptions::with_compose(&check);
+        let report = doc.validate_references(ReferenceValidationOptions::with_graph(graph)).unwrap();
+        assert_eq!(report.issues.len(), 1, "{:#?}", report.issues);
+        let row = reference_issue_diagnostic(&report.issues[0]);
+        assert_eq!(row.code, MISSING_TRANSCLUSION, "{row:#?}");
+    }
+}
+
+#[test]
+fn pending_section_passive_read_does_not_consume_identical_literal_data() {
+    let repo = repository();
+    for section in [
+        "prologue: ['$(echo marker)']",
+        "prologue: \"{{ '$(echo marker)' }}\"",
+    ] {
+        let doc = document(&repo, "doc.md", &format!(
+            "---\npath: '$(echo marker)'\n{section}\n---\nVisible.\n"
+        ));
+        let request = request(repo.path()).map_options(ComposeOptions::with_dry_run);
+        let (composed, report) = doc.compose_with(&request).unwrap();
+        assert!(composed.content().contains("$(echo marker)"), "{}", composed.content());
+        assert!(composed.content().contains("Visible."));
+        assert_eq!(report.transclusions_unread, 0);
+    }
+}
+
+#[test]
+fn pending_section_provisional_non_string_cannot_hide_a_static_sibling() {
+    let repo = repository();
+    let doc = document(&repo, "doc.md",
+        "---\npath: '$(echo ./side.md)'\nprologue: \"{{ path == 'a' }}\"\nepilogue: ./missing.md\n---\nVisible.\n");
+    let check = request(repo.path()).map_options(ComposeOptions::for_reference_check);
+    let graph = ReferenceGraphOptions::with_compose(&check);
+    let report = doc.validate_references(ReferenceValidationOptions::with_graph(graph)).unwrap();
+    let [issue] = report.issues.as_slice() else { panic!("{:#?}", report.issues) };
+    assert_eq!(reference_issue_diagnostic(issue).code, MISSING_TRANSCLUSION);
+    assert_eq!(reference_issue_diagnostic(issue).source.unwrap().line, Some(4));
 }

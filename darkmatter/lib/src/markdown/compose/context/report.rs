@@ -6,7 +6,7 @@ use super::super::perf::ComposePerfReport;
 use crate::markdown::normalize::NormalizationReport;
 use simplified_schema::SchemaAdvisory;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Report of changes made during compose execution.
 ///
@@ -54,17 +54,27 @@ pub struct ComposeReport {
     /// Number of page blocks that evaluated to false and were skipped.
     pub page_blocks_skipped: usize,
 
-    /// The `::block` regions of this document's own body whose condition
-    /// evaluated false, in document order: the evidence an empty body's
-    /// [`EmptyBodyCause`](crate::findings::EmptyBodyCause) is proven from. A
-    /// transcluded child's blocks are its own and are not merged in.
+    /// The top-level `::block` regions of this document's body whose condition
+    /// evaluated false, in document order. Child reports keep their own
+    /// exclusions.
     pub excluded_blocks: Vec<crate::findings::ExcludedBlock>,
+
+    /// The structural stage proved all of the authored body was excluded.
+    pub(crate) all_body_blocks_excluded: bool,
+
+    /// Nonblank document sections can explain an empty result independently of
+    /// the body between them. Like block exclusions, this is document-local.
+    pub(crate) has_body_sections: bool,
 
     /// Number of transclusions applied.
     pub transclusions_applied: usize,
 
     /// Number of transclusions skipped (conditions/invalid ignored).
     pub transclusions_skipped: usize,
+
+    /// Skipped transclusions whose contribution was unavailable. A false
+    /// condition or a completed empty file listing contributes nothing.
+    pub transclusions_unread: usize,
 
     /// Number of local links resolved to absolute paths.
     pub link_resolves_applied: usize,
@@ -108,6 +118,14 @@ pub struct ComposeReport {
     /// interpolation. Lets callers distinguish "raw because deferred" from
     /// "raw because composition failed". Empty when no keys were deferred.
     pub deferred_frontmatter_keys: std::collections::HashSet<String>,
+
+    /// The authored section targets still waiting on command output in an
+    /// early reference or approval walk. Never merged from a child report.
+    pub(crate) pending_sections: Vec<super::super::frontmatter_interpolation::PendingSectionTarget>,
+
+    /// The effective frontmatter keys a child of this early walk inherits
+    /// before their command output is available.
+    pub(crate) pending_shell_outputs: Option<HashSet<String>>,
 
     /// Which bytes of the composed body are data, when the compose ended
     /// before the transclusion directive parse (an inline-pre-only compose,
@@ -318,6 +336,11 @@ impl ComposeReport {
     /// Creates a new empty report.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn skip_unread_transclusion(&mut self) {
+        self.transclusions_skipped += 1;
+        self.transclusions_unread += 1;
     }
 
     /// Returns true if any changes were made by any stage.
@@ -546,6 +569,7 @@ impl ComposeReport {
         self.page_blocks_skipped += other.page_blocks_skipped;
         self.transclusions_applied += other.transclusions_applied;
         self.transclusions_skipped += other.transclusions_skipped;
+        self.transclusions_unread += other.transclusions_unread;
         self.max_transclusion_depth = self
             .max_transclusion_depth
             .max(other.max_transclusion_depth);
@@ -641,16 +665,18 @@ pub struct ComposeWarning {
     /// failed and was tolerated (a transclusion replaced by a notice).
     pub resolution_failure: Option<biscuit_file::ResolutionFailure>,
 
+    pub(crate) recovered_inclusion: Option<Box<RecoveredInclusion>>,
+
     /// Which issue this warning reports, when its family declares one.
     /// Set only by a family's constructor; see [`WarningIdentity`].
     pub(crate) identity: Option<WarningIdentity>,
 
-    /// The shared diagnostic this warning reports, for a family whose
-    /// findings DMLS reports too (the call diagnostics and skipped schema
-    /// triggers): the same code, severity, message, authored position, and
-    /// types the editor shows. [`Self::message`] is that finding phrased
-    /// for a terminal row.
+    /// The shared diagnostic of a warning backed by a finding.
     pub diagnostic: Option<Box<crate::markdown::compose::expression::Diagnostic>>,
+
+    /// The finding owns human presentation. Producers with an existing
+    /// terminal message can attach a diagnostic for data output alone.
+    pub(crate) use_finding_presentation: bool,
 
     /// The file the warning is about: the document that reported it unless
     /// the producer named another. A child's warning keeps its child through
@@ -659,6 +685,14 @@ pub struct ComposeWarning {
 
     /// The warning's proven authored position in [`Self::document`].
     pub(crate) location: Option<WarningLocation>,
+}
+
+/// An inclusion removed by composition. Only a resolved no-match can repeat
+/// the reference check, and an unknown enclosing site prevents a match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecoveredInclusion {
+    pub(crate) missing_reference: Option<String>,
+    pub(crate) enclosing: Option<Vec<crate::markdown::reference::ReferenceTrailStep>>,
 }
 
 /// Where a warning sits in its document as written. Never a current-body
@@ -813,11 +847,49 @@ impl ComposeWarning {
             path: None,
             consumer: None,
             resolution_failure: None,
+            recovered_inclusion: None,
             identity: None,
             diagnostic: None,
+            use_finding_presentation: false,
             document: None,
             location: None,
         }
+    }
+
+    /// A warning whose human and data output use the same finding.
+    pub fn from_finding(stage: impl Into<String>, diagnostic: crate::findings::Diagnostic) -> Self {
+        let mut warning = Self::new(stage, diagnostic.message.clone());
+        warning.code = Some(diagnostic.code.clone());
+        warning.diagnostic = Some(Box::new(diagnostic));
+        warning.use_finding_presentation = true;
+        warning
+    }
+
+    /// The warning's Prose markup, including its code when requested by a
+    /// policy-stop report. Finding locations are relative to `launch_dir`
+    /// when available.
+    #[must_use]
+    pub fn terminal_markup(&self, launch_dir: Option<&Path>, show_code: bool) -> String {
+        use biscuit_terminal::components::prose::Prose;
+        use std::fmt::Write as _;
+
+        let finding = self.diagnostic.as_deref().filter(|_| self.use_finding_presentation);
+        let mut markup = finding.map_or_else(
+            || self.message.clone(),
+            |finding| Prose::escape_text_outside_code_spans(&finding.message),
+        );
+        if show_code && let Some(code) = &self.code {
+            let _ = write!(markup, " <dim>({})</dim>", Prose::escape_text(code));
+        }
+        if let Some(finding) = finding {
+            for detail in crate::findings::finding_details(launch_dir, finding) {
+                let _ = write!(markup, "\n{}", Prose::escape_text(&detail));
+            }
+            if let Some(hint) = &finding.hint {
+                let _ = write!(markup, "\n<dim>hint:</dim> {}", Prose::escape_text_outside_code_spans(hint));
+            }
+        }
+        markup
     }
 
     /// This warning, reporting a tolerated file-reference failure of class
@@ -848,7 +920,9 @@ impl ComposeWarning {
             path: Some(path),
             consumer: Some(consumer.into()),
             resolution_failure: None,
+            recovered_inclusion: None,
             diagnostic: None,
+            use_finding_presentation: false,
             location: None,
         }
     }
@@ -915,7 +989,9 @@ impl ComposeWarning {
             path,
             consumer: Some(consumer.into()),
             resolution_failure: None,
+            recovered_inclusion: None,
             diagnostic: Some(Box::new(diagnostic)),
+            use_finding_presentation: false,
             document: None,
             location: None,
         }
@@ -972,18 +1048,11 @@ impl ComposeWarning {
             trail: crate::findings::Trail::default(),
         };
         Self {
-            stage: "link_titles".to_string(),
-            message,
             line_number,
             source: Some(Self::LINK_TITLE_SOURCE.to_string()),
-            code: Some(crate::markdown::compose::policy::link_title_code(notice).to_string()),
             path,
-            consumer: None,
-            resolution_failure: None,
             identity: Some(WarningIdentity { subject: WarningSubject::LinkTitle { document: None, start } }),
-            diagnostic: Some(Box::new(diagnostic)),
-            document: None,
-            location: None,
+            ..Self::from_finding("link_titles", diagnostic)
         }
     }
 
@@ -1074,7 +1143,6 @@ impl ComposeWarning {
         });
         Self {
             source: Some("darkmatter.schema".to_string()),
-            code: Some(diagnostic.code.clone()),
             identity: Some(WarningIdentity {
                 subject: WarningSubject::SchemaKey {
                     document: None,
@@ -1086,8 +1154,8 @@ impl ComposeWarning {
             location,
             document: diagnostic.source.as_ref().and_then(|source| source.file.clone()),
             path: diagnostic.source.as_ref().and_then(|source| source.file.clone()),
-            diagnostic: Some(Box::new(diagnostic)),
-            ..Self::new("schema_validation", message)
+            message,
+            ..Self::from_finding("schema_validation", diagnostic)
         }
     }
 
@@ -1164,6 +1232,16 @@ impl ComposeWarning {
     /// the producer named another; `None` before a report attributes it.
     pub fn document(&self) -> Option<&std::path::Path> {
         self.document.as_deref()
+    }
+
+    /// The target of a tolerated inclusion whose file did not resolve.
+    pub fn recovered_reference(&self) -> Option<&str> {
+        self.recovered_inclusion.as_ref()?.missing_reference.as_deref()
+    }
+
+    /// Whether the warning reports an inclusion composition could recover.
+    pub fn is_recovered_inclusion(&self) -> bool {
+        self.recovered_inclusion.is_some()
     }
 
     /// Names `document` as this warning's file unless it already names one.
@@ -1323,10 +1401,12 @@ mod tests {
                 path: Some(PathBuf::from("schema.yaml")),
                 consumer: Some(PathBuf::from(consumer)),
                 resolution_failure: None,
+                recovered_inclusion: None,
                 identity: Some(WarningIdentity {
                     subject: WarningSubject::Path(PathBuf::from("schema.yaml")),
                 }),
                 diagnostic: None,
+                use_finding_presentation: false,
                 document: None,
                 location: None,
             }

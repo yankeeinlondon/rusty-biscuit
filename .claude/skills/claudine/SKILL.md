@@ -632,7 +632,8 @@ seam `CLAUDINE_TEST_SOURCE_OPENS`, `composition/source_open_log.rs`),
 `dm.compose.empty_body`. Chained composition uses `EmptyBodyCause::phrase`
 and `hint`. Inline preparation carries `InlinePromptInput`, so the live
 block, step failure, and passive check name the winning input and label
-excluded block lines relative to the extracted prompt. The passive check
+excluded block lines relative to the extracted prompt. A generic empty
+result asks for prompt text in the winning inline value. The passive check
 can locate an evaluated task overlay at its `with.prompt` supplier. A sequence
 body task with an authored `prologue` or `epilogue` reaches the reference
 walk and preview even with a blank body. The composer decides emptiness
@@ -899,7 +900,9 @@ own scope (`prepare.rs::preparation_record`). Tests:
 it for `prompt_inputs`, `schema_created_later`, the preview and its retry,
 and the nested body step's `reference_rows`. The invocation and explicit
 prompt files also have an early reference walk, and a preview with an early
-reference refusal uses the invocation's session. The body eligibility gate
+reference refusal uses the invocation's session. The reference-only walk
+publishes Darkmatter's section deferrals when an unread invocation list
+or a refused owner prevents a preview. The body eligibility gate
 considers a section rewrite or body append only if it can reach that read.
 Group legs see only earlier legs, and a loop's next pass is
 not modelled. Tests: `cli/tests/l1/dry_run_task_turn_writes.rs`. Tests:
@@ -924,9 +927,10 @@ only), so the text beside a missing inclusion is still previewed, and the
 retry's own other failure is a finding too. Both success branches project
 the preparation through the one `preview.rs::warning_rows` (deferrals,
 warnings, prompt), so a tolerated child's warning survives the retry; the
-retry's warning for the inclusion it left out is the walk's refusal
-(`refused_by_walk`: same code and file, line where both carry one, since an
-inline prompt's body inclusions carry none). Tests:
+retry's warning for the inclusion it left out is paired with the walk's
+refusal by Darkmatter's `reconcile_recovered_inclusions`. An inline prompt's
+unplaced opener uses the known file and target. The reference walk and
+tolerated inclusion warnings each publish one row per occurrence. Tests:
 `cli/tests/l1/dry_run_missing_inputs.rs`, `dry_run_recovered_warnings.rs`. Inclusion references never
 depend on the preview: `preview.rs::reference_rows` runs
 `composition::unresolved_inclusions` (the canonical request with

@@ -290,8 +290,11 @@ the located copy, whichever came first.
 - `findings::reference::check_document` turns a confirmed no-match of a
   document-valued reference into `dm.reference.missing_document`, with the
   resolved path, searched locations, and up to three suggestions.
-- `EmptyBodyCause` says why a body is empty: `AuthoredEmpty`, `Whitespace`,
-  `ExcludedBlocks` (each block's line and condition), or `EmptyRendered`.
+- To diagnose an empty body, pass the authored body, rendered body, and
+  its `ComposeReport` to `EmptyBodyCause::classify_composed`. The report
+  proves whether false conditions account for the entire result. For a
+  generic rendered-empty cause, `EmptyBodyCause::hint` suggests adding text
+  to the body or a section.
 - Write messages to the four-part standard in
   `darkmatter/docs/errors/message-standard.md`: what failed (the author's
   construct), where (a proven position, else the file alone), why (only the

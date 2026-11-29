@@ -178,6 +178,11 @@ says. See
 - **`all`**: every reported warning and error blocks, except a recovery named
   by `--allow`.
 
+A policy stop shows the selected warning's code and keeps its authored location
+and suggested edit when available. The warning keeps its severity in JSON.
+For example, `md compose notes.md --deny dm.compose.empty_body` exits 1 if
+the body is empty and still tells you where to look and what to change.
+
 `dm.schema.invalid_trigger`, the warning for a
 [schema trigger skipped because it failed to load](../topics/schemas/schema-triggers.md#invalid-discovered-triggers),
 is one of those codes. Denied by name or through `--deny all`, it stops

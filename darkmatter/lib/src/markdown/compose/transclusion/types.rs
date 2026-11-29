@@ -566,6 +566,13 @@ pub enum TransclusionError {
         directive_kind: DirectiveKind,
     },
 
+    /// Approval discovery must know the section target before commands run.
+    #[error("the `{section}:` target depends on `{dependency}`, whose command output is unavailable before approval")]
+    PendingSectionTarget {
+        section: &'static str,
+        dependency: String,
+    },
+
     #[error("Missing source context to resolve '{reference}' at line {line}")]
     MissingSourceContext { reference: String, line: usize },
 
@@ -664,6 +671,9 @@ fn capitalized(text: &str) -> String {
     }
     sentence
 }
+
+pub(crate) const PENDING_SECTION_TARGET_HINT: &str =
+    "Supply a static file reference in the section so preflight can check its contents.";
 
 /// The payload of the [`TransclusionError::Io`] a file reference raises when
 /// no candidate resolved to a file.
@@ -825,6 +835,11 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                     .status_block(_term)
                     .prepend_body_line(Prose::new(status_rows([Some(file), line])).with_line_breaks(LineBreaks::Hard))
             }
+
+            TransclusionError::PendingSectionTarget { .. } => StatusBlock::new(StatusState::Error)
+                .error_header(ErrorHeader::new("TransclusionError", "section target unavailable before approval"))
+                .body(vec![Prose::new(Prose::escape_text(&self.to_string()))])
+                .hint(PENDING_SECTION_TARGET_HINT),
 
             TransclusionError::ParseDirective {
                 ctx,

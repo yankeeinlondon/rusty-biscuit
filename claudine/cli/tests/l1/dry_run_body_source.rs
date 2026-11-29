@@ -67,6 +67,10 @@ fn file(row: &Value) -> &str {
 fn assert_prompt(fixture: &CliProcessFixture, args: &[&str], expected: &str) {
     let dry = preview(fixture, args, 0);
     assert_eq!(String::from_utf8_lossy(&dry.stdout).trim(), expected, "{dry:?}");
+    assert_launched_prompt(fixture, args, expected);
+}
+
+fn assert_launched_prompt(fixture: &CliProcessFixture, args: &[&str], expected: &str) {
     let mut flags = vec!["--silent"];
     flags.extend_from_slice(args);
     let live = run(fixture, &flags);
@@ -251,14 +255,25 @@ fn whole_list_keeps_the_explicit_steps_position_specific_probe() {
     assert_live_refusal(&fixture);
 }
 
-#[test]
-fn whole_yaml_list_preserves_an_invocation_section() {
+fn whole_yaml_list_with_invocation_section() -> CliProcessFixture {
     let root = document("sequence: ./list.yaml\nprologue: ./included.md\n", "");
-    let fixture = staged("whole-yaml-root-section", &root, &[
+    staged("whole-yaml-root-section", &root, &[
         ("list.yaml", format!("kind: sequence\n{LIST}")),
         ("included.md", ROOT_BODY.into()),
-    ]);
-    assert_prompt(&fixture, &[], ROOT_BODY);
+    ])
+}
+
+#[test]
+fn whole_yaml_list_previews_the_invocation_section() {
+    let fixture = whole_yaml_list_with_invocation_section();
+    let dry = preview(&fixture, &[], 0);
+    assert_eq!(String::from_utf8_lossy(&dry.stdout).trim(), ROOT_BODY, "{dry:?}");
+}
+
+#[test]
+fn whole_yaml_list_launches_the_invocation_section() {
+    let fixture = whole_yaml_list_with_invocation_section();
+    assert_launched_prompt(&fixture, &[], ROOT_BODY);
 }
 
 #[test]

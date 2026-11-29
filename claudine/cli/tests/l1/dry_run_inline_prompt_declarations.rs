@@ -2,6 +2,7 @@
 
 use std::{fs, path::Path, process::Output};
 
+use rstest::rstest;
 use serde_json::Value;
 
 use crate::common::{CliProcessFixture, strip_ansi};
@@ -9,9 +10,19 @@ use crate::common::{CliProcessFixture, strip_ansi};
 const PROMPT: &str = "Continue reviewing.";
 const BODY: &str = "Chained body marker.";
 const STEP: &str = "sequence: [{name: build, prompt: ./ok.md}]\n";
+const BODY_STEP: &str = "sequence: [{name: review}]\n";
+const REPAIR: &str = "prompt: Review this draft.";
 
 fn markdown(fields: &str) -> String {
     format!("---\nagent: goose\n{fields}---\n{BODY}\n")
+}
+
+fn bodyless_sequence(file: &str, declaration: &str) -> String {
+    if file.ends_with(".md") {
+        format!("---\nagent: goose\n{declaration}{BODY_STEP}---\n")
+    } else {
+        format!("kind: sequence\nagent: goose\n{declaration}{BODY_STEP}")
+    }
 }
 
 fn fixture(file: &str, content: &str) -> CliProcessFixture {
@@ -56,7 +67,7 @@ fn type_refusal(report: &Value, file: &str, line: u64, actual: &str) {
     assert_eq!(row["actual_type"], actual, "{row}");
     assert!(row["message"].as_str().unwrap().contains(&format!("`prompt` must be a string, got {actual}")), "{row}");
     located(row, file, Some(line), Some(9));
-    assert!(row["hint"].as_str().is_some_and(|hint| hint.contains("prompt:") && hint.contains("string")), "{row}");
+    assert_eq!(row["hint"], format!("write a string such as `{REPAIR}`"), "{row}");
 }
 
 fn live_refused(fixture: &CliProcessFixture, command: &str, file: &str, message: &str) {
@@ -85,6 +96,67 @@ sequence_null! {
     sequence_formal_yaml_null_with_explicit_step: "root.yaml", format!("kind: sequence\nagent: goose\nprompt: null\n{STEP}");
 }
 
+#[rstest]
+#[case::formal_yaml("root.yaml", "prompt: null\n", "null")]
+#[case::bodyless_markdown("root.md", "prompt: [review]\n", "array")]
+fn a_bodyless_root_gets_a_string_edit(#[case] file: &str, #[case] declaration: &str, #[case] actual: &str) {
+    let fixture = fixture(file, &bodyless_sequence(file, declaration));
+    let report = dry(&fixture, "sequence", file, &[], 2);
+    type_refusal(&report, file, 3, actual);
+}
+
+#[rstest]
+#[case::formal_yaml("root.yaml", "prompt: null\n", "null")]
+#[case::bodyless_markdown("root.md", "prompt: [review]\n", "array")]
+fn live_preflight_gives_a_bodyless_root_the_string_edit(#[case] file: &str, #[case] declaration: &str, #[case] actual: &str) {
+    let fixture = fixture(file, &bodyless_sequence(file, declaration));
+    let output = run(&fixture, "sequence", file, &["--silent"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    let stderr = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    let message = format!("frontmatter `prompt` must be a string, got {actual}");
+    assert_eq!(stderr.matches(&message).count(), 1, "{stderr}");
+    assert!(stderr.contains(&format!("{file}:3:9")), "{stderr}");
+    assert!(stderr.contains(&format!("write a string such as `{REPAIR}`")), "{stderr}");
+    assert!(!stderr.contains("remove it"), "{stderr}");
+    assert!(!fixture.cwd().join("launches").exists(), "{output:?}");
+}
+
+#[rstest]
+#[case::formal_yaml("root.yaml", "a YAML file has no body")]
+#[case::bodyless_markdown("root.md", "body is empty")]
+fn omission_cannot_supply_an_implicit_task_in_a_bodyless_root(#[case] file: &str, #[case] cause: &str) {
+    let fixture = fixture(file, &bodyless_sequence(file, ""));
+    let report = dry(&fixture, "sequence", file, &[], 2);
+    let rows = problems(&report);
+    assert_eq!(rows.len(), 1, "{report:#}");
+    assert_eq!(rows[0]["code"], "composition.no_executable", "{report:#}");
+    assert!(rows[0]["message"].as_str().unwrap().contains(cause), "{report:#}");
+}
+
+#[rstest]
+#[case::formal_yaml("root.yaml")]
+#[case::bodyless_markdown("root.md")]
+fn the_suggested_string_supplies_the_implicit_prompt(#[case] file: &str) {
+    let fixture = fixture(file, &bodyless_sequence(file, &format!("{REPAIR}\n")));
+    let output = run(&fixture, "sequence", file, &["--dry-run"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).lines().any(|line| line == "Review this draft."), "{output:?}");
+    assert!(!fixture.cwd().join("launches").exists(), "{output:?}");
+}
+
+#[rstest]
+#[case::markdown_body("root.md", markdown(BODY_STEP), BODY)]
+#[case::formal_yml_explicit_task("root.yml", format!("kind: sequence\nagent: goose\n{STEP}"), "Known good task prompt.")]
+fn omission_leaves_an_existing_prompt_available(#[case] file: &str, #[case] source: String, #[case] prompt: &str) {
+    let fixture = fixture(file, &source);
+    let output = run(&fixture, "sequence", file, &["--dry-run"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), prompt, "{output:?}");
+    assert!(!fixture.cwd().join("launches").exists(), "{output:?}");
+}
+
 #[test]
 fn sequence_root_optional_schema_cannot_erase_the_mode_refusal() {
     let fixture = fixture("root.md", &markdown(&format!("prompt: [review]\n$schema: {{prompt: string}}\n{STEP}")));
@@ -100,12 +172,18 @@ fn sequence_root_array_has_one_located_refusal() {
     type_refusal(&report, "root.md", 3, "array");
 }
 
-#[test]
-fn sequence_root_null_still_previews_the_separate_prompt_file() {
-    let fixture = fixture("root.md", &markdown(&format!("prompt: null\n{STEP}")));
-    let output = run(&fixture, "sequence", "root.md", &["--dry-run"]);
+#[rstest]
+#[case::markdown("root.md", markdown(&format!("prompt: null\n{STEP}")))]
+#[case::formal_yml("root.yml", format!("kind: sequence\nagent: goose\nprompt: null\n{STEP}"))]
+fn sequence_root_null_still_previews_the_separate_prompt_file(#[case] file: &str, #[case] source: String) {
+    let fixture = fixture(file, &source);
+    let output = run(&fixture, "sequence", file, &["--dry-run"]);
     assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Known good task prompt."), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "Known good task prompt.", "{output:?}");
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    let stderr = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(stderr.contains(&format!("write a string such as `{REPAIR}`")), "{stderr}");
+    assert!(!stderr.contains("remove it"), "{stderr}");
     assert!(!fixture.cwd().join("launches").exists(), "{output:?}");
 }
 

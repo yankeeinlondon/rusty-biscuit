@@ -340,6 +340,8 @@ mod sequence_errors_cli;
 mod sequence_error_blocks;
 mod sequence_dry_run;
 mod sequence_dry_run_parity;
+#[cfg(feature = "test-fixtures")]
+mod sequence_live_empty_prompt;
 mod steer_cli;
 mod task_guards;
 #[cfg(unix)]

@@ -33,6 +33,7 @@ pub use crate::markdown::compose::expression::diagnostics::{
 };
 pub use presentation::{FindingPresentation, ReferencePresentation, ReferenceReportVisibility};
 pub use report::{FindingCounts, FindingReport, HumanLayout, ReportEntry};
+pub(crate) use report::finding_details;
 pub use sink::{FindingId, FindingSink, Subject, SubjectId};
 pub use trail::{Trail, TrailFrame};
 
@@ -68,6 +69,7 @@ pub const REPORTED_FINDING_CODES: &[&str] = &[
     crate::markdown::schemas::slots::codes::SLOT_NETWORK_DENIED_CODE,
     crate::markdown::compose::report_diagnostics::TRANSCLUSION_FAILURE_CODE,
     crate::markdown::compose::report_diagnostics::TRANSCLUSION_REMOTE_NEEDS_APPROVAL_CODE,
+    crate::markdown::compose::report_diagnostics::PENDING_SECTION_TARGET_CODE,
 ];
 
 /// Why a composed body is empty, as far as the producer has proven.
@@ -85,18 +87,21 @@ pub enum EmptyBodyCause {
         /// The excluded blocks, in document order.
         blocks: Vec<ExcludedBlock>,
     },
-    /// The authored body has content, and the rendered result is empty; no
-    /// narrower cause is proven.
+    /// Composition produced no visible text, with no narrower cause proven.
+    /// An authored section can contribute even when the authored body is empty.
     EmptyRendered,
 }
 
-/// A `::block` whose `when=` condition evaluated false, so its content was
-/// left out: the fact an [`EmptyBodyCause::ExcludedBlocks`] is proven from.
+/// A `::block` whose `when=` condition evaluated false.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ExcludedBlock {
     /// The one-based line of the `::block` directive: in the document's file
     /// when the body's map proves it, otherwise in the composed body.
     pub line: usize,
+    /// The directive's character column when the loaded file proves both
+    /// coordinates. A body-relative line has no authored column.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authored_column: Option<usize>,
     /// The condition as written.
     pub condition: String,
 }
@@ -108,18 +113,24 @@ impl EmptyBodyCause {
     /// Visible content is judged after embedded render metadata is
     /// stripped, the same predicate Claudine's launch uses.
     pub fn classify(authored: &str, rendered: &str) -> Option<Self> {
-        Self::classify_composed(authored, rendered, &[])
+        Self::classify_result(authored, rendered, false, &[])
     }
 
-    /// [`Self::classify`] for a composition that left out `excluded` blocks
-    /// ([`ComposeReport::excluded_blocks`](crate::markdown::compose::ComposeReport::excluded_blocks)):
-    /// an empty result of a body that had blocks left out is
-    /// [`Self::ExcludedBlocks`].
-    pub fn classify_composed(authored: &str, rendered: &str, excluded: &[ExcludedBlock]) -> Option<Self> {
+    /// [`Self::classify`] using the report from the composition of `rendered`.
+    /// Use [`Self::ExcludedBlocks`] only when the exclusions account for the
+    /// entire body, including any prologue or epilogue contributions.
+    pub fn classify_composed(authored: &str, rendered: &str, report: &crate::markdown::compose::ComposeReport) -> Option<Self> {
+        let excluded = if report.all_body_blocks_excluded { report.excluded_blocks.as_slice() } else { &[] };
+        Self::classify_result(authored, rendered, report.has_body_sections, excluded)
+    }
+
+    fn classify_result(authored: &str, rendered: &str, has_body_sections: bool, excluded: &[ExcludedBlock]) -> Option<Self> {
         if !crate::markdown::render_tree::embedded::without_embedded_metadata(rendered).trim().is_empty() {
             return None;
         }
-        Some(if authored.is_empty() {
+        Some(if has_body_sections {
+            Self::EmptyRendered
+        } else if authored.is_empty() {
             Self::AuthoredEmpty
         } else if authored.trim().is_empty() {
             Self::Whitespace
@@ -128,6 +139,15 @@ impl EmptyBodyCause {
         } else {
             Self::EmptyRendered
         })
+    }
+
+    /// The first excluded block's file coordinates when they are proven.
+    pub fn authored_position(&self) -> Option<(usize, usize)> {
+        let Self::ExcludedBlocks { blocks } = self else {
+            return None;
+        };
+        let first = blocks.first()?;
+        Some((first.line, first.authored_column?))
     }
 
     /// The cause in the author's terms, completing "the body …".
@@ -153,7 +173,7 @@ impl EmptyBodyCause {
             Self::ExcludedBlocks { .. } => {
                 "pass the values those conditions read, or add body content outside the conditional blocks"
             }
-            Self::EmptyRendered => "check the values the body's expressions and blocks read",
+            Self::EmptyRendered => "add text to the body, `prologue:`, or `epilogue:`",
         }
     }
 }

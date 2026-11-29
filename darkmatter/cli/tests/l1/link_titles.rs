@@ -9,6 +9,7 @@ use serde_json::Value;
 
 const LEGACY: &str = "dm.link.legacy_structured_title";
 const MALFORMED: &str = "dm.link.malformed_structured_title";
+const BOTH_TITLES: &str = "---\nkey: value\n---\n\n[Docs](https://example.com/a \"class='x'\")\n\nThen [Bad](https://example.com/b \"{ class: \").\n";
 
 fn report_of(output: &std::process::Output) -> Value {
     serde_json::from_slice(&output.stdout)
@@ -27,10 +28,7 @@ fn diagnostic<'a>(report: &'a Value, code: &str) -> &'a Value {
 #[test]
 fn json_output_locates_both_warnings_and_succeeds() {
     let fixture = CliProcessFixture::named("link-title-report");
-    let path = fixture.write_file(
-        "cwd/doc.md",
-        "---\nkey: value\n---\n\n[Docs](https://example.com/a \"class='x'\")\n\nThen [Bad](https://example.com/b \"{ class: \").\n",
-    );
+    let path = fixture.write_file("cwd/doc.md", BOTH_TITLES);
     let output = fixture.command().args(["compose", "--output", "json"]).arg(&path).output().unwrap();
     let report = report_of(&output);
     assert_eq!(report["outcome"], "success", "{report:#}");
@@ -47,6 +45,33 @@ fn json_output_locates_both_warnings_and_succeeds() {
 }
 
 #[test]
+fn compose_human_link_title_warnings_keep_both_locations() {
+    human_link_title_warnings("compose");
+}
+
+#[test]
+fn render_human_link_title_warnings_keep_both_locations() {
+    human_link_title_warnings("render");
+}
+
+fn human_link_title_warnings(command: &str) {
+    let fixture = CliProcessFixture::named("link-title-human");
+    let path = fixture.write_file("cwd/doc.md", BOTH_TITLES);
+    let output = fixture.command_builder().plain_terminal(80, 40).build()
+        .args([command, "--output", "markdown"]).arg(&path).output().unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("[Docs]") && stdout.contains("[Bad]"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.matches("at doc.md:5:1").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("at doc.md:7:6").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("legacy `key=value` title").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("malformed structured title").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("run `md clean` to migrate it").count(), 1, "{stderr}");
+}
+
+#[test]
 fn a_failing_composition_reports_the_warning_too() {
     let fixture = CliProcessFixture::named("link-title-failure");
     let path = fixture.write_file("cwd/doc.md", "[Docs](https://example.com/a \"class='x'\")\n\n{{ 1 / 0 }}\n");
@@ -58,35 +83,41 @@ fn a_failing_composition_reports_the_warning_too() {
 }
 
 #[test]
-fn compose_deny_names_each_code() {
-    for (code, title) in [(LEGACY, "class='x'"), (MALFORMED, "{ class: ")] {
-        let fixture = CliProcessFixture::named("link-title-deny");
-        let path = fixture.write_file("cwd/doc.md", &format!("[Docs](https://example.com/a \"{title}\")\n"));
-        let allowed = fixture.command().arg("compose").arg(&path).output().unwrap();
-        assert!(allowed.status.success(), "{allowed:?}");
-
-        let denied = fixture.command().args(["compose", "--deny", code]).arg(&path).output().unwrap();
-        assert!(!denied.status.success(), "{code}: {denied:?}");
-        assert!(denied.stdout.is_empty(), "{code}: no document");
-        assert!(String::from_utf8_lossy(&denied.stderr).contains("[Docs](https://example.com/a)"), "{code}: {denied:?}");
-    }
+fn compose_denial_keeps_the_legacy_title_location_and_edit() {
+    denied_link_title_warning("compose", LEGACY);
 }
 
 #[test]
-fn render_warns_on_stderr_and_deny_blocks_it() {
-    let fixture = CliProcessFixture::named("link-title-render");
-    let path = fixture.write_file("cwd/doc.md", "[Docs](https://example.com/a \"class='x'\")\n");
+fn compose_denial_keeps_the_malformed_title_location() {
+    denied_link_title_warning("compose", MALFORMED);
+}
 
-    let rendered = fixture.command().args(["render", "--output", "markdown"]).arg(&path).output().unwrap();
-    assert!(rendered.status.success(), "{rendered:?}");
-    // The row wraps at the terminal width, and a long temp path moves its breaks.
-    let stderr = String::from_utf8_lossy(&rendered.stderr).split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(stderr.contains("md clean") && stderr.contains(":1:"), "{stderr}");
-    assert!(String::from_utf8_lossy(&rendered.stdout).contains("[Docs]"), "{rendered:?}");
+#[test]
+fn render_denial_keeps_the_legacy_title_location_and_edit() {
+    denied_link_title_warning("render", LEGACY);
+}
 
-    let denied = fixture.command().args(["render", "--output", "markdown", "--deny", LEGACY]).arg(&path).output().unwrap();
-    assert!(!denied.status.success(), "{denied:?}");
-    assert!(denied.stdout.is_empty(), "{denied:?}");
+#[test]
+fn render_denial_keeps_the_malformed_title_location() {
+    denied_link_title_warning("render", MALFORMED);
+}
+
+fn denied_link_title_warning(command: &str, code: &str) {
+    let fixture = CliProcessFixture::named("link-title-deny");
+    let path = fixture.write_file("cwd/doc.md", BOTH_TITLES);
+    let output = fixture.command_builder().plain_terminal(80, 40).build()
+        .args([command, "--output", "markdown", "--deny", code]).arg(&path).output().unwrap();
+
+    let stderr = common::unwrapped(&String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(stderr.matches(&format!("({code})")).count(), 1, "{stderr}");
+    let (location, other_location) = if code == LEGACY { ("doc.md:5:1", "doc.md:7:6") } else { ("doc.md:7:6", "doc.md:5:1") };
+    assert_eq!(stderr.matches(location).count(), 1, "{stderr}");
+    assert!(!stderr.contains(other_location), "{stderr}");
+    assert_eq!(stderr.matches("[Docs](https://example.com/a)").count(), usize::from(code == LEGACY), "{stderr}");
+    assert_eq!(stderr.matches("[Bad](https://example.com/b)").count(), usize::from(code == MALFORMED), "{stderr}");
+    assert_eq!(stderr.matches("run `md clean` to migrate it").count(), usize::from(code == LEGACY), "{stderr}");
 }
 
 #[test]

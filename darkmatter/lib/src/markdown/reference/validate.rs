@@ -11,8 +11,8 @@ use std::time::Duration;
 use serde::Serialize;
 use tracing::{debug, info, instrument, trace};
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 
 use super::errors::{ReferenceError, ReferenceGraphMismatchError};
 use super::provenance::{
@@ -24,7 +24,7 @@ use super::types::{
     ReferenceReportDocument, ReferenceTarget, ReferenceTrailStep,
 };
 use crate::markdown::Markdown;
-use crate::markdown::compose::{ComposeSource, ReferenceGraphOptionsIdentity};
+use crate::markdown::compose::{ComposeSource, ComposeWarning, ReferenceGraphOptionsIdentity};
 
 pub use super::report::{ReferenceReportVisibility, ValidationReportData, ValidationReportView};
 
@@ -117,6 +117,15 @@ impl Serialize for ReferenceValidationReport {
 }
 
 impl ReferenceValidationReport {
+    /// Removes later warnings that repeat this report's missing inclusions.
+    ///
+    /// Each reported occurrence covers one tolerated omission at the same
+    /// authored opener and enclosing sites. Repeated collection copies can
+    /// share those coordinates, so a match consumes one report row.
+    pub fn reconcile_recovered_inclusions(&self, warnings: &mut Vec<ComposeWarning>) {
+        reconcile_recovered_inclusions(&self.issues, warnings);
+    }
+
     /// Returns `true` if no error-severity issues were found.
     pub fn is_valid(&self) -> bool {
         !self
@@ -144,6 +153,60 @@ impl ReferenceValidationReport {
         }
         seen.len()
     }
+}
+
+/// Removes one recovery per matching occurrence supplied by the reference
+/// check in `issues`.
+pub fn reconcile_recovered_inclusions<W: std::borrow::Borrow<ComposeWarning>>(
+    issues: &[ReferenceIssue],
+    warnings: &mut Vec<W>,
+) {
+    let mut occurrences = BTreeMap::new();
+    for issue in issues {
+        if let Some(key) = missing_inclusion_key(issue) {
+            let count = occurrences.entry(key).or_insert_with(|| std::cell::Cell::new(0usize));
+            count.set(count.get() + 1);
+        }
+    }
+    if occurrences.is_empty() {
+        return;
+    }
+    warnings.retain(|warning| {
+        let Some(count) = recovered_inclusion_key(warning.borrow()).and_then(|key| occurrences.get(&key)) else {
+            return true;
+        };
+        let unreported = count.get() == 0;
+        count.set(count.get().saturating_sub(1));
+        unreported
+    });
+}
+
+type InclusionOccurrence<'a> = (&'a Path, usize, &'a str, Vec<(&'a Path, usize)>);
+
+fn missing_inclusion_key(issue: &ReferenceIssue) -> Option<InclusionOccurrence<'_>> {
+    if issue.kind != ReferenceKind::Transclusion
+        || !issue.is_missing_target()
+        || !(issue.severity == ReferenceSeverity::Error || issue.is_reported_warning())
+    {
+        return None;
+    }
+    let ComposeSource::File(file) = &issue.origin.source else { return None };
+    let origin = issue.origin.authored.as_ref().filter(|location| !location.inserted)?;
+    let trail = issue.included_via.iter().rev().map(|step| {
+        let ComposeSource::File(file) = &step.file else { return None };
+        Some((file.as_path(), step.authored_offset?))
+    }).collect::<Option<Vec<_>>>()?;
+    Some((file, origin.span.start, &issue.reference_display, trail))
+}
+
+fn recovered_inclusion_key(warning: &ComposeWarning) -> Option<InclusionOccurrence<'_>> {
+    let recovery = warning.recovered_inclusion.as_ref()?;
+    let reference = recovery.missing_reference.as_deref()?;
+    let trail = recovery.enclosing.as_ref()?.iter().map(|step| {
+        let ComposeSource::File(file) = &step.file else { return None };
+        Some((file.as_path(), step.authored_offset?))
+    }).collect::<Option<Vec<_>>>()?;
+    Some((warning.document()?, warning.location.as_ref()?.span.as_ref()?.start, reference, trail))
 }
 
 /// A single validation issue.
@@ -1784,6 +1847,7 @@ mod tests {
             included_via: vec![ReferenceTrailStep {
                 file: ComposeSource::File("/tmp/root.md".into()),
                 line: Some(2),
+                authored_offset: None,
             }],
             detail: None,
             failure: None,

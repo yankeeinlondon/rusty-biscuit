@@ -444,6 +444,9 @@ fn collect_document(
     // login shell (R8) or compose nested content: `as_markdown` records what
     // it was given, and that content is walked below like a child.
     let mut discovery = options.clone();
+    if options.is_enabled(ComposeOperation::FrontmatterShellExpansion) && discovery.pending_shell_inputs.is_none() {
+        discovery.pending_shell_inputs = Some(HashSet::new());
+    }
     discovery.suppress_shell_probes = true;
     discovery.nested_compose = NestedComposeSlot::discover();
     discovery.icmp = options.icmp.discovering();
@@ -569,6 +572,13 @@ fn collect_document(
     // so the approval set is exactly what can execute.
     // Where each byte of the prepared body was written, for a directive's
     // parse failure.
+    let pending_sections = std::mem::take(&mut prepared_report.pending_sections);
+    let child_options = prepared_report.pending_shell_outputs.take().map(|pending| {
+        let mut child_options = options.clone();
+        child_options.pending_shell_inputs = Some(pending);
+        child_options
+    });
+    let options = child_options.as_ref().unwrap_or(options);
     let prepared_origin = prepared_report.body_origin.take();
     let body_data = prepared_report.body_data.unwrap_or_else(|| {
         crate::markdown::compose::body_origin::DataRanges::none_for(prepared.content())
@@ -1219,10 +1229,27 @@ fn collect_document(
         // A target failure names the key, or the list entry, that wrote it.
         let inclusion = || transclusion::InclusionSite::of_frontmatter_value(markdown, key, index, reference);
         let at_value = |error: transclusion::TransclusionError| error.at_inclusion(inclusion());
+        if let Some(pending) = pending_sections.iter().find(|entry| entry.key == key && entry.index == index) {
+            let declared = markdown.frontmatter().as_map().get(key).and_then(|value| {
+                if pending.listed { value.as_array()?.get(index) } else { Some(value) }
+            }).and_then(Value::as_str);
+            let site = transclusion::InclusionSite::of_frontmatter_value(markdown, key, index, &pending.authored)
+                .map(|site| {
+                    if declared == Some(pending.authored.as_str()) {
+                        site
+                    } else {
+                        transclusion::InclusionSite::new(site.file().to_path_buf(), None)
+                    }
+                });
+            return Err(transclusion::TransclusionError::PendingSectionTarget {
+                section: key,
+                dependency: pending.dependency.clone(),
+            }.at_inclusion(site).into());
+        }
         // A dry run's value it could not produce names no target, as in
         // composition.
         if let Some((session, reason)) =
-            options.passive_session().and_then(|session| Some((session, session.deferred_reference(reference)?)))
+            options.passive_session().and_then(|session| Some((session, session.section_read_deferral(reference, false)?)))
         {
             session.record(crate::markdown::compose::passive::Deferral {
                 construct: crate::markdown::compose::passive::DeferredConstruct::Transclusion,

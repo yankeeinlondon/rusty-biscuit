@@ -106,9 +106,10 @@ looks like it was meant to be structured but is not:
 | `"42"`, `"[1, 2]"`, or `"'quoted'"`, valid JSON5 that is not an object | plain text | none |
 | anything else | plain text | none |
 
-`md compose` and `md render` report both warnings like any other: on stderr, or
-in the `diagnostics` of a [data output](../cli/data-contracts.md). To make
-either one stop a run, name its code:
+`md compose` and `md render` report both warnings on stderr with the file and
+the authored line and column when known. A [data output](../cli/data-contracts.md)
+includes the same location in `diagnostics`. To make either warning stop a run,
+name its code.
 
 ```sh
 md render guide.md --deny dm.link.legacy_structured_title

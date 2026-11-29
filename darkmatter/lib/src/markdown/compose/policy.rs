@@ -93,6 +93,7 @@ pub const COMPOSE_DIAGNOSTIC_CODES: &[(&str, &str)] = &[
     (MISSING_HYPERLINK_CODE, "a missing hyperlink target"),
     (MISSING_IMAGE_CODE, "a missing image target"),
     (MISSING_TRANSCLUSION_CODE, "a missing transclusion target"),
+    (super::report_diagnostics::PENDING_SECTION_TARGET_CODE, "a section target that depends on a frontmatter command and cannot be checked before approval (always an error)"),
     (CTX_OVERRIDE_CODE, "a non-object `ctx` replaced by the runtime context"),
     (INVALID_FRONTMATTER_ASSIGNMENT_CODE, "an invalid `set=` assignment on a `::file` directive"),
     (REASSIGNED_FRONTMATTER_PROPERTY_CODE, "a property a `::file` directive assigns twice"),

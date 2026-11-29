@@ -1177,6 +1177,11 @@ When both `prompt:` and `sequence:` have non-null values, the document runs
 with `claudine sequence`. An inline-compose dry run reports this as
 `composition.inline_sequence_mismatch` and points to `sequence:`.
 
+The report keeps a row for each failed inclusion. For example, two
+`::file ./child.md` directives produce two rows for a missing reference in
+that child. Each row points to the reference in the child, and its trail
+identifies the parent inclusion when the source is known.
+
 ### What it does not do
 
 A dry run is passive. Even with `--yolo` it:
@@ -1300,6 +1305,14 @@ topic: "{{ has_alias('zz') }}"
 
 A run the walk stops never composes, so the preview's composition warnings
 are not reported beside that error.
+
+An empty prompt reports which block conditions were false when they explain
+the entire empty result. When composition yields no text and the cause is
+broader, add text to the Markdown body, `prologue:`, or `epilogue:`.
+For example, if a prologue contains only an interpolation that yields nothing,
+add an unconditional line to the body or write text in the prologue.
+In inline composition, write prompt text in the value that supplied the
+prompt, such as `prompt: "Review this draft."`.
 
 On a terminal, a choice a real run would ask for (no provider, several
 listed providers installed, a missing input it can prompt for) is a warning;

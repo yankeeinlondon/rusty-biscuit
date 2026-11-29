@@ -47,13 +47,14 @@ impl InlinePromptInput {
             }
             EmptyBodyCause::EmptyRendered => (
                 "rendered to nothing".to_string(),
-                format!("check the values read by the expressions and blocks in {edit}"),
+                format!("write prompt text in {edit}"),
             ),
         };
         (format!("The {subject} {reason}."), hint)
     }
 }
 
+/// The compact failure used by sequence task outcomes and lifecycle `err.msg`.
 pub(super) fn empty_prompt_message(
     path: &Path,
     inline_input: Option<InlinePromptInput>,
@@ -67,7 +68,15 @@ pub(super) fn empty_prompt_message(
         format!(" (provided: {})", provided_overrides.join(", "))
     };
     let Some(input) = inline_input else {
-        return format!("composed prompt body is empty for {file}{supplied}");
+        let location = match cause.authored_position() {
+            Some((line, column)) => format!("{file}:{line}:{column}"),
+            None => file,
+        };
+        return format!(
+            "composed prompt body is empty for {location}{supplied}: {}. To continue, {}.",
+            cause.phrase(),
+            cause.hint(),
+        );
     };
     let location = match input {
         InlinePromptInput::Frontmatter { position: Some((line, column)) } => format!("{file}:{line}:{column}"),

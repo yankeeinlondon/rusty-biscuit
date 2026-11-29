@@ -12,6 +12,8 @@ use darkmatter::findings::{
     NOT_CHECKED_CODE, Severity, Subject, Trail, TrailFrame,
 };
 use darkmatter::findings::HumanLayout;
+use darkmatter::markdown::Markdown;
+use darkmatter::markdown::compose::{CacheAccessMode, ComposeOptions, ComposeReport};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -23,6 +25,160 @@ fn plain() -> Terminal {
 
 fn warning(message: &str) -> Diagnostic {
     Diagnostic::actionable("composition.selection_key_as_data", Severity::Warning, message, "move it under `with:`")
+}
+
+const FALSE_BLOCK: &str = "::block when=\"review\"\nReview.\n::end-block\n";
+const MAP: &str = "::map rows\n{{ blank }}\n::end-map\n";
+
+fn compose_body(path: &Path, options: ComposeOptions) -> (Option<EmptyBodyCause>, ComposeReport) {
+    let doc = Markdown::try_from(path).unwrap();
+    let request = crate::request_support::request_at(path.parent().unwrap(), options.with_source_file(path));
+    let (composed, report) = doc.compose_with(&request).unwrap();
+    (EmptyBodyCause::classify_composed(doc.content(), composed.content(), &report), report)
+}
+
+#[test]
+fn a_false_block_does_not_explain_other_empty_content() {
+    let dir = TempDir::new().unwrap();
+    let doc = dir.path().join("doc.md");
+    for other in [
+        "::block when=\"true\"\n{{ blank }}\n::end-block\n",
+        "{{ blank }}\n",
+        MAP,
+        "::map none\nThis row never renders.\n::end-map\n",
+        "ERASE_ME\n",
+    ] {
+        std::fs::write(&doc, format!(
+            "---\n$schema: {{ rows: 'string[](required)', none: 'string[](required)' }}\nreview: false\nblank: ''\nrows: [row]\nnone: []\nreplace: {{ ERASE_ME: '' }}\n---\n{FALSE_BLOCK}{other}"
+        )).unwrap();
+        let (cause, report) = compose_body(&doc, ComposeOptions::new());
+        assert_eq!(cause, Some(EmptyBodyCause::EmptyRendered), "{other}");
+        assert_eq!(report.excluded_blocks.len(), 1, "{other}");
+    }
+}
+
+#[test]
+fn complete_exclusion_keeps_the_first_authored_position() {
+    let dir = TempDir::new().unwrap();
+    let doc = dir.path().join("doc.md");
+    for suppressed in ["Review.", MAP, "ERASE_ME"] {
+        std::fs::write(&doc, format!(
+            "---\n$schema: {{ rows: 'string[](required)' }}\nreview: false\nrows: [row]\nreplace: {{ ERASE_ME: '' }}\n---\n  ::block when=\"review\"\n{suppressed}\n  ::end-block\n"
+        )).unwrap();
+        let (cause, report) = compose_body(&doc, ComposeOptions::new());
+        let cause = cause.unwrap();
+        assert!(matches!(&cause, EmptyBodyCause::ExcludedBlocks { blocks } if blocks.len() == 1 && blocks[0].condition == "review"),
+            "{suppressed}: {cause:?}");
+        assert_eq!(cause.authored_position(), Some((7, 3)), "{suppressed}");
+        assert_eq!(report.excluded_blocks.len(), 1, "{suppressed}");
+    }
+}
+
+#[test]
+fn nested_exclusions_do_not_hide_enabled_content() {
+    let dir = TempDir::new().unwrap();
+    let doc = dir.path().join("doc.md");
+    let nested = format!("::block when=\"true\"\n{FALSE_BLOCK}::end-block\n");
+    std::fs::write(&doc, format!("---\nreview: false\n---\n{nested}")).unwrap();
+    let (cause, report) = compose_body(&doc, ComposeOptions::new());
+    assert_eq!(cause, Some(EmptyBodyCause::EmptyRendered));
+    assert!(report.excluded_blocks.is_empty());
+
+    std::fs::write(&doc, format!(
+        "---\n$schema: {{ rows: 'string[](required)' }}\nreview: false\nblank: visible\nrows: [row]\n---\n{FALSE_BLOCK}{MAP}"
+    )).unwrap();
+    let (cause, report) = compose_body(&doc, ComposeOptions::new());
+    assert_eq!(cause, None);
+    assert_eq!(report.excluded_blocks.len(), 1);
+}
+
+#[test]
+fn a_section_that_renders_to_nothing_participates_in_the_cause() {
+    let dir = TempDir::new().unwrap();
+    let doc = dir.path().join("doc.md");
+    let section = dir.path().join("section.md");
+    for body in ["", FALSE_BLOCK] {
+        std::fs::write(&doc, format!("---\nreview: false\nblank: ''\nprologue: ./section.md\n---\n{body}")).unwrap();
+        std::fs::write(&section, "{{ blank }}\n").unwrap();
+        let (cause, _) = compose_body(&doc, ComposeOptions::new());
+        assert_eq!(cause, Some(EmptyBodyCause::EmptyRendered), "{body}");
+
+        std::fs::write(&section, "Visible prologue.\n").unwrap();
+        assert_eq!(compose_body(&doc, ComposeOptions::new()).0, None, "{body}");
+    }
+}
+
+#[test]
+fn an_inline_section_that_renders_to_nothing_participates_in_the_cause() {
+    let dir = TempDir::new().unwrap();
+    let doc = dir.path().join("doc.md");
+    std::fs::write(&doc, format!(
+        "---\nreview: false\nblank: ''\nepilogue: '{{{{ blank }}}}'\n---\n{FALSE_BLOCK}"
+    )).unwrap();
+    let (cause, _) = compose_body(&doc, ComposeOptions::new());
+    assert_eq!(cause, Some(EmptyBodyCause::EmptyRendered));
+}
+
+#[test]
+fn an_inline_section_list_entry_that_renders_to_nothing_participates_in_the_cause() {
+    let dir = TempDir::new().unwrap();
+    let doc = dir.path().join("doc.md");
+    let source = format!(
+        "---\nreview: false\nblank: ''\nprologue: ['', '{{{{ blank }}}}']\n---\n{FALSE_BLOCK}"
+    );
+    std::fs::write(&doc, source).unwrap();
+
+    let (cause, _) = compose_body(&doc, ComposeOptions::new());
+    assert_eq!(cause, Some(EmptyBodyCause::EmptyRendered));
+}
+
+#[test]
+fn explicitly_blank_sections_keep_the_complete_exclusion_cause() {
+    let dir = TempDir::new().unwrap();
+    let doc = dir.path().join("doc.md");
+    let source = format!(
+        "---\nreview: false\nprologue: ['', '  ']\nepilogue: ['  ', '']\n---\n{FALSE_BLOCK}"
+    );
+    std::fs::write(&doc, source).unwrap();
+
+    let (cause, _) = compose_body(&doc, ComposeOptions::new());
+    let cause = cause.unwrap();
+    assert!(matches!(&cause, EmptyBodyCause::ExcludedBlocks { blocks } if blocks.len() == 1));
+    assert_eq!(cause.authored_position(), Some((6, 1)));
+}
+
+#[test]
+fn an_unfiled_block_keeps_its_body_line_without_guessing_file_coordinates() {
+    let dir = TempDir::new().unwrap();
+    let doc = Markdown::try_from_content(format!("---\nreview: false\n---\n{FALSE_BLOCK}")).unwrap();
+    let request = crate::request_support::request_at(dir.path(), ComposeOptions::new());
+    let (composed, report) = doc.compose_with(&request).unwrap();
+    let cause = EmptyBodyCause::classify_composed(doc.content(), composed.content(), &report).unwrap();
+    assert_eq!(cause.authored_position(), None);
+    assert!(matches!(cause, EmptyBodyCause::ExcludedBlocks { blocks } if blocks[0].line == 1));
+}
+
+#[test]
+fn an_included_childs_exclusion_evidence_stays_child_local() {
+    let dir = TempDir::new().unwrap();
+    let child = dir.path().join("child.md");
+    std::fs::write(&child, format!("---\nreview: false\n---\n{FALSE_BLOCK}")).unwrap();
+    let (child_cause, _) = compose_body(&child, ComposeOptions::new());
+    let child_cause = child_cause.unwrap();
+    assert!(matches!(&child_cause, EmptyBodyCause::ExcludedBlocks { .. }));
+    assert_eq!(child_cause.authored_position(), Some((4, 1)));
+
+    let root = dir.path().join("root.md");
+    std::fs::write(&root, format!(
+        "---\nreview: false\n---\n{FALSE_BLOCK}\n::file ./child.md\n\n::file ./child.md\n"
+    )).unwrap();
+    for mode in [CacheAccessMode::Off, CacheAccessMode::ReadWrite] {
+        let (cause, report) = compose_body(&root, ComposeOptions::new().with_cache_access_mode(mode));
+        assert_eq!(cause, Some(EmptyBodyCause::EmptyRendered), "{mode:?}");
+        assert_eq!(report.excluded_blocks.len(), 1, "{mode:?}");
+        assert_eq!(report.excluded_blocks[0].line, 4, "{mode:?}");
+        assert_eq!(report.cache_stats.unwrap().hits > 0, matches!(mode, CacheAccessMode::ReadWrite));
+    }
 }
 
 #[test]
@@ -317,7 +473,8 @@ fn the_generic_presentation_groups_a_subjects_findings_and_escapes_authored_text
 /// and optionally: `network` (the home's `permissions.network`), `dry-run`
 /// (compose passively; each deferral is a `not checked` row), `reference` (a
 /// `prompt:` reference resolved through the missing-document builder), and
-/// `warning` (an uncoded warning projected through `warning_diagnostic`:
+/// `preflight` (run the public approval-discovery check first),
+/// and `warning` (an uncoded warning projected through `warning_diagnostic`:
 /// the seam for the fallback no authored input reaches). The empty body is
 /// classified from the composition that ran, as a host does.
 mod reported_codes {
@@ -377,12 +534,20 @@ mod reported_codes {
         let request = ComposeRequest::prepare(options, &snapshot).unwrap();
         let session = request.options().passive_session().cloned();
         let markdown = Markdown::try_from(doc.as_path()).unwrap();
+        if work.join("preflight").exists() {
+            if let Err(error) = markdown.compose_preflight(&request) {
+                for diagnostic in error_diagnostics(&error) {
+                    sink.push(subject, diagnostic);
+                }
+            }
+            return (sink.sink.finish(), dir, root);
+        }
         match markdown.compose_with_warnings(&request) {
             Ok((composed, report)) => {
                 for warning in &report.warnings {
                     sink.push(subject, warning_diagnostic(warning));
                 }
-                if let Some(cause) = EmptyBodyCause::classify_composed(markdown.content(), composed.content(), &report.excluded_blocks) {
+                if let Some(cause) = EmptyBodyCause::classify_composed(markdown.content(), composed.content(), &report) {
                     sink.push(
                         subject,
                         Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Warning, format!("the document {}", cause.phrase()), cause.hint())
@@ -496,6 +661,7 @@ mod reported_codes {
         slot_network_denied => "dm.schema.slot_network_denied",
         transclusion_failure => "dm.transclusion.failure",
         remote_needs_approval => "dm.transclusion.remote_needs_approval",
+        pending_section_target => "dm.transclusion.pending_section_target",
     );
 
     fn sorted(items: impl IntoIterator<Item = String>) -> Vec<String> {

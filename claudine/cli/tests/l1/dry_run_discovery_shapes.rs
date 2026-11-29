@@ -235,3 +235,139 @@ fn a_prompt_task_command_reading_its_own_shell_expansion_is_the_discovery_refusa
 fn a_prompt_task_command_reading_a_literal_runs() {
     assert_paired("shape-prompt-task-shell-literal", &prompt_task_command("hostname"), &["sequence", "seq.md", "--yolo"], Dry::Unchecked("`::shell` directive"), 0, 1);
 }
+
+const SECTION_SHAPE: &str = "dm.transclusion.pending_section_target";
+const SECTION_COMMAND: &str = "$(echo ./zz.md)";
+
+fn assert_section_dependency(
+    name: &str,
+    files: &[(&str, String)],
+    args: &[&str],
+    key: &str,
+    source_file: &str,
+    expected_line: Option<u64>,
+    task: bool,
+    missing_sibling: bool,
+) {
+    let fixture = staged(name, files);
+    let output = command_for(&fixture).args(args).args(["--dry-run", "--json"]).output().unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+    let rows = report["diagnostics"].as_array().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{report:#?}");
+    assert_eq!(launches(&fixture), 0);
+    let pending: Vec<_> = rows.iter().filter(|row| row["code"] == SECTION_SHAPE).collect();
+    let [row] = pending.as_slice() else { panic!("{rows:#?}") };
+    assert_eq!(row["severity"], "error", "{rows:#?}");
+    assert!(row["message"].as_str().unwrap().contains(&format!("`{key}:`")), "{row:#?}");
+    assert!(row["hint"].as_str().unwrap().contains("static file reference"), "{row:#?}");
+    assert!(row["source"]["file"].as_str().unwrap().ends_with(source_file), "{row:#?}");
+    assert_eq!(row["source"]["line"].as_u64(), expected_line, "{row:#?}");
+    if task {
+        assert!(row["trail"].as_array().is_some_and(|trail| trail.iter().any(|frame| frame["host"] == "task")), "{row:#?}");
+    }
+    assert!(rows.iter().any(|row| {
+        row["code"] == NOT_CHECKED && row["message"].as_str().unwrap().starts_with("not checked: transclusion")
+    }), "{rows:#?}");
+    let missing: Vec<_> = rows.iter().filter(|row| row["code"] == "dm.reference.missing_transclusion").collect();
+    assert_eq!(missing.len(), usize::from(missing_sibling), "{rows:#?}");
+    if let Some(row) = missing.first() {
+        assert_eq!(row["reference"], "./missing.md", "{row:#?}");
+    }
+    let (code, stderr) = real_run(&fixture, args);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(launches(&fixture), 0, "{stderr}");
+    assert!(stderr.contains("before approval"), "{stderr}");
+    assert!(stderr.contains("static file reference"), "{stderr}");
+    assert!(!stderr.contains("File not found: $("), "{stderr}");
+}
+
+#[test]
+fn pending_section_chained_prologue_keeps_its_authored_source() {
+    assert_section_dependency(
+        "pending-section-chained",
+        &[("doc.md", format!("---\nagent: goose\nprologue: '{SECTION_COMMAND}'\n---\nVisible.\n"))],
+        &["compose", "doc.md"], "prologue", "doc.md", Some(3), false, false,
+    );
+}
+
+#[test]
+fn pending_section_chained_keeps_an_independent_literal_missing_epilogue() {
+    assert_section_dependency(
+        "pending-section-independent",
+        &[("doc.md", format!("---\nagent: goose\nprologue: '{SECTION_COMMAND}'\nepilogue: ./missing.md\n---\nVisible.\n"))],
+        &["compose", "doc.md"], "prologue", "doc.md", Some(3), false, true,
+    );
+}
+
+#[test]
+fn pending_section_inline_epilogue_reads_another_key() {
+    assert_section_dependency(
+        "pending-section-inline",
+        &[("doc.md", format!("---\nagent: goose\npath: '{SECTION_COMMAND}'\nepilogue: '{{{{ path }}}}'\nprompt: Visible.\n---\n"))],
+        &["inline-compose", "doc.md"], "epilogue", "doc.md", Some(4), false, false,
+    );
+}
+
+#[test]
+fn pending_section_uses_a_caller_supplied_command() {
+    assert_section_dependency(
+        "pending-section-setter",
+        &[("doc.md", "---\nagent: goose\nprologue: '{{ path }}'\n---\nVisible.\n".into())],
+        &["compose", "doc.md", "path=$(echo ./zz.md)"], "prologue", "doc.md", Some(3), false, false,
+    );
+}
+
+#[test]
+fn pending_section_chained_task_keeps_its_scope() {
+    assert_section_dependency(
+        "pending-section-sequence-task",
+        &[
+            ("seq.md", "---\nagent: goose\nsequence: [{name: task, prompt: ./doc.md}]\n---\n".into()),
+            ("doc.md", format!("---\nepilogue: '{SECTION_COMMAND}'\n---\nVisible.\n")),
+        ],
+        &["sequence", "seq.md"], "epilogue", "doc.md", Some(2), true, false,
+    );
+}
+
+#[test]
+fn pending_section_inline_task_keeps_its_scope() {
+    assert_section_dependency(
+        "pending-section-sequence-inline",
+        &[
+            ("seq.md", "---\nagent: goose\nsequence: [{name: task, prompt: ./doc.md}]\n---\n".into()),
+            ("doc.md", format!("---\nkind: inline-compose\nprologue: '{SECTION_COMMAND}'\nprompt: Visible.\n---\n")),
+        ],
+        &["sequence", "seq.md"], "prologue", "doc.md", Some(3), true, false,
+    );
+}
+
+#[test]
+fn pending_section_implicit_sequence_body_keeps_the_preflight_stop() {
+    assert_section_dependency(
+        "pending-section-sequence-body",
+        &[("seq.md", format!("---\nagent: goose\nepilogue: '{SECTION_COMMAND}'\nsequence: [{{name: body}}]\n---\nVisible.\n"))],
+        &["sequence", "seq.md"], "epilogue", "seq.md", Some(3), false, false,
+    );
+}
+
+#[test]
+fn pending_section_reports_the_child_that_owns_it() {
+    assert_section_dependency(
+        "pending-section-child",
+        &[
+            ("doc.md", "---\nagent: goose\n---\nVisible.\n\n::file ./child.md\n".into()),
+            ("child.md", format!("---\nprologue: '{SECTION_COMMAND}'\n---\nVisible.\n")),
+        ],
+        &["compose", "doc.md"], "prologue", "child.md", Some(2), false, false,
+    );
+}
+
+#[test]
+fn pending_section_caller_supplied_value_does_not_name_a_replaced_declaration() {
+    assert_section_dependency(
+        "pending-section-direct-setter",
+        &[("doc.md", "---\nagent: goose\nprologue: ./zz.md\n---\nVisible.\n".into())],
+        &["compose", "doc.md", "prologue=$(echo ./zz.md)"], "prologue", "doc.md", None, false, false,
+    );
+}

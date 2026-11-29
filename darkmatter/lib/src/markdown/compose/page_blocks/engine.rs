@@ -114,7 +114,7 @@ pub(crate) fn render_page_blocks_with_edits<L: EvaluationLookup>(
             // filesystem, and only an excluded block is evidence.
             if let Some(condition) = &region.options.when_expr {
                 let site = ConditionSite { span: &region.span, body_line: region.start_line, opener, current: &|| ctx.clone() };
-                report.excluded_blocks.push(crate::findings::ExcludedBlock { line: site.located().1, condition: condition.clone() });
+                report.excluded_blocks.push(site.excluded_block(condition));
             }
         }
 

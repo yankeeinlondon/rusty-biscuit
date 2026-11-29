@@ -1317,14 +1317,13 @@ fn section_deferred(options: &PrepareOptions, recording: Option<&DeferralScope>)
     })
 }
 
-/// Why a composed prompt is empty, from its `authored` text, the `rendered`
-/// result, and the blocks the composition left out.
+/// Why a composed prompt is empty, using the composer's evidence.
 fn empty_body_cause(
     authored: &str,
     rendered: &str,
     report: &darkmatter::markdown::compose::ComposeReport,
 ) -> darkmatter::findings::EmptyBodyCause {
-    darkmatter::findings::EmptyBodyCause::classify_composed(authored, rendered, &report.excluded_blocks)
+    darkmatter::findings::EmptyBodyCause::classify_composed(authored, rendered, report)
         .unwrap_or(darkmatter::findings::EmptyBodyCause::EmptyRendered)
 }
 

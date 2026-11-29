@@ -539,6 +539,10 @@ pub struct ComposeOptions {
     /// required string) must still fail fast here. Default: `false`.
     pub(crate) defer_shell_pending_schema_problems: bool,
 
+    /// Pending shell values inherited by a reference or approval walk.
+    /// An empty set opts the current document into dependency tracking.
+    pub(crate) pending_shell_inputs: Option<std::collections::HashSet<String>>,
+
     /// When `true`, the schema-validation stage still coerces frontmatter to
     /// the declared types but reports no problems: this pass is not the one
     /// that owns the document's schema verdict.
@@ -1158,6 +1162,7 @@ impl ComposeOptions {
             trigger_schemas: false,
             remote_read_config: RemoteReadConfig::default(),
             defer_shell_pending_schema_problems: false,
+            pending_shell_inputs: None,
             defer_schema_verdict: false,
             caller_owns_post_shell_verdict: false,
             defer_missing_runtime_context: false,
@@ -1265,6 +1270,9 @@ impl ComposeOptions {
     #[must_use]
     pub fn for_reference_check(mut self) -> Self {
         self.enabled_operations.remove(ComposeOperation::ShellExpansion);
+        if self.is_enabled(ComposeOperation::FrontmatterShellExpansion) {
+            self.pending_shell_inputs = Some(std::collections::HashSet::new());
+        }
         self.defer_shell_pending_schema_problems = true;
         self.defer_missing_runtime_context = true;
         self.defer_expression_failures = true;
@@ -3610,6 +3618,7 @@ impl ComposeOptions {
             trigger_schemas,
             remote_read_config,
             defer_shell_pending_schema_problems,
+            pending_shell_inputs,
             defer_schema_verdict,
             caller_owns_post_shell_verdict,
             defer_missing_runtime_context,
@@ -4026,6 +4035,15 @@ impl ComposeOptions {
 
         enc.field("defer_shell_pending_schema_problems");
         enc.bool(*defer_shell_pending_schema_problems);
+        if let Some(pending) = pending_shell_inputs {
+            let mut keys: Vec<_> = pending.iter().collect();
+            keys.sort_unstable();
+            enc.field("pending_shell_inputs");
+            enc.count(keys.len());
+            for key in keys {
+                enc.str(key);
+            }
+        }
         enc.field("defer_schema_verdict");
         enc.bool(*defer_schema_verdict);
         enc.field("caller_owns_post_shell_verdict");

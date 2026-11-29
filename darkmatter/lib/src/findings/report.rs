@@ -178,7 +178,7 @@ pub(super) fn not_checked_text(reason: &str, checks: &[String]) -> String {
 /// The lines under a finding's message, before its hint: its notes, what
 /// its reference resolved to, and where it was written, with paths under
 /// `launch_dir` shown relative to it.
-pub(super) fn finding_details(launch_dir: Option<&Path>, diagnostic: &Diagnostic) -> Vec<String> {
+pub(crate) fn finding_details(launch_dir: Option<&Path>, diagnostic: &Diagnostic) -> Vec<String> {
     let mut details: Vec<String> = diagnostic.notes.clone();
     if let Some(reference) = &diagnostic.reference_details {
         if let (Some(construct), Some(written)) = (&reference.construct, &reference.reference) {

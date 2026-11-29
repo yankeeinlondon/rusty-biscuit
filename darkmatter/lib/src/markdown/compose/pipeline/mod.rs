@@ -443,6 +443,16 @@ impl Markdown {
     ) -> MarkdownResult<Box<PreparedDocument>> {
         let mut perf = perf::PerfCollector::new(options.perf_enabled);
 
+        let passive_shell = options.is_dry_run() && options.is_enabled(ComposeOperation::FrontmatterShellExpansion);
+        let inherited_pending = options.pending_shell_inputs.as_ref().map(|keys| {
+            keys.iter().filter(|key| {
+                options.external_state.as_ref().and_then(Value::as_object).is_some_and(|state| state.contains_key(*key))
+                    && self.frontmatter().as_map().get(*key).is_none_or(Value::is_null)
+                    && ![options.set_overrides.as_ref(), options.data_overrides.as_ref()].into_iter()
+                        .flatten().filter_map(Value::as_object).any(|overrides| overrides.contains_key(*key))
+                    && !options.setters.names_whole_key(key)
+            }).cloned().collect()
+        }).or_else(|| passive_shell.then(std::collections::HashSet::new));
         let mut provenance = prepare_frontmatter_for_compose(self, options);
         let mut deferred_keys = Vec::new();
         let mut provisional_keys = std::collections::HashSet::new();
@@ -475,6 +485,31 @@ impl Markdown {
         caller_projection.install(self);
         caller_projection.install_provenance(options);
         prepared_schemas.adopt_supplied_values(&caller_projection);
+
+        if let Some(inherited) = inherited_pending {
+            let (outputs, sections) = frontmatter_interpolation::pending_section_targets(
+                self.frontmatter(), &provenance, inherited, &options.exclude_keys,
+                options.is_enabled(ComposeOperation::FrontmatterInterpolation),
+            );
+            if passive_shell {
+                options.pending_shell_inputs = Some(outputs.clone());
+            }
+            report.pending_shell_outputs = Some(outputs);
+            report.pending_sections = sections;
+        }
+
+        if options.is_enabled(ComposeOperation::FrontmatterTransclusion) {
+            // A section template that produces blank text still participated in the render.
+            let fm = self.frontmatter().as_map();
+            report.has_body_sections = ["prologue", "epilogue"].into_iter().any(|key| {
+                let nonblank = |value: &Value| value.as_str().is_some_and(|text| !text.trim().is_empty());
+                match fm.get(key) {
+                    Some(Value::Array(entries)) => entries.iter().any(nonblank),
+                    Some(value) => nonblank(value),
+                    None => false,
+                }
+            });
+        }
 
         // A call the design-time check proves wrong rejects the document
         // before any of its expressions (and so any sibling effect) runs.
@@ -523,6 +558,24 @@ impl Markdown {
                     perf::PerfMetricKind::FrontmatterInterpolation,
                     start.elapsed(),
                 );
+            }
+        }
+
+        // A provisional expression can turn a section into a non-string
+        // before the command runs. Keep the authored slot for the readers
+        // of this early snapshot, which are responsible for deferring it.
+        if !shell_expansion_enabled {
+            let fm = self.frontmatter_mut().as_map_mut();
+            for entry in &report.pending_sections {
+                if let Some(value) = fm.get_mut(entry.key).and_then(|value| {
+                    if entry.listed {
+                        value.as_array_mut()?.get_mut(entry.index)
+                    } else {
+                        Some(value)
+                    }
+                }) {
+                    *value = Value::String(entry.authored.clone());
+                }
             }
         }
 

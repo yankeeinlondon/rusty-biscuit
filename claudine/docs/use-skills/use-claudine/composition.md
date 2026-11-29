@@ -168,6 +168,11 @@ missing required values on a terminal.
 
 ## Shell approval
 
+Use a static reference for a `prologue:` or `epilogue:` target that would
+otherwise depend on frontmatter command output. Pre-flight needs the target
+to check the included section's commands.
+
+
 - **What needs approval:** every `::shell`, `::shell-block`, frontmatter
   `$(…)`, and lifecycle `shell:`. Pre-flight asks for them all at once,
   before the run starts, including commands in branches that won't run.
@@ -229,7 +234,12 @@ marked `[not evaluated in a dry run]`. The provider is chosen as a real run
 chooses it, so name one (`--claude`, `agent:`) for a clean report. Exit `2`
 when any finding is an error or warning, else `0`.
 
+Each failed inclusion gets a row in the report. If a prompt includes the
+same child twice and that child has a missing inclusion, both occurrences
+appear.
+
 For `inline-compose`, fix a non-string `prompt:` in frontmatter. If the
 property is absent, add it or supply a string with a caller setter such as
-`prompt='Review this draft.'`. If composition yields an empty prompt, edit
-the frontmatter property or the setter that supplied the value.
+`prompt='Review this draft.'`. If composition yields an empty inline prompt,
+write text in the value that supplied it. For an empty chained composition,
+add text to the Markdown body, `prologue:`, or `epilogue:`.

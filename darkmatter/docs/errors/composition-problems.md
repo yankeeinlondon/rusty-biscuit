@@ -105,8 +105,13 @@ The full output, and the same report in `--output json`, are in
 ### An empty body warns
 
 A document that composes to an empty body is reported with the warning
-`dm.compose.empty_body`, located at the first block that excluded content. The
-run still succeeds; add `--deny dm.compose.empty_body` to make it fail.
+`dm.compose.empty_body`. If false conditions excluded the entire body, the
+warning points to the first excluded block at its authored position. If
+other content also rendered empty, the warning names the file and suggests
+adding text to the body, `prologue:`, or `epilogue:`. For example, when an
+empty body has a prologue that rendered to nothing, write text in the
+prologue or add it to the body. Add `--deny dm.compose.empty_body` to make
+this warning fail the command.
 
 `md validate refs --fail-fast` and the library's `fail_fast` option stop reference
 checking at the first error. `md compose` always collects them.

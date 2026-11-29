@@ -2165,6 +2165,12 @@ from the prompt), and for no other. The approval pass does not evaluate
 root's `initialize` writes leaves it unchecked, since the dry run does not
 run `initialize`.
 
+If a prompt file composes to nothing at the task's turn, the live failure
+names the file, explains the cause, and suggests an edit. For example, if
+`::block when="review"` guards the entire body and `review` is false, the
+failure names the condition and its line. Set `review: true` or add text
+outside the block to give the task a prompt.
+
 Both passes read a value the dry run cannot know as unknown, as the preview
 does: a missing input, a `with:` value known only at the task's turn
 (`topic: "{{ has_alias('ll') }}"`), a `$( … )` value, or a file the root's

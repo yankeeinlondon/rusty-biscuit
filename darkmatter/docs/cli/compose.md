@@ -33,6 +33,13 @@ md compose doc.md | md
 md compose doc.md | md render --output html > doc.html
 ```
 
+Shell approval checks the contents of each `prologue:` and `epilogue:`
+before any frontmatter command runs. Use a known target such as
+`prologue: ./intro.md`. A target that depends on a frontmatter command,
+such as `prologue: '$(echo ./intro.md)'`, stops at preflight with
+`dm.transclusion.pending_section_target`. The same check applies to
+`md compose --shell`, which lists commands without running them.
+
 ## Reporting
 
 ### Usage
@@ -297,10 +304,15 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
 - **An empty body** warns. When the composed body has nothing visible (the
   document has no body, the body is only whitespace, every block was left out
   by a false `when=` condition, or the body rendered to nothing), stderr
-  carries a `dm.compose.empty_body` warning after the document, saying which:
+  carries a `dm.compose.empty_body` warning after the document. It reports the
+  proven cause, names the file and any proven position, and suggests an edit.
+  When all composition established is that the result has no visible text,
+  add text to the body, `prologue:`, or `epilogue:`.
 
   ```text
   ⚠ the composed body is empty: the document rendered to nothing: every block was left out because its condition was false: `draft` (line 5)
+  at notes.md:5:1
+  hint: pass the values those conditions read, or add body content outside the conditional blocks
   ```
 
   The document is still written and the exit status is 0.
@@ -458,6 +470,10 @@ flowchart TD
 - An `--allow missing-*` recovery is applied first, as always: a document
   whose broken references are all recovered composes, and no combined report
   is printed.
+- With `--allow missing-transclusions`, a missing `::file ./excerpt.md`
+  produces one reference row with its original severity, location, and
+  suggested edit. Two inclusions of the same missing target produce
+  two rows. The report keeps those rows if a later check stops the command.
 - Standard input has no reference check, so none of this applies to it.
 - A [lifecycle](#lifecycle-events) run checks references after
   `initialize`, and prints the combined report there, before its `failed`

@@ -1,0 +1,4 @@
+---
+prologue: ./section.md
+---
+Visible.

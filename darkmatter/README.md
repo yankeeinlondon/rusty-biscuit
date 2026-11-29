@@ -7,7 +7,7 @@ last_updated: 2026-11-06
 <img src="../assets/darkmatter.png" style="width: 250px" />
 
 - [Compose](./docs/topics/what-is-composition.md) documents together dynamically
-    - Export readable Markdown with portable file links; see [compose output](./docs/cli/compose.md)
+    - Export readable Markdown with portable file links and locate [composition warnings and errors](./docs/errors/composition-problems.md)
     - List documents with [`::file-links`](./docs/inline/file-links.md), using directory context labels and terminal-aware icons
 - Transform expression collections with [inline callbacks](./docs/topics/darkmatter-expressions.md#inline-collection-callbacks), such as `map(people, p => p.name)` and `filter(people, p -> p.active)`
 - [Load data files](./docs/topics/loading-data.md) (YAML, JSON, JSON Lines, CSV, TSV, TOML, JSON5) into an expression, checked against a type in the call (`load_data("hosts.csv", "{ name: string, port: number }[]")`) or by the schema of the frontmatter property that receives it (`hosts: "{{ load_data('hosts.csv') }}"`)
@@ -18,7 +18,8 @@ last_updated: 2026-11-06
 - [Shell approval](./docs/inline/preflight-checks.md) supports exact commands and
   reusable typed shapes such as `template ls {{ string }}/build`. Shape-approved
   commands validate each value and pass its containing word as one argument
-  directly to the program; missing values stop composition.
+  directly to the program; missing values stop composition. Section targets
+  must be known before approval.
 - YAML frontmatter rejects duplicate keys at every mapping depth; explicit
   document merges continue to use their selected conflict strategy
 - [Frontmatter](./docs/topics/frontmatter.md) keeps the key order you wrote at
@@ -42,6 +43,8 @@ last_updated: 2026-11-06
 - Validate whole `.yaml`/`.yml` documents too: a document is judged by the `kind: yaml-schema` definition that claims its `kind` (including `kind: expression-schema` and `kind: mutation-schema` callable catalogs, which share Darkmatter's catalog checks), or else by its root `$schema`, with `md schema validate` and in the editor. Expression catalog keys must work as call names. Overload sequences support YAML anchors and aliases, and conflicts report both declarations. See [YAML documents](./docs/topics/schemas/definition.md#yaml-documents)
 
 - One set of [policy verbs](./docs/cli/policy.md) on every command: `--allow <id|all>` to recover from a known problem, `--deny <id|all>` to make diagnostics blocking (for example `md compose doc.md --deny all` in CI), and `--disable <id>` to turn a feature off
+- Recover a missing inclusion with `md compose doc.md --allow missing-transclusions`. The report keeps one finding per inclusion. [Compose reporting](./docs/cli/compose.md#reporting)
+- An empty composed document warns and suggests where to supply text. [Empty body diagnostics](./docs/errors/composition-problems.md#an-empty-body-warns)
 - One [`--output` and `--width`](./docs/cli/output-and-width.md) on every command: print for a person (`terminal`, `plain`, `markdown`, `markdown-plus`, `html`) or as [data](./docs/cli/data-contracts.md) (`json`, `json5`, `yaml`, `toml`). For example, `md compose --output json` prints one value with the outcome, every diagnostic (with the same codes and positions the editor shows), and the composed document
 
 - Keep file-read, shell, and network [permissions](./docs/topics/permissions.md) in one [configuration file](./docs/topics/configuration.md); `md init` writes `~/.darkmatter.yaml` with every default ([`md init`](./docs/cli/init.md))

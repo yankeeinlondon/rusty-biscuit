@@ -23,7 +23,7 @@ use std::borrow::Cow;
 use claudine::composition::{CallerInputLayers, InlinePromptInput};
 use darkmatter::markdown::compose::passive::{Deferral, DeferralReason, DeferredConstruct, PassiveSession};
 use darkmatter::markdown::compose::report_diagnostics::{error_diagnostics, reference_issue_diagnostic, warning_diagnostic};
-use darkmatter::markdown::reference::validate::ReferenceIssue;
+use darkmatter::markdown::reference::validate::{ReferenceIssue, reconcile_recovered_inclusions};
 
 use super::*;
 
@@ -34,6 +34,12 @@ use marks::{check_name, marked};
 /// Why a document with an unknown frontmatter rewrite has no preview.
 pub(super) const REWRITTEN_UNKNOWN: &str =
     "a lifecycle write rewrites the document's frontmatter with keys known only at launch";
+
+#[derive(Default)]
+pub(super) struct WalkedReferences {
+    pub(super) rows: Vec<Diagnostic>,
+    issues: Vec<ReferenceIssue>,
+}
 
 impl Check {
     /// An unknown-key rewrite can change inputs and composition at the
@@ -54,7 +60,8 @@ impl Check {
         // The condition-blind reference walk stands on its own: a
         // preparation that fails before it reaches an inclusion (or never
         // reaches one a false condition leaves out) does not hide it.
-        let walked = self.reference_rows(task, missing);
+        let references = self.reference_rows(task, missing);
+        let walked = &references.rows;
         // A schema the run's initializer writes first leaves the
         // composition it judges unchecked too.
         if let Some(reason) = self.schema_created_later(task) {
@@ -62,8 +69,8 @@ impl Check {
             return;
         }
         if self.rewrites_unknown_keys(task) {
-            if self.mode == Mode::Sequence && !self.approval_rows(task, missing, &walked) {
-                self.later_state_rows(task, missing, &[], &walked, true);
+            if self.mode == Mode::Sequence && !self.approval_rows(task, missing, walked) {
+                self.later_state_rows(task, missing, &[], walked, true);
             }
             self.not_checked(task.subject, "preview", REWRITTEN_UNKNOWN, None);
             return;
@@ -83,13 +90,13 @@ impl Check {
         // The approval discovery (and a `prompt:` document's blacklist)
         // judges the document's shape, not what the composition evaluates,
         // so a preview that fails does not hide its refusal.
-        let refused_before = self.approval_rows(task, missing, &walked);
+        let refused_before = self.approval_rows(task, missing, walked);
         // A pass the run makes before any task starts reads a value the
         // preview left for launch as it is then; what that pass refuses
         // stops the run there. A preview that fails on its own already
         // fails what that pass composes.
         let stopped_before =
-            refused_before || (prepared.is_ok() && self.later_state_rows(task, missing, &deferrals, &walked, false));
+            refused_before || (prepared.is_ok() && self.later_state_rows(task, missing, &deferrals, walked, false));
         match prepared {
             Ok(prepared) => {
                 let launch = self.launch_values(task, Some((&prepared, &deferrals)));
@@ -97,7 +104,7 @@ impl Check {
                 // A run its approval discovery stops never composes, so it
                 // prints none of the composition's warnings.
                 if !stopped_before {
-                    self.warning_rows(task, &prepared, &walked);
+                    self.warning_rows(task, &prepared, &references);
                 }
                 // A document's own lifecycle `shell` actions are audited
                 // before it launches; a sequence root's events are the
@@ -115,7 +122,7 @@ impl Check {
                 // A task's barrier judges its schema before it composes, so
                 // a literal hint that schema refuses is that verdict.
                 let schema_first = !matches!(task.launch, LaunchStage::Direct) && self.push_launch_schema_refusal(task, &error);
-                if !schema_first && !reported_by_walk(&error, &walked) && !self.schema_reported_for(task, &error)
+                if !schema_first && !reported_by_walk(&error, walked) && !self.schema_reported_for(task, &error)
                     && !self.report_repeated_body_schema(task, &error, true)
                 {
                     self.push_error_in(task.subject, &error, task.trail.clone(), Some(&task.prompt.resolved_path));
@@ -130,12 +137,12 @@ impl Check {
                         let launch = self.launch_values(task, Some((&prepared, &retried)));
                         self.prepared_launch.insert(task.subject, launch);
                         self.deferral_rows(task, &retried, &deferrals);
-                        self.warning_rows(task, &prepared, &walked);
+                        self.warning_rows(task, &prepared, &references);
                         self.previews.push(marked(&prepared.prompt, &retried));
                     }
                     Some((_, Err(CompositionError::ComposedBodyEmpty { .. }))) | None => {}
                     Some((_, Err(retried))) => {
-                        if !reported_by_walk(&retried, &walked) && !self.schema_reported_for(task, &retried)
+                        if !reported_by_walk(&retried, walked) && !self.schema_reported_for(task, &retried)
                             && !self.report_repeated_body_schema(task, &retried, true)
                         {
                             self.push_error_in(
@@ -209,10 +216,15 @@ impl Check {
             let (message, hint) = input.finding_text(cause);
             (message, hint, source)
         } else {
+            let file = Some(file.to_path_buf());
+            let source = match cause.authored_position() {
+                Some((line, column)) => DiagnosticSource::at(file, line, column),
+                None => DiagnosticSource::file_only(file),
+            };
             (
                 format!("the prompt for this task is empty: {}", cause.phrase()),
                 cause.hint().to_string(),
-                DiagnosticSource::file_only(Some(file.to_path_buf())),
+                source,
             )
         };
         self.push_row(
@@ -239,8 +251,11 @@ impl Check {
     /// reported once per invocation elsewhere. A child's failure the
     /// preparation tolerated past an inclusion the walk refuses is that
     /// refusal, which stops a real run before composition could warn.
-    fn warning_rows(&mut self, task: &PromptTask<'_>, prepared: &composition::PreparedComposition, walked: &[Diagnostic]) {
-        for warning in prepared.warnings.iter().filter(|warning| warning.invalid_trigger_source().is_none()) {
+    fn warning_rows(&mut self, task: &PromptTask<'_>, prepared: &composition::PreparedComposition, walked: &WalkedReferences) {
+        let mut warnings: Vec<_> = prepared.warnings.iter().filter(|warning| warning.invalid_trigger_source().is_none()).collect();
+        reconcile_recovered_inclusions(&walked.issues, &mut warnings);
+        let mut fallback = vec![false; walked.rows.len()];
+        for warning in warnings {
             // The repository's guardrails file is one subject for every
             // inline prompt that reads it: one row under the root, at it.
             if warning.stage == composition::RETIRED_GUARDRAILS_STAGE
@@ -255,10 +270,14 @@ impl Check {
             if diagnostic.source.is_none() {
                 diagnostic = diagnostic.with_source(DiagnosticSource::file_only(Some(task.prompt.resolved_path.clone())));
             }
-            if refused_by_walk(&diagnostic, walked) {
+            if refused_by_walk(&diagnostic, warning.recovered_reference(), &walked.rows, &mut fallback) {
                 continue;
             }
-            self.sink.push(task.subject, diagnostic);
+            if warning.is_recovered_inclusion() {
+                self.sink.push_occurrence(task.subject, diagnostic);
+            } else {
+                self.sink.push(task.subject, diagnostic);
+            }
         }
     }
 
@@ -268,7 +287,22 @@ impl Check {
     /// an earlier write rewrites its `ignore_invalid`, the
     /// findings are returned but reported as one `not checked` row: whether
     /// they stop the run is decided only at launch.
-    pub(super) fn reference_rows(&mut self, task: &PromptTask<'_>, missing: &[(String, DeferralReason)]) -> Vec<Diagnostic> {
+    pub(super) fn reference_rows(&mut self, task: &PromptTask<'_>, missing: &[(String, DeferralReason)]) -> WalkedReferences {
+        self.walk_reference_rows(task, missing, false)
+    }
+
+    /// Checks inclusions when there will be no preparation to report the
+    /// transclusion deferrals, such as after an unread invocation list.
+    pub(super) fn reference_only_rows(&mut self, task: &PromptTask<'_>, missing: &[(String, DeferralReason)]) -> WalkedReferences {
+        self.walk_reference_rows(task, missing, true)
+    }
+
+    fn walk_reference_rows(
+        &mut self,
+        task: &PromptTask<'_>,
+        missing: &[(String, DeferralReason)],
+        report_deferrals: bool,
+    ) -> WalkedReferences {
         // The invocation and explicit prompt files are walked before tasks
         // run. A nested body is read at its turn, so its walk uses the
         // declarations then in force. A direct composition resolves its
@@ -282,7 +316,7 @@ impl Check {
             preflight_session(session.clone(), task, missing)
         };
         let Some(mut options) = self.passive_prepare_options(task, observed, launch) else {
-            return Vec::new();
+            return WalkedReferences::default();
         };
         if !at_turn {
             options.sequence_binding = None;
@@ -290,7 +324,13 @@ impl Check {
             options.lifecycle_group = None;
         }
         let (source, _) = self.prompt_at_read(task, &session, launch);
-        let Ok(issues) = composition::unresolved_inclusions(&source, &options, task.mode) else { return Vec::new() };
+        let Ok(issues) = composition::unresolved_inclusions(&source, &options, task.mode) else { return WalkedReferences::default() };
+        if report_deferrals {
+            let deferrals: Vec<_> = session.deferrals().into_iter()
+                .filter(|deferral| deferral.construct == DeferredConstruct::Transclusion)
+                .collect();
+            self.deferral_rows(task, &deferrals, &[]);
+        }
         let rows: Vec<Diagnostic> = issues.iter().map(reference_finding).collect();
         // A failure governed by a rewritten `ignore_invalid` waits for the
         // reread's policy. Hold the observed rows to deduplicate the
@@ -299,12 +339,13 @@ impl Check {
             if !rows.is_empty() {
                 self.not_checked(task.subject, "transclusion", &reason.describe(), None);
             }
-            return rows;
+            return WalkedReferences { rows, issues };
         }
-        for row in &rows {
-            self.push_row(task.subject, row.clone().with_trail(task.trail.clone()));
-        }
-        rows
+        self.push_reference_occurrences(
+            task.subject,
+            rows.iter().cloned().map(|row| row.with_trail(task.trail.clone())),
+        );
+        WalkedReferences { rows, issues }
     }
 
     /// The refusals of the approval discovery a real `compose`,
@@ -883,23 +924,34 @@ fn reported_by_walk(error: &CompositionError, walked: &[Diagnostic]) -> bool {
         })
 }
 
-/// Whether the preparation's warning `record` is at a reference the walk
-/// refused: the same code in the same file, at the same authored line where
-/// both know one. A generated inline prompt places neither its refusal nor
-/// the retry's warning for it on a line; one document copy tolerates all of
-/// its invalid inclusions or none, so a refusal in the file is that warning's.
-fn refused_by_walk(record: &Diagnostic, walked: &[Diagnostic]) -> bool {
+/// Generated inline bodies can have no authored opener. In that case the
+/// walk's refusal still covers a warning for the same file and raw target.
+/// Located no-matches use the typed reconciliation, including their trail.
+fn refused_by_walk(
+    record: &Diagnostic,
+    missing: Option<&str>,
+    walked: &[Diagnostic],
+    consumed: &mut [bool],
+) -> bool {
     let file = |diagnostic: &Diagnostic| diagnostic.source.as_ref().and_then(|source| source.file.clone());
     let line = |diagnostic: &Diagnostic| diagnostic.source.as_ref().and_then(|source| source.line);
-    record.code.starts_with("dm.reference.")
-        && file(record).is_some()
-        && walked.iter().any(|row| {
-            row.severity == Severity::Error
-                && row.code == record.code
-                && file(row) == file(record)
-                && match (line(row), line(record)) {
-                    (Some(row), Some(record)) => row == record,
-                    _ => true,
-                }
-        })
+    if !record.code.starts_with("dm.reference.") || file(record).is_none() {
+        return false;
+    }
+    let found = walked.iter().zip(consumed.iter_mut()).find(|(row, used)| {
+        !**used
+            && row.severity == Severity::Error
+            && row.code == record.code
+            && file(row) == file(record)
+            && match missing {
+                Some(target) => (line(row).is_none() || line(record).is_none())
+                    && row.reference_details.as_ref().and_then(|details| details.reference.as_deref()) == Some(target),
+                None => line(row).zip(line(record)).is_none_or(|(row, record)| row == record),
+            }
+    });
+    if let Some((_, used)) = found {
+        *used = true;
+        return true;
+    }
+    false
 }

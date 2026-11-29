@@ -1,0 +1,10 @@
+---
+source: darkmatter/lib/tests/l1/findings.rs
+expression: "portable(&plain, &root)"
+---
+doc.md
+  ✗ the `prologue:` target depends on `prologue`, whose command output is
+    unavailable before approval
+      at doc.md:2:11
+      hint: Supply a static file reference in the section so preflight
+            can check its contents.

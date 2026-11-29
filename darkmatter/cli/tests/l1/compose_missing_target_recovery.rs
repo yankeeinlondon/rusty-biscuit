@@ -344,12 +344,9 @@ fn an_unsupported_target_composes_under_the_documents_ignore_invalid() {
     assert_eq!(refused["document"], Value::Null, "{refused:#}");
 }
 
-/// A missing `::code` target recovered under `missing-transclusions` is
-/// reported twice, both at the directive's opener: by the reference check
-/// (a record with a `construct`) and by composition, which leaves it out
-/// with a warning. Written in `doc.md` itself or in a child it includes (the
-/// child's file is named), in the direct and lifecycle routes; the
-/// lifecycle run still dispatches `composed`.
+/// A recovered `::code` miss keeps one reference diagnostic at its authored
+/// opener in either the root or the included document. The lifecycle run
+/// still dispatches `composed`.
 fn assert_recovered_miss_located(name: &str, lifecycle: bool, nested: bool) {
     let fixture = CliProcessFixture::named(name);
     let miss = "Child\n\n::code ./gone.rs\n";
@@ -362,15 +359,15 @@ fn assert_recovered_miss_located(name: &str, lifecycle: bool, nested: bool) {
     let (status, report) = report(&fixture, &document, &["missing-transclusions"]);
     assert_eq!(status, Some(0), "{report:#}");
     let records = report["diagnostics"].as_array().unwrap();
-    let composition: Vec<_> = records.iter().filter(|record| record.get("construct").is_none()).collect();
-    let [warning] = composition.as_slice() else { panic!("one composition warning: {report:#}") };
-    assert_eq!(warning["code"], "dm.reference.missing_transclusion", "{warning:#}");
-    assert_eq!(warning["severity"], "warning", "{warning:#}");
-    assert!(warning["source"]["file"].as_str().is_some_and(|path| path.ends_with(file)), "{warning:#}");
-    assert_eq!((warning["source"]["line"].as_u64(), warning["source"]["column"].as_u64()), (Some(line), Some(1)), "{warning:#}");
-    for record in records {
-        assert_eq!(record["source"]["line"].as_u64(), Some(line), "every record is located: {report:#}");
-    }
+    let [record] = records.as_slice() else { panic!("one recovered reference: {report:#}") };
+    assert_eq!(record["code"], "dm.reference.missing_transclusion", "{record:#}");
+    assert_eq!(record["severity"], "error", "{record:#}");
+    assert_eq!(record["construct"], "::code", "{record:#}");
+    assert_eq!(record["reference"], "./gone.rs", "{record:#}");
+    assert_eq!(record["failure"], "no-match", "{record:#}");
+    assert_eq!(record["hint"], "create gone.rs, or correct the reference", "{record:#}");
+    assert!(record["source"]["file"].as_str().is_some_and(|path| path.ends_with(file)), "{record:#}");
+    assert_eq!((record["source"]["line"].as_u64(), record["source"]["column"].as_u64()), (Some(line), Some(1)), "{record:#}");
     if lifecycle {
         assert_eq!(report["lifecycle_output"][0]["text"].as_str().map(str::trim), Some("done"), "{report:#}");
     }
@@ -386,8 +383,8 @@ macro_rules! recovered_miss_located {
 }
 
 recovered_miss_located! {
-    a_recovered_missing_code_target_warns_at_its_directive: false, false;
-    a_recovered_missing_code_target_warns_at_its_directive_in_a_lifecycle_run: true, false;
-    a_recovered_missing_code_target_in_a_child_warns_at_the_childs_directive: false, true;
-    a_recovered_missing_code_target_in_a_child_warns_at_the_childs_directive_in_a_lifecycle_run: true, true;
+    a_recovered_missing_code_target_reports_once_at_its_directive: false, false;
+    a_recovered_missing_code_target_reports_once_at_its_directive_in_a_lifecycle_run: true, false;
+    a_recovered_missing_code_target_in_a_child_reports_once_at_the_childs_directive: false, true;
+    a_recovered_missing_code_target_in_a_child_reports_once_at_the_childs_directive_in_a_lifecycle_run: true, true;
 }

@@ -3552,6 +3552,23 @@ fn composed_body_empty_lists_each_override_on_its_own_row() {
     assert_rows_follow(&rows, "Provided overrides:", &["- `topic`", "- `tone`"]);
 }
 
+#[test]
+fn composed_body_empty_inline_edits_the_value_that_supplied_the_prompt() {
+    use darkmatter::findings::EmptyBodyCause;
+
+    for (input, edit) in [
+        (InlinePromptInput::Frontmatter { position: None }, "frontmatter `prompt:`"),
+        (InlinePromptInput::Caller, "the supplied `prompt=` or `--set` value"),
+        (InlinePromptInput::Overlay, "the supplying overlay's `prompt` value"),
+        (InlinePromptInput::LifecycleOverlay, "the lifecycle overlay's `prompt` value"),
+        (InlinePromptInput::TaskWith, "the task's `with.prompt` value"),
+    ] {
+        let (message, hint) = input.finding_text(&EmptyBodyCause::EmptyRendered);
+        assert!(message.ends_with("rendered to nothing."), "{message}");
+        assert_eq!(hint, format!("write prompt text in {edit}"), "{input:?}");
+    }
+}
+
 /// The block names what the composition proved, never a guess: each excluded
 /// block by its line and condition, and the cause's own next step.
 #[test]
@@ -3562,7 +3579,7 @@ fn composed_body_empty_names_each_excluded_block_and_claims_nothing_else() {
         inline_input: None,
         provided_overrides: Vec::new(),
         cause: darkmatter::findings::EmptyBodyCause::ExcludedBlocks {
-            blocks: vec![darkmatter::findings::ExcludedBlock { line: 4, condition: "review".into() }],
+            blocks: vec![darkmatter::findings::ExcludedBlock { line: 4, authored_column: Some(1), condition: "review".into() }],
         },
     };
     let rows = display_rows(&err);

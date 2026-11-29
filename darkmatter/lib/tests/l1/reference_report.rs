@@ -241,6 +241,7 @@ fn clean_documents_still_count() {
                 included_via: vec![darkmatter::markdown::reference::ReferenceTrailStep {
                     file: ComposeSource::File(path.clone()),
                     line: Some(1),
+                    authored_offset: None,
                 }],
                 tolerates_invalid_references: false,
             },

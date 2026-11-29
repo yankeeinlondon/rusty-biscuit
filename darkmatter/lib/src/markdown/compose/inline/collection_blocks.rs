@@ -81,6 +81,7 @@ pub(crate) fn run_stage(
     );
     let recorded = report.unknown_root_candidates.len();
     let mut stopped = None;
+    let nodes = structure(&pages, &collections);
     let expansion = {
         let mut watch = ReportWatch::new(report, options, FinalVerdict { markdown, state, schemas });
         let mut stop = |report: &ComposeReport| match watch.as_mut().map(|watch| watch.check(report)) {
@@ -90,7 +91,6 @@ pub(crate) fn run_stage(
             }
             _ => false,
         };
-        let nodes = structure(&pages, &collections);
         let origin = body.origin.as_ref().filter(|origin| origin.describes(content));
         let opener = |span: &std::ops::Range<usize>| super::super::site_scope::authored_opener(markdown, origin, span);
         let members = BodyMembers::new(&report.member_candidates, origin, options);
@@ -111,6 +111,7 @@ pub(crate) fn run_stage(
             )));
         }
     };
+    super::page_blocks::prove_excluded_body(report, body, content, &expansion.output, nodes.iter().map(|node| node.span()));
     report.unknown_root_candidates.relocate_from(recorded, |locus| match locus {
         CandidateLocus::BodyLine(line) => super::super::unknown_identifiers::directive_locus(markdown, *line),
         other => other.clone(),

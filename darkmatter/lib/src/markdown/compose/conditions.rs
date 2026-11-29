@@ -87,6 +87,15 @@ impl ConditionSite<'_> {
         }
     }
 
+    pub(crate) fn excluded_block(&self, condition: &str) -> crate::findings::ExcludedBlock {
+        let authored = (self.opener)(self.span).map(|(_, span)| span);
+        crate::findings::ExcludedBlock {
+            line: authored.as_ref().map_or(self.body_line, AuthoredSpan::line),
+            authored_column: authored.map(|span| span.column()),
+            condition: condition.to_owned(),
+        }
+    }
+
     /// `warning`, a finding of this condition, at this site.
     pub(crate) fn locate_warning(&self, warning: ComposeWarning) -> ComposeWarning {
         let warning = warning.at_line(self.body_line);

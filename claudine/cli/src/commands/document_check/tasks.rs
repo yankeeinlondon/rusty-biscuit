@@ -668,7 +668,7 @@ impl Check {
             if let Some((_, blocker)) = self.config_rows.first() {
                 self.not_checked(root_subject, "transclusion", "the configuration does not load", Some(*blocker));
             } else {
-                self.reference_rows(&task, &[]);
+                self.reference_only_rows(&task, &[]);
             }
         }
         self.owner_inputs(&check, &mut rows);
@@ -1448,10 +1448,14 @@ impl Check {
         // A configuration that does not load is what the walk itself reads
         // (`network`, the permissions), so nothing is walked under it.
         let walked = match blocker {
-            Some(blocker) if self.configuration_blocks(blocker) => Vec::new(),
+            Some(blocker) if self.configuration_blocks(blocker) => Default::default(),
             _ => {
                 let task = self.root_probe_task(&root, subject);
-                self.reference_rows(&task, &[])
+                if owner_failed || self.prompt_declaration.is_some() {
+                    self.reference_only_rows(&task, &[])
+                } else {
+                    self.reference_rows(&task, &[])
+                }
             }
         };
         if let Some(blocker) = self.prompt_declaration {
@@ -1482,7 +1486,7 @@ impl Check {
                 });
             }
             let task = probe_at(self, step);
-            self.probe(&task, &walked);
+            self.probe(&task, &walked.rows);
             self.root_positions.position = None;
         }
         self.covered_body_owner = None;
@@ -1604,7 +1608,7 @@ impl Check {
             // The real run's pre-flight walks the prompt's inclusions before
             // it judges the owner, so a failed owner does not hide them.
             if self.purpose != Purpose::Advisory && !self.configuration_blocks(blocker) {
-                self.reference_rows(task, &[]);
+                self.reference_only_rows(task, &[]);
             }
             let reason = self.blocked_reason(blocker, &document);
             self.not_checked(task.subject, "inputs and preview", &reason, Some(blocker));
@@ -1617,7 +1621,7 @@ impl Check {
             .map(|row| (row.property.name.clone(), DeferralReason::MissingInput { name: row.property.name.clone() }))
             .collect();
         if let Some(blocker) = self.prompt_declaration_for(task) {
-            self.reference_rows(task, &missing);
+            self.reference_only_rows(task, &missing);
             self.not_checked(task.subject, "preview", "the invocation's prompt declaration was refused", Some(blocker));
             return;
         }

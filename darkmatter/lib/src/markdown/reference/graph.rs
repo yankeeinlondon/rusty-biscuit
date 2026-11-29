@@ -3,7 +3,7 @@
 //! Builds a graph of documents connected by transclusion directives,
 //! extracts references at each node, and flattens into composed order.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::provenance::{
     ReferenceDependencyManifest, ReferenceDocumentIdentity, ReferenceGraphMode,
@@ -348,6 +348,14 @@ fn flatten_node(
     for insertions in insertion_map.values_mut() {
         insertions.sort_by_key(|i| i.insertion_order);
     }
+    let authored_offsets = if insertion_map.is_empty() {
+        HashMap::new()
+    } else {
+        node.local_references.records.iter().filter_map(|record| {
+            let location = record.origin.authored.as_ref().filter(|location| !location.inserted)?;
+            Some((record.id.as_str(), location.span.start))
+        }).collect()
+    };
 
     // Track which insertion lines have been emitted to avoid double-processing.
     let mut emitted_insertion_lines = std::collections::HashSet::new();
@@ -361,7 +369,7 @@ fn flatten_node(
         if last_line < record.origin.line {
             for (&line, insertions) in insertion_map.range(last_line..record.origin.line) {
                 if emitted_insertion_lines.insert(line) {
-                    flatten_insertions(node, insertions, graph, trail, out);
+                    flatten_insertions(node, insertions, &authored_offsets, graph, trail, out);
                 }
             }
         }
@@ -374,7 +382,7 @@ fn flatten_node(
         if emitted_insertion_lines.insert(record.origin.line)
             && let Some(insertions) = insertion_map.get(&record.origin.line)
         {
-            flatten_insertions(node, insertions, graph, trail, out);
+            flatten_insertions(node, insertions, &authored_offsets, graph, trail, out);
         }
 
         last_line = record.origin.line.saturating_add(1);
@@ -383,7 +391,7 @@ fn flatten_node(
     // Flush remaining child insertions after all local references
     for (&line, insertions) in insertion_map.range(last_line..) {
         if emitted_insertion_lines.insert(line) {
-            flatten_insertions(node, insertions, graph, trail, out);
+            flatten_insertions(node, insertions, &authored_offsets, graph, trail, out);
         }
     }
 }
@@ -393,6 +401,7 @@ fn flatten_node(
 fn flatten_insertions(
     node: &ReferenceGraphNode,
     insertions: &[&ReferenceInsertion],
+    authored_offsets: &HashMap<&str, usize>,
     graph: &ReferenceGraph,
     trail: &mut Vec<ReferenceTrailStep>,
     out: &mut ReferenceOccurrences,
@@ -402,6 +411,7 @@ fn flatten_insertions(
             trail.push(ReferenceTrailStep {
                 file: node.source.clone(),
                 line: insertion.authored_directive_line,
+                authored_offset: insertion.reference_id.as_deref().and_then(|id| authored_offsets.get(id).copied()),
             });
             flatten_node(child_node, graph, trail, out);
             trail.pop();
@@ -633,6 +643,9 @@ fn build_node(
         scopes,
         warnings,
         passive_warnings,
+        pending_shell_outputs,
+        pending_sections,
+        authored_body,
     } = prepare_content(md, options).map_err(|failure| {
         runtime.earlier_warnings.extend(failure.warnings);
         failure.error
@@ -640,6 +653,12 @@ fn build_node(
     // The rest of a lenient check's warnings stand in for failures the
     // composition would raise (as in the shell-approval walk).
     runtime.earlier_warnings.extend(warnings.iter().take(passive_warnings).cloned());
+    let child_options = pending_shell_outputs.is_some().then(|| {
+        let mut child_options = options.clone();
+        child_options.compose.pending_shell_inputs = pending_shell_outputs;
+        child_options
+    });
+    let options = child_options.as_ref().unwrap_or(options);
     let body_data = body_data.as_ref();
     let locator = AuthoredLocator::new(md, source, &prepared_content, body_origin.as_ref());
     let locator = locator.as_ref();
@@ -746,7 +765,28 @@ fn build_node(
         .map(|(directives, _)| directives)
         .map_err(|error| error.at_authored_directive(&prepared_document, body_origin.as_ref(), 0).into()),
     )?;
+    let pending_body_targets = options.compose.pending_shell_inputs.as_ref()
+        .filter(|pending| !pending.is_empty())
+        .zip(authored_body.as_ref())
+        .map(|(pending, authored)| {
+            let targets = crate::markdown::compose::directives_api::scan_darkmatter_directives(authored.text())
+                .into_iter().filter_map(|directive| directive.target.map(|target| (directive.keyword_span.start, target.value)))
+                .collect::<std::collections::HashMap<_, _>>();
+            (pending, authored, targets)
+        });
     for directive in &directives {
+        if let Some((pending, authored, targets)) = &pending_body_targets {
+            let prefix = prepared_content[directive.span.clone()].trim_start();
+            let start = directive.span.end - prefix.len();
+            if let Some(target) = authored.project(&prepared_content, &(start..start + 1))
+                .and_then(|keyword| targets.get(&keyword.start))
+                && crate::markdown::compose::shell_expansion::template::candidate::reads_pending_target(
+                    target, pending, scopes.at(start).map(|site| site.scope.as_ref()),
+                )
+            {
+                continue;
+            }
+        }
         // A false `when=` leaves the directive out, as composition does. A
         // condition that fails is composition's error, located as composition
         // locates it, unless this is the reference check running ahead of
@@ -1130,7 +1170,7 @@ fn build_node(
     // A dry run's value it could not produce names no target, as composition
     // leaves it unread.
     let deferred_reference = |value: &str| {
-        options.compose.passive_session().is_some_and(|session| session.deferred_reference(value).is_some())
+        options.compose.passive_session().is_some_and(|session| session.section_read_deferral(value, false).is_some())
     };
     let value_location = |key: &str, idx: usize, expected: &str| {
         let in_list = md.frontmatter().as_map().get(key).is_some_and(serde_json::Value::is_array);
@@ -1155,8 +1195,24 @@ fn build_node(
                 }),
         }
     };
+    let pending_reference = |key: &str, index| {
+        let Some(entry) = pending_sections.iter().find(|entry| entry.key == key && entry.index == index) else {
+            return false;
+        };
+        if let Some(session) = options.compose.passive_session() {
+            use crate::markdown::compose::passive::{Deferral, DeferralReason, DeferredConstruct};
+            session.record(Deferral {
+                construct: DeferredConstruct::Transclusion,
+                reason: DeferralReason::DependsOn { name: entry.dependency.clone() },
+                authored: entry.authored.clone(),
+                key: Some(entry.key.to_string()),
+                line: value_location(key, index, &entry.authored).map(|at| at.line),
+            });
+        }
+        true
+    };
     for (idx, prologue) in fm_refs.prologue.iter().enumerate() {
-        if deferred_reference(prologue) {
+        if pending_reference("prologue", idx) || deferred_reference(prologue) {
             continue;
         }
         let is_literal = frontmatter_value_is_inline(prologue);
@@ -1252,7 +1308,7 @@ fn build_node(
     }
 
     for (idx, epilogue) in fm_refs.epilogue.iter().enumerate() {
-        if deferred_reference(epilogue) {
+        if pending_reference("epilogue", idx) || deferred_reference(epilogue) {
             continue;
         }
         let is_literal = frontmatter_value_is_inline(epilogue);
@@ -1448,6 +1504,9 @@ struct PreparedReferenceContent {
     warnings: Vec<ComposeWarning>,
     /// How many of `warnings` the document's passive checks found.
     passive_warnings: usize,
+    pending_shell_outputs: Option<std::collections::HashSet<String>>,
+    pending_sections: Vec<crate::markdown::compose::PendingSectionTarget>,
+    authored_body: Option<crate::markdown::compose::body_origin::AuthoredBody>,
 }
 
 /// Prepare content by running only InlinePre operations.
@@ -1510,6 +1569,9 @@ fn prepare_content(
         scopes: report.body_sites.scopes,
         warnings: report.warnings,
         passive_warnings: report.passive_warnings,
+        pending_shell_outputs: report.pending_shell_outputs,
+        pending_sections: report.pending_sections,
+        authored_body: report.body_sites.authored,
     })
 }
 

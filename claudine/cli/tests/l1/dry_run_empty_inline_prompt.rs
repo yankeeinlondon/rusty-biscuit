@@ -12,6 +12,7 @@ const CHILD: &str = "prompt.md";
 const BODY: &str = "Text already in the Markdown body.\n";
 const BODY_TASK: &str = "sequence: [{name: body-step}]\n";
 const PROMPT_TASK: &str = "sequence: [{name: prompt-step, prompt: ./prompt.md}]\n";
+const PROMPT_EDIT: &str = "write prompt text in frontmatter `prompt:`";
 
 fn document(fields: &str, body: &str) -> String {
     format!("---\nagent: goose\n{fields}---\n{body}")
@@ -165,22 +166,112 @@ fn an_excluded_inline_block_has_a_prompt_relative_line() {
 
 #[test]
 fn a_chained_block_keeps_its_file_line_and_body_hint() {
-    let fixture = stage(&[(ROOT, document("review: false\n", BLOCK))]);
+    let fixture = stage(&[(ROOT, document("review: false\n", &format!("  {BLOCK}")))]);
     let report = dry(&fixture, "compose", &[], 2);
     let row = empty_row(&report);
     assert!(row["message"].as_str().unwrap().contains("`review` (line 5)"), "{row}");
     assert!(row["hint"].as_str().unwrap().contains("add body content"), "{row}");
+    location(row, ROOT, 5);
+    assert_eq!(row["source"]["column"], 3, "{row}");
+}
+
+fn mixed_inline(through_sequence: bool) -> (CliProcessFixture, &'static str, &'static str) {
+    let fields = "review: false\nblank: ''\nprompt: |-\n  ::block when=\"review\"\n  Review it.\n  ::end-block\n  ::block when=\"true\"\n  {{ blank }}\n  ::end-block\n";
+    if through_sequence {
+        (stage(&[(ROOT, document(PROMPT_TASK, BODY)), (CHILD, document(fields, BODY))]), "sequence", CHILD)
+    } else {
+        (stage(&[(ROOT, document(fields, BODY))]), "inline-compose", ROOT)
+    }
+}
+
+#[rstest]
+#[case::direct(false)]
+#[case::task(true)]
+fn a_mixed_inline_prompt_keeps_its_authored_value_in_the_dry_report(#[case] through_sequence: bool) {
+    let (fixture, command, file) = mixed_inline(through_sequence);
+    let report = dry(&fixture, command, &[], 2);
+    let row = empty_row(&report);
+    prompt_finding(row, "rendered to nothing.");
+    assert_eq!(row["hint"], PROMPT_EDIT, "{row}");
+    assert!(!row["message"].as_str().unwrap().contains("every block"), "{row}");
+    location(row, file, 5);
+    assert_eq!(row["source"]["column"], 9, "{row}");
+}
+
+#[rstest]
+#[case::direct(false)]
+#[case::task(true)]
+fn a_mixed_inline_prompt_keeps_its_authored_value_in_live_failure(#[case] through_sequence: bool) {
+    let (fixture, command, file) = mixed_inline(through_sequence);
+    let live = refusal(&fixture, &[command, ROOT]);
+    assert!(live.contains(&format!("{file}:5:9")), "{live}");
+    assert!(live.contains("rendered to nothing.") && live.contains(PROMPT_EDIT), "{live}");
+    assert!(live.contains("`prompt:`") && !live.contains("every block"), "{live}");
 }
 
 #[test]
-fn an_inline_expression_rendering_nothing_points_to_the_expression() {
+fn an_inline_expression_rendering_nothing_points_to_its_prompt_value() {
     let fixture = stage(&[(ROOT, document("blank: ''\nprompt: '{{ blank }}'\n", BODY))]);
     let report = dry(&fixture, "inline-compose", &[], 2);
     let row = empty_row(&report);
     prompt_finding(row, "rendered to nothing");
-    assert!(row["hint"].as_str().unwrap().contains("expressions and blocks"), "{row}");
+    assert_eq!(row["hint"], PROMPT_EDIT, "{row}");
     assert!(!row["message"].as_str().unwrap().contains("condition"), "{row}");
     location(row, ROOT, 4);
+}
+
+#[rstest]
+#[case::direct_prologue("inline-compose", ROOT, ROOT, "prologue: ./section.md\n")]
+#[case::direct_epilogue("inline-compose", ROOT, ROOT, "epilogue: ./section.md\n")]
+#[case::task_prologue("sequence", ROOT, CHILD, "prologue: ./section.md\n")]
+#[case::task_epilogue("sequence", ROOT, CHILD, "epilogue: ./section.md\n")]
+#[case::yaml_prologue("sequence", "root.yaml", "root.yaml", "prologue: ./section.md\n")]
+#[case::yaml_epilogue("sequence", "root.yaml", "root.yaml", "epilogue: ./section.md\n")]
+#[case::inline_section("inline-compose", ROOT, ROOT, "prologue: '{{ blank }}'\nblank: ''\n")]
+fn an_empty_inline_section_points_to_the_prompt_value(
+    #[case] command: &str,
+    #[case] input: &str,
+    #[case] supplier: &str,
+    #[case] section: &str,
+    #[values(false, true)] live: bool,
+) {
+    let fixture = stage(&[("section.md", "---\nblank: ''\n---\n{{ blank }}\n".into())]);
+    let doc = if supplier == "root.yaml" {
+        format!("kind: sequence\nagent: goose\nprompt: \"\"\n{section}{BODY_TASK}")
+    } else {
+        document(&format!("prompt: \"\"\n{section}"), "")
+    };
+    if supplier == CHILD {
+        write(&fixture, ROOT, &document(PROMPT_TASK, BODY));
+    }
+    write(&fixture, supplier, &doc);
+    if live {
+        let live = refusal(&fixture, &[command, input]);
+        assert!(live.contains("rendered to nothing") && live.contains(PROMPT_EDIT), "{live}");
+        assert!(live.contains(&format!("{supplier}:3:9")), "{live}");
+        if supplier == "root.yaml" {
+            assert!(live.contains("The run stopped at:"), "{live}");
+        }
+    } else {
+        let report = dry_file(&fixture, command, input, &[], 2);
+        let row = empty_row(&report);
+        prompt_finding(row, "rendered to nothing");
+        assert_eq!(row["hint"], PROMPT_EDIT, "{row}");
+        location(row, supplier, 3);
+        assert_eq!(row["source"]["column"], 9, "{row}");
+    }
+}
+
+#[test]
+fn filling_the_yaml_prompt_value_supplies_text_alongside_a_blank_section() {
+    let fixture = stage(&[
+        ("section.md", "---\nblank: ''\n---\n{{ blank }}\n".into()),
+        ("root.yaml", format!("kind: sequence\nagent: goose\nprompt: Review the prompt.\nprologue: ./section.md\n{BODY_TASK}")),
+    ]);
+    let report = dry_file(&fixture, "sequence", "root.yaml", &[], 0);
+    let [info] = report["diagnostics"].as_array().unwrap().as_slice() else { panic!("{report:#}") };
+    assert_eq!(info["code"], "composition.no_executable", "{report:#}");
+    assert_eq!(info["severity"], "info", "{report:#}");
 }
 
 #[test]
@@ -196,19 +287,32 @@ fn an_empty_caller_prompt_attributes_the_winning_input() {
     dry(&fixture, "inline-compose", &["prompt=Replacement text."], 0);
 }
 
+fn stage_task_overlay(prompt: &str) -> CliProcessFixture {
+    let task = format!("sequence:\n  - name: prompt-step\n    prompt: ./prompt.md\n    with:\n      prompt: {prompt}\n");
+    let child = document("prompt: Authored text.\n", BODY);
+    stage(&[(ROOT, document(&task, BODY)), (CHILD, child)])
+}
+
 #[test]
 fn an_empty_task_overlay_locates_its_winning_input() {
-    let task = "sequence:\n  - name: prompt-step\n    prompt: ./prompt.md\n    with:\n      prompt: \"\"\n";
-    let child = document("prompt: Authored text.\n", BODY);
-    let fixture = stage(&[(ROOT, document(task, BODY)), (CHILD, child)]);
+    let fixture = stage_task_overlay("\"\"");
     let report = dry(&fixture, "sequence", &[], 2);
     let row = empty_row(&report);
     assert!(row["message"].as_str().unwrap().contains("inline prompt supplied by `with.prompt`"), "{row}");
     assert!(row["hint"].as_str().unwrap().contains("`with.prompt`"), "{row}");
     location(row, ROOT, 7);
+}
+
+#[test]
+fn a_live_empty_task_overlay_names_its_winning_input() {
+    let fixture = stage_task_overlay("\"\"");
     let live = refusal(&fixture, &["sequence", ROOT]);
     assert!(live.contains("inline prompt supplied by an overlay") && live.contains("overlay's `prompt` value"), "{live}");
-    write(&fixture, ROOT, &document(&task.replace("\"\"", "Replacement text."), BODY));
+}
+
+#[test]
+fn a_corrected_task_overlay_previews_cleanly() {
+    let fixture = stage_task_overlay("Replacement text.");
     dry(&fixture, "sequence", &[], 0);
 }
 

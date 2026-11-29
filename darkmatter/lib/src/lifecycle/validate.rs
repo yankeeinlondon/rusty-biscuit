@@ -275,7 +275,7 @@ fn surface_warnings(
             let function = &found.check.function;
             let detail = finding.message.strip_prefix(&format!("{function}: ")).unwrap_or(&finding.message);
             let location = match position {
-                Some((line, _)) => format!(" at {}:{line}", source_path.display()),
+                Some((line, column)) => format!(" at {}:{line}:{column}", source_path.display()),
                 None => format!(" in {}", source_path.display()),
             };
             ComposeWarning {

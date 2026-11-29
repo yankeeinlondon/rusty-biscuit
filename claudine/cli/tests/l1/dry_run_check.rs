@@ -384,12 +384,7 @@ fn a_formal_sequence_files_removed_root_key_is_a_finding() {
     assert!(stderr.contains("set fail_fast on a group object"), "stderr:\n{}", run.stderr);
 }
 
-/// A referenced document that was read and failed to parse fails only the
-/// task referencing it, naming the resolved file and the loader's line and
-/// column, once per loader family; the control after it is still previewed
-/// and nothing runs.
-#[test]
-fn a_document_that_fails_to_parse_fails_only_its_task() {
+fn malformed_sequence_sources() -> CliProcessFixture {
     let fixture = CliProcessFixture::named("dry-run-loaders");
     install_provider_binary(&fixture, "claude");
     let files = [
@@ -407,6 +402,13 @@ fn a_document_that_fails_to_parse_fails_only_its_task() {
         "---\nagent: claude\nsequence:\n  - name: yaml\n    sequence: ./child.yaml\n  - name: json5\n    sequence: ./rows.json5\n  - name: jsonl\n    sequence: ./rows.jsonl\n  - name: markdown\n    sequence: ./child.md\n  - name: mark\n    shell: touch marker\n  - name: tail\n    prompt: ./ok.md\n---\n",
     )
     .unwrap();
+    fixture
+}
+
+/// Each parse failure identifies its source, and the healthy tail still previews.
+#[test]
+fn malformed_sources_leave_the_healthy_task_previewable() {
+    let fixture = malformed_sequence_sources();
     let human = run(&fixture, &["sequence", "seq.md", "--dry-run"]);
     let stderr = prose(&human.stderr);
     assert_eq!(human.status.code(), Some(2), "stderr:\n{}", human.stderr);
@@ -425,8 +427,14 @@ fn a_document_that_fails_to_parse_fails_only_its_task() {
         assert!(stderr.contains(expected), "{expected:?} in stderr:\n{}", human.stderr);
     }
     assert!(human.stdout.contains("the control prompt"), "stdout:\n{}", human.stdout);
+    assert!(!fixture.cwd().join("marker").exists(), "a dry run runs no command");
+}
 
+#[test]
+fn malformed_sources_keep_their_loader_coordinates_in_json() {
+    let fixture = malformed_sequence_sources();
     let json = run(&fixture, &["sequence", "seq.md", "--dry-run", "--json"]);
+    assert_eq!(json.status.code(), Some(2), "{}", json.stdout);
     let envelope: Value = serde_json::from_str(&json.stdout).unwrap();
     let located: Vec<(String, Value, Value)> = envelope["diagnostics"]
         .as_array()

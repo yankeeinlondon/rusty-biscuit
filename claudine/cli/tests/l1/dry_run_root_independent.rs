@@ -1226,3 +1226,16 @@ mod mixed_owner {
         assert_eq!(errors.iter().filter(|row| row["source"]["line"] == 6).count(), 1, "{report:#}");
     }
 }
+
+#[test]
+fn pending_section_leaves_the_invalid_invocation_list_refusal_intact() {
+    let rows = malformed_root(
+        "pending-section-unread-list", "seq.md", "sequence: null\n",
+        "prologue: '$(echo ./zz.md)'\n", "Visible.\n", &[],
+    );
+    assert_eq!(rows.iter().filter(|row| row["code"] == "composition.sequence_shape").count(), 1, "{rows:#?}");
+    assert!(!rows.iter().any(|row| row["code"] == "dm.transclusion.pending_section_target"), "{rows:#?}");
+    assert!(!rows.iter().any(|row| row["code"] == "dm.reference.missing_transclusion"), "{rows:#?}");
+    assert!(rows.iter().any(|row| row["code"] == "dm.check.not_checked"
+        && row["message"].as_str().unwrap() == "not checked: transclusion (reads `prologue`, which is not known until the document runs)"), "{rows:#?}");
+}

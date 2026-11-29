@@ -805,7 +805,7 @@ impl<'a> TransclusionEngine<'a> {
                         line: Some(site.located().1),
                     });
                     let mut fixed_report = ComposeReport::new();
-                    fixed_report.transclusions_skipped = 1;
+                    fixed_report.skip_unread_transclusion();
                     prepared.push(PreparedTransclusion::FixedReplace {
                         order: *next_order,
                         span: directive.span.clone(),
@@ -907,7 +907,7 @@ impl<'a> TransclusionEngine<'a> {
                             });
                         }
                         let mut fixed_report = ComposeReport::new();
-                        fixed_report.transclusions_skipped = 1;
+                        fixed_report.skip_unread_transclusion();
                         prepared.push(PreparedTransclusion::FixedReplace {
                             order: *next_order,
                             span: directive.span.clone(),
@@ -919,7 +919,7 @@ impl<'a> TransclusionEngine<'a> {
                     }
                     Err(err) if skips_unresolved(options, self.markdown, &err) => {
                         let mut fixed_report = ComposeReport::new();
-                        fixed_report.transclusions_skipped = 1;
+                        fixed_report.skip_unread_transclusion();
                         fixed_report.add_warning(
                             skipped_transclusion_warning(self.markdown, err, inclusion()).at_line(directive.line),
                         );
@@ -950,7 +950,7 @@ impl<'a> TransclusionEngine<'a> {
                     line: inclusion().as_ref().and_then(transclusion::InclusionSite::authored).map(crate::markdown::types::AuthoredSpan::line),
                 });
                 let mut fixed_report = ComposeReport::new();
-                fixed_report.transclusions_skipped = 1;
+                fixed_report.skip_unread_transclusion();
                 prepared.push(PreparedTransclusion::FixedReplace {
                     order: *next_order,
                     span: directive.span.clone(),
@@ -1026,7 +1026,7 @@ impl<'a> TransclusionEngine<'a> {
                 }
                 transclusion::ResolvedTarget::Url { url, .. } if ignore_invalid => {
                     let mut fixed_report = ComposeReport::new();
-                    fixed_report.transclusions_skipped = 1;
+                    fixed_report.skip_unread_transclusion();
                     fixed_report.add_warning(
                         skipped_transclusion_warning(
                             self.markdown,
@@ -1062,14 +1062,16 @@ impl<'a> TransclusionEngine<'a> {
         _state: &EffectiveState,
         options: &crate::markdown::compose::ComposeRequest,
         remote_fetch: &remote_fetch::RemoteFetchRuntime,
-        _report: &mut ComposeReport,
+        report: &mut ComposeReport,
         prepared: &mut Vec<PreparedTransclusion>,
         next_order: &mut usize,
     ) -> MarkdownResult<()> {
+        let reads_command = |key, index| report.pending_sections.iter().any(|entry| entry.key == key && entry.index == index);
         for (index, reference) in refs.prologue.iter().enumerate() {
             self.prepare_frontmatter_reference(
                 reference,
                 SectionSlot::Prologue(index),
+                reads_command("prologue", index),
                 options,
                 remote_fetch,
                 prepared,
@@ -1081,6 +1083,7 @@ impl<'a> TransclusionEngine<'a> {
             self.prepare_frontmatter_reference(
                 reference,
                 SectionSlot::Epilogue(index),
+                reads_command("epilogue", index),
                 options,
                 remote_fetch,
                 prepared,
@@ -1091,10 +1094,12 @@ impl<'a> TransclusionEngine<'a> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn prepare_frontmatter_reference(
         &self,
         reference: &str,
         slot: SectionSlot,
+        reads_command: bool,
         options: &crate::markdown::compose::ComposeRequest,
         remote_fetch: &remote_fetch::RemoteFetchRuntime,
         prepared: &mut Vec<PreparedTransclusion>,
@@ -1115,7 +1120,7 @@ impl<'a> TransclusionEngine<'a> {
         let key = slot.key();
         if let Some((session, reason)) = options
             .passive_session()
-            .and_then(|session| Some((session, session.deferred_reference(reference)?)))
+            .and_then(|session| Some((session, session.section_read_deferral(reference, reads_command)?)))
         {
             use crate::markdown::compose::passive::{Deferral, DeferredConstruct};
             session.record(Deferral {
@@ -1126,7 +1131,7 @@ impl<'a> TransclusionEngine<'a> {
                 line: inclusion().as_ref().and_then(transclusion::InclusionSite::authored).map(crate::markdown::types::AuthoredSpan::line),
             });
             let mut report = ComposeReport::new();
-            report.transclusions_skipped = 1;
+            report.skip_unread_transclusion();
             prepared.push(PreparedTransclusion::FixedSection { order: *next_order, slot, content: None, report });
             *next_order += 1;
             return Ok(());
@@ -1173,14 +1178,14 @@ impl<'a> TransclusionEngine<'a> {
                     });
                 }
                 let mut report = ComposeReport::new();
-                report.transclusions_skipped = 1;
+                report.skip_unread_transclusion();
                 prepared.push(PreparedTransclusion::FixedSection { order: *next_order, slot, content: None, report });
                 *next_order += 1;
                 return Ok(());
             }
             Err(err) if skips_unresolved(options, self.markdown, &err) => {
                 let mut fixed_report = ComposeReport::new();
-                fixed_report.transclusions_skipped = 1;
+                fixed_report.skip_unread_transclusion();
                 fixed_report.add_warning(skipped_transclusion_warning(self.markdown, err, inclusion()));
                 prepared.push(PreparedTransclusion::FixedSection {
                     order: *next_order,
@@ -1207,7 +1212,7 @@ impl<'a> TransclusionEngine<'a> {
                 line: inclusion().as_ref().and_then(transclusion::InclusionSite::authored).map(crate::markdown::types::AuthoredSpan::line),
             });
             let mut report = ComposeReport::new();
-            report.transclusions_skipped = 1;
+            report.skip_unread_transclusion();
             prepared.push(PreparedTransclusion::FixedSection { order: *next_order, slot, content: None, report });
             *next_order += 1;
             return Ok(());
@@ -1252,7 +1257,7 @@ impl<'a> TransclusionEngine<'a> {
             }
             transclusion::ResolvedTarget::Url { url, .. } if ignore_invalid => {
                 let mut fixed_report = ComposeReport::new();
-                fixed_report.transclusions_skipped = 1;
+                fixed_report.skip_unread_transclusion();
                 fixed_report.add_warning(skipped_transclusion_warning(
                     self.markdown,
                     transclusion::TransclusionError::UrlExecutionDisabled { url: url.to_string() },
@@ -1342,7 +1347,7 @@ impl<'a> TransclusionEngine<'a> {
             line: inclusion.and_then(transclusion::InclusionSite::authored).map(crate::markdown::types::AuthoredSpan::line),
         });
         let mut report = ComposeReport::new();
-        report.transclusions_skipped = 1;
+        report.skip_unread_transclusion();
         Some(ResolvedTransclusion { order, target: target.clone(), content: written, report, source_file: None })
     }
 
@@ -1398,7 +1403,7 @@ impl<'a> TransclusionEngine<'a> {
                 let content = self.render_markdown_transclusion(
                     &path,
                     opening.as_ref(),
-                    inclusion,
+                    inclusion.clone(),
                     insertion_context,
                     site.as_ref(),
                     &directive_options,
@@ -1408,6 +1413,7 @@ impl<'a> TransclusionEngine<'a> {
                     &mut child_runtime,
                     &mut child_report,
                 )?;
+                record_recovery_inclusion(&mut child_report, inclusion.as_ref());
                 let content = crate::markdown::compose::indent::indent_text(&content, &indent, None);
                 child_report.transclusions_applied += 1;
                 {
@@ -1465,7 +1471,7 @@ impl<'a> TransclusionEngine<'a> {
                 if let Some(deferred) = self.defer_unapproved_fetch(options, &remote_fetch, &url, order, &target, inclusion.as_ref()) {
                     return Ok(deferred);
                 }
-                let body_text = fetched_body(&remote_fetch, &url, inclusion)?;
+                let body_text = fetched_body(&remote_fetch, &url, inclusion.clone())?;
 
                 // Parse the fetched body as Markdown and recursively compose it.
                 // A frontmatter error keeps its own code and names the URL.
@@ -1555,6 +1561,7 @@ impl<'a> TransclusionEngine<'a> {
 
                 let mut content = child.content().to_string();
                 let mut merged_report = child_report;
+                record_recovery_inclusion(&mut merged_report, inclusion.as_ref());
                 merged_report.transclusions_applied += 1;
 
                 if let Some((offset, line)) = insertion_context
@@ -1736,7 +1743,7 @@ impl<'a> TransclusionEngine<'a> {
             line: inclusion.as_ref().and_then(transclusion::InclusionSite::authored).map(crate::markdown::types::AuthoredSpan::line),
         });
         let mut report = ComposeReport::new();
-        report.transclusions_skipped = 1;
+        report.skip_unread_transclusion();
         ResolvedTransclusion { order, target: ApplyTarget::Replace(span), content: Some(written), report, source_file: None }
     }
 
@@ -1803,7 +1810,7 @@ impl<'a> TransclusionEngine<'a> {
             },
             Err(err) => {
                 if self.resolve_ignore_invalid(options) {
-                    report.transclusions_skipped = 1;
+                    report.skip_unread_transclusion();
                     let site = self.directive_site(&span);
                     let err = err.at_site(&site);
                     let message = match self.markdown.generated_identity() {
@@ -2429,6 +2436,25 @@ fn skipped_transclusion_warning(
 ) -> ComposeWarning {
     let error = crate::markdown::MarkdownError::from(err.at_inclusion(site));
     crate::markdown::compose::pipeline::phases::tolerated_failure_warning(&error, markdown.generated_identity(), None)
+}
+
+/// The enclosing edge belongs to this use of the child, so it is added
+/// after the child report leaves the cache.
+fn record_recovery_inclusion(report: &mut ComposeReport, site: Option<&transclusion::InclusionSite>) {
+    let authored = site.and_then(|site| site.authored().map(|span| (site.file(), span)));
+    for warning in &mut report.warnings {
+        if let Some(recovery) = &mut warning.recovered_inclusion {
+            if let (Some(enclosing), Some((file, span))) = (&mut recovery.enclosing, authored) {
+                enclosing.push(crate::markdown::reference::ReferenceTrailStep {
+                    file: crate::markdown::compose::ComposeSource::File(file.to_path_buf()),
+                    line: Some(span.line()),
+                    authored_offset: Some(span.range().start),
+                });
+            } else {
+                recovery.enclosing = None;
+            }
+        }
+    }
 }
 
 #[cfg(test)]

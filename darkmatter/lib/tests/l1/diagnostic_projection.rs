@@ -125,8 +125,8 @@ mod trail_projections {
 
     fn two_steps() -> Vec<ReferenceTrailStep> {
         vec![
-            ReferenceTrailStep { file: ComposeSource::File("/w/root.md".into()), line: Some(3) },
-            ReferenceTrailStep { file: ComposeSource::File("/w/child.md".into()), line: None },
+            ReferenceTrailStep { file: ComposeSource::File("/w/root.md".into()), line: Some(3), authored_offset: None },
+            ReferenceTrailStep { file: ComposeSource::File("/w/child.md".into()), line: None, authored_offset: None },
         ]
     }
 

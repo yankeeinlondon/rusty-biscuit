@@ -708,6 +708,16 @@ impl PassiveSession {
         self.deferred_value(text).or_else(|| self.deferred_span_in(text))
     }
 
+    /// A section holding the same bytes as a skipped command can be literal
+    /// list or expression data. Only authored dependency evidence makes that
+    /// section's value unavailable.
+    pub(crate) fn section_read_deferral(&self, text: &str, reads_command: bool) -> Option<DeferralReason> {
+        self.deferred_reference(text).filter(|reason| {
+            reads_command || !matches!(reason, DeferralReason::Command { .. })
+                || !super::value_origin::authored_shell_candidate(text)
+        })
+    }
+
     /// Records `deferral`: in the session's list once, and in every open
     /// [`DeferralScope`] each time.
     pub fn record(&self, deferral: Deferral) {

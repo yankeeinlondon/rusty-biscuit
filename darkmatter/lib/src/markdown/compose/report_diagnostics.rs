@@ -48,7 +48,7 @@ use super::shell_blocks::ShellBlockError;
 use super::shell_expansion::ShellCommandOrigin;
 use crate::markdown::errors::resolution_failure_name;
 use crate::markdown::reference::ReferenceError;
-use crate::markdown::reference::validate::{ReferenceIssue, ReferenceIssueCode, ReferenceSeverity};
+use crate::markdown::reference::validate::{ReferenceIssue, ReferenceIssueCode, ReferenceSeverity, ReferenceValidationReport};
 use crate::markdown::types::{MarkdownError, SourceRef};
 
 /// The frontmatter YAML could not be parsed, or its fence is malformed.
@@ -86,6 +86,9 @@ pub const TRANSCLUSION_FAILURE_CODE: &str = "dm.transclusion.failure";
 /// A remote transclusion was not fetched: its host needs an approval
 /// (`permissions.network: ask`) the run did not give.
 pub const TRANSCLUSION_REMOTE_NEEDS_APPROVAL_CODE: &str = "dm.transclusion.remote_needs_approval";
+
+/// A section cannot supply a target before a frontmatter command runs.
+pub const PENDING_SECTION_TARGET_CODE: &str = "dm.transclusion.pending_section_target";
 /// A file reference failed to resolve.
 pub const REFERENCE_FAILURE_CODE: &str = "dm.reference.failure";
 /// A caller-supplied value did not bind to its parameter.
@@ -126,6 +129,9 @@ pub fn warning_diagnostic(warning: &ComposeWarning) -> Diagnostic {
         column: warning.location.as_ref().and_then(|location| location.column),
         ..DiagnosticSource::file_only(Some(file))
     });
+    if let Some(trail) = warning.recovered_inclusion.as_ref().and_then(|recovery| recovery.enclosing.as_ref()) {
+        record.trail = crate::findings::Trail::included(trail.iter().rev());
+    }
     record
 }
 
@@ -411,6 +417,20 @@ fn markdown_error_diagnostics(error: &MarkdownError) -> Vec<Diagnostic> {
     };
     with_iteration_context(error, &mut diagnostics);
     diagnostics
+}
+
+/// A blocked composition's records after its reference check already
+/// reported an inclusion the composer later recovered.
+///
+/// The selected policy warnings always keep their original place and grade.
+pub fn blocked_diagnostics_after_references(
+    error: &MarkdownError,
+    references: &ReferenceValidationReport,
+) -> Option<Vec<Diagnostic>> {
+    let (blocking, earlier) = blocked(error)?;
+    let mut earlier = earlier.to_vec();
+    references.reconcile_recovered_inclusions(&mut earlier);
+    Some(earlier.iter().chain(blocking).map(warning_diagnostic).collect())
 }
 
 /// Gives every record of a failure the provenance the chain of `error`
@@ -1074,6 +1094,13 @@ fn leaf_diagnostic(error: &MarkdownError) -> Diagnostic {
         trail: crate::findings::Trail::default(),
     };
     match error {
+        MarkdownError::Transclusion(inner) if matches!(inner.without_site(), TransclusionError::PendingSectionTarget { .. }) => {
+            Diagnostic {
+                message: inner.without_site().to_string(),
+                hint: Some(super::transclusion::PENDING_SECTION_TARGET_HINT.to_string()),
+                ..record
+            }
+        }
         MarkdownError::Transclusion(inner) => with_missing_target(record, inner),
         _ => record,
     }
@@ -1116,6 +1143,7 @@ pub(crate) fn transclusion_code(error: &TransclusionError) -> &'static str {
         }
         TransclusionError::Io(_) => INPUT_READ_CODE,
         TransclusionError::RemoteNeedsApproval { .. } => TRANSCLUSION_REMOTE_NEEDS_APPROVAL_CODE,
+        TransclusionError::PendingSectionTarget { .. } => PENDING_SECTION_TARGET_CODE,
         _ => TRANSCLUSION_FAILURE_CODE,
     }
 }

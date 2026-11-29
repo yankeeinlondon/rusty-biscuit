@@ -428,14 +428,27 @@ pub struct ReferenceInsertionContext {
 }
 
 /// One step of the inclusion path that reached a reported reference.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ReferenceTrailStep {
     /// The including document.
     pub file: ComposeSource,
     /// The authored line of its including directive, when the document has
     /// authored positions.
     pub line: Option<usize>,
+    /// The byte offset of the authored inclusion opener, when known.
+    /// The published trail remains a file and line.
+    #[serde(skip)]
+    pub authored_offset: Option<usize>,
 }
+
+impl PartialEq for ReferenceTrailStep {
+    fn eq(&self, other: &Self) -> bool {
+        // Grouping and legacy projections compare the published trail.
+        self.file == other.file && self.line == other.line
+    }
+}
+
+impl Eq for ReferenceTrailStep {}
 
 /// One inclusion of a document in a reference-graph traversal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

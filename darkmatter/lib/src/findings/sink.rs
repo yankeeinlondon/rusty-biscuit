@@ -110,6 +110,18 @@ impl FindingSink {
             held.span = finding.span;
             return FindingId(index);
         }
+        self.push_occurrence(subject, finding)
+    }
+
+    /// Records an occurrence already identified by the producer's traversal.
+    /// Distinct occurrences can project to identical rows, for example when
+    /// one authored inclusion is repeated by a collection.
+    ///
+    /// ## Panics
+    ///
+    /// When `subject` was not registered with this sink.
+    pub fn push_occurrence(&mut self, subject: SubjectId, finding: Diagnostic) -> FindingId {
+        assert!(subject.0 < self.subjects.len(), "finding pushed for an unregistered subject");
         self.entries.push(ReportEntry { subject, diagnostic: finding, check: None });
         FindingId(self.entries.len() - 1)
     }

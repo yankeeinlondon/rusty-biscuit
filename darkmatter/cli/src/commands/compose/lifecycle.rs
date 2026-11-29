@@ -53,7 +53,7 @@ use super::{
     combined, ComposedDocument, PendingTriggerWarnings, ReferenceCheck, blocked_diagnostics, check_references, compose_error,
     deliver_check_failure_warnings, deliver_refused_check_warnings,
     open_output_artifact, preflight_approval_error, render_reference_report, render_reference_warnings,
-    report_compose_diagnostics,
+    report_compose_diagnostics, report_compose_failure, report_deferred_references,
 };
 use crate::output::report::{ClassifiedFailure, ReportSink, ReportedExit};
 use crate::output::stderr_terminal;
@@ -472,10 +472,12 @@ impl<'a> ComposeHost<'a> {
                         sink.summary(summary);
                     }
                 }
-                ReferenceCheck::Report(report) => {
+                ReferenceCheck::Report(mut report) => {
                     self.pending_triggers.hold(&report.trigger_warnings);
                     if let Some(sink) = self.document.sink {
                         sink.references(&report);
+                    } else {
+                        super::add_recovered_reference_hints(&mut report);
                     }
                     self.deferred_report = Some(report);
                 }
@@ -541,6 +543,10 @@ impl<'a> ComposeHost<'a> {
                         combined::after_inclusion_stop(self.md, &self.request, policy, &error, &self.launch_dir, self.document.sink.is_some())
                     }) {
                         Some(combined) => {
+                            if self.document.sink.is_none() && let Some(report) = self.deferred_report.take() {
+                                // The combined stop already lists the reference warnings.
+                                eprint!("{}", render_reference_report(&report, &self.launch_dir));
+                            }
                             combined.deliver(self.document.sink, &self.launch_dir);
                             ("references", unresolved_references())
                         }
@@ -572,24 +578,19 @@ impl<'a> ComposeHost<'a> {
         self.request = super::with_command_slot_session(self.request.clone(), slot_grants, self.approval_handler.clone());
 
         let (composed, mut report) =
-            self.md.compose_with_warnings(&self.request).map_err(|mut failure| {
-                self.pending_triggers.merge_into(&mut failure.warnings);
-                match self.document.sink {
-                    Some(sink) => sink.warnings(&failure.warnings),
-                    None => super::report_failure_trigger_warnings(
-                        &failure.warnings,
-                        failure.error.blocked_diagnostics(),
-                        &OnceCell::new(),
-                    ),
-                }
-                ("compose", compose_error(failure.error))
+            self.md.compose_with_warnings(&self.request).map_err(|failure| {
+                let error = report_compose_failure(
+                    *failure, self.deferred_report.as_ref(), &mut self.pending_triggers,
+                    self.document.sink, &OnceCell::new(),
+                );
+                ("compose", error)
             })?;
         self.pending_triggers.merge_into(&mut report.warnings);
         if let Some(warning) = combined::empty_body_warning(self.md, composed.content(), &report) {
             report.add_warning(warning);
         }
         if let Some(checked) = &self.deferred_report {
-            report.warnings.retain(|warning| !super::reference_check_reported(warning, checked));
+            checked.reconcile_recovered_inclusions(&mut report.warnings);
         }
         if let Some(sink) = self.document.sink {
             sink.warnings(&report.warnings);
@@ -675,6 +676,9 @@ impl MdRunHost for ComposeHost<'_> {
                 let term_cell = OnceCell::new();
                 let _ = term_cell.set(self.effects.term.clone());
                 self.pending_triggers.deliver(self.document.sink, None, &term_cell);
+                if self.document.sink.is_none() {
+                    report_deferred_references(self.deferred_report.as_ref(), &self.launch_dir, &term_cell);
+                }
                 Err(self.fail(verb, report))
             }
         }
@@ -690,6 +694,7 @@ impl MdRunHost for ComposeHost<'_> {
                 let term_cell = OnceCell::new();
                 let _ = term_cell.set(self.effects.term.clone());
                 super::report_failure_trigger_warnings(&composed_report.warnings, None, &term_cell);
+                report_deferred_references(self.deferred_report.as_ref(), &self.launch_dir, &term_cell);
             }
             LifecycleErrorInfo::from_action_failure_with(&md_host::MdDiagnostics, "write", report.to_string())
         })

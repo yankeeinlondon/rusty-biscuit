@@ -421,6 +421,13 @@ written directive does. The CLI reference check does not read
 `ignore_invalid`: an absent or invalid inclusion target still needs its
 `--allow` or refuses there.
 
+For accepted recoveries, `ReferenceValidationReport::reconcile_recovered_inclusions`
+consumes a graph occurrence for each corresponding compose warning. The key
+uses the typed missing target, authored opener, and enclosing inclusion
+sites. A child gets the enclosing edge after cache reuse. Early policy
+failures apply the same reconciliation to their carried warning batch, and
+stderr delivers the accepted reference report at a later stop.
+
 Every other command leaf goes through `cli/src/output/command.rs::CommandRun`:
 `CommandRun::begin` (target, `--width`, default width, `DataShape`), build a
 `CommandValue` (`markdown::output::command`: the data struct, a `Document` for
@@ -491,10 +498,20 @@ the reference report prints unchanged. Every stop lists the reference
 report's reported warnings (`is_reported_warning`) beside its refusals, in
 report order; `after_inclusion_stop` takes `warnings_delivered` because a
 data output already holds the passed check's own (`sink.references`).
-Every row goes through
-`Collector::push_all`/`not_checked`, which mark the report as contributed;
-never push into its sink directly.
+Validated reference occurrences enter through `Collector::references`.
+Additional checks enter through `Collector::push_all` or `not_checked`,
+which mark the report as contributed.
 A body that composes empty adds `dm.compose.empty_body` (`empty_body_warning`).
+Both structural traversals prove complete exclusion only when every
+top-level region was excluded and no other authored body text remains.
+`ComposeWarning::from_finding` delegates terminal details to the same finding
+the data report uses. Its `terminal_markup` formats the location with
+`finding_details` and includes the finding's hint. Text-only and legacy
+warnings keep their prepared terminal message.
+`EmptyBodyCause::classify_composed` uses that document-local proof and the
+section evidence from `ComposeReport`. Prospective checks distinguish unread
+transclusions from known exclusions. A generic rendered-empty hint suggests
+adding body or section text because this cause carries no narrower evidence.
 In a passive dry run the schema never judges a value the session deferred
 (`schema_validation.rs`, `PassiveSession::deferred_value`), and sets aside a
 problem with a top-level value a host declared written at launch
@@ -550,20 +567,18 @@ is a `Transclusion` deferral (`transclusion/engine.rs`). `md`'s
 `combined::without_deferred` drops a `Collection` region before the
 empty-body verdict. Tests: `passive_compose.rs::every_collection_option_*`,
 `a_collection_*`, `a_transclusion_condition_*`.
-A `::file`/`::code` line holding a `{{ … }}` span the session left as written,
-and a `prologue`/`epilogue` value that is deferred or holds one
-(`PassiveSession::deferred_span_in`, `deferred_reference`), names no target:
-the transclusion phase (`parse_directives_deferring`, `prepare_frontmatter_reference`)
-records a `DeferredConstruct::Transclusion` deferral and leaves it unread,
-and the reference graph and the pre-flight walk (`preflight/collect.rs`)
-skip it, never a parse or missing-file failure. All three ask
-`PassiveSession::deferred_section(document, key, text)`, which also defers
-a `prologue`/`epilogue` the host declared rewritten in that document's own
-frontmatter (`declare_rewritten_field(document, Some(key) | None, reason)`,
-`rewritten_field`; matched by file identity, kept beside the file
-declarations so `sharing_observations` shares it): a host that loaded the
-document before its `initialize` rewrote it (Claudine's compose dry run).
-Test: `lifecycle_created_files.rs::a_section_rewritten_in_the_document_itself_names_no_target`.
+A `::file`/`::code` line holding a `{{ … }}` span the session left as written
+names no target. For section reads, the pipeline projects authored command
+dependencies through effective frontmatter, setter provenance, interpolation,
+and inherited state (`pending_section_targets`). The reference graph skips
+these targets. The approval walk returns
+`dm.transclusion.pending_section_target` at the authored section entry.
+The passive composer records a transclusion deferral for the entry and keeps
+literal list or expression data even when it spells another key's skipped
+command. All three use `parse_frontmatter_refs_observing` to leave a
+host-declared section rewrite unread. Tests:
+`lib/tests/l1/inclusion_target_sites.rs` and
+`lib/tests/l1/lifecycle_created_files.rs::a_section_rewritten_in_the_document_itself_names_no_target`.
 Every section read deferral carries the section's key, including a remote
 read pending network approval (`transclusion/engine.rs::defer_unapproved_fetch`).
 This lets a host keep prompt emptiness unproven when the section contributes

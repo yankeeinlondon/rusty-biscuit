@@ -24,7 +24,12 @@ pub(super) fn status_block(err: &CompositionError, term: &Terminal) -> StatusBlo
             cause,
         } => {
             let mut file_link = super::render_file_link(source_path);
-            if let Some(InlinePromptInput::Frontmatter { position: Some((line, column)) }) = inline_input {
+            let position = match inline_input {
+                Some(InlinePromptInput::Frontmatter { position }) => *position,
+                Some(_) => None,
+                None => cause.authored_position(),
+            };
+            if let Some((line, column)) = position {
                 file_link.push_str(&format!(":{line}:{column}"));
             }
             let mode_label = match mode {
@@ -230,8 +235,6 @@ fn empty_body_explanation(cause: &darkmatter::findings::EmptyBodyCause) -> Prose
             }
             rows(text)
         }
-        EmptyBodyCause::EmptyRendered => Prose::new(
-            "The body has content, but it rendered to nothing; the expressions and blocks it holds produced no text.",
-        ),
+        EmptyBodyCause::EmptyRendered => Prose::new("The composed prompt rendered to nothing."),
     }
 }

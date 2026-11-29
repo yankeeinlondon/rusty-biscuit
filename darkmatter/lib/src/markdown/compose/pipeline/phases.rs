@@ -390,6 +390,9 @@ impl Markdown {
         } else {
             None
         };
+        report.has_body_sections |= frontmatter_refs.as_ref().is_some_and(|refs| {
+            refs.prologue.iter().chain(&refs.epilogue).any(|section| !section.trim().is_empty())
+        });
 
         let toc_directives = if operations.contains(&ComposeOperation::TocLinking) {
             Some(
@@ -623,7 +626,7 @@ impl Markdown {
                     // to resolution failures under `ignore_invalid`, except
                     // that the span is filled rather than emptied.
                     let mut skipped = ComposeReport::new();
-                    skipped.transclusions_skipped = 1;
+                    skipped.skip_unread_transclusion();
                     skipped.add_warning(tolerated_failure_warning(&error, self.generated_identity(), anchor.inclusion.as_ref()));
                     ResolvedTransclusion {
                         order: anchor.order,
@@ -820,6 +823,12 @@ pub(crate) fn tolerated_failure_warning(
         error => (error.to_string(), None),
     };
     let mut warning = ComposeWarning { code, ..ComposeWarning::new("transclusion", message) }.with_resolution_failure(failure);
+    let missing_reference = located.and_then(transclusion::TransclusionError::target_not_found_details)
+        .map(|missing| missing.reference.clone());
+    warning.recovered_inclusion = Some(Box::new(super::super::context::report::RecoveredInclusion {
+        missing_reference,
+        enclosing: Some(Vec::new()),
+    }));
     let authored = match error {
         MarkdownError::TocLinking(toc) => toc.authored(),
         MarkdownError::FileLinks(links) => links.authored(),

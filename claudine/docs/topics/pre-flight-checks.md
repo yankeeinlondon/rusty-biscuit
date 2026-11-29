@@ -209,6 +209,14 @@ The partial's command is approved as `git rev-parse --short main`, exactly what 
 
 Some values have no knowable bytes until the command runs: a shell probe such as `has_alias(…)` (discovery never launches the login shell), `as_markdown(…)` content, a lazy `current.*` read, and a frontmatter `$(…)` value that has not been expanded yet. A command built from one of these, directly or through a frontmatter value that reads one (in the same document or inherited by a partial), fails pre-flight with a dynamic command shape error naming the value, instead of being approved in a shape it will not run in. A caller override of such a value makes the command approvable again.
 
+Approval discovery also needs the target of a `prologue:` or `epilogue:`
+before it can check the commands in the section. If it reads a frontmatter
+command, such as `prologue: '{{ section_path }}'` with
+`section_path: '$(echo ./intro.md)'`, pre-flight stops and identifies the
+dependency. Supply `prologue: ./intro.md` so the target can be checked. A dry
+run also reports the skipped command and leaves its dependent read unchecked.
+
+
 A retired loop-value read (`_loop_count` and the other four `_loop_*` names) that only a transcluded partial introduces is met first by this discovery walk. It fails with the same `RemovedGrammar` error, naming the `loop.*` replacement, that composition would raise (its `path` is `render`), not with the generic `PreFlightDiscoveryFailed`.
 
 Each command is checked against shell policy (the built-in blacklist, the captured `permissions.shell-commands`, the approval cache) and, if not already approved, the user is prompted. Once all template commands are approved, the approved set is passed to Darkmatter as `pre_approved_commands` on the `ComposeOptions` and composition proceeds.

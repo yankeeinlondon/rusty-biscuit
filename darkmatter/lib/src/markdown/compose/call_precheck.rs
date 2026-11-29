@@ -334,7 +334,7 @@ struct Locator<'m> {
 }
 
 /// A finding's authored position: one-based line and character column,
-/// the line a row names, and the ` at file:line` suffix a message ends with.
+/// the line a row names, and the terminal location suffix.
 struct Located {
     position: Option<(usize, usize)>,
     line: Option<usize>,
@@ -386,11 +386,13 @@ impl<'m> Locator<'m> {
                     + 1,
             ),
         });
-        let suffix = match (self.display.as_deref(), line) {
-            (Some(document), Some(line)) => format!(" at {document}:{line}"),
-            (Some(document), None) => format!(" in {document}"),
-            (None, Some(line)) => format!(" at line {line}"),
-            (None, None) => String::new(),
+        let suffix = match (self.display.as_deref(), position, line) {
+            (Some(document), Some((line, column)), _) => format!(" at {document}:{line}:{column}"),
+            (Some(document), None, Some(line)) => format!(" at {document}:{line}"),
+            (Some(document), None, None) => format!(" in {document}"),
+            (None, Some((line, column)), _) => format!(" at line {line}, column {column}"),
+            (None, None, Some(line)) => format!(" at line {line}"),
+            (None, None, None) => String::new(),
         };
         Located { position, line, suffix }
     }

@@ -136,9 +136,11 @@ impl Render<'_> {
             sink.warnings(&link_warnings);
         }
         super::compose::blocked_diagnostics(&self.blocking, &link_warnings, &[])?;
-        if sink.is_none() {
+        if sink.is_none() && !link_warnings.is_empty() {
+            let term = stderr_terminal();
             for warning in &link_warnings {
-                eprintln!("{}", warning_row(warning));
+                let markup = warning.terminal_markup(Some(self.request.launch_dir()), false);
+                eprintln!("{}", super::compose::warning_rows(&markup, &term));
             }
         }
 
@@ -356,17 +358,4 @@ pub(crate) fn document_value<D>(
         OutputTarget::Terminal | OutputTarget::Plain => value.with_terminal(move |_| rendered.clone()),
         _ => value,
     })
-}
-
-fn warning_row(warning: &darkmatter::markdown::compose::ComposeWarning) -> String {
-    use biscuit_terminal::components::prose::{LineBreaks, Prose};
-    use biscuit_terminal::components::renderable::TerminalRenderable as _;
-    use biscuit_terminal::prelude::{Status, StatusState};
-    let location = warning.path.as_ref().zip(warning.line_number).map_or_else(String::new, |(path, line)| {
-        format!("{}:{line}: ", biscuit_file::to_forward_slash_string(path))
-    });
-    Status::from_prose(format!("{location}{}", Prose::escape_text_outside_code_spans(&warning.message)))
-        .with_line_breaks(LineBreaks::Hard)
-        .state(StatusState::Warning)
-        .render(&stderr_terminal())
 }

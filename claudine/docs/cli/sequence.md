@@ -606,13 +606,15 @@ The report still checks siblings it can reach. A missing or unparseable
 invocation document leaves the whole task walk unchecked.
 
 The invocation document's `prompt:` must be a string when present, even if
-every task names another executable. Remove `prompt: null` to use the
-invocation's Markdown body for body steps, or supply a string to compose
-inline. A referenced prompt document can compose its body when its own
+every task names another executable. For example, replace `prompt: null`
+with `prompt: Review this draft.` to supply an inline prompt. If the
+invocation has a usable Markdown body, you can remove the invalid property
+to compose that body. You can also remove it when all tasks supply their own
+executables. A referenced prompt document can compose its body when its own
 `prompt:` is absent or `null`.
 If a local optional schema rejects a string for its content, such as an
-`enum` that excludes it, the run warns about dropping it and body steps
-compose the Markdown body.
+`enum` that excludes it, the run warns and proceeds as if the property were
+absent.
 
 What the check does:
 

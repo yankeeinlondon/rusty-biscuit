@@ -249,15 +249,11 @@ pub(crate) fn transform_block(message: &str) -> StatusBlock {
         .hint("Review the transform pipeline inputs and any configured rules.")
 }
 
-/// Build the block for warnings a blocking policy made fatal. Each row is
-/// the warning's own message, which is already Prose markup.
+/// Build the policy stop with each warning's own details and code.
 pub(crate) fn blocked_diagnostics_block(blocking: &[crate::markdown::compose::ComposeWarning]) -> StatusBlock {
     let rows: Vec<String> = blocking
         .iter()
-        .map(|warning| match &warning.code {
-            Some(code) => format!("{} <dim>({})</dim>", warning.message, Prose::escape_text(code)),
-            None => warning.message.clone(),
-        })
+        .map(|warning| warning.terminal_markup(None, true))
         .collect();
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new("MarkdownError", "blocking diagnostics"))
