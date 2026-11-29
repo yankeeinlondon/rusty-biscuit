@@ -53,7 +53,14 @@ enum MapState {
 /// them.
 struct DeferredSource {
     text: Arc<str>,
+    projection: Option<SourceProjection>,
     built: OnceLock<PositionSource>,
+}
+
+struct SourceProjection {
+    yaml: Range<usize>,
+    orders: Arc<MappingOrders>,
+    fallback_line: Option<u32>,
 }
 
 impl Default for PositionMap {
@@ -146,14 +153,37 @@ impl PositionMap {
     /// eager map's: offsets into `text` exactly as given, with no line-ending
     /// or byte-order-mark normalization.
     pub fn deferred(text: Arc<str>) -> Self {
-        Self { state: MapState::Deferred(Arc::new(DeferredSource { text, built: OnceLock::new() })) }
+        Self { state: MapState::Deferred(Arc::new(DeferredSource { text, projection: None, built: OnceLock::new() })) }
+    }
+
+    /// Defers [`Self::project`] using an already parsed document's authored
+    /// mapping order. If projection fails, `fallback_line` optionally locates
+    /// top-level keys, with the first line of the YAML slice numbered as
+    /// given. The source text starts at line 1.
+    pub fn deferred_projection(
+        text: Arc<str>, yaml: Range<usize>, orders: Arc<MappingOrders>, fallback_line: Option<u32>,
+    ) -> Self {
+        let projection = Some(SourceProjection { yaml, orders, fallback_line });
+        Self { state: MapState::Deferred(Arc::new(DeferredSource {
+            text, projection, built: OnceLock::new(),
+        })) }
     }
 
     /// The coordinates, building a deferred map's on first use.
     fn source(&self) -> &PositionSource {
         match &self.state {
             MapState::Built(source) => source,
-            MapState::Deferred(deferred) => deferred.built.get_or_init(|| build_source(&deferred.text)),
+            MapState::Deferred(deferred) => deferred.built.get_or_init(|| {
+                let Some(projection) = &deferred.projection else {
+                    return build_source(&deferred.text);
+                };
+                crate::note_work!(PositionMapConstruction);
+                project_source(&deferred.text, projection.yaml.clone(), 1, &projection.orders)
+                    .unwrap_or_else(|| {
+                        projection.fallback_line.zip(deferred.text.get(projection.yaml.clone()))
+                            .map_or(PositionSource::Empty, |(line, yaml)| top_level_source(yaml, line))
+                    })
+            }),
         }
     }
 
@@ -233,6 +263,15 @@ impl PositionMap {
 }
 
 impl PositionMap {
+    /// Locates the problems only when the complete authored structure was
+    /// projected. An unverified top-level fallback cannot locate selected
+    /// data rows.
+    pub fn locate_projected(&self, problems: &mut [ValidationProblem]) {
+        if !problems.is_empty() && matches!(self.source(), PositionSource::Located { .. }) {
+            self.locate_all(problems);
+        }
+    }
+
     /// The authored byte range of the token `problem` is reported at (the
     /// node at its instance path, or the offending key of an unknown-key
     /// problem), as offsets into the text the map was built from. For an
@@ -409,7 +448,7 @@ fn build_source(yaml: &str) -> PositionSource {
 
 /// The projection [`PositionMap::project`] makes.
 fn project_source(text: &str, yaml: Range<usize>, base_line: u32, orders: &MappingOrders) -> Option<PositionSource> {
-    let mut root = locate_frontmatter_value(&text[yaml.clone()], yaml.start)?;
+    let mut root = locate_frontmatter_value(text.get(yaml.clone())?, yaml.start)?;
     let mut mappings = 0;
     let mut pointer = String::new();
     let mut aliases = HashSet::new();
@@ -694,6 +733,17 @@ mod tests {
             let map = PositionMap::project(yaml, 0..yaml.len(), 1, &orders).expect("projects");
             assert_eq!(range_text(&map, yaml, pointer), token, "{yaml:?}");
             assert_eq!(at(&map, pointer, PositionTarget::Value), Some((yaml.lines().count() as u32, 3)));
+        }
+    }
+
+    #[test]
+    fn projected_positions_refuse_offsets_outside_the_document_or_inside_a_character() {
+        let text: Arc<str> = Arc::from("café: 1");
+        let value = serde_yaml_ng::from_str(&text).unwrap();
+        let orders = Arc::new(MappingOrders::collect(&value));
+        for range in [0..99, 4..text.len()] {
+            assert!(PositionMap::project(&text, range.clone(), 1, &orders).is_none());
+            assert!(PositionMap::deferred_projection(Arc::clone(&text), range, Arc::clone(&orders), Some(1)).is_empty());
         }
     }
 

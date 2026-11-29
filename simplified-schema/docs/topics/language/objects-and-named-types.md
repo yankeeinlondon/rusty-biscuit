@@ -1067,6 +1067,63 @@ hint `` did you mean `prompt`? ``.
 - **Own declaration only.** Composition does not carry the opt-in from an
   operand.
 
+### Restrict Spelling Advice by Selection (`$key-advice-scope`)
+
+Use `$key-advice-scope` when a host allows different keys on the same object
+according to which selector an author writes. It constrains spelling advice
+for both open and closed objects. The object's property declarations still
+determine validation, and open objects still opt into advice separately.
+
+```yaml
+$schema:
+    job:
+        prompt: string
+        shell: string
+        sequence: unknown
+        with: object
+        loop: object
+        "<string>": unknown
+        $advise-unknown-keys: []
+        $key-advice-scope:
+            cases:
+                prompt: [with]
+                shell: []
+                sequence: []
+            inline-lists:
+                sequence: [loop]
+            list-defaults:
+                sequence: template
+```
+
+- `cases` names the exclusive selector keys and the options each permits.
+  With no selector written, `promt` can suggest `prompt`. With `shell`
+  already written, neither `promt` nor `wth` gets a rename suggestion.
+- `inline-lists` adds options when that selector holds an authored array.
+  `looop` suggests `loop` beside an inline `sequence` list. A sequence
+  reference gets a hint about putting `loop` beside the owning inline list.
+- `list-defaults` maps a containing list key to the key holding its item
+  defaults on the same object. With `sequence: template`, a
+  `template: { prompt: ./ask.md }` beside an inline `sequence` list lets a
+  step with `wth` get advice to use `with`. A shell template prevents
+  `promt` from suggesting a second executable. A row can replace a
+  selector or option supplied by its template. Each authored key in the
+  row still occupies its destination.
+- Candidates still come from the effective declaration and use the ordinary
+  spelling rank. A candidate already written or unavailable at that site
+  does not lead to a suggestion for a less similar key. A closed object's
+  unknown-key error can advise removing the unknown key.
+- A valid scope has a nonempty `cases` mapping. Each selector maps to a list
+  of nonempty option names, with `[]` allowing no companion options.
+  `inline-lists` can be omitted or empty, and can name only selectors in
+  `cases`. A selector cannot also be an option. `list-defaults` can be
+  omitted or empty. Its list and defaults keys must be nonempty strings
+  and distinct within each entry. Null and invalid field shapes produce
+  a located schema error.
+- Object composition carries the scope of the last operand declaring one.
+  The receiving object can supply its own scope. Layering keeps the higher
+  layer's scope when both declare one. JSON Schema export stores it as
+  `x-darkmatter-key-advice-scope`.
+
 ### Content-Format Types (`yaml` / `json`)
 
 `yaml` and `json` type a **string whose content must parse** as a structured document. They join the string-with-format family (`date`, `datetime`, `time`, `email`, `url`, `file`) — the same custom-format seam, not a new mechanism.

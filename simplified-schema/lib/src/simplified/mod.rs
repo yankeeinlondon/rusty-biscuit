@@ -427,6 +427,7 @@ fn parse_schema_shape(
     let mut composition = None;
     let mut removed: IndexMap<String, String> = IndexMap::new();
     let mut advise_unknown_keys: Option<Vec<String>> = None;
+    let mut advice_scope = None;
     for (key, val) in map {
         let key_str = key.as_str().ok_or_else(|| {
             DefinitionFailure::at(path)(SchemaError::Grammar {
@@ -465,6 +466,10 @@ fn parse_schema_shape(
         }
         if key_str == ADVISE_UNKNOWN_KEYS && mode == MappingMode::Object {
             advise_unknown_keys = Some(parse_advise_unknown_keys(val, &path.property(key_str))?);
+            continue;
+        }
+        if key_str == KEY_ADVICE_SCOPE && mode == MappingMode::Object {
+            advice_scope = Some(parse_key_advice_scope(val, &path.property(key_str))?);
             continue;
         }
         if let Some(replacement) = removed_declaration(key_str, val, path, mode)? {
@@ -519,7 +524,7 @@ fn parse_schema_shape(
         pattern_keys,
         constraints,
         composition,
-        key_declarations: KeyDeclarations::boxed(removed, advise_unknown_keys),
+        key_declarations: KeyDeclarations::with_scope(removed, advise_unknown_keys, advice_scope),
         ..Default::default()
     })
 }
@@ -527,6 +532,9 @@ fn parse_schema_shape(
 /// The reserved object metadata key opting an open object into near-miss key
 /// advice ([`SchemaShape::advise_unknown_keys`]).
 pub const ADVISE_UNKNOWN_KEYS: &str = "$advise-unknown-keys";
+
+/// The reserved object metadata key scoping its spelling advice.
+pub const KEY_ADVICE_SCOPE: &str = "$key-advice-scope";
 
 /// The keyword of a removed-property declaration, `removed(<replacement>)`.
 pub const REMOVED_KEYWORD: &str = "removed";
@@ -621,6 +629,80 @@ fn parse_advise_unknown_keys(value: &YamlValue, path: &SchemaSourcePath) -> Resu
         }
     }
     Ok(names)
+}
+
+/// Parse placement metadata without coercion: a YAML null is different
+/// from an explicitly empty option list or an omitted optional table.
+fn parse_key_advice_scope(
+    value: &YamlValue,
+    path: &SchemaSourcePath,
+) -> Result<crate::validation::KeyAdviceScope, DefinitionFailure> {
+    use crate::validation::KeyAdviceScope;
+
+    let invalid = |at: &SchemaSourcePath, message: &str| {
+        DefinitionFailure::at(at)(SchemaError::Grammar {
+            property: KEY_ADVICE_SCOPE.into(),
+            message: message.into(),
+            span: 0..0,
+            related: Vec::new(),
+        })
+    };
+    let Some(fields) = value.as_mapping() else {
+        return Err(invalid(path, "expected an object with a `cases` table"));
+    };
+    for key in fields.keys() {
+        match key.as_str() {
+            Some("cases" | "inline-lists" | "list-defaults") => {}
+            Some(key) => return Err(invalid(&path.property(key), "expected `cases`, `inline-lists`, or `list-defaults`")),
+            None => return Err(invalid(path, "expected a string field name")),
+        }
+    }
+    let table = |field: &str, value: &YamlValue| {
+        let table_path = path.property(field);
+        let Some(entries) = value.as_mapping() else {
+            return Err(invalid(&table_path, "expected an object that maps selectors to option lists"));
+        };
+        entries.iter().map(|(selector, value)| {
+            let Some(selector) = selector.as_str() else {
+                return Err(invalid(&table_path, "expected a string selector name"));
+            };
+            let selector_path = table_path.property(selector);
+            let Some(list) = value.as_sequence() else {
+                return Err(invalid(&selector_path, "expected an option list"));
+            };
+            let options = list.iter().enumerate().map(|(index, option)| {
+                option.as_str().map(str::to_string).ok_or_else(|| {
+                    invalid(&selector_path.union_arm(index), "expected a string option name")
+                })
+            }).collect::<Result<Vec<_>, _>>()?;
+            Ok((selector.to_string(), options))
+        }).collect::<Result<IndexMap<_, _>, _>>()
+    };
+    let cases = fields.get("cases").ok_or_else(|| invalid(path, "expected a `cases` table"))?;
+    let mut list_defaults = IndexMap::new();
+    if let Some(value) = fields.get("list-defaults") {
+        let table_path = path.property("list-defaults");
+        let entries = value.as_mapping().ok_or_else(|| invalid(&table_path, "expected an object mapping list keys to defaults keys"))?;
+        for (list, defaults) in entries {
+            let list = list.as_str().ok_or_else(|| invalid(&table_path, "expected a nonempty string list key"))?;
+            let defaults = defaults.as_str().filter(|key| !key.trim().is_empty()).ok_or_else(|| {
+                invalid(&table_path.property(list), "expected a nonempty string defaults key")
+            })?;
+            if list.trim().is_empty() || defaults == list {
+                return Err(invalid(&table_path.property(list), "expected a distinct, nonempty list key"));
+            }
+            list_defaults.insert(list.to_string(), defaults.to_string());
+        }
+    }
+    let scope = KeyAdviceScope {
+        cases: table("cases", cases)?,
+        inline_lists: fields.get("inline-lists").map(|value| table("inline-lists", value)).transpose()?.unwrap_or_default(),
+        list_defaults,
+    };
+    if !scope.well_formed() {
+        return Err(invalid(path, "expected nonempty selector and option names, with inline-list cases naming declared selectors"));
+    }
+    Ok(scope)
 }
 
 /// The label a `$extends` operand's errors name.

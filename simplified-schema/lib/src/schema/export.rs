@@ -293,6 +293,10 @@ fn write_shape(shape: &SchemaShape) -> Result<Mapping, SimplifiedSchemaError> {
     for pattern in &shape.pattern_keys {
         mapping.insert(pattern_key_text(&pattern.key).into(), write_def(&pattern.def)?);
     }
+    if let Some(scope) = shape.key_advice_scope() {
+        let value = serde_yaml_ng::to_value(scope).map_err(|error| unsupported(&error.to_string()))?;
+        mapping.insert(crate::simplified::KEY_ADVICE_SCOPE.into(), value);
+    }
     if let Some(excluded) = shape.advise_unknown_keys() {
         mapping.insert(
             crate::simplified::ADVISE_UNKNOWN_KEYS.into(),
@@ -400,7 +404,7 @@ fn expression(atom: &PropertyAtom) -> Result<String, SimplifiedSchemaError> {
         }
         if shape.key_declarations.is_some() {
             lossy.get_or_insert(
-                "an inline object inside a type expression has `removed(…)` keys or `$advise-unknown-keys`, which \
+                "an inline object inside a type expression has removed keys or key advice metadata, which \
                  only the block form writes",
             );
         }

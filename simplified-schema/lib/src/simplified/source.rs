@@ -2281,10 +2281,11 @@ fn project_shape_source(
     Ok(())
 }
 
-/// Whether `key` of `shape`'s mapping is a `removed(…)` declaration or the
-/// `$advise-unknown-keys` opt-in rather than a typed member.
+/// Whether `key` is a removed-key declaration or advisory metadata.
 fn is_key_metadata(shape: &SchemaShape, key: &str) -> bool {
-    shape.removed().contains_key(key) || (key == super::ADVISE_UNKNOWN_KEYS && shape.advise_unknown_keys().is_some())
+    shape.removed().contains_key(key)
+        || (key == super::ADVISE_UNKNOWN_KEYS && shape.advise_unknown_keys().is_some())
+        || (key == super::KEY_ADVICE_SCOPE && shape.key_advice_scope().is_some())
 }
 
 /// Whether `key` of `shape`'s mapping is its `$extends` directive rather

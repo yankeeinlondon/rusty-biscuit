@@ -3355,7 +3355,7 @@ impl ImportEngine<'_> {
         for (key, member) in assembled.patterns {
             pattern_keys.push(PatternKeyDef { key, def: self.expand_member(member, current)? });
         }
-        Ok(SchemaShape { properties, pattern_keys, constraints, composition: None, composed_sites, key_declarations: KeyDeclarations::boxed(removed, advise_unknown_keys) })
+        Ok(SchemaShape { properties, pattern_keys, constraints, composition: None, composed_sites, key_declarations: KeyDeclarations::with_scope(removed, advise_unknown_keys, assembled.advice_scope) })
     }
 
     fn expand_member(&mut self, member: composition::Member, current: &Namespace) -> Result<PropertyDef, SchemaError> {
@@ -5734,6 +5734,11 @@ pub(super) fn merge_layer(baseline: &Value, document: Value) -> Result<Value, Sc
         }
     }
 
+    let scope_key = crate::validation::KEY_ADVICE_SCOPE_ANNOTATION;
+    if let Some(scope) = baseline_obj.get(scope_key) {
+        document_obj.entry(scope_key).or_insert_with(|| scope.clone());
+    }
+
     document_obj.insert("properties".into(), Value::Object(doc_props));
     if !doc_required.is_empty() {
         // Stable order: keep the existing document order, then append any
@@ -5824,6 +5829,7 @@ pub(super) fn validate_simple_object_root(schema: &Map<String, Value>) -> Result
         "$defs",
         crate::validation::REMOVED_KEYS_ANNOTATION,
         crate::validation::ADVISE_UNKNOWN_KEYS_ANNOTATION,
+        crate::validation::KEY_ADVICE_SCOPE_ANNOTATION,
     ];
 
     if let Some(ty) = schema.get("type") {

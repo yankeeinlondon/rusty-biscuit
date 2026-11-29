@@ -86,6 +86,28 @@ pub fn load_yaml_document(text: &str, path: &Path) -> Result<LoadedYaml, SchemaE
         load_error(path, message, span)
     })?;
     let positions = PositionMap::deferred(std::sync::Arc::from(body));
+    finish_yaml_document(text, path, value, positions, offset)
+}
+
+pub(super) fn admit_parsed_yaml(
+    text: &str, path: &Path, value: YamlValue, positions: PositionMap,
+) -> Result<LoadedYaml, SchemaError> {
+    let offset = if text.starts_with(BYTE_ORDER_MARK) { BYTE_ORDER_MARK.len_utf8() } else { 0 };
+    crate::numeric::admit_yaml_numbers(&text[offset..], &value)
+        .map_err(|error| {
+            let span = error.location().map(|at| {
+                let start = (at.index() + offset).min(text.len());
+                start..start
+            });
+            load_error(path, error.to_string(), span)
+        })?;
+    finish_yaml_document(text, path, value, positions, offset)
+}
+
+fn finish_yaml_document(
+    text: &str, path: &Path, value: YamlValue, positions: PositionMap, offset: usize,
+) -> Result<LoadedYaml, SchemaError> {
+    let body = &text[offset..];
     if let Some(pointer) = first_non_string_key(&value, &mut Vec::new()) {
         let span = marks::first_offender_start(body, &value, Offender::NonStringKey)
             .map(|start| start + offset..start + offset);
@@ -178,6 +200,7 @@ pub fn locating_problem(segments: &[String]) -> ValidationProblem {
         offending_properties: Vec::new(),
         file_reference: None,
         caller_file: None,
+        evidence: None,
         default: None,
     }
 }

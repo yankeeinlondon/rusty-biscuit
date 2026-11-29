@@ -193,16 +193,27 @@ enums holding a shape stay under clippy's variant-size limit), never in
 `resolve/composition.rs::Assembled::removed`, lowered to a `false` property
 plus the owner's `x-darkmatter-removed` annotation). `$advise-unknown-keys`
 is `KeyDeclarations::advise_unknown_keys`, lowered to
-`x-darkmatter-advise-unknown-keys`, never inherited. Prepared validation
+`x-darkmatter-advise-unknown-keys`, never inherited. `$key-advice-scope` is
+`KeyDeclarations::advice_scope`. It follows object composition and layers
+and restricts the ranked spelling against the authored selector and keys
+already present. `list-defaults` can supply missing selectors and
+companions from the authored owner of an inline list. Both open and closed advice use
+`validation::KeyAdviceScope`; the validated value still selects the
+applicable schema arms. Prepared validation
 rewrites a `false`-property violation into `RemovedKey` (path = owner,
 `offending_property` = key, `hint` = replacement) and hints `UnknownKey` in
 `validate::annotate_key_problems`; `validate::key_advice` produces
 `NearMissKey` advice, returned beside an accepted value
 (`ValidationSuccess::key_advice`) and never among a failure's problems. Every
-suggestion ranks with `validation::suggest` (`md clean` uses it too). Both
+suggestion ranks with `validation::suggest` (`md clean` uses it too). These
 annotations are skipped as key metadata by the projections in
 `simplified/source.rs`, and export writes them back; the inline expression
 writer refuses them as lossy.
+
+`ValidationEvidence::UnionScalarRejections` retains each `anyOf` arm's
+expected type, numeric minimum, or string pattern when these rules explain
+all the errors at that value. Keep the arm boundaries and operand values so
+consumers can distinguish equivalent verdicts from stronger rules.
 
 `ValidationFailure` is `#[non_exhaustive]`: `InvalidData { problems }`,
 `UnavailableCheck { problems }` (a check this build or an in-memory schema
@@ -263,3 +274,5 @@ Code maps in this skill: [defaults.md](defaults.md) (presence, `null`, default a
   `GlobReference`, the `file-reference-syntax` / `file-reference` split, and
   the frontmatter envelope helper this crate uses.
 - **rust-testing** — test tiers, `just` recipes, CI test-input rules.
+
+A host already holding the original YAML parse can use `LoadedYamlDocument::admit_parsed` for whole-document numeric and key admission, with a shared `PositionMap::deferred_projection` over its parsed mapping order.

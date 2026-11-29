@@ -84,6 +84,9 @@ Most callers need one type, `SimplifiedSchema`: build it from text or a file, va
 
 Darkmatter keeps its own policy (its baseline, how matched triggers layer into a document's schema, and which values are still pending) and calls in here, handing the library its reserved `darkmatter:` namespace.
 
+Schema authors can scope spelling suggestions to the keys a selected object
+variant accepts. See [Restrict spelling advice by selection](./docs/topics/language/objects-and-named-types.md#restrict-spelling-advice-by-selection-key-advice-scope).
+
 The crate also owns the schema kinds built on the language: the definitions of `kind: schema`, `kind: yaml-schema`, `kind: schema-trigger`, `kind: namespace-schema`, `kind: expression-schema`, and `kind: mutation-schema` documents (`schemas/`), schema-trigger discovery and matching, the schema roots they are found in, and the selection of a whole YAML document's schema by its `kind`. A namespace schema declares one global a host's expressions read (such as `loop`), with types private to its file. The two callable catalogs (`expression-schema` for expression functions, `mutation-schema` for signature-backed lifecycle actions) are admitted strictly for document structure and type syntax here — with private `types` that are never a `$schema` target or `Name@file` import — while Darkmatter runs the callable semantic checks (category presence, overload agreement, name collisions, and eager binding). Overload sequences support YAML anchors and aliases. A host that ships its schemas as a checked bundle (a host registration, for example) resolves them against that bundle alone, where files import each other only by `./` or `../` path. See [Schema documents](./docs/topics/language/schema-documents.md), [Callable catalogs](./docs/topics/language/schema-documents.md#callable-catalogs-kind-expression-schema-and-kind-mutation-schema), [Selecting a schema file](./docs/topics/selecting-schema-files.md#resolving-inside-a-bundle), and [Language core](./docs/topics/language-core.md).
 
 ## Install
@@ -142,7 +145,7 @@ assert_eq!(decode_leaf(&token), Some(Ok("{{ kept as data }}".to_string())));
 - [Authoring a schema](./docs/topics/language/index.md): what a schema looks like, its main forms, the language reference, and its limitations.
 - [Objects and named types](./docs/topics/language/objects-and-named-types.md): nested objects, reusable and imported named types, and object composition, which copies one object's properties into another with `...name` or `$extends`.
 - [Conversion](./docs/topics/conversion.md): which almost-right values soft validation converts.
-- [Diagnostics](./docs/topics/diagnostics.md): typed errors, where each points, and where a schema came from.
+- [Diagnostics](./docs/topics/diagnostics.md) covers typed errors, source locations, constraint evidence, and spelling hints for the authored object.
 - [Selecting a schema file](./docs/topics/selecting-schema-files.md): which file a schema reference names, what was probed, where a missing file would be created, and whether the file is a valid `$schema` target.
 - [Custom vocabulary](./docs/topics/custom-vocabulary.md): the `darkmatter-*` formats and `x-darkmatter-*` keywords in a lowered schema, and what other JSON Schema validators miss.
 - [Host capabilities](./docs/topics/host-capabilities.md): which checks need a file system, and when the library reads the running process.

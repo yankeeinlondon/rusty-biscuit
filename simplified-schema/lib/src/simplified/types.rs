@@ -60,12 +60,25 @@ pub struct KeyDeclarations {
     /// carry it from an operand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advise_unknown_keys: Option<Vec<String>>,
+    /// A placement rule shared by open and closed key advice. It follows
+    /// the fields through object composition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice_scope: Option<crate::validation::KeyAdviceScope>,
 }
 
 impl KeyDeclarations {
     /// `Some` boxed declarations, or `None` when there are none.
     pub fn boxed(removed: IndexMap<String, String>, advise_unknown_keys: Option<Vec<String>>) -> Option<Box<Self>> {
-        (!removed.is_empty() || advise_unknown_keys.is_some()).then(|| Box::new(Self { removed, advise_unknown_keys }))
+        Self::with_scope(removed, advise_unknown_keys, None)
+    }
+
+    pub(crate) fn with_scope(
+        removed: IndexMap<String, String>,
+        advise_unknown_keys: Option<Vec<String>>,
+        advice_scope: Option<crate::validation::KeyAdviceScope>,
+    ) -> Option<Box<Self>> {
+        (!removed.is_empty() || advise_unknown_keys.is_some() || advice_scope.is_some())
+            .then(|| Box::new(Self { removed, advise_unknown_keys, advice_scope }))
     }
 }
 
@@ -104,11 +117,8 @@ pub struct SchemaShape {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composition: Option<Box<ObjectComposition>>,
 
-    /// The object's key declarations: named properties declared
-    /// `removed(<replacement>)` and the `$advise-unknown-keys` opt-in. `None`
-    /// when it has neither, which is also omitted when serialized. Boxed so
-    /// an ordinary shape (and every atom holding one) stays small; read it
-    /// through [`Self::removed`] and [`Self::advise_unknown_keys`].
+    /// Removed keys and advisory metadata. Omitted when there are none and
+    /// boxed to keep ordinary shapes small.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_declarations: Option<Box<KeyDeclarations>>,
 
@@ -134,6 +144,11 @@ impl SchemaShape {
     /// not opt in.
     pub fn advise_unknown_keys(&self) -> Option<&[String]> {
         self.key_declarations.as_ref()?.advise_unknown_keys.as_deref()
+    }
+
+    /// The placement of rename candidates on this object.
+    pub fn key_advice_scope(&self) -> Option<&crate::validation::KeyAdviceScope> {
+        self.key_declarations.as_ref()?.advice_scope.as_ref()
     }
 }
 

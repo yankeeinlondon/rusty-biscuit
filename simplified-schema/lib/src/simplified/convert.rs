@@ -1578,6 +1578,12 @@ fn object_body_from_shape(
             Value::Object(shape.removed().iter().map(|(key, text)| (key.clone(), Value::String(text.clone()))).collect()),
         );
     }
+    if let Some(scope) = shape.key_advice_scope() {
+        obj.insert(
+            crate::validation::KEY_ADVICE_SCOPE_ANNOTATION.into(),
+            serde_json::to_value(scope).expect("key advice scope is JSON data"),
+        );
+    }
     if let Some(excluded) = shape.advise_unknown_keys() {
         obj.insert(
             crate::validation::ADVISE_UNKNOWN_KEYS_ANNOTATION.into(),
