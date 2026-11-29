@@ -1,5 +1,6 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
+assertion_line: 746
 expression: "portable(&plain, &root)"
 ---
 doc.md
@@ -7,4 +8,5 @@ doc.md
       prompt: ./metadata.md
       resolved to metadata.md
       did you mean: [ROOT]/work/metadata.yaml
-      hint: create metadata.md before a real run, or correct the reference
+      hint: create metadata.md before a real run, or correct the
+            `prompt:` reference

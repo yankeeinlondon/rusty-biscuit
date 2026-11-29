@@ -403,7 +403,10 @@ passes); a nested `as_markdown` child's stop is restored on the caller
 the last stages' warnings are checked by the CLI before writing. A new coded warning adds its
 code to `COMPOSE_DIAGNOSTIC_CODES`; a new recovery adds a registry entry
 naming the codes it governs. The reference check (`compose.rs::check_references`, shared by the
-direct and lifecycle routes) lets a `missing-*` allowance recover an issue
+direct and lifecycle routes, and like the combined report's entry points taking
+`compose/initialized.rs::Initialized`, the one post-`initialize` request: `after_initialize`
+installs the stack's `set` values as data once, at the start of the lifecycle host's
+preparation; `initialized_state_guard.rs` keeps the host off its bootstrap request) lets a `missing-*` allowance recover an issue
 only when `ReferenceIssue::is_missing_target` (failure class `NoMatch`) holds;
 an invalid, unreadable, or malformed link, image, or inclusion target always
 refuses, whatever the kind's allowance. In the library, every walk that
@@ -421,12 +424,29 @@ written directive does. The CLI reference check does not read
 `ignore_invalid`: an absent or invalid inclusion target still needs its
 `--allow` or refuses there.
 
-For accepted recoveries, `ReferenceValidationReport::reconcile_recovered_inclusions`
-consumes a graph occurrence for each corresponding compose warning. The key
-uses the typed missing target, authored opener, and enclosing inclusion
-sites. A child gets the enclosing edge after cache reuse. Early policy
-failures apply the same reconciliation to their carried warning batch, and
-stderr delivers the accepted reference report at a later stop.
+A finding carries a non-serialized identity (`findings/identity.rs`:
+`FindingKey` = occurrence (document, `Slot` (`Authored`/`Inserted` offset,
+`Section(SectionKey)` for an unplaced `prologue`/`epilogue`, `Line`,
+`Unplaced`), enclosing inclusion slots, ordinal) plus a typed `Cause`), set
+where the traversal meets the construct: the graph's `ReferenceTrailStep`
+(`authored_offset`, `section`) for a reference issue
+(`reference_issue_diagnostics`), composition's `RecoveredInclusion` (site,
+`section`, enclosing steps) for a recovered inclusion's warning
+(`warning_diagnostics`). Batch projections number the ordinal
+(`number_occurrences`), so the k-th occurrence of one key from the check
+pairs with the k-th from composition. `Diagnostic::identity` is not part of
+equality; `FindingSink::push` merges by key when both sides carry one
+(fill-don't-replace: a missing hint, location, notes, or details is filled,
+never replaced), else by rendered equality. Every `dm.reference.*` record a projection
+returns carries an identity (`error_diagnostics` and
+`Diagnostic::identified_by_reference` give a located one
+`FindingKey::of_reference`; `inclusion_target_sites.rs` guards it). Every `md` report route goes through a sink:
+`ReportSink` holds one (`number_rendered` keys unidentified rows per batch),
+the success and failure routes drop a warning the reference report holds with
+`compose.rs::drop_held_by_references`, and the combined report pushes with
+`push_all`. Never add a matcher beside the sink; give the producer's record
+its identity instead. Tests: `lib/tests/l1/findings.rs` (sink),
+`inclusion_target_sites.rs`, `cli/tests/l1/finding_identity_matrix.rs`.
 
 Every other command leaf goes through `cli/src/output/command.rs::CommandRun`:
 `CommandRun::begin` (target, `--width`, default width, `DataShape`), build a

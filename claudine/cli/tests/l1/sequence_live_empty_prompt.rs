@@ -11,7 +11,7 @@ const BODY: &str = "Review the patch.\n";
 const BLOCK: &str = "::block when=\"review\"\nReview the patch.\n::end-block\n";
 const CONDITION: &str = "its condition was false: `review`";
 const BLOCK_HINT: &str = "add body content outside the conditional blocks";
-const BODY_HINT: &str = "add the prompt text after the frontmatter";
+const BODY_HINT: &str = "add text after the frontmatter of the prompt file";
 const RENDERED_HINT: &str = "add text to the body, `prologue:`, or `epilogue:`";
 const CHILD: &str = "prompt.md";
 const ENABLED_BLOCK: &str = "::block when=\"true\"\n{{ blank }}\n::end-block\n";

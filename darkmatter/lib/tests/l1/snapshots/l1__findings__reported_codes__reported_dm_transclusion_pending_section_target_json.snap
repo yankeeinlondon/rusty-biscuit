@@ -1,5 +1,6 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
+assertion_line: 752
 expression: "portable(&json, &root)"
 ---
 {
@@ -21,7 +22,7 @@ expression: "portable(&json, &root)"
         "end": 36
       },
       "iteration_path": [],
-      "hint": "Supply a static file reference in the section so preflight can check its contents."
+      "hint": "write a static file reference in `prologue:` so pre-flight can check its contents"
     }
   ],
   "counts": {

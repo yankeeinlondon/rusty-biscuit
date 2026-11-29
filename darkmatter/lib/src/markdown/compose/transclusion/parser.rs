@@ -161,27 +161,40 @@ pub fn parse_frontmatter_refs(
     frontmatter: &FrontmatterMap,
     ctx: SourceContext,
 ) -> Result<FrontmatterRefs, TransclusionError> {
-    let prologue = parse_reference_field(frontmatter.get("prologue"), "prologue", &ctx)?;
-    let epilogue = parse_reference_field(frontmatter.get("epilogue"), "epilogue", &ctx)?;
+    let prologue = parse_reference_field(frontmatter.get("prologue"), "prologue", &ctx, None)?;
+    let epilogue = parse_reference_field(frontmatter.get("epilogue"), "epilogue", &ctx, None)?;
 
     Ok(FrontmatterRefs { prologue, epilogue })
 }
 
-/// Reads section slots at the point when the document composes. A declared
-/// rewrite can add, remove, or replace the entire field, so its cached
-/// value gives no targets or shape verdict.
+/// Reads `document`'s section slots at the point when it composes.
+/// `document` is the prepared copy: its frontmatter is the effective one and
+/// names who supplied each key it did not author, so a shape refusal of a
+/// supplied value names the supplier and no line of the document. A
+/// declared rewrite can add, remove, or replace the entire field, so its
+/// cached value gives no targets or shape verdict.
 pub(crate) fn parse_frontmatter_refs_observing(
-    frontmatter: &FrontmatterMap,
+    document: &crate::markdown::Markdown,
     ctx: SourceContext,
     source: &ComposeSource,
     session: Option<&PassiveSession>,
 ) -> Result<FrontmatterRefs, TransclusionError> {
-    let (ComposeSource::File(path), Some(session)) = (source, session) else {
-        return parse_frontmatter_refs(frontmatter, ctx);
+    let frontmatter = document.frontmatter().as_map();
+    // A generated body's frontmatter was written in a file
+    // (`Markdown::with_frontmatter_authored_in`): a section's key line is
+    // that file's, as its target failures are.
+    let ctx = match document.frontmatter_origin() {
+        Some(origin) if document.loaded_source_context_for_errors().is_none() => {
+            let absolute = biscuit_file::canonicalize_simplified(&origin.file).unwrap_or_else(|_| origin.file.clone());
+            SourceContext::new(absolute, origin.file.clone(), origin.text.clone())
+        }
+        _ => ctx,
     };
-    let read = |key: &str| {
+    let read = |key: &'static str| {
         let value = frontmatter.get(key);
-        if let Some(reason) = session.rewritten_field(path, key) {
+        if let (ComposeSource::File(path), Some(session)) = (source, session)
+            && let Some(reason) = session.rewritten_field(path, key)
+        {
             session.record(Deferral {
                 construct: DeferredConstruct::Transclusion,
                 reason,
@@ -191,22 +204,28 @@ pub(crate) fn parse_frontmatter_refs_observing(
             });
             return Ok(Vec::new());
         }
-        parse_reference_field(value, key, &ctx)
+        parse_reference_field(value, key, &ctx, super::section_site::section_supplier(document, key))
     };
     Ok(FrontmatterRefs { prologue: read("prologue")?, epilogue: read("epilogue")? })
 }
 
+/// `field_name`'s entries, or its [`TransclusionError::SectionShape`]
+/// refusal: at the key's line in `ctx` when the document wrote it, naming
+/// `supplier` and no line when a supplier did.
 fn parse_reference_field(
     value: Option<&Value>,
-    field_name: &str,
+    field_name: &'static str,
     ctx: &SourceContext,
+    supplier: Option<&crate::markdown::compose::Supplier>,
 ) -> Result<Vec<String>, TransclusionError> {
-    let invalid = || TransclusionError::ParseDirective {
+    let invalid = || TransclusionError::SectionShape {
+        key: field_name,
         ctx: Box::new(ctx.clone()),
-        line: crate::markdown::compose::shell_expansion::types::frontmatter_key_line(ctx, field_name).unwrap_or(0),
-        message: format!("Frontmatter '{field_name}' must be a string or array of strings"),
-        caret_col: None,
-        authored: None,
+        line: match supplier {
+            Some(_) => 0,
+            None => crate::markdown::compose::shell_expansion::types::frontmatter_key_line(ctx, field_name).unwrap_or(0),
+        },
+        supplier: supplier.cloned(),
     };
     match value {
         None => Ok(Vec::new()),

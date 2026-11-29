@@ -63,7 +63,7 @@ program never has to parse the prose:
   "reference": "./_frontmatter.md",
   "failure": "no-match",
   "resolved": "/work/renderers/_frontmatter.md",
-  "hint": "create renderers/_frontmatter.md before a real run, or correct the reference",
+  "hint": "create renderers/_frontmatter.md before a real run, or correct the `prompt:` reference",
   "trail": [{ "kind": "host", "host": "task", "label": "metadata", "property": "sequence[1].prompt" }]
 }
 ```

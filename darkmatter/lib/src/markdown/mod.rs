@@ -109,6 +109,10 @@ pub struct Markdown {
     context_identity: Option<std::path::PathBuf>,
     /// See [`Self::with_frontmatter_authored_in`].
     frontmatter_origin: Option<std::sync::Arc<AuthoredFrontmatter>>,
+    /// Who supplied each top-level key the document did not author, recorded
+    /// when composition prepares this copy's frontmatter. Read only through
+    /// the section accessor (`compose::transclusion::section_site`).
+    value_winners: Option<std::sync::Arc<compose::value_origin::ValueWinners>>,
 }
 
 /// The file text a generated document's frontmatter was read from.
@@ -148,6 +152,7 @@ impl Markdown {
             loaded: None,
             context_identity: None,
             frontmatter_origin: None,
+            value_winners: None,
         }
     }
 
@@ -160,6 +165,7 @@ impl Markdown {
             loaded: None,
             context_identity: None,
             frontmatter_origin: None,
+            value_winners: None,
         }
     }
 
@@ -316,6 +322,19 @@ impl Markdown {
     /// See [`Self::with_frontmatter_authored_in`].
     pub(crate) fn frontmatter_origin(&self) -> Option<&AuthoredFrontmatter> {
         self.frontmatter_origin.as_deref()
+    }
+
+    /// Who supplied top-level `key`'s current value; `None` when the
+    /// document wrote it.
+    pub(crate) fn value_supplier(&self, key: &str) -> Option<&compose::Supplier> {
+        self.value_winners.as_deref().and_then(|winners| winners.supplier_of(key))
+    }
+
+    /// Records `supplier` as the winner of top-level `key`.
+    pub(crate) fn record_value_supplier(&mut self, key: &str, supplier: compose::Supplier) {
+        let mut winners = self.value_winners.as_deref().cloned().unwrap_or_default();
+        winners.supplied(key, supplier);
+        self.value_winners = (!winners.is_empty()).then(|| std::sync::Arc::new(winners));
     }
 
     /// The absolute path of a context this document builds without a file.

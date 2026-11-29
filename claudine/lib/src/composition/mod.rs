@@ -85,7 +85,7 @@ pub use error::{
     LifecycleEvaluationReason, LoopExpressionCause, MarkdownLoadCause, MissingProperty,
     SequenceExpressionCause,
     SequenceLoadCause, SequenceMissingPropertiesEntry, SequenceMissingSubject, SequenceShellCause, SequenceSite, SettingOrigin, SourceParseStage,
-    ShellApprovalFailure, TextFormat,
+    ShellApprovalFailure, TextFormat, prompt_body,
 };
 pub use file_detail::{FileDetail, extract_markdown_detail, extract_yaml_sequence_detail};
 pub use frontmatter_excerpt::FrontmatterExcerpt;
@@ -155,7 +155,7 @@ pub use resolve::{
 };
 pub use runtime_state::{
     LayeredOverrides, OUTPUTS_KEY, RuntimeMutationError, RuntimeSnapshot, RuntimeState,
-    layered_set_overrides, trim_transport_newline,
+    layered_set_overrides, task_with_supplier, trim_transport_newline,
 };
 pub use schema::{
     InteractiveSchemaOptions, TriggerFindings, TriggerWarning, authored_launch_controls, authored_launch_hint_refusal,

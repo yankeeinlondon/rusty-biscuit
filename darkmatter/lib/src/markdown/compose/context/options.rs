@@ -279,6 +279,11 @@ pub struct ComposeOptions {
     /// is data.
     pub(crate) data_overrides: Option<serde_json::Value>,
 
+    /// Who supplied each override key, when the caller names it
+    /// ([`with_value_suppliers`](Self::with_value_suppliers)). Diagnostic
+    /// only: it changes no composed value, so no cache key holds it.
+    pub(crate) value_suppliers: std::collections::HashMap<String, super::super::value_origin::Supplier>,
+
     /// Origin of the values this document receives from the document that
     /// transcludes it. Never propagated to grandchildren.
     pub(crate) inherited_origin: InheritedOrigin,
@@ -1111,6 +1116,7 @@ impl ComposeOptions {
             external_state: None,
             set_overrides: None,
             data_overrides: None,
+            value_suppliers: std::collections::HashMap::new(),
             inherited_origin: InheritedOrigin::default(),
             setters: crate::markdown::compose::setters::SetterPlan::default(),
             setter_bindings: crate::markdown::compose::setters::SetterBindings::default(),
@@ -1509,6 +1515,21 @@ impl ComposeOptions {
         }
         self.set_overrides = Some(serde_json::Value::Object(authored));
         self.data_overrides = Some(serde_json::Value::Object(data));
+        self
+    }
+
+    /// Names who supplied each top-level override key, so a finding about the
+    /// key's value names that supplier instead of the document's displaced
+    /// value. A key with no entry gets the default for its layer
+    /// (``a command-line override (`--set`)`` for an authored override, a
+    /// caller's data for a data override). A named key that no override
+    /// sets names nothing.
+    #[must_use]
+    pub fn with_value_suppliers(
+        mut self,
+        suppliers: impl IntoIterator<Item = (String, super::super::value_origin::Supplier)>,
+    ) -> Self {
+        self.value_suppliers.extend(suppliers);
         self
     }
 
@@ -3568,6 +3589,7 @@ impl ComposeOptions {
             external_state,
             set_overrides,
             data_overrides,
+            value_suppliers: _,
             inherited_origin,
             setters,
             setter_bindings: _,

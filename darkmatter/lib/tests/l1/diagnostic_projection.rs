@@ -84,6 +84,7 @@ fn a_record_with_no_reference_details_omits_those_fields() {
         hint: None,
         notes: Vec::new(),
         trail: darkmatter::findings::Trail::default(),
+        identity: Default::default(),
     };
 
     assert_eq!(
@@ -125,8 +126,8 @@ mod trail_projections {
 
     fn two_steps() -> Vec<ReferenceTrailStep> {
         vec![
-            ReferenceTrailStep { file: ComposeSource::File("/w/root.md".into()), line: Some(3), authored_offset: None },
-            ReferenceTrailStep { file: ComposeSource::File("/w/child.md".into()), line: None, authored_offset: None },
+            ReferenceTrailStep { file: ComposeSource::File("/w/root.md".into()), line: Some(3), authored_offset: None, section: None },
+            ReferenceTrailStep { file: ComposeSource::File("/w/child.md".into()), line: None, authored_offset: None, section: None },
         ]
     }
 

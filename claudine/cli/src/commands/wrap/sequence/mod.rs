@@ -204,7 +204,7 @@ pub(crate) fn approval_compose_request(
             with_source_context.file_resolution_context().clone(),
         )
         .caller_input_records;
-        opts = composition::LayeredOverrides::data(Some(&with))
+        opts = composition::LayeredOverrides::task_with(&reference.with)
             .apply_to(opts)
             .with_caller_input_records(records);
     }

@@ -630,7 +630,16 @@ seam `CLAUDINE_TEST_SOURCE_OPENS`, `composition/source_open_log.rs`),
 `not checked` row and marks the construct in the human preview
 (`[not evaluated in a dry run]`); `ComposedBodyEmpty` becomes
 `dm.compose.empty_body`. Chained composition uses `EmptyBodyCause::phrase`
-and `hint`. Inline preparation carries `InlinePromptInput`, so the live
+and `hint(composition::prompt_body())`. Error remedies have one source,
+`CompositionError::remedy()`:
+- the sequence hint;
+- `InlinePromptDirectiveFailed::remedy`, which the translator fills from
+  Darkmatter's `remedy()`;
+- `RemovedGrammar`;
+- the hint of a wrapped Darkmatter failure.
+
+That one source feeds the block, including the catch-all, and every dry-run
+row. Reference findings name `ExecutableField::construct()`. Inline preparation carries `InlinePromptInput`, so the live
 block, step failure, and passive check name the winning input and label
 excluded block lines relative to the extracted prompt. A generic empty
 result asks for prompt text in the winning inline value. The passive check
@@ -740,10 +749,18 @@ target or `::shell` built from a shell probe, lazy `current`, pending
 `warning_rows` (the run never composes). Tests:
 `cli/tests/l1/dry_run_discovery_shapes.rs`. A standalone
 document's own `initialize` `set` writes do not reach its composition, so
-compose/inline-compose declare none, but a frontmatter verb whose target
+compose/inline-compose declare none, while in a sequence `Check::session()`
+(`after_root_initialize`) declares every key the root's `set` assigns
+`defer_written` for every pass, the pre-flight inclusion walk included. What
+the root's `initialize` writes is derived once, in
+`document_check/initialized.rs::RootInitialize` (`pending` in a dry run,
+`ran()` for a real run's preflight report, which reads the written values as
+its own); `cli/tests/l1/document_check_initialize_guard.rs` keeps every other
+check file from reading the stack, and `initialize_state_matrix.rs` pairs each
+dry route with its real run. A frontmatter verb whose target
 is the root itself (`composition::initializer_writes::writes_to_document`
 over `created_files`, a templated target counting when its `pattern`
-matches) is `Check::root_rewrites`: its `CreatedFile::properties` become
+matches) is `Check::root_initialize`'s rewrites: its `CreatedFile::properties` become
 `PromptTask::written` for compose/inline-compose and join the `written`
 set templated destinations resolve against; unknown keys
 (`merge_frontmatter` of a value) make `rewrites_unknown_keys` leave inputs
@@ -927,8 +944,9 @@ only), so the text beside a missing inclusion is still previewed, and the
 retry's own other failure is a finding too. Both success branches project
 the preparation through the one `preview.rs::warning_rows` (deferrals,
 warnings, prompt), so a tolerated child's warning survives the retry; the
-retry's warning for the inclusion it left out is paired with the walk's
-refusal by Darkmatter's `reconcile_recovered_inclusions`. An inline prompt's
+retry's warning for the inclusion it left out carries the same finding
+identity as the walk's row for that occurrence (`WalkedReferences::holds`),
+so it is not a second row. An inline prompt's
 unplaced opener uses the known file and target. The reference walk and
 tolerated inclusion warnings each publish one row per occurrence. Tests:
 `cli/tests/l1/dry_run_missing_inputs.rs`, `dry_run_recovered_warnings.rs`. Inclusion references never
@@ -952,9 +970,7 @@ one) from being a second row (a `::toc-linking` chain no alternative of which
 resolves, whose approval-discovery error carries no reference details, is
 matched typed through `CompositionError::toc_linking_failure` and
 `TocLinkingError::unresolved_targets`: its first alternative, file, and line;
-an inline prompt's `InlinePromptDirectiveFailed` keeps that cause in `cause`),
-as `refused_by_walk` does for a tolerated-child
-warning at a reference the walk refused. A preview error naming no file is
+an inline prompt's `InlinePromptDirectiveFailed` keeps that cause in `cause`). A preview error naming no file is
 given the prompt's (`push_error_in`), so Darkmatter's `FindingSink` holds it
 once beside the input check's located copy (a file-only finding equal to one
 located in that file is that finding). A directive or `prologue`/`epilogue`

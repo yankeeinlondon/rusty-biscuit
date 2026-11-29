@@ -56,7 +56,7 @@ fn a_missing_file_reference_record_names_the_resolved_path_and_the_fix() {
     assert_eq!(record["construct"], "::file", "{record:#}");
     assert_eq!(record["reference"], "./missing.md", "{record:#}");
     assert_eq!(record["failure"], "no-match", "{record:#}");
-    assert_eq!(record["hint"], "create missing.md, or correct the reference", "{record:#}");
+    assert_eq!(record["hint"], "create missing.md, or correct the `::file` reference", "{record:#}");
     assert!(forward(record["resolved"].as_str().unwrap()).ends_with("/cwd/notes/missing.md"), "{record:#}");
     assert!(forward(record["base"].as_str().unwrap()).ends_with("/cwd/notes"), "{record:#}");
     assert_eq!((record["source"]["line"].as_u64(), record["source"]["column"].as_u64()), (Some(5), Some(1)));
@@ -86,7 +86,7 @@ fn an_included_missing_link_publishes_its_inclusion_trail_on_compose_only() {
     assert_eq!(frame["kind"], "included", "{record:#}");
     assert_eq!(frame["file"], step["file"], "{record:#}");
     assert_eq!(frame["line"], 3, "{record:#}");
-    assert_eq!(record["hint"], "create child-gone.md, or correct the reference", "{record:#}");
+    assert_eq!(record["hint"], "create child-gone.md, or correct the hyperlink reference", "{record:#}");
 
     let output = fixture
         .command_builder()
@@ -130,14 +130,14 @@ fn a_missing_target_the_reference_check_cannot_see_fails_with_its_fix() {
     assert_eq!(plain.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("TransclusionError: file not found in ::file"), "{stderr}");
     assert!(stderr.contains("Resolved:"), "{stderr}");
-    assert!(stderr.contains("Create nope.md, or correct the reference."), "{stderr}");
+    assert!(stderr.contains("Create nope.md, or correct the `::file` reference."), "{stderr}");
     assert!(!stderr.contains("permissions"), "{stderr}");
 
     let json = run(&["--output", "json"]);
     let record = error_record(&String::from_utf8_lossy(&json.stdout));
     assert_eq!(record["code"], "dm.reference.missing_transclusion", "{record:#}");
     assert_eq!(record["message"], "file not found in `::file`", "{record:#}");
-    assert_eq!(record["hint"], "create nope.md, or correct the reference", "{record:#}");
+    assert_eq!(record["hint"], "create nope.md, or correct the `::file` reference", "{record:#}");
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn an_unparseable_target_keeps_its_parse_failure() {
     let record = error_record(&stdout);
     assert_eq!(record["code"], "dm.frontmatter.yaml_parse", "{record:#}");
     assert!(forward(record["source"]["file"].as_str().unwrap()).ends_with("/cwd/bad.md"), "{record:#}");
-    assert!(record.get("hint").is_none(), "{record:#}");
+    assert_eq!(record["hint"], "check the YAML between the leading `---` markers for syntax errors", "{record:#}");
 }
 
 /// A target that exists but cannot be read keeps the read failure's own
@@ -179,11 +179,11 @@ fn an_unreadable_target_keeps_its_read_failure_and_hint() {
 
     assert_eq!(status, Some(1), "{stderr}");
     assert!(stderr.contains("TransclusionError: I/O failure"), "{stderr}");
-    assert!(stderr.contains("Check file existence and permissions."), "{stderr}");
+    assert!(stderr.contains("Check that the `::file` target exists and can be read."), "{stderr}");
     assert!(!stderr.contains("correct the reference"), "{stderr}");
     let record = error_record(&stdout);
     assert_eq!(record["code"], "dm.input.read_failure", "{record:#}");
-    assert!(record.get("hint").is_none(), "{record:#}");
+    assert_eq!(record["hint"], "check that the `::file` target exists and can be read", "{record:#}");
     assert_eq!((record["source"]["line"].as_u64(), record["source"]["column"].as_u64()), (Some(3), Some(1)));
 }
 
@@ -201,7 +201,7 @@ fn a_target_built_from_a_supplied_value_is_reported_at_its_authored_directive() 
     assert_eq!(record["code"], "dm.reference.missing_transclusion", "{record:#}");
     assert_eq!(record["reference"], "./absent.md", "{record:#}");
     assert!(forward(record["resolved"].as_str().unwrap()).ends_with("/cwd/absent.md"), "{record:#}");
-    assert_eq!(record["hint"], "create absent.md, or correct the reference", "{record:#}");
+    assert_eq!(record["hint"], "create absent.md, or correct the `::file` reference", "{record:#}");
     assert_eq!((record["source"]["line"].as_u64(), record["source"]["column"].as_u64()), (Some(5), Some(1)));
     assert_eq!(record["source"]["inserted"], false, "{record:#}");
 }

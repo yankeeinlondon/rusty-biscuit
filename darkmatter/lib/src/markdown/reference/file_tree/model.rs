@@ -379,6 +379,7 @@ fn build_node_model(
                 file: node.source.clone(),
                 line: insertion.and_then(|ins| ins.authored_directive_line),
                 authored_offset: None,
+                section: None,
             });
             children.push(build_node_model(
                 child_graph_node,

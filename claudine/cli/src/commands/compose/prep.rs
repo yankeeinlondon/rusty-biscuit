@@ -1706,6 +1706,7 @@ fn execute_loop_or_single(
         defer_schema_verdict: schema_stage
             == claudine::composition::SchemaStage::DeferToStabilizedReread,
         data_override_keys: caller_data_keys(step_scope),
+        value_suppliers: step_scope.map(|scope| scope.caller_overrides.suppliers().clone()).unwrap_or_default(),
         proxy_overlay: proxy_overlay.clone(),
         // Each iteration supplies its own (`run_loop_with_overrides` below).
         loop_values: None,

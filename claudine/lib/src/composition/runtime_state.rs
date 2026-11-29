@@ -12,12 +12,12 @@
 //! projection that answers them; [`RuntimeState::snapshot`] is for readers of
 //! the whole state, because it copies the whole output history.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use darkmatter::effects::{EffectEngine, EffectError};
 use darkmatter::markdown::FrontmatterMap;
-use darkmatter::markdown::compose::{ComposeOptions, OverrideLayer, OverrideOrigin};
+use darkmatter::markdown::compose::{ComposeOptions, OverrideLayer, OverrideOrigin, Supplier};
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
@@ -395,11 +395,35 @@ pub fn trim_transport_newline(text: &str) -> &str {
 ///
 /// [`apply_to`](Self::apply_to) is the only place Claudine hands overrides to
 /// Darkmatter compose options.
+///
+/// Each key also carries who supplied it ([`Supplier`]), named where the
+/// layer is built (a task's `with:`, a lifecycle `set`, a `proxy.with:`) or
+/// defaulted by origin, so Darkmatter's findings about the value name that
+/// supplier and never the document's displaced value.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LayeredOverrides {
     values: Map<String, Value>,
     data_keys: BTreeSet<String>,
+    suppliers: BTreeMap<String, Supplier>,
     sequence_value: Option<Value>,
+}
+
+/// The supplier of a run's authored override key, a command-line setter.
+fn setter_supplier(key: &str, value: &Value) -> Supplier {
+    match value {
+        Value::String(text) => Supplier::new(format!("the command-line setter `{key}={text}`")),
+        _ => Supplier::new(format!("a command-line setter of `{key}`")),
+    }
+}
+
+/// The supplier of a data key no layer named.
+fn data_supplier() -> Supplier {
+    Supplier::new("a value the run supplied (a task's `with:`, a lifecycle `set`, or a `proxy.with:`)")
+}
+
+/// The supplier of a key a task's `with:` supplied.
+pub fn task_with_supplier(key: &str) -> Supplier {
+    Supplier::new(format!("the task's `with.{key}`"))
 }
 
 impl LayeredOverrides {
@@ -431,8 +455,22 @@ impl LayeredOverrides {
         let mut overrides = Self::new();
         for (key, value) in overlay {
             if !value.is_null() {
-                overrides.insert(OverrideOrigin::Data, key.clone(), value.clone());
+                overrides.insert_supplied(
+                    OverrideOrigin::Data,
+                    key.clone(),
+                    value.clone(),
+                    Supplier::new(format!("the `proxy` action's `with.{key}`")),
+                );
             }
+        }
+        overrides
+    }
+
+    /// Every key of `with` as data a task's `with:` supplied.
+    pub fn task_with(with: &Map<String, Value>) -> Self {
+        let mut overrides = Self::new();
+        for (key, value) in with {
+            overrides.insert_supplied(OverrideOrigin::Data, key.clone(), value.clone(), task_with_supplier(key));
         }
         overrides
     }
@@ -449,7 +487,7 @@ impl LayeredOverrides {
             .filter(|key| values.contains_key(*key))
             .cloned()
             .collect();
-        Self { values, data_keys, sequence_value: None }
+        Self { values, data_keys, suppliers: BTreeMap::new(), sequence_value: None }
     }
 
     /// Layer every key of `layer` on top: each replaces any earlier value and
@@ -467,16 +505,43 @@ impl LayeredOverrides {
         if other.sequence_value.is_some() { self.sequence_value = other.sequence_value.clone(); }
         for (key, value) in &other.values {
             self.insert(other.origin_of(key), key.clone(), value.clone());
+            if let Some(supplier) = other.suppliers.get(key) {
+                self.suppliers.insert(key.clone(), supplier.clone());
+            }
         }
     }
 
-    /// Set one key with `origin`, replacing any earlier value.
+    /// Set one key with `origin`, replacing any earlier value and its named
+    /// supplier.
     pub fn insert(&mut self, origin: OverrideOrigin, key: String, value: Value) {
         match origin {
             OverrideOrigin::Authored => self.data_keys.remove(&key),
             OverrideOrigin::Data => self.data_keys.insert(key.clone()),
         };
+        self.suppliers.remove(&key);
         self.values.insert(key, value);
+    }
+
+    /// [`insert`](Self::insert), naming who supplied the value.
+    pub fn insert_supplied(&mut self, origin: OverrideOrigin, key: String, value: Value, supplier: Supplier) {
+        self.insert(origin, key.clone(), value);
+        self.suppliers.insert(key, supplier);
+    }
+
+    /// The suppliers named for keys of these overrides.
+    pub fn suppliers(&self) -> &BTreeMap<String, Supplier> {
+        &self.suppliers
+    }
+
+    /// These overrides with `suppliers` naming the keys they still hold.
+    #[must_use]
+    pub fn with_suppliers(mut self, suppliers: &BTreeMap<String, Supplier>) -> Self {
+        for (key, supplier) in suppliers {
+            if self.values.contains_key(key) {
+                self.suppliers.insert(key.clone(), supplier.clone());
+            }
+        }
+        self
     }
 
     /// Initialize standalone sequence data when no lexical root was supplied.
@@ -526,16 +591,25 @@ impl LayeredOverrides {
     pub fn apply_to(&self, options: ComposeOptions) -> ComposeOptions {
         let mut authored = Map::new();
         let mut data = Map::new();
+        let mut suppliers = Vec::with_capacity(self.values.len());
         for (key, value) in &self.values {
-            match self.origin_of(key) {
+            let origin = self.origin_of(key);
+            let supplier = self.suppliers.get(key).cloned().unwrap_or_else(|| match origin {
+                OverrideOrigin::Authored => setter_supplier(key, value),
+                OverrideOrigin::Data => data_supplier(),
+            });
+            suppliers.push((key.clone(), supplier));
+            match origin {
                 OverrideOrigin::Authored => authored.insert(key.clone(), value.clone()),
                 OverrideOrigin::Data => data.insert(key.clone(), value.clone()),
             };
         }
-        options.with_override_layers([
-            OverrideLayer::authored(Value::Object(authored)),
-            OverrideLayer::data(Value::Object(data)),
-        ])
+        options
+            .with_override_layers([
+                OverrideLayer::authored(Value::Object(authored)),
+                OverrideLayer::data(Value::Object(data)),
+            ])
+            .with_value_suppliers(suppliers)
     }
 }
 
@@ -551,7 +625,7 @@ pub fn layered_set_overrides(
     let mut merged = base;
     if let Some(runtime) = runtime {
         for (key, value) in &runtime.mutations {
-            merged.insert(OverrideOrigin::Data, key.clone(), value.clone());
+            merged.insert_supplied(OverrideOrigin::Data, key.clone(), value.clone(), Supplier::new("a lifecycle `set` earlier in the run"));
         }
     }
     let mut seq = reserved_overlay.and_then(|overlay| overlay.get("seq")).cloned()

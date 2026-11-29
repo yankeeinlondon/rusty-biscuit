@@ -35,7 +35,7 @@ mod empty_prompt;
 mod lifecycle_authoring;
 mod lifecycle_preflight;
 mod site;
-pub use empty_prompt::InlinePromptInput;
+pub use empty_prompt::{InlinePromptInput, prompt_body};
 pub use site::{SequenceSite, SettingOrigin};
 #[allow(missing_docs)]
 mod render;
@@ -294,6 +294,10 @@ pub enum CompositionError {
         property: String,
         /// Darkmatter's reason, without the generated body's position.
         message: String,
+        /// The failure's own next step (Darkmatter's remedy for the
+        /// directive that failed), which the block's hint and the dry run's
+        /// row both show.
+        remedy: String,
         /// A failing block command's shell failure, at `property`.
         #[source]
         command: Option<Box<ShellExpansionError>>,

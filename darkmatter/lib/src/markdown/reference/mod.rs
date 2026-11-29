@@ -136,6 +136,22 @@ fn map_reference_parse_error(err: crate::markdown::compose::TransclusionError) -
             caret_col,
             authored,
         },
+        // The local query keeps one parse family; the section's own wording
+        // stays its message.
+        crate::markdown::compose::TransclusionError::SectionShape { key, ctx, line, supplier } => {
+            let message = match supplier {
+                Some(supplier) => format!("Frontmatter '{key}' must be a string or array of strings (the value came from {})", supplier.noun()),
+                None => format!("Frontmatter '{key}' must be a string or array of strings"),
+            };
+            ReferenceError::ParseDirective {
+                directive_text: directive_text_at_line(&ctx.content, line),
+                ctx,
+                line,
+                message,
+                caret_col: None,
+                authored: None,
+            }
+        }
         other => {
             // This is a fallback for errors that aren't ParseDirective but
             // occurred during parsing.
@@ -287,7 +303,7 @@ impl Markdown {
                                 origin().as_ref(),
                                 &directive.span,
                             );
-                            at_inclusion(error, InclusionSite::of_directive(&admitted, &site))
+                            at_inclusion(error, InclusionSite::of_directive(&admitted, &site).map(|site| site.written_by(directive.kind)))
                         })?
                         .map(|path| path.to_string_lossy().to_string())
                 }
@@ -368,7 +384,7 @@ impl Markdown {
         // Frontmatter prologue/epilogue: an omitted field or `[]` lists
         // nothing, any other non-string shape is an error.
         let fm_refs = crate::markdown::compose::transclusion::parse_frontmatter_refs_observing(
-            admitted.frontmatter().as_map(),
+            &admitted,
             admitted.frontmatter_error_context(),
             &source,
             options.passive_session(),
@@ -379,7 +395,7 @@ impl Markdown {
             } else {
                 resolve_transclusion_target(prologue, &source, options)
                     .map_err(|error| {
-                        at_inclusion(error, InclusionSite::of_frontmatter_value(&admitted, "prologue", index, prologue))
+                        at_inclusion(error, InclusionSite::of_section_value(&admitted, "prologue", index, prologue))
                     })?
                     .map(|path| path.to_string_lossy().to_string())
             };
@@ -405,7 +421,7 @@ impl Markdown {
             } else {
                 resolve_transclusion_target(epilogue, &source, options)
                     .map_err(|error| {
-                        at_inclusion(error, InclusionSite::of_frontmatter_value(&admitted, "epilogue", index, epilogue))
+                        at_inclusion(error, InclusionSite::of_section_value(&admitted, "epilogue", index, epilogue))
                     })?
                     .map(|path| path.to_string_lossy().to_string())
             };

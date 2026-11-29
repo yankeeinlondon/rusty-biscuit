@@ -194,7 +194,9 @@ fn check_repeated_inclusions(shape: &str, tolerates: bool) {
     assert_eq!(cases.len(), names.len(), "{report:#?}");
     for (row, name) in cases.into_iter().zip(names) {
         assert_eq!(row["severity"], if tolerates { "warning" } else { "error" }, "{row:#?}");
-        if tolerates {
+        // A tolerated miss is the failure's own record at warning grade:
+        // the reference row's wording and evidence, its fix included.
+        if tolerates && code != REFERENCE {
             assert!(row["message"].as_str().unwrap().contains(name), "{row:#?}");
         } else {
             assert_eq!(row["reference"], *name, "{row:#?}");

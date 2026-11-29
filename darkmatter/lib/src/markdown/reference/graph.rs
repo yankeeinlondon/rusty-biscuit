@@ -412,6 +412,7 @@ fn flatten_insertions(
                 file: node.source.clone(),
                 line: insertion.authored_directive_line,
                 authored_offset: insertion.reference_id.as_deref().and_then(|id| authored_offsets.get(id).copied()),
+                section: insertion.context.directive_kind.and_then(ReferenceSyntax::section_key),
             });
             flatten_node(child_node, graph, trail, out);
             trail.pop();
@@ -523,11 +524,15 @@ impl<'a> AuthoredLocator<'a> {
         span.clone().find_map(|offset| self.origin.producer_of(offset)).map(|construct| self.location(construct, true))
     }
 
-    /// The location of a `prologue:` or `epilogue:` value reading `expected`
-    /// (`index` for one item of a list); `None` when it cannot be proven.
-    fn frontmatter_location(&self, key: &str, index: Option<usize>, expected: &str) -> Option<AuthoredReferenceLocation> {
-        let range = crate::markdown::compose::transclusion::frontmatter_value_range(self.loaded, key, index, expected)?;
-        Some(self.location(range, false))
+    /// The location of `document`'s `prologue:` or `epilogue:` value reading
+    /// `expected` (entry `index` of a list); `None` when it cannot be proven
+    /// or a supplier, not the document, wrote it.
+    fn frontmatter_location(&self, document: &Markdown, key: &str, index: usize, expected: &str) -> Option<AuthoredReferenceLocation> {
+        use crate::markdown::compose::transclusion::{SectionOrigin, section_origin};
+        match section_origin(document, Some(self.loaded), key, index, expected) {
+            SectionOrigin::Document(range) => Some(self.location(range?, false)),
+            SectionOrigin::Supplied(_) => None,
+        }
     }
 }
 
@@ -849,7 +854,7 @@ fn build_node(
                     body_origin.as_ref(),
                     &directive.span,
                 );
-                InclusionSite::of_directive(&prepared_document, &site)
+                InclusionSite::of_directive(&prepared_document, &site).map(|site| site.written_by(directive.kind))
             };
             // Try to resolve and recurse into the child
             if let Some(child_path) = resolve_local_target(&directive.raw_target, source, &options.compose)
@@ -1161,7 +1166,7 @@ fn build_node(
     let fm_refs = parsed_inclusions(
         options,
         parse_frontmatter_refs_observing(
-            prepared_document.frontmatter().as_map(),
+            &prepared_document,
             md.frontmatter_error_context(),
             source,
             options.compose.passive_session(),
@@ -1172,28 +1177,16 @@ fn build_node(
     let deferred_reference = |value: &str| {
         options.compose.passive_session().is_some_and(|session| session.section_read_deferral(value, false).is_some())
     };
-    let value_location = |key: &str, idx: usize, expected: &str| {
-        let in_list = md.frontmatter().as_map().get(key).is_some_and(serde_json::Value::is_array);
-        let index = in_list.then_some(idx);
-        match locator {
-            Some(locator) => locator.frontmatter_location(key, index, expected),
-            // A generated body beneath a file's frontmatter has no body map,
-            // but its frontmatter values are still the file's.
-            None => md
-                .frontmatter_origin()
-                .filter(|origin| matches!(source, ComposeSource::File(file) if *file == origin.file))
-                .and_then(|origin| {
-                    let range =
-                        crate::markdown::compose::transclusion::frontmatter_value_range(&origin.text, key, index, expected)?;
-                    let span = crate::markdown::types::AuthoredSpan::locate(&origin.text, range)?;
-                    Some(AuthoredReferenceLocation {
-                        line: span.line(),
-                        column: span.column(),
-                        span: span.range(),
-                        inserted: false,
-                    })
-                }),
-        }
+    // The prepared copy records who won each key: a supplied value has no
+    // place in this document's text.
+    let value_location = |key: &str, idx: usize, expected: &str| match locator {
+        Some(locator) => locator.frontmatter_location(&prepared_document, key, idx, expected),
+        // A generated body beneath a file's frontmatter has no body map,
+        // but its frontmatter values are still the file's.
+        None => InclusionSite::of_section_value(&prepared_document, key, idx, expected)
+            .filter(|site| site.supplier().is_none() && matches!(source, ComposeSource::File(file) if file == site.file()))
+            .and_then(|site| site.authored().cloned())
+            .map(|span| AuthoredReferenceLocation { line: span.line(), column: span.column(), span: span.range(), inserted: false }),
     };
     let pending_reference = |key: &str, index| {
         let Some(entry) = pending_sections.iter().find(|entry| entry.key == key && entry.index == index) else {
@@ -1217,9 +1210,13 @@ fn build_node(
         }
         let is_literal = frontmatter_value_is_inline(prologue);
         let location = value_location("prologue", idx, prologue);
+        let inclusion = || InclusionSite::of_section_value(&prepared_document, "prologue", idx, prologue);
 
         if extract_references {
             let mut attrs = serde_json::Map::new();
+            if let Some(supplier) = inclusion().as_ref().and_then(InclusionSite::supplier) {
+                attrs.insert(SUPPLIED_BY_ATTRIBUTE.to_string(), serde_json::Value::String(supplier.noun().to_string()));
+            }
             if is_literal {
                 attrs.insert("fm_literal".to_string(), serde_json::Value::Bool(true));
                 // Inline text is inserted as body Markdown, so every
@@ -1254,7 +1251,6 @@ fn build_node(
             });
         }
 
-        let inclusion = || InclusionSite::of_frontmatter_value(md, "prologue", idx, prologue);
         if !is_literal
             && let Some(child_path) = resolve_local_target(prologue, source, &options.compose)
                 .map_err(|error| super::at_inclusion(error, inclusion()))?
@@ -1313,9 +1309,13 @@ fn build_node(
         }
         let is_literal = frontmatter_value_is_inline(epilogue);
         let location = value_location("epilogue", idx, epilogue);
+        let inclusion = || InclusionSite::of_section_value(&prepared_document, "epilogue", idx, epilogue);
 
         if extract_references {
             let mut attrs = serde_json::Map::new();
+            if let Some(supplier) = inclusion().as_ref().and_then(InclusionSite::supplier) {
+                attrs.insert(SUPPLIED_BY_ATTRIBUTE.to_string(), serde_json::Value::String(supplier.noun().to_string()));
+            }
             if is_literal {
                 attrs.insert("fm_literal".to_string(), serde_json::Value::Bool(true));
                 // Inline text is inserted as body Markdown, so every
@@ -1350,7 +1350,6 @@ fn build_node(
             });
         }
 
-        let inclusion = || InclusionSite::of_frontmatter_value(md, "epilogue", idx, epilogue);
         if !is_literal
             && let Some(child_path) = resolve_local_target(epilogue, source, &options.compose)
                 .map_err(|error| super::at_inclusion(error, inclusion()))?
@@ -1574,6 +1573,11 @@ fn prepare_content(
         authored_body: report.body_sites.authored,
     })
 }
+
+/// The attribute that names who supplied a `prologue:`/`epilogue:` value the
+/// document did not write; validation names it in the issue's message, since
+/// the issue has no position in the document.
+pub(crate) const SUPPLIED_BY_ATTRIBUTE: &str = "darkmatter-supplied-by";
 
 /// The attribute that marks a reference found in data (text an expression
 /// or shell command inserted) rather than in authored text.

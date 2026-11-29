@@ -22,6 +22,8 @@
 //! it and never changes it. See `darkmatter/docs/errors/message-standard.md`
 //! for the four-part message standard every new finding follows.
 
+mod construct;
+mod identity;
 pub mod presentation;
 pub mod reference;
 mod report;
@@ -30,6 +32,10 @@ mod trail;
 
 pub use crate::markdown::compose::expression::diagnostics::{
     Diagnostic, DiagnosticRelated, DiagnosticSource, ReferenceDetails, Severity,
+};
+pub use construct::{AuthoredConstruct, HostConstruct};
+pub use identity::{
+    Cause, EnclosingSlot, FindingIdentity, FindingKey, Occurrence, SectionKey, Slot, number_occurrences, number_rendered,
 };
 pub use presentation::{FindingPresentation, ReferencePresentation, ReferenceReportVisibility};
 pub use report::{FindingCounts, FindingReport, HumanLayout, ReportEntry};
@@ -166,14 +172,20 @@ impl EmptyBodyCause {
         }
     }
 
-    /// The next step for this cause.
-    pub fn hint(&self) -> &'static str {
-        match self {
-            Self::AuthoredEmpty | Self::Whitespace => "add the prompt text after the frontmatter",
-            Self::ExcludedBlocks { .. } => {
-                "pass the values those conditions read, or add body content outside the conditional blocks"
+    /// The next step for this cause, in the `construct` whose body composed
+    /// empty: [`AuthoredConstruct::Body`] for a document `md` composes, a
+    /// host's field (Claudine's prompt file) for a document a host composes
+    /// for it. A host that composes inline text words its own remedy.
+    pub fn hint(&self, construct: AuthoredConstruct) -> String {
+        match (self, construct) {
+            (Self::AuthoredEmpty | Self::Whitespace, AuthoredConstruct::Host(host)) => {
+                format!("add text after the frontmatter of the {}", host.noun)
             }
-            Self::EmptyRendered => "add text to the body, `prologue:`, or `epilogue:`",
+            (Self::AuthoredEmpty | Self::Whitespace, _) => "add text after the frontmatter".to_string(),
+            (Self::ExcludedBlocks { .. }, _) => {
+                "pass the values those conditions read, or add body content outside the conditional blocks".to_string()
+            }
+            (Self::EmptyRendered, _) => "add text to the body, `prologue:`, or `epilogue:`".to_string(),
         }
     }
 }

@@ -675,61 +675,57 @@ impl<'a> TransclusionEngine<'a> {
             for error in &directive.options.deferred_set_errors {
                 match error {
                     transclusion::DeferredSetError::InvalidAssignment { raw, reason, line } => {
+                        let failure = transclusion::TransclusionError::InvalidFrontmatterAssignment {
+                            ctx: Box::new(self.markdown.source_context_for_errors()),
+                            line: *line,
+                            raw: raw.clone(),
+                            reason: reason.clone(),
+                        };
                         if options.allow_invalid_frontmatter_assignment {
+                            let message = format!(
+                                "Invalid frontmatter assignment on ::{} directive at line {}: {} (value: {})",
+                                directive.kind.as_str(),
+                                line,
+                                reason,
+                                raw
+                            );
                             report.add_warning(
-                                ComposeWarning {
-                                    code: Some(crate::markdown::compose::policy::INVALID_FRONTMATTER_ASSIGNMENT_CODE.to_string()),
-                                    ..ComposeWarning::new(
-                                        "transclusion",
-                                        format!(
-                                            "Invalid frontmatter assignment on ::{} directive at line {}: {} (value: {})",
-                                            directive.kind.as_str(),
-                                            line,
-                                            reason,
-                                            raw
-                                        ),
-                                    )
-                                }
+                                ComposeWarning::from_failure(
+                                    "transclusion",
+                                    crate::markdown::compose::policy::INVALID_FRONTMATTER_ASSIGNMENT_CODE,
+                                    message,
+                                    &failure.into(),
+                                )
                                 .at_line(*line),
                             );
                         } else {
-                            return Err(
-                                transclusion::TransclusionError::InvalidFrontmatterAssignment {
-                                    ctx: Box::new(self.markdown.source_context_for_errors()),
-                                    line: *line,
-                                    raw: raw.clone(),
-                                    reason: reason.clone(),
-                                }
-                                .into(),
-                            );
+                            return Err(failure.into());
                         }
                     }
                     transclusion::DeferredSetError::ReassignedProperty { name } => {
+                        let failure = transclusion::TransclusionError::InvalidReassignedFrontmatterProperty {
+                            ctx: Box::new(self.markdown.source_context_for_errors()),
+                            line: directive.line,
+                            name: name.clone(),
+                        };
                         if options.allow_reassigned_frontmatter_property {
+                            let message = format!(
+                                "Duplicate set property '{}' on ::{} directive at line {}; rightmost assignment wins",
+                                name,
+                                directive.kind.as_str(),
+                                directive.line
+                            );
                             report.add_warning(
-                                ComposeWarning {
-                                    code: Some(crate::markdown::compose::policy::REASSIGNED_FRONTMATTER_PROPERTY_CODE.to_string()),
-                                    ..ComposeWarning::new(
-                                        "transclusion",
-                                        format!(
-                                            "Duplicate set property '{}' on ::{} directive at line {}; rightmost assignment wins",
-                                            name,
-                                            directive.kind.as_str(),
-                                            directive.line
-                                        ),
-                                    )
-                                }
+                                ComposeWarning::from_failure(
+                                    "transclusion",
+                                    crate::markdown::compose::policy::REASSIGNED_FRONTMATTER_PROPERTY_CODE,
+                                    message,
+                                    &failure.into(),
+                                )
                                 .at_line(directive.line),
                             );
                         } else {
-                            return Err(
-                                transclusion::TransclusionError::InvalidReassignedFrontmatterProperty {
-                                    ctx: Box::new(self.markdown.source_context_for_errors()),
-                                    line: directive.line,
-                                    name: name.clone(),
-                                }
-                                .into(),
-                            );
+                            return Err(failure.into());
                         }
                     }
                 }
@@ -834,7 +830,7 @@ impl<'a> TransclusionEngine<'a> {
             // A target failure names the directive's opener in its file.
             let inclusion = || {
                 let site = crate::markdown::compose::site_scope::DirectiveSite::of_span(self.markdown, origin, &directive.span);
-                transclusion::InclusionSite::of_directive(self.markdown, &site)
+                transclusion::InclusionSite::of_directive(self.markdown, &site).map(|site| site.written_by(directive.kind))
             };
             let at_directive = |error: transclusion::TransclusionError| error.at_inclusion(inclusion());
             let target = &directive.raw_target;
@@ -1111,7 +1107,7 @@ impl<'a> TransclusionEngine<'a> {
                 SectionSlot::Prologue(index) => ("prologue", index),
                 SectionSlot::Epilogue(index) => ("epilogue", index),
             };
-            transclusion::InclusionSite::of_frontmatter_value(self.markdown, key, index, reference)
+            transclusion::InclusionSite::of_section_value(self.markdown, key, index, reference)
         };
         let at_value = |error: transclusion::TransclusionError| error.at_inclusion(inclusion());
         // A dry run's value it could not produce (a missing input, a command
@@ -1817,8 +1813,9 @@ impl<'a> TransclusionEngine<'a> {
                         Some(_) => err.reason(),
                         None => err.to_string(),
                     };
-                    let code = Some(crate::markdown::compose::report_diagnostics::file_links_code(&err).to_string());
-                    let warning = ComposeWarning { code, ..ComposeWarning::new("file_links", message) }.at_line(directive.line);
+                    let code = crate::markdown::compose::report_diagnostics::file_links_code(&err);
+                    let failure = crate::markdown::MarkdownError::FileLinks(err);
+                    let warning = ComposeWarning::from_failure("file_links", code, message, &failure).at_line(directive.line);
                     report.add_warning(placed(warning, &site));
                     return skipped_replace(String::new(), report);
                 }
@@ -2440,18 +2437,29 @@ fn skipped_transclusion_warning(
 
 /// The enclosing edge belongs to this use of the child, so it is added
 /// after the child report leaves the cache.
+/// The step is the inclusion's authored opener, or, for a `prologue:` or
+/// `epilogue:` value no authored position places (a supplied one), its
+/// section key: the slot the reference graph's trail step names too.
 fn record_recovery_inclusion(report: &mut ComposeReport, site: Option<&transclusion::InclusionSite>) {
-    let authored = site.and_then(|site| site.authored().map(|span| (site.file(), span)));
+    let step = site.and_then(|site| {
+        let file = crate::markdown::compose::ComposeSource::File(site.file().to_path_buf());
+        match site.authored() {
+            Some(span) => Some(crate::markdown::reference::ReferenceTrailStep {
+                file,
+                line: Some(span.line()),
+                authored_offset: Some(span.range().start),
+                section: None,
+            }),
+            None => site.construct().and_then(crate::findings::AuthoredConstruct::section_key).map(|section| {
+                crate::markdown::reference::ReferenceTrailStep { file, line: None, authored_offset: None, section: Some(section) }
+            }),
+        }
+    });
     for warning in &mut report.warnings {
         if let Some(recovery) = &mut warning.recovered_inclusion {
-            if let (Some(enclosing), Some((file, span))) = (&mut recovery.enclosing, authored) {
-                enclosing.push(crate::markdown::reference::ReferenceTrailStep {
-                    file: crate::markdown::compose::ComposeSource::File(file.to_path_buf()),
-                    line: Some(span.line()),
-                    authored_offset: Some(span.range().start),
-                });
-            } else {
-                recovery.enclosing = None;
+            match (&mut recovery.enclosing, &step) {
+                (Some(enclosing), Some(step)) => enclosing.push(step.clone()),
+                _ => recovery.enclosing = None,
             }
         }
     }

@@ -102,6 +102,26 @@ impl FindingReport {
         counts
     }
 
+    /// This report with only the findings of a `keep` severity, and only the
+    /// subjects that still hold one, in the same order. The findings were
+    /// deduplicated when they were collected, so none is compared again.
+    #[must_use]
+    pub fn retaining_severities(&self, keep: &[Severity]) -> Self {
+        let entries: Vec<&ReportEntry> = self.entries.iter().filter(|entry| keep.contains(&entry.diagnostic.severity)).collect();
+        let mut kept: Vec<SubjectId> = entries.iter().map(|entry| entry.subject).collect();
+        kept.sort();
+        kept.dedup();
+        let subjects = kept.iter().filter_map(|id| self.subjects.get(id.index()).cloned()).collect();
+        let entries = entries
+            .into_iter()
+            .map(|entry| ReportEntry {
+                subject: SubjectId::from_index(kept.binary_search(&entry.subject).unwrap_or_default()),
+                ..entry.clone()
+            })
+            .collect();
+        Self::new(subjects, entries)
+    }
+
     /// Whether any finding is an error or a warning.
     pub fn has_problems(&self) -> bool {
         let counts = self.counts();

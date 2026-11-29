@@ -21,12 +21,19 @@ Broken references in broken.md
 
 broken.md
   file not found in hyperlink  `./missing.md`  broken.md:3:5
+  hint: create missing.md, or correct the hyperlink reference
 
 child.md (transcluded at broken.md:5)
   file not found in image  `./nope.png`  child.md:2:1
+  hint: create nope.png, or correct the image reference
 
 Checked 4 references across 2 documents: 2 ok, 2 broken
 ```
+
+Below each broken reference is its `hint:` line. The hint names the form
+that holds the reference (a hyperlink, an image, `::file`, `prologue:`), so
+it is the edit to make. The same hint is the `hint` field of
+`--output json`.
 
 It exits with status 0 when nothing is broken and 1 when something is. Scripts
 should read the status, not the report's text.
@@ -36,10 +43,16 @@ same error composition reports, because a document that cannot be read
 completely cannot be called clean. That covers a body `::file`, `::code`, or
 `::url` with no target, a `::toc-linking` level outside `h1`–`h6`, a
 `::file-links --depth` that is not a number, and a `prologue` or `epilogue`
-that is not a string or a list of strings (for example `prologue:` left blank,
-`prologue: 3`, or `prologue: [./intro.md, 3]`; the error names the line of
-the `prologue:` key). Omitting the field, or writing `prologue: []`, includes
-nothing and is not an error. A `prologue` or `epilogue` that composition inserts as
+that is not a string or a list of strings (for example `prologue:` left blank;
+the error names the line of the `prologue:` key). Omitting the field, or
+writing `prologue: []`, includes nothing and is not an error.
+
+`md validate refs` checks the value's raw shape, before any schema coerces
+it. It refuses a blank or `null` value, a map, and a number or boolean
+(`prologue: 3`, or `prologue: [./intro.md, 3]`). `md compose`, under its
+default schema, converts a number or boolean scalar to text first, including
+a list's sole entry, so `prologue: 3` composes and publishes `3`. A `null`
+value or a map fails in both. A `prologue` or `epilogue` that composition inserts as
 text (prose, a Markdown link, a multiline block, or an empty string; see
 [Frontmatter Transclusion](../transclusion/fm-transclusion.md#text-or-file))
 is not a file: only the links inside it are checked, as hyperlinks, so
@@ -194,6 +207,7 @@ Broken references in broken.md
 
 broken.md
   file not found in hyperlink  `./missing.md`  broken.md:3:5
+  hint: create missing.md, or correct the hyperlink reference
 
 Checked 4 references across 2 documents: 3 ok, 1 broken
 ```
@@ -356,6 +370,7 @@ d.md
   file not found in hyperlink
     `./missing.md`
     d.md:5:5
+  hint: create missing.md, or correct the hyperlink reference
 ```
 
 ### Locations

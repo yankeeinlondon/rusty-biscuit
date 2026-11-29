@@ -1,0 +1,83 @@
+//! What the invocation document's own `initialize` leaves for every later
+//! check: the one post-initialize state the passive check reads.
+//!
+//! A real `compose`, `inline-compose`, or `sequence` runs the root's
+//! `initialize` before it reads anything else, so a check made after that
+//! point must judge the state the run then holds. Two runs reach the check:
+//!
+//! - a dry run, where `initialize` has not run: a key it assigns or a field
+//!   it rewrites in the document is known only at launch, and every check
+//!   that reads one is `not checked`, never judged on the value written
+//!   before the run ([`RootInitialize::pending`]);
+//! - a real sequence that stopped at preflight ([`super::RunState`]), where it
+//!   has run: what it assigned is among the check's values and what it wrote
+//!   is on disk, so nothing is deferred on its account
+//!   ([`RootInitialize::ran`]).
+//!
+//! The keys come from one derivation ([`RootInitialize::pending`]); no other
+//! check reads the root's `initialize` stack (a source guard,
+//! `cli/tests/l1/document_check_initialize_guard.rs`, keeps it so).
+
+use std::collections::{BTreeSet, HashSet};
+
+use claudine::composition::ResolvedCompositionSource;
+use claudine::composition::initializer_writes::DocumentWrites;
+
+/// The root's `initialize`, as every check after it reads it: what it
+/// leaves known only at launch.
+#[derive(Debug, Clone, Default)]
+pub(super) struct RootInitialize {
+    /// Every key a `set` in the stack writes, in any branch.
+    assigned: HashSet<String>,
+    /// The fields its frontmatter verbs rewrite in the root itself.
+    rewrites: DocumentWrites,
+}
+
+impl RootInitialize {
+    /// The stack of `root` before it runs: the keys its `set` actions write.
+    /// Its rewrites of the root are added by [`Self::with_rewrites`] once
+    /// their destinations resolve.
+    pub(super) fn pending(root: &ResolvedCompositionSource) -> Self {
+        let mut assigned = HashSet::new();
+        if let Some(initialize) = root.markdown.frontmatter().as_map().get("initialize") {
+            claudine::composition::collect_written_keys(initialize, &mut assigned);
+        }
+        Self { assigned, rewrites: DocumentWrites::default() }
+    }
+
+    /// The stack after it ran: its values are the check's own and its files
+    /// exist, so nothing waits for launch on its account.
+    pub(super) fn ran() -> Self {
+        Self::default()
+    }
+
+    /// The same stack, rewriting `rewrites` in the root.
+    #[must_use]
+    pub(super) fn with_rewrites(self, rewrites: DocumentWrites) -> Self {
+        Self { rewrites, ..self }
+    }
+
+    /// Whether the stack assigns `key` at launch.
+    pub(super) fn assigns(&self, key: &str) -> bool {
+        self.assigned.contains(key)
+    }
+
+    /// The keys the stack assigns at launch.
+    pub(super) fn assigned(&self) -> impl Iterator<Item = &String> {
+        self.assigned.iter()
+    }
+
+    /// The root's fields the stack rewrites at launch.
+    pub(super) fn rewrites(&self) -> &DocumentWrites {
+        &self.rewrites
+    }
+
+    /// What Phase 1c's probe of a root step reads as known only at launch:
+    /// the keys the stack assigns, and the run token. The step's position
+    /// and its empty outputs are the probe's own.
+    pub(super) fn probe_written(&self) -> Vec<String> {
+        let mut written: BTreeSet<String> = self.assigned.iter().cloned().collect();
+        written.insert("seq.run_id".to_string());
+        written.into_iter().collect()
+    }
+}

@@ -48,7 +48,7 @@ use super::shell_blocks::ShellBlockError;
 use super::shell_expansion::ShellCommandOrigin;
 use crate::markdown::errors::resolution_failure_name;
 use crate::markdown::reference::ReferenceError;
-use crate::markdown::reference::validate::{ReferenceIssue, ReferenceIssueCode, ReferenceSeverity, ReferenceValidationReport};
+use crate::markdown::reference::validate::{ReferenceIssue, ReferenceIssueCode, ReferenceSeverity};
 use crate::markdown::types::{MarkdownError, SourceRef};
 
 /// The frontmatter YAML could not be parsed, or its fence is malformed.
@@ -113,7 +113,32 @@ const UNION_DETAIL_LINES: usize = 6;
 /// `warning` as a shared record: its own record when it carries one,
 /// otherwise its code (or [`UNCODED_WARNING_CODE`]) and message, with its
 /// document and proven authored position as `source`.
+///
+/// A warning about an inclusion composition removed carries its identity
+/// ([`recovered_inclusion_key`]); its ordinal is numbered over the report
+/// ([`warning_diagnostics`]).
+///
+/// A warning reporting a tolerated failure ([`ComposeWarning::from_failure`])
+/// keeps that failure's remedy, notes, and reference evidence, so no route
+/// (allowed, denied, prospective, a lifecycle's earlier warnings, a host's
+/// dry run) publishes it without its fix.
 pub fn warning_diagnostic(warning: &ComposeWarning) -> Diagnostic {
+    let mut record = unidentified_warning_diagnostic(warning);
+    if !record.identity.is_some() {
+        record.identity = recovered_inclusion_key(warning, &record.code).into();
+    }
+    debug_assert!(
+        warning.failure.as_deref().is_none_or(|failure| {
+            matches!(failure.remedy, crate::markdown::errors::Remedy::None(_))
+                || record.hint.as_deref().is_some_and(|hint| !hint.is_empty())
+        }),
+        "a tolerated failure's warning lost its remedy: {}",
+        record.message
+    );
+    record
+}
+
+fn unidentified_warning_diagnostic(warning: &ComposeWarning) -> Diagnostic {
     if let Some(diagnostic) = warning.diagnostic.as_deref() {
         return diagnostic.clone();
     }
@@ -131,6 +156,17 @@ pub fn warning_diagnostic(warning: &ComposeWarning) -> Diagnostic {
     });
     if let Some(trail) = warning.recovered_inclusion.as_ref().and_then(|recovery| recovery.enclosing.as_ref()) {
         record.trail = crate::findings::Trail::included(trail.iter().rev());
+    }
+    // A tolerated failure: its own record's fix and evidence, at the
+    // warning's grade, place, and identity. The missing-target builder words
+    // the message of a reference it proved missing.
+    if let Some(failure) = warning.failure.as_deref().map(|failure| &failure.record) {
+        if failure.reference_details.is_some() {
+            record.message = failure.message.clone();
+            record.reference_details = failure.reference_details.clone();
+        }
+        record.hint = failure.hint.clone();
+        record.notes = failure.notes.clone();
     }
     record
 }
@@ -167,7 +203,7 @@ pub fn reference_issue_diagnostic(issue: &ReferenceIssue) -> Diagnostic {
     if issue.code != ReferenceIssueCode::MissingLocalTarget {
         return record;
     }
-    let construct = issue.origin.syntax.construct_phrase().trim_start_matches("in ");
+    let construct = crate::findings::AuthoredConstruct::Reference(issue.origin.syntax);
     let built = issue.resolution.as_deref().and_then(|resolution| {
         let mut memo = crate::findings::reference::ListingMemo::new();
         crate::findings::reference::missing_target(&record.code, construct, resolution, &mut memo)
@@ -183,10 +219,15 @@ pub fn reference_issue_diagnostic(issue: &ReferenceIssue) -> Diagnostic {
             record.hint = built.hint;
             record.notes = built.notes;
         }
-        None => {
-            let target = issue.reference_display.strip_prefix("./").unwrap_or(&issue.reference_display);
-            record.hint = Some(format!("create {target}, or correct the reference"));
-        }
+        // A literal glob's fix is the resolver's glob hint, as the built
+        // record's is.
+        None => match issue.resolution_failure().and_then(|failure| failure.glob_hint(&issue.reference_display)) {
+            Some(glob) => record.hint = Some(glob.to_string()),
+            None => {
+                let target = issue.reference_display.strip_prefix("./").unwrap_or(&issue.reference_display);
+                record.hint = Some(format!("create {target}, or correct the {} reference", construct.edit_token()));
+            }
+        },
     }
     record
 }
@@ -240,7 +281,74 @@ pub fn reference_issue_legacy_diagnostic(issue: &ReferenceIssue) -> Diagnostic {
         hint: None,
         notes: Vec::new(),
         trail: crate::findings::Trail::included(&issue.included_via),
+        identity: reference_issue_key(issue, code).into(),
     }
+}
+
+/// The identity of a reference-validation `issue` reported as `code`: the
+/// reference's slot in its document (its authored position, an inserted
+/// construct's, or a `prologue:`/`epilogue:` key a supplied value fills)
+/// under the slots of the inclusions that reached it, and the reference it
+/// names. Composition's warning about the same recovered inclusion has the
+/// same key ([`recovered_inclusion_key`]).
+fn reference_issue_key(issue: &ReferenceIssue, code: &str) -> crate::findings::FindingKey {
+    use crate::findings::{Cause, FindingKey, Slot};
+    let slot = match issue.origin.authored.as_ref() {
+        Some(location) if location.inserted => Slot::Inserted(location.span.start),
+        Some(location) => Slot::Authored(location.span.start),
+        None => issue.origin.syntax.section_key().map_or(Slot::Unplaced, Slot::Section),
+    };
+    FindingKey::new(
+        issue.origin.source.clone(),
+        slot,
+        issue.included_via.iter().map(crate::markdown::reference::ReferenceTrailStep::enclosing_slot).collect(),
+        Cause::Reference { code: code.to_string(), reference: Some(issue.reference_display.clone()) },
+    )
+}
+
+/// The identity of a warning about an inclusion composition removed: the
+/// inclusion's slot (its authored opener, else its section key) in the
+/// document that wrote it, under the slots of the inclusions that reached
+/// that document, and the target it could not find. `None` for any other
+/// warning. An enclosing inclusion no slot places is one unplaced site.
+fn recovered_inclusion_key(warning: &ComposeWarning, code: &str) -> Option<crate::findings::FindingKey> {
+    use crate::findings::{Cause, EnclosingSlot, FindingKey, Slot};
+    let recovery = warning.recovered_inclusion.as_deref()?;
+    let slot = match warning.location.as_ref() {
+        Some(location) => location.span.as_ref().map_or(Slot::Unplaced, |span| Slot::Authored(span.start)),
+        None => recovery.section.map_or(Slot::Unplaced, Slot::Section),
+    };
+    let enclosing = match &recovery.enclosing {
+        Some(steps) => steps.iter().rev().map(crate::markdown::reference::ReferenceTrailStep::enclosing_slot).collect(),
+        None => vec![EnclosingSlot { file: super::ComposeSource::Unknown, slot: Slot::Unplaced }],
+    };
+    let document = match warning.document() {
+        Some(file) => super::ComposeSource::File(file.to_path_buf()),
+        None => super::ComposeSource::Unknown,
+    };
+    Some(FindingKey::new(
+        document,
+        slot,
+        enclosing,
+        Cause::Reference { code: code.to_string(), reference: recovery.missing_reference.clone() },
+    ))
+}
+
+/// [`warning_diagnostic`] for each of one report's `warnings`, in order, with
+/// their identities numbered ([`number_occurrences`](crate::findings::number_occurrences)):
+/// the form a host publishes a report's warnings in.
+pub fn warning_diagnostics<'w>(warnings: impl IntoIterator<Item = &'w ComposeWarning>) -> Vec<Diagnostic> {
+    let mut records: Vec<Diagnostic> = warnings.into_iter().map(warning_diagnostic).collect();
+    crate::findings::number_occurrences(records.iter_mut());
+    records
+}
+
+/// [`reference_issue_diagnostic`] for each of one validation's `issues`, in
+/// order, with their identities numbered.
+pub fn reference_issue_diagnostics<'i>(issues: impl IntoIterator<Item = &'i ReferenceIssue>) -> Vec<Diagnostic> {
+    let mut records: Vec<Diagnostic> = issues.into_iter().map(reference_issue_diagnostic).collect();
+    crate::findings::number_occurrences(records.iter_mut());
+    records
 }
 
 /// The diagnostics a failed composition reports for `error`, found anywhere
@@ -271,7 +379,24 @@ pub fn reference_issue_legacy_diagnostic(issue: &ReferenceIssue) -> Diagnostic {
 ///
 /// A record's `source` comes only from `error`; see [`with_document_fallback`]
 /// for one that names no file.
+///
+/// Every reference-family record (`dm.reference.*`) carries an identity: a
+/// recovered inclusion's warning its own, any other its located reference
+/// ([`FindingKey::of_reference`](crate::findings::FindingKey::of_reference)).
 pub fn error_diagnostics(error: &(dyn Error + 'static)) -> Vec<Diagnostic> {
+    let mut records = projected_error_diagnostics(error);
+    for record in records.iter_mut().filter(|record| record.code.starts_with(REFERENCE_CODE_PREFIX) && !record.identity.is_some()) {
+        record.identity = crate::findings::FindingKey::of_reference(record).into();
+    }
+    crate::findings::number_occurrences(records.iter_mut());
+    records
+}
+
+/// The code family every reference record belongs to, which always carries
+/// an identity.
+pub const REFERENCE_CODE_PREFIX: &str = "dm.reference.";
+
+fn projected_error_diagnostics(error: &(dyn Error + 'static)) -> Vec<Diagnostic> {
     let top = error;
     let mut current = Some(error);
     while let Some(error) = current {
@@ -300,7 +425,10 @@ pub fn error_diagnostics(error: &(dyn Error + 'static)) -> Vec<Diagnostic> {
             return vec![reference_diagnostic(reference, top.to_string())];
         }
         if let Some(normalization) = error.downcast_ref::<crate::markdown::normalize::NormalizationError>() {
-            return vec![unlocated(normalization_code(normalization), Severity::Error, top.to_string())];
+            return vec![with_remedy(
+                unlocated(normalization_code(normalization), Severity::Error, top.to_string()),
+                normalization.remedy(),
+            )];
         }
         if let Some(lifecycle) = error.downcast_ref::<crate::lifecycle::error::LifecycleError>()
             && let Some(diagnostic) = lifecycle.call_diagnostic()
@@ -409,7 +537,7 @@ pub fn lifecycle_failure_diagnostics(failure: &crate::lifecycle::LifecycleErrorI
 
 fn markdown_error_diagnostics(error: &MarkdownError) -> Vec<Diagnostic> {
     if let Some((blocking, earlier)) = blocked(error) {
-        return earlier.iter().chain(blocking).map(warning_diagnostic).collect();
+        return warning_diagnostics(earlier.iter().chain(blocking));
     }
     let mut diagnostics = match error.call_diagnostic() {
         Some(diagnostic) => vec![diagnostic],
@@ -417,20 +545,6 @@ fn markdown_error_diagnostics(error: &MarkdownError) -> Vec<Diagnostic> {
     };
     with_iteration_context(error, &mut diagnostics);
     diagnostics
-}
-
-/// A blocked composition's records after its reference check already
-/// reported an inclusion the composer later recovered.
-///
-/// The selected policy warnings always keep their original place and grade.
-pub fn blocked_diagnostics_after_references(
-    error: &MarkdownError,
-    references: &ReferenceValidationReport,
-) -> Option<Vec<Diagnostic>> {
-    let (blocking, earlier) = blocked(error)?;
-    let mut earlier = earlier.to_vec();
-    references.reconcile_recovered_inclusions(&mut earlier);
-    Some(earlier.iter().chain(blocking).map(warning_diagnostic).collect())
 }
 
 /// Gives every record of a failure the provenance the chain of `error`
@@ -535,9 +649,14 @@ fn failure_diagnostics(leaf: &MarkdownError) -> Vec<Diagnostic> {
                             .default
                             .as_ref()
                             .map(crate::markdown::compose::expression::SchemaDefaultOrigin::from),
-                        hint: problem.hint.clone(),
+                        // A problem with no advice of its own keeps its line
+                        // of the failure's remedy.
+                        hint: Some(problem.hint.clone().unwrap_or_else(|| {
+                            crate::markdown::errors::blocks::schema_problem_remedy(problem)
+                        })),
                         notes: Vec::new(),
                         trail: crate::findings::Trail::default(),
+                        identity: Default::default(),
                     }
                 })
                 .collect()
@@ -1016,6 +1135,16 @@ fn leaf_diagnostic(error: &MarkdownError) -> Diagnostic {
                 TransclusionError::ParseDirective { ctx, line, authored, .. } => {
                     parse_failure_source(ctx, *line, authored.as_ref(), &mut span)
                 }
+                // The section's key line when the document wrote the value;
+                // a supplier's value names the supplier's own position, or
+                // the container file alone.
+                TransclusionError::SectionShape { ctx, line, supplier, .. } => match supplier.as_ref().and_then(|s| s.at()) {
+                    Some((file, at)) => {
+                        span = Some(at.range());
+                        Some(DiagnosticSource::at(named(file), at.line(), at.column()))
+                    }
+                    None => parse_failure_source(ctx, *line, None, &mut span),
+                },
                 // The directive's line is in the current body, so only the
                 // file is authored.
                 TransclusionError::InvalidReference { ctx, .. }
@@ -1092,18 +1221,27 @@ fn leaf_diagnostic(error: &MarkdownError) -> Diagnostic {
         hint: None,
         notes: Vec::new(),
         trail: crate::findings::Trail::default(),
+        identity: Default::default(),
     };
+    // A failure's hint is its one remedy (`MarkdownError::remedy`), the
+    // same its status block shows.
     match error {
         MarkdownError::Transclusion(inner) if matches!(inner.without_site(), TransclusionError::PendingSectionTarget { .. }) => {
-            Diagnostic {
-                message: inner.without_site().to_string(),
-                hint: Some(super::transclusion::PENDING_SECTION_TARGET_HINT.to_string()),
-                ..record
-            }
+            Diagnostic { message: inner.without_site().to_string(), hint: Some(inner.remedy()), ..record }
         }
-        MarkdownError::Transclusion(inner) => with_missing_target(record, inner),
-        _ => record,
+        MarkdownError::Transclusion(inner) => with_missing_target(Diagnostic { hint: Some(inner.remedy()), ..record }, inner),
+        _ => with_remedy(record, error.remedy()),
     }
+}
+
+/// `record` with `remedy`: a fix as its hint, a missing one as a note that
+/// says why.
+pub(crate) fn with_remedy(mut record: Diagnostic, remedy: crate::markdown::errors::Remedy) -> Diagnostic {
+    match remedy {
+        crate::markdown::errors::Remedy::Fix(text) => record.hint = Some(text),
+        crate::markdown::errors::Remedy::None(reason) => record.notes.push(reason.reason().to_string()),
+    }
+    record
 }
 
 /// `record`, of an inclusion whose target `error` proved missing, worded and
@@ -1118,12 +1256,19 @@ fn with_missing_target(record: Diagnostic, error: &TransclusionError) -> Diagnos
     let (Some(construct), Some(resolution)) = (missing.construct, missing.resolution.as_deref()) else {
         return record;
     };
+    // The record's hint is the failure's remedy, which this builder words.
     let mut memo = crate::findings::reference::ListingMemo::new();
     let Some(built) = crate::findings::reference::missing_target(&record.code, construct, resolution, &mut memo) else {
         return record;
     };
+    // A supplied section value has no place in the document: the message
+    // names who supplied it (the JSON source has no supplier field).
+    let message = match error.inclusion_site().and_then(|site| site.supplier()) {
+        Some(supplier) => format!("{} (the value came from {})", built.message, supplier.noun()),
+        None => built.message,
+    };
     Diagnostic {
-        message: built.message,
+        message,
         reference_details: built.reference_details,
         hint: built.hint,
         notes: built.notes,
@@ -1134,7 +1279,7 @@ fn with_missing_target(record: Diagnostic, error: &TransclusionError) -> Diagnos
 /// The code of a transclusion failure, past any inclusion site.
 pub(crate) fn transclusion_code(error: &TransclusionError) -> &'static str {
     match error.without_site() {
-        TransclusionError::ParseDirective { .. } => DIRECTIVE_PARSE_CODE,
+        TransclusionError::ParseDirective { .. } | TransclusionError::SectionShape { .. } => DIRECTIVE_PARSE_CODE,
         TransclusionError::ConditionEval { .. } => ComposeWarning::EXPRESSION_EVALUATION_FAILURE_CODE,
         TransclusionError::ConditionParse { .. } => ComposeWarning::EXPRESSION_PARSE_FAILURE_CODE,
         TransclusionError::InvalidReference { .. } | TransclusionError::FileReference(_) => REFERENCE_FAILURE_CODE,
@@ -1190,12 +1335,15 @@ fn directive_source(
 fn reference_diagnostic(error: &ReferenceError, message: String) -> Diagnostic {
     let mut span = None;
     let source = reference_error_source(error, &mut span);
-    Diagnostic {
-        source,
-        span,
-        reference_details: reference_error_details(error),
-        ..unlocated(reference_error_code(error), Severity::Error, message)
-    }
+    with_remedy(
+        Diagnostic {
+            source,
+            span,
+            reference_details: reference_error_details(error),
+            ..unlocated(reference_error_code(error), Severity::Error, message)
+        },
+        error.remedy(),
+    )
 }
 
 /// The file that wrote a failed inclusion, at its authored position when it
@@ -1484,7 +1632,7 @@ fn proven_slot_span(
 fn shell_record(code: &str, error: &ShellExpansionError) -> Diagnostic {
     let mut span = None;
     let source = shell_source(error, &mut span);
-    Diagnostic { source, span, ..unlocated(code, Severity::Error, error.to_string()) }
+    with_remedy(Diagnostic { source, span, ..unlocated(code, Severity::Error, error.to_string()) }, error.remedy())
 }
 
 fn expression_code(cause: &ExpressionError) -> &'static str {
@@ -1684,5 +1832,6 @@ fn unlocated(code: &str, severity: Severity, message: String) -> Diagnostic {
         hint: None,
         notes: Vec::new(),
         trail: crate::findings::Trail::default(),
+        identity: Default::default(),
     }
 }

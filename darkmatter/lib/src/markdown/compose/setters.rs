@@ -334,17 +334,24 @@ pub(crate) fn apply_setter_plan(
 
     let frontmatter = markdown.frontmatter().as_map();
     let as_json = Value::Object(frontmatter.iter().map(|(key, value)| (key.clone(), value.clone())).collect());
+    let mut supplied = Vec::new();
     for setter in &active {
         let path = typed_path(setter, frontmatter);
         match path.as_slice() {
             [ValuePathSegment::Key(key)] => {
                 provenance.data_mut().clear_key(key);
                 provenance.set_authored_source(key, frontmatter.get(key));
+                supplied.push((key.clone(), setter.argument.clone()));
             }
             nested => provenance.data_mut().clear_path(nested, &as_json),
         }
     }
-    Ok(bindings_of(&active, frontmatter, options))
+    let bindings = bindings_of(&active, frontmatter, options);
+    // A setter that replaced the whole key won it.
+    for (key, argument) in supplied {
+        markdown.record_value_supplier(&key, crate::markdown::compose::value_origin::Supplier::setter(&argument));
+    }
+    Ok(bindings)
 }
 
 /// Applies the plan on a pre-flight walk's copy of a document, preparing the

@@ -251,7 +251,7 @@ impl biscuit_terminal::errors::BlockError for ReferenceError {
         use biscuit_terminal::components::status_block::StatusBlock;
         use biscuit_terminal::errors::{ErrorHeader, StatusBlockExt};
 
-        match self {
+        let block = match self {
             ReferenceError::ParseDirective {
                 ctx,
                 line,
@@ -279,15 +279,14 @@ impl biscuit_terminal::errors::BlockError for ReferenceError {
                     )));
                 }
 
+                body.push(Prose::new(format!(
+                    "<dim>Error:</dim> {}",
+                    Prose::escape_text_outside_code_spans(message)
+                )));
+
                 StatusBlock::new(StatusState::Error)
                     .error_header(ErrorHeader::new("ReferenceError", "directive parse failed"))
                     .body(body)
-                    // The hint is Prose markup: `\` before the newline keeps
-                    // the two lines apart (a bare newline is a soft break).
-                    .hint(format!(
-                        "Error: {}\\\nCheck syntax: <cyan>::file path=\"...\"</cyan>",
-                        Prose::escape_text_outside_code_spans(message)
-                    ))
             }
 
             ReferenceError::MissingSourceContext { reference, line } => {
@@ -302,13 +301,11 @@ impl biscuit_terminal::errors::BlockError for ReferenceError {
                             "<dim>Note:</dim> Relative references require a file-backed source.",
                         ),
                     ])
-                    .hint("Try using an absolute path or `@/` repo-root reference.")
             }
 
             ReferenceError::Validation(message) => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ReferenceError", "validation failed"))
-                .body(Prose::escape_text_outside_code_spans(message))
-                .hint("Review the reference graph and fix any reported cycles or dangling edges."),
+                .body(Prose::escape_text_outside_code_spans(message)),
 
             ReferenceError::ReferenceGraphMismatch(err) => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ReferenceError", "graph out of date"))
@@ -318,32 +315,47 @@ impl biscuit_terminal::errors::BlockError for ReferenceError {
                         "<dim>Note:</dim> the prebuilt graph no longer matches this document, its \
                          source, mode, options, or a transcluded child.",
                     ),
-                ])
-                .hint(
-                    "Rebuild the graph from the same document and options, or call \
-                     `validate_references` to build and validate in one step.",
-                ),
+                ]),
 
-            ReferenceError::Compose(inner) => inner.status_block(term),
+            ReferenceError::Compose(inner) => return inner.status_block(term),
 
             ReferenceError::FileReference(source) => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ReferenceError", "file reference failure"))
                 .body(vec![
                     Prose::new(source.to_string()).with_line_breaks(LineBreaks::Hard),
                     crate::markdown::errors::resolution_failure_row(source.resolution_failure()),
-                ])
-                .hint("Check sigil usage: `@` magic, `&` repository root, `^` repository-scoped."),
+                ]),
 
             ReferenceError::Io(source) => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ReferenceError", "I/O failure"))
                 // A not-found message carries its own `hint:` row.
-                .body(Prose::new(source.to_string()).with_line_breaks(LineBreaks::Hard))
-                .hint("Check file existence and permissions."),
+                .body(Prose::new(source.to_string()).with_line_breaks(LineBreaks::Hard)),
 
             ReferenceError::Url(source) => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ReferenceError", "URL parse failure"))
-                .body(source.to_string())
-                .hint("Verify the URL scheme and format (e.g., https://example.com)."),
-        }
+                .body(source.to_string()),
+        };
+        self.remedy().apply(block)
+    }
+}
+
+impl ReferenceError {
+    /// The one next step for this failure: what its status block shows as
+    /// its hint and its record carries as `hint`.
+    pub fn remedy(&self) -> crate::markdown::errors::Remedy {
+        let text = match self {
+            ReferenceError::ParseDirective { .. } => "check the directive syntax, such as `::file path=\"...\"`",
+            ReferenceError::MissingSourceContext { .. } => "try using an absolute path or `@/` repo-root reference",
+            ReferenceError::Validation(_) => "review the reference graph and fix any reported cycles or dangling edges",
+            ReferenceError::ReferenceGraphMismatch(_) => {
+                "rebuild the graph from the same document and options, or call `validate_references` to build and \
+                 validate in one step"
+            }
+            ReferenceError::Compose(inner) => return inner.remedy(),
+            ReferenceError::FileReference(_) => "check sigil usage: `@` magic, `&` repository root, `^` repository-scoped",
+            ReferenceError::Io(_) => "check file existence and permissions",
+            ReferenceError::Url(_) => "verify the URL scheme and format (e.g., `https://example.com`)",
+        };
+        crate::markdown::errors::Remedy::fix(text)
     }
 }

@@ -132,9 +132,11 @@ Broken references in guide.md
 
 guide.md
   file not found in hyperlink  `./missing.md`  guide.md:3:5
+  hint: create missing.md, or correct the hyperlink reference
 
 shared/intro.md (transcluded at guide.md:8)
   file not found in `::code`  `./examples/basic.rs`  intro.md:9:1
+  hint: create examples/basic.rs, or correct the `::code` reference
 
 Checked 5 references across 2 documents: 3 ok, 2 broken
 ```

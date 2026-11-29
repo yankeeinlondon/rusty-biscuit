@@ -2,6 +2,13 @@ use darkmatter::findings::EmptyBodyCause;
 use renderable::markdown::code_span;
 use std::path::Path;
 
+/// The construct a chained prompt's empty body is fixed in: the prompt
+/// file's body, which a `prompt:` reference (or the invocation) named.
+#[must_use]
+pub fn prompt_body() -> darkmatter::findings::AuthoredConstruct {
+    darkmatter::findings::AuthoredConstruct::Host(crate::composition::sequence::ExecutableField::Prompt.construct())
+}
+
 /// The input that supplied an inline prompt which composed to nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InlinePromptInput {
@@ -75,7 +82,7 @@ pub(super) fn empty_prompt_message(
         return format!(
             "composed prompt body is empty for {location}{supplied}: {}. To continue, {}.",
             cause.phrase(),
-            cause.hint(),
+            cause.hint(prompt_body()),
         );
     };
     let location = match input {

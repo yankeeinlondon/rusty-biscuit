@@ -676,7 +676,7 @@ impl Check {
         } else {
             self.locate_in(&task.prompt.resolved_path, key, None, true)
         };
-        let row = Diagnostic::projected(code, Severity::Error, message, None).with_source(source);
+        let row = Diagnostic::projected(code, Severity::Error, message, verdict.remedy()).with_source(source);
         let row = if task.trail.is_empty() { row } else { row.with_trail(task.trail.clone()) };
         self.push_row(task.subject, row);
         self.hint_refused.insert((task.subject, key));

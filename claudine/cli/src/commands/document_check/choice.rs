@@ -24,7 +24,7 @@ impl Check {
     /// Reports a root reference that names no file the way the real
     /// command recovers it, returning the finding when the picker applies.
     /// `missing` is the reference finding a hard miss reports.
-    pub(super) fn root_choice(&mut self, file: &str, context: &FileResolutionContext, missing: &Diagnostic) -> Option<FindingId> {
+    pub(super) fn root_choice(&mut self, file: &str, context: &FileResolutionContext, missing: &darkmatter::findings::reference::UnidentifiedReference) -> Option<FindingId> {
         let loaded = match self.mode {
             Mode::Sequence => super::super::sequence::resolve_sequence_source(file, context).map(|_| ()),
             Mode::Compose | Mode::InlineCompose => {
@@ -48,7 +48,7 @@ impl Check {
                     &candidates,
                     "pass the file's path to run without the choice",
                 );
-                let row = match &missing.reference_details {
+                let row = match &missing.record().reference_details {
                     Some(details) => row.with_reference_details(ReferenceDetails { suggestions: None, ..details.clone() }),
                     None => row,
                 };
@@ -57,7 +57,7 @@ impl Check {
             // The run's own refusal: the miss, and why the picker cannot
             // recover it here.
             Err(refusal) => {
-                self.sink.push(subject, missing.clone().with_note(format!("a real run stops here: {refusal}")))
+                self.sink.push(subject, missing.clone().with_note(format!("a real run stops here: {refusal}")).identified_by_reference())
             }
         };
         Some(id)

@@ -302,6 +302,7 @@ When `--validate` is enabled:
 
   broken.md
     file not found in hyperlink  `./missing.md`  broken.md:3:5
+    hint: create missing.md, or correct the hyperlink reference
 
   Checked 1 reference across 1 document: 0 ok, 1 broken
   ```

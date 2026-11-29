@@ -1,5 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
+assertion_line: 1492
 expression: envelope
 ---
 {
@@ -27,7 +28,7 @@ expression: envelope
       "included_via": [],
       "base": "/work/seq.md",
       "resolved": "/work/missing.md",
-      "hint": "create missing.md before a real run, or correct the reference",
+      "hint": "create missing.md before a real run, or correct the `prompt:` reference",
       "trail": [
         {
           "kind": "host",

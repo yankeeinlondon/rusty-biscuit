@@ -48,6 +48,7 @@ use darkmatter::markdown::reference::validate::{
 };
 use darkmatter::markdown::{Markdown, MarkdownError};
 
+use super::Initialized;
 use crate::args::policy::ResolvedPolicy;
 use crate::output::report::ReportSink;
 use crate::output::stderr_report;
@@ -103,13 +104,13 @@ fn plural(count: usize, noun: &str) -> String {
 /// those checks add nothing, so the run prints the reference report alone.
 pub(crate) fn after_refusal(
     md: &Markdown,
-    request: &ComposeRequest,
+    state: &Initialized,
     report: &ReferenceValidationReport,
     launch_dir: &Path,
 ) -> Option<CombinedReport> {
     let mut collector = Collector::new(md, launch_dir);
     collector.references(reported_issues(report));
-    collector.passive_checks(md, request);
+    collector.passive_checks(md, state.request());
     collector.finish()
 }
 
@@ -124,7 +125,7 @@ pub(crate) fn after_refusal(
 /// checks add nothing.
 pub(crate) fn after_inclusion_stop(
     md: &Markdown,
-    request: &ComposeRequest,
+    state: &Initialized,
     policy: &ResolvedPolicy,
     error: &Report,
     launch_dir: &Path,
@@ -136,7 +137,7 @@ pub(crate) fn after_inclusion_stop(
         return None;
     }
     let mut collector = Collector::new(md, launch_dir);
-    let blind = request
+    let blind = state.request()
         .clone()
         .map_options(|options| options.disable(darkmatter::markdown::compose::ComposeOperation::PageBlocks));
     let refuses = |issue: &ReferenceIssue| {
@@ -155,7 +156,7 @@ pub(crate) fn after_inclusion_stop(
         references.extend(records);
     }
     collector.references(references);
-    collector.passive_checks(md, request);
+    collector.passive_checks(md, state.request());
     collector.finish()
 }
 
@@ -165,13 +166,13 @@ pub(crate) fn after_inclusion_stop(
 /// stop's own records. `None` otherwise: the run reports `error` as before.
 pub(crate) fn after_check_failure(
     md: &Markdown,
-    request: &ComposeRequest,
+    state: &Initialized,
     policy: &ResolvedPolicy,
     error: &Report,
     launch_dir: &Path,
 ) -> Option<CombinedReport> {
     let stop = Stop::of(error)?;
-    let retry = request.clone().map_options(|options| {
+    let retry = state.map_options(|options| {
         let options = options.with_deferred_schema_verdict(true);
         match stop {
             Stop::Call => options.without_call_check().with_dry_run(),
@@ -271,10 +272,11 @@ impl Collector {
         Self { sink, subject, label, document, contributed: false }
     }
 
+    /// Pushes the reference check's `records`, one traversal's findings:
+    /// numbered, each identity names its own occurrence, so repeated
+    /// occurrences stay apart.
     fn references(&mut self, records: Vec<Diagnostic>) {
-        for record in records {
-            self.sink.push_occurrence(self.subject, record);
-        }
+        self.sink.push_all(self.subject, records);
     }
 
     /// Pushes `records` from another check; the first one's id.
@@ -467,7 +469,7 @@ pub(crate) fn empty_body_finding(cause: &EmptyBodyCause, document: Option<std::p
         Some((line, column)) => DiagnosticSource::at(document, line, column),
         None => DiagnosticSource::file_only(document),
     };
-    Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Warning, format!("{lead}: the document {}", cause.phrase()), cause.hint())
+    Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Warning, format!("{lead}: the document {}", cause.phrase()), cause.hint(darkmatter::findings::AuthoredConstruct::Body))
         .with_source(source)
 }
 

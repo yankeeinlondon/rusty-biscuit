@@ -108,10 +108,10 @@ fn unterminated_block_emits_ansi_styling() {
         "expected OSC 8 hyperlink for linked path; got:\n{out:?}"
     );
 
-    // SGR 7 (inverse) for the highlighted ::end-block token in the hint.
+    // The hint's `::end-block` is a code span, styled apart from its prose.
     assert!(
-        out.contains("\x1b[7m"),
-        "expected SGR inverse (\\x1b[7m) around ::end-block hint token; got:\n{out:?}"
+        out.contains("\x1b[2m::end-block\x1b[0m"),
+        "expected the code-span style around the ::end-block hint token; got:\n{out:?}"
     );
 }
 

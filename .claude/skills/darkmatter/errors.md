@@ -138,6 +138,29 @@ not from `BlockError`s:
   for projecting an older diagnostic. Add context with `with_source`,
   `with_trail`, `with_related`, `with_note`, never by formatting it into
   `message`.
+- **Remedies.** One table per family: `remedy()` on `TransclusionError`,
+  `PageBlockError`, `ConditionError`, `TocLinkingError`, `FileLinksError`,
+  and `MarkdownError::remedy()` delegating to them. These cover frontmatter
+  parse and fence, file load, URL fetch, and interpolation
+  (`blocks::interpolation_remedy`). The status block shows
+  `errors::remedy_hint(&remedy)`, and `leaf_diagnostic` sets `hint` from
+  the same function. Never add a `.hint("…")` to one of these blocks, or a
+  second hint table.
+  - The remedy is chosen from the typed `findings::AuthoredConstruct`
+    (`Reference(ReferenceSyntax) | Body | Host(HostConstruct)`) on the site
+    or the `TargetNotFound`. Remedies are never chosen by the variant alone.
+  - A body directive's site names its directive through
+    `InclusionSite::written_by(kind)`.
+- **Tolerated failures.** Build their warnings only with
+  `ComposeWarning::from_failure(stage, code, message, &error)`.
+  - `warning_diagnostic` overlays the failure record's hint, notes, and
+    reference evidence, and debug-asserts that the hint is non-empty.
+  - A `ComposeWarning::new` for a typed failure drops its fix.
+  - Guard: `lib/tests/l1/remedy_guard.rs`.
+- **Reference identity.** `findings::reference::missing_document` returns an
+  `UnidentifiedReference`. It reaches a sink only through
+  `identified_by_reference()` or `identified_by(key)`, and the sink
+  debug-asserts that every `dm.reference.*` record has an identity.
 - **Sink.** `FindingSink::register_subject` (authored order), `push`
   (dedups equivalent findings per subject), `not_checked` (one
   `dm.check.not_checked` info row, `related` = the blocking finding when

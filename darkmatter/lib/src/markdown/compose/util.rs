@@ -7,7 +7,7 @@
 
 use super::Markdown;
 use super::context;
-use super::value_origin::{DataPaths, FrontmatterProvenance, OverrideOrigin, ValuePathSegment};
+use super::value_origin::{DataPaths, FrontmatterProvenance, OverrideOrigin, Supplier, ValuePathSegment};
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -168,7 +168,32 @@ pub(crate) fn prepare_frontmatter_for_compose(
     // Apply external state as defaults using deep-merge: nested keys
     // from external state fill in missing values at every level, not
     // just top-level keys. Frontmatter values take precedence.
+    // A key the including directive's `set` wrote is its, not the child's.
+    let overlaid: Vec<String> = markdown
+        .frontmatter()
+        .as_map()
+        .keys()
+        .filter(|key| options.inherited_origin.frontmatter_data.is_data_key(key))
+        .cloned()
+        .collect();
+    for key in overlaid {
+        markdown.record_value_supplier(&key, Supplier::directive_set());
+    }
+
     if let Some(external) = options.external_state.as_ref() {
+        // `--state` wins only a key the document left absent or `null`.
+        let filled: Vec<String> = external
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, value)| {
+                !value.is_null() && markdown.frontmatter().as_map().get(*key).is_none_or(Value::is_null)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in &filled {
+            markdown.record_value_supplier(key, Supplier::external_state());
+        }
         let fm = markdown.frontmatter_mut().as_map_mut();
         let current = Value::Object(fm.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
         if options.inherited_origin.external_state == OverrideOrigin::Data {
@@ -187,17 +212,20 @@ pub(crate) fn prepare_frontmatter_for_compose(
     }
 
     // Apply set overrides: unconditionally overwrite frontmatter keys.
+    // The winner of each overridden key is recorded here, where it is
+    // chosen, so no later reader has to guess it from the key's name.
+    let named = |key: &str, default: fn() -> Supplier| options.value_suppliers.get(key).cloned().unwrap_or_else(default);
     if let Some(overrides) = options.set_overrides.as_ref().and_then(Value::as_object) {
-        let fm = markdown.frontmatter_mut().as_map_mut();
         for (key, value) in overrides {
-            fm.insert(key.clone(), value.clone());
+            markdown.frontmatter_mut().as_map_mut().insert(key.clone(), value.clone());
+            markdown.record_value_supplier(key, named(key, Supplier::set_override));
             data.clear_key(key);
         }
     }
     if let Some(overrides) = options.data_overrides.as_ref().and_then(Value::as_object) {
-        let fm = markdown.frontmatter_mut().as_map_mut();
         for (key, value) in overrides {
-            fm.insert(key.clone(), value.clone());
+            markdown.frontmatter_mut().as_map_mut().insert(key.clone(), value.clone());
+            markdown.record_value_supplier(key, named(key, Supplier::data_override));
             data.mark_key(key);
         }
     }

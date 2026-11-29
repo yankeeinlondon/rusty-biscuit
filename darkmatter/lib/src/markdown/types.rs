@@ -12,6 +12,7 @@ use thiserror::Error;
 
 use crate::markdown::compose::expression::ExpressionError;
 use crate::markdown::errors::blocks;
+use crate::markdown::errors::{NoRemedy, Remedy};
 use simplified_schema::ValidationProblem;
 
 use biscuit_terminal::errors::SourceContext;
@@ -83,8 +84,10 @@ pub struct AuthoredSpan {
 
 impl AuthoredSpan {
     /// Locates `range` in `text`, or `None` when it is empty, out of bounds, or
-    /// splits a character.
-    pub(crate) fn locate(text: &str, range: Range<usize>) -> Option<Self> {
+    /// splits a character. A host proving where it supplied a value
+    /// ([`Supplier::written_at`](crate::markdown::compose::Supplier::written_at))
+    /// locates it in that file's text.
+    pub fn locate(text: &str, range: Range<usize>) -> Option<Self> {
         if range.is_empty() || text.get(range.clone()).is_none() {
             return None;
         }
@@ -825,6 +828,67 @@ impl MarkdownError {
     }
 }
 
+impl MarkdownError {
+    /// The one next step for this error: what its status block shows as its
+    /// hint and its diagnostic carries as `hint`, so a tolerated failure's
+    /// warning keeps it too. Exhaustive, so every new variant declares one;
+    /// [`Remedy::None`] says why a failure has no step the author can take.
+    pub fn remedy(&self) -> Remedy {
+        use super::errors::blocks;
+        let text = match self {
+            MarkdownError::Transclusion(inner) => inner.remedy(),
+            MarkdownError::PageBlock(inner) => inner.remedy(),
+            MarkdownError::TocLinking(inner) => inner.remedy(),
+            MarkdownError::FileLinks(inner) => inner.remedy(),
+            MarkdownError::Collection(inner) => return inner.remedy(),
+            MarkdownError::InIteration(inner) => return inner.error.remedy(),
+            MarkdownError::ShellExpansion(inner) => return inner.remedy(),
+            MarkdownError::ShellBlock(inner) => return inner.remedy(),
+            MarkdownError::Normalization(inner) => return inner.remedy(),
+            MarkdownError::Reference(inner) => return inner.remedy(),
+            MarkdownError::CtxMerge(inner) => return inner.remedy(),
+            MarkdownError::FrontmatterParse { .. } => blocks::FRONTMATTER_PARSE_REMEDY.to_string(),
+            MarkdownError::FrontmatterFenceMismatch { .. } => blocks::FENCE_MISMATCH_REMEDY.to_string(),
+            MarkdownError::FrontmatterMerge(_) => blocks::FRONTMATTER_MERGE_REMEDY.to_string(),
+            MarkdownError::FrontmatterTextEdit { .. } => blocks::FRONTMATTER_TEXT_EDIT_REMEDY.to_string(),
+            MarkdownError::FileLoad(_) => blocks::FILE_LOAD_REMEDY.to_string(),
+            MarkdownError::UrlFetch(_) => blocks::URL_FETCH_REMEDY.to_string(),
+            MarkdownError::ThemeLoad(_) => blocks::THEME_LOAD_REMEDY.to_string(),
+            MarkdownError::AstParse(_) => blocks::AST_PARSE_REMEDY.to_string(),
+            MarkdownError::InvalidLineRange(_) => blocks::INVALID_LINE_RANGE_REMEDY.to_string(),
+            MarkdownError::Serialization(_) => blocks::SERIALIZATION_REMEDY.to_string(),
+            MarkdownError::Transform(_) => blocks::TRANSFORM_REMEDY.to_string(),
+            MarkdownError::Interpolation { cause, .. } => blocks::interpolation_remedy(cause),
+            MarkdownError::RenderTree(source) => match source {
+                // Darkmatter built the tree the renderer refused.
+                renderable::tree::RenderError::InvalidTree { .. } => return Remedy::None(NoRemedy::Internal),
+                renderable::tree::RenderError::Unsupported { .. } | renderable::tree::RenderError::LossyRejected { .. } => {
+                    blocks::STRICT_RENDER_REMEDY.to_string()
+                }
+                renderable::tree::RenderError::FeatureResolution(_) => blocks::PAGE_FEATURE_REMEDY.to_string(),
+            },
+            MarkdownError::MalformedStoredHash { .. } => blocks::MALFORMED_STORED_HASH_REMEDY.to_string(),
+            MarkdownError::MalformedDisclosure { .. } => blocks::MALFORMED_DISCLOSURE_REMEDY.to_string(),
+            MarkdownError::SchemaValidationFailed { problems, source, .. } => {
+                blocks::schema_validation_remedy(problems, schema_preparation_hint(source.as_deref()))
+            }
+            MarkdownError::CallerFileClassificationChanged { .. } => blocks::CALLER_FILE_CLASSIFICATION_REMEDY.to_string(),
+            MarkdownError::ParameterBinding { .. } => blocks::PARAMETER_BINDING_REMEDY.to_string(),
+            MarkdownError::Setter { .. } => blocks::SETTER_REMEDY.to_string(),
+            MarkdownError::BlockedDiagnostics { .. } => blocks::BLOCKED_DIAGNOSTICS_REMEDY.to_string(),
+        };
+        Remedy::Fix(text)
+    }
+}
+
+/// The preparation error's own hint, when the schema error behind a
+/// validation failure has one.
+fn schema_preparation_hint(source: Option<&(dyn std::error::Error + Send + Sync + 'static)>) -> Option<&'static str> {
+    source
+        .and_then(|source| source.downcast_ref::<simplified_schema::SchemaError>())
+        .and_then(simplified_schema::SchemaError::preparation_hint)
+}
+
 impl BlockError for MarkdownError {
     fn status_block(&self, term: &Terminal) -> StatusBlock {
         match self {
@@ -849,21 +913,21 @@ impl BlockError for MarkdownError {
                 blocks::frontmatter_fence_mismatch_block(ctx.as_ref().clone(), found, *line)
             }
             MarkdownError::FrontmatterMerge(message) => blocks::frontmatter_merge_block(message),
-            MarkdownError::FrontmatterTextEdit { reason } => blocks::transform_block(reason),
+            MarkdownError::FrontmatterTextEdit { reason } => self.remedy().apply(blocks::transform_block(reason)),
             MarkdownError::FileLoad(source) => blocks::file_load_block(source),
             MarkdownError::UrlFetch(source) => blocks::url_fetch_block(source),
             MarkdownError::ThemeLoad(message) => blocks::theme_load_block(message),
             MarkdownError::AstParse(message) => blocks::ast_parse_block(message),
             MarkdownError::InvalidLineRange(message) => blocks::invalid_line_range_block(message),
             MarkdownError::Serialization(source) => blocks::serialization_block(source),
-            MarkdownError::Transform(message) => blocks::transform_block(message),
+            MarkdownError::Transform(message) => self.remedy().apply(blocks::transform_block(message)),
             MarkdownError::Interpolation {
                 key,
                 expression,
                 source,
                 cause,
             } => blocks::interpolation_block(key.as_deref(), expression, source, cause),
-            MarkdownError::RenderTree(source) => blocks::render_tree_block(&source.to_string()),
+            MarkdownError::RenderTree(source) => self.remedy().apply(blocks::render_tree_block(&source.to_string())),
             MarkdownError::MalformedStoredHash { property, reason } => {
                 blocks::malformed_stored_hash_block(property, reason)
             }
@@ -880,13 +944,14 @@ impl BlockError for MarkdownError {
                 // and `problems`, and reads the source only for its hint.
                 source,
                 expression_origins,
-            } => {
-                let hint = source
-                    .as_deref()
-                    .and_then(|source| source.downcast_ref::<simplified_schema::SchemaError>())
-                    .and_then(simplified_schema::SchemaError::preparation_hint);
-                blocks::schema_validation_failed_block(path, problems, summary, description, hint, expression_origins)
-            }
+            } => blocks::schema_validation_failed_block(
+                path,
+                problems,
+                summary,
+                description,
+                schema_preparation_hint(source.as_deref()),
+                expression_origins,
+            ),
             MarkdownError::CallerFileClassificationChanged { property } => {
                 blocks::caller_file_classification_changed_block(property)
             }

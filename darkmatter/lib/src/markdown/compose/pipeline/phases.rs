@@ -382,7 +382,7 @@ impl Markdown {
 
         let frontmatter_refs = if operations.contains(&ComposeOperation::FrontmatterTransclusion) {
             Some(transclusion::parse_frontmatter_refs_observing(
-                self.frontmatter().as_map(),
+                self,
                 self.frontmatter_error_context(),
                 &options.source,
                 options.passive_session(),
@@ -814,7 +814,6 @@ pub(crate) fn tolerated_failure_warning(
         })
         .unwrap_or(super::super::report_diagnostics::TRANSCLUSION_FAILURE_CODE)
         .to_string();
-    let code = Some(code);
     let (message, document) = match error {
         MarkdownError::TocLinking(toc) if generated.is_some() && toc.document() == generated => (toc.reason(), None),
         MarkdownError::FileLinks(links) if generated.is_some() && links.document() == generated => (links.reason(), None),
@@ -822,12 +821,18 @@ pub(crate) fn tolerated_failure_warning(
         MarkdownError::FileLinks(links) => (error.to_string(), links.document()),
         error => (error.to_string(), None),
     };
-    let mut warning = ComposeWarning { code, ..ComposeWarning::new("transclusion", message) }.with_resolution_failure(failure);
-    let missing_reference = located.and_then(transclusion::TransclusionError::target_not_found_details)
-        .map(|missing| missing.reference.clone());
+    let mut warning = ComposeWarning::from_failure("transclusion", code, message, error).with_resolution_failure(failure);
+    // The missing target names the occurrence even when no site placed its
+    // opener (an inline prompt's generated body).
+    let missing_reference = match error.without_iteration() {
+        MarkdownError::Transclusion(inner) => inner.target_not_found_details(),
+        _ => None,
+    }
+    .map(|missing| missing.reference.clone());
     warning.recovered_inclusion = Some(Box::new(super::super::context::report::RecoveredInclusion {
         missing_reference,
         enclosing: Some(Vec::new()),
+        section: site.and_then(transclusion::InclusionSite::construct).and_then(crate::findings::AuthoredConstruct::section_key),
     }));
     let authored = match error {
         MarkdownError::TocLinking(toc) => toc.authored(),

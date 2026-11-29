@@ -22,8 +22,8 @@ use std::borrow::Cow;
 
 use claudine::composition::{CallerInputLayers, InlinePromptInput};
 use darkmatter::markdown::compose::passive::{Deferral, DeferralReason, DeferredConstruct, PassiveSession};
-use darkmatter::markdown::compose::report_diagnostics::{error_diagnostics, reference_issue_diagnostic, warning_diagnostic};
-use darkmatter::markdown::reference::validate::{ReferenceIssue, reconcile_recovered_inclusions};
+use darkmatter::markdown::compose::report_diagnostics::{error_diagnostics, reference_issue_diagnostic, warning_diagnostics};
+use darkmatter::markdown::reference::validate::ReferenceIssue;
 
 use super::*;
 
@@ -37,8 +37,17 @@ pub(super) const REWRITTEN_UNKNOWN: &str =
 
 #[derive(Default)]
 pub(super) struct WalkedReferences {
+    /// The walk's rows, numbered as one traversal's findings: each carries
+    /// its occurrence's identity.
     pub(super) rows: Vec<Diagnostic>,
-    issues: Vec<ReferenceIssue>,
+}
+
+impl WalkedReferences {
+    /// Whether the walk reported the occurrence and cause `finding` reports
+    /// (composition's warning about an inclusion it removed), by identity.
+    fn holds(&self, finding: &Diagnostic) -> bool {
+        finding.identity.key().is_some_and(|key| self.rows.iter().any(|row| row.identity.key() == Some(key)))
+    }
 }
 
 impl Check {
@@ -223,7 +232,7 @@ impl Check {
             };
             (
                 format!("the prompt for this task is empty: {}", cause.phrase()),
-                cause.hint().to_string(),
+                cause.hint(claudine::composition::prompt_body()),
                 source,
             )
         };
@@ -252,32 +261,29 @@ impl Check {
     /// preparation tolerated past an inclusion the walk refuses is that
     /// refusal, which stops a real run before composition could warn.
     fn warning_rows(&mut self, task: &PromptTask<'_>, prepared: &composition::PreparedComposition, walked: &WalkedReferences) {
-        let mut warnings: Vec<_> = prepared.warnings.iter().filter(|warning| warning.invalid_trigger_source().is_none()).collect();
-        reconcile_recovered_inclusions(&walked.issues, &mut warnings);
-        let mut fallback = vec![false; walked.rows.len()];
-        for warning in warnings {
+        let warnings: Vec<_> = prepared.warnings.iter().filter(|warning| warning.invalid_trigger_source().is_none()).collect();
+        let records = warning_diagnostics(warnings.iter().copied());
+        for (warning, diagnostic) in warnings.into_iter().zip(records) {
             // The repository's guardrails file is one subject for every
             // inline prompt that reads it: one row under the root, at it.
             if warning.stage == composition::RETIRED_GUARDRAILS_STAGE
                 && let Some(path) = &warning.path
             {
                 let subject = self.root_subject();
-                let diagnostic = warning_diagnostic(warning).with_source(DiagnosticSource::file_only(Some(path.clone())));
+                let diagnostic = diagnostic.with_source(DiagnosticSource::file_only(Some(path.clone())));
                 self.sink.push(subject, diagnostic);
                 continue;
             }
-            let mut diagnostic = warning_diagnostic(warning).with_trail(task.trail.clone());
+            // The walk's row for the same occurrence is this warning: the
+            // real run's reference check refuses or reports it first.
+            if walked.holds(&diagnostic) {
+                continue;
+            }
+            let mut diagnostic = diagnostic.with_trail(task.trail.clone());
             if diagnostic.source.is_none() {
                 diagnostic = diagnostic.with_source(DiagnosticSource::file_only(Some(task.prompt.resolved_path.clone())));
             }
-            if refused_by_walk(&diagnostic, warning.recovered_reference(), &walked.rows, &mut fallback) {
-                continue;
-            }
-            if warning.is_recovered_inclusion() {
-                self.sink.push_occurrence(task.subject, diagnostic);
-            } else {
-                self.sink.push(task.subject, diagnostic);
-            }
+            self.sink.push(task.subject, diagnostic);
         }
     }
 
@@ -331,7 +337,8 @@ impl Check {
                 .collect();
             self.deferral_rows(task, &deferrals, &[]);
         }
-        let rows: Vec<Diagnostic> = issues.iter().map(reference_finding).collect();
+        let mut rows: Vec<Diagnostic> = issues.iter().map(reference_finding).collect();
+        darkmatter::findings::number_occurrences(rows.iter_mut());
         // A failure governed by a rewritten `ignore_invalid` waits for the
         // reread's policy. Hold the observed rows to deduplicate the
         // preparation's copy of each failure.
@@ -339,13 +346,13 @@ impl Check {
             if !rows.is_empty() {
                 self.not_checked(task.subject, "transclusion", &reason.describe(), None);
             }
-            return WalkedReferences { rows, issues };
+            return WalkedReferences { rows };
         }
         self.push_reference_occurrences(
             task.subject,
             rows.iter().cloned().map(|row| row.with_trail(task.trail.clone())),
         );
-        WalkedReferences { rows, issues }
+        WalkedReferences { rows }
     }
 
     /// The refusals of the approval discovery a real `compose`,
@@ -705,6 +712,8 @@ impl Check {
         options.file_resolution_context = context;
         options.source_repo_root = source_repo_root;
         options.file_ref_fallback_dir = Some(invocation.launch_cwd().to_path_buf());
+        // The task's `with:` won each of these keys, as at its turn.
+        options.value_suppliers.extend(data_keys.iter().map(|key| (key.clone(), composition::task_with_supplier(key))));
         options.data_override_keys.extend(data_keys);
         options.sequence_binding = task.seq.clone();
         // A looping container's pass binds `loop`; its values are declared
@@ -843,7 +852,8 @@ fn probe_session(session: PassiveSession, task: &PromptTask<'_>) -> PassiveSessi
 }
 
 /// `session` declaring only `task`'s absent values and `missing`: the
-/// values as they are before the run starts.
+/// values as they are before any task starts (the root's `initialize`
+/// writes are the session's own, [`Check::session`]).
 fn preflight_session(session: PassiveSession, task: &PromptTask<'_>, missing: &[(String, DeferralReason)]) -> PassiveSession {
     for (name, reason) in task.absent.iter().chain(missing) {
         session.defer_absent(name, reason.clone());
@@ -863,6 +873,11 @@ fn reference_finding(issue: &ReferenceIssue) -> Diagnostic {
         && let (Some(reason), Some(construct)) = (&details.reason, &details.construct)
     {
         finding.message = darkmatter::findings::reference::reference_message(reason, construct);
+        // A supplied section value has no place in the document: the row
+        // names who supplied it.
+        if let Some(supplier) = &issue.supplier {
+            finding.message = format!("{} (the value came from {supplier})", finding.message);
+        }
     }
     finding
 }
@@ -924,34 +939,3 @@ fn reported_by_walk(error: &CompositionError, walked: &[Diagnostic]) -> bool {
         })
 }
 
-/// Generated inline bodies can have no authored opener. In that case the
-/// walk's refusal still covers a warning for the same file and raw target.
-/// Located no-matches use the typed reconciliation, including their trail.
-fn refused_by_walk(
-    record: &Diagnostic,
-    missing: Option<&str>,
-    walked: &[Diagnostic],
-    consumed: &mut [bool],
-) -> bool {
-    let file = |diagnostic: &Diagnostic| diagnostic.source.as_ref().and_then(|source| source.file.clone());
-    let line = |diagnostic: &Diagnostic| diagnostic.source.as_ref().and_then(|source| source.line);
-    if !record.code.starts_with("dm.reference.") || file(record).is_none() {
-        return false;
-    }
-    let found = walked.iter().zip(consumed.iter_mut()).find(|(row, used)| {
-        !**used
-            && row.severity == Severity::Error
-            && row.code == record.code
-            && file(row) == file(record)
-            && match missing {
-                Some(target) => (line(row).is_none() || line(record).is_none())
-                    && row.reference_details.as_ref().and_then(|details| details.reference.as_deref()) == Some(target),
-                None => line(row).zip(line(record)).is_none_or(|(row, record)| row == record),
-            }
-    });
-    if let Some((_, used)) = found {
-        *used = true;
-        return true;
-    }
-    false
-}

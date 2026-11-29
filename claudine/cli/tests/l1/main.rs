@@ -81,6 +81,7 @@ mod detached_audio;
 mod diagnostic_discovery;
 mod dispatch_inventory;
 mod doctor;
+mod document_check_initialize_guard;
 mod dry_run_check;
 #[cfg(feature = "test-fixtures")]
 mod dry_run_authored_trails;
@@ -145,6 +146,7 @@ mod dry_run_discovery_shapes;
 #[cfg(feature = "test-fixtures")]
 mod dry_run_schema_reference_template;
 mod dry_run_missing_inputs;
+mod dry_run_occurrence_matrix;
 mod dry_run_one_row_per_cause;
 // Grades the check on an injected terminal through the
 // `CLAUDINE_TEST_DRY_RUN_TERMINAL` seam, which only `test-fixtures` builds.
@@ -185,6 +187,9 @@ mod hooks_cli;
 // binaries, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod implement_plan_commit_message;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod initialize_state_matrix;
 #[cfg(unix)]
 mod inline_completion_lifecycle;
 #[cfg(unix)]
@@ -209,6 +214,9 @@ mod launch_refusal_blocks;
 mod launch_network_slots;
 #[cfg(feature = "test-fixtures")]
 mod launch_trigger_schemas;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod section_value_origin;
 #[cfg(feature = "test-fixtures")]
 mod sequence_preflight_baselines;
 #[cfg(unix)]

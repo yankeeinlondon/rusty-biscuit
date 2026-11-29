@@ -826,6 +826,32 @@ fn assert_code_fixture(code: &str, kind: &str) {
 /// its control, plus guards that the list equals the registry's scope and
 /// that every fixture directory and snapshot has its code.
 mod codes {
+    /// Every error or warning row of every pinned dry-run JSON report
+    /// carries its fix: a dry run never publishes an actionable row
+    /// without `hint`.
+    #[test]
+    fn every_pinned_error_and_warning_row_has_a_hint() {
+        let dir = biscuit_test_harness::manifest_dir!().join("tests/l1/snapshots");
+        let mut rows = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            if !(name.starts_with("l1__dry_run") && name.contains("json") && name.ends_with(".snap")) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let body = text.splitn(3, "---").nth(2).unwrap_or_else(|| panic!("{name}: no snapshot body"));
+            let report: serde_json::Value = serde_json::from_str(body).unwrap_or_else(|error| panic!("{name}: {error}"));
+            for row in report["diagnostics"].as_array().into_iter().flatten() {
+                if matches!(row["severity"].as_str(), Some("error" | "warning")) {
+                    rows += 1;
+                    assert!(row["hint"].as_str().is_some_and(|hint| !hint.is_empty()), "{name}: a row without its fix: {row:#}");
+                }
+            }
+        }
+        assert!(rows > 0, "no pinned rows were read from {}", dir.display());
+    }
+
     macro_rules! code_fixtures {
         ($($code:ident),* $(,)?) => {
             $(#[test] fn $code() { super::assert_code_fixture(stringify!($code), "finding"); })*

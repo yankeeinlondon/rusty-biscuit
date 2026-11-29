@@ -9,8 +9,8 @@ mod conditions;
 mod engine;
 mod parser;
 mod resolver;
+mod section_site;
 mod types;
-pub(crate) use types::PENDING_SECTION_TARGET_HINT;
 mod wrappers;
 
 pub use code::{ensure_vertical_spacing, generate_safe_fence, infer_language, wrap_in_code_block};
@@ -27,7 +27,8 @@ pub(crate) use resolver::{
     FrontmatterReference, admit_local_target, admit_url_target, classify_frontmatter_reference, resolve_parsed_target, resolve_path,
     resolve_target, source_opening,
 };
-pub(crate) use types::{at_line, frontmatter_value_range, read_failure_at, target_failure_at};
+pub(crate) use section_site::{SectionOrigin, section_origin};
+pub(crate) use types::{at_line, read_failure_at, target_failure_at};
 pub use types::{
     BlockDirective, BlockOptions, DeferredSetError, DependencyNode, DirectiveKind, FrontmatterRefs,
     InclusionSite, ReplaceOption, ResolvedTarget, TransclusionError, TransclusionRuntime, TransclusionSource,

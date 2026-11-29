@@ -159,6 +159,13 @@ impl StatusBlock {
         self
     }
 
+    /// Puts `line` after the body items set so far: for a caller that adds
+    /// its own context to a block another error built.
+    pub fn append_body_line(mut self, line: impl Into<Prose>) -> Self {
+        self.body.push(line.into());
+        self
+    }
+
     /// Sets a prose-formatted hint.
     ///
     /// When body content is present, the hint is rendered inside the same

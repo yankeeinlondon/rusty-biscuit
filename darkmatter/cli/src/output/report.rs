@@ -16,8 +16,9 @@ use std::time::Duration;
 use biscuit_terminal::output::{OutputError, OutputTarget, render_output};
 use color_eyre::eyre::{Report, Result};
 use darkmatter::markdown::compose::expression::{Diagnostic, Severity};
+use darkmatter::findings::{FindingSink, Subject, SubjectId};
 use darkmatter::markdown::compose::report_diagnostics::{
-    error_diagnostics, reference_issue_diagnostic, warning_diagnostic, with_document_fallback,
+    error_diagnostics, reference_issue_diagnostics, warning_diagnostics, with_document_fallback,
 };
 use darkmatter::markdown::compose::{ComposePerfReport, ComposeSource, ComposeWarning, DataRuntime};
 use darkmatter::markdown::output::command::{
@@ -31,6 +32,15 @@ use crate::artifact::{ArtifactOpener, OutputArtifact, ProcessOpener, open_artifa
 
 /// The run's envelope, filled as it proceeds.
 ///
+/// Every diagnostic goes through one [`FindingSink`] with the run's document
+/// as its one subject, in batches (one report's warnings, one reference
+/// check, one failure): a record another batch already holds under the same
+/// identity, such as composition's warning about an inclusion the reference
+/// check reported, is that record, and only fills what it lacks. Records no
+/// producer identified are keyed by what they render, numbered within their
+/// batch, so a batch's repeated rows stay apart and a later batch repeating
+/// them (a policy stop's earlier warnings) adds nothing.
+///
 /// Locks because lifecycle delivery requires `Sync`; each field is only ever
 /// touched for one push.
 pub struct ReportSink {
@@ -39,7 +49,7 @@ pub struct ReportSink {
     show: bool,
     file: Option<String>,
     source_document: Mutex<Option<PathBuf>>,
-    diagnostics: Mutex<Vec<Diagnostic>>,
+    diagnostics: Mutex<(FindingSink, SubjectId)>,
     document: Mutex<Option<String>>,
     summary: Mutex<Option<ReferenceSummary>>,
     perf: Option<Mutex<Vec<PerfStage>>>,
@@ -56,23 +66,36 @@ impl ReportSink {
     /// timings; `show` also opens the serialized value.
     #[must_use]
     pub fn new(output: &ResolvedOutput, file: Option<String>, show: bool, perf: bool) -> Self {
-        let mut diagnostics = super::take_run_notices();
-        let notices_end = diagnostics.len();
-        diagnostics.extend(output.width_warning.as_deref().map(width_warning_diagnostic));
-        Self {
+        let notices = super::take_run_notices();
+        let notices_end = notices.len();
+        let mut sink = FindingSink::new();
+        let subject = sink.register_subject(Subject::document(file.clone().unwrap_or_default(), None));
+        let diagnostics = Mutex::new((sink, subject));
+        let sink = Self {
             target: output.target,
             options: output.options.clone(),
             show,
             file,
             source_document: Mutex::new(None),
-            diagnostics: Mutex::new(diagnostics),
+            diagnostics,
             document: Mutex::new(None),
             summary: Mutex::new(None),
             perf: perf.then(|| Mutex::new(Vec::new())),
             lifecycle: Mutex::new(Vec::new()),
             data_runtime: Mutex::new(None),
             notices_end,
-        }
+        };
+        sink.push_batch(notices);
+        sink.push_batch(output.width_warning.as_deref().map(width_warning_diagnostic).into_iter().collect());
+        sink
+    }
+
+    /// Records one batch of `records` through the run's [`FindingSink`].
+    fn push_batch(&self, mut records: Vec<Diagnostic>) {
+        darkmatter::findings::number_rendered(records.iter_mut());
+        let mut held = self.diagnostics.lock().expect("sink lock");
+        let (sink, subject) = &mut *held;
+        sink.push_all(*subject, records);
     }
 
     /// Reports the read set of `runtime`, the command's one shared `load_data`
@@ -97,19 +120,19 @@ impl ReportSink {
 
     /// Records `warnings`, as a formatted run would print them.
     pub fn warnings(&self, warnings: &[ComposeWarning]) {
-        let records = self.in_document(warnings.iter().map(warning_diagnostic).collect());
-        self.diagnostics.lock().expect("sink lock").extend(records);
+        let records = self.in_document(warning_diagnostics(warnings));
+        self.push_batch(records);
     }
 
     /// Records `diagnostics` the library produced for a failure.
     pub fn diagnostics(&self, diagnostics: Vec<Diagnostic>) {
-        self.diagnostics.lock().expect("sink lock").extend(diagnostics);
+        self.push_batch(diagnostics);
     }
 
     /// Records `diagnostics` that are about the document this run opened.
     pub fn document_diagnostics(&self, diagnostics: Vec<Diagnostic>) {
         let records = self.in_document(diagnostics);
-        self.diagnostics.lock().expect("sink lock").extend(records);
+        self.push_batch(records);
     }
 
     /// Records the reference check's totals and the issues a formatted run
@@ -120,7 +143,7 @@ impl ReportSink {
             .issues
             .iter()
             .filter(|issue| issue.severity == ReferenceSeverity::Error || issue.is_reported_warning());
-        self.diagnostics.lock().expect("sink lock").extend(reported.map(reference_issue_diagnostic));
+        self.push_batch(reference_issue_diagnostics(reported));
     }
 
     /// Records the totals of a reference check that found nothing to report.
@@ -128,24 +151,12 @@ impl ReportSink {
         *self.summary.lock().expect("sink lock") = Some(summary);
     }
 
-    /// Records a failure's diagnostics, except those already recorded: a
-    /// policy stop the CLI raised repeats the warnings it was given.
+    /// Records a failure's diagnostics as one batch: a policy stop repeats
+    /// the warnings it was given, which the sink already holds.
     pub fn failure(&self, error: &Report) {
         let (records, located) = failure_records(error);
         let records = if located { records } else { self.in_document(records) };
-        let mut diagnostics = self.diagnostics.lock().expect("sink lock");
-        let mut recorded = diagnostics.clone();
-        let fresh: Vec<Diagnostic> = records
-            .into_iter()
-            .filter(|diagnostic| match recorded.iter().position(|seen| seen == diagnostic) {
-                Some(index) => {
-                    recorded.remove(index);
-                    false
-                }
-                None => true,
-            })
-            .collect();
-        diagnostics.extend(fresh);
+        self.push_batch(records);
     }
 
     /// Holds the document for a successful result.
@@ -250,7 +261,8 @@ impl ReportSink {
     }
 
     fn into_envelope(self, success: bool) -> DocumentEnvelope {
-        let mut diagnostics = self.diagnostics.into_inner().expect("sink lock");
+        let (sink, _) = self.diagnostics.into_inner().expect("sink lock");
+        let mut diagnostics: Vec<Diagnostic> = sink.finish().diagnostics().into_iter().cloned().collect();
         let late = super::take_run_notices();
         let at = self.notices_end.min(diagnostics.len());
         diagnostics.splice(at..at, late);

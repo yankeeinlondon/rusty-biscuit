@@ -168,6 +168,7 @@ pub fn output_diagnostic(code: &str, severity: Severity, message: &str) -> Diagn
         hint: None,
         notes: Vec::new(),
         trail: darkmatter::findings::Trail::default(),
+        identity: Default::default(),
     }
 }
 

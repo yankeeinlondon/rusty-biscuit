@@ -157,6 +157,16 @@ impl ReferenceSyntax {
         }
     }
 
+    /// The section a `prologue:`/`epilogue:` value is; `None` for every
+    /// other form.
+    pub fn section_key(self) -> Option<crate::findings::SectionKey> {
+        match self {
+            Self::FrontmatterPrologue => Some(crate::findings::SectionKey::Prologue),
+            Self::FrontmatterEpilogue => Some(crate::findings::SectionKey::Epilogue),
+            _ => None,
+        }
+    }
+
     /// Returns `true` if this syntax kind represents a transclusion that can
     /// be expanded into a nested `FileTree` subtree.
     ///
@@ -439,6 +449,29 @@ pub struct ReferenceTrailStep {
     /// The published trail remains a file and line.
     #[serde(skip)]
     pub authored_offset: Option<usize>,
+    /// The section key whose value made the inclusion, when it is a
+    /// `prologue:`/`epilogue:` value; with `authored_offset`, the slot a
+    /// finding's identity names ([`Self::slot`]). Not serialized.
+    #[serde(skip)]
+    pub section: Option<crate::findings::SectionKey>,
+}
+
+impl ReferenceTrailStep {
+    /// The inclusion's slot in [`Self::file`]: its authored offset, else its
+    /// section key, else unplaced.
+    pub fn slot(&self) -> crate::findings::Slot {
+        use crate::findings::Slot;
+        match (self.authored_offset, self.section) {
+            (Some(offset), _) => Slot::Authored(offset),
+            (None, Some(section)) => Slot::Section(section),
+            (None, None) => Slot::Unplaced,
+        }
+    }
+
+    /// The step as one enclosing slot of a finding's identity.
+    pub fn enclosing_slot(&self) -> crate::findings::EnclosingSlot {
+        crate::findings::EnclosingSlot { file: self.file.clone(), slot: self.slot() }
+    }
 }
 
 impl PartialEq for ReferenceTrailStep {

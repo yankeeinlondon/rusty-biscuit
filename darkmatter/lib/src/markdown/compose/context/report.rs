@@ -667,6 +667,12 @@ pub struct ComposeWarning {
 
     pub(crate) recovered_inclusion: Option<Box<RecoveredInclusion>>,
 
+    /// The diagnostic of the failure this warning reports as tolerated, at
+    /// its error grade: the record its remedy, notes, and reference evidence
+    /// are read from. Set only by [`Self::from_failure`], so a tolerated
+    /// failure's warning is never published without its fix.
+    pub(crate) failure: Option<Box<ToleratedFailure>>,
+
     /// Which issue this warning reports, when its family declares one.
     /// Set only by a family's constructor; see [`WarningIdentity`].
     pub(crate) identity: Option<WarningIdentity>,
@@ -687,12 +693,27 @@ pub struct ComposeWarning {
     pub(crate) location: Option<WarningLocation>,
 }
 
+/// A failure composition tolerated, as its [`ComposeWarning`] keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ToleratedFailure {
+    /// The failure's own record, at error severity.
+    pub(crate) record: crate::markdown::compose::expression::Diagnostic,
+    /// The failure's remedy, which tells a record that lost its fix from a
+    /// failure that has none.
+    pub(crate) remedy: crate::markdown::errors::Remedy,
+}
+
 /// An inclusion removed by composition. Only a resolved no-match can repeat
 /// the reference check, and an unknown enclosing site prevents a match.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RecoveredInclusion {
     pub(crate) missing_reference: Option<String>,
+    /// The enclosing inclusions, innermost first; `None` when one of them
+    /// could not be placed.
     pub(crate) enclosing: Option<Vec<crate::markdown::reference::ReferenceTrailStep>>,
+    /// The section key of a `prologue:`/`epilogue:` inclusion: its slot when
+    /// no authored position places it.
+    pub(crate) section: Option<crate::findings::SectionKey>,
 }
 
 /// Where a warning sits in its document as written. Never a current-body
@@ -848,6 +869,7 @@ impl ComposeWarning {
             consumer: None,
             resolution_failure: None,
             recovered_inclusion: None,
+            failure: None,
             identity: None,
             diagnostic: None,
             use_finding_presentation: false,
@@ -865,6 +887,25 @@ impl ComposeWarning {
         warning
     }
 
+    /// A warning reporting `error`, a failure composition tolerated (an
+    /// inclusion it removed, a directive it skipped), under the tolerated
+    /// `code` and `message`: the one way to build one. Its diagnostic is the
+    /// failure's own record lowered to a warning, so it keeps the failure's
+    /// remedy, notes, and reference evidence on every route; its location
+    /// and identity are the warning's.
+    pub(crate) fn from_failure(
+        stage: impl Into<String>,
+        code: impl Into<String>,
+        message: impl Into<String>,
+        error: &crate::markdown::MarkdownError,
+    ) -> Self {
+        let record = crate::markdown::compose::report_diagnostics::error_diagnostics(error).pop();
+        let mut warning = Self::new(stage, message);
+        warning.code = Some(code.into());
+        warning.failure = record.map(|record| Box::new(ToleratedFailure { record, remedy: error.remedy() }));
+        warning
+    }
+
     /// The warning's Prose markup, including its code when requested by a
     /// policy-stop report. Finding locations are relative to `launch_dir`
     /// when available.
@@ -873,7 +914,9 @@ impl ComposeWarning {
         use biscuit_terminal::components::prose::Prose;
         use std::fmt::Write as _;
 
-        let finding = self.diagnostic.as_deref().filter(|_| self.use_finding_presentation);
+        // A tolerated failure is shown as its record, remedy included.
+        let projected = self.failure.is_some().then(|| crate::markdown::compose::report_diagnostics::warning_diagnostic(self));
+        let finding = self.diagnostic.as_deref().filter(|_| self.use_finding_presentation).or(projected.as_ref());
         let mut markup = finding.map_or_else(
             || self.message.clone(),
             |finding| Prose::escape_text_outside_code_spans(&finding.message),
@@ -921,6 +964,7 @@ impl ComposeWarning {
             consumer: Some(consumer.into()),
             resolution_failure: None,
             recovered_inclusion: None,
+            failure: None,
             diagnostic: None,
             use_finding_presentation: false,
             location: None,
@@ -978,6 +1022,7 @@ impl ComposeWarning {
             hint: None,
             notes: Vec::new(),
             trail: crate::findings::Trail::default(),
+            identity: Default::default(),
         };
         Self {
             stage: "schema_validation".to_string(),
@@ -990,6 +1035,7 @@ impl ComposeWarning {
             consumer: Some(consumer.into()),
             resolution_failure: None,
             recovered_inclusion: None,
+            failure: None,
             diagnostic: Some(Box::new(diagnostic)),
             use_finding_presentation: false,
             document: None,
@@ -1046,6 +1092,7 @@ impl ComposeWarning {
             hint: None,
             notes: Vec::new(),
             trail: crate::findings::Trail::default(),
+            identity: Default::default(),
         };
         Self {
             line_number,
@@ -1402,6 +1449,7 @@ mod tests {
                 consumer: Some(PathBuf::from(consumer)),
                 resolution_failure: None,
                 recovered_inclusion: None,
+            failure: None,
                 identity: Some(WarningIdentity {
                     subject: WarningSubject::Path(PathBuf::from("schema.yaml")),
                 }),

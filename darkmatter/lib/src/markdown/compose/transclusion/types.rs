@@ -378,12 +378,25 @@ pub(crate) fn at_line(line: usize) -> String {
 pub struct InclusionSite {
     file: PathBuf,
     authored: Option<crate::markdown::types::AuthoredSpan>,
-    /// The frontmatter key that wrote the inclusion (`prologue:`), when it
-    /// is one; a body directive names its own.
-    construct: Option<&'static str>,
+    /// What wrote the inclusion: a frontmatter key (`prologue:`), or the
+    /// body directive a site names through [`Self::written_by`]; `None`
+    /// when the site does not say.
+    construct: Option<crate::findings::AuthoredConstruct>,
+    /// Who supplied a section value the document did not author. `file` and
+    /// `authored` are then the supplier's proven position, or the document's
+    /// file alone, never the document's displaced value.
+    supplier: Option<crate::markdown::compose::Supplier>,
 }
 
 impl InclusionSite {
+    /// This site, written by the body directive of `kind`: what its
+    /// failure's remedy names as the edit.
+    #[must_use]
+    pub(crate) fn written_by(mut self, kind: DirectiveKind) -> Self {
+        self.construct = Some(crate::findings::AuthoredConstruct::directive(kind));
+        self
+    }
+
     /// The site of the body directive at `site` of `markdown`; `None` for a
     /// document with no file, whose body line is its only coordinate.
     pub(crate) fn of_directive(
@@ -394,45 +407,31 @@ impl InclusionSite {
         match site {
             DirectiveSite::Body => None,
             DirectiveSite::Authored(context, opener) => {
-                Some(Self { file: context.display.clone(), authored: Some(opener.clone()), construct: None })
+                Some(Self { file: context.display.clone(), authored: Some(opener.clone()), construct: None, supplier: None })
             }
-            DirectiveSite::Unproven => file_of(markdown).map(|file| Self { file, authored: None, construct: None }),
+            DirectiveSite::Unproven => file_of(markdown).map(|file| Self { file, authored: None, construct: None, supplier: None }),
         }
     }
 
-    /// The site of `markdown`'s `key` value reading `value`, entry `index` of
-    /// a list; the file alone when the value's position is not proven, and
-    /// `None` for a document with no file. A generated document's
-    /// frontmatter is located in the file that wrote it
-    /// ([`Markdown::with_frontmatter_authored_in`](crate::markdown::Markdown::with_frontmatter_authored_in)).
-    pub(crate) fn of_frontmatter_value(
-        markdown: &crate::markdown::Markdown,
-        key: &str,
-        index: usize,
-        value: &str,
-    ) -> Option<Self> {
-        let origin = markdown.frontmatter_origin();
-        let file = file_of(markdown).or_else(|| origin.map(|origin| origin.file.clone()))?;
-        let text = markdown
-            .loaded_source()
-            .map(|loaded| &*loaded.text)
-            .or_else(|| origin.filter(|origin| origin.file == file).map(|origin| &*origin.text));
-        let in_list = markdown.frontmatter().as_map().get(key).is_some_and(serde_json::Value::is_array);
-        let authored = text.and_then(|text| {
-            let range = frontmatter_value_range(text, key, in_list.then_some(index), value)?;
-            crate::markdown::types::AuthoredSpan::locate(text, range)
-        });
-        let construct = match key {
-            "prologue" => Some("prologue:"),
-            "epilogue" => Some("epilogue:"),
-            _ => None,
-        };
-        Some(Self { file, authored, construct })
+    /// A section value's site, built only by the section accessor
+    /// ([`section_site`](super::section_site)).
+    pub(super) fn of_section(
+        file: PathBuf,
+        authored: Option<crate::markdown::types::AuthoredSpan>,
+        construct: Option<crate::findings::AuthoredConstruct>,
+        supplier: Option<crate::markdown::compose::Supplier>,
+    ) -> Self {
+        Self { file, authored, construct, supplier }
     }
 
     /// `file`, at `authored` when it is proven.
     pub fn new(file: PathBuf, authored: Option<crate::markdown::types::AuthoredSpan>) -> Self {
-        Self { file, authored, construct: None }
+        Self { file, authored, construct: None, supplier: None }
+    }
+
+    /// Who supplied the section value, when the document did not write it.
+    pub fn supplier(&self) -> Option<&crate::markdown::compose::Supplier> {
+        self.supplier.as_ref()
     }
 
     /// The file that wrote the inclusion.
@@ -442,7 +441,7 @@ impl InclusionSite {
 
     /// The frontmatter construct that wrote the inclusion (`prologue:`,
     /// `epilogue:`); `None` for a body directive.
-    pub(crate) fn construct(&self) -> Option<&'static str> {
+    pub(crate) fn construct(&self) -> Option<crate::findings::AuthoredConstruct> {
         self.construct
     }
 
@@ -453,18 +452,23 @@ impl InclusionSite {
     }
 }
 
-/// A site is its file and position; the construct only words it.
+/// A site is its file, position, and supplier; the construct only words it.
+/// Two values of one slot from different suppliers are different sites.
 impl PartialEq for InclusionSite {
     fn eq(&self, other: &Self) -> bool {
-        self.file == other.file && self.authored == other.authored
+        self.file == other.file && self.authored == other.authored && self.supplier == other.supplier
     }
 }
 
 impl std::fmt::Display for InclusionSite {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.authored {
-            Some(at) => write!(f, "{}:{}:{}", self.file.display(), at.line(), at.column()),
-            None => write!(f, "{}", self.file.display()),
+            Some(at) => write!(f, "{}:{}:{}", self.file.display(), at.line(), at.column())?,
+            None => write!(f, "{}", self.file.display())?,
+        }
+        match &self.supplier {
+            Some(supplier) => write!(f, " (the value came from {})", supplier.noun()),
+            None => Ok(()),
         }
     }
 }
@@ -498,30 +502,10 @@ pub(crate) fn read_failure_at(source: std::io::Error, path: &Path, site: Option<
 }
 
 /// The file `markdown` was loaded from.
-fn file_of(markdown: &crate::markdown::Markdown) -> Option<PathBuf> {
+pub(super) fn file_of(markdown: &crate::markdown::Markdown) -> Option<PathBuf> {
     match markdown.source() {
         Some(crate::markdown::compose::ComposeSource::File(path)) => Some(path.clone()),
         _ => None,
-    }
-}
-
-/// The byte range of a `prologue:`/`epilogue:` value reading `expected`
-/// (`index` for one item of a list) in the loaded document `text`; `None`
-/// when it cannot be proven. A leaf is located within its own property, so a
-/// construct elsewhere the whole-frontmatter locator cannot read does not cost
-/// it its place.
-pub(crate) fn frontmatter_value_range(
-    text: &str,
-    key: &str,
-    index: Option<usize>,
-    expected: &str,
-) -> Option<std::ops::Range<usize>> {
-    use crate::markdown::hash::{FrontmatterPathSegment, locate_frontmatter_leaves, locate_frontmatter_value_range};
-    let mut path = vec![FrontmatterPathSegment::Key(key.to_string())];
-    path.extend(index.map(FrontmatterPathSegment::Index));
-    match locate_frontmatter_leaves(text, std::slice::from_ref(&path)) {
-        Ok(mut leaves) => Some(leaves.pop()?.range),
-        Err(_) => locate_frontmatter_value_range(text, key, index, expected),
     }
 }
 
@@ -552,6 +536,26 @@ pub enum TransclusionError {
         /// makes `line` an authored line; `None` when `line` counts the
         /// current body or names a frontmatter key.
         authored: Option<crate::markdown::types::AuthoredSpan>,
+    },
+
+    /// A `prologue:` or `epilogue:` whose value is not a string or a list of
+    /// strings (bare or explicit `null`, a mapping, a number in a list).
+    ///
+    /// A frontmatter error, never a body directive's: its code is the
+    /// directive parse code, but its site is the container file's `key`, and
+    /// a host that translates errors of a generated body passes it through.
+    /// `line` is the key's one-based line in `ctx` when the document wrote
+    /// the value, `0` when unknown or when `supplier` supplied it.
+    #[error(
+        "Frontmatter '{key}' must be a string or array of strings{}{}",
+        at_line(*.line),
+        .supplier.as_ref().map(|supplier| format!(" (the value came from {})", supplier.noun())).unwrap_or_default()
+    )]
+    SectionShape {
+        key: &'static str,
+        ctx: Box<SourceContext>,
+        line: usize,
+        supplier: Option<crate::markdown::compose::Supplier>,
     },
 
     #[error(
@@ -662,19 +666,6 @@ pub enum TransclusionError {
     Json(#[from] serde_json::Error),
 }
 
-/// `text` as a status block's hint reads: a capitalized sentence.
-fn capitalized(text: &str) -> String {
-    let mut chars = text.chars();
-    let mut sentence: String = chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default();
-    if !sentence.ends_with(['.', ')']) {
-        sentence.push('.');
-    }
-    sentence
-}
-
-pub(crate) const PENDING_SECTION_TARGET_HINT: &str =
-    "Supply a static file reference in the section so preflight can check its contents.";
-
 /// The payload of the [`TransclusionError::Io`] a file reference raises when
 /// no candidate resolved to a file.
 ///
@@ -688,7 +679,7 @@ pub(crate) struct TargetNotFound {
     /// What wrote the reference: the directive (`::file`, `::code`), or the
     /// key (`prologue:`) once the failure is placed at a frontmatter value's
     /// [`InclusionSite`].
-    pub(crate) construct: Option<&'static str>,
+    pub(crate) construct: Option<crate::findings::AuthoredConstruct>,
     /// The resolver's evidence: the directory it resolved against and every
     /// candidate it probed.
     pub(crate) resolution: Option<Box<biscuit_file::DetailedResolution>>,
@@ -706,6 +697,123 @@ impl std::fmt::Display for TargetNotFound {
 
 impl std::error::Error for TargetNotFound {}
 
+impl TargetNotFound {
+    /// The construct that wrote the reference: the key it was placed at, else
+    /// the directive that raised it, else `::file`, the one a body reference
+    /// resolves as.
+    pub(crate) fn construct_or_file(&self) -> crate::findings::AuthoredConstruct {
+        self.construct.unwrap_or(crate::findings::AuthoredConstruct::directive(DirectiveKind::File))
+    }
+
+    /// The shared missing-target record for this no-match, with no nearby
+    /// files listed: its resolved path and its remedy. `None` without the
+    /// resolver's evidence.
+    pub(crate) fn built(&self) -> Option<crate::findings::Diagnostic> {
+        crate::findings::reference::missing_target_unlisted("", self.construct_or_file(), self.resolution.as_deref()?)
+    }
+}
+
+/// The construct as a remedy names it, or `fallback` when no construct was
+/// recorded.
+fn edit_or(construct: Option<crate::findings::AuthoredConstruct>, fallback: &str) -> String {
+    construct.map_or_else(|| fallback.to_string(), crate::findings::AuthoredConstruct::edit_token)
+}
+
+impl TransclusionError {
+    /// The one next step for this failure, in plain text with code spans: the
+    /// hint of its status block and of its diagnostic alike, and of the
+    /// warning a tolerated failure becomes. Chosen from the construct that
+    /// wrote the failing inclusion (a `prologue:` value, a body directive),
+    /// never from the variant alone.
+    pub fn remedy(&self) -> String {
+        self.remedy_in(None)
+    }
+
+    /// [`Self::remedy`] for a failure raised at an inclusion `construct`
+    /// wrote, when an enclosing [`Self::Located`] site names it.
+    fn remedy_in(&self, construct: Option<crate::findings::AuthoredConstruct>) -> String {
+        let section = construct.and_then(crate::findings::AuthoredConstruct::section_key).is_some();
+        match self {
+            Self::Located { site, source } => source.remedy_in(site.construct().or(construct)),
+            Self::PendingSectionTarget { section, .. } => {
+                format!("write a static file reference in `{section}:` so pre-flight can check its contents")
+            }
+            Self::SectionShape { key, .. } => format!(
+                "write `{key}:` as a string (a file reference or inline text) or a list of strings, \
+                 or write `{key}: []` (or remove the key) to include nothing"
+            ),
+            Self::ParseDirective { .. } => {
+                "correct the directive line: `::file <path>`, `::code <path>`, or `::url <url>`, then any `key=value` options"
+                    .to_string()
+            }
+            Self::InvalidReference { directive_kind, .. } => format!(
+                "correct the `::{}` reference so it names a file the configuration allows",
+                directive_kind.as_str()
+            ),
+            Self::MissingSourceContext { .. } => {
+                "compose from a file, or use an absolute path or an `@/` repository-root reference".to_string()
+            }
+            Self::UnsupportedReferenceType { .. } => format!(
+                "write the {} target as a supported reference: `./relative`, an implicit path, `@magic`, `&repo-root`, \
+                 `^repo-scoped`, `~/home`, `vault:`, `%`, or `{{{{ENV}}}}`",
+                edit_or(construct, "directive's")
+            ),
+            Self::UnsupportedFileType { .. } if section => format!(
+                "point {} at a Markdown file (`.md` or `.markdown`), or write its text inline",
+                edit_or(construct, "the section")
+            ),
+            Self::UnsupportedFileType { path } => format!(
+                "include a Markdown file (`.md` or `.markdown`) with `::file`, or include {} as text with `::code`",
+                biscuit_file::to_forward_slash_string(path)
+            ),
+            Self::NonTextCodeSource { .. } => "point `::code` at a UTF-8 text file".to_string(),
+            Self::CycleDetected { .. } => "break the cycle by removing one of its inclusions".to_string(),
+            Self::MaxDepthExceeded { .. } => {
+                "increase `max_depth` in frontmatter, or include fewer levels of documents".to_string()
+            }
+            Self::ConditionEval { .. } => {
+                "correct the `when=` condition, or supply the values it reads".to_string()
+            }
+            Self::ConditionParse { .. } => "correct the `when=` condition's expression syntax".to_string(),
+            Self::Relevel(_) => "keep transcluded headings from moving past level 6".to_string(),
+            Self::UrlExecutionDisabled { .. } => {
+                "compose with a program that enables remote transclusion (`md compose` does); the `network` permission then decides each fetch"
+                    .to_string()
+            }
+            Self::RemoteFetchFailed { .. } => {
+                "check the URL, the allowed-hosts policy, and network availability".to_string()
+            }
+            Self::RemoteNeedsApproval { host, .. } => {
+                let hint = crate::config::network::network_remedy().approval_hint(host);
+                let hint = hint.trim_end_matches('.');
+                let mut chars = hint.chars();
+                chars.next().map(|first| first.to_lowercase().chain(chars).collect()).unwrap_or_default()
+            }
+            Self::InvalidFrontmatterAssignment { .. } => {
+                "write the assignment as `set.NAME=<JSON5 value>` or `set={ … }`".to_string()
+            }
+            Self::InvalidReassignedFrontmatterProperty { .. } => {
+                "assign each property only once on a directive line".to_string()
+            }
+            Self::Io(_) => match self.target_not_found_details() {
+                Some(missing) => missing.built().and_then(|built| built.hint).unwrap_or_else(|| {
+                    format!("create the file, or correct the {} reference", missing.construct_or_file().edit_token())
+                }),
+                None => format!(
+                    "check that the {} target exists and can be read",
+                    edit_or(construct, "inclusion's")
+                ),
+            },
+            Self::UrlParse(_) => "correct the URL's scheme and format (for example, `https://example.com`)".to_string(),
+            Self::FileReference(_) => format!(
+                "correct the {} reference's sigil: `@` magic, `&` repository root, `^` repository-scoped",
+                edit_or(construct, "inclusion")
+            ),
+            Self::Json(_) => "write the directive's options as JSON5: check braces, quoting, and commas".to_string(),
+        }
+    }
+}
+
 impl TransclusionError {
     /// The no-match error for the file reference spelled `reference`.
     pub(crate) fn target_not_found(reference: impl Into<String>) -> Self {
@@ -718,11 +826,7 @@ impl TransclusionError {
     /// The no-match error of the `kind` directive whose reference
     /// `resolution` resolved to no file, keeping the resolver's evidence.
     pub(crate) fn target_missing(kind: DirectiveKind, resolution: biscuit_file::DetailedResolution) -> Self {
-        let construct = match kind {
-            DirectiveKind::File => "::file",
-            DirectiveKind::Code => "::code",
-            DirectiveKind::Url => "::url",
-        };
+        let construct = crate::findings::AuthoredConstruct::directive(kind);
         Self::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             TargetNotFound {
@@ -782,9 +886,11 @@ impl TransclusionError {
             (located @ Self::Located { .. }, _) | (located, None) => located,
             (mut source, Some(site)) => {
                 // A `prologue`/`epilogue` value resolves as a `::file` would;
-                // a missing target names the key that wrote it.
+                // a missing target names the key that wrote it, and one
+                // that names no construct the directive that did.
                 if let (Some(construct), Self::Io(io)) = (site.construct(), &mut source)
                     && let Some(missing) = io.get_mut().and_then(|inner| inner.downcast_mut::<TargetNotFound>())
+                    && (construct.section_key().is_some() || missing.construct.is_none())
                 {
                     missing.construct = Some(construct);
                 }
@@ -825,21 +931,43 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
         use biscuit_terminal::components::status_block::StatusBlock;
         use biscuit_terminal::errors::{ErrorHeader, StatusBlockExt};
 
-        match self {
+        // Every block's hint is the failure's one remedy, the same text its
+        // diagnostic carries.
+        let hint = crate::markdown::errors::remedy_hint(&self.remedy());
+        let block = match self {
             // The failure's own block, led by where the inclusion was written.
             TransclusionError::Located { site, source } => {
                 use crate::markdown::compose::site_scope::{line_row, status_rows};
                 let file = format!("<dim>File:</dim> {}", Prose::escape_text(&site.file.display().to_string()));
                 let line = line_row(site.authored.as_ref().map_or(0, |at| at.line()));
+                let supplier = site.supplier.as_ref().map(|supplier| {
+                    format!("<dim>Value from:</dim> {}", Prose::escape_text_outside_code_spans(supplier.noun()))
+                });
                 source
                     .status_block(_term)
-                    .prepend_body_line(Prose::new(status_rows([Some(file), line])).with_line_breaks(LineBreaks::Hard))
+                    .prepend_body_line(Prose::new(status_rows([Some(file), line, supplier])).with_line_breaks(LineBreaks::Hard))
             }
 
             TransclusionError::PendingSectionTarget { .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("TransclusionError", "section target unavailable before approval"))
-                .body(vec![Prose::new(Prose::escape_text(&self.to_string()))])
-                .hint(PENDING_SECTION_TARGET_HINT),
+                .body(vec![Prose::new(Prose::escape_text(&self.to_string()))]),
+
+            TransclusionError::SectionShape { key, ctx, line, supplier } => {
+                let mut body = if *line == 0 {
+                    vec![Prose::new(format!(
+                        "The `{key}:` value in {} is not a string or a list of strings.",
+                        ctx.linked_path_prose().content()
+                    ))]
+                } else {
+                    vec![Prose::new(format!("The `{key}:` value is not a string or a list of strings:")), ctx.excerpt_prose(*line, 1, "md")]
+                };
+                if let Some(supplier) = supplier {
+                    body.push(Prose::new(format!("The value came from {}.", Prose::escape_text_outside_code_spans(supplier.noun()))));
+                }
+                StatusBlock::new(StatusState::Error)
+                    .error_header(ErrorHeader::new("TransclusionError", "invalid section value"))
+                    .body(body)
+            }
 
             TransclusionError::ParseDirective {
                 ctx,
@@ -859,15 +987,11 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                         "<dim>Gutter:</dim> Column {col} is near the error."
                     )));
                 }
+                body.push(Prose::new(format!("<dim>Error:</dim> {}", Prose::escape_text_outside_code_spans(message))));
 
                 StatusBlock::new(StatusState::Error)
                     .error_header(ErrorHeader::new("TransclusionError", "directive parse failed"))
                     .body(body)
-                    // The hint is Prose markup: `\` before the newline keeps
-                    // the two lines apart (a bare newline is a soft break).
-                    .hint(format!(
-                        "Error: {message}\\\nCheck syntax: <cyan>::file path=\"...\"</cyan>"
-                    ))
             }
 
             TransclusionError::InvalidReference {
@@ -894,7 +1018,6 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                         ),
                     ))
                     .body(body)
-                    .hint("Verify the path exists and matches your configuration limits.")
             }
 
             TransclusionError::MissingSourceContext { reference, line } => {
@@ -912,7 +1035,6 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                             "<dim>Note:</dim> Relative transclusions require a file-backed source.",
                         ),
                     ])
-                    .hint("Try using an absolute path or `@/` repo-root reference.")
             }
 
             TransclusionError::UnsupportedReferenceType { reference } => {
@@ -925,10 +1047,6 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                         "The reference <cyan>{}</cyan> uses an unsupported scheme or syntax.",
                         Prose::escape_text(reference)
                     ))
-                    .hint(
-                        "Supported: <dim>./relative, implicit, @magic, &repo-root, \
-                         ^repo-scoped, ~/home, vault:, %, {{ENV}}</dim>",
-                    )
             }
 
             TransclusionError::UnsupportedFileType { path } => StatusBlock::new(StatusState::Error)
@@ -936,16 +1054,14 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                 .body(format!(
                     "File <cyan>{}</cyan> is not a supported markdown document.",
                     path.display()
-                ))
-                .hint("Transclusion targets must have <dim>.md</dim> or <dim>.markdown</dim> extensions."),
+                )),
 
             TransclusionError::NonTextCodeSource { path } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("TransclusionError", "binary code source"))
                 .body(format!(
                     "The code source <cyan>{}</cyan> is not valid UTF-8 text.",
                     path.display()
-                ))
-                .hint("::code transclusion only supports text files."),
+                )),
 
             TransclusionError::CycleDetected { chain } => {
                 let mut body = vec![Prose::new("Chain:")];
@@ -960,13 +1076,11 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                 StatusBlock::new(StatusState::Error)
                     .error_header(ErrorHeader::new("TransclusionError", "cycle detected"))
                     .body(body)
-                    .hint("Break the cycle by removing one transclusion edge.")
             }
 
             TransclusionError::MaxDepthExceeded { max_depth } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("TransclusionError", "recursion limit hit"))
-                .body(format!("Transclusion depth exceeded the limit of <cyan>{max_depth}</cyan>."))
-                .hint("Increase <dim>max_depth</dim> in frontmatter or simplify the document tree."),
+                .body(format!("Transclusion depth exceeded the limit of <cyan>{max_depth}</cyan>.")),
 
             TransclusionError::ConditionEval {
                 ctx,
@@ -981,6 +1095,10 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                         Prose::escape_text(expr)
                     )),
                     ctx.excerpt_prose(*line, 1, "md"),
+                    Prose::new(crate::markdown::errors::hint_rows(&format!(
+                        "<dim>Error:</dim> {}",
+                        Prose::escape_text_outside_code_spans(&cause.to_string())
+                    ))),
                 ];
 
                 StatusBlock::new(StatusState::Error)
@@ -989,10 +1107,6 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                         "condition evaluation failed",
                     ))
                     .body(body)
-                    .hint(crate::markdown::errors::hint_rows(&format!(
-                        "Error: {}",
-                        Prose::escape_text_outside_code_spans(&cause.to_string())
-                    )))
             }
 
             TransclusionError::ConditionParse {
@@ -1008,18 +1122,17 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                         Prose::escape_text(expr)
                     )),
                     ctx.excerpt_prose(*line, 1, "md"),
+                    Prose::new(format!("<dim>Error:</dim> {}", Prose::escape_text_outside_code_spans(message))),
                 ];
 
                 StatusBlock::new(StatusState::Error)
                     .error_header(ErrorHeader::new("TransclusionError", "condition parse failed"))
                     .body(body)
-                    .hint(format!("Error: {}", Prose::escape_text_outside_code_spans(message)))
             }
 
             TransclusionError::Relevel(message) => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("TransclusionError", "re-leveling failed"))
-                .body(Prose::escape_text_outside_code_spans(message))
-                .hint("Check that transcluded headings do not push past H6."),
+                .body(Prose::escape_text_outside_code_spans(message)),
 
             TransclusionError::UrlExecutionDisabled { url } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new(
@@ -1029,8 +1142,7 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                 .body(format!(
                     "The URL <cyan>{}</cyan> was not fetched: the composing program turned remote transclusion off.",
                     Prose::escape_text(url)
-                ))
-                .hint("Remote transclusion is an option of the program composing this document; `md compose` enables it, and the `network` permission then decides each fetch."),
+                )),
 
             TransclusionError::RemoteFetchFailed { url, reason } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("TransclusionError", "remote fetch failed"))
@@ -1038,16 +1150,14 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                     "Fetching <cyan>{}</cyan> failed: {}",
                     Prose::escape_text(url),
                     Prose::escape_text_outside_code_spans(reason)
-                ))
-                .hint("Check the URL, the allowed-hosts policy, and network availability."),
+                )),
 
-            TransclusionError::RemoteNeedsApproval { url, host } => StatusBlock::new(StatusState::Error)
+            TransclusionError::RemoteNeedsApproval { url, .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("TransclusionError", "remote fetch needs approval"))
                 .body(format!(
                     "The URL <cyan>{}</cyan> was not fetched: `permissions.network` is `ask`, and composition does not ask.",
                     Prose::escape_text(url)
-                ))
-                .hint(crate::config::network::network_remedy().approval_hint(&Prose::escape_text(host))),
+                )),
 
             TransclusionError::InvalidFrontmatterAssignment {
                 ctx,
@@ -1062,6 +1172,7 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                         "<dim>Value:</dim> <red>{}</red>",
                         Prose::escape_text(raw)
                     )),
+                    Prose::new(format!("<dim>Error:</dim> {}", Prose::escape_text_outside_code_spans(reason))),
                 ];
 
                 StatusBlock::new(StatusState::Error)
@@ -1070,7 +1181,6 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                         "invalid frontmatter assignment",
                     ))
                     .body(body)
-                    .hint(format!("Error: {}", Prose::escape_text_outside_code_spans(reason)))
             }
 
             TransclusionError::InvalidReassignedFrontmatterProperty { ctx, line, name } => {
@@ -1088,7 +1198,6 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                         "duplicate frontmatter property",
                     ))
                     .body(body)
-                    .hint("Use only one assignment per property name on a directive line.")
             }
 
             TransclusionError::Io(source) => {
@@ -1096,40 +1205,29 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                 let mut body =
                     vec![Prose::new(source.to_string()).with_line_breaks(LineBreaks::Hard)];
                 body.extend(self.resolution_failure().map(crate::markdown::errors::resolution_failure_row));
-                if self.resolution_failure() != Some(biscuit_file::ResolutionFailure::NoMatch) {
-                    return StatusBlock::new(StatusState::Error)
+                if self.resolution_failure() == Some(biscuit_file::ResolutionFailure::NoMatch) {
+                    // A proven no-match: the resolver's evidence names the
+                    // resolved file.
+                    let missing = self.target_not_found_details();
+                    let resolved = missing.and_then(TargetNotFound::built).and_then(|built| built.reference_details?.resolved);
+                    if let Some(resolved) = resolved {
+                        body.insert(1, Prose::new(format!("<dim>Resolved:</dim> {}", Prose::escape_text(&resolved))));
+                    }
+                    let header = match missing.and_then(|missing| missing.construct) {
+                        Some(construct) => format!("file not found in {}", construct.token()),
+                        None => "file not found".to_string(),
+                    };
+                    StatusBlock::new(StatusState::Error).error_header(ErrorHeader::new("TransclusionError", &header)).body(body)
+                } else {
+                    StatusBlock::new(StatusState::Error)
                         .error_header(ErrorHeader::new("TransclusionError", "I/O failure"))
                         .body(body)
-                        .hint("Check file existence and permissions.");
                 }
-                // A proven no-match: the resolver's evidence names the
-                // resolved file and the one to create.
-                let missing = self.target_not_found_details();
-                let built = missing.and_then(|missing| {
-                    let resolution = missing.resolution.as_deref()?;
-                    crate::findings::reference::missing_target_unlisted("", missing.construct.unwrap_or("::file"), resolution)
-                });
-                let details = built.as_ref().and_then(|built| built.reference_details.as_ref());
-                if let Some(resolved) = details.and_then(|details| details.resolved.as_deref()) {
-                    body.insert(1, Prose::new(format!("<dim>Resolved:</dim> {}", Prose::escape_text(resolved))));
-                }
-                let header = match missing.and_then(|missing| missing.construct) {
-                    Some(construct) => format!("file not found in {construct}"),
-                    None => "file not found".to_string(),
-                };
-                let hint = built
-                    .and_then(|built| built.hint)
-                    .unwrap_or_else(|| "create the file, or correct the reference".to_string());
-                StatusBlock::new(StatusState::Error)
-                    .error_header(ErrorHeader::new("TransclusionError", &header))
-                    .body(body)
-                    .hint(Prose::escape_text_outside_code_spans(&capitalized(&hint)))
             }
 
             TransclusionError::UrlParse(source) => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("TransclusionError", "URL parse failure"))
-                .body(source.to_string())
-                .hint("Verify the URL scheme and format (e.g., https://example.com)."),
+                .body(source.to_string()),
 
             TransclusionError::FileReference(source) => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new(
@@ -1139,8 +1237,7 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                 .body(vec![
                     Prose::new(source.to_string()),
                     crate::markdown::errors::resolution_failure_row(source.resolution_failure()),
-                ])
-                .hint("Check sigil usage: `@` magic, `&` repository root, `^` repository-scoped."),
+                ]),
 
             TransclusionError::Json(source) => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new(
@@ -1151,8 +1248,8 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                     "{source}\n<dim>Position:</dim> line {}, column {}",
                     source.line(),
                     source.column()
-                )).with_line_breaks(LineBreaks::Hard))
-                .hint("Directive options use JSON5; check braces, quoting, and commas."),
-        }
+                )).with_line_breaks(LineBreaks::Hard)),
+        };
+        block.hint(hint)
     }
 }

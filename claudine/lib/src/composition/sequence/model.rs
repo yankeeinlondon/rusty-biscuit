@@ -110,6 +110,22 @@ impl ExecutableField {
         }
     }
 
+    /// The field as the construct a reference finding names: its key as
+    /// written (`prompt:`) and what a person calls the file it references
+    /// (`prompt file`, the [`noun`](Self::noun) of a document target). The
+    /// finding's remedy names the key as the place to edit.
+    pub fn construct(self) -> darkmatter::findings::HostConstruct {
+        let (property, noun) = match self {
+            ExecutableField::Prompt => ("prompt:", "prompt file"),
+            ExecutableField::Shell => ("shell:", "file"),
+            ExecutableField::SideEffect => ("side_effect:", "file"),
+            ExecutableField::Group => ("group:", "group file"),
+            ExecutableField::Task => ("task:", "task file"),
+            ExecutableField::Sequence => ("sequence:", "sequence file"),
+        };
+        darkmatter::findings::HostConstruct { property, noun }
+    }
+
     /// Resolve a frontmatter key to its executable variant, if it is one.
     pub fn from_key(key: &str) -> Option<Self> {
         match key {

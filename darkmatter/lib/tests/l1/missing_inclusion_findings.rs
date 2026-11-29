@@ -103,7 +103,7 @@ fn a_missing_file_target_is_the_missing_transclusion_finding_at_the_directive() 
 
     assert_eq!(record.code, MISSING);
     assert_eq!(record.message, "file not found in `::file`");
-    assert_eq!(record.hint.as_deref(), Some("create missing.md, or correct the reference"));
+    assert_eq!(record.hint.as_deref(), Some("create missing.md, or correct the `::file` reference"));
     let details = record.reference_details.as_ref().unwrap();
     assert_eq!(details.construct.as_deref(), Some("::file"));
     assert_eq!(details.reference.as_deref(), Some("./missing.md"));
@@ -138,7 +138,7 @@ fn a_missing_prologue_target_names_the_key_that_wrote_it() {
     assert_eq!(record.code, MISSING);
     assert_eq!(record.message, "file not found in prologue:");
     assert_eq!(record.reference_details.as_ref().unwrap().construct.as_deref(), Some("prologue:"));
-    assert_eq!(record.hint.as_deref(), Some("create intro.md, or correct the reference"));
+    assert_eq!(record.hint.as_deref(), Some("create intro.md, or correct the `prologue:` reference"));
     let source = record.source.as_ref().unwrap();
     assert_eq!((source.line, source.column), (Some(2), Some(11)));
 }
@@ -154,7 +154,7 @@ fn a_missing_target_status_block_gives_the_missing_file_hint() {
     assert!(rendered.contains("File not found: ./missing.md"), "{rendered}");
     assert!(rendered.contains("Resolved:"), "{rendered}");
     assert!(rendered.contains("failure: no-match"), "{rendered}");
-    assert!(rendered.contains("Create missing.md, or correct the reference."), "{rendered}");
+    assert!(rendered.contains("Create missing.md, or correct the ::file reference."), "{rendered}");
     assert!(!rendered.contains("permissions"), "{rendered}");
 }
 
@@ -195,7 +195,7 @@ fn an_unparseable_target_keeps_its_parse_failure_in_its_own_file() {
     let (_, record) = failure_under(&md, &strict_request(repo.path()));
 
     assert_eq!(record.code, "dm.frontmatter.yaml_parse");
-    assert!(record.hint.is_none(), "{record:#?}");
+    assert_eq!(record.hint.as_deref(), Some("check the YAML between the leading `---` markers for syntax errors"), "{record:#?}");
     let source = record.source.as_ref().unwrap();
     assert!(source.file.as_deref().is_some_and(|file| file.ends_with("bad.md")), "{source:?}");
 }
@@ -220,13 +220,13 @@ fn an_unreadable_target_keeps_its_read_failure_and_hint() {
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
 
     assert_eq!(record.code, "dm.input.read_failure");
-    assert!(record.hint.is_none(), "{record:#?}");
+    assert_eq!(record.hint.as_deref(), Some("check that the `::file` target exists and can be read"), "{record:#?}");
     assert!(record.message.contains("Permission denied"), "{record:#?}");
     let source = record.source.as_ref().unwrap();
     assert_eq!((source.line, source.column), (Some(3), Some(1)));
     let rendered = status_block(&error);
     assert!(rendered.contains("TransclusionError: I/O failure"), "{rendered}");
-    assert!(rendered.contains("Check file existence and permissions."), "{rendered}");
+    assert!(rendered.contains("Check that the ::file target exists and can be read."), "{rendered}");
 }
 
 #[test]
@@ -245,12 +245,12 @@ fn the_reference_checks_missing_target_record_carries_the_same_evidence() {
     assert_eq!(records.len(), 2, "{records:#?}");
 
     let inclusion = records.iter().find(|record| record.code == MISSING).expect("the inclusion's record");
-    assert_eq!(inclusion.hint.as_deref(), Some("create missing.md, or correct the reference"));
+    assert_eq!(inclusion.hint.as_deref(), Some("create missing.md, or correct the `::file` reference"));
     assert_eq!(evidence(inclusion), (forward(&repo.path().join("notes")), canonical_missing(&repo.path().join("notes/missing.md"))));
     // The record keeps the reference report's code and message.
     assert_eq!(inclusion.message, "Missing local target: ./missing.md");
 
     let link = records.iter().find(|record| record.code == "dm.reference.missing_hyperlink").expect("the link's record");
-    assert_eq!(link.hint.as_deref(), Some("create gone.md, or correct the reference"));
+    assert_eq!(link.hint.as_deref(), Some("create gone.md, or correct the hyperlink reference"));
     assert_eq!(evidence(link).1, canonical_missing(&repo.path().join("notes/gone.md")));
 }

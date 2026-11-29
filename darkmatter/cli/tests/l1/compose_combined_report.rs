@@ -103,7 +103,7 @@ fn a_true_condition_prints_the_reference_report_alone() {
     assert_eq!(run.stdout, "");
     assert_eq!(
         run.stderr,
-        "Broken references in notes.md\n\nnotes.md\n  file not found in `::file`  `./missing.md`  notes.md:6:1\n\n\
+        "Broken references in notes.md\n\nnotes.md\n  file not found in `::file`  `./missing.md`  notes.md:6:1\n  hint: create missing.md, or correct the `::file` reference\n\n\
          Checked 1 reference across 1 document: 0 ok, 1 broken\n"
     );
 }
@@ -221,7 +221,7 @@ fn fixing_the_expression_leaves_the_reference_report_alone() {
     assert_eq!(plain.stdout, "");
     assert_eq!(
         plain.stderr,
-        "Broken references in doc.md\n\ndoc.md\n  file not found in `::file`  `./missing.md`  doc.md:8:1\n\n\
+        "Broken references in doc.md\n\ndoc.md\n  file not found in `::file`  `./missing.md`  doc.md:8:1\n  hint: create missing.md, or correct the `::file` reference\n\n\
          Checked 1 reference across 1 document: 0 ok, 1 broken\n"
     );
 
@@ -465,7 +465,7 @@ fn section_empty_body_offers_an_applicable_edit(lifecycle: bool, key: &str, outc
         let report: serde_json::Value = serde_json::from_str(&absent.stdout).unwrap();
         let [warning] = report["diagnostics"].as_array().unwrap().as_slice() else { panic!("{report:#}") };
         assert_eq!(warning["message"], "the composed body is empty: the document has no body", "{warning}");
-        assert_eq!(warning["hint"], "add the prompt text after the frontmatter", "{warning}");
+        assert_eq!(warning["hint"], "add text after the frontmatter", "{warning}");
     } else {
         assert!(report["document"].is_null(), "{report:#}");
     }

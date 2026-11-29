@@ -1442,7 +1442,7 @@ fn missing_reference_in_mapped_group_still_points_to_its_supplier() {
     assert_eq!(found.len(), 1, "{report:#}");
     assert_eq!(found[0].code, "dm.reference.missing_document");
     assert_eq!(found[0].at, at("rows", 2, 70));
-    assert!(found[0].hint.as_deref().is_some_and(|hint| hint.contains("correct the reference")), "{report:#}");
+    assert!(found[0].hint.as_deref().is_some_and(|hint| hint.contains("correct the `prompt:` reference")), "{report:#}");
     assert!(report["diagnostics"][0]["suggestions"].as_array().is_some_and(|paths| {
         paths.iter().any(|path| path.as_str().is_some_and(|path| path.ends_with("/ok.md")))
     }), "{report:#}");

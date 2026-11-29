@@ -17,7 +17,10 @@ use std::path::{Path, PathBuf};
 use tracing::{info, instrument};
 
 mod combined;
+mod initialized;
 mod lifecycle;
+
+use initialized::Initialized;
 
 use crate::output::report::{ClassifiedFailure, ReportSink, ReportedExit};
 use crate::output::{ResolvedOutput, stderr_report, stderr_terminal};
@@ -427,13 +430,16 @@ pub fn run_compose(
     // the files the body includes.
     // The request of the reference check, kept for the passive checks a
     // later reference stop (the pre-flight walk's) runs.
-    let check_request =
-        if resolved_input.is_some() && lifecycle.is_none() { Some(prepare_request(options.clone())?) } else { None };
+    let check_request = if resolved_input.is_some() && lifecycle.is_none() {
+        Some(Initialized::without_initialize(prepare_request(options.clone())?))
+    } else {
+        None
+    };
     let deferred_report = if let Some(check_request) = &check_request {
         let check = match check_references(&md, check_request, policy) {
             Ok(check) => check,
             Err(error) => {
-                deliver_check_failure_warnings(&error, check_request, &mut pending_triggers, sink, &term_cell);
+                deliver_check_failure_warnings(&error, check_request.request(), &mut pending_triggers, sink, &term_cell);
                 return Err(match combined::after_check_failure(&md, check_request, policy, &error, &launch_dir) {
                     Some(combined) => {
                         combined.deliver(sink, &launch_dir);
@@ -698,7 +704,7 @@ pub fn run_compose(
         report.add_warning(warning);
     }
     if let Some(checked) = &deferred_report {
-        checked.reconcile_recovered_inclusions(&mut report.warnings);
+        drop_held_by_references(&mut report.warnings, checked);
     }
     if let Some(sink) = sink {
         sink.warnings(&report.warnings);
@@ -870,7 +876,8 @@ pub(crate) enum ReferenceCheck {
 }
 
 /// Validates references with the same request composition will use, so
-/// interpolation inside transclusion targets resolves as it will compose.
+/// interpolation inside transclusion targets resolves as it will compose:
+/// on a lifecycle run, the state `initialize` left ([`Initialized`]).
 ///
 /// An error `policy` does not recover refuses the document (an allowance
 /// recovers a missing target only, never an invalid or unreadable one), and
@@ -886,12 +893,12 @@ pub(crate) enum ReferenceCheck {
 ///
 /// The check could not run: a document it had to prepare failed, or a file
 /// reference is invalid. That is a composition failure, never a clean result.
-pub(crate) fn check_references(md: &Markdown, request: &ComposeRequest, policy: &ResolvedPolicy) -> Result<ReferenceCheck> {
+pub(crate) fn check_references(md: &Markdown, state: &Initialized, policy: &ResolvedPolicy) -> Result<ReferenceCheck> {
     use darkmatter::markdown::compose::expression::Severity;
     use darkmatter::markdown::compose::policy::missing_reference_code;
     use darkmatter::markdown::reference::validate::{ReferenceIssueCode, ReferenceSeverity};
 
-    let report = reference_report(md, request)?;
+    let report = reference_report(md, state.request())?;
     let has_errors = report.issues.iter().any(|i| i.severity == ReferenceSeverity::Error);
     if report
         .issues
@@ -1243,20 +1250,48 @@ pub(crate) fn report_compose_failure(
     term_cell: &std::cell::OnceCell<biscuit_terminal::terminal::Terminal>,
 ) -> color_eyre::eyre::Report {
     pending.merge_into(&mut failure.warnings);
+    if let Some(checked) = checked {
+        drop_held_by_references(&mut failure.warnings, checked);
+    }
     if let Some(sink) = sink {
-        let records = checked.and_then(|checked| {
-            checked.reconcile_recovered_inclusions(&mut failure.warnings);
-            darkmatter::markdown::compose::report_diagnostics::blocked_diagnostics_after_references(&failure.error, checked)
-        });
+        // The sink already holds the reference check's rows, so the policy
+        // error's own copies of the warnings it carries add nothing.
         sink.warnings(&failure.warnings);
-        let error = compose_error(failure.error);
-        return match records {
-            Some(records) => ClassifiedFailure::report(error, records),
-            None => error,
-        };
+        return compose_error(failure.error);
     }
     report_failure_trigger_warnings(&failure.warnings, failure.error.blocked_diagnostics(), term_cell);
     compose_error(failure.error)
+}
+
+/// Removes from `warnings` (one composition's report) each warning the
+/// reference check's reported rows in `checked` already hold: composition's
+/// warning about an inclusion it removed, which the check reported at the
+/// same occurrence. A [`FindingSink`](darkmatter::findings::FindingSink)
+/// decides, by the records' identities, so repeated occurrences stay apart;
+/// a formatted run then prints the reference report and the warnings left,
+/// and a data run's sink would merge them the same way.
+pub(crate) fn drop_held_by_references(
+    warnings: &mut Vec<darkmatter::markdown::compose::ComposeWarning>,
+    checked: &ReferenceValidationReport,
+) {
+    use darkmatter::findings::{FindingSink, Subject, number_rendered};
+    use darkmatter::markdown::compose::report_diagnostics::{reference_issue_diagnostics, warning_diagnostics};
+    use darkmatter::markdown::reference::validate::ReferenceSeverity;
+    let reported = checked
+        .issues
+        .iter()
+        .filter(|issue| issue.severity == ReferenceSeverity::Error || issue.is_reported_warning());
+    let mut sink = FindingSink::new();
+    let subject = sink.register_subject(Subject::document(String::new(), None));
+    let held = sink.push_all(subject, reference_issue_diagnostics(reported));
+    if held.is_empty() {
+        return;
+    }
+    let mut records = warning_diagnostics(warnings.iter());
+    // A warning no producer identified keeps its own row, as printed.
+    number_rendered(records.iter_mut());
+    let mut new = sink.push_all(subject, records).into_iter().map(|id| !held.contains(&id));
+    warnings.retain(|_| new.next().unwrap_or(true));
 }
 
 /// The compose warnings and deferred validation issues, on stderr after the

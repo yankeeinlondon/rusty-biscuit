@@ -171,10 +171,6 @@ impl Check {
             return;
         }
         let Ok(inventory) = &check.inventory else { return };
-        let mut initialized = std::collections::HashSet::new();
-        if let Some(initialize) = self.root_ref().markdown.frontmatter().as_map().get("initialize") {
-            claudine::composition::collect_written_keys(initialize, &mut initialized);
-        }
         let root_list_missing = check.root_failures.iter()
             .any(|failure| matches!(failure.error, CompositionError::SequenceUndefined { .. }));
         for owner in &inventory.owners {
@@ -203,7 +199,7 @@ impl Check {
                 {
                     continue;
                 }
-                if initialized.contains(&property.name) {
+                if self.root_initialize.assigns(&property.name) {
                     self.not_checked(subject, &format!("input `{}`", property.name), "the root's `initialize` writes it when it runs", None);
                     continue;
                 }

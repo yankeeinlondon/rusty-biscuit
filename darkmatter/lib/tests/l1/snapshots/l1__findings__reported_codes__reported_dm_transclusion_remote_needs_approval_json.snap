@@ -1,5 +1,6 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
+assertion_line: 752
 expression: "portable(&json, &root)"
 ---
 {
@@ -20,7 +21,8 @@ expression: "portable(&json, &root)"
         "start": 9,
         "end": 10
       },
-      "iteration_path": []
+      "iteration_path": [],
+      "hint": "allow the host for this run (`--allow host=127.0.0.1`), or set `permissions.network: allow`"
     }
   ],
   "counts": {

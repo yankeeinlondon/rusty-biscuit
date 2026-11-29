@@ -116,6 +116,7 @@ impl ExpressionDiagnostic {
             hint: None,
             notes: Vec::new(),
             trail: crate::findings::Trail::default(),
+            identity: Default::default(),
         }
     }
 
@@ -179,6 +180,11 @@ pub struct Diagnostic {
     /// `trail` only when it holds a host frame, for the outputs that
     /// published the record before trails existed.
     pub trail: crate::findings::Trail,
+    /// Which occurrence and cause the record reports, when its producer
+    /// identified it ([`crate::findings::FindingKey`]): what a
+    /// [`FindingSink`](crate::findings::FindingSink) deduplicates on. Never
+    /// serialized and not part of the record's equality.
+    pub identity: crate::findings::FindingIdentity,
 }
 
 impl Diagnostic {
@@ -217,6 +223,7 @@ impl Diagnostic {
             hint,
             notes: Vec::new(),
             trail: crate::findings::Trail::default(),
+            identity: Default::default(),
         }
     }
 
@@ -285,6 +292,25 @@ impl Diagnostic {
     #[must_use]
     pub fn with_note(mut self, note: impl Into<String>) -> Self {
         self.notes.push(note.into());
+        self
+    }
+
+    /// This finding identified as `key`.
+    #[must_use]
+    pub fn with_identity(mut self, key: crate::findings::FindingKey) -> Self {
+        self.identity = key.into();
+        self
+    }
+
+    /// This finding, once located, identified by its located reference
+    /// ([`FindingKey::of_reference`](crate::findings::FindingKey::of_reference))
+    /// unless its producer already identified it: for a reference record a
+    /// host builds and locates itself (a missing document it names).
+    #[must_use]
+    pub fn identified_by_reference(mut self) -> Self {
+        if !self.identity.is_some() {
+            self.identity = crate::findings::FindingKey::of_reference(&self).into();
+        }
         self
     }
 

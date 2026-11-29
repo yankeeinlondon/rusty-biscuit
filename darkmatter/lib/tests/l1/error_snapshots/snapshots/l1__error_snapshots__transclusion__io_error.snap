@@ -1,9 +1,10 @@
 ---
-source: darkmatter/lib/tests/error_snapshots/transclusion.rs
+source: darkmatter/lib/tests/l1/error_snapshots/transclusion.rs
+assertion_line: 278
 expression: out
 ---
 ⤫ TransclusionError: I/O failure
 ┃ 
 ┃ file gone
 ┃ 
-┃ Check file existence and permissions.
+┃ Check that the inclusion's target exists and can be read.

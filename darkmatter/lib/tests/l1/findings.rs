@@ -17,6 +17,10 @@ use darkmatter::markdown::compose::{CacheAccessMode, ComposeOptions, ComposeRepo
 use serde_json::json;
 use tempfile::TempDir;
 
+/// The construct a host's `prompt:` field is.
+const PROMPT: darkmatter::findings::HostConstruct =
+    darkmatter::findings::HostConstruct { property: "prompt:", noun: "prompt file" };
+
 fn plain() -> Terminal {
     let mut term = Terminal::new_optimistic(80);
     term.color_depth = biscuit_terminal::discovery::detection::ColorDepth::None;
@@ -241,6 +245,112 @@ fn equivalent_findings_for_one_subject_collapse_and_distinct_occurrences_stay_ap
     assert_eq!(report.counts().warnings, 3);
 }
 
+/// A key for the `index`-th entry of `doc.md`'s `prologue:` naming `./clip.md`.
+fn section_key(section: darkmatter::findings::SectionKey) -> darkmatter::findings::FindingKey {
+    use darkmatter::findings::{Cause, FindingKey, Slot};
+    use darkmatter::markdown::compose::ComposeSource;
+    FindingKey::new(
+        ComposeSource::File("/work/doc.md".into()),
+        Slot::Section(section),
+        Vec::new(),
+        Cause::Reference { code: "dm.reference.missing_transclusion".to_string(), reference: Some("./clip.md".to_string()) },
+    )
+}
+
+fn reference_row(severity: Severity, message: &str, hint: Option<&str>) -> Diagnostic {
+    Diagnostic::projected("dm.reference.missing_transclusion", severity, message, hint.map(str::to_string))
+        .with_source(DiagnosticSource::file_only(Some("/work/doc.md".into())))
+}
+
+#[test]
+fn one_identity_pushed_in_either_order_is_one_finding_that_keeps_the_first_grade_and_fills_the_hint() {
+    use darkmatter::findings::SectionKey::Prologue;
+    let graph = || reference_row(Severity::Error, "file not found in prologue:", Some("create clip.md")).with_identity(section_key(Prologue));
+    let compose = || reference_row(Severity::Warning, "transclusion target not found: ./clip.md", None).with_identity(section_key(Prologue));
+    for (first, second, grade) in [(graph(), compose(), Severity::Error), (compose(), graph(), Severity::Warning)] {
+        let mut sink = FindingSink::new();
+        let subject = sink.register_subject(Subject::document("doc.md", None));
+        let id = sink.push(subject, first);
+        assert_eq!(sink.push(subject, second), id, "the same identity is the held finding");
+        let report = sink.finish();
+        let [held] = report.diagnostics()[..] else { panic!("{:#?}", report.diagnostics()) };
+        assert_eq!(held.severity, grade, "the first stage keeps its grade");
+        // The hint is filled when the first stage had none, never replaced.
+        assert_eq!(held.hint.as_deref(), Some("create clip.md"));
+    }
+}
+
+#[test]
+fn a_held_hint_and_location_are_never_replaced_but_a_missing_line_is_filled() {
+    use darkmatter::findings::SectionKey::Prologue;
+    let located = reference_row(Severity::Error, "first", Some("first hint"))
+        .with_source(DiagnosticSource::at(Some("/work/doc.md".into()), 2, 11))
+        .with_identity(section_key(Prologue));
+    let other = reference_row(Severity::Error, "second", Some("second hint"))
+        .with_source(DiagnosticSource::at(Some("/work/doc.md".into()), 9, 1))
+        .with_identity(section_key(Prologue));
+    let mut sink = FindingSink::new();
+    let subject = sink.register_subject(Subject::document("doc.md", None));
+    sink.push(subject, located);
+    sink.push(subject, other);
+    let report = sink.finish();
+    let held = report.diagnostics()[0];
+    assert_eq!((held.message.as_str(), held.hint.as_deref()), ("first", Some("first hint")));
+    assert_eq!(held.source.as_ref().and_then(|source| source.line), Some(2));
+
+    let mut sink = FindingSink::new();
+    let subject = sink.register_subject(Subject::document("doc.md", None));
+    sink.push(subject, reference_row(Severity::Error, "first", None).with_identity(section_key(Prologue)));
+    sink.push(subject, reference_row(Severity::Error, "second", None)
+        .with_source(DiagnosticSource::at(Some("/work/doc.md".into()), 2, 11))
+        .with_identity(section_key(Prologue)));
+    let report = sink.finish();
+    assert_eq!(report.diagnostics()[0].source.as_ref().and_then(|source| source.line), Some(2));
+}
+
+#[test]
+fn identical_renderings_under_different_identities_stay_two_findings() {
+    use darkmatter::findings::SectionKey::{Epilogue, Prologue};
+    let row = || reference_row(Severity::Error, "file not found in prologue:", Some("create clip.md"));
+    // The same target in both section keys.
+    let mut sink = FindingSink::new();
+    let subject = sink.register_subject(Subject::document("doc.md", None));
+    sink.push(subject, row().with_identity(section_key(Prologue)));
+    sink.push(subject, row().with_identity(section_key(Epilogue)));
+    assert_eq!(sink.finish().diagnostics().len(), 2);
+    // Two entries of one list: one traversal numbers them apart, and a second
+    // traversal numbered the same way merges entry for entry.
+    let mut sink = FindingSink::new();
+    let subject = sink.register_subject(Subject::document("doc.md", None));
+    let first = sink.push_all(subject, vec![row().with_identity(section_key(Prologue)), row().with_identity(section_key(Prologue))]);
+    let again = sink.push_all(subject, vec![row().with_identity(section_key(Prologue)), row().with_identity(section_key(Prologue))]);
+    assert_eq!(first.len(), 2);
+    assert_ne!(first[0], first[1]);
+    assert_eq!(first, again);
+    // Reducing the second traversal to one entry still matches the first.
+    let one = sink.push_all(subject, vec![row().with_identity(section_key(Prologue))]);
+    assert_eq!(one, first[..1]);
+    assert_eq!(sink.finish().diagnostics().len(), 2);
+}
+
+#[test]
+fn retaining_severities_keeps_order_and_drops_emptied_subjects() {
+    let mut sink = FindingSink::new();
+    let first = sink.register_subject(Subject::construct("task", "a", "sequence[0]", None));
+    let second = sink.register_subject(Subject::construct("task", "b", "sequence[1]", None));
+    let third = sink.register_subject(Subject::construct("task", "c", "sequence[2]", None));
+    sink.push(first, warning("one"));
+    sink.not_checked(second, "preview", "because", None);
+    sink.push(third, warning("two"));
+    sink.push(third, warning("two"));
+    let report = sink.finish().retaining_severities(&[Severity::Warning]);
+    let labels: Vec<_> = report.subjects().iter().map(|subject| subject.label.as_str()).collect();
+    assert_eq!(labels, ["a", "c"]);
+    let messages: Vec<_> = report.diagnostics().iter().map(|finding| finding.message.as_str()).collect();
+    assert_eq!(messages, ["one", "two"]);
+    assert_eq!(report.subject(report.entries()[1].subject()).map(|subject| subject.label.as_str()), Some("c"));
+}
+
 #[test]
 fn a_file_only_copy_of_a_finding_located_in_that_file_is_that_finding() {
     let file = || Some(std::path::PathBuf::from("/work/notes.md"));
@@ -292,7 +402,8 @@ fn a_skipped_check_is_one_info_record_per_check_linked_to_the_located_blocker() 
     let blocker = sink.push(
         task,
         Diagnostic::actionable(MISSING_DOCUMENT_CODE, Severity::Error, "the prompt file does not exist", "create it")
-            .with_source(DiagnosticSource::at(Some("/w/_fleet.yaml".into()), 12, 15)),
+            .with_source(DiagnosticSource::at(Some("/w/_fleet.yaml".into()), 12, 15))
+            .identified_by_reference(),
     );
     sink.not_checked(task, "provider", "the prompt file could not be read", Some(blocker));
     sink.not_checked(task, "inputs", "the prompt file could not be read", Some(blocker));
@@ -372,8 +483,9 @@ fn a_confirmed_no_match_is_a_missing_document_finding_with_its_resolution_eviden
     let context = FileResolutionContext::new(dir.path());
     let resolution = FileReference::new("./_frontmatter.md").unwrap().resolve_detailed(&context);
     let mut memo = ListingMemo::new();
-    let finding = missing_document(DocumentConstruct { construct: "prompt:", noun: "prompt file", launch_dir: None }, &resolution, &mut memo)
-        .expect("a no-match builds the finding");
+    let finding = missing_document(DocumentConstruct { host: PROMPT, launch_dir: None }, &resolution, &mut memo)
+        .expect("a no-match builds the finding")
+        .identified_by_reference();
     assert_eq!(finding.code, MISSING_DOCUMENT_CODE);
     assert_eq!(finding.severity, Severity::Error);
     assert_eq!(finding.message, "the prompt file does not exist");
@@ -390,7 +502,7 @@ fn a_confirmed_no_match_is_a_missing_document_finding_with_its_resolution_eviden
     assert_eq!(memo.listed(), 1);
     // A second reference into the same directory reuses its listing.
     let again = FileReference::new("./_frontmater.md").unwrap().resolve_detailed(&context);
-    missing_document(DocumentConstruct { construct: "prompt:", noun: "prompt file", launch_dir: None }, &again, &mut memo).unwrap();
+    missing_document(DocumentConstruct { host: PROMPT, launch_dir: None }, &again, &mut memo).unwrap();
     assert_eq!(memo.listed(), 1);
 }
 
@@ -399,7 +511,7 @@ fn a_match_or_any_other_failure_is_not_a_missing_document() {
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join("here.md"), "").unwrap();
     let context = FileResolutionContext::new(dir.path());
-    let construct = DocumentConstruct { construct: "prompt:", noun: "prompt file", launch_dir: None };
+    let construct = DocumentConstruct { host: PROMPT, launch_dir: None };
     let matched = FileReference::new("./here.md").unwrap().resolve_detailed(&context);
     assert!(missing_document(construct, &matched, &mut ListingMemo::new()).is_none());
     // A directory where a file is required is not a no-match.
@@ -415,8 +527,8 @@ fn a_literal_glob_reference_gets_the_resolver_glob_hint() {
     let dir = TempDir::new().unwrap();
     let context = FileResolutionContext::new(dir.path());
     let resolution = FileReference::new("./*.md").unwrap().resolve_detailed(&context);
-    if let Some(finding) = missing_document(DocumentConstruct { construct: "prompt:", noun: "prompt file", launch_dir: None }, &resolution, &mut ListingMemo::new()) {
-        assert_eq!(finding.hint.as_deref(), resolution.glob_hint());
+    if let Some(finding) = missing_document(DocumentConstruct { host: PROMPT, launch_dir: None }, &resolution, &mut ListingMemo::new()) {
+        assert_eq!(finding.record().hint.as_deref(), resolution.glob_hint());
     }
 }
 
@@ -519,9 +631,9 @@ mod reported_codes {
         let subject = sink.sink.register_subject(Subject::document("doc.md", Some(doc.clone())));
         if let Some(reference) = read("reference") {
             let resolution = FileReference::new(&reference).unwrap().resolve_detailed(&FileResolutionContext::new(&work));
-            let construct = DocumentConstruct { construct: "prompt:", noun: "prompt file", launch_dir: Some(&work) };
+            let construct = DocumentConstruct { host: super::PROMPT, launch_dir: Some(&work) };
             if let Some(finding) = missing_document(construct, &resolution, &mut ListingMemo::new()) {
-                sink.push(subject, finding);
+                sink.push(subject, finding.identified_by_reference());
             }
         }
         if let Some(message) = read("warning") {
@@ -550,7 +662,7 @@ mod reported_codes {
                 if let Some(cause) = EmptyBodyCause::classify_composed(markdown.content(), composed.content(), &report) {
                     sink.push(
                         subject,
-                        Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Warning, format!("the document {}", cause.phrase()), cause.hint())
+                        Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Warning, format!("the document {}", cause.phrase()), cause.hint(darkmatter::findings::AuthoredConstruct::Body))
                             .with_source(DiagnosticSource::file_only(Some(doc.clone()))),
                     );
                 }

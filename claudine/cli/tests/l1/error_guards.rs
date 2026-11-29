@@ -1091,6 +1091,7 @@ mod corpus {
                     source_path: PathBuf::from("run.md"),
                     property: "prompt".to_string(),
                     message: "`::shell-block` is never closed with `::end-block`".to_string(),
+                    remedy: "close the block with `::end-block`".to_string(),
                     command: None,
                     cause: None,
                 }),

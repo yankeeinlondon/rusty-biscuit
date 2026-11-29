@@ -1479,7 +1479,7 @@ impl TaskExecution<'_> {
     /// Resolution and Lifecycle Semantics*). `with` was already evaluated
     /// once against the task's state, so its results are data.
     fn layered_overrides(&self, with: &Map<String, Value>) -> LayeredOverrides {
-        let mut base = LayeredOverrides::data(Some(&Value::Object(with.clone())));
+        let mut base = LayeredOverrides::task_with(with);
         base.push(OverrideOrigin::Authored, self.user_setters);
         let snapshot = self.runtime.map(|runtime| runtime.snapshot());
         layered_set_overrides(base, snapshot.as_ref(), self.overlay)

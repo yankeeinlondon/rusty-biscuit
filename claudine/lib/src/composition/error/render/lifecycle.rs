@@ -185,9 +185,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
             StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("CompositionError", "removed grammar"))
                 .body(body)
-                .hint(
-                    "See the sequence and lifecycle documentation for the current grammar.",
-                )
+                .hint(super::provider::remedy_markup(&err.remedy().unwrap_or_else(|| replacement.clone())))
         }
         CompositionError::LifecycleCallRejected {
             source_path,

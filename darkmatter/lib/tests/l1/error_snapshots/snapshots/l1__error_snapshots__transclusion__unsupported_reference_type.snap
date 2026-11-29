@@ -1,11 +1,12 @@
 ---
-source: darkmatter/lib/tests/error_snapshots/transclusion.rs
-assertion_line: 88
+source: darkmatter/lib/tests/l1/error_snapshots/transclusion.rs
+assertion_line: 91
 expression: out
 ---
 ⤫ TransclusionError: unsupported reference type
 ┃ 
 ┃ The reference ftp://host/file uses an unsupported scheme or syntax.
 ┃ 
-┃ Supported: ./relative, implicit, @magic, &repo-root, ^repo-scoped,
-┃ ~/home, vault:, %, {{ENV}}
+┃ Write the directive's target as a supported reference: ./relative, an
+┃ implicit path, @magic, &repo-root, ^repo-scoped, ~/home, vault:, %, or
+┃ {{ENV}}.

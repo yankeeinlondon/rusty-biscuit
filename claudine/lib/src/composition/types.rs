@@ -677,6 +677,9 @@ pub struct CallerInputLayers {
     /// Top-level keys of [`set_overrides`](Self::set_overrides) that are data
     /// (see [`PrepareOptions::data_override_keys`][super::PrepareOptions]).
     pub data_override_keys: std::collections::BTreeSet<String>,
+    /// Who supplied keys of [`set_overrides`](Self::set_overrides)
+    /// (see [`PrepareOptions::value_suppliers`][super::PrepareOptions]).
+    pub value_suppliers: std::collections::BTreeMap<String, darkmatter::markdown::compose::Supplier>,
     /// Complete lexical sequence root, carried outside frontmatter.
     pub sequence_binding: Option<serde_json::Value>,
     /// Immutable raw caller overrides paired with their launch-time origins.
@@ -716,6 +719,7 @@ impl CallerInputLayers {
         Self {
             set_overrides: None,
             data_override_keys: Default::default(),
+            value_suppliers: Default::default(),
             sequence_binding: None,
             caller_input_records: Default::default(),
             file_ref_fallback_dir: None,
@@ -764,6 +768,7 @@ impl CallerInputLayers {
         Self {
             set_overrides: options.set_overrides.clone(),
             data_override_keys: options.data_override_keys.clone(),
+            value_suppliers: options.value_suppliers.clone(),
             sequence_binding: options.sequence_binding.clone(),
             caller_input_records: options.caller_input_records.clone(),
             file_ref_fallback_dir: options.file_ref_fallback_dir.clone(),
@@ -777,6 +782,7 @@ impl CallerInputLayers {
     /// The overrides with the origin of each key.
     pub fn layered_overrides(&self) -> super::LayeredOverrides {
         super::LayeredOverrides::from_parts(self.set_overrides.as_ref(), &self.data_override_keys)
+            .with_suppliers(&self.value_suppliers)
             .with_sequence_value(self.sequence_binding.clone())
     }
 
@@ -784,6 +790,7 @@ impl CallerInputLayers {
     pub fn set_layered_overrides(&mut self, overrides: super::LayeredOverrides) {
         self.sequence_binding = overrides.sequence_value().cloned();
         self.data_override_keys = overrides.data_keys().clone();
+        self.value_suppliers = overrides.suppliers().clone();
         self.set_overrides = Some(overrides.to_value());
     }
 
@@ -792,6 +799,7 @@ impl CallerInputLayers {
     pub fn apply_to(&self, mut options: super::PrepareOptions) -> super::PrepareOptions {
         options.set_overrides = self.set_overrides.clone();
         options.data_override_keys = self.data_override_keys.clone();
+        options.value_suppliers = self.value_suppliers.clone();
         options.sequence_binding = self.sequence_binding.clone();
         options.caller_input_records = self.caller_input_records.clone();
         options.file_ref_fallback_dir = self.file_ref_fallback_dir.clone();

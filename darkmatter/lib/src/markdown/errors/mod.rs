@@ -9,6 +9,9 @@
 //! [`BlockError`]: biscuit_terminal::errors::BlockError
 
 pub(crate) mod blocks;
+mod remedy;
+
+pub use remedy::{NoRemedy, Remedy};
 
 use std::error::Error as StdError;
 
@@ -202,6 +205,25 @@ pub fn schema_default_repair(applied: &simplified_schema::AppliedDefault) -> Str
 }
 
 pub use simplified_schema::errors::{with_glob_hint, with_hint_line};
+
+/// `remedy`, a plain-text next step with code spans, as a status block's
+/// hint: each line a capitalized sentence, its text outside code spans
+/// escaped, kept on its own row.
+pub(crate) fn remedy_hint(remedy: &str) -> String {
+    use biscuit_terminal::components::prose::Prose;
+    let sentences: Vec<String> = remedy
+        .lines()
+        .map(|line| {
+            let mut chars = line.chars();
+            let mut sentence: String = chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default();
+            if !sentence.ends_with('.') {
+                sentence.push('.');
+            }
+            Prose::escape_text_outside_code_spans(&sentence)
+        })
+        .collect();
+    hint_rows(&sentences.join("\n"))
+}
 
 /// Prose markup for a [`StatusBlock::hint`] whose text spans rows, such as a
 /// message carrying the `hint:` line [`with_hint_line`] writes: each newline

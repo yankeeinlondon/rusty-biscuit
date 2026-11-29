@@ -90,6 +90,10 @@ pub struct PrepareOptions {
     /// are data, never templates. Set both through
     /// [`set_layered_overrides`](Self::set_layered_overrides).
     pub data_override_keys: std::collections::BTreeSet<String>,
+    /// Who supplied keys of [`set_overrides`](Self::set_overrides), where a
+    /// layer named them; set through
+    /// [`set_layered_overrides`](Self::set_layered_overrides).
+    pub value_suppliers: std::collections::BTreeMap<String, darkmatter::markdown::compose::Supplier>,
     /// Complete lexical sequence root, carried outside frontmatter.
     pub sequence_binding: Option<serde_json::Value>,
     /// The immediate `proxy.with:` overlay of a document entered through a
@@ -304,6 +308,7 @@ impl PrepareOptions {
             document_epoch: None,
             set_overrides: None,
             data_override_keys: Default::default(),
+            value_suppliers: Default::default(),
             sequence_binding: None,
             proxy_overlay: Default::default(),
             caller_input_records: Default::default(),
@@ -345,13 +350,16 @@ impl PrepareOptions {
         super::runtime_state::LayeredOverrides::from_parts(
             self.set_overrides.as_ref(),
             &self.data_override_keys,
-        ).with_sequence_value(self.sequence_binding.clone())
+        )
+        .with_suppliers(&self.value_suppliers)
+        .with_sequence_value(self.sequence_binding.clone())
     }
 
     /// Replace the overrides and their origins together.
     pub fn set_layered_overrides(&mut self, overrides: super::runtime_state::LayeredOverrides) {
         self.sequence_binding = overrides.sequence_value().cloned();
         self.data_override_keys = overrides.data_keys().clone();
+        self.value_suppliers = overrides.suppliers().clone();
         self.set_overrides = Some(overrides.to_value());
     }
 
@@ -1112,15 +1120,19 @@ impl<'a> PromptOrigin<'a> {
             }
             MarkdownError::ShellBlock(block) if self.owns_block(&block) => {
                 use darkmatter::markdown::compose::ShellBlockError;
-                let (message, command) = match *block {
-                    ShellBlockError::Parse { message, .. } => (message, None),
-                    ShellBlockError::Unterminated { opening_text, .. } => (unclosed(&opening_text), None),
+                let (message, remedy, command) = match *block {
+                    ShellBlockError::Parse { message, .. } => {
+                        (message, "write the block's parameters as `key=\"value\"`, not `--flag`".to_string(), None)
+                    }
+                    ShellBlockError::Unterminated { opening_text, .. } => {
+                        (unclosed(&opening_text), "close the block with `::end-block`".to_string(), None)
+                    }
                     ShellBlockError::Command { mut source, .. } => {
                         self.shell_error(&mut source);
-                        (source.to_string(), Some(source))
+                        (source.to_string(), "correct the block's command".to_string(), Some(source))
                     }
                 };
-                Err(self.directive_error(message, command))
+                Err(self.directive_error(message, remedy, command))
             }
             MarkdownError::Collection(collection)
                 if collection.site().is_some_and(|site| self.is_generated_source(&site.source)) =>
@@ -1132,11 +1144,15 @@ impl<'a> PromptOrigin<'a> {
                     }
                     other => other.to_string(),
                 };
-                Err(self.directive_error(with_iteration(reason, &path), None))
+                Err(self.directive_error(
+                    with_iteration(reason, &path),
+                    "correct the `::map`/`::filter` block".to_string(),
+                    None,
+                ))
             }
             MarkdownError::TocLinking(toc) if toc.document().is_some_and(|document| self.is_identity(document)) => {
                 use darkmatter::markdown::compose::TocLinkingError;
-                let error = self.directive_error(toc.reason(), None);
+                let error = self.directive_error(toc.reason(), toc.remedy(), None);
                 // The generated body's line and identity stay out of the
                 // kept cause, as they stay out of `message`.
                 Err(match toc {
@@ -1154,7 +1170,7 @@ impl<'a> PromptOrigin<'a> {
                 })
             }
             MarkdownError::FileLinks(links) if links.document().is_some_and(|document| self.is_identity(document)) => {
-                Err(self.directive_error(links.reason(), None))
+                Err(self.directive_error(links.reason(), links.remedy(), None))
             }
             MarkdownError::InIteration(mut failure) => {
                 if failure.location.as_deref().is_some_and(|location| self.is_generated_source(location)) {
@@ -1165,11 +1181,12 @@ impl<'a> PromptOrigin<'a> {
                         failure.error = Box::new(inner);
                         Ok(MarkdownError::InIteration(failure))
                     }
-                    Err(CompositionError::InlinePromptDirectiveFailed { source_path, property, message, command, cause }) => {
+                    Err(CompositionError::InlinePromptDirectiveFailed { source_path, property, message, remedy, command, cause }) => {
                         Err(CompositionError::InlinePromptDirectiveFailed {
                             source_path,
                             property,
                             message: with_iteration(message, &failure.iteration_path),
+                            remedy,
                             command,
                             cause,
                         })
@@ -1178,7 +1195,7 @@ impl<'a> PromptOrigin<'a> {
                 }
             }
             error => match self.directive_reason(&error) {
-                Some(message) => Err(self.directive_error(message, None)),
+                Some(message) => Err(self.directive_error(message, directive_remedy(&error), None)),
                 None => Ok(error),
             },
         }
@@ -1196,12 +1213,14 @@ impl<'a> PromptOrigin<'a> {
     fn directive_error(
         &self,
         message: String,
+        remedy: String,
         command: Option<Box<darkmatter::markdown::compose::ShellExpansionError>>,
     ) -> CompositionError {
         CompositionError::InlinePromptDirectiveFailed {
             source_path: self.path.to_path_buf(),
             property: Self::PROPERTY.to_string(),
             message,
+            remedy,
             command,
             cause: None,
         }
@@ -1267,6 +1286,13 @@ impl<'a> PromptOrigin<'a> {
             _ => None,
         }
     }
+}
+
+/// The remedy of a page-block or transclusion directive failure
+/// [`PromptOrigin::directive_reason`] reads: Darkmatter's own, the one its
+/// block and record show, so the inline prompt's report keeps the fix.
+fn directive_remedy(error: &MarkdownError) -> String {
+    error.remedy().into_fix().unwrap_or_else(|| "correct the directive".to_string())
 }
 
 /// The reason an unclosed block reports, without its line.

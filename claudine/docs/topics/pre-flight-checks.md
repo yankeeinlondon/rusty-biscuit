@@ -523,7 +523,8 @@ task two (sequence[1])
       prompt: ./missing.md
       resolved to missing.md (relative to seq.md)
       at seq.md:7:13
-      hint: create missing.md before a real run, or correct the reference
+      hint: create missing.md before a real run, or correct the
+            `prompt:` reference
 
 The run stopped at: <the message of the error the run returned>
 ```
@@ -549,7 +550,9 @@ the passive check proves at least one error or warning. Only errors and
 warnings are kept: a check that could not run is left out rather than
 guessed at. Because
 the check runs in the state the run stopped in, an input the root's
-`initialize` already wrote is not reported missing.
+`initialize` already wrote is not reported missing, and one it did not write
+(its `set` sat in a branch the stack did not take) is reported missing like
+any other: nothing the stack could have written is left for launch.
 
 The last line names the failure the run returned; it is left out when one of
 the rows already says exactly that. That failure, not the

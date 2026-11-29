@@ -25,6 +25,10 @@ use darkmatter::markdown::reference::ReferenceGraphOptions;
 use darkmatter::markdown::reference::validate::ReferenceValidationOptions;
 use tempfile::TempDir;
 
+/// The construct a host's `prompt:` field is.
+const PROMPT: darkmatter::findings::HostConstruct =
+    darkmatter::findings::HostConstruct { property: "prompt:", noun: "prompt file" };
+
 fn plain() -> Terminal {
     let mut term = Terminal::new_optimistic(80);
     term.color_depth = biscuit_terminal::discovery::detection::ColorDepth::None;
@@ -45,9 +49,9 @@ fn admit_all(_: &Path) -> Result<(), String> {
 
 /// The missing-document finding for `raw`, its hint written for `launch`.
 fn missing(raw: &str, context: &FileResolutionContext, launch: &Path) -> Diagnostic {
-    let construct = DocumentConstruct { construct: "prompt:", noun: "prompt file", launch_dir: Some(launch) };
+    let construct = DocumentConstruct { host: PROMPT, launch_dir: Some(launch) };
     match check_document(&FileReference::new(raw).unwrap(), context, construct, &mut ListingMemo::new(), admit_all) {
-        DocumentCheck::Missing(finding) => *finding,
+        DocumentCheck::Missing(finding) => finding.identified_by_reference(),
         other => panic!("expected a missing document for {raw}, got {other:?}"),
     }
 }

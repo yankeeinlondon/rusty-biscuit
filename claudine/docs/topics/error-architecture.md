@@ -174,7 +174,8 @@ task two (sequence[1])
       prompt: ./missing.md
       resolved to missing.md (relative to seq.md)
       at seq.md:7:13
-      hint: create missing.md before a real run, or correct the reference
+      hint: create missing.md before a real run, or correct the
+            `prompt:` reference
 
 The run stopped at: <the message of the error the run returned>
 ```

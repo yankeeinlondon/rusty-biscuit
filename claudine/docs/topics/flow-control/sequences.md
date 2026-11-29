@@ -388,6 +388,16 @@ the target's effective schema decides whether and how to resolve them. See
 for eager files, missing lazy files, remote URLs, and ambiguous file/string
 unions.
 
+A `with:` value replaces the document's own, so a finding about it never
+points at the line it replaced. If `review.md` writes `prologue: ./intro.md`
+and the task passes `with: { prologue: ./clip.md }`, a missing `./clip.md` is
+reported, in the dry run and the real run alike, at `review.md` with no line,
+and its message ends by naming the supplier: "the value came from the
+task's `with.prologue`". A
+caller setter (`prologue=./clip.md`) is named the same way, as the
+command-line setter. Remove the `with:` entry and the same missing target is
+reported at `review.md`'s own `prologue:` value.
+
 ### Task guards (`when:`)
 
 A `when:` beside a task's executable decides, at that task's turn, whether the
@@ -1838,9 +1848,14 @@ The rule is the same one that decides a provider at launch: a key counts as
 written when any lifecycle stack, side effect, or document the walk reads
 may `set` it, whatever its position, so a document's own `success` writing
 a key it reads also leaves that read unchecked. Two checks keep the value
-as it is before the run, because a real run makes them before any task:
+as it is before any task, because a real run makes them before any task:
 an inclusion's target (`::file ./{{ topic }}.md` must exist when the
-sequence starts) and a sequence document's own `$schema`. When the
+sequence starts) and a sequence document's own `$schema`. The root's own
+`initialize` runs before even those, so a key it assigns is known only at
+launch there too: with `topic: old` and
+`initialize: [{ set: { topic: new } }]`, the dry run leaves
+`::file ./{{ topic }}.md` `not checked` rather than reporting `./old.md`
+missing, while a key only a task writes is still read as it is. When the
 sequence starts no step has a position yet, so an inclusion target that
 reads `seq.index` reads it as unset: `::file ./{{ seq.index == 2 ? 'a' :
 'missing' }}.md` is checked as `./missing.md`, as the real run checks it. A group value is

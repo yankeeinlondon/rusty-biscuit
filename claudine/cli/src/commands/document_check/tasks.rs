@@ -38,7 +38,7 @@ pub(super) struct CoveredOwnerSchema {
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
-enum ChildShapeKind {
+pub(super) enum ChildShapeKind {
     Type,
     NonBlank,
     MissingGroupTasks,
@@ -150,11 +150,61 @@ fn authored_shape(problem: &ValidationProblem) -> bool {
             if arms.iter().all(|arm| arm.iter().any(|rule| matches!(rule, ScalarRejection::Type(_)))))
 }
 
+/// The cause an authored schema `problem` states: what two verdicts over
+/// the same document (an owner's and a body preview's) share when they report
+/// one problem. `None` for a value a default or a caller's file supplied,
+/// which no authored text holds.
+#[derive(PartialEq)]
+struct SchemaCause<'p> {
+    code: &'p simplified_schema::ValidationProblemCode,
+    path: &'p str,
+    evidence: Option<&'p ValidationEvidence>,
+    property: Option<&'p str>,
+    schema_path: Option<&'p simplified_schema::JsonPointer>,
+    offending: &'p [String],
+}
+
+fn schema_cause(problem: &ValidationProblem) -> Option<SchemaCause<'_>> {
+    (problem.default.is_none() && problem.caller_file.is_none()).then(|| SchemaCause {
+        code: &problem.code,
+        path: &problem.path,
+        evidence: problem.evidence.as_ref(),
+        property: problem.property.as_deref(),
+        schema_path: problem.schema_path.as_ref(),
+        offending: &problem.offending_properties,
+    })
+}
+
 fn same_authored_problem(held: &ValidationProblem, problem: &ValidationProblem) -> bool {
-    [held, problem].iter().all(|p| p.default.is_none() && p.caller_file.is_none())
-        && held.code == problem.code && held.path == problem.path && held.evidence == problem.evidence
-        && held.property == problem.property && held.schema_path == problem.schema_path
-        && held.offending_properties == problem.offending_properties
+    schema_cause(held).is_some_and(|held| schema_cause(problem).is_some_and(|problem| held == problem))
+}
+
+/// The grammar cause an authored schema `problem` states, in the vocabulary
+/// the grammar's own refusals are classified in ([`child_shape`]): a schema
+/// row and a grammar row about one authored value hold the same
+/// [`ChildShapeKind`] at the same pointer. `None` for a problem no grammar
+/// refusal states, a key problem (keyed by its offending keys instead), and a
+/// value no authored text holds.
+fn schema_shape(problem: &ValidationProblem) -> Option<ChildShapeKind> {
+    use simplified_schema::ValidationProblemCode;
+
+    if problem.default.is_some() || problem.caller_file.is_some() {
+        return None;
+    }
+    if loop_cap_property(problem.instance_path.segments()) && loop_cap_constraint(problem) {
+        return Some(ChildShapeKind::LoopCap);
+    }
+    match &problem.evidence {
+        Some(ValidationEvidence::MinimumItems(1)) => Some(ChildShapeKind::EmptyGroupTasks),
+        Some(ValidationEvidence::MinimumNumber(limit)) if limit.as_u64() == Some(1) => Some(ChildShapeKind::ParallelMinimum),
+        Some(ValidationEvidence::Pattern(pattern)) if pattern == r"\S" => Some(ChildShapeKind::NonBlank),
+        Some(ValidationEvidence::UnionMissingRequired(key)) if key == "tasks" => Some(ChildShapeKind::MissingGroupTasks),
+        _ if matches!(problem.code, ValidationProblemCode::RemovedKey | ValidationProblemCode::UnknownKey) => None,
+        _ if problem.code == ValidationProblemCode::MissingRequired && problem.property.as_deref() == Some("tasks") => {
+            Some(ChildShapeKind::MissingGroupTasks)
+        }
+        _ => authored_shape(problem).then_some(ChildShapeKind::Type),
+    }
 }
 
 fn loop_cap_property(path: &[String]) -> bool {
@@ -605,10 +655,6 @@ impl Check {
         // `initialize` writes is known only when the run starts.
         self.root_absent = match &check.inventory {
             Ok(inventory) => {
-                let mut initialized = HashSet::new();
-                if let Some(initialize) = frontmatter.get("initialize") {
-                    claudine::composition::collect_written_keys(initialize, &mut initialized);
-                }
                 inventory
                     .owners
                     .iter()
@@ -617,7 +663,7 @@ impl Check {
                     .flat_map(|entry| entry.missing.iter())
                     .map(|property| {
                         let name = property.name.clone();
-                        let reason = if initialized.contains(&name) {
+                        let reason = if self.root_initialize.assigns(&name) {
                             DeferralReason::DependsOn { name: name.clone() }
                         } else {
                             DeferralReason::MissingInput { name: name.clone() }
@@ -761,7 +807,7 @@ impl Check {
                     Some(source) => finding.with_source(source),
                     None => finding,
                 };
-                Some(self.sink.push(subject, finding))
+                Some(self.sink.push(subject, finding.identified_by_reference()))
             }
             None => self.push_error_context(subject, &failure.error, trail, None, task),
         };
@@ -771,8 +817,12 @@ impl Check {
             && let Some((file, path, _)) = Self::task_error_address(&failure.error, task)
         {
             let pointer = super::positions::segments(&path);
-            let loop_cap = matches!(&failure.error, CompositionError::LoopInvalid { .. }) && loop_cap_property(&pointer);
-            self.grammar_rows.insert((subject, file.to_path_buf(), pointer), (id, loop_cap));
+            let kind = if matches!(&failure.error, CompositionError::LoopInvalid { .. }) && loop_cap_property(&pointer) {
+                ChildShapeKind::LoopCap
+            } else {
+                ChildShapeKind::Type
+            };
+            self.grammar_rows.insert((subject, file.to_path_buf(), pointer), (id, kind));
         }
         id
     }
@@ -872,9 +922,8 @@ impl Check {
                 let first = rows.next().flatten()?;
                 return rows.all(|row| row.is_some()).then_some(first);
             }
-            let (id, loop_cap) = self.grammar_rows.get(&(subject, source_path.clone(), problem.instance_path.segments().to_vec()))?;
-            (problem.default.is_none() && problem.caller_file.is_none()
-                && if *loop_cap { loop_cap_constraint(problem) } else { authored_shape(problem) }).then_some(*id)
+            let (id, kind) = self.grammar_rows.get(&(subject, source_path.clone(), problem.instance_path.segments().to_vec()))?;
+            (schema_shape(problem) == Some(*kind)).then_some(*id)
         };
         let mut represented = None;
         let remaining: Vec<_> = violations.iter().filter(|problem| {
@@ -898,23 +947,12 @@ impl Check {
             if problem.default.is_some() || problem.caller_file.is_some() {
                 return true;
             }
-            let child_equivalent = match &problem.evidence {
-                _ if held_at(ChildShapeKind::LoopCap) => loop_cap_constraint(problem),
-                Some(ValidationEvidence::MinimumItems(1)) => held_at(ChildShapeKind::EmptyGroupTasks),
-                Some(ValidationEvidence::MinimumNumber(limit)) if limit.as_u64() == Some(1) => {
-                    held_at(ChildShapeKind::ParallelMinimum)
-                }
-                Some(ValidationEvidence::Pattern(pattern)) if pattern == r"\S" => held_at(ChildShapeKind::NonBlank),
-                Some(ValidationEvidence::UnionMissingRequired(key)) if key == "tasks" => held_at(ChildShapeKind::MissingGroupTasks),
-                _ if matches!(problem.code, ValidationProblemCode::RemovedKey | ValidationProblemCode::UnknownKey) => {
-                    !problem.offending_properties.is_empty() && problem.offending_properties.iter().all(|key| child_grammar.keys.contains(&(
-                        occurrence, source_path.as_path(), problem.path.as_str(), key.as_str(), problem.code.diagnostic_code(),
-                    )))
-                }
-                _ if problem.code == ValidationProblemCode::MissingRequired && problem.property.as_deref() == Some("tasks") => {
-                    held_at(ChildShapeKind::MissingGroupTasks)
-                }
-                _ => authored_shape(problem) && held_at(ChildShapeKind::Type),
+            let child_equivalent = if matches!(problem.code, ValidationProblemCode::RemovedKey | ValidationProblemCode::UnknownKey) {
+                !problem.offending_properties.is_empty() && problem.offending_properties.iter().all(|key| child_grammar.keys.contains(&(
+                    occurrence, source_path.as_path(), problem.path.as_str(), key.as_str(), problem.code.diagnostic_code(),
+                )))
+            } else {
+                schema_shape(problem).is_some_and(held_at)
             };
             !child_equivalent
         }).collect();
@@ -946,7 +984,7 @@ impl Check {
             None => DiagnosticSource::file_only(Some(source_path.clone())),
         };
         let code = claudine::diagnostics::as_diagnostic(&owner.failure.error).map_or(INTERNAL_BUG, |known| known.code());
-        let hint = owner.failure.error.sequence_hint();
+        let hint = owner.failure.error.remedy();
         let message = if narrowed {
             let problems = remaining.iter().map(|problem| {
                 if problem.path.is_empty() { problem.message.clone() } else { format!("{}: {}", problem.path, problem.message) }
@@ -1317,7 +1355,7 @@ impl Check {
             // nested body step runs through a prompt task's barrier.
             drops_invalid_optionals: root_step,
             earlier: if root_step {
-                EarlierCheck::Probe { written: self.probe_written(&document) }
+                EarlierCheck::Probe { written: self.root_initialize.probe_written() }
             } else {
                 EarlierCheck::None
             },
@@ -1404,7 +1442,7 @@ impl Check {
             return;
         }
         let subject = self.root_subject();
-        let written = self.probe_written(&root);
+        let written = self.root_initialize.probe_written();
         // Explicit steps that launch a provider probe under its identity.
         let identity_at = |check: &Self, step: &CheckedTask| {
             let selected = check.task_subjects.get(step.site.identity.as_str()).and_then(|subject| check.identities.get(subject));
@@ -1513,7 +1551,7 @@ impl Check {
             task_path: root.resolved_path.clone(),
             seq: None,
             absent: Vec::new(),
-            written: self.probe_written(root),
+            written: self.root_initialize.probe_written(),
             in_loop: false,
             in_group: false,
             drops_invalid_optionals: true,
@@ -1557,21 +1595,6 @@ impl Check {
                     .map(|member| (*member).to_string()),
             );
         }
-        written
-    }
-
-    /// What Phase 1c's probe of a root step reads as known only at launch:
-    /// the keys the root's `initialize` writes, which a dry run does not
-    /// make, and the run token. The step's position and its empty outputs
-    /// are the probe's own.
-    fn probe_written(&self, root: &ResolvedCompositionSource) -> Vec<String> {
-        let mut written = std::collections::HashSet::new();
-        if let Some(initialize) = root.markdown.frontmatter().as_map().get("initialize") {
-            claudine::composition::sequence::preflight::providers::collect_written_keys(initialize, &mut written);
-        }
-        written.insert("seq.run_id".to_string());
-        let mut written: Vec<String> = written.into_iter().collect();
-        written.sort();
         written
     }
 

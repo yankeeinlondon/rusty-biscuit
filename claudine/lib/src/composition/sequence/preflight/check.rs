@@ -22,7 +22,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use biscuit_file::yaml::YamlPathSegment;
-use darkmatter::findings::Diagnostic;
 use darkmatter::findings::reference::{DocumentConstruct, ListingMemo};
 use darkmatter::markdown::compose::ComposeContext;
 use serde_json::{Map, Value};
@@ -89,7 +88,7 @@ pub struct CheckFailure {
     pub error: CompositionError,
     /// The reference finding for it, when the failure is a reference with
     /// no match.
-    pub finding: Option<Diagnostic>,
+    pub finding: Option<darkmatter::findings::reference::UnidentifiedReference>,
     /// Why the failure is not a defect but not checked, when the reference
     /// names a file the run creates before this point (a root `initialize`
     /// `ensure_file`): the task and what depends on it are not checked.
@@ -369,7 +368,7 @@ pub(super) struct CheckState {
     /// A whole-document root reference loaded before its list was refused.
     unread_root_owner: Option<ResolvedCompositionSource>,
     memo: ListingMemo,
-    pending_finding: Option<Diagnostic>,
+    pending_finding: Option<darkmatter::findings::reference::UnidentifiedReference>,
     /// Why the reference that failed last names a file the run creates
     /// first ([`CheckFailure::pending`]).
     pending_created: Option<darkmatter::markdown::compose::passive::DeferralReason>,
@@ -630,17 +629,6 @@ impl CheckState {
     }
 }
 
-/// The `construct` and `noun` a reference finding names for `field`.
-fn construct_of(field: ExecutableField) -> (&'static str, &'static str) {
-    match field {
-        ExecutableField::Prompt => ("prompt:", "prompt file"),
-        ExecutableField::Task => ("task:", "task file"),
-        ExecutableField::Group => ("group:", "group file"),
-        ExecutableField::Sequence => ("sequence:", "sequence file"),
-        ExecutableField::Shell | ExecutableField::SideEffect => ("reference", "file"),
-    }
-}
-
 impl Loader<'_> {
     /// Whether this walk records failures instead of returning them.
     pub(super) fn checking(&self) -> bool {
@@ -767,7 +755,6 @@ impl Loader<'_> {
         let resolution = self.source_context_for(origin)
             .map_or_else(|| self.file_resolution_context.clone(), |context| context.file_resolution_context().clone());
         let Some(check) = self.check.as_mut() else { return };
-        let (construct, noun) = construct_of(field);
         // A file the run creates before reading it is not missing: the task
         // is not checked.
         if let Some(reason) = super::super::source::created_reference(raw, origin, &resolution) {
@@ -776,7 +763,7 @@ impl Loader<'_> {
             return;
         }
         let launch_dir = check.launch_dir.clone();
-        let construct = DocumentConstruct { construct, noun, launch_dir: launch_dir.as_deref() };
+        let construct = DocumentConstruct { host: field.construct(), launch_dir: launch_dir.as_deref() };
         check.pending_finding =
             super::super::source::reference_finding(raw, origin, &resolution, construct, &mut check.memo);
     }
@@ -1528,7 +1515,7 @@ fn root_plan(
                     let launch_dir = state.launch_dir.clone();
                     state.pending_finding = super::super::source::reference_finding(
                         &reference.reference, &source.resolved_path, options.file_resolution_context(),
-                        DocumentConstruct { construct: "sequence:", noun: "sequence file", launch_dir: launch_dir.as_deref() },
+                        DocumentConstruct { host: ExecutableField::Sequence.construct(), launch_dir: launch_dir.as_deref() },
                         &mut memo,
                     );
                     state.memo = memo;

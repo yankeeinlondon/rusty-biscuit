@@ -32,6 +32,98 @@ pub enum OverrideOrigin {
     Data,
 }
 
+/// Who supplied a top-level frontmatter value the document did not author:
+/// a caller override, a setter, a task's `with:`, an `initialize` `set`.
+///
+/// Composition records one for each key a supplier won, where the winner is
+/// chosen, and every finding about that key's value reads it from there. A
+/// supplied value is never located at, or excerpted from, the document's own
+/// (displaced) value of the key: the finding names the supplier and, when
+/// [`at`](Self::at) proves where the supplier wrote the value, points there,
+/// otherwise names only the document's file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Supplier {
+    noun: String,
+    at: Option<(std::path::PathBuf, crate::markdown::types::AuthoredSpan)>,
+}
+
+impl Supplier {
+    /// A supplier named by `noun`, a phrase that completes "the value came
+    /// from …" (``a command-line override (`--set`)``).
+    #[must_use]
+    pub fn new(noun: impl Into<String>) -> Self {
+        Self { noun: noun.into(), at: None }
+    }
+
+    /// This supplier, proven to have written the value at `span` of `file`.
+    #[must_use]
+    pub fn written_at(mut self, file: impl Into<std::path::PathBuf>, span: crate::markdown::types::AuthoredSpan) -> Self {
+        self.at = Some((file.into(), span));
+        self
+    }
+
+    /// The phrase naming the supplier.
+    pub fn noun(&self) -> &str {
+        &self.noun
+    }
+
+    /// Where the supplier wrote the value, when that is proven.
+    pub fn at(&self) -> Option<(&std::path::Path, &crate::markdown::types::AuthoredSpan)> {
+        self.at.as_ref().map(|(file, span)| (file.as_path(), span))
+    }
+
+    /// The default supplier of a `--set` override key.
+    pub(crate) fn set_override() -> Self {
+        Self::new("a command-line override (`--set`)")
+    }
+
+    /// The default supplier of a data override key.
+    pub(crate) fn data_override() -> Self {
+        Self::new("a value the caller supplied as data")
+    }
+
+    /// The supplier of a key `--state` filled because the document left it
+    /// absent or `null`.
+    pub(crate) fn external_state() -> Self {
+        Self::new("the composition state (`--state`)")
+    }
+
+    /// The supplier of a key the including directive's `set` wrote.
+    pub(crate) fn directive_set() -> Self {
+        Self::new("the including directive's `set` option")
+    }
+
+    /// The supplier of a key a `key=value` setter wrote.
+    pub(crate) fn setter(argument: &str) -> Self {
+        Self::new(format!("the command-line setter `{argument}`"))
+    }
+}
+
+/// The supplier that won each top-level frontmatter key a document did not
+/// author, recorded where the winner is chosen
+/// ([`prepare_frontmatter_for_compose`](super::util::prepare_frontmatter_for_compose)
+/// and the setter plan). A key absent from it is the document's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ValueWinners {
+    supplied: HashMap<String, Supplier>,
+}
+
+impl ValueWinners {
+    /// Records `supplier` as the winner of `key`.
+    pub(crate) fn supplied(&mut self, key: &str, supplier: Supplier) {
+        self.supplied.insert(key.to_string(), supplier);
+    }
+
+    /// The supplier of `key`'s value; `None` when the document wrote it.
+    pub(crate) fn supplier_of(&self, key: &str) -> Option<&Supplier> {
+        self.supplied.get(key)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.supplied.is_empty()
+    }
+}
+
 /// One layer of top-level frontmatter overrides with a single origin.
 ///
 /// Layers are applied in order by

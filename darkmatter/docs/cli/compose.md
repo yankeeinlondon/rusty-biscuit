@@ -289,9 +289,11 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
 
   broken.md
     file not found in hyperlink  `./missing.md`  broken.md:3:5
+    hint: create missing.md, or correct the hyperlink reference
 
   child.md (transcluded at broken.md:5)
     file not found in image  `./nope.png`  child.md:2:1
+    hint: create nope.png, or correct the image reference
 
   Checked 4 references across 2 documents: 2 ok, 2 broken
   ```
@@ -389,7 +391,7 @@ notes.md
   ✗ file not found in `::file`
       ::file ./missing.md
       at notes.md:6:1
-      hint: create missing.md, or correct the reference
+      hint: create missing.md, or correct the `::file` reference
   ⚠ the body would be empty: the document rendered to nothing: every block was left out because its condition was false: `draft` (line 5)
       at notes.md:5:1
       hint: pass the values those conditions read, or add body content outside the conditional blocks
@@ -444,7 +446,7 @@ flowchart TD
     ✗ file not found in `::file`
         ::file ./missing.md
         at call.md:6:1
-        hint: create missing.md, or correct the reference
+        hint: create missing.md, or correct the `::file` reference
     ✗ upper: no signature takes 3 arguments; expected upper(x: string | null): string | null
         at call.md:4:4
     ℹ not checked: schema, empty body (a call the check proves wrong stops the document first)
@@ -474,6 +476,21 @@ flowchart TD
   produces one reference row with its original severity, location, and
   suggested edit. Two inclusions of the same missing target produce
   two rows. The report keeps those rows if a later check stops the command.
+  The rule is one row per occurrence, on every output (the human report,
+  `--output json`, a lifecycle run) and under either policy:
+
+  | Construct | Rows |
+  | --- | --- |
+  | `prologue: ./clip.md`, written or supplied with `--state`/`--set` | 1 |
+  | `prologue: [./clip.md, ./clip.md]` | 2 |
+  | `prologue: ./clip.md` and `epilogue: ./clip.md` | 2 |
+  | a child with a missing `::file`, included twice | 2, each naming its inclusion (`transcluded at doc.md:6`) |
+  | a `::map` over `[clip, clip-long, clip]` including `./{{ i }}.md` | 3 |
+
+  A supplied section a child inherits is a separate occurrence too: with
+  `--set prologue ./clip.md`, a parent and the child it includes both
+  attempt the prologue, so the report has a row for each, told apart by the
+  inclusion it names.
 - Standard input has no reference check, so none of this applies to it.
 - A [lifecycle](#lifecycle-events) run checks references after
   `initialize`, and prints the combined report there, before its `failed`
@@ -505,6 +522,25 @@ finalize:
 - **Order.** `initialize`, then composition, then `composed`, then the
   document is written, then `finalize`. When composition or preflight fails,
   `failed` runs instead of `composed`, then `finalize`.
+- **What runs after `initialize` reads.** The reference check, the combined
+  report's checks, the shell audit, and composition all read the same state:
+  each value a `set` assigned, over the document's own value of that key; the
+  files `initialize` created or changed; and the document as it was loaded.
+  A frontmatter verb that rewrites the document itself (`set_frontmatter`
+  naming its own file) changes what later lifecycle actions read, not what is
+  composed. In this document the check looks for `./new.md`, and reports
+  `./new.md` once if it is missing; without the `set`, it looks for
+  `./old.md`:
+
+  ```markdown
+  ---
+  initialize:
+      - set: { fragment: ./new.md }
+  fragment: ./old.md
+  ---
+  ::file {{ fragment }}
+  ```
+
 - **Output.** In a Markdown run, stdout holds only the document: every
   communication action (`stdout`, `stderr`, `info`, `warn`, `success`, `message`)
   and all lifecycle command output go to stderr, in run order. A `stdout` action's

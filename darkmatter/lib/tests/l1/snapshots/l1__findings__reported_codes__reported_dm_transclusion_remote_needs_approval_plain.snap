@@ -1,5 +1,6 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
+assertion_line: 746
 expression: "portable(&plain, &root)"
 ---
 doc.md
@@ -9,3 +10,5 @@ doc.md
     ask; allow the host for this run (`--allow host=127.0.0.1`) or set
     `permissions.network: allow`
       at doc.md:3:1
+      hint: allow the host for this run (`--allow host=127.0.0.1`), or
+            set `permissions.network: allow`

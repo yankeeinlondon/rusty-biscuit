@@ -365,7 +365,7 @@ fn assert_recovered_miss_located(name: &str, lifecycle: bool, nested: bool) {
     assert_eq!(record["construct"], "::code", "{record:#}");
     assert_eq!(record["reference"], "./gone.rs", "{record:#}");
     assert_eq!(record["failure"], "no-match", "{record:#}");
-    assert_eq!(record["hint"], "create gone.rs, or correct the reference", "{record:#}");
+    assert_eq!(record["hint"], "create gone.rs, or correct the `::code` reference", "{record:#}");
     assert!(record["source"]["file"].as_str().is_some_and(|path| path.ends_with(file)), "{record:#}");
     assert_eq!((record["source"]["line"].as_u64(), record["source"]["column"].as_u64()), (Some(line), Some(1)), "{record:#}");
     if lifecycle {

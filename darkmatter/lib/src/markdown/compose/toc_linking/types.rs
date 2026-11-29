@@ -213,6 +213,26 @@ impl From<CursorError> for TocLinkingError {
     }
 }
 
+impl TocLinkingError {
+    /// The one next step for this failure: its status block's hint and its
+    /// diagnostic's.
+    pub fn remedy(&self) -> String {
+        match self {
+            Self::ParseDirective { .. } => {
+                "write the directive as `::toc-linking ./doc.md levels=2,3 cleanup=number,capitalize`".to_string()
+            }
+            Self::InvalidCleanupService { .. } => "pass a comma-separated list of valid service names to `cleanup=`".to_string(),
+            Self::InvalidLevel { .. } => "write heading levels as integers from `1` to `6`".to_string(),
+            Self::Unresolved { .. } => {
+                "correct the `::toc-linking` reference, add a `| fallback.md` alternative, or end the chain with `| false` to allow a missing file"
+                    .to_string()
+            }
+            Self::InvalidGlob { .. } => "correct the `::toc-linking` glob pattern (globset syntax)".to_string(),
+            Self::Io(_) => "check that the `::toc-linking` target exists and can be read".to_string(),
+        }
+    }
+}
+
 impl biscuit_terminal::errors::BlockError for TocLinkingError {
     fn status_block(
         &self,
@@ -224,15 +244,15 @@ impl biscuit_terminal::errors::BlockError for TocLinkingError {
         use biscuit_terminal::errors::{ErrorHeader, StatusBlockExt};
         use crate::markdown::compose::site_scope::{line_row, status_rows};
 
-        match self {
+        let hint = crate::markdown::errors::remedy_hint(&self.remedy());
+        let block = match self {
             TocLinkingError::ParseDirective { line, message, .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new(
                     "TocLinkingError",
                     "directive parse failed",
                 ))
                 .body(Prose::new(status_rows([line_row(*line), Some(format!("<dim>Message:</dim> {message}"))]))
-                    .with_line_breaks(LineBreaks::Hard))
-                .hint("Syntax: <cyan>::toc-linking ./doc.md levels=2,3 cleanup=number,capitalize</cyan>."),
+                    .with_line_breaks(LineBreaks::Hard)),
 
             TocLinkingError::InvalidCleanupService { service, line, .. } => {
                 let valid = CleanupService::all()
@@ -257,14 +277,12 @@ impl biscuit_terminal::errors::BlockError for TocLinkingError {
                         Some(format!("<dim>Valid services:</dim>\n{valid}")),
                     ]))
                     .with_line_breaks(LineBreaks::Hard))
-                    .hint("Pass a comma-separated list of valid service names to <cyan>cleanup=</cyan>.")
             }
 
             TocLinkingError::InvalidLevel { level, line, .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("TocLinkingError", "invalid heading level"))
                 .body(Prose::new(status_rows([Some(format!("<dim>Level:</dim> <cyan>{level}</cyan>")), line_row(*line)]))
-                    .with_line_breaks(LineBreaks::Hard))
-                .hint("Heading levels must be integers between <cyan>1</cyan> and <cyan>6</cyan>."),
+                    .with_line_breaks(LineBreaks::Hard)),
 
             TocLinkingError::Unresolved { targets, line, failure, glob_hint, .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("TocLinkingError", "file reference failure"))
@@ -284,8 +302,7 @@ impl biscuit_terminal::errors::BlockError for TocLinkingError {
                     .flatten()
                     .collect::<Vec<_>>()
                     .join("\n"),
-                ).with_line_breaks(LineBreaks::Hard))
-                .hint("Add a <cyan>| fallback.md</cyan> option or end the chain with <cyan>| false</cyan> to allow missing files."),
+                ).with_line_breaks(LineBreaks::Hard)),
 
             TocLinkingError::InvalidGlob { pattern, line, message, .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("TocLinkingError", "invalid glob pattern"))
@@ -294,17 +311,16 @@ impl biscuit_terminal::errors::BlockError for TocLinkingError {
                     line_row(*line),
                     Some(format!("<dim>Message:</dim> {message}")),
                 ]))
-                .with_line_breaks(LineBreaks::Hard))
-                .hint("See the globset crate docs for supported pattern syntax."),
+                .with_line_breaks(LineBreaks::Hard)),
 
             TocLinkingError::Io(source) => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("TocLinkingError", "I/O error"))
                 .body(Prose::new(format!(
                     "<dim>Kind:</dim> {:?}\n{source}",
                     source.kind()
-                )).with_line_breaks(LineBreaks::Hard))
-                .hint("Confirm the referenced file exists and is readable."),
-        }
+                )).with_line_breaks(LineBreaks::Hard)),
+        };
+        block.hint(hint)
     }
 }
 

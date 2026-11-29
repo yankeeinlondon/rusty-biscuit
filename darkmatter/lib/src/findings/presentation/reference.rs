@@ -197,12 +197,21 @@ impl ReferencePresentation {
             RenderNode::table_cell(vec![RenderNode::inline_code(issue.reference_display.clone())]),
             RenderNode::table_cell(vec![self.location_node(&issue.origin, links)]),
         ])];
-        let hint = issue
-            .resolution_failure()
-            .and_then(|failure| failure.glob_hint(&issue.reference_display));
-        for detail in hint.into_iter().chain(issue.detail.as_deref()) {
+        // The issue's one remedy, the `hint` its record carries (a literal
+        // glob's resolver hint included), or the glob hint alone.
+        let remedy = crate::markdown::compose::report_diagnostics::reference_issue_diagnostic(issue).hint;
+        let hint = remedy.as_deref().map(|hint| format!("hint: {hint}"));
+        // A detail that restates the remedy is shown once, as the hint.
+        let detail = issue.detail.as_deref().filter(|detail| Some(*detail) != remedy.as_deref());
+        let supplied = issue.supplier.as_deref().map(|supplier| format!("the value came from {supplier}"));
+        // The hint's code spans stay whole when the row wraps.
+        let hint = hint.map(|hint| {
+            markup(&format!("<dim>{}</dim>", biscuit_terminal::components::prose::InlineProse::escape_text_outside_code_spans(&hint)))
+        });
+        let details = detail.into_iter().chain(supplied.as_deref()).map(dim);
+        for detail in hint.into_iter().chain(details) {
             rows.push(RenderNode::table_row(vec![
-                RenderNode::table_cell(dim(detail)),
+                RenderNode::table_cell(detail),
                 RenderNode::table_cell(Vec::new()),
                 RenderNode::table_cell(Vec::new()),
             ]));

@@ -90,7 +90,7 @@ pub(crate) fn reference_finding(
     request_context: &FileResolutionContext,
     construct: darkmatter::findings::reference::DocumentConstruct<'_>,
     memo: &mut darkmatter::findings::reference::ListingMemo,
-) -> Option<darkmatter::findings::Diagnostic> {
+) -> Option<darkmatter::findings::reference::UnidentifiedReference> {
     use darkmatter::findings::reference::{DocumentCheck, check_document};
     let reference = FileReference::new(raw).ok()?;
     // Darkmatter's `file-read` permission governs schema slot reads, not
@@ -101,7 +101,7 @@ pub(crate) fn reference_finding(
         DocumentCheck::Refused(never) => match never {},
         DocumentCheck::Found(_) | DocumentCheck::Failed(_) => return None,
     };
-    if let Some(details) = finding.reference_details.as_mut() {
+    if let Some(details) = finding.record_mut().reference_details.as_mut() {
         details.base = Some(biscuit_file::to_forward_slash_string(source_path));
     }
     Some(finding)

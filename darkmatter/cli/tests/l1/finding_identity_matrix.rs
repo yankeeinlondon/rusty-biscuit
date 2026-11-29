@@ -1,0 +1,183 @@
+//! One missing inclusion is one reported row on every `md` route, and two
+//! occurrences that render alike are two rows: routes × constructs × policy.
+//!
+//! The reference check and composition both meet a missing inclusion;
+//! composition recovers it under `--allow missing-transclusions`. Each
+//! construct declares how many occurrences it holds, and every route reports
+//! exactly that many reference rows under either policy. Two controls pin the
+//! count to the occurrences: creating the targets reports none, and removing
+//! one occurrence reports one fewer.
+
+use crate::common;
+
+use common::CliProcessFixture;
+use serde_json::Value;
+
+/// One construct: the frontmatter and body of `doc.md`, the `--state` value
+/// (`None`: no `--state`), and the other files it needs.
+#[derive(Clone, Copy)]
+struct Shape {
+    frontmatter: &'static str,
+    body: &'static str,
+    state: Option<&'static str>,
+    files: &'static [(&'static str, &'static str)],
+}
+
+/// A construct holding `occurrences` missing inclusions, the same construct
+/// with one occurrence removed, and the files that fix every occurrence.
+struct Construct {
+    full: Shape,
+    occurrences: usize,
+    fewer: Shape,
+    fix: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Route {
+    /// `md compose --output json`.
+    Json,
+    /// The same, with a `composed` event, through the lifecycle route.
+    Lifecycle,
+    /// `md compose`'s human report on stderr.
+    Human,
+    /// `md validate refs --output json`, for a construct no `--state` supplies.
+    ValidateRefs,
+}
+
+const ROUTES: [Route; 4] = [Route::Json, Route::Lifecycle, Route::Human, Route::ValidateRefs];
+const POLICIES: [&[&str]; 2] = [&[], &["--allow", "missing-transclusions"]];
+
+const LIFECYCLE: &str = "composed:\n  - stdout: done\n";
+const MAP_BODY: &str = "::map items \"i => i\"\n::file ./{{ i }}.md\n::end-map\n";
+const CHILD: &[(&str, &str)] = &[("child.md", "::file ./missing.md\n")];
+
+const fn shape(frontmatter: &'static str, body: &'static str) -> Shape {
+    Shape { frontmatter, body, state: None, files: &[] }
+}
+
+const fn supplied(state: &'static str, files: &'static [(&'static str, &'static str)]) -> Shape {
+    Shape { frontmatter: "", body: "Body.\n", state: Some(state), files }
+}
+
+/// The reference rows `route` reports for `shape` under `policy`.
+fn rows(name: &str, shape: Shape, fixed: &[&str], route: Route, policy: &[&str]) -> Option<usize> {
+    if shape.state.is_some() && matches!(route, Route::ValidateRefs) {
+        return None;
+    }
+    let fixture = CliProcessFixture::named(name);
+    for (file, text) in shape.files {
+        fixture.write_file(format!("cwd/{file}"), text);
+    }
+    for file in fixed {
+        fixture.write_file(format!("cwd/{file}"), "Present.\n");
+    }
+    let event = if matches!(route, Route::Lifecycle) { LIFECYCLE } else { "" };
+    let document = fixture.write_file(
+        "cwd/doc.md",
+        &format!("---\ntitle: doc\n{}{event}---\n{}", shape.frontmatter, shape.body),
+    );
+    let mut command = fixture.command();
+    match route {
+        Route::ValidateRefs => {
+            command.args(["validate", "refs", "--output", "json"]);
+        }
+        Route::Json | Route::Lifecycle => {
+            command.args(["compose", "--output", "json"]).args(policy);
+        }
+        Route::Human => {
+            command.arg("compose").args(policy);
+        }
+    }
+    if let Some(state) = shape.state {
+        command.args(["--state", state]);
+    }
+    let output = command.arg(&document).output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let json = || -> Value { serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{route:?}: {stdout}\n{stderr}")) };
+    Some(match route {
+        Route::Human => stderr.lines().filter(|line| line.trim_start().starts_with("file not found in")).count(),
+        Route::ValidateRefs => json()["issues"].as_array().unwrap().iter()
+            .filter(|issue| issue["code"] == "MissingLocalTarget").count(),
+        Route::Json | Route::Lifecycle => json()["diagnostics"].as_array().unwrap().iter()
+            .filter(|row| row["code"].as_str().is_some_and(|code| code.starts_with("dm.reference.")))
+            .count(),
+    })
+}
+
+fn assert_matrix(name: &str, construct: Construct) {
+    for route in ROUTES {
+        for policy in POLICIES {
+            let cell = format!("{name} {route:?} {policy:?}");
+            for (variant, shape, fixed, expected) in [
+                ("full", construct.full, &[][..], construct.occurrences),
+                ("fewer", construct.fewer, &[][..], construct.occurrences - 1),
+                ("fixed", construct.full, construct.fix, 0),
+            ] {
+                if let Some(count) = rows(name, shape, fixed, route, policy) {
+                    assert_eq!(count, expected, "{cell} {variant}: one row per occurrence");
+                }
+            }
+        }
+    }
+}
+
+macro_rules! matrix {
+    ($($name:ident => $construct:expr;)+) => {$(
+        #[test]
+        fn $name() {
+            assert_matrix(stringify!($name), $construct);
+        }
+    )+};
+}
+
+matrix! {
+    authored_section => Construct {
+        full: shape("prologue: ./clip.md\n", "Body.\n"),
+        occurrences: 1,
+        fewer: shape("", "Body.\n"),
+        fix: &["clip.md"],
+    };
+    supplied_section => Construct {
+        full: supplied(r#"{"prologue":"./clip.md"}"#, &[]),
+        occurrences: 1,
+        fewer: shape("", "Body.\n"),
+        fix: &["clip.md"],
+    };
+    repeated_authored_list_entries => Construct {
+        full: shape("prologue: [./clip.md, ./clip.md]\n", "Body.\n"),
+        occurrences: 2,
+        fewer: shape("prologue: [./clip.md]\n", "Body.\n"),
+        fix: &["clip.md"],
+    };
+    repeated_supplied_list_entries => Construct {
+        full: supplied(r#"{"prologue":["./clip.md","./clip.md"]}"#, &[]),
+        occurrences: 2,
+        fewer: supplied(r#"{"prologue":["./clip.md"]}"#, &[]),
+        fix: &["clip.md"],
+    };
+    same_target_in_both_keys => Construct {
+        full: shape("prologue: ./clip.md\nepilogue: ./clip.md\n", "Body.\n"),
+        occurrences: 2,
+        fewer: shape("prologue: ./clip.md\n", "Body.\n"),
+        fix: &["clip.md"],
+    };
+    child_included_twice => Construct {
+        full: Shape { files: CHILD, ..shape("", "::file ./child.md\n\n::file ./child.md\n") },
+        occurrences: 2,
+        fewer: Shape { files: CHILD, ..shape("", "::file ./child.md\n") },
+        fix: &["missing.md"],
+    };
+    child_of_a_supplied_section => Construct {
+        full: supplied(r#"{"prologue":"./child.md"}"#, CHILD),
+        occurrences: 1,
+        fewer: supplied(r#"{"prologue":"./child.md"}"#, &[("child.md", "Child.\n")]),
+        fix: &["missing.md"],
+    };
+    map_copies => Construct {
+        full: shape(concat!("items: [clip, clip-long, clip]\n", "$schema:\n  items: string[]\n"), MAP_BODY),
+        occurrences: 3,
+        fewer: shape(concat!("items: [clip, clip-long]\n", "$schema:\n  items: string[]\n"), MAP_BODY),
+        fix: &["clip.md", "clip-long.md"],
+    };
+}

@@ -24,7 +24,7 @@ const MISSING_TRANSCLUSION: &str = "dm.reference.missing_transclusion";
 #[test]
 fn child_recoveries_keep_distinct_parent_sites_on_cache_reuse() {
     use darkmatter::markdown::compose::CacheAccessMode;
-    use darkmatter::markdown::reference::validate::reconcile_recovered_inclusions;
+    use darkmatter::markdown::compose::report_diagnostics::{reference_issue_diagnostics, warning_diagnostics};
 
     let repo = repository();
     document(&repo, "child.md", "::file ./gone.md\n");
@@ -47,14 +47,13 @@ fn child_recoveries_keep_distinct_parent_sites_on_cache_reuse() {
         assert_eq!(report.cache_stats.unwrap().hits > 0, matches!(mode, CacheAccessMode::ReadWrite), "{mode:?}");
         let warnings: Vec<_> = report.warnings.iter().filter(|warning| warning.recovered_reference() == Some("./gone.md")).collect();
         assert_eq!(warnings.len(), 2, "{mode:?}");
-        for (index, warning) in warnings.into_iter().enumerate() {
-            let mut own = vec![warning];
-            reconcile_recovered_inclusions(&checked.issues[index..=index], &mut own);
-            assert!(own.is_empty(), "{mode:?}, occurrence {index}");
-            let mut adjacent = vec![warning];
-            let other = 1 - index;
-            reconcile_recovered_inclusions(&checked.issues[other..=other], &mut adjacent);
-            assert_eq!(adjacent.len(), 1, "{mode:?}, occurrence {index}");
+        // Each recovery is the reference check's row for its own occurrence.
+        let rows = reference_issue_diagnostics(&checked.issues);
+        let recovered = warning_diagnostics(warnings);
+        for (index, warning) in recovered.iter().enumerate() {
+            let key = warning.identity.key().expect("a recovered inclusion is identified");
+            assert_eq!(rows[index].identity.key(), Some(key), "{mode:?}, occurrence {index}");
+            assert_ne!(rows[1 - index].identity.key(), Some(key), "{mode:?}, occurrence {index}");
         }
     }
     document(&repo, "gone.md", "Nested excerpt.\n");
@@ -65,6 +64,81 @@ fn child_recoveries_keep_distinct_parent_sites_on_cache_reuse() {
         assert!(report.warnings.iter().all(|warning| !warning.is_recovered_inclusion()), "{mode:?}");
         assert_eq!(report.cache_stats.unwrap().hits > 0, matches!(mode, CacheAccessMode::ReadWrite), "{mode:?}");
     }
+}
+
+/// Every construct's recovered occurrences, met by both the reference check
+/// and composition, are as many findings as occurrences, each under its own
+/// identity, and each recovery is the check's row for its occurrence.
+#[test]
+fn each_occurrence_is_one_identified_finding_across_check_and_composition() {
+    use darkmatter::findings::{FindingSink, Subject};
+    use darkmatter::markdown::compose::report_diagnostics::{reference_issue_diagnostics, warning_diagnostics};
+
+    let map = "items: [clip, clip-long, clip]\n$schema:\n  items: string[]\n";
+    let map_body = "::map items \"i => i\"\n::file ./{{ i }}.md\n::end-map\n";
+    let child_twice = "::file ./child.md\n\n::file ./child.md\n";
+    // (name, frontmatter, body, state, occurrences)
+    let cases: [(&str, &str, &str, Option<serde_json::Value>, usize); 8] = [
+        ("authored section", "prologue: ./clip.md\n", "Body.\n", None, 1),
+        ("supplied section", "", "Body.\n", Some(serde_json::json!({ "prologue": "./clip.md" })), 1),
+        ("authored list", "prologue: [./clip.md, ./clip.md]\n", "Body.\n", None, 2),
+        ("supplied list", "", "Body.\n", Some(serde_json::json!({ "prologue": ["./clip.md", "./clip.md"] })), 2),
+        ("both keys", "prologue: ./clip.md\nepilogue: ./clip.md\n", "Body.\n", None, 2),
+        ("child twice", "", child_twice, None, 2),
+        ("supplied child", "", "Body.\n", Some(serde_json::json!({ "prologue": "./child.md" })), 1),
+        ("map copies", map, map_body, None, 3),
+    ];
+    let mut refusals = 0;
+    for (name, frontmatter, body, state, occurrences) in cases {
+        let repo = repository();
+        document(&repo, "child.md", "::file ./missing.md\n");
+        let root = document(&repo, "doc.md", &format!("---\n{frontmatter}---\n{body}"));
+        let request_with = |allow: bool| {
+            request(repo.path()).map_options(|options| {
+                let options = if allow { options.with_allow_missing_transclusions(true) } else { options };
+                match &state {
+                    Some(state) => options.with_external_state(state.clone()),
+                    None => options,
+                }
+            })
+        };
+        let request = request_with(true);
+        let check = request.clone().map_options(ComposeOptions::for_reference_check);
+        let checked = root
+            .validate_references(ReferenceValidationOptions::with_graph(ReferenceGraphOptions::with_compose(&check)))
+            .unwrap();
+        let (_, report) = root.compose_with(&request).unwrap();
+        let rows = reference_issue_diagnostics(&checked.issues);
+        let warnings: Vec<_> = report.warnings.iter().filter(|warning| warning.is_recovered_inclusion()).collect();
+        let recovered = warning_diagnostics(warnings);
+        assert_eq!((rows.len(), recovered.len()), (occurrences, occurrences), "{name}: {rows:#?}\n{recovered:#?}");
+
+        let keys: Vec<_> = rows.iter().map(|row| row.identity.key().expect("an identified issue")).collect();
+        for (index, key) in keys.iter().enumerate() {
+            assert!(keys[..index].iter().all(|earlier| earlier != key), "{name}: occurrence {index} repeats a key");
+        }
+        let mut sink = FindingSink::new();
+        let subject = sink.register_subject(Subject::document("doc.md", None));
+        let checked_ids = sink.push_all(subject, rows);
+        for (index, warning) in recovered.into_iter().enumerate() {
+            assert!(warning.identity.is_some(), "{name}: recovery {index} is identified");
+            assert_eq!(sink.push(subject, warning), checked_ids[index], "{name}: recovery {index} is its check row");
+        }
+        assert_eq!(sink.finish().diagnostics().len(), occurrences, "{name}");
+
+        // Refused, the failure's reference records are identified too. (A
+        // library composition reports a child's own failure beside the
+        // placeholder it leaves, as a warning.)
+        let Err(error) = root.compose_with(&request_with(false)) else { continue };
+        let records = darkmatter::markdown::compose::report_diagnostics::error_diagnostics(&error);
+        assert!(records.iter().any(|record| record.code.starts_with("dm.reference.")), "{name}: {records:#?}");
+        assert!(
+            records.iter().filter(|record| record.code.starts_with("dm.reference.")).all(|record| record.identity.is_some()),
+            "{name}: every reference record carries an identity"
+        );
+        refusals += 1;
+    }
+    assert!(refusals >= 5, "the refused route ran for {refusals} constructs");
 }
 
 /// A temporary repository holding the existing `side.md`.

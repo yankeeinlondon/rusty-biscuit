@@ -37,6 +37,7 @@ use super::compose::SharedComposeArgs;
 use crate::args::Commands;
 
 mod choice;
+mod initialized;
 mod inputs;
 mod keys;
 mod launch;
@@ -474,8 +475,8 @@ struct Check {
     owner_blocks: Vec<(Option<String>, FindingId, PathBuf)>,
     /// The owner failure the task being checked waits on.
     owner_blocked: Option<(FindingId, PathBuf)>,
-    /// Authored grammar failures at each occurrence and whether they refused a loop cap.
-    grammar_rows: std::collections::HashMap<(SubjectId, PathBuf, Vec<String>), (FindingId, bool)>,
+    /// Authored grammar failures at each occurrence, with the cause each states.
+    grammar_rows: std::collections::HashMap<(SubjectId, PathBuf, Vec<String>), (FindingId, tasks::ChildShapeKind)>,
     /// The schema properties an owner's reported verdict already refused.
     owner_schema_fields: std::collections::HashMap<FindingId, Vec<String>>,
     /// Owner schema problems already reported by the grammar or key check.
@@ -517,9 +518,9 @@ struct Check {
     observations: PassiveSession,
     /// Each document [`Self::load_document`] read, by path.
     loaded: std::collections::HashMap<PathBuf, ResolvedCompositionSource>,
-    /// The frontmatter keys the root's own `initialize` rewrites in the
-    /// root document ([`claudine::composition::initializer_writes::writes_to_document`]).
-    root_rewrites: claudine::composition::initializer_writes::DocumentWrites,
+    /// What the root's own `initialize` leaves known only at launch: the one
+    /// derivation every later check reads ([`initialized::RootInitialize`]).
+    root_initialize: initialized::RootInitialize,
 }
 
 /// Where a configuration finding is located: its file, line, and column.
@@ -580,14 +581,31 @@ impl Check {
             permission_error: None,
             observations: PassiveSession::new(),
             loaded: std::collections::HashMap::new(),
-            root_rewrites: claudine::composition::initializer_writes::DocumentWrites::default(),
+            root_initialize: initialized::RootInitialize::default(),
         }
     }
 
     /// A new passive session for one pass, reading through the
-    /// invocation's shared observations.
+    /// invocation's shared observations, in the state the root's
+    /// `initialize` leaves ([`Self::after_root_initialize`]).
     fn session(&self) -> PassiveSession {
-        self.observations.sharing_observations()
+        self.after_root_initialize(self.observations.sharing_observations())
+    }
+
+    /// `session` reading what the root's `initialize` leaves: in a sequence,
+    /// whose every pass (the pre-flight walk of the invocation's
+    /// inclusions, approval discovery, Phase 1c's probe, each task) runs
+    /// after that stack, a key it assigns is known only at launch. A
+    /// standalone document's own `set` writes never reach its composition,
+    /// so `compose` and `inline-compose` declare none; its rewrites of
+    /// itself are declared on the shared observations instead.
+    fn after_root_initialize(&self, session: PassiveSession) -> PassiveSession {
+        if self.mode == Mode::Sequence {
+            for name in self.root_initialize.assigned() {
+                session.defer_written(name, DeferralReason::WrittenAtLaunch { name: name.clone() });
+            }
+        }
+        session
     }
 
     /// The observation at the prompt's reread, including earlier task
@@ -598,12 +616,12 @@ impl Check {
     }
 
     fn prompt_turn_session(&self, path: &Path, turn_writes: Option<&PassiveSession>) -> PassiveSession {
-        let session = turn_writes.map_or_else(|| self.session(), PassiveSession::sharing_observations);
-        if self.mode == Mode::Sequence && !self.root_rewrites.is_empty()
+        let session = turn_writes.map_or_else(|| self.session(), |writes| self.after_root_initialize(writes.sharing_observations()));
+        if self.mode == Mode::Sequence && !self.root_initialize.rewrites().is_empty()
             && self.root.as_ref().is_some_and(|root| root.resolved_path == path)
         {
             let session = session.forking_declarations();
-            self.declare_root_rewrites(&session, path, &self.root_rewrites);
+            self.declare_root_rewrites(&session, path, self.root_initialize.rewrites());
             return session;
         }
         session
@@ -650,7 +668,7 @@ impl Check {
     /// (`set_frontmatter: [doc.md, dest, …]`) also changes the root's own
     /// values, which the live executor mirrors into what the stack's later
     /// actions read and a `compose` or `inline-compose` rereads before it
-    /// composes: its keys ([`Self::root_rewrites`]) are written for a
+    /// composes: its keys ([`Self::root_initialize`]) are written for a
     /// templated destination as a `set` key is, and one whose keys are
     /// known only when it runs leaves every templated destination
     /// unresolved. For a `compose` or `inline-compose`, the same keys (or,
@@ -659,15 +677,14 @@ impl Check {
     /// a structural field by name from the loaded root (`prologue`,
     /// `epilogue`, an inline `prompt`, `ignore_invalid`) leaves it to launch.
     fn declare_initialized_files(&mut self) {
-        let (Some(invocation), Some(root)) = (&self.invocation, &self.root) else { return };
+        let Some(root) = &self.root else { return };
+        self.root_initialize = initialized::RootInitialize::pending(root);
+        let Some(invocation) = &self.invocation else { return };
         let Ok(source) = invocation.derive_composition_source(root) else { return };
         let mut frontmatter: Map<String, Value> =
             root.markdown.frontmatter().as_map().iter().map(|(key, value)| (key.clone(), value.clone())).collect();
         let Ok(config) = composition::parse_lifecycle_config(&Value::Object(frontmatter.clone()), &root.resolved_path) else { return };
-        let mut written = std::collections::HashSet::new();
-        if let Some(initialize) = frontmatter.get("initialize") {
-            claudine::composition::collect_written_keys(initialize, &mut written);
-        }
+        let mut written: std::collections::HashSet<String> = self.root_initialize.assigned().cloned().collect();
         frontmatter.extend(self.setters.iter().map(|(key, value)| (key.clone(), value.clone())));
         let frontmatter = Value::Object(frontmatter);
         // A launch whose mutation root is unknown fails before `initialize`
@@ -722,7 +739,7 @@ impl Check {
         if self.mode != Mode::Sequence {
             self.declare_root_rewrites(&self.observations, &root.resolved_path, &rewrites);
         }
-        self.root_rewrites = rewrites;
+        self.root_initialize = std::mem::take(&mut self.root_initialize).with_rewrites(rewrites);
     }
 
     /// Test seam, compiled only with the `test-fixtures` feature (never into
@@ -773,30 +790,25 @@ impl Check {
         id
     }
 
-    /// Publishes each reference the traversal reached. A root step probe
-    /// consumes an earlier position's matching rows one at a time.
+    /// Publishes each reference the traversal reached, numbered as one
+    /// traversal's findings. A root step probe reports no occurrence an
+    /// earlier position's walk reported: the same identity is that row.
     fn push_reference_occurrences(&mut self, subject: SubjectId, findings: impl IntoIterator<Item = Diagnostic>) {
         let previous = self.root_positions.reported.len();
         let shared = self.root_positions.probing == Some(subject) || self.root_positions.recording == Some(subject);
-        let mut matched = std::collections::HashSet::new();
         for mut finding in findings {
             if shared
-                && let Some(id) = self.root_positions.reported[..previous].iter().copied().find(|id| {
-                    !matched.contains(id) && self.sink.get(*id).is_some_and(|held| {
-                        held.code == finding.code && held.severity == finding.severity
-                            && held.source == finding.source && held.span == finding.span
-                            && held.reference_details == finding.reference_details
-                            && held.included_via() == finding.included_via()
-                    })
-                })
+                && let Some(key) = finding.identity.key()
+                && self.root_positions.reported[..previous]
+                    .iter()
+                    .any(|id| self.sink.get(*id).is_some_and(|held| held.identity.key() == Some(key)))
             {
-                matched.insert(id);
                 continue;
             }
             if self.root_positions.probing == Some(subject) && let Some(position) = &self.root_positions.position {
                 finding.related.push(position.clone());
             }
-            let id = self.sink.push_occurrence(subject, finding);
+            let id = self.sink.push(subject, finding);
             self.root_positions.note(subject, id);
         }
     }
@@ -939,8 +951,10 @@ impl Check {
     /// Reads the root document, recording why it could not be read.
     fn load_root(&mut self, file: &str, context: &FileResolutionContext) -> Option<ResolvedCompositionSource> {
         if let Ok(reference) = FileReference::new(file) {
-            let construct =
-                DocumentConstruct { construct: "file", noun: "document", launch_dir: self.launch_dir.as_deref() };
+            let construct = DocumentConstruct {
+                host: darkmatter::findings::HostConstruct { property: "file", noun: "document" },
+                launch_dir: self.launch_dir.as_deref(),
+            };
             // The root argument is the user's own request: no read permission
             // governs it, so every location is admitted.
             let admit_all = |_: &std::path::Path| Ok::<(), std::convert::Infallible>(());
@@ -949,8 +963,8 @@ impl Check {
                     // A bare name the real command's picker takes is a
                     // choice it asks for, not a miss.
                     let subject = self.root_subject();
-                    let blocker = self.root_choice(file, context, &finding)
-                        .unwrap_or_else(|| self.sink.push(subject, *finding));
+                    let blocker = self.root_choice(file, context, finding.as_ref())
+                        .unwrap_or_else(|| self.sink.push(subject, finding.identified_by_reference()));
                     if self.mode == Mode::Sequence {
                         self.not_checked(subject, "tasks", "the sequence document could not be loaded", Some(blocker));
                     }
@@ -985,8 +999,8 @@ impl Check {
     /// Darkmatter's catch-all `dm.compose.failure` record means it classified
     /// nothing, so it is never reported. A file-reference
     /// failure carries its class (`failure`), as a real run's `failure:` row,
-    /// and a sequence error its block's hint
-    /// ([`CompositionError::sequence_hint`]) at its site's file. A schema
+    /// and an error its block's hint ([`CompositionError::remedy`]) at its
+    /// site's file. A schema
     /// verdict only on an `agent` value selection already reported for the
     /// subject is not reported (`None`).
     fn push_error(
@@ -1041,7 +1055,8 @@ impl Check {
             }
             let code = claudine::diagnostics::as_diagnostic(error).map_or(INTERNAL_BUG, |known| known.code());
             let source = self.authored_read_source(site);
-            let row = Diagnostic::projected(code, Severity::Error, error.to_string(), None)
+            let hint = error.downcast_ref::<CompositionError>().and_then(CompositionError::remedy);
+            let row = Diagnostic::projected(code, Severity::Error, error.to_string(), hint)
                 .with_source(source).with_trail(trail);
             let id = self.push_row(subject, row);
             self.retired_read_rows.push(RetiredReadRow { subject, site: *site.clone(), removed: removed.clone(), id });
@@ -1127,7 +1142,7 @@ impl Check {
             // The typed cause supplies the meaning and hint. The report
             // carries the authored address separately.
             Some(known) => {
-                let hint = composition.and_then(CompositionError::sequence_hint);
+                let hint = composition.and_then(CompositionError::remedy);
                 let message = task.filter(|task| task.site.row.is_some() || task.template_source.is_some())
                     .and(composition).and_then(Self::task_grammar_message)
                     .unwrap_or_else(|| error.to_string());
@@ -1407,7 +1422,7 @@ impl Check {
             // The document's own `initialize` runs first; a `set` there
             // writes only the run's state, but a frontmatter verb rewriting
             // the document changes the values the composition rereads.
-            written: self.root_rewrites.keys.iter().cloned().collect(),
+            written: self.root_initialize.rewrites().keys.iter().cloned().collect(),
             in_loop: false,
             in_group: false,
             drops_invalid_optionals: true,
@@ -1670,7 +1685,7 @@ pub(crate) struct RunState<'a> {
 /// neither. No preview is composed into the report and nothing runs.
 pub(crate) fn preflight_failure_report(state: &RunState<'_>) -> Option<FindingReport> {
     let report = run_for(Purpose::Failure, state);
-    let report = retain_severities(&report, &[Severity::Error, Severity::Warning]);
+    let report = report.retaining_severities(&[Severity::Error, Severity::Warning]);
     report.has_problems().then_some(report)
 }
 
@@ -1679,7 +1694,7 @@ pub(crate) fn preflight_failure_report(state: &RunState<'_>) -> Option<FindingRe
 /// when there are none.
 pub(crate) fn preflight_advisories(state: &RunState<'_>) -> Option<FindingReport> {
     let report = run_for(Purpose::Advisory, state);
-    let report = retain_severities(&report, &[Severity::Warning]);
+    let report = report.retaining_severities(&[Severity::Warning]);
     report.has_problems().then_some(report)
 }
 
@@ -1693,25 +1708,13 @@ fn run_for(purpose: Purpose, state: &RunState<'_>) -> FindingReport {
     check.root_yaml = state.root_yaml.cloned();
     check.report_configuration();
     check.setters = state.values.clone();
+    // The run stopped after the root's `initialize`: what it assigned is
+    // among `values` and what it wrote is on disk.
+    check.root_initialize = initialized::RootInitialize::ran();
     check.check_sequence();
     check.sink.finish()
 }
 
-/// `report` with only the findings of a `keep` severity, and only the
-/// subjects that still hold one.
-fn retain_severities(report: &FindingReport, keep: &[Severity]) -> FindingReport {
-    let mut sink = FindingSink::new();
-    let mut subjects = std::collections::HashMap::new();
-    for entry in report.entries() {
-        if !keep.contains(&entry.diagnostic().severity) {
-            continue;
-        }
-        let Some(subject) = report.subject(entry.subject()) else { continue };
-        let id = *subjects.entry(entry.subject()).or_insert_with(|| sink.register_subject(subject.clone()));
-        sink.push_occurrence(id, entry.diagnostic().clone());
-    }
-    sink.finish()
-}
 
 /// A real run's preflight report for a person: a heading, the findings,
 /// and the failure that stopped the run (`stopped`; `None` for advisories

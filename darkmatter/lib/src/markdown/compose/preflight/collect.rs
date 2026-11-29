@@ -991,7 +991,7 @@ fn collect_document(
         // A target failure names the directive's opener in its file.
         let inclusion = || {
             let opener = crate::markdown::compose::site_scope::DirectiveSite::of_span(scan_document, scan_origin, &directive.span);
-            transclusion::InclusionSite::of_directive(scan_document, &opener)
+            transclusion::InclusionSite::of_directive(scan_document, &opener).map(|site| site.written_by(directive.kind))
         };
         let at_directive = |error: transclusion::TransclusionError| error.at_inclusion(inclusion());
         // A copy whose item produced no target has nothing to resolve.
@@ -1215,7 +1215,7 @@ fn collect_document(
     }
 
     let refs = transclusion::parse_frontmatter_refs_observing(
-        prepared.frontmatter().as_map(),
+        &prepared,
         markdown.frontmatter_error_context(),
         &options.source,
         options.passive_session(),
@@ -1227,20 +1227,12 @@ fn collect_document(
     let values = refs.prologue.iter().enumerate().map(|(index, value)| ("prologue", index, value));
     for (key, index, reference) in values.chain(refs.epilogue.iter().enumerate().map(|(index, value)| ("epilogue", index, value))) {
         // A target failure names the key, or the list entry, that wrote it.
-        let inclusion = || transclusion::InclusionSite::of_frontmatter_value(markdown, key, index, reference);
+        // The prepared copy records who won the key, so a supplied value is
+        // never placed at the document's displaced one.
+        let inclusion = || transclusion::InclusionSite::of_section_value(&prepared, key, index, reference);
         let at_value = |error: transclusion::TransclusionError| error.at_inclusion(inclusion());
         if let Some(pending) = pending_sections.iter().find(|entry| entry.key == key && entry.index == index) {
-            let declared = markdown.frontmatter().as_map().get(key).and_then(|value| {
-                if pending.listed { value.as_array()?.get(index) } else { Some(value) }
-            }).and_then(Value::as_str);
-            let site = transclusion::InclusionSite::of_frontmatter_value(markdown, key, index, &pending.authored)
-                .map(|site| {
-                    if declared == Some(pending.authored.as_str()) {
-                        site
-                    } else {
-                        transclusion::InclusionSite::new(site.file().to_path_buf(), None)
-                    }
-                });
+            let site = transclusion::InclusionSite::of_section_value(&prepared, key, index, &pending.authored);
             return Err(transclusion::TransclusionError::PendingSectionTarget {
                 section: key,
                 dependency: pending.dependency.clone(),

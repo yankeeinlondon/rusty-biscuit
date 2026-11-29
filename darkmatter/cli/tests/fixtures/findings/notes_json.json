@@ -27,7 +27,7 @@
       "included_via": [],
       "base": "<WS>/cwd",
       "resolved": "<WS>/cwd/missing.md",
-      "hint": "create missing.md, or correct the reference"
+      "hint": "create missing.md, or correct the `::file` reference"
     },
     {
       "code": "dm.compose.empty_body",

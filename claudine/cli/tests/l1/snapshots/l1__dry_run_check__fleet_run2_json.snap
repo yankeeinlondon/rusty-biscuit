@@ -1,5 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
+assertion_line: 125
 expression: envelope
 ---
 {
@@ -119,7 +120,7 @@ expression: envelope
       "included_via": [],
       "base": "/work/renderers/_fleet.yaml",
       "resolved": "/work/renderers/_frontmatter.md",
-      "hint": "create renderers/_frontmatter.md before a real run, or correct the reference",
+      "hint": "create renderers/_frontmatter.md before a real run, or correct the `prompt:` reference",
       "trail": [
         {
           "kind": "host",
