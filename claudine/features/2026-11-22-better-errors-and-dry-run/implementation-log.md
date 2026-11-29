@@ -1227,8 +1227,9 @@ decisions-for-review:
       Phase 4: a nested prompt task's `with:` now reaches its preview as the real walk evaluates it:
       `Loader::record_prompt_reference` notes the evaluated values and late keys on the open `CheckedTask`
       (`with_evaluated`, `with_late`), and the preview passes them as data beneath the caller's setters (the task-turn
-      precedence). A task with late `with:` keys skips the input check and preview as before; a body task's `with:` is
-      split by whether it holds `{{`. A prompt whose owner misses an input (`inventory.prompts` with a `missing` owner)
+      precedence). At Phase 4, a task with late `with:` keys skipped the input check and preview, and the dry run
+      classified a body task's `with:` by whether it held `{{`. Body preparation now uses the document and caller
+      inputs, as the live body step does. A prompt whose owner misses an input (`inventory.prompts` with a `missing` owner)
       is held: `inputs` and `preview` are not checked, instead of repeating the owner's missing input. Alternative:
       evaluate `with:` again in the CLI, which would be a second evaluator. Redo if body tasks' `with:` should be
       evaluated by the walk too.
@@ -1273,11 +1274,10 @@ decisions-for-review:
       `--dry-run-shell` tests, three header-table tests, the dry-run approval-prompt PTY test, the dry-run perf report
       test, and the 8-test L2 metadata-capture file. `--perf` is accepted and does nothing under `--dry-run`.
     - |-
-      Phase 5: found and left: a directly invoked YAML sequence with a document-level `prompt:` breaks on its second
-      real-run step, because inline write-back writes Markdown frontmatter into the `.yaml` file ("YAML containing more
-      than one document is not supported"). This is real-run write-back, outside the dry-run switch; the dry run now
-      previews such a sequence correctly. Three `sequence_sources_cli` tests were restructured to task prompts around
-      it.
+      Phase 5: a directly invoked YAML sequence with a document-level `prompt:` broke on its second real-run step
+      when inline completion wrote Markdown frontmatter into the `.yaml` file. Three `sequence_sources_cli` tests
+      used task prompts to avoid the write-back defect. The first review's repair restored YAML write-back and added
+      two-step cases. The 2026-11-28 review 7 correction records the verification.
     - |-
       Phase 6: Claudine and the `md compose` and `md render` document envelopes publish every non-empty
       `trail` in order, including trails with only inclusion or iteration frames. The legacy projection
@@ -1346,9 +1346,10 @@ decisions-for-review:
       lifecycle read, because the first row is not always it (the "first row differs" baseline). Alternative: always
       wrap and show every row.
     - |-
-      Phase 7: the advisory pass before task one runs the passive check with `Purpose::Advisory`: the walk and schema-
-      key checks only, never selection, inputs, or preview, so no advisory depends on a collected answer and nothing is
-      rechecked after collection. It prints only on the first attempt (not on a retry) and not under `--silent`.
+      Phase 7: the advisory pass before task one runs the passive check with `Purpose::Advisory`. It walks the task graph,
+      checks schema keys and reports step-data warnings. Provider selection, input checks and previews are skipped, so
+      the advisories are independent of collected answers and need no recheck after collection. The first attempt prints
+      them when `--silent` is absent.
       Alternative: rerun the full check after input collection, which repeats work the real preflight just did and can
       disagree with it.
     - |-
@@ -1407,10 +1408,9 @@ decisions-for-review:
       `detail`, which helps `when:` handlers but changes what existing handlers match. The sequence hints are
       capitalized sentences while the dry run's own hints are lowercase.
     - |-
-      Phase 8: an unknown key in a `kind: task` file is still two rows in a dry run: the schema's unknown-key row
-      and the parser's `SequenceUnknownTaskField` row (now with the near-miss hint). They come from different
-      layers. Alternative: drop the parser's row when the schema check already reported that key at the same site,
-      as was done for `agent: []`.
+      Phase 8 originally reported an unknown key in a `kind: task` file twice. The dry run now reports one
+      located schema row per unknown key. The schema supplies its suggestion, and the report omits the parser's
+      separate row for the same occurrence.
     - |-
       Phase 8: the dry-run preview now reports the preparation's warnings (a `::file` target that does not parse or
       cannot be read, which the real run tolerates with a `_Could not transclude_` notice and a printed warning).
@@ -2139,9 +2139,11 @@ Rule 16 sweep owns it); the baselines pin it so that change is visible, not acci
 
 The recovering walk is the real preflight `Loader` in a check mode, not a second parser:
 `sequence/preflight/check.rs::check_sequence_tree` builds the root plan the way `resolve_sequence_plan_with` does,
-runs input discovery, then `Loader::walk_plan` with `Loader::check = Some(CheckState)`. A real run never sets
-`check`, so every fail-fast entry point and its error order are unchanged (the library's 1001 sequence, preflight,
-normalize, formal, and declaration tests pass unchanged, and the five baselines above still pass).
+runs input discovery, then `Loader::walk_plan` with `Loader::check = Some(CheckState)`. The live walk leaves
+`check` unset. At this phase the 1,001 library cases and five live baselines passed with their existing failure
+order. Review 12 found a change in the order of competing parallel write-back conflicts after the later mode repair.
+Its repair restored the earlier group's priority for valid prompt registrations. Before the review 13 repair,
+input discovery could also give that priority to a target named only inside a rejected graph node.
 
 - `normalize.rs`: `normalize_plan_at` is split into per-item `parse_item` and `assemble_plan`;
   `normalize_plan_recovering_at` returns a `RecoveredPlan { plan, ordinals, failures }` in which an unreadable item
@@ -2176,8 +2178,11 @@ occurrence of a file referenced twice reads apart. Finding codes and messages ar
 pass unchanged). A reference finding is located at the reference only when the task's own file wrote it (a missing
 prompt inside a `task:` file is not located at the referencing site).
 
-- Schema checks moved onto the walk: every file in `SequenceCheck::files` is judged against its kind's definition
-  (Phase 2 checkpoint item 1). Typed values are judged by the passive value preparation below (item 2).
+- The schema-key pass uses the observed files in `SequenceCheck::files`, including successfully resolved
+  whole-document root list references. It judges registered YAML kinds, Markdown sequence documents, and formal
+  JSON and JSON5 sources. Markdown frontmatter reached as a standalone task, group, or catalog still takes the
+  parser fallback for closed keys that have no matching Markdown schema. The passive value preparation below
+  checks typed values (item 2).
 - Inputs: `prompt_inputs` prepares each prompt task's document values (`prepare_sequence_document_values`) under the
   setters and the task's `with:`; a value from a frontmatter `$( … )` or a `with:` `{{ … }}` leaves inputs not
   checked. Owner inputs (root, root reference, nested owners) come from the walk's inventory. Each missing value is
@@ -2208,7 +2213,7 @@ Behavior → test map (L1 unless noted):
 | Loaders: YAML duplicate / trailing garbage / two documents, `.json` duplicate, JSON5 garbage, JSONL duplicate after a blank line (line 3 kept), NDJSON garbage, Markdown duplicate frontmatter, `.yml`; unreadable vs. failed-to-parse | `check_tree_tests::a_document_that_fails_to_parse_fails_only_its_referencing_task` |
 | JSON5 comments and trailing commas; explicit YAML null at a referenced root | `check_tree_tests::loader_controls_read_their_admitted_syntax` |
 | Spawned CLI per loader family: located cause, control still previewed, no command run | `dry_run_check::a_document_that_fails_to_parse_fails_only_its_task` |
-| Root refusals before the list is read (removed reads with a command-backed list; reported once) | `check_tree_tests::root_refusals_are_made_before_the_list_is_read`, `dry_run_check::a_setter_naming_a_declaration_is_a_finding` |
+| Root refusals before the list is read (library coverage for a command-backed list; CLI coverage for a readable list). The CLI now uses the same authored-root checks before judging an invalid list. | `check_tree_tests::root_refusals_are_made_before_the_list_is_read`, `dry_run_check::a_setter_naming_a_declaration_is_a_finding`, and the dated review 9 correction below |
 | Referenced prompt lifecycle literals refused at the task; `compose` root lifecycle and literals | `check_tree_tests::a_prompts_nested_lifecycle_literal_is_refused_at_its_task`, `dry_run_check::a_nested_lifecycle_literal_is_a_finding`, `dry_run_check::compose_reports_a_renamed_lifecycle_event` |
 | Missing input cohort grading; property paths | `document_check::tests::a_missing_input_warns_only_when_the_whole_cohort_can_be_collected`, `…::property_segments_follow_keys_and_indexes` (unit) |
 | Real runs keep failing fast with the same facets | `sequence_preflight_baselines::*` |
@@ -2538,10 +2543,9 @@ has no fixture: no input reaches it on purpose.
 
 ### Found, not fixed here
 
-- Real-run defect: a directly invoked YAML sequence with a document-level `prompt:` writes Markdown
-  frontmatter (`---\nhash: …`) into the `.yaml` file after step 1, and step 2 fails with "YAML
-  containing more than one document is not supported". Inline write-back of a YAML document is
-  outside this phase's scope (the dry run now previews it correctly).
+- At Phase 5, inline completion wrote Markdown frontmatter into a directly invoked `.yaml` sequence
+  with a document-level `prompt:`. The second step failed to parse the file. The first review's
+  repair restored YAML write-back. The 2026-11-28 review 7 correction records the verification.
 - `push_error` gives Claudine's code only to an error whose outermost type Claudine knows; a
   `CompositionError::WithFrontmatter` wrapper gets the code but no `failure` class.
 - The real-run model warning loses underscores in a model name (pre-existing rendering, not the
@@ -2736,10 +2740,9 @@ directory was OOM-killed.)
 - `output/error_walker.rs::try_render_block_report` finds a `CheckFailed` in the chain and prints
   `document_check::render_preflight_report` once, in place of the block: a heading with counts, the grouped
   findings, and `The run stopped at: <cause>`.
-- Advisories: on the first attempt whose preflight passes, `preflight_advisories` (`Purpose::Advisory`: the walk and
-  the schema-key checks only; `check_selection`, `prompt_inputs`, `owner_inputs`, and `preview` return early) prints
-  its warnings once, before task one, unless `--silent`. Because selection and inputs are skipped, no advisory depends
-  on an answer the run collected; that is how "recheck only answer-dependent findings after collection" is met.
+- On the first attempt whose preflight passes, `preflight_advisories` walks the graph and prints its schema-key and
+  step-data warnings before task one when `--silent` is absent. Provider selection, input checking and preview return
+  early, so these advisories are independent of any answer the run collected.
 - Found while pinning the inputs case: the passive check reported a root's missing input twice, once as the input and
   once from previewing the root's own body task without it (`"topic" is a required property`). The first repair
   keeps one missing-input finding, checks selection, and previews available content with missing reads marked.
@@ -3075,3 +3078,106 @@ probe composed a root that included a child with a broken hyperlink. `md compose
 reported the hyperlink with both an inclusion-only `trail` and `included_via`.
 `md validate refs root.md --output json` reported it with `included_via` alone. The Darkmatter Level 1
 reference baseline tests passed. The entries now distinguish the document envelopes and the legacy projection.
+
+### 2026-11-28 review 7 correction
+
+Two Phase 5 entries described YAML inline write-back corruption in the present tense. That was the
+Phase 5 behavior. A directly invoked YAML sequence with an inline `prompt:` now preserves one YAML
+document through both steps. The Claudine Level 1 run passed
+`a_yaml_body_step_edit_is_kept_and_the_source_stays_yaml` and
+`a_yaml_body_step_rereads_the_edited_source_for_the_next_step`. The first test parses the written YAML and
+checks the second edit and completion metadata. The second confirms two provider launches and exit 0.
+[CLI tests](claudine/cli/tests/l1/sequence_inline_source_format.rs#L107)
+
+### 2026-11-28 review 8 correction
+
+The Phase 3 coverage table implied that the CLI applies the root checks before judging the list in every case. The shared library checked the root first. Before the review 8 repair, the CLI returned before calling that check when the authored `sequence:` was a null, scalar of the wrong type, or mapping. Paired runs of the Linux CLI on Markdown and YAML roots with `sequence: null` and `start: 5` gave only the list-shape error and a task deferral in dry run. The live run refused the lifecycle item before reading the task list. Replacing the null with a one-task list restored the lifecycle finding in dry run.
+
+### 2026-11-28 review 9 correction
+
+The Phase 3 coverage table and the review 8 correction described the CLI's wrong-shape shortcut as current.
+The CLI now retains the root's independent authored lifecycle and placement checks beside a wrong-type list.
+The Claudine Level 1 cases `malformed_root_list_keeps_root_lifecycle_and_links_task_deferral`,
+`yaml_bare_null_list`, and the Markdown and YAML wrong-type cases passed in
+`dry_run_root_independent`. They verify the authored positions and the link from the task deferral to the list
+refusal. Before the review 9 repair, direct JSON probes showed that the separate root inclusion walk
+required a readable list. The repair removed that prerequisite for the invocation document.
+
+### 2026-11-28 review 10 correction
+
+The review 9 note used present tense for the readable-list prerequisite. The invocation’s reference
+walk now reports a missing local inclusion beside an unavailable list. Review 10 ran the built
+Claudine CLI with a Markdown root, `sequence: null`, and a local `::file` or `prologue:` reference.
+Each missing target added one located reference error alongside the list-shape error. Creating the
+target cleared only the reference error. The existing CLI fixture pairs also passed for the other
+authored inclusion forms, YAML sections, and absent, invalid, command-backed and deferred lists.
+
+### 2026-11-28 review 11 correction
+
+The Phase 4 decision described the dry run's old classification of body-task `with:` values as
+current behavior. The dry run now prepares the body with the same document values and caller
+setters as the live run. The Level 1 cases for a root body step from a referenced list and a
+nested body step both passed. Each sets a different `topic` in the row's `with:` and verifies
+that the dry preview and the fake provider both receive the document's `topic`.
+[Paired body source tests](claudine/cli/tests/l1/dry_run_body_source.rs#L278)
+
+### 2026-11-28 review 12 correction
+
+The Phase 3 graph entry described every live fail-fast boundary's error order as unchanged. Its original
+baselines still passed. Before the review 12 repair, the mode change could delay a group's conflict until the
+walk registered a matching prompt. In a two-group fixture, the review 12 build and the pre-feature CLI both
+exited 1 with zero provider launches. A root `finalize` action recorded the first target in the pre-feature CLI
+and the second target in the review 12 build. Moving the explicit registration before the first group restored
+the first target in that build. Its passive JSON report showed both conflicts in authored order.
+
+### 2026-11-28 review 13 corrections
+
+- The Phase 8 decision still described duplicate unknown-key rows as current. Direct
+  `claudine sequence --dry-run --json` runs on a referenced `kind: task` file gave one
+  `dm.schema.unknown_key` row at line 3 for `whem` and one for `zzzzzz`. The first
+  suggested `when`. Using `when` produced no unknown-key row.
+- The review 12 correction now dates the old ordering observation to the pre-repair
+  implementation. In review 13, live `finalize` recorded `child.md` and zero provider
+  launches with the valid registration before, between, or after the two groups. All
+  three dry JSON runs showed both rows in authored order. The review records the separate
+  failure in which a rejected node was the only apparent registration.
+
+### 2026-11-28 review 14 correction
+
+The Phase 3 graph entry described the rejected-registration behavior as current. In the rebuilt
+Claudine CLI, the first group has two implicit body writers for `child.md`, followed by a group with
+the only explicit `child.md` registration, then a group with a separate conflict for `second.md`.
+With `max_parallel: 0` on the middle group, dry-run JSON reported the capacity refusal and only
+the `second.md` collision. The live `finalize` recorded the capacity refusal and zero provider launches.
+Changing the cap to `1` established both collisions in the report and selected `child.md` live.
+The public preflight graph tests confirmed the same eligibility rule.
+
+### 2026-11-28 review 15 correction
+
+Two Phase 7 entries described the successful-preflight advisory pass as checking schema keys only. It also
+reports step-data advisories. A Linux CLI run of a sequence with a valid referenced prompt task and
+`agent: goose` and `model: local-model` on the referencing step printed both advisories and exited 0
+after one fake-provider launch. The Level 1 advisory baseline passed and verifies the warning appears before
+the first task. [Advisory baseline](claudine/cli/tests/l1/sequence_preflight_baselines.rs#L303)
+
+### 2026-11-28 review 16 correction
+
+The Rehost Document Check entry said each walked file was judged against its kind. Before the review 16
+repair, the schema-key pass covered YAML and Markdown that the walk registered. A successful whole-document
+root list reference could skip registration, and the key pass had no formal JSON or JSON5 path. Review 16 ran
+the Linux CLI on the same prompt step with `wth: {}` inline, in a YAML file referenced by the invocation's `sequence:`,
+and in that file referenced by a nested task. The inline and nested cases warned and exited 2.
+The root reference previewed the task and exited 0. A nested JSON or JSON5 copy also exited 0.
+[Review 16 reproduction](./review-16.md#r16-f1--sequence-key-findings-change-with-the-source-route)
+
+### 2026-11-29 review 17 correction
+
+The Rehost Document Check entry still described the missing successful root observation and missing JSON-family
+key checks as current. The rebuilt Linux CLI now reports the same authored `wth:` warning for an inline sequence,
+a whole YAML or JSON5 list referenced by the root, and a formal JSON or JSON5 list reached by a nested task.
+These dry runs exit 2. The independent `-> rows` control selects a clean list and exits 0. Referenced Markdown
+task, group, and catalog documents still miss the shared closed-key verdict. A block-style Markdown task with
+`whem:` and `wth:` reports only the first key, while the equivalent YAML reports both in one schema finding.
+The corrected Markdown task runs successfully through a local fake provider. A referenced Markdown group with
+only `max_paralel: 2` exits 0 in dry run. Its YAML equivalent gives the shared unknown-key finding and exits 2.
+[Review 17 reproduction](./review-17.md#r17-f1--referenced-markdown-task-and-group-documents-lose-shared-key-findings)
