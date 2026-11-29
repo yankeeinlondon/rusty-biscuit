@@ -209,7 +209,25 @@ mod toml {
 #[cfg(feature = "json5")]
 mod json5 {
     use super::*;
-    use biscuit_file::{json5_parse_error_offset, locate_json5};
+    use biscuit_file::{json5_parse_error_offset, locate_json5, locate_json5_key, locate_jsonl_key};
+
+    #[test]
+    fn object_key_locations_skip_comments_and_preserve_the_key_token() {
+        let text = "{ rows: [{ 'a/b': 0, \n   'a/b' /* value follows */: 2, }], }";
+        assert_eq!(position(text, locate_json5_key(text, "/rows/0/a~1b"), "'a/b'"), (2, 4));
+        assert_eq!(position(text, locate_json5(text, "/rows/0/a~1b"), "2"), (2, 31));
+        assert_eq!(locate_json5_key(text, ""), None);
+        assert_eq!(locate_json5_key(text, "/rows/0"), None);
+        assert_eq!(locate_json5_key(text, "/rows/0/unknown"), None);
+    }
+
+    #[test]
+    fn object_key_locations_in_json_lines_keep_blank_records_and_crlf() {
+        let text = "{\"a\": {}}\r\n\r\n  {\"a\": {\"b\": 1}}\r\n";
+        assert_eq!(position(text, locate_jsonl_key(text, "/1/a/b"), "\"b\""), (3, 10));
+        assert_eq!(locate_jsonl_key(text, "/1"), None);
+        assert_eq!(locate_jsonl_key(text, "/2/a"), None);
+    }
 
     #[test]
     fn comments_unquoted_and_single_quoted_keys_and_trailing_commas() {
@@ -299,5 +317,63 @@ mod json5 {
             assert!(text[offset..].starts_with(token), "{text}: {offset}");
         }
         assert_eq!(json5_parse_error_offset("{a: -1.5e3, b: 0x1F, c: 'x\\u0041', d: +Infinity}"), None);
+    }
+}
+
+#[cfg(feature = "json5")]
+#[test]
+fn reused_json5_index_locates_the_last_escaped_key_and_its_value() {
+    use biscuit_file::{JsonLocations, SourcePositions, locate_json5, locate_json5_key};
+
+    let text = "// café\r\n{a: {old: 1}, '\\u0061': {é: '☃', 'b/c': +2,},}\r\n";
+    let locations = JsonLocations::json5(text).unwrap();
+    let coordinates = SourcePositions::new(text);
+    for (pointer, token, line_column, key) in [
+        ("/a", "'\\u0061'", (2, 15), true),
+        ("/a/b~1c", "'b/c'", (2, 34), true),
+        ("/a/b~1c", "+2", (2, 41), false),
+    ] {
+        let offset = if key { locations.key_offset(pointer) } else { locations.value_offset(pointer) };
+        let expected = Some(text.find(token).unwrap());
+        assert_eq!(offset, expected);
+        assert_eq!(coordinates.position(offset.unwrap()), Some(line_column));
+        assert_eq!(offset, if key { locate_json5_key(text, pointer) } else { locate_json5(text, pointer) });
+    }
+    assert_eq!(locations.key_offset("/a/old"), None);
+    assert_eq!(locations.value_offset("/a/old"), None);
+    assert_eq!(locations.key_offset("/a/b~2c"), None);
+}
+
+#[cfg(feature = "json5")]
+#[test]
+fn reused_json_lines_index_preserves_physical_records_and_refuses_invalid_input() {
+    use biscuit_file::{JsonLocations, SourcePositions, locate_jsonl, locate_jsonl_key};
+
+    let text = "{\"é\":1}\r\n\r\n  [0,{\"x\":2}]\r\n";
+    let locations = JsonLocations::json_lines(text).unwrap();
+    let coordinates = SourcePositions::new(text);
+    let offset = locations.key_offset("/1/1/x").unwrap();
+    assert_eq!(&text[offset..offset + 3], "\"x\"");
+    assert_eq!(coordinates.position(offset), Some((3, 7)));
+    assert_eq!(Some(offset), locate_jsonl_key(text, "/1/1/x"));
+    let value = locations.value_offset("/1/1/x").unwrap();
+    assert_eq!(coordinates.position(value), Some((3, 11)));
+    assert_eq!(Some(value), locate_jsonl(text, "/1/1/x"));
+    assert_eq!(locations.key_offset("/1"), None);
+    assert_eq!(locations.value_offset("/2"), None);
+    assert!(JsonLocations::json_lines("{}\n{}}\n").is_none());
+}
+
+#[test]
+fn indexed_source_coordinates_keep_crlf_and_character_boundaries() {
+    use biscuit_file::SourcePositions;
+
+    let text = "é\r\nx\ry\n";
+    let positions = SourcePositions::new(text);
+    for (offset, expected) in [(0, Some((1, 1))), (1, None), (2, Some((1, 2))),
+        (3, Some((1, 2))), (4, Some((2, 1))), (6, Some((2, 3))), (8, Some((3, 1))), (9, None)]
+    {
+        assert_eq!(positions.position(offset), expected);
+        assert_eq!(source_position(text, offset), expected);
     }
 }

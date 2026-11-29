@@ -21,7 +21,7 @@ pub use diagnostic::{YamlCertainty, YamlDiagnostic, YamlDiagnosticCode, YamlRepa
 pub use edit_set::{EditAudit, EditRejection, EditSetOutcome, RejectedEdit, apply_edit_set};
 pub use engine::{analyze_parse_count, analyze_yaml, reset_analyze_parse_count};
 pub use locate::{
-    YamlPathSegment, YamlValueLocation, YamlValueProperties, locate_yaml_key, locate_yaml_value,
+    YamlLocations, YamlPathSegment, YamlValueLocation, YamlValueProperties, locate_yaml_key, locate_yaml_value,
 };
 
 #[cfg(test)]

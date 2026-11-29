@@ -14,6 +14,9 @@
 //! and multi-line values yield `None`, which callers must treat as
 //! "report-only — do not auto-edit".
 
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
+
 use crate::span::SourceSpan;
 
 use super::scan::{KeyOccurrence, LineKind, PathSegment, SourceMap};
@@ -105,6 +108,66 @@ impl YamlValueProperties {
     }
 }
 
+/// Reusable lexical positions for a YAML source, with the same exact
+/// block-path and multiline rules as the single-position locators.
+#[derive(Debug)]
+pub struct YamlLocations<T> {
+    source: T,
+    map: SourceMap,
+    keys: OnceCell<HashMap<Vec<YamlPathSegment>, SourceSpan>>,
+    values: RefCell<HashMap<Vec<YamlPathSegment>, Option<usize>>>,
+}
+
+impl<T: AsRef<str>> YamlLocations<T> {
+    /// Prepares the lexical source map. Exact block paths are resolved when
+    /// queried.
+    #[must_use]
+    pub fn new(source: T) -> Self {
+        let map = SourceMap::new(source.as_ref());
+        Self { source, map, keys: OnceCell::new(), values: RefCell::default() }
+    }
+
+    /// Byte offset of an explicitly written block-mapping key.
+    #[must_use]
+    pub fn key_offset(&self, path: &[YamlPathSegment]) -> Option<usize> {
+        let keys = self.keys.get_or_init(|| {
+            let mut keys = HashMap::new();
+            for occurrence in self.map.key_occurrences(self.source.as_ref()) {
+                keys.entry(public_path(occurrence.path)).or_insert(occurrence.key_span);
+            }
+            keys
+        });
+        keys.get(path).map(|span| span.start)
+    }
+
+    /// Byte offset of a block value that is fully written on its own line.
+    #[must_use]
+    pub fn value_offset(&self, path: &[YamlPathSegment]) -> Option<usize> {
+        let mut values = self.values.borrow_mut();
+        if let Some(offset) = values.get(path) {
+            return *offset;
+        }
+        let offset = locate_value(self.source.as_ref(), &self.map, path).map(|location| location.span.start);
+        values.insert(path.to_vec(), offset);
+        offset
+    }
+}
+
+fn public_path(path: Vec<PathSegment>) -> Vec<YamlPathSegment> {
+    path.into_iter().map(|segment| match segment {
+        PathSegment::Key(key) => YamlPathSegment::Key(key),
+        PathSegment::Index(index) => YamlPathSegment::Index(index),
+    }).collect()
+}
+
+fn value_spans(map: &SourceMap, line: usize) -> Option<(SourceSpan, Option<SourceSpan>)> {
+    let entry = map.entry(line);
+    if let Some(mapping) = &entry.mapping {
+        return Some((mapping.value.clone()?, Some(mapping.key.clone())));
+    }
+    Some((entry.dash_value.clone()?, None))
+}
+
 /// Locates the authored source span of the value at `path`.
 ///
 /// `path` walks the document from the root: each [`YamlPathSegment::Key`]
@@ -120,6 +183,10 @@ impl YamlValueProperties {
 /// performed.
 #[must_use]
 pub fn locate_yaml_value(source: &str, path: &[YamlPathSegment]) -> Option<YamlValueLocation> {
+    locate_value(source, &SourceMap::new(source), path)
+}
+
+fn locate_value(source: &str, map: &SourceMap, path: &[YamlPathSegment]) -> Option<YamlValueLocation> {
     let path: Vec<PathSegment> = path
         .iter()
         .map(|segment| match segment {
@@ -127,24 +194,15 @@ pub fn locate_yaml_value(source: &str, path: &[YamlPathSegment]) -> Option<YamlV
             YamlPathSegment::Index(index) => PathSegment::Index(*index),
         })
         .collect();
-    let map = SourceMap::new(source);
     for line in 0..map.lines().len() {
-        let entry = map.entry(line);
-        let (value_span, key_span) = if let Some(mapping) = &entry.mapping {
-            (mapping.value.clone(), Some(mapping.key.clone()))
-        } else if entry.dash.is_some() {
-            (entry.dash_value.clone(), None)
-        } else {
-            (None, None)
-        };
-        let Some(value_span) = value_span else {
+        let Some((value_span, key_span)) = value_spans(map, line) else {
             continue;
         };
         let Some(context) = map.block_value_context(source, line) else {
             continue;
         };
         if context.path == path {
-            if continues_past_line(&map, line, &value_span, key_span.as_ref()) {
+            if continues_past_line(map, line, &value_span, key_span.as_ref()) {
                 return None;
             }
             let plain =
