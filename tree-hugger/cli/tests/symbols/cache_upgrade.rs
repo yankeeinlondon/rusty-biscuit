@@ -2763,3 +2763,42 @@ pub fn Sentinel() -> bool { pass!(true && ::api::pick() > 0) }
         },
     });
 }
+
+#[test]
+fn entry_from_extractor_revision_sixty_nine_is_not_served_for_a_qualified_call_outside_its_impl_gate() {
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "69", key: OldKey::Computed, file: "alias_impl.rs", language: "rust",
+        source: r#"pub struct Value;
+type Alias = Value;
+#[cfg(feature = "alt")]
+impl Value { pub fn pick(&self) -> u8 { 1 } }
+#[cfg(not(feature = "alt"))]
+impl Alias { pub fn pick(&self) -> u8 { 2 } }
+pub fn Sentinel() -> u8 { Value::pick(&Value) }
+"#.to_string(),
+        sentinel: "Sentinel",
+        probe: |out| {
+            out["indexes"][0]["occurrences"].as_array().expect("occurrences").iter()
+                .find(|site| site["target"]["qualified_name"] == "Value::pick").expect("qualified call")["confidence"].clone()
+        },
+        repaired: Value::from("NameOnly"), stale: Value::from("Scoped"),
+        revert: |snapshot| {
+            let nominal = |record: &&mut Value| record["identity"]["qualified_name"] == "Value::pick";
+            let id = locator(snapshot["records"].as_array_mut().expect("records").iter_mut()
+                .find(nominal).expect("nominal method"));
+            let call = snapshot["occurrences"].as_array_mut().expect("occurrences").iter_mut()
+                .find(|site| site["target"]["qualified_name"] == "Value::pick").expect("qualified call");
+            let owner = call["owner"].clone();
+            let target = call["candidates"].as_array().expect("candidates").iter()
+                .find(|candidate| candidate["id"] == id).expect("nominal candidate").clone();
+            call["confidence"] = Value::from("Scoped");
+            call["target"]["id"] = id;
+            call["candidates"] = Value::from(Vec::<Value>::new());
+            record_named(snapshot, "Sentinel")["relations"]["references"].as_array_mut()
+                .expect("qualified call references").push(target);
+            let nominal = snapshot["records"].as_array_mut().expect("records").iter_mut()
+                .find(nominal).expect("nominal method");
+            nominal["relations"]["referenced_by"] = Value::from(vec![owner]);
+        },
+    });
+}

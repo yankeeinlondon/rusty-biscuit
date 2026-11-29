@@ -717,9 +717,15 @@ impl RustResolver {
                 None
             };
             if let Some(gate) = gate {
+                let module_gate = self.graph.mods[site.module].gated_by
+                    .is_some_and(|ancestor| !self.graph.is_ancestor_or_self(ancestor, module));
+                let lexical_gate = [member.placement.gate, member.gate].into_iter().flatten().any(|(start, end)| {
+                    // The pinned span only describes the original bytes.
+                    site.module != module || cx.overlay.is_some() || byte.is_none_or(|byte| !(start..end).contains(&byte))
+                });
                 if applicability == Applicability::Unknown {
                     unresolved = true;
-                } else if gate {
+                } else if gate || module_gate || lexical_gate {
                     conditional = Some((true, site));
                 } else {
                     return Ok(Some((false, site)));
@@ -743,7 +749,7 @@ impl RustResolver {
         site: (usize, Option<u32>),
         receiver: (&Res, &[Argument]),
         name: &str,
-        selected: Option<&Res>,
+        lookup: super::MemberLookup<'_>,
         eligible: impl Fn(Option<&facts::MethodReceiver>, bool) -> bool,
     ) -> bool {
         let (module, byte) = site;
@@ -753,13 +759,17 @@ impl RustResolver {
             _ => None,
         };
         let placed = self.key(owner).and_then(|key| self.inherited_methods.get(&key));
-        let unplaced = self.unplaced_trait_members.get(&self.graph.mods[module].krate);
+        let unplaced = self.impl_crates(module, owner).filter_map(|krate| self.unplaced_trait_members.get(&krate));
         placed.into_iter().chain(unplaced).flatten().any(|member| {
             let unplaced = member.type_module.is_none();
             (unplaced || member.type_module == owner_module)
                 && member.arguments.as_ref().is_none_or(|required| required.applicability(arguments) != Applicability::Disjoint)
-                // The selected concrete impl already accounts for this trait.
-                && (!unplaced || selected != Some(&member.tr))
+                && (!unplaced || {
+                    let same_impl_signature = lookup.selected().is_some_and(|selected| *selected.tr == member.tr)
+                        && (member.indirect || matches!(member.tr, Res::Item { file, local, index, .. }
+                            if self.item(file, local, index).parameters.is_empty()));
+                    lookup.allows_unplaced(member.indirect, same_impl_signature)
+                })
                 && member.name == name && eligible(member.receiver.as_ref(), unplaced) &&
                 self.trait_visibility(cx, module, byte, &member.tr).is_some()
         })
@@ -1047,14 +1057,22 @@ impl RustResolver {
         }
         let normalized = facts::name_key(name);
         let name = normalized.as_ref();
-        let possible_trait = |selected| self.inherited_member(cx, site, receiver, name, selected, |_, _| true)
-            || self.standard_trait_may_supply_method(cx, site, receiver, name, selected, |_| true);
+        let possible_trait = |selected| {
+            let lookup = super::MemberLookup::Qualified { selected };
+            self.inherited_member(cx, site, receiver, name, lookup, |_, _| true)
+                || self.standard_trait_may_supply_method(cx, site, receiver, name, lookup, |receiver| {
+                    matches!(receiver, super::StandardReceiver::Nominal(_))
+                })
+        };
+        let unplaced = self.unplaced_members.get(name)
+            .is_some_and(|members| members.iter().any(|member| !member.indirect));
         let outside = || self.outside_associated_fallback(cx, module, owner, name, byte);
         if let Some(candidate) = found.first().filter(|candidate| !candidate.cfg) {
-            if let Res::Assoc { inherent: false, tr, .. } = &candidate.res
+            if let Res::Assoc { inherent: false, tr, file, name_start, .. } = &candidate.res
                 && matches!(*owner, Res::Item { file, local, index, .. } if self.item(file, local, index).kind != ItemKind::Trait)
             {
-                if possible_trait(tr.as_deref()) {
+                let selected = tr.as_deref().map(|tr| super::SelectedMember { tr, declaration: (*file, *name_start) });
+                if possible_trait(selected) || unplaced {
                     return vec![Cand::limit(ResolutionLimit::MultipleMemberCandidates)];
                 }
                 if self.may_have_unmodeled_trait_impl(module, owner) {
@@ -1068,7 +1086,7 @@ impl RustResolver {
             }
             return found;
         }
-        let limit = if possible_trait(None) {
+        let limit = if possible_trait(None) || unplaced {
             ResolutionLimit::MultipleMemberCandidates
         } else if self.may_have_unmodeled_trait_impl(module, owner) {
             ResolutionLimit::AmbiguousModuleRoute
@@ -1083,9 +1101,7 @@ impl RustResolver {
     /// Trait defaults can come from an impl with no authored members. A
     /// cut placement in the caller's or receiver's crate can supply one.
     pub(super) fn may_have_unmodeled_trait_impl(&self, module: usize, owner: &Res) -> bool {
-        let crates = &self.graph.unmodeled_trait_crates;
-        crates.contains(&self.graph.mods[module].krate)
-            || matches!(owner, Res::Item { module, .. } if crates.contains(&self.graph.mods[*module].krate))
+        self.impl_crates(module, owner).any(|krate| self.graph.unmodeled_trait_crates.contains(&krate))
     }
 
     fn outside_associated_fallback(&self, cx: &Cx<'_>, module: usize, owner: &Res, name: &str, byte: Option<u32>) -> bool {
@@ -1116,6 +1132,7 @@ impl RustResolver {
             Res::Item { file, local, index, module: owner_module } => {
                 let item = self.item(file, local, index);
                 match item.kind {
+                    // A written alias may itself name an indirect owner.
                     ItemKind::TypeAlias => return vec![Cand::limit(ResolutionLimit::UnsupportedForm)],
                     ItemKind::Struct | ItemKind::Union | ItemKind::Enum | ItemKind::Trait => {}
                     _ => return vec![Cand::limit(ResolutionLimit::UnsupportedForm)],
@@ -1152,7 +1169,7 @@ impl RustResolver {
                             },
                             ns: ANY,
                             route: Vec::new(),
-                            cfg: member.cfg || conditional,
+                            cfg: conditional,
                         });
                     }
                 }
@@ -1166,24 +1183,33 @@ impl RustResolver {
             Res::Extern => {}
             _ => return vec![Cand::limit(ResolutionLimit::UnsupportedForm)],
         }
-        if found.is_empty() && access.is_some() && self.unplaced_members.contains_key(name) {
-            return vec![Cand::limit(ResolutionLimit::MultipleMemberCandidates)];
-        }
         found
     }
 
-    /// Whether the type `owner` has an `impl Deref`, through which a field
-    /// of another type may be reached.
-    pub(super) fn derefs(&self, owner: &Res, arguments: &[Argument]) -> bool {
+    /// An applicable or unresolved `Deref` route can supply members from
+    /// another type even when the trait is outside the caller's scope.
+    pub(super) fn derefs(&self, caller: usize, owner: &Res, arguments: &[Argument]) -> bool {
         let Res::Item { file, local, index, module } = *owner else { return true };
         let start = self.item(file, local, index).name_start;
-        self.impls
-            .get(&(file, start))
+        let key = (file, start);
+        let is_deref = |name| matches!(name, "Deref" | "DerefMut");
+        let known = self.standard_trait_impls.get(&(key, module))
+            .is_some_and(|traits| traits.iter().any(|implementation| {
+                is_deref(implementation.name) && implementation.arguments.applicability(arguments) != Applicability::Disjoint
+            }));
+        let unplaced = self.impl_crates(caller, owner)
+            .filter_map(|krate| self.unplaced_standard_trait_impls.get(&krate)).flatten()
+            .any(|&(name, _)| is_deref(name));
+        known || unplaced || self.impls.get(&key)
             .is_some_and(|members| members.iter().any(|member| member.placement.is_trait
                 && matches!(member.name.as_str(), "deref" | "deref_mut")
                 && member.placement.sites.iter().any(|site| {
-                    site.type_module == module && site.arguments.applicability(arguments) != Applicability::Disjoint
+                    site.type_module == module
+                        && site.arguments.applicability(arguments) != Applicability::Disjoint
+                        && site.tr.as_ref().is_none_or(|candidate| {
+                            !matches!(candidate.res, Res::Item { .. } | Res::StandardTrait(_))
+                        })
                 })))
-            || self.unplaced_members.contains_key("deref")
+            || self.unplaced_deref
     }
 }

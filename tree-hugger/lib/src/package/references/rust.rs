@@ -102,16 +102,18 @@ struct ImplMember {
     name_start: u32,
     return_type: Option<String>,
     receiver: Option<facts::MethodReceiver>,
-    cfg: bool,
+    gate: Option<(u32, u32)>,
     vis: facts::Vis,
     placement: Arc<ImplPlacement>,
 }
 
 /// A source file may be mounted in more than one module tree. Each
-/// placement contributes visibility and resolves its trait independently.
+/// placement contributes availability and visibility and resolves its
+/// trait independently.
 #[derive(Debug)]
 struct ImplPlacement {
     is_trait: bool,
+    gate: Option<(u32, u32)>,
     sites: Vec<ImplSite>,
 }
 
@@ -121,6 +123,7 @@ struct ImplPlacement {
 struct ImplOwners {
     sites: HashMap<DeclKey, Vec<ImplSite>>,
     unmodeled: bool,
+    unmodeled_may_be_nominal: bool,
 }
 
 #[derive(Debug)]
@@ -135,15 +138,56 @@ struct ImplSite {
 struct InheritedMember {
     tr: Res,
     type_module: Option<usize>,
+    indirect: bool,
     name: String,
     receiver: Option<facts::MethodReceiver>,
     arguments: Option<Arc<ImplArguments>>,
 }
 
 #[derive(Debug)]
+struct UnplacedMember {
+    receiver: Option<facts::MethodReceiver>,
+    indirect: bool,
+}
+
+#[derive(Clone, Copy)]
+struct SelectedMember<'a> {
+    tr: &'a Res,
+    declaration: DeclKey,
+}
+
+#[derive(Clone, Copy)]
+enum MemberLookup<'a> {
+    Qualified { selected: Option<SelectedMember<'a>> },
+    Dot { selected: Option<SelectedMember<'a>>, earlier_layer: bool },
+}
+
+enum StandardReceiver<'a> {
+    Nominal(&'a facts::MethodReceiver),
+    Wrapped { trait_name: &'static str, style: Option<&'a facts::MethodReceiver> },
+}
+
+impl<'a> MemberLookup<'a> {
+    fn selected(self) -> Option<SelectedMember<'a>> {
+        match self {
+            Self::Qualified { selected } | Self::Dot { selected, .. } => selected,
+        }
+    }
+
+    fn allows_unplaced(self, indirect: bool, same_impl_signature: bool) -> bool {
+        match self {
+            Self::Qualified { .. } => !indirect && !same_impl_signature,
+            Self::Dot { earlier_layer, .. } => earlier_layer || !same_impl_signature,
+        }
+    }
+}
+
+#[derive(Debug)]
 struct StandardTraitImpl {
     name: &'static str,
     arguments: Arc<ImplArguments>,
+    file: usize,
+    span: (u32, u32),
 }
 
 /// A use site's parse and facts, memoized by source hash.
@@ -166,14 +210,16 @@ pub(crate) struct RustResolver {
     impls: HashMap<DeclKey, Vec<ImplMember>>,
     /// Member names some `impl` block declares for a self type that could
     /// not be resolved: a member lookup by such a name is not provable.
-    unplaced_members: HashMap<String, Vec<facts::MethodReceiver>>,
+    unplaced_members: HashMap<String, Vec<UnplacedMember>>,
+    /// A potential dereference that cannot be narrowed to a receiver crate.
+    unplaced_deref: bool,
     /// Trait methods available through an impl even when its body omits them.
     inherited_methods: HashMap<DeclKey, Vec<InheritedMember>>,
     /// A blanket or otherwise unplaced impl might introduce these trait items.
     unplaced_trait_members: HashMap<usize, Vec<InheritedMember>>,
     /// Standard trait impls can supply defaults whose API we do not index.
     standard_trait_impls: HashMap<(DeclKey, usize), Vec<StandardTraitImpl>>,
-    unplaced_standard_trait_impls: HashMap<usize, HashSet<&'static str>>,
+    unplaced_standard_trait_impls: HashMap<usize, HashSet<(&'static str, bool)>>,
     macros: HashSet<String>,
     sites: Mutex<HashMap<String, Arc<SiteSyntax>>>,
     /// Input source hashes: a use site with its input's bytes needs no
@@ -231,6 +277,7 @@ pub(crate) fn build(cx: &ResolverContext<'_>) -> Box<dyn PackageResolver> {
         config_limit,
         impls: HashMap::new(),
         unplaced_members: HashMap::new(),
+        unplaced_deref: false,
         inherited_methods: HashMap::new(),
         unplaced_trait_members: HashMap::new(),
         standard_trait_impls: HashMap::new(),
@@ -249,6 +296,8 @@ pub(crate) fn build(cx: &ResolverContext<'_>) -> Box<dyn PackageResolver> {
 impl RustResolver {
     /// Indexes macros and impls that can belong to a selected crate.
     fn index_members(&mut self) {
+        let writes_deref = |block: &facts::ImplFacts| block.trait_path.is_some()
+            && block.members.iter().any(|member| matches!(member.name.as_str(), "deref" | "deref_mut"));
         let possibly_mounted = |file| self.graph.may_reach_unmounted
             || self.graph.at.contains_key(&(file, 0))
             || self.graph.ambiguous.contains(&file);
@@ -270,6 +319,12 @@ impl RustResolver {
                 if block.members.is_empty() && block.trait_path.is_none() {
                     continue;
                 }
+                if block.unmodeled_scope {
+                    if block.trait_path.is_some() {
+                        self.graph.unmodeled_trait_crates.insert(node.krate);
+                    }
+                    continue;
+                }
                 let trait_binding = block.trait_path.as_ref().and_then(|path| {
                     let scope = SiteScope { facts: &self.facts[file], byte: block.start };
                     let cands = self.resolve_path(&cx, module, path, facts::TYPE, Some(&scope), 0);
@@ -278,7 +333,8 @@ impl RustResolver {
                 if node.possible {
                     match trait_binding {
                         Some(Cand { res: Res::StandardTrait(name), .. }) => {
-                            self.unplaced_standard_trait_impls.entry(node.krate).or_default().insert(name);
+                            let indirect = matches!(block.self_type, facts::TypeOutline::Indirect);
+                            self.unplaced_standard_trait_impls.entry(node.krate).or_default().insert((name, indirect));
                         }
                         _ if block.trait_path.is_some() => {
                             self.graph.unmodeled_trait_crates.insert(node.krate);
@@ -287,14 +343,29 @@ impl RustResolver {
                     }
                     continue;
                 }
-                let placement = block.self_path.as_ref().and_then(|path| {
-                    let scope = SiteScope { facts: &self.facts[file], byte: block.start };
+                let resolve_type = |outline: &facts::TypeOutline, module, facts, byte| {
+                    let facts::TypeOutline::Path(path) = outline else { return None };
+                    let scope = SiteScope { facts, byte };
                     let cands = self.resolve_path(&cx, module, path, facts::TYPE, Some(&scope), 0);
-                    match Self::binding(&cands) {
-                        Ok(Some(Cand { res: res @ Res::Item { file, local, index, .. }, .. })) if self.item(*file, *local, *index).kind.is_type() => Some(res.clone()),
-                        _ => None,
+                    Self::binding(&cands).ok().flatten().map(|candidate| candidate.res.clone())
+                };
+                let self_type = resolve_type(&block.self_type, module, &self.facts[file], block.start);
+                let (placement, alias_owner, indirect) = match self_type {
+                    Some(owner @ Res::Item { file, local, index, module }) => {
+                        let item = self.item(file, local, index);
+                        if let Some(alias) = &item.alias_type {
+                            // An alias can establish its outer layer without
+                            // establishing the inner type or its arguments.
+                            let indirect = matches!(alias, facts::TypeOutline::Indirect)
+                                || matches!(resolve_type(alias, module, &self.facts[file], item.name_start), Some(Res::StandardPointer(_)));
+                            (None, true, indirect)
+                        } else {
+                            (item.kind.is_type().then_some(owner), false, false)
+                        }
                     }
-                });
+                    Some(Res::StandardPointer(_)) => (None, false, true),
+                    _ => (None, false, matches!(block.self_type, facts::TypeOutline::Indirect)),
+                };
                 let mut site_cx = lookup::Cx::new(None, Some(&self.memo));
                 site_cx.site = Some(&self.facts[file]);
                 let arguments = placement.as_ref().map(|owner| {
@@ -306,17 +377,31 @@ impl RustResolver {
                 });
                 let owner = placement.map(|(key, _)| key);
                 let modeled_unplaced = owner.is_none() && trait_binding.as_ref().is_some_and(|candidate| {
-                    matches!(candidate.res, Res::Item { file, local, index, .. }
-                        if self.item(file, local, index).kind == facts::ItemKind::Trait)
+                    match candidate.res {
+                        Res::StandardTrait(_) => true,
+                        Res::Item { file, local, index, .. } => self.item(file, local, index).kind == facts::ItemKind::Trait,
+                        _ => false,
+                    }
                 });
                 if let Some(candidate) = &trait_binding {
                     match candidate.res {
                         Res::StandardTrait(trait_name) => {
                             if let Some((placement, arguments)) = placement.zip(arguments.as_ref()) {
                                 self.standard_trait_impls.entry(placement).or_default()
-                                    .push(StandardTraitImpl { name: trait_name, arguments: arguments.clone() });
+                                    .push(StandardTraitImpl {
+                                        name: trait_name, arguments: arguments.clone(), file, span: (block.start, block.end),
+                                    });
                             } else {
-                                self.unplaced_standard_trait_impls.entry(node.krate).or_default().insert(trait_name);
+                                self.unplaced_standard_trait_impls.entry(node.krate).or_default().insert((trait_name, indirect));
+                                if !indirect {
+                                    // The trait fallback checks methods in receiver order.
+                                    // Retain authored static items for qualified lookup.
+                                    for member in block.members.iter().filter(|member| member.receiver.is_none()) {
+                                        self.unplaced_members.entry(member.name.clone()).or_default().push(UnplacedMember {
+                                            receiver: None, indirect: false,
+                                        });
+                                    }
+                                }
                             }
                         }
                         Res::Item { file, local, index, .. } if self.item(file, local, index).kind == facts::ItemKind::Trait => {
@@ -330,6 +415,7 @@ impl RustResolver {
                             }).map(|member| InheritedMember {
                                 tr: candidate.res.clone(),
                                 type_module: placement.map(|(_, module)| module),
+                                indirect,
                                 name: member.name.clone(),
                                 receiver: member.receiver.clone(),
                                 arguments: arguments.clone(),
@@ -343,16 +429,32 @@ impl RustResolver {
                     slot.sites.entry(owner).or_default().push(ImplSite { module, type_module, tr: trait_binding, arguments });
                 } else {
                     slot.unmodeled |= !modeled_unplaced;
+                    slot.unmodeled_may_be_nominal |= !modeled_unplaced && !indirect;
+                    let may_deref = trait_binding.as_ref().is_none_or(|candidate| match candidate.res {
+                        // The crate-scoped standard index covers a known alias.
+                        // An unknown self type may hide a route to another crate.
+                        Res::StandardTrait(name) => !alias_owner && matches!(name, "Deref" | "DerefMut"),
+                        Res::Item { .. } => false,
+                        _ => true,
+                    });
+                    if may_deref && writes_deref(block) {
+                        self.unplaced_deref = true;
+                    }
                 }
             }
         }
         for facts_at in (0..self.facts.len()).filter(|&file| possibly_mounted(file)) {
             for module in &self.facts[facts_at].modules {
                 for block in &module.impls {
-                    let ImplOwners { sites, unmodeled } = placed.remove(&(facts_at, block.start))
-                        .unwrap_or_else(|| ImplOwners { unmodeled: true, ..ImplOwners::default() });
+                    let placement = placed.remove(&(facts_at, block.start));
+                    let ambiguous = self.graph.ambiguous.contains(&facts_at);
+                    if (placement.is_none() || ambiguous) && writes_deref(block) {
+                        self.unplaced_deref = true;
+                    }
+                    let ImplOwners { sites, unmodeled, unmodeled_may_be_nominal } = placement
+                        .unwrap_or_else(|| ImplOwners { unmodeled: true, unmodeled_may_be_nominal: true, ..ImplOwners::default() });
                     for (owner, sites) in sites {
-                        let placement = Arc::new(ImplPlacement { is_trait: block.trait_path.is_some(), sites });
+                        let placement = Arc::new(ImplPlacement { is_trait: block.trait_path.is_some(), gate: block.gate, sites });
                         let entry = self.impls.entry(owner).or_default();
                         for member in &block.members {
                             entry.push(ImplMember {
@@ -361,18 +463,19 @@ impl RustResolver {
                                 name_start: member.name_start,
                                 return_type: member.type_text.clone(),
                                 receiver: member.receiver.clone(),
-                                cfg: member.cfg || block.cfg,
+                                gate: member.cfg.then_some((member.name_start, member.end)),
                                 vis: member.vis.clone(),
                                 placement: Arc::clone(&placement),
                             });
                         }
                     }
-                    if unmodeled || self.graph.ambiguous.contains(&facts_at) {
+                    if unmodeled || ambiguous {
                         // The impl can be in a selected crate, but its self
                         // type or its authored module route is uncertain.
                         for member in &block.members {
-                            let styles = self.unplaced_members.entry(member.name.clone()).or_default();
-                            styles.extend(member.receiver.iter().cloned());
+                            self.unplaced_members.entry(member.name.clone()).or_default().push(UnplacedMember {
+                                receiver: member.receiver.clone(), indirect: !ambiguous && !unmodeled_may_be_nominal,
+                            });
                         }
                     }
                 }
@@ -382,6 +485,17 @@ impl RustResolver {
 
     fn item(&self, file: usize, local: usize, index: usize) -> &facts::Item {
         &self.facts[file].modules[local].items[index]
+    }
+
+    /// An impl may be authored in the caller's crate or in the crate that
+    /// declares the receiver, such as a binary's companion library.
+    fn impl_crates(&self, caller: usize, owner: &Res) -> impl Iterator<Item = usize> {
+        let caller = self.graph.mods[caller].krate;
+        let owner = match *owner {
+            Res::Item { module, .. } => Some(self.graph.mods[module].krate),
+            _ => None,
+        };
+        std::iter::once(caller).chain(owner.filter(|&owner| owner != caller))
     }
 
     /// One binding in a single module context. Distinct mounts have distinct
@@ -411,50 +525,66 @@ impl RustResolver {
         Ok(Some(cands.iter().find(|cand| !cand.cfg).unwrap_or(first)))
     }
 
-    /// Standard trait impls from authored headers and the supported
-    /// built-in derives. For fallthrough in a dot call, the caller can
-    /// disregard a known receiver at the same or a later rank.
+    /// Standard trait candidates from authored impls, recognized derives,
+    /// and library impls carried through written wrappers.
     fn standard_trait_may_supply_method(
         &self,
         cx: &lookup::Cx<'_>,
         site: (usize, Option<u32>),
         receiver: (&Res, &[Argument]),
         name: &str,
-        selected: Option<&Res>,
-        earlier: impl Fn(&facts::MethodReceiver) -> bool,
+        lookup: MemberLookup<'_>,
+        eligible_receiver: impl Fn(StandardReceiver<'_>) -> bool,
     ) -> bool {
         let (module, byte) = site;
         let (owner, arguments) = receiver;
-        let may_supply = |trait_name: &'static str| {
+        let may_supply = |trait_name: &'static str, unplaced: Option<bool>, implementation: Option<&StandardTraitImpl>| {
             let tr = Res::StandardTrait(trait_name);
-            selected != Some(&tr)
-                && lookup::standard_trait_method(trait_name, name).is_none_or(|receiver| receiver.as_ref().is_some_and(&earlier))
+            let selected = lookup.selected().filter(|member| *member.tr == tr);
+            let generic = matches!(trait_name, "Extend" | "AsRef" | "AsMut" | "From" | "Into"
+                | "TryFrom" | "TryInto" | "PartialEq" | "PartialOrd");
+            let eligible = match unplaced {
+                Some(indirect) => lookup.allows_unplaced(indirect, selected.is_some() && (!generic || indirect)),
+                None => selected.is_none_or(|member| generic && implementation.is_none_or(|implementation| {
+                    let (file, byte) = member.declaration;
+                    implementation.file != file || !(implementation.span.0..implementation.span.1).contains(&byte)
+                })),
+            };
+            let method = lookup::standard_trait_method(trait_name, name);
+            let wrapped = |style| eligible_receiver(StandardReceiver::Wrapped { trait_name, style });
+            // A selected override supplies an opaque trait method's
+            // receiver shape without enumerating the trait's methods.
+            let wrapper_possible = unplaced.is_none() && match &method {
+                Some(Some(style)) => wrapped(Some(style)),
+                None => selected.is_some() && wrapped(None),
+                Some(None) => false,
+            };
+            (wrapper_possible || (eligible && method.as_ref().is_none_or(|receiver| {
+                receiver.as_ref().is_some_and(|style| unplaced.is_some() || eligible_receiver(StandardReceiver::Nominal(style)))
+            })))
                 && self.trait_visibility(cx, module, byte, &tr).is_some()
         };
-        let supplied = |trait_name: &'static str| {
-            may_supply(trait_name)
-                || (trait_name == "Clone" && may_supply("ToOwned"))
-                || (trait_name == "Display" && may_supply("ToString"))
-                || (trait_name == "Future" && may_supply("IntoFuture"))
+        let supplied = |trait_name: &'static str, unplaced, implementation| {
+            may_supply(trait_name, unplaced, implementation)
+                || (trait_name == "Clone" && may_supply("ToOwned", unplaced, implementation))
+                || (trait_name == "Display" && may_supply("ToString", unplaced, implementation))
+                || (trait_name == "Future" && may_supply("IntoFuture", unplaced, implementation))
         };
         // An unplaced impl may have a wrapper, reference, or generic self
         // type. Its exact candidate rank is unknown.
-        let maybe_unplaced = self.unplaced_standard_trait_impls.get(&self.graph.mods[module].krate)
-            .is_some_and(|traits| traits.iter().any(|&trait_name| {
-                let tr = Res::StandardTrait(trait_name);
-                selected != Some(&tr)
-                    && lookup::standard_trait_method(trait_name, name).is_none_or(|receiver| receiver.is_some())
-                    && self.trait_visibility(cx, module, byte, &tr).is_some()
-            }));
+        let maybe_unplaced = self.impl_crates(module, owner)
+            .filter_map(|krate| self.unplaced_standard_trait_impls.get(&krate)).flatten()
+            .any(|&(trait_name, indirect)| supplied(trait_name, Some(indirect), None));
         let explicit = match *owner {
             Res::Item { module, .. } => self.key(owner).and_then(|key| self.standard_trait_impls.get(&(key, module)))
                 .is_some_and(|traits| traits.iter().any(|implementation| {
-                    implementation.arguments.applicability(arguments) != Applicability::Disjoint && supplied(implementation.name)
+                    implementation.arguments.applicability(arguments) != Applicability::Disjoint
+                        && supplied(implementation.name, None, Some(implementation))
                 })),
             _ => false,
         };
         let derived = ["Clone", "PartialEq", "PartialOrd", "Ord"].into_iter()
-            .any(|tr| self.derived_trait(owner, |name| name == tr) && supplied(tr));
+            .any(|tr| self.derived_trait(owner, |name| name == tr) && supplied(tr, None, None));
         maybe_unplaced || explicit || derived
     }
 

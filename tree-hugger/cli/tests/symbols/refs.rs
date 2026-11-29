@@ -5556,3 +5556,405 @@ fn inline_path_refs_bind_only_to_the_selected_source_in_both_directions() {
     assert_eq!(site["owner"]["name"], "direct");
     assert!(site["target"]["id"].is_null());
 }
+
+#[test]
+fn impl_availability_keeps_incoming_and_outgoing_refs_consistent() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n[features]\nalt = []\n"),
+        ("src/lib.rs", "pub mod entry;
+#[cfg(feature = \"alt\")] mod gated;
+pub struct Value;
+pub trait Fallback { fn pick(&self) -> u8; }
+impl Fallback for Value { fn pick(&self) -> u8 { 1 } }
+"),
+        ("src/gated.rs", "impl crate::Value { pub fn pick(&self) -> u8 { 2 } }"),
+        ("src/entry.rs", "use crate::{Fallback, Value};
+pub fn dot(v: &Value) -> u8 { v.pick() }
+impl Value { pub fn from_self(&self) -> u8 { self.pick() + Self::pick(self) } }
+"),
+    ]);
+    let target = "src/gated.rs#Value::pick";
+    for args in [vec![target, "--no-cache"], vec![target, "--callers", "--no-cache"]] {
+        let incoming = refs_json(&scratch, &args);
+        assert!(resolved_rows(&incoming).is_empty(), "{incoming}");
+        assert!(incoming["files"][0]["occurrences"].as_array().unwrap().is_empty(), "{incoming}");
+    }
+    for (owner, expected) in [
+        ("src/entry.rs#dot", &[("v.pick", 2, 33)][..]),
+        ("src/entry.rs#Value::from_self", &[("self.pick", 3, 51), ("Self::pick", 3, 66)][..]),
+    ] {
+        let outgoing = refs_json(&scratch, &[owner, "--callees", "--no-cache"]);
+        let calls = outgoing["files"][0]["occurrences"].as_array().unwrap();
+        assert_eq!(calls.len(), expected.len(), "{outgoing}");
+        for (call, &(written, line, column)) in calls.iter().zip(expected) {
+            assert_eq!(call["kind"], "Call");
+            assert_eq!(call["target"]["qualified_name"], written);
+            assert_eq!(call["span"]["start"], serde_json::json!({"line": line, "column": column}));
+            assert!(call["target"]["id"].is_null());
+            assert!(call["resolved_target"].is_null(), "{call}");
+        }
+    }
+
+    std::fs::write(scratch.repo.path().join("src/lib.rs"), "pub mod entry;
+mod gated;
+pub struct Value;
+pub trait Fallback { fn pick(&self) -> u8; }
+impl Fallback for Value { fn pick(&self) -> u8 { 1 } }
+").unwrap();
+    let control = refs_json(&scratch, &["src/entry.rs#dot", "--callees", "--no-cache"]);
+    let [call] = control["files"][0]["occurrences"].as_array().unwrap().as_slice() else { panic!("{control}") };
+    assert_eq!(call["resolved_target"]["qualified_name"], target);
+    assert!(!call["resolved_target"]["id"].is_null());
+}
+
+#[test]
+fn impl_availability_keeps_same_file_call_sites_without_target_ids() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n[features]\nalt = []\n"),
+        ("src/lib.rs", "pub struct Value;
+pub trait Fallback { fn pick(&self) -> u8; }
+impl Fallback for Value { fn pick(&self) -> u8 { 1 } }
+#[cfg(feature = \"alt\")] mod gated {
+    impl crate::Value { pub fn pick(&self) -> u8 { 2 } }
+}
+pub fn dot(v: &Value) -> u8 { v.pick() }
+pub fn qualified(v: &Value) -> u8 { Value::pick(v) }
+impl Value { pub fn from_self(&self) -> u8 { self.pick() + Self::pick(self) } }
+"),
+    ]);
+    for (owner, expected) in [
+        ("src/lib.rs#dot", &[("v.pick", 7, 33)][..]),
+        ("src/lib.rs#qualified", &[("Value::pick", 8, 44)][..]),
+        ("src/lib.rs#Value::from_self", &[("self.pick", 9, 51), ("Self::pick", 9, 66)][..]),
+    ] {
+        let report = refs_json(&scratch, &[owner, "--callees", "--no-cache"]);
+        let calls = report["files"][0]["occurrences"].as_array().unwrap();
+        assert_eq!(calls.len(), expected.len(), "{report}");
+        for (call, &(written, line, column)) in calls.iter().zip(expected) {
+            assert_eq!(call["kind"], "Call");
+            assert_eq!(call["target"]["qualified_name"], written);
+            assert_eq!(call["span"]["start"], serde_json::json!({"line": line, "column": column}));
+            assert!(call["target"]["id"].is_null());
+            assert!(call["resolved_target"].is_null(), "{call}");
+        }
+    }
+}
+
+const IMPL_SELF_ALIAS_REF_TYPES: &str = r#"pub struct Inner;
+impl Inner { pub fn measure(&self) -> u8 { 1 } }
+pub struct Other;
+impl Other { pub fn measure(&self) -> u8 { 2 } }
+pub struct Target { pub datum: u8, pub inner: Other }
+impl Target { pub fn pick(&self) -> u8 { 3 } }
+pub struct Wrapper {
+    pub target: Target,
+    #[cfg(feature = "alt")]
+    pub datum: u8,
+    #[cfg(feature = "alt")]
+    pub inner: Inner,
+}
+type Access = Wrapper;
+impl core::ops::Deref for Access {
+    type Target = Target;
+    fn deref(&self) -> &Self::Target { &self.target }
+}
+impl core::ops::DerefMut for Access {
+    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.target }
+}
+"#;
+const IMPL_SELF_ALIAS_REF_SITES: &str = "pub fn dot(v: &Wrapper) -> u8 { v.pick() }
+impl Wrapper { pub fn own(&self) -> u8 { self.pick() } }
+pub fn chained(v: &Wrapper) -> u8 { v.inner.measure() }
+pub fn read(v: &Wrapper) -> u8 { v.datum }
+pub fn write(v: &mut Wrapper) { v.datum += 1 }
+";
+
+fn impl_self_alias_refs_fixture() -> Scratch {
+    Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n[features]\nalt = []\n"),
+        ("src/lib.rs", &format!("pub mod entry;\n#[cfg(feature = \"alt\")] mod gated;\n{IMPL_SELF_ALIAS_REF_TYPES}")),
+        ("src/gated.rs", "impl crate::Wrapper { pub fn pick(&self) -> u8 { 4 } }"),
+        ("src/entry.rs", &format!("use crate::Wrapper;\n{IMPL_SELF_ALIAS_REF_SITES}")),
+    ])
+}
+
+#[test]
+fn impl_self_alias_keeps_incoming_refs_and_callers_unproven() {
+    let scratch = impl_self_alias_refs_fixture();
+    let method = "src/gated.rs#Wrapper::pick";
+    for args in [
+        &[method, "--no-cache"][..],
+        &[method, "--callers", "--no-cache"],
+        &["src/lib.rs#Wrapper::datum", "--no-cache"],
+    ] {
+        let report = refs_json(&scratch, args);
+        assert!(resolved_rows(&report).is_empty(), "{report}");
+        assert!(report["files"][0]["occurrences"].as_array().unwrap().is_empty(), "{report}");
+    }
+}
+
+#[test]
+fn impl_self_alias_keeps_outgoing_callee_sites_without_package_ids() {
+    let scratch = impl_self_alias_refs_fixture();
+    for (owner, written, line, column) in [
+        ("src/entry.rs#dot", "v.pick", 2, 35),
+        ("src/entry.rs#Wrapper::own", "self.pick", 3, 47),
+        ("src/entry.rs#chained", "v.inner.measure", 4, 45),
+    ] {
+        let report = refs_json(&scratch, &[owner, "--callees", "--no-cache"]);
+        let [call] = report["files"][0]["occurrences"].as_array().unwrap().as_slice() else { panic!("{report}") };
+        assert_eq!(call["kind"], "Call");
+        assert_eq!(call["target"]["qualified_name"], written);
+        assert_eq!(call["span"]["start"], serde_json::json!({"line": line, "column": column}));
+        assert!(call["target"]["id"].is_null(), "{call}");
+        assert!(call["resolved_target"].is_null(), "{call}");
+    }
+}
+
+#[test]
+fn impl_self_alias_limits_same_file_refs_without_changing_written_index_sites() {
+    let root = format!("{IMPL_SELF_ALIAS_REF_TYPES}#[cfg(feature = \"alt\")]
+impl Wrapper {{ pub fn pick(&self) -> u8 {{ 4 }} }}
+{IMPL_SELF_ALIAS_REF_SITES}");
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n[features]\nalt = []\n"),
+        ("src/lib.rs", &root),
+    ]);
+    let outgoing = refs_json(&scratch, &["src/lib.rs#dot", "--callees", "--no-cache"]);
+    let [call] = outgoing["files"][0]["occurrences"].as_array().unwrap().as_slice() else { panic!("{outgoing}") };
+    assert_eq!(call["target"]["qualified_name"], "v.pick");
+    assert_eq!(call["span"]["start"], serde_json::json!({"line": 24, "column": 35}));
+    assert!(call["target"]["id"].is_null(), "{call}");
+    assert!(call["resolved_target"].is_null(), "{call}");
+
+    let index = json_of(&scratch.stdout(&["--json-full", "symbols", "--file", "src/lib.rs", "--no-cache"]));
+    let sites: Vec<_> = index["indexes"][0]["occurrences"].as_array().unwrap().iter()
+        .filter(|site| site["target"]["qualified_name"] == "v.pick")
+        .collect();
+    let [site] = sites.as_slice() else { panic!("{index}") };
+    assert_eq!(site["target"], call["target"]);
+    assert_eq!(site["span"], call["span"]);
+    assert_eq!(site["owner"]["name"], "dot");
+    assert_eq!(indexed_field_uses(&index, "datum"), [
+        (triple("27:36", "Read", "v")),
+        (triple("28:35", "Write", "v")),
+    ]);
+    for site in index["indexes"][0]["occurrences"].as_array().unwrap().iter()
+        .filter(|site| site["target"]["name"] == "datum" && !site["field_use"].is_null())
+    {
+        assert!(site["target"]["id"].is_null(), "{site}");
+    }
+}
+
+#[test]
+fn impl_self_alias_keeps_qualified_callers_outside_the_gate_unproven() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n[features]\nalt = []\n"),
+        ("src/lib.rs", r#"pub struct Wrapper;
+type Alias = Wrapper;
+#[cfg(feature = "alt")]
+impl Wrapper {
+    pub fn pick(&self) -> u8 { 1 }
+    pub fn inside(&self) -> u8 { Self::pick(self) }
+}
+#[cfg(not(feature = "alt"))]
+impl Alias { pub fn pick(&self) -> u8 { 2 } }
+pub fn outside(v: &Wrapper) -> u8 { Wrapper::pick(v) }
+"#),
+    ]);
+    let outgoing = refs_json(&scratch, &["src/lib.rs#outside", "--callees", "--no-cache"]);
+    let [call] = outgoing["files"][0]["occurrences"].as_array().unwrap().as_slice() else { panic!("{outgoing}") };
+    assert_eq!(call["kind"], "Call");
+    assert_eq!(call["target"]["qualified_name"], "Wrapper::pick");
+    assert_eq!(call["span"]["start"], serde_json::json!({"line": 10, "column": 46}));
+    assert!(call["target"]["id"].is_null(), "{call}");
+    assert!(call["resolved_target"].is_null(), "{call}");
+
+    let incoming = refs_json(&scratch, &["src/lib.rs#Wrapper::pick", "--callers", "--no-cache"]);
+    let [call] = incoming["files"][0]["occurrences"].as_array().unwrap().as_slice() else { panic!("{incoming}") };
+    assert_eq!(call["target"]["qualified_name"], "Self::pick");
+    assert_eq!(call["span"]["start"], serde_json::json!({"line": 6, "column": 40}));
+    assert!(!call["target"]["id"].is_null(), "{call}");
+    assert!(resolved_rows(&incoming).is_empty(), "{incoming}");
+}
+
+#[test]
+fn impl_self_alias_keeps_the_written_constructor_call_without_its_ambiguous_target() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n[features]\nalt = []\n"),
+        ("src/lib.rs", r#"pub mod entry;
+pub struct Wrapper { pub datum: u8 }
+pub struct Built { pub datum: u8 }
+pub trait Makes { fn make() -> Self; }
+impl Makes for Wrapper { fn make() -> Self { Self { datum: 11 } } }
+type Alias = Wrapper;
+#[cfg(feature = "alt")]
+impl Alias { pub fn make() -> Built { Built { datum: 21 } } }
+"#),
+        ("src/entry.rs", "use crate::{Makes, Wrapper};\npub fn read() -> u8 { let v = Wrapper::make(); v.datum }"),
+    ]);
+    let report = refs_json(&scratch, &["src/entry.rs#read", "--callees", "--no-cache"]);
+    let [call] = report["files"][0]["occurrences"].as_array().unwrap().as_slice() else { panic!("{report}") };
+    assert_eq!(call["kind"], "Call");
+    assert_eq!(call["target"]["qualified_name"], "Wrapper::make");
+    assert_eq!(call["span"]["start"], serde_json::json!({"line": 2, "column": 40}));
+    assert!(call["target"]["id"].is_null(), "{call}");
+    assert!(call["resolved_target"].is_null(), "{call}");
+}
+
+fn earlier_same_trait_refs_fixture() -> Scratch {
+    Scratch::new(&[
+        ("Cargo.toml", r#"[package]
+name = "demo"
+edition = "2021"
+"#),
+        ("src/lib.rs", "mod other;
+pub mod entry;
+pub struct Value;
+pub trait Picks { fn pick(&self) -> u8 { 2 } }
+impl Picks for Value { fn pick(&self) -> u8 { 1 } }
+pub struct Cursor;
+impl Iterator for Cursor {
+    type Item = u8;
+    fn next(&mut self) -> Option<u8> { None }
+    fn count(self) -> usize { 1 }
+}
+pub fn same(v: &&Value) -> u8 { v.pick() }
+"),
+        ("src/other.rs", "use crate::{Cursor, Picks, Value};
+type Alias<'a> = &'a Value;
+impl Picks for Alias<'_> { fn pick(&self) -> u8 { 3 } }
+type Iter<'a> = &'a Cursor;
+impl Iterator for Iter<'_> {
+    type Item = u8;
+    fn next(&mut self) -> Option<u8> { None }
+}
+"),
+        ("src/entry.rs", "use crate::{Cursor, Picks, Value};
+pub fn dot(v: &&Value) -> u8 { v.pick() }
+pub fn qualified(v: &Value) -> u8 { Value::pick(v) }
+pub fn count(v: &Cursor) -> usize { v.count() }
+pub fn qualified_count(v: Cursor) -> usize { Cursor::count(v) }
+"),
+        ("src/main.rs", "use demo::{Picks, Value};
+fn dot(v: &&Value) -> u8 { v.pick() }
+fn main() {}
+"),
+    ])
+}
+
+#[test]
+fn earlier_same_trait_incoming_refs_and_callers_keep_only_the_qualified_proof() {
+    let scratch = earlier_same_trait_refs_fixture();
+    for (seed, written, position) in [
+        ("src/lib.rs#Value::pick", "Value::pick", "3:44"),
+        ("src/lib.rs#Cursor::count", "Cursor::count", "5:54"),
+    ] {
+        for direction in [&[][..], &["--callers"][..]] {
+            let report = refs_json(&scratch, &[&[seed, "src/**", "--no-cache"][..], direction].concat());
+            assert_eq!(resolved_rows(&report), [("src/entry.rs".into(), written.into(), position.into(), "-".into())], "{report}");
+            assert!(report["files"][0]["occurrences"].as_array().unwrap().is_empty(), "{report}");
+        }
+    }
+}
+
+#[test]
+fn earlier_same_trait_outgoing_callees_keep_the_call_without_target_ids() {
+    let scratch = earlier_same_trait_refs_fixture();
+    for (owner, written, line, column) in [
+        ("src/entry.rs#dot", "v.pick", 2, 34),
+        ("src/entry.rs#count", "v.count", 4, 39),
+        ("src/lib.rs#same", "v.pick", 12, 35),
+        ("src/main.rs#dot", "v.pick", 2, 30),
+    ] {
+        let report = refs_json(&scratch, &[owner, "--callees", "--no-cache"]);
+        let [call] = report["files"][0]["occurrences"].as_array().unwrap().as_slice() else { panic!("{report}") };
+        assert_eq!(call["kind"], "Call");
+        assert_eq!(call["target"]["qualified_name"], written);
+        assert_eq!(call["span"]["start"], serde_json::json!({"line": line, "column": column}));
+        assert!(call["target"]["id"].is_null(), "{call}");
+        assert!(call["resolved_target"].is_null(), "{call}");
+    }
+}
+
+#[test]
+fn earlier_same_trait_complete_index_retains_the_written_call() {
+    let scratch = earlier_same_trait_refs_fixture();
+    let index = json_of(&scratch.stdout(&["--json-full", "symbols", "--file", "src/entry.rs", "--no-cache"]));
+    let dot_sites: Vec<_> = index["indexes"][0]["occurrences"].as_array().unwrap().iter()
+        .filter(|site| matches!(site["target"]["qualified_name"].as_str(), Some("v.pick" | "v.count")))
+        .collect();
+    let [dot, count] = dot_sites.as_slice() else { panic!("{index}") };
+    for (site, owner, written, line, column) in [
+        (dot, "dot", "v.pick", 2, 34),
+        (count, "count", "v.count", 4, 39),
+    ] {
+        assert_eq!(site["kind"], "Call");
+        assert_eq!(site["owner"]["name"], owner);
+        assert_eq!(site["target"]["qualified_name"], written);
+        assert!(site["target"]["id"].is_null(), "{site}");
+        assert_eq!(site["span"]["start"], serde_json::json!({"line": line, "column": column}));
+    }
+}
+
+fn standard_iterator_refs_fixture() -> Scratch {
+    Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod entry;
+pub struct Value;
+impl Iterator for Value {
+    type Item = u8;
+    fn next(&mut self) -> Option<u8> { None }
+    fn count(self) -> usize { 1 }
+}
+pub fn same(v: Box<Value>) -> usize { v.count() }
+"),
+        ("src/entry.rs", "use crate::Value;
+pub fn dot(v: &mut Value) -> usize { v.count() }
+pub fn qualified(v: Value) -> usize { Value::count(v) }
+"),
+    ])
+}
+
+#[test]
+fn standard_iterator_incoming_refs_and_callers_keep_the_qualified_proof() {
+    let scratch = standard_iterator_refs_fixture();
+    for direction in [&[][..], &["--callers"][..]] {
+        let report = refs_json(&scratch, &[&["src/lib.rs#Value::count", "src/**", "--no-cache"][..], direction].concat());
+        assert_eq!(resolved_rows(&report), [("src/entry.rs".into(), "Value::count".into(), "3:46".into(), "-".into())], "{report}");
+        assert!(report["files"][0]["occurrences"].as_array().unwrap().is_empty(), "{report}");
+    }
+}
+
+#[test]
+fn standard_iterator_outgoing_calls_and_file_index_keep_the_written_evidence() {
+    let scratch = standard_iterator_refs_fixture();
+    for (owner, written, line, column, resolved) in [
+        ("src/entry.rs#dot", "v.count", 2, 40, None),
+        ("src/lib.rs#same", "v.count", 8, 41, None),
+        ("src/entry.rs#qualified", "Value::count", 3, 46, Some("src/lib.rs#Value::count")),
+    ] {
+        let report = refs_json(&scratch, &[owner, "--callees", "--no-cache"]);
+        let [call] = report["files"][0]["occurrences"].as_array().unwrap().as_slice() else { panic!("{report}") };
+        assert_eq!(call["kind"], "Call");
+        assert_eq!(call["target"]["qualified_name"], written);
+        assert_eq!(call["span"]["start"], serde_json::json!({"line": line, "column": column}));
+        assert_eq!(call["resolved_target"]["qualified_name"].as_str(), resolved, "{call}");
+        if resolved.is_none() {
+            assert!(call["target"]["id"].is_null(), "{call}");
+            assert!(call["resolved_target"].is_null(), "{call}");
+        } else {
+            assert!(call["resolved_target"]["id"].is_string(), "{call}");
+        }
+    }
+
+    let index = json_of(&scratch.stdout(&["--json-full", "symbols", "--file", "src/entry.rs", "--no-cache"]));
+    let dots: Vec<_> = index["indexes"][0]["occurrences"].as_array().unwrap().iter()
+        .filter(|site| site["target"]["qualified_name"] == "v.count")
+        .collect();
+    let [dot] = dots.as_slice() else { panic!("{index}") };
+    assert_eq!(dot["kind"], "Call");
+    assert_eq!(dot["owner"]["name"], "dot");
+    assert!(dot["target"]["id"].is_null(), "{dot}");
+    assert_eq!(dot["span"]["start"], serde_json::json!({"line": 2, "column": 40}));
+}

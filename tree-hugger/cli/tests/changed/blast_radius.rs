@@ -1771,3 +1771,327 @@ fn inline_path_blast_radius_selects_the_same_child_with_disabled_cold_and_warm_c
     assert_eq!(removal["change"], "removed");
     assert_eq!(removal["dependents"], serde_json::json!([]));
 }
+
+#[test]
+fn impl_availability_blast_radius_json_withholds_dangling_and_depth() {
+    let root = "pub mod entry;
+#[cfg(feature = \"alt\")] mod gated;
+pub struct Value;
+pub trait Fallback { fn pick(&self) -> u8; }
+";
+    let repo = Repo::committed(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n[features]\nalt = []\n"),
+        ("src/lib.rs", &format!("{root}impl Fallback for Value {{ fn pick(&self) -> u8 {{ 1 }} }}")),
+        ("src/gated.rs", "impl crate::Value { pub fn pick(&self) -> u8 { 2 } }"),
+        ("src/entry.rs", "use crate::{Fallback, Value};
+pub fn dot(v: &Value) -> u8 { v.pick() }
+pub fn qualified(v: &Value) -> u8 { Value::pick(v) }
+pub fn relay(v: &Value) -> u8 { dot(v) + qualified(v) }
+"),
+    ]);
+    let report = || repo.json(&["blast-radius", "--json", "--no-cache", "--depth", "2", "--file", "src/gated.rs", "pick"]);
+    let limited = |report: &serde_json::Value, change| {
+        let [seed] = report["changes"].as_array().unwrap().as_slice() else { panic!("{report}") };
+        assert_eq!(seed["change"], change);
+        let [dot, qualified] = seed["dependents"].as_array().unwrap().as_slice() else { panic!("{report}") };
+        for (row, owner, written, line, column) in [
+            (dot, "dot", "v.pick", 2, 33),
+            (qualified, "qualified", "Value::pick", 3, 44),
+        ] {
+            assert_eq!(row["file"], "src/entry.rs");
+            assert_eq!(row["owner"]["qualified_name"], owner);
+            assert_eq!(row["tier"], "name_only");
+            assert_eq!(row["distance"], 1);
+            assert_eq!(row["dangling"], false);
+            let [evidence] = row["evidence"].as_array().unwrap().as_slice() else { panic!("{row}") };
+            assert_eq!(evidence["kind"], "call");
+            assert_eq!(evidence["written"], written);
+            assert_eq!(evidence["limit"], "multiple_member_candidates");
+            assert_eq!(evidence["span"]["start"], serde_json::json!({"line": line, "column": column}));
+        }
+    };
+
+    repo.write("src/gated.rs", "impl crate::Value { pub fn pick(&self) -> u8 { 3 } }");
+    limited(&report(), "modified");
+    repo.write("src/gated.rs", "");
+    let surviving = report();
+    assert_eq!(surviving["changes"][0]["change"], "removed");
+    assert_eq!(surviving["changes"][0]["dependents"], serde_json::json!([]));
+    repo.write("src/lib.rs", root);
+    limited(&report(), "removed");
+}
+
+const IMPL_SELF_ALIAS_ARGS: [&str; 6] = ["blast-radius", "--depth", "2", "--file", "src/gated.rs", "pick"];
+
+fn impl_self_alias_report_fixture() -> Repo {
+    let method = "impl crate::Wrapper { pub fn pick(&self) -> u8 { 2 } }";
+    let repo = Repo::committed(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n[features]\nalt = []\n"),
+        ("src/lib.rs", r#"pub mod entry;
+#[cfg(feature = "alt")] mod gated;
+pub struct Target;
+impl Target { pub fn pick(&self) -> u8 { 1 } }
+pub struct Wrapper;
+type Access = Wrapper;
+impl core::ops::Deref for Access {
+    type Target = Target;
+    fn deref(&self) -> &Self::Target { &Target }
+}
+"#),
+        ("src/gated.rs", method),
+        ("src/entry.rs", "use crate::Wrapper;
+pub fn dot(v: &Wrapper) -> u8 { v.pick() }
+impl Wrapper { pub fn own(&self) -> u8 { self.pick() } }
+pub fn relay(v: &Wrapper) -> u8 { dot(v) + v.own() }
+"),
+    ]);
+    repo.write("src/gated.rs", &method.replace("{ 2 }", "{ 3 }"));
+    repo
+}
+
+fn assert_impl_self_alias_report(seed: &Value) {
+    assert_eq!(seed["name"], "pick");
+    assert_eq!(seed["coverage"]["name_only_counts"], serde_json::json!({"occurrences": 2, "files": 1}));
+    assert_eq!(seed["coverage"]["name_only_listed"], true);
+    let [dot, own] = seed["dependents"].as_array().unwrap().as_slice() else { panic!("{seed}") };
+    for (row, owner, written, line, column) in [
+        (dot, "dot", "v.pick", 2, 35),
+        (own, "Wrapper::own", "self.pick", 3, 47),
+    ] {
+        assert_eq!(row["file"], "src/entry.rs");
+        assert_eq!(row["owner"]["qualified_name"], owner);
+        assert_eq!(row["tier"], "name_only");
+        assert_eq!(row["distance"], 1);
+        assert_eq!(row["dangling"], false);
+        let [site] = row["evidence"].as_array().unwrap().as_slice() else { panic!("{row}") };
+        assert_eq!(site["kind"], "call");
+        assert_eq!(site["written"], written);
+        assert_eq!(site["span"]["start"], serde_json::json!({"line": line, "column": column}));
+        assert_eq!(site["limit"], "conditional_declaration");
+    }
+}
+
+#[test]
+fn impl_self_alias_limits_the_same_sites_in_json_jsonl_and_plain() {
+    let repo = impl_self_alias_report_fixture();
+    let run = |format| repo.stdout(&[IMPL_SELF_ALIAS_ARGS.as_slice(), &[format, "--no-cache"]].concat());
+    let report = json_of(&run("--json"));
+    let [seed] = report["changes"].as_array().unwrap().as_slice() else { panic!("{report}") };
+    assert_impl_self_alias_report(seed);
+
+    let lines = run("--jsonl");
+    let [line] = lines.lines().collect::<Vec<_>>()[..] else { panic!("{lines}") };
+    let line = json_of(line);
+    assert_impl_self_alias_report(&line["change"]);
+    assert_eq!(&line["change"], seed);
+
+    let plain = run("--plain");
+    assert!(plain.lines().any(|line| line.trim() == "name_only"), "{plain}");
+    let rows: Vec<_> = plain.lines().filter(|line| line.starts_with("      - ")).collect();
+    assert_eq!(rows, [
+        "      - src/entry.rs#dot 2:1 — Call v.pick 2:35",
+        "      - src/entry.rs#Wrapper::own 3:16 — Call self.pick 3:47",
+    ], "{plain}");
+}
+
+#[test]
+fn impl_self_alias_limits_sites_with_disabled_cold_and_warm_cache() {
+    use tree_hugger::cache::{CacheLookup, SymbolCache};
+    use tree_hugger::{Capability, SourceFile, SymbolQuery};
+
+    let repo = impl_self_alias_report_fixture();
+    let args = [IMPL_SELF_ALIAS_ARGS.as_slice(), &["--json"]].concat();
+    let uncached = repo.json(&[args.as_slice(), &["--no-cache"]].concat());
+    let [seed] = uncached["changes"].as_array().unwrap().as_slice() else { panic!("{uncached}") };
+    assert_impl_self_alias_report(seed);
+
+    let db = crate::db_in(repo.temp.path());
+    assert!(!db.exists());
+    assert_eq!(repo.json(&args), uncached);
+    {
+        let cache = SymbolCache::open(db);
+        let source = SourceFile::read(repo.dir.path().join("src/entry.rs")).unwrap();
+        let query = SymbolQuery::new().capabilities([
+            Capability::Declarations, Capability::Containment, Capability::Reexports, Capability::Occurrences,
+        ]);
+        assert_eq!(cache.query(source, &query).unwrap().lookup, CacheLookup::Hit);
+    }
+    assert_eq!(repo.json(&args), uncached);
+}
+
+const EARLIER_SAME_TRAIT_ARGS: [&str; 6] = ["blast-radius", "--depth", "2", "--file", "src/lib.rs", "pick"];
+
+fn earlier_same_trait_report_fixture() -> Repo {
+    let root = "mod other;
+pub mod entry;
+pub struct Value;
+pub trait Picks { fn pick(&self) -> u8 { 2 } }
+impl Picks for Value { fn pick(&self) -> u8 { 1 } }
+";
+    let repo = Repo::committed(&[
+        ("Cargo.toml", r#"[package]
+name = "demo"
+edition = "2021"
+"#),
+        ("src/lib.rs", root),
+        ("src/other.rs", "use crate::{Picks, Value};
+type Alias<'a> = &'a Value;
+impl Picks for Alias<'_> { fn pick(&self) -> u8 { 3 } }
+"),
+        ("src/entry.rs", "use crate::{Picks, Value};
+pub fn dot(v: &&Value) -> u8 { v.pick() }
+pub fn qualified(v: &Value) -> u8 { Value::pick(v) }
+pub fn relay(v: &&Value) -> u8 { dot(v) }
+"),
+    ]);
+    repo.write("src/lib.rs", &root.replace("{ 1 }", "{ 4 }"));
+    repo
+}
+
+fn assert_limited_dot_report(seed: &Value, method: &str, dot_column: u32, qualified_column: u32) {
+    assert_eq!(seed["name"], method);
+    assert_eq!(seed["coverage"]["name_only_counts"], serde_json::json!({"occurrences": 1, "files": 1}));
+    assert_eq!(seed["coverage"]["name_only_listed"], true);
+    let [qualified, dot] = seed["dependents"].as_array().unwrap().as_slice() else { panic!("{seed}") };
+    for (row, owner, tier, written, line, column, limit) in [
+        (qualified, "qualified", "resolved", format!("Value::{method}"), 3, qualified_column, Value::Null),
+        (dot, "dot", "name_only", format!("v.{method}"), 2, dot_column, Value::from("multiple_member_candidates")),
+    ] {
+        assert_eq!(row["file"], "src/entry.rs");
+        assert_eq!(row["owner"]["qualified_name"], owner);
+        assert_eq!(row["tier"], tier);
+        assert_eq!(row["distance"], 1);
+        assert_eq!(row["dangling"], false);
+        let [site] = row["evidence"].as_array().unwrap().as_slice() else { panic!("{row}") };
+        assert_eq!(site["kind"], "call");
+        assert_eq!(site["written"], written);
+        assert_eq!(site["span"]["start"], serde_json::json!({"line": line, "column": column}));
+        assert_eq!(site["limit"], limit);
+    }
+}
+
+#[test]
+fn earlier_same_trait_alias_limits_the_dot_in_json_jsonl_and_plain() {
+    let repo = earlier_same_trait_report_fixture();
+    let run = |format| repo.stdout(&[EARLIER_SAME_TRAIT_ARGS.as_slice(), &[format, "--no-cache"]].concat());
+    let report = json_of(&run("--json"));
+    let [seed] = report["changes"].as_array().unwrap().as_slice() else { panic!("{report}") };
+    assert_limited_dot_report(seed, "pick", 34, 44);
+
+    let jsonl = run("--jsonl");
+    let [line] = jsonl.lines().collect::<Vec<_>>()[..] else { panic!("{jsonl}") };
+    assert_eq!(&json_of(line)["change"], seed);
+
+    let plain = run("--plain");
+    let rows: Vec<_> = plain.lines().filter(|line| {
+        matches!(line.trim(), "resolved" | "name_only") || line.starts_with("      - ")
+    }).collect();
+    assert_eq!(rows, [
+        "    resolved",
+        "      - src/entry.rs#qualified 3:1 — Call Value::pick 3:44",
+        "    name_only",
+        "      - src/entry.rs#dot 2:1 — Call v.pick 2:34",
+    ], "{plain}");
+}
+
+#[test]
+fn earlier_same_trait_alias_keeps_the_limited_dot_across_cache_states() {
+    use tree_hugger::cache::{CacheLookup, SymbolCache};
+    use tree_hugger::{Capability, SourceFile, SymbolQuery};
+
+    let repo = earlier_same_trait_report_fixture();
+    let args = [EARLIER_SAME_TRAIT_ARGS.as_slice(), &["--json"]].concat();
+    let uncached = repo.json(&[args.as_slice(), &["--no-cache"]].concat());
+    let [seed] = uncached["changes"].as_array().unwrap().as_slice() else { panic!("{uncached}") };
+    assert_limited_dot_report(seed, "pick", 34, 44);
+
+    let db = crate::db_in(repo.temp.path());
+    assert!(!db.exists());
+    assert_eq!(repo.json(&args), uncached);
+    let dump = repo.json(&["cache", "dump", "src/entry.rs"]);
+    assert!(dump["sections"].as_array().unwrap().iter().any(|section| section["kind"] == "occurrences"), "{dump}");
+    {
+        let cache = SymbolCache::open(db);
+        let source = SourceFile::read(repo.dir.path().join("src/entry.rs")).unwrap();
+        let query = SymbolQuery::new().capabilities([
+            Capability::Declarations, Capability::Containment, Capability::Reexports, Capability::Occurrences,
+        ]);
+        assert_eq!(cache.query(source, &query).unwrap().lookup, CacheLookup::Hit);
+    }
+    assert_eq!(repo.json(&args), uncached);
+}
+
+const STANDARD_ITERATOR_ARGS: [&str; 6] = ["blast-radius", "--depth", "2", "--file", "src/lib.rs", "count"];
+
+fn standard_iterator_report_fixture() -> Repo {
+    let root = "pub mod entry;
+pub struct Value;
+impl Iterator for Value {
+    type Item = u8;
+    fn next(&mut self) -> Option<u8> { None }
+    fn count(self) -> usize { 1 }
+}
+";
+    let repo = Repo::committed(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", root),
+        ("src/entry.rs", "use crate::Value;
+pub fn dot(v: &mut Value) -> usize { v.count() }
+pub fn qualified(v: Value) -> usize { Value::count(v) }
+pub fn relay(v: &mut Value) -> usize { dot(v) }
+"),
+    ]);
+    repo.write("src/lib.rs", &root.replace("{ 1 }", "{ 4 }"));
+    repo
+}
+
+#[test]
+fn standard_iterator_blast_radius_preserves_the_limited_dot_in_all_report_formats() {
+    let repo = standard_iterator_report_fixture();
+    let run = |format| repo.stdout(&[STANDARD_ITERATOR_ARGS.as_slice(), &[format, "--no-cache"]].concat());
+    let report = json_of(&run("--json"));
+    let [seed] = report["changes"].as_array().unwrap().as_slice() else { panic!("{report}") };
+    assert_limited_dot_report(seed, "count", 40, 46);
+
+    let jsonl = run("--jsonl");
+    let [line] = jsonl.lines().collect::<Vec<_>>()[..] else { panic!("{jsonl}") };
+    assert_eq!(&json_of(line)["change"], seed);
+
+    let plain = run("--plain");
+    let rows: Vec<_> = plain.lines().filter(|line| {
+        matches!(line.trim(), "resolved" | "name_only") || line.starts_with("      - ")
+    }).collect();
+    assert_eq!(rows, [
+        "    resolved",
+        "      - src/entry.rs#qualified 3:1 — Call Value::count 3:46",
+        "    name_only",
+        "      - src/entry.rs#dot 2:1 — Call v.count 2:40",
+    ], "{plain}");
+}
+
+#[test]
+fn standard_iterator_blast_radius_reuses_the_written_occurrence_across_cache_states() {
+    use tree_hugger::cache::{CacheLookup, SymbolCache};
+    use tree_hugger::{Capability, SourceFile, SymbolQuery};
+
+    let repo = standard_iterator_report_fixture();
+    let args = [STANDARD_ITERATOR_ARGS.as_slice(), &["--json"]].concat();
+    let uncached = repo.json(&[args.as_slice(), &["--no-cache"]].concat());
+    let [seed] = uncached["changes"].as_array().unwrap().as_slice() else { panic!("{uncached}") };
+    assert_limited_dot_report(seed, "count", 40, 46);
+
+    let db = crate::db_in(repo.temp.path());
+    assert!(!db.exists());
+    assert_eq!(repo.json(&args), uncached);
+    let dump = repo.json(&["cache", "dump", "src/entry.rs"]);
+    assert!(dump["sections"].as_array().unwrap().iter().any(|section| section["kind"] == "occurrences"), "{dump}");
+    {
+        let cache = SymbolCache::open(db);
+        let source = SourceFile::read(repo.dir.path().join("src/entry.rs")).unwrap();
+        let query = SymbolQuery::new().capabilities([
+            Capability::Declarations, Capability::Containment, Capability::Reexports, Capability::Occurrences,
+        ]);
+        assert_eq!(cache.query(source, &query).unwrap().lookup, CacheLookup::Hit);
+    }
+    assert_eq!(repo.json(&args), uncached);
+}

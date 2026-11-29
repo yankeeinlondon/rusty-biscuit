@@ -12,7 +12,8 @@ use tree_sitter::{Node, Parser, Tree};
 
 use super::super::resolver::ImplClause;
 use crate::analysis::name_identity;
-use crate::file::extract::attributes::{first_named_non_comment, rust_attribute_node, rust_outer_attribute_nodes};
+use crate::file::extract::attributes::{rust_attribute_node, rust_cfg_gate, rust_module_attribute, rust_outer_attribute_nodes};
+pub(super) use crate::file::extract::attributes::{RustModulePath as ModulePath, rust_is_conditional as is_conditional};
 use crate::file::extract::classify::text_span_for_node;
 use crate::file::extract::relations::terminal_name;
 use crate::file::extract::rust_impl::impl_header;
@@ -79,6 +80,7 @@ pub(super) enum MethodReceiver {
 pub(super) struct Member {
     pub name: String,
     pub name_start: u32,
+    pub end: u32,
     pub kind: MemberKind,
     /// A field's declared type, or a function's declared return type.
     pub type_text: Option<String>,
@@ -100,6 +102,7 @@ pub(super) struct Item {
     pub extern_name: Option<String>,
     pub derives: Vec<String>,
     pub parameters: super::generics::DeclaredParameters,
+    pub alias_type: Option<TypeOutline>,
     pub vis: Vis,
     pub cfg: bool,
     /// Fields, variants or trait items.
@@ -118,41 +121,6 @@ pub(super) struct ModDecl {
     /// The inline module's index in [`FileFacts::modules`]; `None` for
     /// `mod x;`.
     pub inline: Option<usize>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub(super) enum ModulePath {
-    #[default]
-    Conventional,
-    Literal(String),
-    /// A path attribute that can disappear, revealing the next attribute
-    /// or the conventional route.
-    Conditional { paths: Vec<String>, conventional: bool },
-    Limited,
-}
-
-impl ModulePath {
-    pub(super) fn followed_by(self, next: Self) -> Self {
-        match self {
-            Self::Conventional => next,
-            Self::Conditional { mut paths, conventional: true } => {
-                let conventional = match next {
-                    Self::Conventional => true,
-                    Self::Literal(path) => {
-                        paths.push(path);
-                        false
-                    }
-                    Self::Conditional { paths: next, conventional } => {
-                        paths.extend(next);
-                        conventional
-                    }
-                    Self::Limited => return Self::Limited,
-                };
-                Self::Conditional { paths, conventional }
-            }
-            selected => selected,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,16 +160,36 @@ pub(super) struct BlockItem {
 /// An `impl` block.
 #[derive(Debug, Clone)]
 pub(super) struct ImplFacts {
-    /// The self type's path without generic arguments; `None` for a type
-    /// that is not a path.
-    pub self_path: Option<Vec<String>>,
+    pub self_type: TypeOutline,
     pub generics: super::generics::WrittenImpl,
     /// The implemented trait's path without generic arguments.
     pub trait_path: Option<Vec<String>>,
     pub start: u32,
     pub end: u32,
     pub members: Vec<Member>,
-    pub cfg: bool,
+    /// Closest lexical activation gate surrounding the impl.
+    pub gate: Option<(u32, u32)>,
+    /// A block-local module can add a nonlocal impl through an unmodeled namespace.
+    pub unmodeled_scope: bool,
+}
+
+/// The outer self-type evidence required to rule out a named owner.
+#[derive(Debug, Clone)]
+pub(super) enum TypeOutline {
+    Path(Vec<String>),
+    Indirect,
+    Unknown,
+}
+
+impl TypeOutline {
+    fn read(ty: Option<Node<'_>>, source: &str) -> Self {
+        let Some(ty) = ty else { return Self::Unknown };
+        if matches!(ty.kind(), "reference_type" | "pointer_type") {
+            Self::Indirect
+        } else {
+            type_path(ty, source).map_or(Self::Unknown, Self::Path)
+        }
+    }
 }
 
 /// One module of a file: the root or an inline module.
@@ -220,6 +208,7 @@ pub(super) struct ModFacts {
     pub no_implicit_prelude: bool,
     /// A path inside a module controls the directory of its descendants.
     pub inner_path: ModulePath,
+    pub inner_cfg: bool,
 }
 
 /// The facts of one source.
@@ -314,8 +303,10 @@ fn module_items(list: Node<'_>, at: usize, source: &str, facts: &mut FileFacts) 
                 } else {
                     super::generics::DeclaredParameters::default()
                 };
+                let alias_type = (kind == ItemKind::TypeAlias)
+                    .then(|| TypeOutline::read(node.child_by_field_name("type"), source));
                 facts.modules[at].items.push(Item {
-                    name, name_start, ns, kind, extern_name: None, derives, parameters, vis: vis.clone(), cfg, members,
+                    name, name_start, ns, kind, extern_name: None, derives, parameters, alias_type, vis: vis.clone(), cfg, members,
                 });
             }
         };
@@ -324,9 +315,11 @@ fn module_items(list: Node<'_>, at: usize, source: &str, facts: &mut FileFacts) 
                 let has = |name| crate::file::extract::attributes::rust_attribute_matches(node, source, |attribute| name == attribute);
                 facts.modules[at].no_implicit_prelude |= has("no_implicit_prelude");
                 facts.no_std |= at == 0 && has("no_std");
-                let path = &mut facts.modules[at].inner_path;
                 if let Some(attribute) = rust_attribute_node(node) {
-                    *path = std::mem::take(path).followed_by(module_attribute(attribute, source).0);
+                    let (path, cfg) = rust_module_attribute(attribute, source);
+                    let module = &mut facts.modules[at];
+                    module.inner_path = std::mem::take(&mut module.inner_path).followed_by(path);
+                    module.inner_cfg |= cfg;
                 }
             }
             "function_item" | "function_signature_item" => push(facts, ItemKind::Fn, VALUE, Vec::new()),
@@ -360,6 +353,7 @@ fn module_items(list: Node<'_>, at: usize, source: &str, facts: &mut FileFacts) 
                         extern_name: Some(name_key(crate_name).into_owned()),
                         derives: Vec::new(),
                         parameters: super::generics::DeclaredParameters::default(),
+                        alias_type: None,
                         vis,
                         cfg,
                         members: Vec::new(),
@@ -373,7 +367,7 @@ fn module_items(list: Node<'_>, at: usize, source: &str, facts: &mut FileFacts) 
                 // The first active path takes precedence over any later paths.
                 let attributes: Vec<_> = rust_outer_attribute_nodes(node).collect();
                 for attribute in attributes.into_iter().rev() {
-                    let (attribute_path, conditional_item) = module_attribute(attribute, source);
+                    let (attribute_path, conditional_item) = rust_module_attribute(attribute, source);
                     path = path.followed_by(attribute_path);
                     cfg |= conditional_item;
                 }
@@ -411,13 +405,14 @@ fn module_items(list: Node<'_>, at: usize, source: &str, facts: &mut FileFacts) 
 fn impl_facts(node: Node<'_>, source: &str, cfg: bool) -> ImplFacts {
     let segments = |field: &str| node.child_by_field_name(field).and_then(|path| type_path(path, source));
     ImplFacts {
-        self_path: segments("type"),
+        self_type: TypeOutline::read(node.child_by_field_name("type"), source),
         generics: super::generics::WrittenImpl::read(node, source),
         trait_path: segments("trait"),
         start: node.start_byte() as u32,
         end: node.end_byte() as u32,
         members: node.child_by_field_name("body").map(|body| assoc_members(body, source)).unwrap_or_default(),
-        cfg,
+        gate: cfg.then_some((node.start_byte() as u32, node.end_byte() as u32)),
+        unmodeled_scope: false,
     }
 }
 
@@ -434,6 +429,7 @@ fn fields(body: Node<'_>, source: &str) -> Vec<Member> {
             Some(Member {
                 name: name_key(text(name, source)).into_owned(),
                 name_start: name.start_byte() as u32,
+                end: field.end_byte() as u32,
                 kind: MemberKind::Field,
                 type_text: field.child_by_field_name("type").map(|ty| text(ty, source).to_string()),
                 receiver: None,
@@ -459,6 +455,7 @@ fn variants(body: Node<'_>, source: &str) -> Vec<Member> {
             Some(Member {
                 name: name_key(text(name, source)).into_owned(),
                 name_start: name.start_byte() as u32,
+                end: variant.end_byte() as u32,
                 kind: MemberKind::Variant,
                 type_text: None,
                 receiver: None,
@@ -482,6 +479,7 @@ fn assoc_members(body: Node<'_>, source: &str) -> Vec<Member> {
             Some(Member {
                 name: name_key(text(name, source)).into_owned(),
                 name_start: name.start_byte() as u32,
+                end: item.end_byte() as u32,
                 kind: MemberKind::Assoc,
                 type_text: item.child_by_field_name("return_type").map(|ty| text(ty, source).to_string()),
                 receiver: self_parameter(item).map(|parameter| receiver_style(parameter, source)),
@@ -527,118 +525,26 @@ pub(super) fn receiver_style(parameter: Node<'_>, source: &str) -> MethodReceive
     }
 }
 
-/// Whether an attribute before `node` makes it conditional (`#[cfg]`,
-/// `#[cfg_attr]`).
-pub(super) fn is_conditional(node: Node<'_>, source: &str) -> bool {
-    crate::file::extract::attributes::rust_has_outer_attribute(node, source, |name| matches!(name, "cfg" | "cfg_attr"))
-}
-
-/// A module's path and whether this attribute can change the namespace
-/// itself. A conditional directory can leave the inline namespace definite.
-fn module_attribute(attribute: Node<'_>, source: &str) -> (ModulePath, bool) {
-    let name = first_named_non_comment(attribute).map(|name| name_key(text(name, source)));
-    match name.as_deref() {
-        Some("path") => {
-            let path = attribute.child_by_field_name("value").and_then(|value| module_path_literal(value, source));
-            (path.map_or(ModulePath::Limited, ModulePath::Literal), false)
-        }
-        Some("cfg") => (ModulePath::Conventional, true),
-        Some("cfg_attr") => attribute.child_by_field_name("arguments")
-            .map_or((ModulePath::Conventional, true), |arguments| conditional_module_attributes(arguments, source)),
-        _ => (ModulePath::Conventional, false),
+/// Impl items in blocks are visible where their self type is visible.
+/// Their lexical ancestors still control whether they are compiled.
+fn enclosing_impl(node: Node<'_>, source: &str, module: &ModFacts) -> Option<ImplFacts> {
+    let parent = node.parent()?;
+    let local_module = parent.kind() == "declaration_list"
+        && parent.parent().is_some_and(|owner| owner.kind() == "mod_item" && owner.start_byte() as u32 != module.span.0);
+    if parent.kind() != "block" && !local_module {
+        return None;
     }
-}
-
-fn conditional_module_attributes(arguments: Node<'_>, source: &str) -> (ModulePath, bool) {
-    let mut path = ModulePath::Conventional;
-    let mut cfg = false;
-    let mut cursor = arguments.walk();
-    let mut tokens = arguments.children(&mut cursor)
-        .skip_while(|token| token.kind() != ",")
-        .skip(1)
-        .filter(|token| !matches!(token.kind(), "line_comment" | "block_comment"))
-        .peekable();
-    while let Some(name) = tokens.next() {
-        match name_key(text(name, source)).as_ref() {
-            "path" => {
-                let literal = tokens.next_if(|token| token.kind() == "=")
-                    .and_then(|_| tokens.next_if(|token| token.kind() != ","))
-                    .and_then(|value| module_path_literal(value, source));
-                let nested = literal.map_or(ModulePath::Limited, |path| ModulePath::Conditional {
-                    paths: vec![path],
-                    conventional: true,
-                });
-                path = path.followed_by(nested);
-            }
-            "cfg_attr" => {
-                if let Some(arguments) = tokens.next_if(|token| token.kind() == "token_tree") {
-                    let (nested_path, nested_cfg) = conditional_module_attributes(arguments, source);
-                    path = path.followed_by(nested_path);
-                    cfg |= nested_cfg;
-                } else {
-                    cfg = true;
-                }
-            }
-            "allow" | "deny" | "expect" | "forbid" | "warn" | "doc" | "deprecated" | ")" => {}
-            _ => cfg = true,
+    let mut implementation = impl_facts(node, source, is_conditional(node, source));
+    for ancestor in std::iter::successors(Some(parent), Node::parent)
+        .take_while(|ancestor| ancestor.kind() != "source_file"
+            && !(ancestor.kind() == "mod_item" && ancestor.start_byte() as u32 == module.span.0))
+    {
+        if implementation.gate.is_none() && rust_cfg_gate(ancestor, source) {
+            implementation.gate = Some((ancestor.start_byte() as u32, ancestor.end_byte() as u32));
         }
-        if tokens.by_ref().find(|token| token.kind() == ",").is_none() {
-            break;
-        }
+        implementation.unmodeled_scope |= ancestor.kind() == "mod_item";
     }
-    (path, cfg)
-}
-
-fn module_path_literal(value: Node<'_>, source: &str) -> Option<String> {
-    let written = text(value, source);
-    let contents = match value.kind() {
-        "raw_string_literal" => {
-            let (hashes, contents) = written.strip_prefix('r')?.split_once('"')?;
-            return Some(contents.strip_suffix(hashes)?.strip_suffix('"')?.replace("\r\n", "\n"));
-        }
-        "string_literal" => written.strip_prefix('"')?.strip_suffix('"')?.replace("\r\n", "\n"),
-        _ => return None,
-    };
-    if !contents.contains('\\') {
-        return Some(contents);
-    }
-    let mut path = String::with_capacity(contents.len());
-    let mut chars = contents.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            path.push(c);
-            continue;
-        }
-        path.push(match chars.next()? {
-            c @ ('\\' | '"' | '\'') => c,
-            'n' => '\n',
-            'r' => '\r',
-            't' => '\t',
-            '0' => '\0',
-            'x' => {
-                let value = 16 * chars.next()?.to_digit(16)? + chars.next()?.to_digit(16)?;
-                char::from_u32(value).filter(char::is_ascii)?
-            }
-            'u' if chars.next()? == '{' => {
-                let mut digits = String::new();
-                loop {
-                    match chars.next()? {
-                        '}' => break,
-                        '_' if !digits.is_empty() => {}
-                        hex if hex.is_ascii_hexdigit() && digits.len() < 6 => digits.push(hex),
-                        _ => return None,
-                    }
-                }
-                char::from_u32(u32::from_str_radix(&digits, 16).ok()?)?
-            }
-            '\n' => {
-                while chars.next_if(|c| matches!(c, ' ' | '\t' | '\r' | '\n')).is_some() {}
-                continue;
-            }
-            _ => return None,
-        });
-    }
-    Some(path)
+    Some(implementation)
 }
 
 pub(super) fn visibility(node: Node<'_>, source: &str) -> Vis {
@@ -789,10 +695,15 @@ fn body_facts(
                 _ => {}
             }
         }
-        if node.kind() == "impl_item"
-            && let Some(clause) = impl_clause(node, source)
-        {
-            facts.impl_clauses.push(clause);
+        if node.kind() == "impl_item" {
+            if let Some(clause) = impl_clause(node, source) {
+                facts.impl_clauses.push(clause);
+            }
+            let at = facts.module_at(node.start_byte() as u32);
+            let module = &mut facts.modules[at];
+            if let Some(implementation) = enclosing_impl(node, source, module) {
+                module.impls.push(implementation);
+            }
         }
         if node.kind() == "block" {
             let block = (node.start_byte() as u32, node.end_byte() as u32);
@@ -800,7 +711,6 @@ fn body_facts(
             let mut cursor = node.walk();
             for child in node.named_children(&mut cursor) {
                 match child.kind() {
-                    "impl_item" => facts.modules[module].impls.push(impl_facts(child, source, is_conditional(child, source))),
                     "use_declaration" => {
                         let mut entries = Vec::new();
                         use_tree(child.child_by_field_name("argument"), &[], source, &mut entries);

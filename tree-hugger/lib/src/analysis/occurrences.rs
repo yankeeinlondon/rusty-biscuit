@@ -20,7 +20,7 @@ use super::declaration_names::{declaration_names, declared_name_tokens, scala_im
 use super::field_uses::{FieldSite, field_site};
 use super::syntax_markers::{SyntaxMarkers, syntax_markers};
 use super::symbol_ref;
-use crate::file::extract::attributes::rust_has_outer_attribute;
+use crate::file::extract::attributes::{rust_cfg_gate, rust_has_outer_attribute};
 use crate::file::parents::IndexedParent as _;
 use crate::file::extract::{is_definition_like_reference, next_named_syntax_sibling, text_span_for_node};
 use crate::file::tree_file::{ExtractedSymbol, ReferenceCapture};
@@ -896,7 +896,8 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
     /// impl with arguments, omitted defaults, or bounds needs package
     /// applicability evidence. `Self` supplies it inside that very impl. Calling a
     /// value member or candidate (`Self::C()` with `const C: fn()`) is
-    /// indirect either way.
+    /// indirect either way. Outside a member's activation gate, another
+    /// impl can supply the same name through a package route.
     fn resolve_rust_path(&self, path: Node<'tree>, name: &str, scopes: &ScopeTree<'tree>) -> Resolution {
         let self_impl = (path.kind() == "identifier" && self.text(path) == "Self")
             .then(|| ancestors(path).find(|ancestor| ancestor.kind() == "impl_item")).flatten();
@@ -913,7 +914,15 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
                 })
             })
             .unwrap_or_default();
+        let outside_gate = members.iter().any(|&idx| {
+            let definition = &self.syntax.definitions[idx];
+            definition.container_impl.is_some() && std::iter::once(definition.declaration)
+                .chain(ancestors(definition.declaration))
+                .take_while(|scope| !scope.byte_range().contains(&path.start_byte()))
+                .any(|scope| rust_cfg_gate(scope, self.syntax.source))
+        });
         if let [idx] = members[..]
+            && !outside_gate
             && self.syntax.definitions[idx].container_impl.is_none_or(|impl_item| {
                 if self_impl == Some(impl_item) {
                     return true;
@@ -941,7 +950,16 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
                 import: None,
             };
         }
-        let candidates = if members.is_empty() {
+        let candidates = if let Some(owner) = owner && outside_gate {
+            self.records_named(name, |idx| {
+                let definition = &self.syntax.definitions[idx];
+                definition.scope == SymbolScope::Member && (members.contains(&idx)
+                    || match definition.container_impl {
+                        Some(impl_item) => self.rust_impl_type(impl_item, scopes).is_none_or(|found| found == owner),
+                        None => ancestors(definition.declaration).any(|scope| scope.kind() == "trait_item"),
+                    })
+            })
+        } else if members.is_empty() {
             self.records_named(name, |idx| self.syntax.definitions[idx].scope != SymbolScope::Local)
         } else {
             members

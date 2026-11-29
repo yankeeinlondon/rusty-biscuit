@@ -64,6 +64,10 @@ struct DeclaredParameter {
 }
 
 impl DeclaredParameters {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub(super) fn read(node: Node<'_>, source: &str) -> Self {
         Self(parameters(node, source).0.into_iter().filter(|param| !param.lifetime).map(|param| {
             DeclaredParameter {

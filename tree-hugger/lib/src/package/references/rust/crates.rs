@@ -29,6 +29,9 @@ pub(super) enum Child {
 pub(super) struct ModNode {
     pub krate: usize,
     pub parent: Option<usize>,
+    /// Closest activation gate on this placement. Callers inside that
+    /// subtree share every gate needed for it to exist.
+    pub gated_by: Option<usize>,
     /// Whether this scope inherits implicit preludes.
     pub implicit_prelude: bool,
     /// The input holding the module.
@@ -367,8 +370,9 @@ pub(super) fn build(
         let krate = graph.crates.len();
         let dir = ModuleDirectory::Definite(paths[file].parent().map(Path::to_path_buf).unwrap_or_default());
         let implicit_prelude = !facts[file].modules[0].no_implicit_prelude;
+        let gated_by = facts[file].modules[0].inner_cfg.then_some(graph.mods.len());
         let root = push(&mut graph, ModNode {
-            krate, parent: None, implicit_prelude, file, local: 0, possible: false, decl: None, children: BTreeMap::new(), dir,
+            krate, parent: None, gated_by, implicit_prelude, file, local: 0, possible: false, decl: None, children: BTreeMap::new(), dir,
         });
         graph.crates.push(CrateRoot { root, edition, sees_lib: kind == RootKind::Target });
         if kind == RootKind::Library {
@@ -438,9 +442,12 @@ pub(super) fn build(
                             }
                             ModulePath::Limited => ModuleDirectory::Possible(Vec::new()),
                         };
+                        let gated_by = (decl.cfg || facts[node.file].modules[local].inner_cfg)
+                            .then_some(graph.mods.len()).or(node.gated_by);
                         let child = push(&mut graph, ModNode {
                             krate,
                             parent: Some(module),
+                            gated_by,
                             implicit_prelude: node.implicit_prelude && !decl.no_implicit_prelude
                                 && !facts[node.file].modules[local].no_implicit_prelude,
                             file: node.file,
@@ -492,9 +499,12 @@ pub(super) fn build(
                                 }
                                 let path = paths[file];
                                 let dir = external_directory(path, path_loaded, &facts[file].modules[0].inner_path);
+                                let gated_by = (decl.cfg || facts[file].modules[0].inner_cfg)
+                                    .then_some(graph.mods.len()).or(node.gated_by);
                                 let mounted = push(&mut graph, ModNode {
                                     krate,
                                     parent: Some(module),
+                                    gated_by,
                                     implicit_prelude: node.implicit_prelude && !decl.no_implicit_prelude
                                         && !facts[file].modules[0].no_implicit_prelude,
                                     file,
@@ -513,7 +523,8 @@ pub(super) fn build(
                         }
                     }
                 };
-                graph.mods[module].children.entry(decl.name.clone()).or_default().push((child, decl.cfg, decl.vis.clone()));
+                let cfg = decl.cfg || matches!(child, Child::Mod(at) if graph.mods[at].gated_by == Some(at));
+                graph.mods[module].children.entry(decl.name.clone()).or_default().push((child, cfg, decl.vis.clone()));
             }
         }
     }

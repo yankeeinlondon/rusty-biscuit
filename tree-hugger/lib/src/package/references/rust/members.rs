@@ -9,7 +9,7 @@ use tree_sitter::Node;
 use super::facts::{self, ItemKind, MethodReceiver, TYPE, VALUE, text};
 use super::generics::{Argument, arguments_node, split_arguments};
 use super::lookup::{Cx, SiteScope, blanket_conversion_trait, standard_trait_method};
-use super::{Cand, Res, RustResolver, SiteSyntax, StandardPointer};
+use super::{Cand, MemberLookup, Res, RustResolver, SelectedMember, SiteSyntax, StandardPointer, StandardReceiver};
 use crate::analysis::field_uses::rust_field_site;
 use crate::analysis::rust_macro;
 use crate::analysis::scope::{Boundary, rust as lexical};
@@ -74,15 +74,33 @@ impl Receiver {
 
     /// The receiver's candidate order before any custom dereference.
     fn nominal_rank(&self, style: &MethodReceiver) -> Option<usize> {
-        let depth = self.layers.len();
+        Self::rank(&self.layers, style)
+    }
+
+    fn rank(outer: &[Layer], style: &MethodReceiver) -> Option<usize> {
+        let depth = outer.len();
         match style {
             MethodReceiver::Value => Some(3 * depth),
-            MethodReceiver::Shared if self.layers.first() == Some(&Layer::Shared) => Some(3 * (depth - 1)),
+            MethodReceiver::Shared if outer.first() == Some(&Layer::Shared) => Some(3 * (depth - 1)),
             MethodReceiver::Shared => Some(3 * depth + 1),
-            MethodReceiver::Mutable if self.layers.first() == Some(&Layer::Mutable) => Some(3 * (depth - 1)),
+            MethodReceiver::Mutable if outer.first() == Some(&Layer::Mutable) => Some(3 * (depth - 1)),
             MethodReceiver::Mutable => Some(3 * depth + 2),
             MethodReceiver::Explicit(_) => None,
         }
+    }
+
+    fn standard_wrapper_precedes(&self, trait_name: &str, style: &MethodReceiver, earlier: impl Fn(usize) -> bool) -> bool {
+        // Each library impl requires the immediate inner type to implement
+        // the trait. Dereferencing a non-implementing layer can still reach
+        // any implementing layer already encountered.
+        self.layers.iter().take_while(|&&layer| match trait_name {
+            "Iterator" | "DoubleEndedIterator" | "ExactSizeIterator" => {
+                matches!(layer, Layer::Mutable | Layer::Standard(StandardPointer::Box))
+            }
+            "Ord" => matches!(layer, Layer::Shared | Layer::Mutable
+                | Layer::Standard(StandardPointer::Box | StandardPointer::Rc | StandardPointer::Arc)),
+            _ => false,
+        }).enumerate().any(|(index, _)| Self::rank(&self.layers[index + 1..], style).is_some_and(&earlier))
     }
 
     fn direct(&self) -> Result<&Res, ResolutionLimit> {
@@ -407,7 +425,7 @@ impl RustResolver {
             },
             Form::SelfMember { call } => match self.self_receiver(cx, module, node, source) {
                 Ok(receiver) if *call => self.method_lookup(cx, module, node.start_byte() as u32, &receiver, name),
-                Ok(receiver) => self.receiver_field(&receiver, name),
+                Ok(receiver) => self.receiver_field(module, &receiver, name),
                 Err(limit) => Lookup::Limited(limit),
             },
         }
@@ -563,6 +581,9 @@ impl RustResolver {
                 let item = self.item(file, local, index);
                 let mut candidates = item.members.iter().filter(|member| member.kind == facts::MemberKind::Field && member.name == field);
                 let first = candidates.next().ok_or(ResolutionLimit::UnwrittenReceiverType)?;
+                if first.cfg && candidates.clone().all(|member| member.cfg) && self.receiver_derefs(module, &base) {
+                    return Err(ResolutionLimit::ConditionalDeclaration);
+                }
                 // The field's own imports belong to the declaration's side.
                 let mut cx = Cx::new(None, Some(&self.memo));
                 cx.site = Some(&self.facts[file]);
@@ -748,9 +769,8 @@ impl RustResolver {
         }
     }
 
-    /// Only a definite inherent match on the first candidate can bypass checking
-    /// for competing traits. The miss consults the same sources of method
-    /// evidence before allowing a historical lookup to prove a dangling use.
+    /// Method lookup checks fallback candidates when a direct member can
+    /// disappear. An authored dereference can supply a member of another type.
     fn method_lookup(&self, cx: &Cx<'_>, module: usize, byte: u32, receiver: &Receiver, name: &str) -> Lookup {
         if let Err(limit) = receiver.field_owner() {
             return Lookup::Limited(limit);
@@ -778,8 +798,20 @@ impl RustResolver {
             Ok(candidate) => candidate,
             Err(limit) => return Lookup::Limited(limit),
         };
+        let mut unplaced_methods = self.unplaced_members.get(name).into_iter().flatten()
+            .filter_map(|member| member.receiver.as_ref());
+        if candidate.is_none() && unplaced_methods.clone().next().is_some() {
+            return Lookup::Limited(ResolutionLimit::MultipleMemberCandidates);
+        }
         let conditional = candidate.is_some_and(|candidate| candidate.cfg);
-        let (rank, inherent, tr) = if let Some(candidate) = candidate {
+        if (conditional || candidate.is_none()) && self.receiver_derefs(module, receiver) {
+            return Lookup::Limited(if conditional {
+                ResolutionLimit::ConditionalDeclaration
+            } else {
+                ResolutionLimit::UnsupportedForm
+            });
+        }
+        let (rank, inherent, selected, selected_style) = if let Some(candidate) = candidate {
             let Res::Assoc { file, module: declared, name_start, receiver: Some(style), inherent, tr, .. } = &candidate.res else {
                 return Lookup::Limited(ResolutionLimit::UnsupportedForm);
             };
@@ -794,27 +826,34 @@ impl RustResolver {
             if rank == 0 && *inherent && !conditional {
                 return self.conclude(candidates);
             }
-            (rank, *inherent, tr.as_deref())
+            // A gated impl does not rule out another impl of this trait.
+            let selected = tr.as_deref().filter(|_| !conditional)
+                .map(|tr| SelectedMember { tr, declaration: (*file, *name_start) });
+            (rank, *inherent, selected, Some(style))
         } else {
-            if receiver.owner != Res::Unbound && self.derefs(&receiver.owner, &receiver.arguments) {
-                return Lookup::Limited(ResolutionLimit::UnsupportedForm);
-            }
-            (usize::MAX, false, None)
+            (usize::MAX, false, None, None)
         };
+        let earlier_rank = |candidate| conditional || candidate < rank || (!inherent && candidate == rank);
         let earlier = |style: &MethodReceiver| {
-            conditional || receiver.nominal_rank(style)
-                .is_none_or(|candidate| candidate < rank || (!inherent && candidate == rank))
+            receiver.nominal_rank(style).is_none_or(earlier_rank)
         };
         let limited = |reason| Lookup::Limited(if conditional { ResolutionLimit::ConditionalDeclaration } else { reason });
-        let package_trait = self.inherited_member(cx, (module, Some(byte)), receiver.instantiated(), name, tr, |style, unplaced| {
+        // A different self type can implement the selected trait on an
+        // earlier layer. At the first rank, the same receiver signature
+        // instead requires the selected self type.
+        let lookup = MemberLookup::Dot { selected, earlier_layer: rank > 0 && !receiver.layers.is_empty() };
+        let package_trait = self.inherited_member(cx, (module, Some(byte)), receiver.instantiated(), name, lookup, |style, unplaced| {
             style.is_some_and(|style| (unplaced && !receiver.layers.is_empty()) || earlier(style))
         });
-        let unplaced = self.unplaced_members.get(name).is_some_and(|methods| {
-            !receiver.layers.is_empty() || methods.iter().any(earlier)
-        });
+        let unplaced = unplaced_methods.any(|style| !receiver.layers.is_empty() || earlier(style));
         let conversion = blanket_conversion_trait(name).filter(|tr| standard_trait_method(tr, name).flatten().is_some());
+        let standard_receiver = |candidate: StandardReceiver<'_>| match candidate {
+            StandardReceiver::Nominal(style) => earlier(style),
+            StandardReceiver::Wrapped { trait_name, style } => style.or(selected_style)
+                .is_some_and(|style| receiver.standard_wrapper_precedes(trait_name, style, earlier_rank)),
+        };
         if package_trait
-            || self.standard_trait_may_supply_method(cx, (module, Some(byte)), receiver.instantiated(), name, tr, earlier)
+            || self.standard_trait_may_supply_method(cx, (module, Some(byte)), receiver.instantiated(), name, lookup, standard_receiver)
             || unplaced
             || conversion.is_some_and(|tr| self.implicit_prelude_supplies_trait(module, tr))
             || receiver.layers.iter().any(|layer| built_in_method(*layer, name))
@@ -845,31 +884,38 @@ impl RustResolver {
         expected.as_ref() == Ok(receiver)
     }
 
-    fn receiver_field(&self, receiver: &Receiver, name: &str) -> Lookup {
-        match receiver.field_owner() {
-            Ok(owner) => self.field_lookup(owner, &receiver.arguments, name),
-            Err(limit) => Lookup::Limited(limit),
-        }
+    fn receiver_derefs(&self, module: usize, receiver: &Receiver) -> bool {
+        receiver.owner != Res::Unbound && self.derefs(module, &receiver.owner, &receiver.arguments)
     }
 
-    /// The field `name` of the type `owner`.
-    fn field_lookup(&self, owner: &Res, arguments: &[Argument], name: &str) -> Lookup {
+    fn receiver_field(&self, module: usize, receiver: &Receiver, name: &str) -> Lookup {
+        let owner = match receiver.field_owner() {
+            Ok(owner) => owner,
+            Err(limit) => return Lookup::Limited(limit),
+        };
+        let fields = self.field_candidates(owner, name);
+        if fields.first().is_none_or(|field| field.cfg) && self.receiver_derefs(module, receiver) {
+            return Lookup::Limited(if fields.is_empty() {
+                ResolutionLimit::UnsupportedForm
+            } else {
+                ResolutionLimit::ConditionalDeclaration
+            });
+        }
+        self.conclude(fields)
+    }
+
+    /// Fields declared by the written owner. Only value receivers admit implicit dereferencing.
+    fn field_candidates(&self, owner: &Res, name: &str) -> Vec<Cand> {
         match owner {
-            Res::Unbound => Lookup::Missing,
-            Res::Extern | Res::StandardPointer(_) | Res::StandardTrait(_) | Res::StandardVariant => Lookup::Limited(ResolutionLimit::OutsideScope),
+            Res::Unbound => Vec::new(),
+            Res::Extern | Res::StandardPointer(_) | Res::StandardTrait(_) | Res::StandardVariant => vec![Cand::limit(ResolutionLimit::OutsideScope)],
             Res::Item { file, local, index, .. }
                 if !matches!(self.item(*file, *local, *index).kind, ItemKind::Struct | ItemKind::Union) =>
             {
-                Lookup::Limited(ResolutionLimit::UnsupportedForm)
+                vec![Cand::limit(ResolutionLimit::UnsupportedForm)]
             }
-            _ => {
-                let fields: Vec<Cand> =
-                    self.type_fields(owner, name).into_iter().filter(|cand| matches!(cand.res, Res::Field { .. } | Res::Limit(_))).collect();
-                if fields.is_empty() && self.derefs(owner, arguments) {
-                    return Lookup::Limited(ResolutionLimit::UnsupportedForm);
-                }
-                self.conclude(fields)
-            }
+            _ => self.type_fields(owner, name).into_iter()
+                .filter(|cand| matches!(cand.res, Res::Field { .. } | Res::Limit(_))).collect(),
         }
     }
 
@@ -883,7 +929,7 @@ impl RustResolver {
         self.across(file, &syntax.facts, holder.start_byte() as u32, |module| {
             match field.access {
                 FieldAccess::Read | FieldAccess::Write => match self.receiver_type(&cx, module, field.receiver, source) {
-                    Ok(receiver) => self.receiver_field(&receiver, name),
+                    Ok(receiver) => self.receiver_field(module, &receiver, name),
                     Err(limit) => Lookup::Limited(limit),
                 },
                 FieldAccess::Initializer | FieldAccess::Pattern => {
@@ -891,7 +937,7 @@ impl RustResolver {
                     let receiver = self.type_of_text(&cx, module, TypeText::Expression(text(field.receiver, source)), Some(holder.start_byte() as u32), &self_type);
                     match receiver {
                         Ok(receiver) => match receiver.direct() {
-                            Ok(owner) => self.field_lookup(owner, &receiver.arguments, name),
+                            Ok(owner) => self.conclude(self.field_candidates(owner, name)),
                             Err(limit) => Lookup::Limited(limit),
                         },
                         Err(limit) => Lookup::Limited(limit),
