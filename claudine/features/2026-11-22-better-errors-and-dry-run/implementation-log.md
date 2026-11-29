@@ -1202,7 +1202,8 @@ decisions-for-review:
       Phase 4: `dm.compose.empty_body` is emitted by Claudine's preview (with the cause from
       `ComposeReport.excluded_blocks`) and by the canonical preparer's `ComposedBodyEmpty { cause }`; `md compose` does
       not yet emit it, which is Phase 6 "Combine Document Checks". Only top-level excluded blocks are recorded
-      (children's are not merged) and the cause claims nothing it did not observe. `composition.no_executable`
+      (children's are not merged). At Phase 4, the classifier treated any recorded exclusion as the cause of the whole
+      empty result, even when another block ran and produced no text. See the review 22 and 23 corrections. `composition.no_executable`
       suppresses the empty-body finding structurally: the no-executable error path returns before any preview. Redo in
       Phase 6 if `md` needs the finding.
     - |-
@@ -2175,9 +2176,10 @@ input discovery could also give that priority to a target named only inside a re
 `check_step`, `load_prompt`, and the root-only `check_schema_keys` are gone from `mod.rs`). It calls
 `check_sequence_tree` and registers one subject per `CheckedTask` in authored order, with a `group`/`sequence` host
 frame per enclosing task in its trail and a label that names the enclosing tasks (`first → inner`), so each
-occurrence of a file referenced twice reads apart. Finding codes and messages are unchanged (the fleet snapshots
-pass unchanged). A reference finding is located at the reference only when the task's own file wrote it (a missing
-prompt inside a `task:` file is not located at the referencing site).
+occurrence of a file referenced twice reads apart. Finding codes and messages were unchanged at the rehost (the
+fleet snapshots passed unchanged). A reference finding uses the proven location of the value that supplied the
+reference, including a field inside a `kind: task` file. Its trail retains the task occurrence that reached that
+field. See the review 21 correction.
 
 - The schema-key pass uses the observed files in `SequenceCheck::files`, including successfully resolved
   whole-document root list references. It judges registered YAML kinds, Markdown sequence documents, and formal
@@ -2190,9 +2192,10 @@ prompt inside a `task:` file is not located at the referencing site).
   one `composition.missing_properties` row under its task, graded once the whole cohort is known
   (`missing_input_severity`: warning only when the run could prompt and every missing shape is promptable). A task
   with a missing input now previews its available content and marks reads of the missing value.
-- The report describes a command-backed list (root `$( … )`), a value known only at launch, and a blocked direct
-  prompt check as unchecked. Direct `shell:` and `side_effect:` steps also have a skipped-work row. Some equivalent
-  routes through a `task:` file or an unreadable container still omit that status. See the review 20 correction.
+- The report describes a command-backed list (root `$( … )`) and a value known only at launch as unchecked.
+  An unreadable prompt has linked provider and input rows, including through a `task:` file. An unreadable
+  container has a linked task-list row. Direct and referenced `shell:` and `side_effect:` tasks have a
+  skipped-work row. See the review 21 correction.
 
 ### Measure Coverage
 
@@ -2330,8 +2333,9 @@ kind (c) failures.
 - `EmptyBodyCause::ExcludedBlocks { blocks }` with `ExcludedBlock { line, condition }`, recorded
   from page-block evaluation into `ComposeReport.excluded_blocks` (top-level, proven false only);
   `EmptyBodyCause::classify_composed`. Claudine's `ComposedBodyEmpty` carries `cause` from both
-  `prepare.rs` sites; `render/provider.rs` explains it from the cause, and the guessed "every block
-  was stripped" text is gone.
+  `prepare.rs` sites. `render/provider.rs` explains the selected cause. At Phase 4 the selected cause could still
+  overstate the evidence when some content was excluded and other content rendered empty. The review 22 repair
+  requires evidence that the excluded blocks account for the whole body and checks for other section contributions.
 - Tests: `claudine/lib/src/composition/error/tests.rs`
   (`composed_body_empty_names_each_excluded_block_and_claims_nothing_else`),
   `prepare/tests.rs` (whitespace and excluded-block causes), and the CLI
@@ -3198,8 +3202,41 @@ Markdown roles and their YAML equivalents. [Review 18 verification](./review-18.
   current CLI defers the effectful call. I reran the Level 1 source-effect cases for the root expression, the
   selected row's name template, and formal step templates. Each asserts that its fake shell was never started.
   [Source-effect cases](claudine/cli/tests/l1/dry_run_source_effects.rs)
-- The Rehost Document Check description included unreadable prompts and skipped shell or side-effect tasks without
-  qualifying which routes describe them. With the same missing prompt written directly on the step, dry-run JSON
-  adds two linked unchecked rows. Moving it to a `kind: task` file keeps the located error and drops both rows.
-  Moving an otherwise valid shell or side-effect step to that file also drops its skipped-work row. The live
-  missing-prompt case still stops before any launch. [Review 20 reproduction](./review-20.md#r20-f1--sequence-reports-omit-work-that-could-not-run)
+- At the time of review 20, Rehost Document Check described unreadable prompts and skipped shell or side-effect
+  tasks without distinguishing their routes. A missing prompt written directly on the step added two linked
+  unchecked rows. Moving it to a `kind: task` file kept the located error and dropped both rows. Moving a shell
+  or side-effect step to that file also dropped its skipped-work row. The live missing-prompt case still stopped
+  before any launch. [Review 20 reproduction](./review-20.md#r20-f1--sequence-reports-omit-work-that-could-not-run)
+
+### 2026-11-29 review 21 correction
+
+Rehost Document Check still said that some task-file and unreadable-container routes omit skipped-work status.
+The current CLI reports that status. A dry run of a `task:` file that references a group with a missing prompt
+emitted linked provider and input rows at the failed child and previewed all three healthy occurrences.
+Changing the missing reference to the existing prompt cleared the error and both linked rows. The Level 1
+unreadable-container and referenced shell and side-effect cases check their own status rows and launch markers.
+The same section also tied the reference position to the task's own file. A selected JSON group whose leg uses a
+standalone task file now points to that file's `prompt` value at `work.yaml:2:9`. The JSON trail also keeps the
+outer selected row and its `task:` field. Editing the standalone prompt reference cleared the finding.
+[Review 21 verification](./review-21.md#previous-finding-verification)
+
+### 2026-11-29 review 22 correction
+
+The Phase 4 record said the empty-body cause made only claims established by composition. At review 22,
+an empty result with one false block and one true block containing an empty interpolation said every
+block was excluded. I ran the same content through Claudine's chained and inline commands, a live
+group inside a referenced sequence, and `md compose` on both its ordinary and reference-stop paths.
+Removing the false block returned the generic rendered-empty cause. Giving the true block visible
+text removed the empty-body finding even with the other block still excluded. The complete
+exclusion explanation remained correct when the false block was the entire body.
+[Review 22 reproduction](./review-22.md#r22-f1--empty-prompt-diagnostics-attribute-mixed-content-to-excluded-blocks)
+
+### 2026-11-29 review 23 correction
+
+The Phase 4 summary and review 22 correction described the mixed-content diagnosis in the present tense.
+In the current Linux binaries, the false block plus an enabled blank interpolation reports rendered empty
+in Claudine's chained composition, inline composition and a group leg, and in Darkmatter's ordinary,
+lifecycle and prospective reports. Keeping only the false block recovers the precise condition and its
+authored position. Giving the enabled block visible text clears the finding. Review 23 records a separate
+problem with the suggested edit when a section supplies the only authored prompt content.
+[Review 23 verification](./review-23.md#previous-finding-verification)

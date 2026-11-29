@@ -5,15 +5,19 @@ findings:
   - id: R20-F1
     priority: high
     description: Sequence reports omit work that could not run
+    result: fixed
   - id: R20-F2
     priority: high
     description: Dry run and live execution disagree on invalid inline prompt declarations
+    result: fixed
   - id: R20-F3
     priority: high
     description: Sequence reports present execution paths as authored paths
+    result: fixed
   - id: R20-F4
     priority: high
     description: Empty inline prompts suggest editing the document body
+    result: fixed
 human-review: false
 human-in-the-loop: null
 has-blocked-findings: false
@@ -22,10 +26,13 @@ reviewed-by: codex/gpt-6.2-sol
 recurrence: true
 created: "2026-11-29T07:26:01+00:00"
 spec: 2026-11-22-better-errors-and-dry-run/spec.md
-implemented: false
+implemented: true
 description: "A **feature** review of `2026-11-22-better-errors-and-dry-run/spec.md`"
 feature: 2026-11-22-better-errors-and-dry-run/review-20.md
 previous: 2026-11-22-better-errors-and-dry-run/review-19.md
+next: 2026-11-22-better-errors-and-dry-run/review-21.md
+implemented-by: codex/gpt-6.2-sol
+repaired-on: "2026-11-29T07:41:11+00:00"
 ---
 
 # Review 20 — Better errors and a diagnostic dry run
@@ -267,3 +274,16 @@ I dated two corrections. Effectful sequence source expressions and templates now
 | R20-F4.S6 | A referenced prompt’s compact live step failure includes the established cause and applicable edit. | fixed | Exact live failures for an authored referenced prompt and its overlay each described the winning input and how to correct it. |
 | R20-F4.S7 | Formal YAML with CRLF line endings retains the exact position of the inline prompt value. | fixed | The formal YAML CRLF control locates the inline prompt value at line 3, column 9. |
 | R20-F4.S8 | An inline expression that renders empty points to the expression without claiming a block was excluded. | fixed | The runtime expression control reports the prompt value, retains the rendered-empty cause and suggests checking the values the expression reads. |
+
+### Outcome
+
+**Complete** in 2 h 43 min 6 s. All finding and instance rows are closed.
+
+Parent findings: 4 total = 4 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed.
+The ledger contains 63 instance rows, with 57 fixed and 6 clean.
+
+- `just build` and `just lint` passed in `claudine/`.
+- `NEXTEST_TEST_THREADS=8 just test --status-level fail --final-status-level slow` passed all 15,472 selected L1 tests in 22 min 22 s, with 16 filtered out and zero tests at or above 5 s. The earlier attempts stopped at 9,016 and 12,539 tests. This run exercised the complete selection after the isolated repairs.
+- `BISCUIT_TEST_REQUIRED_BACKENDS=tmux BISCUIT_L2_THREADS=4 just test-l2` passed all seven selected detached tmux tests with backend proof for the CLI and catalog generator.
+- `just check-tier-coverage claudine` found zero stranded tests.
+- `just publish-skills` installed the updated `use-claudine` caller skill. `git diff --check` passed for the repaired code and docs.
