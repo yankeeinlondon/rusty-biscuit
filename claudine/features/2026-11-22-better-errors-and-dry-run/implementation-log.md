@@ -2180,9 +2180,9 @@ prompt inside a `task:` file is not located at the referencing site).
 
 - The schema-key pass uses the observed files in `SequenceCheck::files`, including successfully resolved
   whole-document root list references. It judges registered YAML kinds, Markdown sequence documents, and formal
-  JSON and JSON5 sources. Markdown frontmatter reached as a standalone task, group, or catalog still takes the
-  parser fallback for closed keys that have no matching Markdown schema. The passive value preparation below
-  checks typed values (item 2).
+  JSON and JSON5 sources. Markdown frontmatter reached as a standalone task, group, or catalog uses its shipped
+  role schema. A catalog reference publishes the findings for the selected group and its reached legs. The passive
+  value preparation below checks typed values (item 2).
 - Inputs: `prompt_inputs` prepares each prompt task's document values (`prepare_sequence_document_values`) under the
   setters and the task's `with:`; a value from a frontmatter `$( … )` or a `with:` `{{ … }}` leaves inputs not
   checked. Owner inputs (root, root reference, nested owners) come from the walk's inventory. Each missing value is
@@ -3175,9 +3175,18 @@ The root reference previewed the task and exited 0. A nested JSON or JSON5 copy 
 The Rehost Document Check entry still described the missing successful root observation and missing JSON-family
 key checks as current. The rebuilt Linux CLI now reports the same authored `wth:` warning for an inline sequence,
 a whole YAML or JSON5 list referenced by the root, and a formal JSON or JSON5 list reached by a nested task.
-These dry runs exit 2. The independent `-> rows` control selects a clean list and exits 0. Referenced Markdown
-task, group, and catalog documents still miss the shared closed-key verdict. A block-style Markdown task with
-`whem:` and `wth:` reports only the first key, while the equivalent YAML reports both in one schema finding.
-The corrected Markdown task runs successfully through a local fake provider. A referenced Markdown group with
-only `max_paralel: 2` exits 0 in dry run. Its YAML equivalent gives the shared unknown-key finding and exits 2.
+These dry runs exited 2. The independent `-> rows` control selected a clean list and exited 0. At review 17,
+referenced Markdown task, group, and catalog documents still missed the shared closed-key verdict. A block-style
+Markdown task with `whem:` and `wth:` reported only the first key, while the equivalent YAML reported both in one
+schema finding. The corrected Markdown task ran successfully through a local fake provider. A referenced Markdown
+group with only `max_paralel: 2` exited 0 in dry run. Its YAML equivalent gave the shared unknown-key finding and exited 2.
 [Review 17 reproduction](./review-17.md#r17-f1--referenced-markdown-task-and-group-documents-lose-shared-key-findings)
+
+### 2026-11-29 review 18 correction
+
+Rehost Document Check still said referenced Markdown tasks, groups, and catalogs used the parser fallback for
+closed-key diagnostics. The shipped CLI now reports both task typos in one schema finding and reports a Markdown
+group's capacity typo alongside the removed `execution:` key. A Markdown catalog check reports those findings for
+the selected group and its legs. The independent `claudine sequence root.md --goose --dry-run --json` probes verified
+the authored key positions and the unselected-entry control. The DMLS client tests passed for the same three
+Markdown roles and their YAML equivalents. [Review 18 verification](./review-18.md#previous-finding-verification)

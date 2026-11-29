@@ -5,9 +5,11 @@ findings:
   - id: R17-F1
     priority: high
     description: Referenced Markdown task and group documents lose shared key findings
+    result: fixed
   - id: R17-F2
     priority: high
     description: Key locations reparse the same sequence source for each warning
+    result: fixed
 human-review: false
 human-in-the-loop: null
 has-blocked-findings: false
@@ -16,10 +18,13 @@ reviewed-by: codex/gpt-6.2-sol
 recurrence: true
 created: "2026-11-29T01:04:20+00:00"
 spec: 2026-11-22-better-errors-and-dry-run/spec.md
-implemented: false
+implemented: true
 description: "A **feature** review of `2026-11-22-better-errors-and-dry-run/spec.md`"
 feature: 2026-11-22-better-errors-and-dry-run/review-17.md
 previous: 2026-11-22-better-errors-and-dry-run/review-16.md
+next: 2026-11-22-better-errors-and-dry-run/review-18.md
+implemented-by: codex/gpt-6.2-sol
+repaired-on: "2026-11-29T01:24:56+00:00"
 ---
 
 # Review 17 — Better errors and a diagnostic dry run
@@ -185,6 +190,10 @@ Updated the Rehost Document Check entry to describe the observed whole-reference
 | R17-F1.S1 | Recurrence coverage for shared declaration selection, authored placement, occurrence ownership, and parser deduplication. | fixed | The ownership unit tests, repeated occurrence cases, and live refusal fixtures assert that separate occurrences retain their verdicts and the shared aggregate suppresses only the corresponding parser row. |
 | R17-F1.S2 | Closed kinds with prompt or sequence fields select the role declaration without picking up the generic inline or sequence trigger. | fixed | `referenced_markdown_kinds_select_only_their_own_trigger` covers prompt and sequence task fields, group lifecycle, and catalog metadata. Ordinary prompt and agent controls retain their expected triggers. |
 | R17-F1.S3 | Schema layering cannot legalize a misspelled key on a closed Markdown role. Preserve YAML parity, applicable author declarations, and the open catalog root. | fixed | The selector requires a matching literal-kind trigger, a payload declaring that kind, and one registered kind definition. The CLI and editor agree on task and group declarations, preserve a legal task container declaration and the open catalog root, and pass the ordinary authored-redeclaration control. |
+| R17-F1.S4 | The shipped-schema corpus classifies each registered Markdown role trigger as a trigger in its parse and resolution sweeps. | fixed | Both sweeps failed alone before the inventory fix. One shared exception list now classifies all three role triggers and retains inline payload checks. All 28 scoped corpus tests passed. |
+| R17-F1.S5 | Embedded trigger shape fixtures mutate the intended condition after the closed-role exclusions are added. | fixed | The old pointer failed alone. The shared matrix now targets the intended `start` operand. All 72 scoped tests passed across YAML and JSON and both installed and embedded tests, including the unchanged inline-composition combinator. |
+| R17-F1.S6 | The disk-free registration fixture expects all shipped triggers and still proves their payloads apply without disk schemas. | fixed | The old three-trigger expectation failed alone. The shipped inventory drives both the disk-free expectation and removal of shipped triggers from the hostile-only fixture. All three focused tests passed, including exact role selection. |
+| R17-F1.S7 | The Simplified Schema embedded-source corpus resolves all six trigger payloads from supplied bytes, and the editor documentation lists each trigger and YAML kind. | fixed | The isolated corpus count first failed at three of six. The three added sources passed both match and payload resolution. The editor and repo skill inventories now list the shipped roles. |
 | R17-F2 | Location projection rebuilds source-wide position data for individual findings or consumers. | fixed | The report uses one source-scoped map for YAML and Markdown schema positions and one JSON-family key/value index per observed file. Fallback lookups share retained text and keep their own exact lexical YAML rules. |
 | R17-F2.1 | Selected YAML and Markdown frontmatter offsets share one authored position map, with a clean unrelated-key control. | fixed | Both `formal_and_selected_…_share_authored_positions` cases assert two exact findings with one preparation on the same source. The selected matrix keeps corrected and unrelated keys clean. |
 | R17-F2.2 | Whole and selected JSON and JSON5 reuse source-wide position preparation, including comment and trailing-comma positions. | fixed | Whole JSON and JSON5 and selected raw and offset controls preserve their verdicts. The repeated JSON5 fixture includes a comment, trailing commas, CRLF, and five exact rows. |
@@ -198,3 +207,31 @@ Updated the Rehost Document Check entry to describe the observed whole-reference
 | R17-F2.S3 | Single-key locators and batched positions agree with independently expected coordinates, including duplicate and escaped keys, Unicode, and CRLF. | fixed | The 38 Biscuit File locator checks include exact single and indexed coordinates, escapes, last duplicate keys, blank records, Unicode, CRLF, and missing or malformed pointers. |
 | R17-F2.S4 | Root and task diagnostic fallback locators reuse the observed source and preserve authored key, value, and file-only placement. | fixed | Exact lexical YAML lookups reuse one source map and retain block key, value, and absence decisions. JSON fallback findings still name the value. Claudine’s discovery and direct-YAML one-open controls passed. |
 | R17-F2.S5 | JSONL positions follow the sequence graph’s admitted records, including its whitespace handling and physical lines. Biscuit File retains its own strict reader contract. | fixed | The preserved pre-repair CLI gave a file-only finding for an accepted NDJSON record surrounded by NBSP. The repaired CLI reports 3:3. The Biscuit File JSON Lines reader keeps its own whitespace contract. |
+
+### Outcome
+
+**Complete** in 1h 41m 57s.
+
+Parent findings: `total = 2 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed`.
+All 27 instance rows are closed. No open IDs remain.
+
+| Area | Final Level 1 command and result | Lint |
+| --- | --- | --- |
+| Biscuit File | `just test` passed 1,350 selected tests and six minimal-feature tests. | `just lint` passed. |
+| Simplified Schema | `just test` passed 2,661 selected tests and 2,237 no-default-feature tests. | `just lint` passed. |
+| Darkmatter | `NEXTEST_TEST_THREADS=12 just test --no-fail-fast` passed all 18,612 selected tests. | `just lint` passed. |
+| Claudine | `NEXTEST_TEST_THREADS=10 just test --no-fail-fast` passed all 15,337 selected tests. | `just lint` passed. |
+
+- Claudine `BISCUIT_TEST_LEVEL_REQUIRED=2 just test-l2 level2_dry_run_asks_no_shell_approval_in_tmux level2_preflight_shell_denial_renders_status_block_in_tmux level2_invalid_file_reference_renders_headline_excerpt_and_osc8_link_in_tmux` passed three detached cases.
+- Darkmatter `BISCUIT_TEST_LEVEL_REQUIRED=2 just test-l2 level2_compose_refusal_styles_the_report_on_stderr_with_stdout_redirected level2_compose_refusal_stacks_at_the_width_of_stderrs_pane` passed two detached cases.
+- `just check-tier-coverage biscuit-file simplified-schema darkmatter claudine` passed with zero stranded tests. `just shipped-schemas` and the Claudine and Darkmatter `just publish-skills` recipes succeeded.
+
+No test reached five seconds in the final Level 1 runs. An earlier loaded Claudine run recorded three slow cases on a 16-core host with one-minute load averages of 26.33 during the schema matrix and 22.78 near the CLI snapshot. Each passed in isolation and in the final full run.
+
+| Earlier slow case | Loaded run | Isolated run | Final full run |
+| --- | --- | --- | --- |
+| `embedded_yaml_action_initialize_bundle::wrong_type_one_element` | 5.160 s | 3.336 s | 3.432 s |
+| `json_action_initialize_bundle::wrong_type_one_element` | 5.111 s | 3.388 s | 3.642 s |
+| `dry_run_check::an_unknown_task_field_offers_its_near_miss` | 5.010 s | 3.215 s | 3.444 s |
+
+The workspace-wide whitespace check flagged a pre-existing added blank line at the end of `claudine/lib/src/composition/schema/tests.rs`. The tracked diff passed `git diff --check` with that unrelated file excluded.
