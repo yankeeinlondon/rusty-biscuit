@@ -91,29 +91,58 @@ A **side identity** (`inventory_id`) is a BLAKE3 digest that changes whenever
 anything captured on that side changes. A **comparison identity**
 (`comparison_id`) combines both side identities, the mode, the analyzer
 version, the analysis options, any supplied test-input facts, and, when a
-document declares an absolute `blast_radius` path, how that path was
-interpreted. Two reports with the same `comparison_id` describe the same
+document declares a host- or root-sensitive `blast_radius` path, how that path
+was interpreted. Two reports with the same `comparison_id` describe the same
 inputs analyzed the same way. Identities never include clocks or host names,
 and no absolute path appears in a report.
 
-The same commits produce the same `comparison_id` on any machine unless some
-document on either side declares a rooted `blast_radius` entry (one that
-starts at a filesystem root, such as `/home/me/repo/src/lib.rs` or
-`C:\repo\src\lib.rs`). Such an entry names a repository file only when it
-lies under the analyzed checkout's root, so its meaning depends on where the
-repository is. The identity then also binds each rooted entry and what it
-normalized to:
+The same commits produce the same `comparison_id` on any machine as long as
+every `blast_radius` declaration uses portable slash-separated relative paths
+(such as `src/lib.rs` or `./src/./lib.rs`). Two kinds of `blast_radius` entry
+can be interpreted differently across locations or operating systems:
 
-| Context | `blast_radius: [/work/repo/src/lib.rs]` | Identity |
-|---|---|---|
-| Checkout at `/work/repo` | Names `src/lib.rs`; may produce an effect | Distinct |
-| Copy at `/tmp/other` | Outside the root; `blast_radius_invalid_entry` | Shared with the bare row |
-| Bare clone (no worktree root) | Cannot be normalized; `blast_radius_invalid_entry` | Shared with the copy row |
+- **Rooted paths** (such as `/home/me/repo/src/lib.rs` or `C:\repo\src\lib.rs`):
+  such an entry names a repository file only when it lies under the analyzed
+  checkout's root, so moving the checkout or analyzing a bare clone changes its
+  meaning.
+- **Native relative spellings** (entries containing `\` or starting with a
+  Windows drive prefix such as `C:src/lib.rs`): documentation matching uses
+  native `Path` parsing, so Windows splits `src\lib.rs` into `src/lib.rs` and
+  rejects `C:src/lib.rs` as invalid, whereas Unix treats `\` and `C:` as
+  ordinary filename characters.
 
-The copy and the bare clone share an identity because both reject the entry
-the same way and so report the same thing. Relative entries such as
-`src/lib.rs` or `./src/./lib.rs` never depend on the location, so a
-repository that declares only relative paths keeps one identity everywhere.
+Whenever a document on either side contains any rooted, backslash-bearing, or
+drive-prefixed entry, `comparison_id` also binds each such entry and the
+repository target (or rejection) documentation matching produced for it:
+
+| Context | Declaration | Interpreted target | Identity |
+|---|---|---|---|
+| Checkout at `/work/repo` | `/work/repo/src/lib.rs` | `src/lib.rs` (matches) | Distinct |
+| Copy at `/tmp/other` or bare clone | `/work/repo/src/lib.rs` | `null` (`blast_radius_invalid_entry`) | Shared across copies that reject it |
+| Windows host | `src\lib.rs` | `src/lib.rs` (matches) | Distinct from Unix |
+| Unix host | `src\lib.rs` | `src\lib.rs` (literal filename; unresolved unless present) | Distinct from Windows |
+| Windows host | `C:src/lib.rs` | `null` (`blast_radius_invalid_entry`) | Distinct from Unix |
+| Unix host | `C:src/lib.rs` | `C:src/lib.rs` (unresolved unless present) | Distinct from Windows |
+
+Two contexts that interpret the entries identically (for example, a relocated
+checkout and a bare clone that both reject an absolute path) share one
+`comparison_id` because they report the same thing. Portable slash-separated
+relative entries omit `path_interpretation`, so a repository that uses only
+portable paths keeps one identity everywhere.
+
+To compare identities across hosts for the same commits, export the commits
+with `git bundle create` and inspect both side inventories and the comparison
+identity on each host:
+
+```sh
+change repo --base <base> --head <head> --json \
+  | jq '{base: .comparison.base.inventory_id, head: .comparison.head.inventory_id, comparison_id: .comparison.comparison_id}'
+```
+
+For portable `blast_radius` paths, all three digests match across hosts. For
+native spellings such as `src\lib.rs` or `C:src/lib.rs`, `base` and `head`
+match while `comparison_id` differs whenever the two hosts interpret the
+declaration differently.
 
 ### Identity generation 1
 
@@ -130,8 +159,8 @@ canonical JSON; all byte digests use `biscuit_hash::blake3_hash_bytes`.
 | worktree side | `{"generation":1,"kind":"worktree","head":…,"index":<index side id>,"entries":[[path,entry,staging],…]}` |
 | `options_digest` | The serialized analysis options (never the starting directory or output mode) |
 | `test_input_facts.digest` | The supplied facts, including covered paths that have no records |
-| `comparison_id` | `{"generation":1,"mode":…,"analyzer_version":…,"base":<id>,"head":<id>,"options":<digest>,"facts":<digest or null>}`, plus `"root_interpretation":<digest>` when at least one rooted `blast_radius` string was read |
-| root interpretation | `[[side,raw,normalized],…]`, sorted and deduplicated: one row per rooted `blast_radius` string read from a Markdown document on that side (`old` or `new`), its exact frontmatter spelling, and Sniff's normalized path with `/` separators (repository-relative when the entry lies under the worktree root, otherwise unchanged) |
+| `comparison_id` | `{"generation":1,"mode":…,"analyzer_version":…,"base":<id>,"head":<id>,"options":<digest>,"facts":<digest or null>}`, plus `"path_interpretation":<digest>` when at least one rooted, backslash-bearing, or drive-prefixed `blast_radius` string was read |
+| path interpretation | `[[side,raw,target],…]`, sorted and deduplicated (`old` before `new`): one row per rooted, backslash-bearing, or drive-prefixed `blast_radius` string read from a Markdown document on that side, its exact frontmatter spelling, and the slash-separated repository target accepted by documentation matching (or `null` when rejected as invalid) |
 | local repository `id` | The normalized common Git directory; remotes are never read |
 
 A failed or partial side omits `inventory_id` and has `complete: false`, and

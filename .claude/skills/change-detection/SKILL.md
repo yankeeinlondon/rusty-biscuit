@@ -59,13 +59,17 @@ Every module except `report` is private; the public surface is `lib.rs` plus
   every collection by its full `Ord`; identities never include clocks,
   absolute paths, or host names. Field and variant order in `report.rs` is
   therefore the sort order; changing it changes output.
-- **Root-dependent results are bound.** Only documentation reads content
-  through the repository root (Sniff strips it from rooted `blast_radius`
-  entries). `match_documents` returns every rooted entry with its
-  normalization, and `assemble` recomputes `comparison_id` with
-  `capture::bind_root_interpretation`; without rooted entries the identity
-  is unchanged. A new analyzer that consults the root or any host context
-  must be bound the same way.
+- **Root- and host-dependent results are bound.** Only documentation parses
+  content through `std::path::Path` and the repository root (Sniff normalizes
+  rooted `blast_radius` entries against `repo_root` and interprets native
+  separators and Windows drive prefixes). `match_documents` returns every
+  rooted, backslash-bearing, or drive-prefixed entry with its interpreted
+  repository target (`Option<String>`, `None` when rejected as invalid), and
+  `assemble` recomputes `comparison_id` with
+  `capture::bind_path_interpretation`; repositories with only portable
+  slash-separated relative entries keep an unchanged, cross-host identity. A
+  new analyzer that consults the root or any host context must be bound the
+  same way.
 - **No side effects.** No `git` subprocess, hook, filter, or repository code
   runs; nothing is written to the repository. Symbolic links are never
   followed and submodule contents are never opened.
@@ -111,8 +115,8 @@ Load the `rust-testing` skill before writing tests.
   `manifest_regions.rs` (dependency decisions with an unreadable manifest
   or dependency region, compared in both directions),
   `root_interpretation.rs` (the comparison identity across original,
-  relocated, and bare copies when a document declares a rooted
-  `blast_radius` path).
+  relocated, and bare copies, plus native backslash and drive-prefix
+  `blast_radius` spellings and portable relative controls).
   `common.rs` holds the hermetic Git fixture and `assert_schema_valid`,
   which validates against `docs/change-report-v1.schema.json` (read with
   `include_str!`, so a schema edit schedules these tests).

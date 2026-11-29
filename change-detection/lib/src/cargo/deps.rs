@@ -76,6 +76,15 @@ impl Source {
     }
 }
 
+/// The manifest and declaration that authored the source fields being
+/// classified (the workspace root's definition for an inherited dependency).
+struct SourceOrigin<'a> {
+    doc: Doc<'a>,
+    dir: &'a [u8],
+    decl: &'a DepDecl,
+    spec: &'a DepSpec,
+}
+
 pub(super) struct Resolver<'a> {
     pub doc: Doc<'a>,
     pub record: &'a ManifestRecord,
@@ -158,7 +167,13 @@ impl Resolver<'_> {
         }
 
         let package = expected_package(decl, spec);
-        let source = self.source(doc, &self.record.dir, spec, &package, decl, findings);
+        let origin = SourceOrigin {
+            doc,
+            dir: &self.record.dir,
+            decl,
+            spec,
+        };
+        let source = self.source(origin, &package, at, findings);
         let default_features = match (&spec.default_features, spec.underscore_default_features) {
             (Got::Invalid, _) => Tristate::Unestablished,
             (_, true) if self.edition == Edition::E2024 => {
@@ -219,9 +234,9 @@ impl Resolver<'_> {
         }
         let found = self.inheritance.as_ref().and_then(|inheritance| {
             let definition = inheritance.decl.deps.iter().find(|candidate| candidate.alias == decl.alias)?;
-            Some((inheritance, definition.spec.as_ref()?))
+            Some((inheritance, definition, definition.spec.as_ref()?))
         });
-        let Some((inheritance, definition)) = found else {
+        let Some((inheritance, definition_decl, definition)) = found else {
             findings.limit(doc.limit(LimitCode::UnresolvedInheritance, at));
             return Resolved {
                 facts: DependencyFacts {
@@ -246,7 +261,13 @@ impl Resolver<'_> {
         };
         let root_doc = inheritance.root.doc(doc.side);
         let package = expected_package(decl, definition);
-        let source = self.source(root_doc, &inheritance.root.dir, definition, &package, decl, findings);
+        let origin = SourceOrigin {
+            doc: root_doc,
+            dir: &inheritance.root.dir,
+            decl: definition_decl,
+            spec: definition,
+        };
+        let source = self.source(origin, &package, at, findings);
         let union = match (features(definition), features(spec)) {
             (FeatureSelection::Known(mut union), FeatureSelection::Known(member)) => {
                 union.extend(member);
@@ -295,18 +316,23 @@ impl Resolver<'_> {
         }
     }
 
-    /// Classify a non-inherited source written in `declaring_doc`, whose
-    /// relative paths resolve against `declaring_dir`.
+    /// Classify a non-inherited source written in `origin.doc`, whose relative
+    /// paths resolve against `origin.dir`. Diagnostics about the source fields
+    /// attribute to `origin.doc` and `origin.decl`; resolution limits attribute
+    /// to `self.doc` and `consumer_at`.
     fn source(
         &self,
-        declaring_doc: Doc<'_>,
-        declaring_dir: &[u8],
-        spec: &DepSpec,
+        origin: SourceOrigin<'_>,
         package: &str,
-        decl: &DepDecl,
+        consumer_at: Option<&std::ops::Range<usize>>,
         findings: &mut Findings,
     ) -> Source {
-        let at = decl.at.as_ref();
+        let SourceOrigin {
+            doc: declaring_doc,
+            dir: declaring_dir,
+            decl: declaring_decl,
+            spec,
+        } = origin;
         let invalid_source = [&spec.path, &spec.git, &spec.registry, &spec.registry_index]
             .iter()
             .any(|field| matches!(field, Got::Invalid));
@@ -314,13 +340,18 @@ impl Resolver<'_> {
             return Source::unresolved("invalid");
         }
         if spec.path.is_present() && spec.git.is_present() {
-            let name = field(&decl_field(decl), "path");
-            findings.diagnostic(declaring_doc.diagnostic(DiagnosticCode::InvalidField, &name, at));
+            let name = field(&decl_field(declaring_decl), "path");
+            let conflict_at = spec
+                .path
+                .valid()
+                .and_then(|text| text.at.as_ref())
+                .or(declaring_decl.at.as_ref());
+            findings.diagnostic(declaring_doc.diagnostic(DiagnosticCode::InvalidField, &name, conflict_at));
             return Source::unresolved("ambiguous");
         }
         if let Got::Valid(path) = &spec.path {
             let Some(dir) = join(declaring_dir, &path.value) else {
-                findings.limit(self.doc.limit(LimitCode::ExternalDependency, at));
+                findings.limit(self.doc.limit(LimitCode::ExternalDependency, consumer_at));
                 return Source {
                     class: SourceClass::PathExternal,
                     locator: None,
@@ -346,15 +377,15 @@ impl Resolver<'_> {
                     identity,
                 },
                 _ => {
-                    findings.limit(self.doc.limit(LimitCode::UnresolvedPathDependency, at));
+                    findings.limit(self.doc.limit(LimitCode::UnresolvedPathDependency, consumer_at));
                     Source::unresolved(identity)
                 }
             };
         }
-        let locate = |raw: &super::shape::Text, findings: &mut Findings| {
+        let locate = |raw: &super::shape::Text, key: &str, findings: &mut Findings| {
             let sanitized = sanitize(&raw.value);
             if sanitized.is_none() {
-                let name = field(&decl_field(decl), "source");
+                let name = field(&decl_field(declaring_decl), key);
                 findings.diagnostic(declaring_doc.diagnostic(DiagnosticCode::LocatorOmitted, &name, raw.at.as_ref()));
             }
             sanitized
@@ -366,7 +397,7 @@ impl Resolver<'_> {
             }
             return Source {
                 class: SourceClass::Git,
-                locator: locate(git, findings),
+                locator: locate(git, "git", findings),
                 internal: None,
                 identity,
             };
@@ -374,7 +405,7 @@ impl Resolver<'_> {
         if let Got::Valid(index) = &spec.registry_index {
             return Source {
                 class: SourceClass::Registry,
-                locator: locate(index, findings),
+                locator: locate(index, "registry-index", findings),
                 internal: None,
                 identity: format!("registry-index:{}", index.value),
             };
@@ -395,17 +426,17 @@ fn decl_field(decl: &DepDecl) -> Vec<String> {
         out.push("target".to_owned());
         out.push(target.clone());
     }
-    out.push(
-        match (decl.scope, decl.table) {
-            (DependencyScope::WorkspaceDefinition, _) => "workspace.dependencies",
-            (_, DependencyTable::Normal) => "dependencies",
-            (_, DependencyTable::Dev) if decl.underscore_table => "dev_dependencies",
-            (_, DependencyTable::Dev) => "dev-dependencies",
-            (_, DependencyTable::Build) if decl.underscore_table => "build_dependencies",
-            (_, DependencyTable::Build) => "build-dependencies",
+    match (decl.scope, decl.table) {
+        (DependencyScope::WorkspaceDefinition, _) => {
+            out.push("workspace".to_owned());
+            out.push("dependencies".to_owned());
         }
-        .to_owned(),
-    );
+        (_, DependencyTable::Normal) => out.push("dependencies".to_owned()),
+        (_, DependencyTable::Dev) if decl.underscore_table => out.push("dev_dependencies".to_owned()),
+        (_, DependencyTable::Dev) => out.push("dev-dependencies".to_owned()),
+        (_, DependencyTable::Build) if decl.underscore_table => out.push("build_dependencies".to_owned()),
+        (_, DependencyTable::Build) => out.push("build-dependencies".to_owned()),
+    }
     out.push(decl.alias.clone());
     out
 }

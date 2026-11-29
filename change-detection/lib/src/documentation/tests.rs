@@ -44,7 +44,7 @@ fn unchanged_doc(doc: &str) -> (MemorySnapshot, MemorySnapshot, Vec<FileChange>)
 struct Outcome {
     relationships: Vec<Relationship>,
     findings: Findings,
-    rooted: RootedDeclarations,
+    interpreted: PathInterpretations,
 }
 
 impl Outcome {
@@ -82,11 +82,12 @@ fn run_with_root(
     root: Option<&Path>,
 ) -> Outcome {
     let mut findings = Findings::default();
-    let (relationships, rooted) = match_documents(old, new, files, root, &mut findings);
+    let changed_paths = crate::changed_paths_by_side(files);
+    let (relationships, interpreted) = match_documents(old, new, files, &changed_paths, root, &mut findings);
     Outcome {
         relationships,
         findings,
-        rooted,
+        interpreted,
     }
 }
 
@@ -376,27 +377,43 @@ fn documentation_records_how_each_side_interpreted_rooted_entries() {
     // One content digest on both sides: the cached facts still yield a
     // record per side.
     let (old, new, files) = unchanged_doc("---\nblast_radius: [/repo/src/lib.rs, src/lib.rs, ./src/./lib.rs]\n---\n");
-    let record = |side, normalized: &str| (side, "/repo/src/lib.rs".to_owned(), normalized.to_owned());
+    let record = |side, target: Option<&str>| (side, "/repo/src/lib.rs".to_owned(), target.map(str::to_owned));
 
     let in_root = run(&old, &new, &files);
     let bare = run_with_root(&old, &new, &files, None);
 
     assert_eq!(
-        in_root.rooted,
-        RootedDeclarations::from([record(Side::Old, "src/lib.rs"), record(Side::New, "src/lib.rs")])
+        in_root.interpreted,
+        PathInterpretations::from([record(Side::Old, Some("src/lib.rs")), record(Side::New, Some("src/lib.rs"))])
     );
     assert_eq!(
-        bare.rooted,
-        RootedDeclarations::from([record(Side::Old, "/repo/src/lib.rs"), record(Side::New, "/repo/src/lib.rs")])
+        bare.interpreted,
+        PathInterpretations::from([record(Side::Old, None), record(Side::New, None)])
     );
 }
 
 #[test]
-fn documentation_records_no_root_interpretation_for_relative_entries() {
+fn documentation_records_native_interpretation_for_backslash_and_drive_prefix_entries() {
+    let (old, new, files) = unchanged_doc("---\nblast_radius:\n  - 'src\\lib.rs'\n  - 'C:src/lib.rs'\n---\n");
+    let expected_backslash = if cfg!(windows) { Some("src/lib.rs") } else { Some("src\\lib.rs") };
+    let expected_drive = if cfg!(windows) { None } else { Some("C:src/lib.rs") };
+    let expected = PathInterpretations::from([
+        (Side::Old, "src\\lib.rs".to_owned(), expected_backslash.map(str::to_owned)),
+        (Side::New, "src\\lib.rs".to_owned(), expected_backslash.map(str::to_owned)),
+        (Side::Old, "C:src/lib.rs".to_owned(), expected_drive.map(str::to_owned)),
+        (Side::New, "C:src/lib.rs".to_owned(), expected_drive.map(str::to_owned)),
+    ]);
+
+    assert_eq!(run(&old, &new, &files).interpreted, expected);
+    assert_eq!(run_with_root(&old, &new, &files, None).interpreted, expected);
+}
+
+#[test]
+fn documentation_records_no_path_interpretation_for_portable_relative_entries() {
     let (old, new, files) = unchanged_doc("---\nblast_radius: [src/lib.rs, ./src/./lib.rs]\n---\n");
 
-    assert!(run(&old, &new, &files).rooted.is_empty());
-    assert!(run_with_root(&old, &new, &files, None).rooted.is_empty());
+    assert!(run(&old, &new, &files).interpreted.is_empty());
+    assert!(run_with_root(&old, &new, &files, None).interpreted.is_empty());
 }
 
 #[test]

@@ -1,12 +1,14 @@
 //! Identity generation 1 (`docs/report.md`, "Identity generation 1").
 //!
 //! Every digest here is a function of captured content and fixed options,
-//! plus, in `comparison_id` only, the outcome of interpreting rooted
-//! documentation declarations through the repository root: the one analysis
-//! result that depends on where the repository is. No clock or host name
+//! plus, in `comparison_id` only, the outcome of interpreting host- or
+//! root-sensitive documentation declarations (rooted paths, backslash-bearing
+//! paths, and Windows drive prefixes): the one analysis result that depends
+//! on the repository root or native path parsing. No clock or host name
 //! reaches any input, and no absolute path appears in a report: the local
 //! repository identifier digests the normalized common Git directory, and
-//! the root interpretation digests declarations and their normalization.
+//! the path interpretation digests declarations and their interpreted target
+//! (or rejection).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -15,7 +17,7 @@ use serde_json::{Value, json};
 use sniff::filesystem::git::IndexLeaf;
 
 use crate::TestInputFacts;
-use crate::documentation::RootedDeclarations;
+use crate::documentation::PathInterpretations;
 use crate::report::{
     ANALYZER_VERSION, CapturedSide, Comparison, ComparisonMode, Digest, Entry, GitPath, IDENTITY_GENERATION, Staging,
     TestInputFactsSummary,
@@ -119,15 +121,16 @@ pub(super) fn facts_summary(facts: Option<&TestInputFacts>) -> TestInputFactsSum
     }
 }
 
-/// `root_interpretation` is present only when some rooted declaration was
-/// read, so a repository without one keeps a location-independent identity.
+/// `path_interpretation` is present only when some host- or root-sensitive
+/// documentation declaration was read, so a repository with only portable
+/// slash-separated relative declarations keeps one identity everywhere.
 pub(super) fn comparison_id(
     mode: ComparisonMode,
     base: &Digest,
     head: &Digest,
     options: &Digest,
     facts: Option<&Digest>,
-    root_interpretation: Option<&Digest>,
+    path_interpretation: Option<&Digest>,
 ) -> Digest {
     let mut identity = json!({
         "generation": IDENTITY_GENERATION,
@@ -138,17 +141,18 @@ pub(super) fn comparison_id(
         "options": options,
         "facts": facts,
     });
-    if let Some(root_interpretation) = root_interpretation {
-        identity["root_interpretation"] = serde_json::to_value(root_interpretation).unwrap_or(Value::Null);
+    if let Some(path_interpretation) = path_interpretation {
+        identity["path_interpretation"] = serde_json::to_value(path_interpretation).unwrap_or(Value::Null);
     }
     Digest::of_json(&identity)
 }
 
 /// Recompute a captured `comparison_id` to bind how documentation analysis
-/// interpreted rooted declarations. A comparison without an identity (an
-/// incomplete side) and one without rooted declarations are unchanged.
-pub(crate) fn bind_root_interpretation(comparison: &mut Comparison, rooted: &RootedDeclarations) {
-    if rooted.is_empty() || comparison.comparison_id.is_none() {
+/// interpreted host- or root-sensitive declarations. A comparison without an
+/// identity (an incomplete side) and one with only portable relative
+/// declarations are unchanged.
+pub(crate) fn bind_path_interpretation(comparison: &mut Comparison, interpreted: &PathInterpretations) {
+    if interpreted.is_empty() || comparison.comparison_id.is_none() {
         return;
     }
     let inventory = |side: &Option<CapturedSide>| side.as_ref().and_then(|side| side.inventory_id.clone());
@@ -159,8 +163,11 @@ pub(crate) fn bind_root_interpretation(comparison: &mut Comparison, rooted: &Roo
     ) else {
         return;
     };
-    let records: Vec<Value> = rooted.iter().map(|(side, raw, normalized)| json!([side, raw, normalized])).collect();
-    let root_interpretation = Digest::of_json(&Value::Array(records));
+    let records: Vec<Value> = interpreted
+        .iter()
+        .map(|(side, raw, target)| json!([side, raw, target]))
+        .collect();
+    let path_interpretation = Digest::of_json(&Value::Array(records));
     let facts = comparison.test_input_facts.as_ref().and_then(|facts| facts.digest.as_ref());
     comparison.comparison_id = Some(comparison_id(
         comparison.mode,
@@ -168,7 +175,7 @@ pub(crate) fn bind_root_interpretation(comparison: &mut Comparison, rooted: &Roo
         &head,
         options,
         facts,
-        Some(&root_interpretation),
+        Some(&path_interpretation),
     ));
 }
 

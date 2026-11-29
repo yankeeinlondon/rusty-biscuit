@@ -16,11 +16,11 @@ use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 
 use change_detection::report::{
-    DiagnosticCode, Digest, Entry, FileChange, FileKind, GitOid, GitPath, Outcome, RenameEvidence, Report,
-    SideKind, SideOrBoth,
+    DiagnosticCode, Digest, Entry, FileChange, FileKind, GitOid, GitPath, LimitCode, Origin, Outcome,
+    RenameEvidence, Report, Side, SideKind, SideOrBoth,
 };
 use change_detection::testing::{CaptureHooks, analyze_with_hooks};
-use change_detection::{AnalysisRequest, Comparison};
+use change_detection::{AnalysisRequest, Comparison, SideTestInputFacts, TestInputFacts, TestInputReference, TestReader};
 
 use crate::common::{Repo, assert_schema_valid};
 
@@ -866,6 +866,208 @@ fn capture_worktree_mode_reports_a_restored_staged_addition_as_unchanged_on_disk
 
     let staged = analyze(&repo, Comparison::Staged);
     assert_eq!(row(&staged, b"added.txt").kind, FileKind::Added, "the index still holds the addition");
+}
+
+#[test]
+fn capture_worktree_staging_only_paths_trigger_no_effects_and_keep_doc_limits() {
+    let repo = Repo::new();
+    repo.write("Cargo.toml", "[workspace]\nmembers = [\"core\", \"app\"]\nresolver = \"2\"\n");
+    repo.write("core/Cargo.toml", "[package]\nname = \"core\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+    repo.write(
+        "core/src/lib.rs",
+        "pub fn helper() -> u32 { 1 }\n\n#[test]\nfn uses_helper() {\n    assert_eq!(helper(), 1);\n}\n",
+    );
+    repo.write(
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\ncore = { path = \"../core\" }\n\n\
+         [package.metadata.ci.tests]\nsource-inputs = [\"core/src/lib.rs\", \"core/src/added.rs\"]\n",
+    );
+    repo.write("app/src/lib.rs", "pub fn call() -> u32 { core::helper() }\n");
+    repo.write("app/tests/reads.rs", "#[test]\nfn reads_input() {}\n");
+    repo.write(
+        "docs/guide.md",
+        "---\nblast_radius:\n  - core/src/lib.rs\n  - core/src/added.rs\n---\n# Guide\n",
+    );
+    repo.commit_all("base");
+
+    // Stage an edit and an addition, then restore the edit and delete the addition on disk.
+    repo.write(
+        "core/src/lib.rs",
+        "pub fn helper() -> u32 { 2 }\n\n#[test]\nfn uses_helper() {\n    assert_eq!(helper(), 1);\n}\n",
+    );
+    repo.write("core/src/added.rs", "pub fn extra() -> u32 { 3 }\n");
+    repo.git(&["add", "core/src/lib.rs", "core/src/added.rs"]);
+    repo.write(
+        "core/src/lib.rs",
+        "pub fn helper() -> u32 { 1 }\n\n#[test]\nfn uses_helper() {\n    assert_eq!(helper(), 1);\n}\n",
+    );
+    std::fs::remove_file(repo.root.join("core/src/added.rs")).unwrap();
+
+    // Worktree comparison: both staging-only rows stay in `files` with staging
+    // metadata, but neither triggers any effect and the absent addition keeps
+    // its `blast_radius_unresolved` limit.
+    let worktree = analyze(&repo, Comparison::Worktree);
+    assert_completed(&worktree);
+    assert_eq!(worktree.files.len(), 2, "{:#?}", worktree.files);
+    let lib_row = row(&worktree, b"core/src/lib.rs");
+    let added_row = row(&worktree, b"core/src/added.rs");
+    assert_eq!(flags(lib_row), (FileKind::UnchangedOnDisk, false, false, false));
+    assert_eq!(flags(added_row), (FileKind::UnchangedOnDisk, false, false, false));
+    assert!(lib_row.staging.as_ref().is_some_and(|s| s.staged && s.staged_entry.is_some()));
+    assert!(added_row.staging.as_ref().is_some_and(|s| s.staged && s.staged_entry.is_some()));
+    assert_eq!((added_row.old_entry.as_ref(), added_row.new_entry.as_ref()), (None, None));
+    assert!(worktree.declarations.is_empty(), "{:#?}", worktree.declarations);
+    assert!(worktree.relationships.is_empty(), "{:#?}", worktree.relationships);
+    assert!(
+        worktree.limits.iter().any(|limit| {
+            limit.code == LimitCode::BlastRadiusUnresolved
+                && limit.side == Some(SideOrBoth::Both)
+                && limit.path == Some(GitPath::from("docs/guide.md"))
+        }),
+        "absent staged addition must remain unresolved in worktree mode: {:#?}",
+        worktree.limits
+    );
+
+    // Worktree comparison with supplied test-input facts: staging-only paths
+    // need no coverage and never produce test_input effects.
+    let old_id = worktree.comparison.base.as_ref().unwrap().inventory_id.as_ref().unwrap().0.clone();
+    let new_id = worktree.comparison.head.as_ref().unwrap().inventory_id.as_ref().unwrap().0.clone();
+    let make_ref = |changed: &str| TestInputReference {
+        changed_path: changed.as_bytes().to_vec(),
+        reader_path: b"app/tests/reads.rs".to_vec(),
+        line: 2,
+        package: "app".to_owned(),
+        reader: TestReader::Test {
+            target: "reads".to_owned(),
+            name: "reads_input".to_owned(),
+        },
+        transclusion: Vec::new(),
+    };
+    let make_side_facts = |id: &str, covered: &[&str], refs: Vec<TestInputReference>| SideTestInputFacts {
+        inventory_id: id.to_owned(),
+        rule: "ci-test-inputs-v1".to_owned(),
+        producer: "fixture".to_owned(),
+        covered_paths: covered.iter().map(|p| p.as_bytes().to_vec()).collect(),
+        references: refs,
+    };
+
+    let mut req_empty = AnalysisRequest::new(&repo.root, Comparison::Worktree);
+    req_empty.test_input_facts = Some(TestInputFacts {
+        sides: vec![make_side_facts(&old_id, &[], vec![]), make_side_facts(&new_id, &[], vec![])],
+    });
+    let with_empty = change_detection::analyze(&req_empty);
+    assert_completed(&with_empty);
+    assert!(with_empty.relationships.is_empty(), "{:#?}", with_empty.relationships);
+    assert!(
+        !with_empty.limits.iter().any(|l| l.code == LimitCode::TestInputFactsIncomplete),
+        "staging-only paths require no test-input coverage: {:#?}",
+        with_empty.limits
+    );
+
+    let mut req_covered = AnalysisRequest::new(&repo.root, Comparison::Worktree);
+    req_covered.test_input_facts = Some(TestInputFacts {
+        sides: vec![
+            make_side_facts(
+                &old_id,
+                &["core/src/lib.rs", "core/src/added.rs"],
+                vec![make_ref("core/src/lib.rs"), make_ref("core/src/added.rs")],
+            ),
+            make_side_facts(
+                &new_id,
+                &["core/src/lib.rs", "core/src/added.rs"],
+                vec![make_ref("core/src/lib.rs"), make_ref("core/src/added.rs")],
+            ),
+        ],
+    });
+    let with_covered = change_detection::analyze(&req_covered);
+    assert_completed(&with_covered);
+    assert!(with_covered.relationships.is_empty(), "{:#?}", with_covered.relationships);
+    assert!(
+        !with_covered.limits.iter().any(|l| l.code == LimitCode::TestInputFactsIncomplete),
+        "{:#?}",
+        with_covered.limits
+    );
+
+    // Positive control: staged comparison sees both changes and reports every
+    // expected effect on the sides where each path exists.
+    let staged = analyze(&repo, Comparison::Staged);
+    assert_completed(&staged);
+    assert_eq!(row(&staged, b"core/src/lib.rs").kind, FileKind::Modified);
+    assert_eq!(row(&staged, b"core/src/added.rs").kind, FileKind::Added);
+    let doc_effects: Vec<(Side, &str)> = staged
+        .relationships
+        .iter()
+        .filter(|r| r.origin == Origin::DocumentationDeclared)
+        .map(|r| (r.side, r.from.path.as_ref().unwrap().as_utf8().unwrap()))
+        .collect();
+    assert_eq!(
+        doc_effects,
+        vec![(Side::Old, "core/src/lib.rs"), (Side::New, "core/src/added.rs"), (Side::New, "core/src/lib.rs")]
+    );
+    assert!(
+        !staged.limits.iter().any(|l| l.code == LimitCode::BlastRadiusUnresolved),
+        "core/src/added.rs exists on the staged side: {:#?}",
+        staged.limits
+    );
+    let candidate_effects: Vec<(Side, &str)> = staged
+        .relationships
+        .iter()
+        .filter(|r| r.origin == Origin::Candidate)
+        .map(|r| (r.side, r.from.path.as_ref().unwrap().as_utf8().unwrap()))
+        .collect();
+    assert_eq!(
+        candidate_effects,
+        vec![(Side::Old, "core/src/lib.rs"), (Side::New, "core/src/added.rs"), (Side::New, "core/src/lib.rs")]
+    );
+    assert!(staged.relationships.iter().any(|r| r.origin == Origin::CargoDeclared && r.side == Side::Old));
+    assert!(staged.relationships.iter().any(|r| r.origin == Origin::CargoDeclared && r.side == Side::New));
+    assert!(staged.relationships.iter().any(|r| r.origin == Origin::FileLocal));
+
+    let staged_old_id = staged.comparison.base.as_ref().unwrap().inventory_id.as_ref().unwrap().0.clone();
+    let staged_new_id = staged.comparison.head.as_ref().unwrap().inventory_id.as_ref().unwrap().0.clone();
+    let mut staged_empty_req = AnalysisRequest::new(&repo.root, Comparison::Staged);
+    staged_empty_req.test_input_facts = Some(TestInputFacts {
+        sides: vec![make_side_facts(&staged_old_id, &[], vec![]), make_side_facts(&staged_new_id, &[], vec![])],
+    });
+    let staged_empty = change_detection::analyze(&staged_empty_req);
+    let incomplete: Vec<(Option<SideOrBoth>, Option<&str>)> = staged_empty
+        .limits
+        .iter()
+        .filter(|l| l.code == LimitCode::TestInputFactsIncomplete)
+        .map(|l| (l.side, l.path.as_ref().and_then(GitPath::as_utf8)))
+        .collect();
+    assert_eq!(
+        incomplete,
+        vec![
+            (Some(SideOrBoth::Old), Some("core/src/lib.rs")),
+            (Some(SideOrBoth::New), Some("core/src/added.rs")),
+            (Some(SideOrBoth::New), Some("core/src/lib.rs")),
+        ]
+    );
+
+    let mut staged_cov_req = AnalysisRequest::new(&repo.root, Comparison::Staged);
+    staged_cov_req.test_input_facts = Some(TestInputFacts {
+        sides: vec![
+            make_side_facts(&staged_old_id, &["core/src/lib.rs"], vec![make_ref("core/src/lib.rs")]),
+            make_side_facts(
+                &staged_new_id,
+                &["core/src/lib.rs", "core/src/added.rs"],
+                vec![make_ref("core/src/lib.rs"), make_ref("core/src/added.rs")],
+            ),
+        ],
+    });
+    let staged_cov = change_detection::analyze(&staged_cov_req);
+    let test_inputs: Vec<(Side, &str)> = staged_cov
+        .relationships
+        .iter()
+        .filter(|r| r.origin == Origin::TestInput)
+        .map(|r| (r.side, r.from.path.as_ref().unwrap().as_utf8().unwrap()))
+        .collect();
+    assert_eq!(
+        test_inputs,
+        vec![(Side::Old, "core/src/lib.rs"), (Side::New, "core/src/added.rs"), (Side::New, "core/src/lib.rs")]
+    );
 }
 
 #[test]

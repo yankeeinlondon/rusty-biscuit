@@ -27,7 +27,7 @@ use sniff::filesystem::git::{
     PinnedObjects, TreeLeaf,
 };
 
-pub(crate) use self::identity::bind_root_interpretation;
+pub(crate) use self::identity::bind_path_interpretation;
 use self::rows::{Row, StagingFacts, build_rows};
 use self::snapshot::{
     DigestTable, GitSnapshot, ObjectCache, Source, analysis_input, digest_objects, entry_of, object_code,

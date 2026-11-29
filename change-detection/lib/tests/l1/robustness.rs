@@ -9,7 +9,7 @@
 //! must not leak contains `SENTINEL`.
 
 use change_detection::report::{
-    Analysis, ChangedField, ConfigChangeKind, DependencyChange, Diagnostic, DiagnosticCode, FeatureSelection, FileAnalysis, LimitCode, LockChangeKind,
+    Analysis, ChangedField, ConfigChangeKind, DependencyChange, Diagnostic, DiagnosticCode, FeatureSelection, FileAnalysis, GitPath, LimitCode, LockChangeKind,
     ManifestChangeKind, ManifestDependencyChange, Membership, Origin, Report, Side, SideOrBoth, TargetKind, Tristate, ValueType,
 };
 use change_detection::Comparison;
@@ -630,7 +630,283 @@ cargo_shapes! {
     lock_record_version_empty: "Cargo.lock", [("version = \"1.0.0\"", "version = \"\"")] => InvalidElement ["package", "version"] @ 2;
     lock_record_source_wrong_type: "Cargo.lock", [("source = \"registry+https://github.com/rust-lang/crates.io-index\"", "source = [\"SENTINEL\"]")] => InvalidElement ["package", "source"] @ 2;
     lock_record_invalid_locator: "Cargo.lock", [("source = \"registry+https://github.com/rust-lang/crates.io-index\"", "source = \"registry+SENTINEL-NOT-A-URL\"")] => LocatorOmitted ["package", "source"] @ 2;
-    manifest_invalid_locator: "app/Cargo.toml", [("git = \"https://SENTINEL-USER", "git = \"git@SENTINEL-HOST:org/repo.git\", x = \"https://SENTINEL-USER")] => LocatorOmitted ["dependencies", "remote", "source"];
+    manifest_invalid_locator: "app/Cargo.toml", [("git = \"https://SENTINEL-USER", "git = \"git@SENTINEL-HOST:org/repo.git\", x = \"https://SENTINEL-USER")] => LocatorOmitted ["dependencies", "remote", "git"];
+}
+
+// Deliberately keep the root manifest short (5 lines) and place the member's
+// `[dependencies]` much farther down so using the member's byte offset against
+// the root text would clamp to EOF (line 6:1).
+const INHERIT_BASE_ROOT: &str = "\
+[workspace]
+members = [\"member\"]
+
+[workspace.dependencies]
+pkg = { git = \"https://example.com/repo.git\" }
+";
+
+const INHERIT_PADDED_MEMBER: &str = "\
+[package]
+name = \"member\"
+version = \"0.1.0\"
+edition = \"2021\"
+# padding line 1
+# padding line 2
+# padding line 3
+# padding line 4
+# padding line 5
+# padding line 6
+# padding line 7
+# padding line 8
+# padding line 9
+
+[dependencies]
+pkg = { workspace = true }
+";
+
+fn analyze_workspace_pair(old_root: &str, new_root: &str, old_member: &str, new_member: &str) -> Report {
+    let repo = Repo::new();
+    repo.write("Cargo.toml", old_root);
+    repo.write("member/Cargo.toml", old_member);
+    repo.write("member/src/lib.rs", "pub fn m() {}\n");
+    let base = repo.commit_all("base");
+    repo.write("Cargo.toml", new_root);
+    repo.write("member/Cargo.toml", new_member);
+    let head = repo.commit_all("head");
+    let report = repo.analyze(Comparison::Commits { base, head });
+    assert_schema_valid(&report);
+    report
+}
+
+type DiagTuple = (Option<SideOrBoth>, Option<String>, Option<Vec<String>>, Option<(u32, u32)>);
+
+fn diags_of(report: &Report, code: DiagnosticCode) -> Vec<DiagTuple> {
+    report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == code)
+        .map(|d| {
+            (
+                d.side,
+                d.path.as_ref().and_then(GitPath::as_utf8).map(str::to_owned),
+                d.field.clone(),
+                d.location.map(|s| (s.start.line, s.start.column)),
+            )
+        })
+        .collect()
+}
+
+/// Inherited source conflicts, locator omissions, and workspace-definition
+/// diagnostics use the workspace manifest's actual field path and span.
+#[test]
+fn cargo_inherited_source_conflicts_and_omissions_use_workspace_field_and_span() {
+    // R4-F3.1: Source conflict reached through inheritance (both directions).
+    let conflict_root = INHERIT_BASE_ROOT.replace(
+        "pkg = { git = \"https://example.com/repo.git\" }",
+        "pkg = { path = \"member\", git = \"https://example.com/repo.git\" }",
+    );
+    let forward = analyze_workspace_pair(INHERIT_BASE_ROOT, &conflict_root, INHERIT_PADDED_MEMBER, INHERIT_PADDED_MEMBER);
+    assert_eq!(
+        diags_of(&forward, DiagnosticCode::InvalidField),
+        vec![(
+            Some(SideOrBoth::New),
+            Some("Cargo.toml".to_owned()),
+            Some(vec!["workspace".into(), "dependencies".into(), "pkg".into(), "path".into()]),
+            Some((5, 16)),
+        )]
+    );
+    let reversed = analyze_workspace_pair(&conflict_root, INHERIT_BASE_ROOT, INHERIT_PADDED_MEMBER, INHERIT_PADDED_MEMBER);
+    assert_eq!(
+        diags_of(&reversed, DiagnosticCode::InvalidField),
+        vec![(
+            Some(SideOrBoth::Old),
+            Some("Cargo.toml".to_owned()),
+            Some(vec!["workspace".into(), "dependencies".into(), "pkg".into(), "path".into()]),
+            Some((5, 16)),
+        )]
+    );
+
+    // R4-F3.2: Source omission for inherited Git dependency collapses to one
+    // diagnostic on the workspace definition's actual field and value span.
+    let bad_git_root = INHERIT_BASE_ROOT.replace(
+        "git = \"https://example.com/repo.git\"",
+        "git = \"invalid-locator\"",
+    );
+    let git_report = analyze_workspace_pair(INHERIT_BASE_ROOT, &bad_git_root, INHERIT_PADDED_MEMBER, INHERIT_PADDED_MEMBER);
+    assert_eq!(
+        diags_of(&git_report, DiagnosticCode::LocatorOmitted),
+        vec![(
+            Some(SideOrBoth::New),
+            Some("Cargo.toml".to_owned()),
+            Some(vec!["workspace".into(), "dependencies".into(), "pkg".into(), "git".into()]),
+            Some((5, 15)),
+        )]
+    );
+    for change in &git_report.dependency_changes {
+        if let DependencyChange::Manifest(m) = change {
+            assert_eq!(m.new.as_ref().and_then(|f| f.locator.as_deref()), None);
+        }
+    }
+
+    // R4-F3.3: Source omission for inherited registry-index collapses to one
+    // diagnostic on the workspace definition's actual field and value span.
+    let bad_index_root = INHERIT_BASE_ROOT.replace(
+        "git = \"https://example.com/repo.git\"",
+        "version = \"1\", registry-index = \"invalid-locator\"",
+    );
+    let index_report = analyze_workspace_pair(INHERIT_BASE_ROOT, &bad_index_root, INHERIT_PADDED_MEMBER, INHERIT_PADDED_MEMBER);
+    assert_eq!(
+        diags_of(&index_report, DiagnosticCode::LocatorOmitted),
+        vec![(
+            Some(SideOrBoth::New),
+            Some("Cargo.toml".to_owned()),
+            Some(vec!["workspace".into(), "dependencies".into(), "pkg".into(), "registry-index".into()]),
+            Some((5, 41)),
+        )]
+    );
+
+    // R4-F3.4: Workspace definition forbidden `optional = true` emits separate
+    // `["workspace", "dependencies", ...]` segments.
+    let optional_root = INHERIT_BASE_ROOT.replace(
+        "git = \"https://example.com/repo.git\"",
+        "git = \"https://example.com/repo.git\", optional = true",
+    );
+    let optional_report = analyze_workspace_pair(INHERIT_BASE_ROOT, &optional_root, INHERIT_PADDED_MEMBER, INHERIT_PADDED_MEMBER);
+    assert_eq!(
+        diags_of(&optional_report, DiagnosticCode::InvalidField),
+        vec![(
+            Some(SideOrBoth::New),
+            Some("Cargo.toml".to_owned()),
+            Some(vec!["workspace".into(), "dependencies".into(), "pkg".into(), "optional".into()]),
+            Some((5, 1)),
+        )]
+    );
+}
+
+/// Direct declarations across normal, dev, build, and target tables keep the
+/// declaring manifest and emit the actual key for omitted locators.
+#[test]
+fn cargo_direct_dependency_tables_use_declaring_manifest_and_actual_locator_key() {
+    let direct_member = format!(
+        "{INHERIT_PADDED_MEMBER}\
+         bad_git = {{ git = \"invalid-locator\" }}\n\
+         bad_idx = {{ version = \"1\", registry-index = \"invalid-locator\" }}\n\
+         [dev-dependencies]\n\
+         d = {{ path = \".\", git = \"https://example.com/r.git\" }}\n\
+         [build-dependencies]\n\
+         b = {{ path = \".\", git = \"https://example.com/r.git\" }}\n\
+         [target.'cfg(unix)'.dependencies]\n\
+         t = {{ path = \".\", git = \"https://example.com/r.git\" }}\n"
+    );
+    let direct_report = analyze_workspace_pair(INHERIT_BASE_ROOT, INHERIT_BASE_ROOT, INHERIT_PADDED_MEMBER, &direct_member);
+    assert_eq!(
+        diags_of(&direct_report, DiagnosticCode::LocatorOmitted),
+        vec![
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
+                Some(vec!["dependencies".into(), "bad_git".into(), "git".into()]),
+                Some((17, 19)),
+            ),
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
+                Some(vec!["dependencies".into(), "bad_idx".into(), "registry-index".into()]),
+                Some((18, 45)),
+            ),
+        ]
+    );
+    assert_eq!(
+        diags_of(&direct_report, DiagnosticCode::InvalidField),
+        vec![
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
+                Some(vec!["dev-dependencies".into(), "d".into(), "path".into()]),
+                Some((20, 14)),
+            ),
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
+                Some(vec!["build-dependencies".into(), "b".into(), "path".into()]),
+                Some((22, 14)),
+            ),
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
+                Some(vec!["target".into(), "cfg(unix)".into(), "dependencies".into(), "t".into(), "path".into()]),
+                Some((24, 14)),
+            ),
+        ]
+    );
+}
+
+/// Shape controls (`git = 123`, `git = ""`, absent definition, valid Git
+/// control), inherited path limits, and rejected member overrides keep their
+/// attribution to the manifest that produced them.
+#[test]
+fn cargo_inherited_controls_limits_and_member_overrides_keep_their_attribution() {
+    let bad_type_root = INHERIT_BASE_ROOT.replace("git = \"https://example.com/repo.git\"", "git = 123");
+    let bad_type = analyze_workspace_pair(INHERIT_BASE_ROOT, &bad_type_root, INHERIT_PADDED_MEMBER, INHERIT_PADDED_MEMBER);
+    assert_eq!(
+        diags_of(&bad_type, DiagnosticCode::InvalidField),
+        vec![(
+            Some(SideOrBoth::New),
+            Some("Cargo.toml".to_owned()),
+            Some(vec!["workspace".into(), "dependencies".into(), "pkg".into(), "git".into()]),
+            Some((5, 15)),
+        )]
+    );
+    let empty_git_root = INHERIT_BASE_ROOT.replace("git = \"https://example.com/repo.git\"", "git = \"\"");
+    let empty_git = analyze_workspace_pair(INHERIT_BASE_ROOT, &empty_git_root, INHERIT_PADDED_MEMBER, INHERIT_PADDED_MEMBER);
+    assert_eq!(
+        diags_of(&empty_git, DiagnosticCode::InvalidField),
+        vec![(
+            Some(SideOrBoth::New),
+            Some("Cargo.toml".to_owned()),
+            Some(vec!["workspace".into(), "dependencies".into(), "pkg".into(), "git".into()]),
+            Some((5, 15)),
+        )]
+    );
+    let valid_member = format!("{INHERIT_PADDED_MEMBER}# valid control edit\n");
+    let valid_control = analyze_workspace_pair(INHERIT_BASE_ROOT, INHERIT_BASE_ROOT, INHERIT_PADDED_MEMBER, &valid_member);
+    assert!(valid_control.diagnostics.is_empty(), "{:#?}", valid_control.diagnostics);
+
+    let missing_def_root = "[workspace]\nmembers = [\"member\"]\n\n[workspace.dependencies]\n";
+    let missing_def = analyze_workspace_pair(INHERIT_BASE_ROOT, missing_def_root, INHERIT_PADDED_MEMBER, INHERIT_PADDED_MEMBER);
+    assert!(
+        missing_def.limits.iter().any(|l| {
+            l.code == LimitCode::UnresolvedInheritance
+                && l.path == Some(GitPath::from("member/Cargo.toml"))
+                && l.location.map(|s| s.start.line) == Some(16)
+        }),
+        "{:#?}",
+        missing_def.limits
+    );
+
+    let external_root = INHERIT_BASE_ROOT.replace("git = \"https://example.com/repo.git\"", "path = \"../outside\"");
+    let external = analyze_workspace_pair(INHERIT_BASE_ROOT, &external_root, INHERIT_PADDED_MEMBER, INHERIT_PADDED_MEMBER);
+    let ext_locs: Vec<_> = external
+        .limits
+        .iter()
+        .filter(|l| l.code == LimitCode::ExternalDependency)
+        .map(|l| (l.path.as_ref().and_then(GitPath::as_utf8), l.location.map(|s| s.start.line)))
+        .collect();
+    assert_eq!(ext_locs, vec![(Some("Cargo.toml"), Some(5)), (Some("member/Cargo.toml"), Some(16))]);
+
+    let override_member = INHERIT_PADDED_MEMBER.replace(
+        "pkg = { workspace = true }",
+        "pkg = { workspace = true, version = \"1\" }",
+    );
+    let override_report = analyze_workspace_pair(INHERIT_BASE_ROOT, INHERIT_BASE_ROOT, INHERIT_PADDED_MEMBER, &override_member);
+    assert_eq!(
+        diags_of(&override_report, DiagnosticCode::InvalidField),
+        vec![(
+            Some(SideOrBoth::New),
+            Some("member/Cargo.toml".to_owned()),
+            Some(vec!["dependencies".into(), "pkg".into(), "version".into()]),
+            Some((16, 1)),
+        )]
+    );
 }
 
 fn manifest_record<'a>(cell: &'a Cell, manifest: &str, alias: &str) -> &'a ManifestDependencyChange {

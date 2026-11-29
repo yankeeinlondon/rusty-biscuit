@@ -1,14 +1,15 @@
-//! The comparison identity binds how documentation analysis interpreted a
-//! rooted `blast_radius` entry, the one result that depends on where the
-//! repository is: an absolute path under the original root names a file
-//! there, but not in a relocated or bare copy of the same objects. Relative
-//! entries keep one identity in every location.
+//! The comparison identity binds how documentation analysis interpreted any
+//! host- or root-sensitive `blast_radius` entry: rooted paths (which depend on
+//! where the checkout sits) and native relative spellings such as backslashes
+//! or Windows drive prefixes (which Sniff's `Path` parser interprets
+//! differently on Windows and Unix). Portable slash-separated relative entries
+//! keep one identity in every location and on every host.
 
 use std::path::{Path, PathBuf};
 
 use change_detection::Comparison;
 use change_detection::report::{
-    Declaration, DiagnosticCode, Digest, FileChange, Origin, Report, Side, SideOrBoth,
+    Declaration, DiagnosticCode, Digest, FileChange, LimitCode, Origin, Report, Side, SideOrBoth,
 };
 use sniff::filesystem::git::GitRepo;
 
@@ -24,7 +25,7 @@ enum Entry {
     Relative(&'static str),
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Mode {
     Committed,
     Staged,
@@ -37,10 +38,12 @@ struct Run {
     id: Digest,
     base_inventory_id: Digest,
     head_inventory_id: Digest,
+    options_digest: Digest,
     files: Vec<FileChange>,
     declarations: Vec<Declaration>,
     effects: Vec<Side>,
     invalid: Vec<Option<SideOrBoth>>,
+    unresolved: Vec<Option<SideOrBoth>>,
 }
 
 /// The original checkout, a copy of it at another path, and (committed mode
@@ -175,6 +178,13 @@ fn summarize(report: &Report) -> Run {
         .map(|diagnostic| diagnostic.side)
         .collect();
     invalid.sort();
+    let mut unresolved: Vec<Option<SideOrBoth>> = report
+        .limits
+        .iter()
+        .filter(|limit| limit.code == LimitCode::BlastRadiusUnresolved)
+        .map(|limit| limit.side)
+        .collect();
+    unresolved.sort();
     Run {
         id: report.comparison.comparison_id.clone().expect("a completed comparison has an identity"),
         base_inventory_id: report
@@ -189,10 +199,12 @@ fn summarize(report: &Report) -> Run {
             .as_ref()
             .and_then(|side| side.inventory_id.clone())
             .expect("head side inventory_id"),
+        options_digest: report.comparison.options_digest.clone().expect("options digest"),
         files: report.files.clone(),
         declarations: report.declarations.clone(),
         effects,
         invalid,
+        unresolved,
     }
 }
 
@@ -331,4 +343,144 @@ fn root_interpretation_identity_still_binds_supplied_test_input_facts() {
 
     assert_eq!(with.effects, without.effects);
     assert_ne!(with.id, without.id, "facts stay part of the identity beside the root interpretation");
+}
+
+/// Generation-1 comparison ID from the documented formula (`docs/report.md`),
+/// used to assert that Unix and Windows produce distinct identities on the
+/// exact same fixed Git objects whenever native path interpretation differs.
+fn expected_comparison_id(
+    mode: Mode,
+    run: &Run,
+    interpreted: Option<&[(Side, &str, Option<&str>)]>,
+) -> Digest {
+    let mode = match mode {
+        Mode::Committed => "commits",
+        Mode::Staged => "staged",
+        Mode::Worktree => "worktree",
+    };
+    let mut identity = serde_json::json!({
+        "generation": 1,
+        "mode": mode,
+        "analyzer_version": 1,
+        "base": run.base_inventory_id,
+        "head": run.head_inventory_id,
+        "options": run.options_digest,
+        "facts": null,
+    });
+    if let Some(records) = interpreted {
+        let sorted: std::collections::BTreeSet<(Side, &str, Option<&str>)> = records.iter().copied().collect();
+        let rows: Vec<serde_json::Value> = sorted
+            .into_iter()
+            .map(|(side, raw, target)| serde_json::json!([side, raw, target]))
+            .collect();
+        let digest = Digest::of_json(&serde_json::Value::Array(rows));
+        identity["path_interpretation"] = serde_json::to_value(digest).expect("digest json");
+    }
+    Digest::of_json(&identity)
+}
+
+#[test]
+fn root_interpretation_native_backslash_binds_platform_outcome_in_all_modes() {
+    for mode in [Mode::Committed, Mode::Staged, Mode::Worktree] {
+        let copies = Copies::new(mode, &[Entry::Relative(r"src\lib.rs")], &[Entry::Relative(r"src\lib.rs")]);
+        let original = copies.original();
+        let relocated = copies.relocated();
+        assert_eq!(original, relocated, "{mode:?}: same host stays identical across checkouts");
+        if mode == Mode::Committed {
+            assert_eq!(copies.bare(), original, "bare committed copy matches on the same host");
+        }
+
+        let unix_id = expected_comparison_id(
+            mode,
+            &original,
+            Some(&[
+                (Side::Old, r"src\lib.rs", Some(r"src\lib.rs")),
+                (Side::New, r"src\lib.rs", Some(r"src\lib.rs")),
+            ]),
+        );
+        let windows_id = expected_comparison_id(
+            mode,
+            &original,
+            Some(&[
+                (Side::Old, r"src\lib.rs", Some("src/lib.rs")),
+                (Side::New, r"src\lib.rs", Some("src/lib.rs")),
+            ]),
+        );
+        let unbound_id = expected_comparison_id(mode, &original, None);
+        assert_ne!(unix_id, windows_id, "Unix and Windows interpretations must not share a comparison_id");
+        assert_ne!(unix_id, unbound_id);
+        assert_ne!(windows_id, unbound_id);
+
+        if cfg!(windows) {
+            assert_eq!(original.effects, vec![Side::Old, Side::New]);
+            assert!(original.invalid.is_empty());
+            assert!(original.unresolved.is_empty());
+            assert_eq!(original.id, windows_id);
+        } else {
+            assert!(original.effects.is_empty());
+            assert!(original.invalid.is_empty());
+            assert_eq!(original.unresolved, vec![Some(SideOrBoth::Both)]);
+            assert_eq!(original.id, unix_id);
+        }
+    }
+}
+
+#[test]
+fn root_interpretation_drive_prefix_binds_platform_outcome_in_all_modes() {
+    for mode in [Mode::Committed, Mode::Staged, Mode::Worktree] {
+        let copies = Copies::new(mode, &[Entry::Relative("C:src/lib.rs")], &[Entry::Relative("C:src/lib.rs")]);
+        let original = copies.original();
+        let relocated = copies.relocated();
+        assert_eq!(original, relocated, "{mode:?}: same host stays identical across checkouts");
+        if mode == Mode::Committed {
+            assert_eq!(copies.bare(), original, "bare committed copy matches on the same host");
+        }
+
+        let unix_id = expected_comparison_id(
+            mode,
+            &original,
+            Some(&[
+                (Side::Old, "C:src/lib.rs", Some("C:src/lib.rs")),
+                (Side::New, "C:src/lib.rs", Some("C:src/lib.rs")),
+            ]),
+        );
+        let windows_id = expected_comparison_id(
+            mode,
+            &original,
+            Some(&[(Side::Old, "C:src/lib.rs", None), (Side::New, "C:src/lib.rs", None)]),
+        );
+        let unbound_id = expected_comparison_id(mode, &original, None);
+        assert_ne!(unix_id, windows_id, "Unix unresolved and Windows invalid-entry must not share an ID");
+        assert_ne!(unix_id, unbound_id);
+        assert_ne!(windows_id, unbound_id);
+
+        if cfg!(windows) {
+            assert!(original.effects.is_empty());
+            assert_eq!(original.invalid, vec![Some(SideOrBoth::Both)]);
+            assert!(original.unresolved.is_empty());
+            assert_eq!(original.id, windows_id);
+        } else {
+            assert!(original.effects.is_empty());
+            assert!(original.invalid.is_empty());
+            assert_eq!(original.unresolved, vec![Some(SideOrBoth::Both)]);
+            assert_eq!(original.id, unix_id);
+        }
+    }
+}
+
+#[test]
+fn root_interpretation_portable_relative_control_keeps_unbound_cross_host_identity() {
+    for mode in [Mode::Committed, Mode::Staged, Mode::Worktree] {
+        let copies = Copies::new(mode, &[Entry::Relative("./src/./lib.rs")], &[Entry::Relative("./src/./lib.rs")]);
+        let original = copies.original();
+        let unbound_id = expected_comparison_id(mode, &original, None);
+        assert_eq!(original.effects, vec![Side::Old, Side::New]);
+        assert!(original.invalid.is_empty());
+        assert!(original.unresolved.is_empty());
+        assert_eq!(original.id, unbound_id, "{mode:?}: portable relative paths omit path_interpretation");
+        assert_eq!(copies.relocated(), original);
+        if mode == Mode::Committed {
+            assert_eq!(copies.bare(), original);
+        }
+    }
 }

@@ -159,12 +159,15 @@ fn comparison_line(report: &Report) -> String {
 }
 
 fn changes_line(report: &Report) -> String {
-    let files = report.files.len();
-    if files == 0 {
-        return "No changed files.".to_owned();
-    }
+    let mut changed = 0usize;
+    let mut unchanged = 0usize;
     let mut kinds: Vec<(FileKind, usize)> = Vec::new();
     for file in &report.files {
+        if file.kind == FileKind::UnchangedOnDisk {
+            unchanged += 1;
+            continue;
+        }
+        changed += 1;
         match kinds.iter_mut().find(|(kind, _)| *kind == file.kind) {
             Some((_, count)) => *count += 1,
             None => kinds.push((file.kind, 1)),
@@ -175,7 +178,17 @@ fn changes_line(report: &Report) -> String {
         .iter()
         .map(|(kind, count)| format!("{count} {}", file_kind(*kind)))
         .collect();
-    format!("{} {}: {}.", files, plural(files, "changed file", "changed files"), by_kind.join(", "))
+    match (changed, unchanged) {
+        (0, 0) => "No changed files.".to_owned(),
+        (0, count) => format!("No changed files ({count} {}).", file_kind(FileKind::UnchangedOnDisk)),
+        (count, 0) => format!("{count} {}: {}.", plural(count, "changed file", "changed files"), by_kind.join(", ")),
+        (count, rest) => format!(
+            "{count} {}: {} ({rest} {}).",
+            plural(count, "changed file", "changed files"),
+            by_kind.join(", "),
+            file_kind(FileKind::UnchangedOnDisk),
+        ),
+    }
 }
 
 fn also_changed_line(report: &Report) -> Option<String> {
@@ -587,6 +600,54 @@ mod tests {
         assert!(out.contains("No changed files."), "{out}");
         assert!(out.contains("No limits were recorded."), "{out}");
         assert!(out.contains("does not mean nothing else is affected"), "{out}");
+    }
+
+    #[test]
+    fn unchanged_on_disk_rows_are_labeled_separately_from_changed_files() {
+        let staging_only = report(
+            &serde_json::json!({
+                "schema_version": 1, "analyzer_version": 1, "outcome": "completed",
+                "comparison": {"mode": "worktree", "identity_generation": 1},
+                "files": [
+                    {"old_path": {"utf8": "a.rs"}, "new_path": {"utf8": "a.rs"},
+                     "kind": "unchanged_on_disk", "content_changed": false,
+                     "mode_changed": false, "type_changed": false, "analysis": "file_level",
+                     "staging": {"staged": true, "unstaged": true, "untracked": false}},
+                    {"old_path": {"utf8": "b.rs"}, "new_path": {"utf8": "b.rs"},
+                     "kind": "unchanged_on_disk", "content_changed": false,
+                     "mode_changed": false, "type_changed": false, "analysis": "file_level",
+                     "staging": {"staged": true, "unstaged": true, "untracked": false}}
+                ],
+                "config_changes": [], "declarations": [], "dependency_changes": [],
+                "test_changes": [], "relationships": [], "limits": [], "diagnostics": []
+            })
+            .to_string(),
+        );
+        let out = plain(&staging_only).stdout;
+        assert!(out.contains("No changed files (2 unchanged on disk)."), "{out}");
+        assert!(out.contains("unchanged on disk a.rs (staged)"), "{out}");
+        assert!(out.contains("No possible effects were found."), "{out}");
+
+        let mixed = report(
+            &serde_json::json!({
+                "schema_version": 1, "analyzer_version": 1, "outcome": "completed",
+                "comparison": {"mode": "worktree", "identity_generation": 1},
+                "files": [
+                    {"old_path": {"utf8": "a.rs"}, "new_path": {"utf8": "a.rs"},
+                     "kind": "modified", "content_changed": true,
+                     "mode_changed": false, "type_changed": false, "analysis": "rust"},
+                    {"old_path": {"utf8": "b.rs"}, "new_path": {"utf8": "b.rs"},
+                     "kind": "unchanged_on_disk", "content_changed": false,
+                     "mode_changed": false, "type_changed": false, "analysis": "file_level",
+                     "staging": {"staged": true, "unstaged": true, "untracked": false}}
+                ],
+                "config_changes": [], "declarations": [], "dependency_changes": [],
+                "test_changes": [], "relationships": [], "limits": [], "diagnostics": []
+            })
+            .to_string(),
+        );
+        let out = plain(&mixed).stdout;
+        assert!(out.contains("1 changed file: 1 modified (1 unchanged on disk)."), "{out}");
     }
 
     #[test]

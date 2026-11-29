@@ -62,10 +62,12 @@ pub(super) struct Declarations {
     /// Located elements by index; an element missing here falls back to
     /// `field_location`.
     pub element_locations: BTreeMap<usize, Span>,
-    /// `(raw, normalized)` for every rooted string entry, the only entries
-    /// whose interpretation depends on the repository root. The comparison
-    /// identity binds them; the normalized path is spelled with `/`.
-    pub rooted: Vec<(String, String)>,
+    /// `(raw, interpreted_target)` for every `blast_radius` string whose
+    /// interpretation can vary by checkout root or host OS (rooted paths,
+    /// backslash-bearing paths, and Windows drive prefixes). The comparison
+    /// identity binds them; `None` means documentation matching rejects the
+    /// entry as invalid.
+    pub interpreted: Vec<(String, Option<String>)>,
 }
 
 impl Declarations {
@@ -75,7 +77,7 @@ impl Declarations {
             blast_radius: BlastRadiusParse::default(),
             field_location: None,
             element_locations: BTreeMap::new(),
-            rooted: Vec::new(),
+            interpreted: Vec::new(),
         }
     }
 
@@ -153,9 +155,17 @@ pub(super) fn read_document(bytes: &[u8], repo_root: &std::path::Path) -> DocFac
     }
 }
 
-fn slash_spelled(path: &std::path::Path) -> String {
-    let spelled = path.to_string_lossy();
-    if cfg!(windows) { spelled.replace('\\', "/") } else { spelled.into_owned() }
+/// Whether Sniff's native `Path` normalization of `raw` can differ across
+/// checkout roots or operating systems.
+///
+/// Portable slash-separated relative paths (such as `src/lib.rs` or
+/// `./src/./lib.rs`) return `false`, keeping their comparison identity
+/// identical on every host and checkout location.
+fn is_context_sensitive_path(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    let has_drive_prefix = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let path = std::path::Path::new(raw);
+    path.is_absolute() || path.has_root() || raw.contains('\\') || has_drive_prefix
 }
 
 fn opens_with_fence(text: &str) -> bool {
@@ -339,7 +349,7 @@ impl Payload<'_> {
                 .collect(),
             _ => BTreeMap::new(),
         };
-        let rooted = match value {
+        let interpreted = match value {
             Some(Value::Sequence(items)) => blast_radius
                 .entries
                 .iter()
@@ -347,9 +357,8 @@ impl Payload<'_> {
                     let Some(Value::String(raw)) = items.get(entry.index) else {
                         return None;
                     };
-                    // Sniff's own test for an entry it tries to strip the root from.
-                    let path = std::path::Path::new(raw);
-                    (path.is_absolute() || path.has_root()).then(|| (raw.clone(), slash_spelled(&entry.path)))
+                    is_context_sensitive_path(raw)
+                        .then(|| (raw.clone(), super::relative_target(&entry.path)))
                 })
                 .collect(),
             _ => Vec::new(),
@@ -359,7 +368,7 @@ impl Payload<'_> {
             blast_radius,
             field_location,
             element_locations,
-            rooted,
+            interpreted,
         }
     }
 }

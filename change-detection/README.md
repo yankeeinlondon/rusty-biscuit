@@ -20,8 +20,8 @@ It understands the things a Rust monorepo is made of:
 The report is **advisory**. It selects no CI work and proves nothing passed,
 and every gap in the analysis is listed as a limit, so "no effects found"
 is never mistaken for "nothing is affected". It never contains
-configuration values or source text, and the same inputs produce the same
-JSON on any machine.
+configuration values or source text, and the same inputs analyzed the same way
+produce the same JSON on any machine.
 
 ## Packages
 

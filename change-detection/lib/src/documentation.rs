@@ -37,20 +37,21 @@ use frontmatter::{BLAST_RADIUS, DocFacts, Declarations, KIND, KindFact};
 /// document identical at the same path on both sides are reported once with
 /// side `both`.
 ///
-/// Also returns every rooted declaration read and how it was normalized
-/// (see [`RootedDeclarations`]).
+/// Also returns every host- or root-sensitive declaration read and how it was
+/// interpreted (see [`PathInterpretations`]).
 pub(crate) fn match_documents(
     old: &dyn Snapshot,
     new: &dyn Snapshot,
     files: &[FileChange],
+    changed_paths: &[BTreeSet<GitPath>; 2],
     repo_root: Option<&Path>,
     findings: &mut Findings,
-) -> (Vec<Relationship>, RootedDeclarations) {
-    let matcher = Matcher::new(old, new, files, repo_root.unwrap_or(Path::new("")));
+) -> (Vec<Relationship>, PathInterpretations) {
+    let matcher = Matcher::new(old, new, files, changed_paths, repo_root.unwrap_or(Path::new("")));
     let mut local = Findings::default();
     let mut relationships = Vec::new();
     let mut cache: HashMap<Digest, Arc<DocFacts>> = HashMap::new();
-    let mut rooted = RootedDeclarations::new();
+    let mut interpreted = PathInterpretations::new();
     for snapshot in [old, new] {
         for (path, entry) in snapshot.entries() {
             let Entry::Blob { digest, .. } = entry else {
@@ -71,8 +72,8 @@ pub(crate) fn match_documents(
                 },
             };
             if let DocFacts::Read(declarations) = facts.as_ref() {
-                rooted.extend(declarations.rooted.iter().map(|(raw, normalized)| {
-                    (snapshot.side(), raw.clone(), normalized.clone())
+                interpreted.extend(declarations.interpreted.iter().map(|(raw, target)| {
+                    (snapshot.side(), raw.clone(), target.clone())
                 }));
             }
             let document = Document {
@@ -83,14 +84,17 @@ pub(crate) fn match_documents(
         }
     }
     findings.extend(merge_sides(local));
-    (cap_per_origin(relationships, findings), rooted)
+    (cap_per_origin(relationships, findings), interpreted)
 }
 
-/// `(side, raw, normalized)` for every rooted `blast_radius` string read on
-/// a side. Only these entries are interpreted through the repository root
-/// (or its absence), so the comparison identity binds them; relative
-/// entries are content alone.
-pub(crate) type RootedDeclarations = BTreeSet<(Side, String, String)>;
+/// `(side, raw, interpreted_target)` for every `blast_radius` string read on
+/// a side whose interpretation depends on the repository root or native path
+/// rules (rooted paths, backslash-bearing paths, and Windows drive prefixes).
+/// `interpreted_target` is the slash-separated repository target accepted by
+/// documentation matching, or `None` when rejected as invalid. Portable
+/// slash-separated relative entries are omitted so their comparison identity
+/// stays identical across locations and hosts.
+pub(crate) type PathInterpretations = BTreeSet<(Side, String, Option<String>)>;
 
 fn is_markdown(path: &[u8]) -> bool {
     path.len() > 3 && path[path.len() - 3..].eq_ignore_ascii_case(b".md")
@@ -132,7 +136,7 @@ struct Matcher<'a> {
     old: &'a dyn Snapshot,
     new: &'a dyn Snapshot,
     repo_root: &'a Path,
-    /// Changed paths by side, from every row that has a path there.
+    /// Actual changed paths by side (excluding `unchanged_on_disk` rows).
     changed: [BTreeSet<&'a [u8]>; 2],
     /// Old paths of documents proven renamed.
     renamed_from: BTreeSet<&'a [u8]>,
@@ -146,18 +150,19 @@ fn slot(side: Side) -> usize {
 }
 
 impl<'a> Matcher<'a> {
-    fn new(old: &'a dyn Snapshot, new: &'a dyn Snapshot, files: &'a [FileChange], repo_root: &'a Path) -> Self {
-        let changed_on = |side| {
-            files
-                .iter()
-                .filter_map(|file| file.path(side).map(GitPath::as_bytes))
-                .collect()
-        };
+    fn new(
+        old: &'a dyn Snapshot,
+        new: &'a dyn Snapshot,
+        files: &'a [FileChange],
+        changed_paths: &'a [BTreeSet<GitPath>; 2],
+        repo_root: &'a Path,
+    ) -> Self {
+        let changed_on = |index: usize| changed_paths[index].iter().map(GitPath::as_bytes).collect();
         Self {
             old,
             new,
             repo_root,
-            changed: [changed_on(Side::Old), changed_on(Side::New)],
+            changed: [changed_on(0), changed_on(1)],
             renamed_from: files
                 .iter()
                 .filter(|file| file.kind == FileKind::Renamed && file.new_path.is_some())
@@ -283,7 +288,9 @@ impl<'a> Matcher<'a> {
         index: usize,
         findings: &mut Findings,
     ) -> Option<Vec<u8>> {
-        let target = relative_target(path).filter(|target| !self.is_non_file(document.side, target));
+        let target = relative_target(path)
+            .map(String::into_bytes)
+            .filter(|target| !self.is_non_file(document.side, target));
         if target.is_none() {
             findings.diagnostic(invalid_entry(document, Some(index), declarations.element_location(index)));
         }
@@ -323,18 +330,18 @@ impl<'a> Matcher<'a> {
 }
 
 /// The slash-separated repository path of a normalized entry, or `None`
-/// when it is empty, absolute (outside the root, or not normalizable), or
-/// contains `..`.
-fn relative_target(path: &Path) -> Option<Vec<u8>> {
-    let mut target = Vec::new();
+/// when it is empty, absolute (outside the root, or not normalizable), has a
+/// Windows prefix, or contains `..`.
+pub(super) fn relative_target(path: &Path) -> Option<String> {
+    let mut target = String::new();
     for component in path.components() {
         let Component::Normal(segment) = component else {
             return None;
         };
         if !target.is_empty() {
-            target.push(b'/');
+            target.push('/');
         }
-        target.extend_from_slice(segment.to_str()?.as_bytes());
+        target.push_str(segment.to_str()?);
     }
     (!target.is_empty()).then_some(target)
 }

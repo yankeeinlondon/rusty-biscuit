@@ -250,3 +250,61 @@ fn loaders_cargo_unreadable_dependency_table_is_no_dependency_change() {
         assert_eq!(stdout.contains("1 dependency change"), count == 1, "{edit}: {stdout}");
     }
 }
+
+/// An inherited source conflict reports one diagnostic on the workspace
+/// manifest's actual field and span in both JSON and plain stderr, never the
+/// member's byte offset clamped to EOF.
+#[test]
+fn loaders_cargo_inherited_source_conflict_reports_workspace_location_once() {
+    let base_root = "\
+[workspace]
+members = [\"member\"]
+
+[workspace.dependencies]
+pkg = { git = \"https://example.com/repo.git\" }
+";
+    let member = "\
+[package]
+name = \"member\"
+version = \"0.1.0\"
+edition = \"2021\"
+# padding 1
+# padding 2
+# padding 3
+# padding 4
+# padding 5
+# padding 6
+
+[dependencies]
+pkg = { workspace = true }
+";
+    let fixture = Fixture::new(&[
+        ("Cargo.toml", base_root),
+        ("member/Cargo.toml", member),
+        ("member/src/lib.rs", "pub fn m() {}\n"),
+    ]);
+    let conflict_root = base_root.replace(
+        "pkg = { git = \"https://example.com/repo.git\" }",
+        "pkg = { path = \"member\", git = \"https://example.com/repo.git\" }",
+    );
+    fixture.write("Cargo.toml", &conflict_root);
+
+    let (report, plain) = fixture.run();
+    let invalid: Vec<&serde_json::Value> = report["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .filter(|d| d["code"] == "invalid_field")
+        .collect();
+    assert_eq!(invalid.len(), 1, "conflict should collapse to one diagnostic: {report:#}");
+    assert_eq!(invalid[0]["side"], "new");
+    assert_eq!(invalid[0]["path"]["utf8"], "Cargo.toml");
+    assert_eq!(invalid[0]["field"], serde_json::json!(["workspace", "dependencies", "pkg", "path"]));
+    assert_eq!(invalid[0]["location"]["start"]["line"], 5);
+    let column = invalid[0]["location"]["start"]["column"].as_u64().expect("column");
+
+    let stderr = text(&plain.stderr);
+    let expected_loc = format!("Cargo.toml:5:{column}");
+    assert_eq!(stderr.matches(&expected_loc).count(), 1, "{stderr}");
+    assert!(!stderr.contains("Cargo.toml:6:"), "must not clamp member offset to root EOF: {stderr}");
+}

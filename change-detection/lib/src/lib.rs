@@ -329,22 +329,17 @@ fn assemble(request: &AnalysisRequest, captured: capture::Captured) -> Report {
     }
 
     report.dependency_changes.extend(cargo::compare_manifests(&cargo_sides[0], &cargo_sides[1], &mut findings));
-    let (documents, rooted) =
-        documentation::match_documents(sides[0], sides[1], &files, repo_root.as_deref(), &mut findings);
+    // One set of actual changed paths per side, excluding `unchanged_on_disk`
+    // rows retained only to explain staging state.
+    let changed_paths = changed_paths_by_side(&files);
+    let (documents, interpreted) =
+        documentation::match_documents(sides[0], sides[1], &files, &changed_paths, repo_root.as_deref(), &mut findings);
     report.relationships.extend(documents);
-    // Only documentation reads content through the repository root.
-    capture::bind_root_interpretation(&mut report.comparison, &rooted);
+    // Only documentation reads content through native path rules or the repository root.
+    capture::bind_path_interpretation(&mut report.comparison, &interpreted);
 
     // Side-local impact: reverse Cargo edges from each changed package,
     // declared source inputs, and test-input facts bound to that side.
-    let mut changed_paths: [BTreeSet<report::GitPath>; 2] = [BTreeSet::new(), BTreeSet::new()];
-    for file in &files {
-        for side in [Side::Old, Side::New] {
-            if let Some(path) = file.path(side) {
-                changed_paths[side_index(side)].insert(path.clone());
-            }
-        }
-    }
     let to_package = |id: &cargo::PackageId| impact::Package {
         name: id.name.clone(),
         manifest: id.manifest.clone(),
@@ -421,6 +416,24 @@ fn assemble(request: &AnalysisRequest, captured: capture::Captured) -> Report {
     report.diagnostics = findings.diagnostics;
     report.normalize();
     report
+}
+
+/// Actual changed paths on each side (`[old, new]`), excluding
+/// `unchanged_on_disk` rows that exist only to carry staging details.
+pub(crate) fn changed_paths_by_side(files: &[report::FileChange]) -> [std::collections::BTreeSet<report::GitPath>; 2] {
+    let mut changed = [std::collections::BTreeSet::new(), std::collections::BTreeSet::new()];
+    for file in files {
+        if file.kind == report::FileKind::UnchangedOnDisk {
+            continue;
+        }
+        if let Some(path) = &file.old_path {
+            changed[0].insert(path.clone());
+        }
+        if let Some(path) = &file.new_path {
+            changed[1].insert(path.clone());
+        }
+    }
+    changed
 }
 
 type GitPathRef = report::GitPath;

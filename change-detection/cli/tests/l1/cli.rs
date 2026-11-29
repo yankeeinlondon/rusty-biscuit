@@ -171,3 +171,40 @@ fn plain_in_a_repository_reports_an_edit_without_escapes() {
     assert!(text.contains("modified README.md"), "{text}");
     assert!(text.contains("Limits") && text.contains("Effects"), "{text}");
 }
+
+#[test]
+fn plain_worktree_staging_only_rows_summarize_accurately_with_no_effects() {
+    let dir = repository();
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(work.join("docs")).expect("docs dir");
+    std::fs::write(work.join("docs/guide.md"), "---\nblast_radius:\n  - README.md\n  - added.txt\n---\n# Guide\n")
+        .expect("write guide");
+    let git = |args: &[&str]| {
+        let mut command = Command::new("git");
+        hermetic(&mut command, &work);
+        let output = command
+            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .expect("spawn git");
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    };
+    git(&["add", "docs/guide.md"]);
+    git(&["commit", "--quiet", "--no-verify", "-m", "add guide"]);
+
+    std::fs::write(work.join("README.md"), "staged\n").expect("stage edit");
+    std::fs::write(work.join("added.txt"), "staged addition\n").expect("stage add");
+    git(&["add", "README.md", "added.txt"]);
+    std::fs::write(work.join("README.md"), "one\n").expect("restore edit");
+    std::fs::remove_file(work.join("added.txt")).expect("remove addition");
+
+    let output = run(&mut change(&work, &["repo", "--plain"]));
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("No changed files (2 unchanged on disk)."), "{text}");
+    assert!(text.contains("unchanged on disk README.md (staged)"), "{text}");
+    assert!(text.contains("unchanged on disk added.txt (staged)"), "{text}");
+    assert!(text.contains("blast_radius_unresolved in documentation, both sides: docs/guide.md"), "{text}");
+    assert!(text.contains("No possible effects were found."), "{text}");
+}

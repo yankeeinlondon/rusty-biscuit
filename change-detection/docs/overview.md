@@ -118,13 +118,15 @@ match.
 
 A completed report also carries a `comparison_id`: a digest of both captured
 sides, the mode, the analyzer version, the analysis options, any supplied
-test-input facts, and how any absolute `blast_radius` path was interpreted.
-Two reports with the same `comparison_id` describe the same inputs analyzed
-the same way, so it is a safe cache key. It is the same on any machine
-unless a document declares an absolute `blast_radius` path: such a path
-names a file only inside the checkout it points into, so moving the
-repository, or analyzing a bare clone, gives a different identity. A partial
-or failed report has no `comparison_id`.
+test-input facts, and how any rooted or native-spelled `blast_radius` path was
+interpreted. Two reports with the same `comparison_id` describe the same inputs
+analyzed the same way, so it is a safe cache key. It is the same on any machine
+when every `blast_radius` declaration uses portable slash-separated relative
+paths (such as `src/lib.rs` or `./src/./lib.rs`). Rooted paths depend on where
+the checkout sits, and native spellings such as `src\lib.rs` or `C:src/lib.rs`
+are interpreted differently on Windows and Unix, so those entries yield a
+distinct `comparison_id` whenever their interpretation differs. A partial or
+failed report has no `comparison_id`.
 [Comparison and identities](report.md#comparison-and-identities) gives the
 exact inputs.
 
@@ -185,7 +187,8 @@ will meet most often:
 A report never contains configuration values, source text, parser error
 messages, absolute paths, host names, or clocks. It names keys, types,
 declarations, and locations, so it is safe to log or attach to a pull
-request, and two runs on different machines can be compared byte for byte.
+request; for repositories using portable slash-separated `blast_radius` paths,
+two runs on different machines can be compared byte for byte.
 
 ## Using the library
 
