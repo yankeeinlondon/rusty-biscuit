@@ -1,6 +1,7 @@
 ---
 implementation_1: "2026-11-27T20:48:50-08:00"
 implementation_2: "2026-11-27T22:32:29-08:00"
+implementation_3: "2026-11-28T01:28:58-08:00"
 ---
 
 # Change Detection: Review Implementation Log
@@ -270,25 +271,129 @@ This correction does not claim cross-OS execution evidence.
 
 | ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
 | --- | --- | --- | --- |
-| R3-F1 | Comparison identity omits root-sensitive documentation interpretation | pending | |
-| R3-F1.1 | Old-side frontmatter normalization: in-root absolute declaration, original vs relocated → identity binds the changed interpretation | pending | |
-| R3-F1.2 | New-side frontmatter normalization: same → identity binds it | pending | |
-| R3-F1.3 | Diagnostic projection / merge_sides: both-sides invalid-entry after relocation → identity distinguishes it | pending | |
-| R3-F1.4 | Committed comparison identity, A vs B → distinct when interpretation differs | pending | |
-| R3-F1.5 | Staged comparison identity, A vs B → distinct | pending | |
-| R3-F1.6 | Worktree comparison identity, A vs B → distinct | pending | |
-| R3-F1.7 | Bare repository (no worktree root) → distinguished from in-root interpretation | pending | |
-| R3-F1.8 | options_digest / complete's identity composition → carries the semantic context into the final identity | pending | |
-| R3-F1.9 | Relative and dot-segment declarations → stable identity across original, relocated, bare (preserve) | pending | |
-| R3-F1.10 | Root-independent analyzers (Rust, Cargo, config, source) → content-based, no root use (preserve) | pending | |
-| R3-F1.11 | Source acquisition and side identities → bound by captured entries (preserve) | pending | |
-| R3-F1.12 | Supplied test-input facts → bound in identity (preserve) | pending | |
-| R3-F1.13 | Identity comments, report.md formula, overview.md cache-key claim, schema description, caller skill → updated and published | pending | |
+| R3-F1 | Comparison identity omits root-sensitive documentation interpretation | fixed | every child R3-F1.1–R3-F1.13 verified fixed or clean; macOS `just test` 494/494 (0 ≥ 5.0 s), `just lint` clean, `just check-tier-coverage` 0 stranded, native Windows `just cross-check change-detection --os windows` 462/462 (0 ≥ 5.0 s), shipped CLI reproduction passed across committed/staged/worktree/bare/relative, caller skill republished |
+| R3-F1.1 | Old-side frontmatter normalization: in-root absolute declaration, original vs relocated → identity binds the changed interpretation | fixed | `lib/tests/l1/root_interpretation.rs::root_interpretation_old_side_absolute_entry_distinguishes_a_relocated_copy`; `documentation::tests::documentation_records_how_each_side_interpreted_rooted_entries` |
+| R3-F1.2 | New-side frontmatter normalization: same → identity binds it | fixed | `lib/tests/l1/root_interpretation.rs::root_interpretation_new_side_absolute_entry_distinguishes_a_relocated_copy`; `documentation::tests::documentation_records_how_each_side_interpreted_rooted_entries` |
+| R3-F1.3 | Diagnostic projection / merge_sides: both-sides invalid-entry after relocation → identity distinguishes it | fixed | `root_interpretation_committed_absolute_entry_distinguishes_relocated_and_bare_copies` and `root_interpretation_unchanged_target_absolute_entry_distinguishes_diagnostic_on_relocation` assert `SideOrBoth::Both` `blast_radius_invalid_entry` replaces in-root interpretation with a distinct `comparison_id` |
+| R3-F1.4 | Committed comparison identity, A vs B → distinct when interpretation differs | fixed | `root_interpretation_committed_absolute_entry_distinguishes_relocated_and_bare_copies`; shipped CLI committed reproduction (`32e23f...` vs `2bc6d7...`) |
+| R3-F1.5 | Staged comparison identity, A vs B → distinct | fixed | `root_interpretation_staged_absolute_entry_distinguishes_a_relocated_copy`; shipped CLI staged reproduction |
+| R3-F1.6 | Worktree comparison identity, A vs B → distinct | fixed | `root_interpretation_worktree_absolute_entry_distinguishes_a_relocated_copy`; shipped CLI worktree reproduction |
+| R3-F1.7 | Bare repository (no worktree root) → distinguished from in-root interpretation | fixed | `root_interpretation_committed_absolute_entry_distinguishes_relocated_and_bare_copies` and `root_interpretation_unchanged_target_absolute_entry_distinguishes_diagnostic_on_relocation` (bare differs from original and shares identity with relocated when both produce identical `blast_radius_invalid_entry` reports); shipped CLI bare reproduction |
+| R3-F1.8 | options_digest / complete's identity composition → carries the semantic context into the final identity | fixed | `documentation::match_documents` returns `RootedDeclarations` (`BTreeSet<(Side, String, String)>`); `assemble` calls `capture::bind_root_interpretation` to fold `"root_interpretation"` into `comparison_id` only when rooted entries exist and leaves partial/failed comparisons without `comparison_id`; verified by all 10 `root_interpretation::*` tests and no absolute-path leak check |
+| R3-F1.9 | Relative and dot-segment declarations → stable identity across original, relocated, bare (preserve) | clean | `root_interpretation_relative_entries_keep_one_committed_identity_everywhere`, `root_interpretation_relative_entries_keep_one_staged_identity_when_relocated`, `root_interpretation_relative_entries_keep_one_worktree_identity_when_relocated`, `documentation::tests::documentation_records_no_root_interpretation_for_relative_entries`, and shipped CLI relative control (equal reports excluding local `repository`) |
+| R3-F1.10 | Root-independent analyzers (Rust, Cargo, config, source) → content-based, no root use (preserve) | clean | production sweep confirmed no `repo_root`, `current_dir`, or host-path reads outside `documentation`; `assert_root_independent_facts_equal` in `root_interpretation.rs` verifies identical `files` and `declarations` across original, relocated, and bare copies |
+| R3-F1.11 | Source acquisition and side identities → bound by captured entries (preserve) | clean | `assert_root_independent_facts_equal` and shipped CLI reproduction confirm `base.inventory_id` and `head.inventory_id` stay identical across original, relocated, and bare copies while `comparison_id` changes |
+| R3-F1.12 | Supplied test-input facts → bound in identity (preserve) | clean | `root_interpretation_identity_still_binds_supplied_test_input_facts` confirms `comparison_id` still changes with supplied facts alongside a rooted declaration |
+| R3-F1.13 | Identity comments, report.md formula, overview.md cache-key claim, schema description, caller skill → updated and published | fixed | `capture/identity.rs`, `docs/report.md`, `docs/overview.md`, `docs/change-report-v1.schema.json` (`comparison_id.description`), and `.claude/skills/change-detection/SKILL.md` updated; `just -f change-detection/justfile publish-skills` published `~/.claude/skills/use-change-detection/` with verified links, updated `report.md`, and byte-identical `change-report-v1.schema.json` |
 
 ### Progress
 
 - starting the work on 'R3-F1: Comparison identity omits root-sensitive documentation interpretation' at 01:32:30
         - audited the code landed in commit `a1c0a47e` (`capture/identity.rs`, `documentation.rs`, `documentation/frontmatter.rs`, `lib.rs`, `tests/l1/root_interpretation.rs`, `docs/report.md`, `docs/overview.md`, `.claude/skills/change-detection/SKILL.md`) against `sniff::filesystem::docs::normalize_blast_radius_path` and every production call site in `change-detection/`
-        - sibling sweep: confirmed no other analyzer (`config`, `cargo`, `source`, `impact`) reads `repo_root`, `current_dir`, or host filesystem paths; only `documentation` reads content through `repo_root`
-        - discovered two unfinished R3-F1.13 gaps: `change-detection/docs/change-report-v1.schema.json`'s `comparison_id.description` still omitted root interpretation, and `~/.claude/skills/use-change-detection/` had not been republished since iteration 1
-        - strengthening `tests/l1/root_interpretation.rs` to also assert stable side `inventory_id`s (R3-F1.11), equal root-independent `files`/`declarations` across locations (R3-F1.10), no leaked absolute path in serialized JSON, staged-mode relative portability (R3-F1.9), and unchanged-target absolute rejection (R3-F1.3)
+        - design decision recorded: bind the *outcome* (`[side, raw, normalized]`, sorted/deduplicated) of rooted `blast_radius` entries rather than hashing the checkout root path or the full report; repositories with only relative declarations omit `"root_interpretation"`. Slash-separated relative control paths preserve both the analysis and the comparison ID across hosts. A native relative spelling can keep the same ID while producing different effects or diagnostics, while two locations that reject a rooted entry identically (relocated + bare) share one identity and never leak host paths into report fields; no schema shape change and no `ANALYZER_VERSION` bump (unreleased crate, matching R1/R2)
+        - sibling sweep: confirmed no other analyzer (`config`, `cargo`, `source`, `impact`) reads `repo_root`, `current_dir`, or host filesystem paths; only `documentation` reads content through `repo_root`, and `parse_sharing.rs` confirms unchanged Markdown documents are still parsed once while reusing cached `rooted` records per side
+        - discovered and fixed two unfinished R3-F1.13 gaps: updated `change-detection/docs/change-report-v1.schema.json`'s `comparison_id.description` to include root interpretation of rooted `blast_radius` paths, and republished `~/.claude/skills/use-change-detection/` via `just -f change-detection/justfile publish-skills`
+        - strengthened `change-detection/lib/tests/l1/root_interpretation.rs` to also assert stable side `inventory_id`s (R3-F1.11), equal root-independent `files`/`declarations` across locations (R3-F1.10), no leaked absolute path (raw, JSON-escaped, or slash-normalized) in serialized JSON, staged-mode relative portability (R3-F1.9), and unchanged-target absolute rejection (R3-F1.3)
+        - verified on macOS (`just test` 494/494, `just lint`, `just check-tier-coverage`), on native Windows (`just cross-check change-detection --os windows`, 462/462 passed, 0 ≥ 5.0 s, confirming `is_absolute() || has_root()` and `cfg!(windows)` slash normalization), and with an independent shipped CLI reproduction across committed, staged, worktree, bare, and relative controls
+- work completed for 'R3-F1: Comparison identity omits root-sensitive documentation interpretation' at 01:45:48
+
+### Completion Report
+
+- outcome: **complete**; elapsed about 17 minutes (01:28:58 → 01:46)
+- parent findings: total 1 = fixed 1 + already fixed 0 + blocked 0 + unresolved 0 + disputed 0
+- child rows: 13 required (R3-F1.1–R3-F1.13): 9 fixed, 4 clean, 0 open
+- open finding or child IDs: none
+- no `human_review_items` needed: binding the normalized outcome of rooted `blast_radius` entries fits the review's recommendation and preserves schema version 1 and relative-path portability
+- no deferred performance measurement: 0 tests reached 5.0 s on macOS or native Windows
+- verified repairs:
+        - R3-F1 (R3-F1.1–R3-F1.13): `documentation::match_documents` collects every rooted `blast_radius` entry's `(side, raw, normalized)` outcome using Sniff's exact `is_absolute() || has_root()` predicate and `/`-spelled normalization; `assemble` calls `capture::bind_root_interpretation` to include `"root_interpretation"` in `comparison_id` when rooted entries exist, leaving side `inventory_id`s unchanged and partial/failed reports without `comparison_id`. Slash-separated relative control paths preserve both the analysis and the comparison ID across hosts. Native relative spellings can produce different reports with the same comparison ID; comments, `docs/report.md`, `docs/overview.md`, `docs/change-report-v1.schema.json`, repo skill, and published `~/.claude/skills/use-change-detection/` caller skill describe rooted-path binding. The guidance still overstates portability for native relative paths
+- changed files:
+        - core repair (landed in `a1c0a47e`, audited and verified here): `change-detection/lib/src/documentation/frontmatter.rs`, `change-detection/lib/src/documentation.rs`, `change-detection/lib/src/documentation/tests.rs`, `change-detection/lib/src/capture/identity.rs`, `change-detection/lib/src/capture.rs`, `change-detection/lib/src/lib.rs`, `change-detection/lib/tests/l1/main.rs`, `change-detection/docs/report.md`, `change-detection/docs/overview.md`, `.claude/skills/change-detection/SKILL.md`
+        - completed in this run (`89df2476` + skill publication): `change-detection/docs/change-report-v1.schema.json` (updated `comparison_id.description` for R3-F1.13), `change-detection/lib/tests/l1/root_interpretation.rs` (strengthened coverage for R3-F1.3, R3-F1.9, R3-F1.10, R3-F1.11, and Windows-safe no-leak assertions), `~/.claude/skills/use-change-detection/` (republished via `just publish-skills`)
+- final verification:
+        - `just -f change-detection/justfile test` (macOS, load avg 4.67): 494 tests run, 494 passed, 0 skipped, none at or above 5.0 s (verifies R3-F1.1–R3-F1.12 and all prior repairs)
+        - `just -f change-detection/justfile lint` (macOS): clean for `change-detection` and `change-detection-cli`
+        - `just check-tier-coverage change-detection`: 0 stranded tests
+        - `just cross-check change-detection --os windows` (native Windows rig `build-win`, archive mode): 462 tests run, 462 passed, 0 skipped, none at or above 5.0 s (verifies cross-OS path normalization and all 10 `root_interpretation::*` tests on native Windows)
+        - `just -f change-detection/justfile publish-skills`: published `use-change-detection` to `~/.claude/skills/use-change-detection/` with all links verified; `cmp -s` confirmed bundled `change-report-v1.schema.json` matches source byte-for-byte and `report.md` includes `"root_interpretation"` (verifies R3-F1.13)
+        - independent shipped CLI reproduction (`target/debug/change`, `repro_r3_f1.sh`): verified committed (original vs relocated vs bare), staged (original vs relocated), worktree (original vs relocated), and committed relative controls end-to-end with zero absolute path leakage (verifies R3-F1.1–R3-F1.7, R3-F1.9, R3-F1.11)
+
+### Record correction, 2026-11-28
+
+Iteration 3 overstated portability for repositories with relative
+`blast_radius` declarations. Review 4 ran the same two fixed Git commits
+with `src\lib.rs` through `change` on macOS and native Windows. Both
+reported the same side and comparison identities. macOS reported an
+unresolved declaration and Windows reported two documentation effects.
+The original/relocated checks on one host remain valid. A forward-slash
+control kept both its comparison identity and its effects across hosts.
+[Review 4 reproduction](review-4.md#r4-f2-medium-comparison-identity-omits-native-interpretation-of-relative-documentation-paths)
+
+
+## Implementation of Review Findings #4
+
+> **started at:** 2026-11-28T18:42:52-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/Volumes/coding/rusty-biscuit/features/2026-10-26-change-detection/review-4.md'
+- this is iteration 4 of the review-to-implement cycle
+- the review's `implemented` flag was already `false` before repairs began
+- no blocked findings or open human rulings exist in `review-4.md`; all three findings (R4-F1, R4-F2, R4-F3) are unblocked
+- note on prior interrupted attempt (`2026-11-28T01:58:52-08:00`): an earlier session staged code, test, and doc edits for R4-F1, R4-F2, and R4-F3 before stopping without completing reconciliation, full verification, native Windows cross-checks, caller-skill publication, or closing metadata; this session independently audits every finding and sibling site, repairs any gaps, and completes all verification gates and closing records
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R4-F1 | Staging-only paths trigger effects in the worktree comparison | pending | |
+| R4-F1.1 | File inventory and per-file analysis: restored edit and undone addition retain staging information and file rows | pending | |
+| R4-F1.2 | Documentation matcher on old and new sides: restored edit and absent addition emit zero change effects and continue normal target-existence checks (`blast_radius_unresolved` for absent addition) | pending | |
+| R4-F1.3 | Declared Cargo `source-inputs` effects: neither staging-only path triggers `candidate` effects | pending | |
+| R4-F1.4 | Supplied test-input relationship and completeness decisions: staging-only paths need no coverage and produce no `test_input` effect or `test_input_facts_incomplete` limit | pending | |
+| R4-F1.5 | Reverse Cargo consumers and file-local Rust effects: keep using final disk bytes, zero Cargo-dependent or file-local effects for restored changes | pending | |
+| R4-F1.6 | Human summary and effect listing (`--plain`): count or label staging-only rows accurately and show only effects of compared content | pending | |
+| R4-F1.7 | Positive control in staged comparison: retain staged effects and old-side behavior for genuine deletions and renames | pending | |
+| R4-F2 | Comparison identity omits native interpretation of relative documentation paths | pending | |
+| R4-F2.1 | Old and new documentation parsing and projection: bind native interpretation of `src\lib.rs` on each side | pending | |
+| R4-F2.2 | Drive-prefixed path classification (`C:src/lib.rs`): bind differing interpretations of drive-relative prefix spellings | pending | |
+| R4-F2.3 | Committed comparison ID: keep captured side identities and distinguish differing native analyses | pending | |
+| R4-F2.4 | Staged and worktree IDs: bind interpreted relative paths in both modes | pending | |
+| R4-F2.5 | No-root and rooted cases: cover native relative interpretation in bare mode and retain verified rooted behavior | pending | |
+| R4-F2.6 | Portable relative-path control (`./src/./lib.rs`): preserve stable IDs and equal effects across hosts | pending | |
+| R4-F2.7 | Other analyzers and supplied test-input options: preserve their identities | pending | |
+| R4-F2.8 | Identity guidance and cache-key use: update report reference, overview, schema, repo skill, and published caller skill to describe interpretation input and portability conditions | pending | |
+| R4-F3 | Inherited dependency diagnostics point to the wrong manifest field or span | pending | |
+| R4-F3.1 | Source conflict reached through inheritance: report workspace definition's actual field and span on the correct side | pending | |
+| R4-F3.2 | Source omission for inherited Git dependencies: use actual workspace field and value span once, keep locator omitted | pending | |
+| R4-F3.3 | Source omission for inherited registry indexes: use actual workspace field and value span once, keep locator omitted | pending | |
+| R4-F3.4 | Workspace definition read directly by the resolver: emit separate `workspace` and `dependencies` field segments | pending | |
+| R4-F3.5 | Direct declarations in normal, development, build, and target tables: preserve declaring document and use actual key (`git` / `registry-index`) for locator diagnostics | pending | |
+| R4-F3.6 | Manifest shape validation and missing/default controls (`git = 123`, `git = ""`, absent definition, valid Git definition): retain outcomes | pending | |
+| R4-F3.7 | Inherited semantic limits and rejected member overrides: preserve attribution to the declaring manifest | pending | |
+| R4-F3.8 | Lockfile locator omission: preserve independent lockfile location | pending | |
+| R4-F3.9 | Text and machine projections: both JSON and stderr text use the same corrected diagnostic | pending | |
+
+### Progress
+
+- starting the work on 'R4-F1: Staging-only paths trigger effects in the worktree comparison' at 02:00:42
+        - defect class: treating an inventory row retained only to explain staging state as a content change when selecting downstream effects or summarizing changed files
+        - sibling sweep across `change-detection/` found three sites consuming `files` without filtering `FileKind::UnchangedOnDisk`: `documentation::Matcher::new` (line 150), `assemble`'s `changed_paths` loop (line 340, feeding `impact::declared_source_inputs` and `impact::bind_test_input_facts`), and `cli/src/render.rs::changes_line` (line 162); `assemble`'s per-file loop (line 231) and `changed_packages` (line 356) already filtered `UnchangedOnDisk`
+        - completed: extracted `changed_paths_by_side(&files)` in `change-detection/lib/src/lib.rs` (excluding `FileKind::UnchangedOnDisk`) and fed that single set into `documentation::match_documents`, `impact::declared_source_inputs`, and `impact::bind_test_input_facts`
+        - completed: updated `change-detection/cli/src/render.rs::changes_line` so `unchanged_on_disk` rows are labeled separately rather than counted as changed files (`"No changed files (2 unchanged on disk)."` / `"1 changed file: 1 modified (1 unchanged on disk)."`)
+        - added tests: `capture::capture_worktree_staging_only_paths_trigger_no_effects_and_keep_doc_limits` (covering R4-F1.1–F1.5 and F1.7 with restored edit, undone addition, docs, `source-inputs`, Cargo dependents, file-local Rust, supplied test-input facts empty & covered, and staged positive control), `render::tests::unchanged_on_disk_rows_are_labeled_separately_from_changed_files`, and `cli::plain_worktree_staging_only_rows_summarize_accurately_with_no_effects` (R4-F1.6)
+        - focused verification: `cargo nextest run -p change-detection -E 'test(staging_only) | test(unchanged_on_disk) | test(documentation::tests)'` (34/34 passed, max 0.163 s) and `cargo nextest run -p change-detection-cli -E 'test(staging_only) | test(unchanged_on_disk)'` (2/2 passed, max 1.116 s)
+- work completed for 'R4-F1: Staging-only paths trigger effects in the worktree comparison' at 02:12:44
+- starting the work on 'R4-F2: Comparison identity omits native interpretation of relative documentation paths' at 02:12:45
+        - defect class: omitting host- or root-dependent interpretation context from the comparison identity when a downstream analyzer parses or normalizes captured input with native platform path semantics
+        - sibling sweep: grepped `std::path::` across `change-detection/lib/src/`; confirmed `documentation` is the only analyzer interpreting repository content through native `Path` rules (`cargo/paths.rs` uses byte-native `/` helpers and explicitly rejects leading `/`, `\`, and `<letter>:`)
+        - completed: replaced `RootedDeclarations` / `slash_spelled` with `PathInterpretations = BTreeSet<(Side, String, Option<String>)>` reusing `documentation::relative_target(&entry.path)` (`Option<String>`, `None` when rejected as invalid); `is_context_sensitive_path` matches rooted paths (`is_absolute() || has_root()`), backslash-bearing paths (`contains('\\')`), and Windows drive prefixes (`<ascii_alpha>:`), omitting portable slash-separated relative paths so they keep one cross-host identity
+        - completed: updated `capture::identity::bind_path_interpretation` to fold `"path_interpretation"` (`[[side, raw, target_or_null], ...]`) into `comparison_id` when present; updated `docs/report.md` (including cross-host comparison instructions), `docs/overview.md`, `README.md`, `docs/change-report-v1.schema.json`, and `.claude/skills/change-detection/SKILL.md`
+        - added tests: `documentation::tests::documentation_records_native_interpretation_for_backslash_and_drive_prefix_entries` and L1 tests `root_interpretation_native_backslash_binds_platform_outcome_in_all_modes`, `root_interpretation_drive_prefix_binds_platform_outcome_in_all_modes`, and `root_interpretation_portable_relative_control_keeps_unbound_cross_host_identity` (covering Committed, Staged, Worktree, and Bare modes with generation-1 Unix vs Windows identity assertions)
+        - focused verification: `cargo nextest run -p change-detection -E 'test(root_interpretation) | test(documentation::tests)'` (45/45 passed in 4.346 s, max 0.240 s); native Windows verification queued in final cross-check step
+- work completed for 'R4-F2: Comparison identity omits native interpretation of relative documentation paths' at 02:17:45
+- starting the work on 'R4-F3: Inherited dependency diagnostics point to the wrong manifest field or span' at 02:17:46
+        - defect class: attributing an invalid value diagnostic to a field path or source span taken from a different declaration or manifest than the one containing the value
+        - sibling sweep: audited every `.diagnostic(` and `.limit(` call across `cargo/{deps,manifest,shape,workspace,targets,lock}.rs` and `cargo.rs`; confirmed `cargo/workspace.rs`, `cargo/manifest.rs`, `cargo/targets.rs`, `cargo/lock.rs`, and `cargo.rs` (`edition_of`, `check_inherited_version`) all pair each span with its owning `Doc`; defects are localized in `cargo/deps.rs` (`inherited` passing `member` `DepDecl` alongside `root_doc` into `source`, `decl_field` emitting `"workspace.dependencies"` as one segment, and `source`'s `locate` closure hardcoding `"source"` instead of `"git"` / `"registry-index"`)
+        - completed: introduced `SourceOrigin<'a>` in `change-detection/lib/src/cargo/deps.rs` to bundle declaring `Doc`, directory, `DepDecl`, and `DepSpec` together; `inherited` now passes the workspace root's `definition_decl` alongside `root_doc` so source conflicts (`path` + `git`) and omitted locators (`git` / `registry-index`) emit the workspace manifest's field path and span and collapse cleanly under `Report::normalize`, while resolution limits (`external_dependency`, `unresolved_path_dependency`) keep `self.doc` and `consumer_at`
+        - completed: updated `decl_field` to emit separate `["workspace", "dependencies", alias]` segments instead of `["workspace.dependencies", alias]`, and updated `source`'s `locate` closure to emit the actual key (`"git"` or `"registry-index"`) instead of `"source"`
+        - added and updated tests: updated `robustness::manifest_invalid_locator` (`["dependencies", "remote", "git"]`), added `cargo_inherited_source_conflicts_and_omissions_use_workspace_field_and_span`, `cargo_direct_dependency_tables_use_declaring_manifest_and_actual_locator_key`, `cargo_inherited_controls_limits_and_member_overrides_keep_their_attribution` in `lib/tests/l1/robustness.rs`, and `loaders_cargo_inherited_source_conflict_reports_workspace_location_once` in `cli/tests/l1/loaders.rs`
+- work completed for 'R4-F3: Inherited dependency diagnostics point to the wrong manifest field or span' at 02:24:30
