@@ -102,8 +102,8 @@ Darkmatter's `ctx.tailnet`/`ctx.gateway*` values and `ping()` functions (see
   production dependency; anything gix can do uses gix.
 
 `tree-hugger-cli` consumes `GitRepo::changed_paths` with sniff's default
-features disabled and no optional features enabled. Path-only status and
-direct tip comparison reuse the existing `revision`, `status`, `blob-diff`,
+features disabled and no optional features enabled. Path-only status, direct
+tip comparison and the `upstream`/`default` merge-base search reuse the existing `revision`, `status`, `blob-diff`,
 `dirwalk`, and `excludes` gix features; no new backend dependency or feature
 is needed. Deleted paths remain in the API result so callers can decide
 whether a recreated file should be analyzed.

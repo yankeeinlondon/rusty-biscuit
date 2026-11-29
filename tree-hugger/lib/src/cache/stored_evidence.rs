@@ -1,85 +1,33 @@
-//! The cache entry's form of a file's reference evidence, and the checks a
-//! read entry's evidence must pass before it is served.
+//! The checks a stored analysis's imports and reference evidence must pass
+//! before they are served, and the import inventory witness.
 //!
-//! The public `Occurrence` and `ReferenceCoverage` omit empty lists and
-//! absent owners and IDs when serialized, and read a missing key as empty.
-//! The entry writes every key instead (`null`, `[]`), and the reader requires
-//! each one, so an absent key, `null` and an empty list stay distinct and a
-//! damaged entry is a miss, never evidence read as empty.
-//!
-//! Each stored occurrence also holds `path_start_byte`, a cache-only copy of
+//! Each stored occurrence holds `path_start_byte`, a storage-only copy of
 //! where its written path (`target.qualified_name`) starts in the source, or
-//! `null` exactly when it has none. Nothing derived from the source can tell
-//! a `null` path that was never written from one that was deleted (Rust macro
-//! token trees, a leading `::` and JS spread all put punctuation before
+//! none exactly when it has no path. Nothing derived from the source can tell
+//! a missing path that was never written from one that was deleted (Rust
+//! macro token trees, a leading `::` and JS spread all put punctuation before
 //! unqualified names), so this redundant fact is what makes a single edit of
-//! either field detectable.
-//!
-//! The selected `import_span` similarly repeats its start as
-//! `import_start_byte`: null exactly for non-import bindings. The reader
-//! verifies the span against imports and reconstructs dependency summaries
-//! from these particular selections, without repeating lexical analysis.
+//! either field detectable. The selected `import_span` similarly repeats its
+//! start as `import_start_byte`. The reader verifies the span against imports
+//! and reconstructs dependency summaries from these particular selections,
+//! without repeating lexical analysis.
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use serde::de::Deserializer;
-use serde::ser::Serializer;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::analysis::occurrences::{occurrence_order, whole_file_span};
 use crate::analysis::scope::LanguageRules;
 use crate::analysis::{has_semantics, semantic_facets};
 use crate::file::query::Capability;
 use crate::shared::{
-    Confidence, CoverageState, ImportRecord, LimitReason, Occurrence, OccurrenceKind, ProgrammingLanguage,
-    ReferenceCoverage, SemanticFacet, SymbolId, SymbolKindV2, SymbolRecord, SymbolRef, TextPoint,
+    Confidence, CoverageState, FieldAccess, ImportRecord, LimitReason, Occurrence, OccurrenceKind, ProgrammingLanguage,
+    ReferenceCoverage, SemanticFacet, SymbolId, SymbolKindV2, SymbolRecord, SymbolRef, SymbolScope, TextPoint,
     TextSpan,
 };
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StoredOccurrence {
-    #[serde(deserialize_with = "nullable")]
-    owner: Option<StoredRef>,
-    owner_span: StoredSpan,
-    target: StoredRef,
-    /// Where `target.qualified_name` starts; `null` iff it is `null`.
-    #[serde(deserialize_with = "nullable")]
-    path_start_byte: Option<u32>,
-    #[serde(deserialize_with = "nullable")]
-    import_span: Option<StoredSpan>,
-    #[serde(deserialize_with = "nullable")]
-    import_start_byte: Option<u32>,
-    candidates: Vec<StoredRef>,
-    span: StoredSpan,
-    kind: OccurrenceKind,
-    confidence: Confidence,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StoredCoverage {
-    #[serde(deserialize_with = "nullable")]
-    owner: Option<StoredRef>,
-    span: StoredSpan,
-    state: CoverageState,
-    reasons: Vec<LimitReason>,
-}
-
-/// An occurrence's `SymbolRef`, which never carries a `source_span`.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StoredRef {
-    #[serde(deserialize_with = "nullable")]
-    id: Option<SymbolId>,
-    name: String,
-    #[serde(deserialize_with = "nullable")]
-    qualified_name: Option<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 struct StoredSpan {
     start: StoredPoint,
     end: StoredPoint,
@@ -87,40 +35,15 @@ struct StoredSpan {
     end_byte: u32,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 struct StoredPoint {
     line: u32,
     column: u32,
 }
 
-/// Import facts use the same strict geometry reader as occurrences. Nullable
-/// metadata accepts genuinely absent/null controls; producer and source
-/// inventory checks reject loss of meaningful facts before any capability is served.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StoredImport {
-    name: String,
-    alias: Option<String>,
-    source: Option<String>,
-    span: StoredSpan,
-    statement_span: Option<StoredSpan>,
-    symbol: StoredImportRef,
-    reexported: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StoredImportRef {
-    id: Option<SymbolId>,
-    name: String,
-    qualified_name: Option<String>,
-    source_span: Option<StoredSpan>,
-}
-
-/// The written form of a [`StoredImport`], borrowed from its record. Its
-/// fields and their order are the stored form's, so the entry's bytes and
-/// the import inventory's digest do not depend on which one serialized it.
+/// An import as the [`import_inventory`] digest reads it. The digest is
+/// persisted in every stored analysis, so these fields, their order and
+/// their JSON spelling are fixed.
 #[derive(Serialize)]
 struct StoredImportView<'a> {
     name: &'a str,
@@ -140,10 +63,6 @@ struct StoredImportRefView<'a> {
     source_span: Option<StoredSpan>,
 }
 
-pub(super) fn write_imports<S: Serializer>(imports: &&[ImportRecord], serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.collect_seq(imports.iter().map(StoredImportView::from))
-}
-
 /// A compact witness of the complete grammar-produced import inventory. All
 /// nullable metadata and geometry are included, before query projection.
 /// This detects edits to stored facts without lexing source a second time;
@@ -151,10 +70,6 @@ pub(super) fn write_imports<S: Serializer>(imports: &&[ImportRecord], serializer
 pub(super) fn import_inventory(imports: &[ImportRecord]) -> String {
     let canonical: Vec<_> = imports.iter().map(StoredImportView::from).collect();
     biscuit_hash::blake3_hash(&serde_json::to_string(&canonical).expect("import records serialize"))
-}
-
-pub(super) fn read_imports<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<ImportRecord>, D::Error> {
-    Ok(Vec::<StoredImport>::deserialize(deserializer)?.into_iter().map(ImportRecord::from).collect())
 }
 
 impl<'a> From<&'a ImportRecord> for StoredImportView<'a> {
@@ -173,148 +88,6 @@ impl<'a> From<&'a ImportRecord> for StoredImportView<'a> {
     }
 }
 
-impl From<StoredImport> for ImportRecord {
-    fn from(import: StoredImport) -> Self {
-        Self {
-            name: import.name, alias: import.alias, source: import.source,
-            span: TextSpan::from(import.span), statement_span: import.statement_span.map(TextSpan::from),
-            symbol: SymbolRef {
-                id: import.symbol.id, name: import.symbol.name, qualified_name: import.symbol.qualified_name,
-                source_span: import.symbol.source_span.map(TextSpan::from),
-            },
-            reexported: import.reexported,
-        }
-    }
-}
-
-/// A value or `null`; unlike a plain `Option` field, an absent key is an
-/// error rather than `None`.
-pub(super) fn nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer)
-}
-
-pub(super) fn write_occurrences<S: Serializer>(
-    occurrences: &&[Occurrence],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.collect_seq(occurrences.iter().map(StoredOccurrence::from))
-}
-
-/// A read entry's occurrences and, aligned with them, each one's stored
-/// `path_start_byte`, which [`validate_evidence`] compares with its path.
-pub(super) struct ReadOccurrences {
-    pub(super) occurrences: Vec<Occurrence>,
-    pub(super) path_starts: Vec<Option<u32>>,
-    pub(super) import_starts: Vec<Option<u32>>,
-}
-
-pub(super) fn read_occurrences<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ReadOccurrences, D::Error> {
-    let stored = Vec::<StoredOccurrence>::deserialize(deserializer)?;
-    let path_starts = stored.iter().map(|occurrence| occurrence.path_start_byte).collect();
-    let import_starts = stored.iter().map(|occurrence| occurrence.import_start_byte).collect();
-    Ok(ReadOccurrences { occurrences: stored.into_iter().map(Occurrence::from).collect(), path_starts, import_starts })
-}
-
-pub(super) fn write_coverage<S: Serializer>(
-    coverage: &&[ReferenceCoverage],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.collect_seq(coverage.iter().map(StoredCoverage::from))
-}
-
-pub(super) fn read_coverage<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<ReferenceCoverage>, D::Error> {
-    let stored = Vec::<StoredCoverage>::deserialize(deserializer)?;
-    Ok(stored.into_iter().map(ReferenceCoverage::from).collect())
-}
-
-impl From<&Occurrence> for StoredOccurrence {
-    fn from(occurrence: &Occurrence) -> Self {
-        Self {
-            owner: occurrence.owner.as_ref().map(StoredRef::from),
-            owner_span: StoredSpan::from(&occurrence.owner_span),
-            target: StoredRef::from(&occurrence.target),
-            // A written path is the source text ending at the name, so it
-            // starts its length before the occurrence's end.
-            path_start_byte: occurrence
-                .target
-                .qualified_name
-                .as_ref()
-                .map(|path| occurrence.span.end_byte.saturating_sub(u32::try_from(path.len()).unwrap_or(u32::MAX))),
-            import_span: occurrence.import_span.as_ref().map(StoredSpan::from),
-            import_start_byte: occurrence.import_span.as_ref().map(|span| span.start_byte),
-            candidates: occurrence.candidates.iter().map(StoredRef::from).collect(),
-            span: StoredSpan::from(&occurrence.span),
-            kind: occurrence.kind,
-            confidence: occurrence.confidence,
-        }
-    }
-}
-
-impl From<StoredOccurrence> for Occurrence {
-    fn from(stored: StoredOccurrence) -> Self {
-        Self {
-            owner: stored.owner.map(SymbolRef::from),
-            owner_span: TextSpan::from(stored.owner_span),
-            target: SymbolRef::from(stored.target),
-            import_span: stored.import_span.map(TextSpan::from),
-            candidates: stored.candidates.into_iter().map(SymbolRef::from).collect(),
-            span: TextSpan::from(stored.span),
-            kind: stored.kind,
-            confidence: stored.confidence,
-        }
-    }
-}
-
-impl From<&ReferenceCoverage> for StoredCoverage {
-    fn from(coverage: &ReferenceCoverage) -> Self {
-        Self {
-            owner: coverage.owner.as_ref().map(StoredRef::from),
-            span: StoredSpan::from(&coverage.span),
-            state: coverage.state,
-            reasons: coverage.reasons.clone(),
-        }
-    }
-}
-
-impl From<StoredCoverage> for ReferenceCoverage {
-    fn from(stored: StoredCoverage) -> Self {
-        Self {
-            owner: stored.owner.map(SymbolRef::from),
-            span: TextSpan::from(stored.span),
-            state: stored.state,
-            reasons: stored.reasons,
-        }
-    }
-}
-
-impl From<&SymbolRef> for StoredRef {
-    fn from(symbol: &SymbolRef) -> Self {
-        debug_assert!(symbol.source_span.is_none(), "occurrence references carry no source span");
-        Self {
-            id: symbol.id.clone(),
-            name: symbol.name.clone(),
-            qualified_name: symbol.qualified_name.clone(),
-        }
-    }
-}
-
-impl From<StoredRef> for SymbolRef {
-    fn from(stored: StoredRef) -> Self {
-        Self {
-            id: stored.id,
-            name: stored.name,
-            qualified_name: stored.qualified_name,
-            source_span: None,
-        }
-    }
-}
-
 impl From<&TextSpan> for StoredSpan {
     fn from(span: &TextSpan) -> Self {
         Self {
@@ -322,17 +95,6 @@ impl From<&TextSpan> for StoredSpan {
             end: StoredPoint { line: span.end.line, column: span.end.column },
             start_byte: span.start_byte,
             end_byte: span.end_byte,
-        }
-    }
-}
-
-impl From<StoredSpan> for TextSpan {
-    fn from(stored: StoredSpan) -> Self {
-        Self {
-            start: TextPoint { line: stored.start.line, column: stored.start.column },
-            end: TextPoint { line: stored.end.line, column: stored.end.column },
-            start_byte: stored.start_byte,
-            end_byte: stored.end_byte,
         }
     }
 }
@@ -537,8 +299,13 @@ pub(super) fn validate_evidence(stored: &StoredEvidence<'_>) -> Result<(), &'sta
     // Retained record IDs by name, to check what an unresolving language's
     // name-only lookup over every record must have found.
     let mut ids_by_name: HashMap<&str, HashSet<&SymbolId>> = HashMap::new();
+    // The same for a field use, whose lookup takes the member fields alone.
+    let mut field_ids_by_name: HashMap<&str, HashSet<&SymbolId>> = HashMap::new();
     for record in records {
         ids_by_name.entry(record.identity.name.as_str()).or_default().insert(&record.id);
+        if record.kind == SymbolKindV2::Field && record.scope == SymbolScope::Member {
+            field_ids_by_name.entry(record.identity.name.as_str()).or_default().insert(&record.id);
+        }
     }
     let mut previous: Option<&Occurrence> = None;
     let mut scoped = HashSet::new();
@@ -577,6 +344,26 @@ pub(super) fn validate_evidence(stored: &StoredEvidence<'_>) -> Result<(), &'sta
             (Some(path), Some(path_start)) if path_start as usize == end - path.len() => {}
             _ => return Err("an occurrence whose written path disagrees with its stored start"),
         }
+        if let Some(field) = &occurrence.field_use {
+            let receiver = &field.receiver_span;
+            let shape = match field.access {
+                // A read or write's written path starts at its receiver.
+                FieldAccess::Read | FieldAccess::Write => path.is_some_and(|path| end - path.len() == receiver.start_byte as usize),
+                FieldAccess::Initializer | FieldAccess::Pattern => path.is_none(),
+            };
+            if !matches!(language, ProgrammingLanguage::Rust | ProgrammingLanguage::Go | ProgrammingLanguage::C | ProgrammingLanguage::Cpp)
+                || occurrence.kind != OccurrenceKind::Usage
+                || occurrence.confidence == Confidence::Scoped
+                || occurrence.import_span.is_some()
+                || !shape
+                || !lines.is_region(receiver)
+                || receiver.end_byte > occurrence.span.start_byte
+                || source.get(receiver.start_byte as usize..receiver.end_byte as usize) != Some(field.receiver.as_str())
+                || occurrence.candidates.iter().filter_map(retained).any(|record| record.kind != SymbolKindV2::Field)
+            {
+                return Err("a field use that is not the field written in the source");
+            }
+        }
         if occurrence.import_span.as_ref().map(|span| span.start_byte) != import_starts.get(position).copied().flatten() {
             return Err("an occurrence whose selected import disagrees with its stored start");
         }
@@ -605,6 +392,7 @@ pub(super) fn validate_evidence(stored: &StoredEvidence<'_>) -> Result<(), &'sta
         {
             return Err("an occurrence whose owner is no coverage region");
         }
+        let ids_by_name = if occurrence.field_use.is_some() { &field_ids_by_name } else { &ids_by_name };
         let consistent = match occurrence.confidence {
             Confidence::Scoped => {
                 resolves
@@ -643,7 +431,10 @@ pub(super) fn validate_evidence(stored: &StoredEvidence<'_>) -> Result<(), &'sta
         }
         if let Some(previous) = previous {
             let spans = |occurrence: &Occurrence| (occurrence.span.start_byte, occurrence.span.end_byte);
-            if spans(previous) >= spans(occurrence) || occurrence_order(previous) > occurrence_order(occurrence) {
+            // One token is at most one value and one field use, in that
+            // order (a shorthand `Point { x }`).
+            let shared = spans(previous) == spans(occurrence) && previous.field_use.is_none() && occurrence.field_use.is_some();
+            if (spans(previous) >= spans(occurrence) && !shared) || occurrence_order(previous) > occurrence_order(occurrence) {
                 return Err("occurrences out of order or repeated");
             }
         }
@@ -923,7 +714,8 @@ fn innermost_owners(occurrences: &[Occurrence], coverage: &[ReferenceCoverage]) 
 /// A `Scoped` occurrence with no target ID is bound to an import or to a
 /// binding no record reports, and either is written somewhere in the source
 /// as the same identifier: never at a record's name (that binding has an
-/// ID) and never at an occurrence (binding names are not occurrences). An
+/// ID) and never at a value occurrence (binding names are not occurrences;
+/// a field use's token may be one). An
 /// identifier with no such other spelling has lost its target.
 ///
 /// Identifiers are read as maximal runs of ASCII letters, digits, `_` and
@@ -948,8 +740,11 @@ fn unbound_names_have_a_binding(
     if checked.is_empty() {
         return Ok(());
     }
+    // A field use's token is no value reference: a shorthand pattern field
+    // (`let Point { x } = p;`) is the binding of `x` as well.
     let mut taken: Vec<(u32, u32)> = occurrences
         .iter()
+        .filter(|occurrence| occurrence.field_use.is_none())
         .map(|occurrence| &occurrence.span)
         .chain(records.iter().filter_map(|record| record.source.name_span.as_ref()))
         .map(|span| (span.start_byte, span.end_byte))

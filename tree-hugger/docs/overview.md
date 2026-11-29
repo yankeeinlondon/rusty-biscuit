@@ -57,7 +57,9 @@ The same facts are available as JSON (`hug --json …`) and from Rust
   of a package, filtered by kind, visibility, container or name.
 - **Tooling and scripts**: export declarations as JSON, JSON Lines, TSV,
   Markdown or a ctags file, with stable IDs.
-- **Review and maintenance**: report only the files changed since a branch,
+- **Review and maintenance**: report only the files, or only the
+  declarations, changed since a branch, and what in the package depends on
+  each changed declaration,
   find undocumented or deprecated declarations, measure cyclomatic
   complexity, and find files that have grown too large.
 - **Diagnostics**: lint and syntax checks across all supported languages.
@@ -118,13 +120,16 @@ library this is a `SymbolQuery` naming the kinds and **capabilities** wanted
 (declarations, containment, references, occurrences, semantics, structured
 docs, diagnostics, and so on). See [Using the Library](./library.md).
 
-### References are file-local and graded
+### References are graded, then followed through the package
 
 Every name use Tree Hugger finds is an **occurrence**, with a
 **confidence**: `Scoped` (proven by the language's scope rules), `NameOnly`
 (a same-named declaration exists, but the binding is not proven) or
-`Unresolved`. Resolution stays within one file, and full scope rules exist
-for Rust, TypeScript and JavaScript. See
+`Unresolved`. An occurrence is resolved within its own file, and full scope
+rules exist for Rust, TypeScript and JavaScript. `hug refs` and
+`hug blast-radius` then follow imports, includes, re-exports and module
+paths through the declaration's package, by each language's rules, and
+list a use in another file only when that route proves it. See
 [Scope-Aware References](./references.md).
 
 ### Declared relations
@@ -143,10 +148,13 @@ list is only a negative when the report says it is complete. See
 
 ### The cache
 
-`hug` keeps one cache entry per source file, keyed by the file's path and
+`hug` stores each file's analysis in one SQLite database
+(`~/.tree-hugger.db`, or the path in `TREE_HUGGER_DB`), keyed by the file's
 contents and by the analyzer version, so results are reused only when nothing
-that affects them has changed. A damaged entry is recomputed, never served.
-See [The Persistent Symbol Cache](./cache-design.md).
+that affects them has changed. Because the path is not part of the key, the
+same file in another scan root or checkout reuses the same analysis. A
+damaged analysis is recomputed, never served, and `hug cache` shows, clears
+or dumps the database. See [The Persistent Symbol Cache](./cache-design.md).
 
 ## Where to go next
 
@@ -155,13 +163,14 @@ See [The Persistent Symbol Cache](./cache-design.md).
 | Use the `hug` command line | [Using the `hug` CLI](./cli.md) |
 | Understand `functions`, `types`, `symbols` and `classes` in depth | [Symbol Reports](./symbol-reports.md) |
 | Find callers, callees and usages | [Scope-Aware References](./references.md) |
+| See what a change touches and what depends on it | [Blast Radius](./blast-radius.md) |
 | Call Tree Hugger from Rust | [Using the Library](./library.md) |
 | Read or consume the JSON records | [Symbol Records](./symbol-records.md) |
 | Know what a kind, visibility or `static` flag means per language | [Symbol Kinds, Visibility and `static`](./symbol-kinds-and-visibility.md) |
 | Understand base-type lists | [Declared Type Relations](./type-relations.md) |
 | Find what a file re-exports, in any language | [Re-exports](./reexports.md) |
 | Use complexity metrics | [Cyclomatic Complexity](./cyclomatic-complexity.md) |
-| Understand or clear the cache | [The Persistent Symbol Cache](./cache-design.md) |
+| Understand, locate or clear the cache | [The Persistent Symbol Cache](./cache-design.md) |
 | Change or add a language's queries | [Tree-sitter Queries](./queries.md) |
 | Run or write tests | [Testing](./testing.md) |
 | See what changed between versions | [Release Notes](./release-notes.md) |

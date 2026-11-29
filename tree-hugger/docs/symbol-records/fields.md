@@ -166,6 +166,50 @@ printed key does not reproduce the `id`.
 A span holds `start` and `end` points, each with a 1-based `line` and
 `column`, plus 0-based `start_byte` and `end_byte` offsets into the file.
 
+### Member spans: fields and enum variants
+
+A field or enum variant is a declaration in its own right, so its
+`declaration_span` covers the whole member, not only its name. An edit to a
+field's type or a variant's payload or discriminant therefore lands inside
+the member's own span. `name_span` stays the name token alone; use it to
+place a cursor on, or highlight, the name.
+
+| Member | `declaration_span` covers | `name_span` covers |
+|---|---|---|
+| Rust field `pub name: String,` | `pub name: String` | `name` |
+| Rust variant `Io(std::io::Error),` | `Io(std::io::Error)` | `Io` |
+| Rust variant `A = 1,` | `A = 1` | `A` |
+| Java field `private int count = 0;` | `private int count = 0;` | `count` |
+| Go field `` C string `json:"c"` `` | `` C string `json:"c"` `` | `C` |
+| Python class attribute `x: int = 1` | `x: int = 1` | `x` |
+
+The span is the member's declaration node as the grammar parses it, so
+whether it holds the modifiers, annotations or the `;` follows the grammar:
+a Java or C# field keeps its modifiers, annotations and `;`; a Rust field or
+variant keeps its visibility but not an outer `#[…]` attribute, a sibling in
+the Rust grammar, nor the `,` after it.
+
+One declaration that declares several names gives each of them the whole
+declaration, because the type they share is written on it: `a` and `b` of
+Java `private int a, b = 2;`, C `int a, b;`, C# `public int a, b;`, PHP
+`public int $a = 1, $b;`, Go `A, B int` and Swift `let b, c: String` or
+`case a(Int), b` all share one span, and their `name_span` tells them
+apart. Listings order such names as written.
+
+TypeScript class properties and interface property signatures, and C#
+properties, are `Property` records that already covered the whole member.
+
+> **For JSON consumers.** Before extractor revision 57 the
+> `declaration_span` of a field or enum variant was the name token, except
+> in Go and where a variant's grammar node already held its payload (Java,
+> C, C++, C#, TypeScript, Scala and PHP variants). A consumer that
+> highlights members by `declaration_span` now marks the whole member and,
+> for a shared declaration, every name in it; highlight `name_span` to mark
+> the name alone. The start line can move to a leading annotation (Java
+> `@Deprecated`, C# `[Obsolete]`) the grammar keeps inside the declaration,
+> so `hug` listings and ctags lines for such a field point at it, as they
+> already did for an annotated method.
+
 `body_span` of a function, method or constructor is its own implementation
 body, the span `metrics.lines` counts: a block, or an expression body without
 its `=>` or `=`, never a default value, a return type or a nested callable,
@@ -417,9 +461,12 @@ constructor that writes a return type. The generic fields are described in
 Every relation entry is a **symbol reference**: `name`, plus the target's
 `id` and in-file `qualified_name` when the target is a record in the same
 file. A target outside the file (an import, a base type from a library) has
-no `id`. A relation can also carry a `source_span`, used to tell a Swift
-type's own header apart from a conformance added by an extension in the same
-file.
+no `id`. A base in `extends`, `implements` or `unclassified_bases` written
+as a name path carries a `source_span`: the token of the path's last name
+(`Shape` in `geo.Shape<T>`). It tells a Swift type's own header apart from a
+conformance added by an extension in the same file, and it is where the
+package search places the relation's evidence (a Swift base that is not a
+name path spans its whole expression).
 
 | Field | Holds | Computed with |
 |---|---|---|

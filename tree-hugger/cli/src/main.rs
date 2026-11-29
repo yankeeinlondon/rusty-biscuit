@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tree_hugger::adapter::{
     AdapterConfig, AdapterMetadata, ExternalDiagnosticAdapter, OxlintAdapter,
 };
-use tree_hugger::cache::{PersistentCache, SymbolCache};
+use tree_hugger::cache::SymbolCache;
 use tree_hugger::{
     Capability, CodeRange, Diagnostic, DiagnosticKind, DiagnosticSeverity, FileSummary,
     FileSymbolIndex, ImportSymbol, LintDiagnostic, ProgrammingLanguage, RuleRegistry,
@@ -25,6 +25,9 @@ use tree_hugger::{
 };
 use tree_hugger::god_files::{GodAnalysis, GodFiles, RefactorHint, RiskBand, SymbolBlock};
 use url::Url;
+mod blast_radius;
+mod cache_command;
+mod change_selection;
 mod changed;
 mod classes;
 mod declarations;
@@ -148,49 +151,81 @@ struct SortArgs {
     sort: Option<SortOrder>,
 }
 
-/// `--changed`: the declaration commands' Git-changed file selector,
-/// narrowing the ordinary selection to the files Git reports as changed in
-/// the repository containing the invocation.
+/// `--changed` and `--changed-files`: the declaration commands' Git-changed
+/// selectors. `--changed-files` narrows the ordinary selection to the files
+/// Git reports as changed; `--changed` further to the declarations added or
+/// modified against the base.
 #[derive(clap::Args, Debug, Clone, Default)]
 struct ChangedArgs {
-    /// Select only files Git reports as changed: staged, unstaged and
-    /// nonignored untracked paths, plus the differences from REF's tip
-    /// directly to `HEAD`'s
+    /// Select only declarations added or modified against BASE
     ///
-    /// The reference must use the equals form (`--changed=main`); a bare
-    /// `--changed main` leaves `main` as a positional FILTER. Without a
-    /// value the committed comparison is empty, so only uncommitted
-    /// changes select files. The current on-disk contents are reported.
-    /// Cannot be combined with --prelude.
+    /// Each changed file is compared with its committed version at BASE
+    /// (the same bases as --changed-files); formatting-only edits are not
+    /// changes. BASE uses the equals form (`--changed=main`); a bare
+    /// `--changed main` leaves `main` as a positional FILTER. Cannot be
+    /// combined with --changed-files, --prelude or --json-full.
     #[arg(
         long,
-        value_name = "REF",
+        value_name = "BASE",
         num_args = 0..=1,
         require_equals = true,
-        value_parser = changed_reference,
-        conflicts_with = "prelude",
+        value_parser = changed_base,
+        conflicts_with_all = ["prelude", "changed_files"],
         display_order = 29,
     )]
     changed: Option<Option<String>>,
+
+    /// Select only files Git reports as changed: staged, unstaged and
+    /// nonignored untracked paths, plus the committed differences from BASE
+    ///
+    /// BASE is `head` (the default: uncommitted changes only), `upstream`
+    /// (the merge base with the branch's upstream), `default` (the merge
+    /// base with `origin/HEAD`'s target), or any local ref, tag or commit,
+    /// compared directly. It uses the equals form (`--changed-files=main`).
+    /// The current on-disk contents are reported. Cannot be combined with
+    /// --changed or --prelude.
+    #[arg(
+        long = "changed-files",
+        value_name = "BASE",
+        num_args = 0..=1,
+        require_equals = true,
+        value_parser = changed_files_base,
+        conflicts_with = "prelude",
+        display_order = 30,
+    )]
+    changed_files: Option<Option<String>>,
 }
 
 impl ChangedArgs {
-    /// The resolved request, when the flag was given. The flag alone stays
-    /// `Omitted` — never an explicit `HEAD` — so the unborn-`HEAD`
-    /// exception keeps working.
+    /// The request, when either flag was given. A bare flag stays an
+    /// omitted base — never an explicit `HEAD` — so an unborn `HEAD` keeps
+    /// working.
     fn request(&self) -> Option<changed::ChangedRequest> {
-        self.changed.as_ref().map(|value| match value {
-            None => changed::ChangedRequest::Omitted,
-            Some(reference) => changed::ChangedRequest::Reference(reference.clone()),
-        })
+        let (flag, base) = match (&self.changed, &self.changed_files) {
+            (Some(base), _) => (changed::ChangedFlag::Changed, base),
+            (None, Some(base)) => (changed::ChangedFlag::ChangedFiles, base),
+            (None, None) => return None,
+        };
+        Some(changed::ChangedRequest::new(flag, base.clone()))
     }
 }
 
-/// `--changed`'s value: any non-empty reference token. An empty value is an
-/// argument error, not a reference that later fails to resolve.
-fn changed_reference(value: &str) -> Result<String, String> {
+/// `--changed`'s value: any non-empty base token. An empty value is an
+/// argument error, not a base that later fails to resolve.
+fn changed_base(value: &str) -> Result<String, String> {
+    non_empty_base("--changed", value)
+}
+
+/// `--changed-files`'s value; see [`changed_base`].
+fn changed_files_base(value: &str) -> Result<String, String> {
+    non_empty_base("--changed-files", value)
+}
+
+fn non_empty_base(flag: &str, value: &str) -> Result<String, String> {
     if value.is_empty() {
-        Err("`--changed=` needs a reference after the equals sign (a bare `--changed` compares only uncommitted changes)".to_string())
+        Err(format!(
+            "`{flag}=` needs a base after the equals sign (a bare `{flag}` compares only uncommitted changes)"
+        ))
     } else {
         Ok(value.to_string())
     }
@@ -455,6 +490,105 @@ impl RefsArgs {
     }
 }
 
+/// `--change`: one kind of symbol change.
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+enum ChangeArg {
+    Added,
+    Removed,
+    Modified,
+}
+
+/// `--class`: one class of modification.
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+enum ClassArg {
+    Signature,
+    Body,
+    Docs,
+    Formatting,
+}
+
+/// `--include`: what `blast-radius` adds to its default report.
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+enum IncludeArg {
+    /// Edits that change only whitespace or ordinary comments.
+    FormattingChanges,
+    /// Name-only dependents above the five-file listing threshold.
+    NameOnly,
+}
+
+/// Arguments for the blast-radius command
+#[derive(clap::Args, Debug, Clone)]
+struct BlastRadiusArgs {
+    /// File path or symbol-name filters, as for `symbols`; they select the
+    /// changes reported, never the files searched for dependents
+    #[arg(
+        value_name = "FILTER",
+        num_args = 0..,
+        value_hint = ValueHint::AnyPath,
+        add = ArgValueCompleter::new(complete_source_path),
+    )]
+    filters: Vec<String>,
+
+    /// Compare against BASE: `head` (uncommitted changes, the default),
+    /// `upstream`, `default`, or any local ref, tag or commit
+    #[arg(long, value_name = "BASE", value_parser = blast_base, display_order = 1)]
+    base: Option<String>,
+
+    /// Keep only this kind of symbol change (repeatable); omits file-level
+    /// changes
+    #[arg(long = "change", value_enum, value_name = "CHANGE", display_order = 2)]
+    changes: Vec<ChangeArg>,
+
+    /// Keep only modified declarations with this class (repeatable);
+    /// `formatting` needs `--include formatting-changes`
+    #[arg(long = "class", value_enum, value_name = "CLASS", display_order = 3)]
+    classes: Vec<ClassArg>,
+
+    /// Add formatting-only edits, or list every name-only dependent
+    /// (repeatable)
+    #[arg(long = "include", value_enum, value_name = "WHAT", display_order = 4)]
+    include: Vec<IncludeArg>,
+
+    /// Report changes only; no package is searched for dependents
+    #[arg(long, display_order = 5)]
+    no_dependents: bool,
+
+    /// Follow proven dependents up to N steps from each change (default 1)
+    #[arg(long, value_name = "N", display_order = 5)]
+    depth: Option<std::num::NonZeroUsize>,
+
+    /// One JSON object per change (errors on stderr)
+    #[arg(long, display_order = 6)]
+    jsonl: bool,
+
+    /// Print only the number of reported changes; no dependents are searched
+    #[arg(long, display_order = 7)]
+    count: bool,
+
+    /// Keep only exported declarations
+    #[arg(long, display_order = 30)]
+    exported: bool,
+
+    #[clap(flatten)]
+    selection: SelectionArgs,
+
+    /// Name patterns of declarations to exclude
+    #[arg(long, value_name = "PATTERN", display_order = 11)]
+    exclude_symbols: Vec<String>,
+
+    #[clap(flatten)]
+    discovery: DiscoveryArgs,
+}
+
+/// `--base`'s value; see [`changed_base`].
+fn blast_base(value: &str) -> Result<String, String> {
+    if value.is_empty() {
+        Err("`--base` needs a value (omit it to compare only uncommitted changes)".to_string())
+    } else {
+        Ok(value.to_string())
+    }
+}
+
 /// Arguments for the completions command
 #[derive(clap::Args, Debug, Clone)]
 struct CompletionsArgs {
@@ -489,12 +623,16 @@ enum Command {
     Classes(ClassArgs),
     /// Run lint diagnostics on the file(s)
     Lint(LintArgs),
-    /// List the references to one declaration, or its calls, within its file
+    /// List file-local and proven package references to one declaration
     ///
-    /// Resolution is file-local: only the declaration's own file is searched,
-    /// so a caller in another file is never listed, even under the same
-    /// name. Established (Scoped) references are listed apart from
-    /// name-only suggestions. Text and `--json` output only.
+    /// The declaration's own file supplies established references and
+    /// name-only suggestions. Supported package resolution adds proven
+    /// references from other files and can resolve additional references
+    /// in the declaration's own file.
+    ///
+    /// Use `--callers` for incoming calls and `--callees` for outgoing calls.
+    /// The callee report names the target declaration when package
+    /// resolution proves the binding. Text and `--json` output only.
     #[command(after_help = "\
 Examples:
   hug refs parse 'src/**'
@@ -502,6 +640,28 @@ Examples:
   hug refs --id <ID> --callees 'src/**'
 ")]
     Refs(RefsArgs),
+    /// Report the declarations changed against a Git base and what depends
+    /// on them within the package
+    ///
+    /// The invocation directory's nearest package is compared with BASE
+    /// (uncommitted changes by default). Each added, removed or modified
+    /// declaration is listed with the declarations and regions of the same
+    /// package that refer to it. Dependents are `established` for a binding
+    /// in the declaration's own file, `resolved` for a proven binding from
+    /// another file, or `name_only` for an unproven same-name use.
+    ///
+    /// A surviving reference is marked `dangling` when the analysis proves
+    /// that it bound to the removed declaration at BASE and has no current
+    /// binding. Filters select the changes. The whole package, including
+    /// tests, is searched for dependents.
+    #[command(after_help = "\
+Examples:
+  hug blast-radius
+  hug blast-radius --base default
+  hug blast-radius --base main --change modified --class signature
+  hug blast-radius --base upstream 'src/**' --json
+")]
+    BlastRadius(BlastRadiusArgs),
     /// Generate shell completions
     ///
     /// Emits a dynamic-completion registration script. The script delegates
@@ -526,6 +686,18 @@ Examples:
     Completions(CompletionsArgs),
     /// Identify oversized source files that are strong candidates for refactoring
     GodFiles(GodFilesArgs),
+    /// Show, clear or dump the Tree Hugger database
+    ///
+    /// The database is `TREE_HUGGER_DB` when set (an OS path, relative to the
+    /// current directory when relative), otherwise `.tree-hugger.db` in the
+    /// home directory.
+    #[command(after_help = "\
+Examples:
+  hug cache path
+  hug cache clear
+  hug cache dump src/lib.rs
+")]
+    Cache(cache_command::CacheArgs),
 }
 
 impl Command {
@@ -536,7 +708,7 @@ impl Command {
             Self::Imports(args) => &args.filters,
             Self::Lint(args) => &args.filters,
             Self::Classes(args) => &args.filters,
-            Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) => &[],
+            Self::Refs(_) | Self::BlastRadius(_) | Self::Completions(_) | Self::GodFiles(_) | Self::Cache(_) => &[],
         }
     }
 
@@ -545,7 +717,7 @@ impl Command {
         match self {
             Self::Functions(args) | Self::Types(args) | Self::Symbols(args) => args.common.exported,
             Self::Classes(args) => args.exported,
-            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) => false,
+            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::BlastRadius(_) | Self::Completions(_) | Self::GodFiles(_) | Self::Cache(_) => false,
         }
     }
 
@@ -554,16 +726,17 @@ impl Command {
         match self {
             Self::Functions(args) | Self::Types(args) | Self::Symbols(args) => args.common.prelude,
             Self::Classes(args) => args.prelude,
-            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) => false,
+            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::BlastRadius(_) | Self::Completions(_) | Self::GodFiles(_) | Self::Cache(_) => false,
         }
     }
 
-    /// The `--changed` request, when a declaration command gave the flag.
+    /// The `--changed` or `--changed-files` request, when a declaration
+    /// command gave either flag.
     fn changed(&self) -> Option<changed::ChangedRequest> {
         match self {
             Self::Functions(args) | Self::Types(args) | Self::Symbols(args) => args.changed.request(),
             Self::Classes(args) => args.changed.request(),
-            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) => None,
+            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::BlastRadius(_) | Self::Completions(_) | Self::GodFiles(_) | Self::Cache(_) => None,
         }
     }
 
@@ -574,7 +747,7 @@ impl Command {
             Self::Imports(args) => Some(&args.scan),
             Self::Classes(args) => Some(&args.scan),
             Self::Lint(args) => Some(&args.scan),
-            Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) => None,
+            Self::Refs(_) | Self::BlastRadius(_) | Self::Completions(_) | Self::GodFiles(_) | Self::Cache(_) => None,
         }
     }
 
@@ -583,7 +756,7 @@ impl Command {
         match self {
             Self::Functions(args) | Self::Types(args) | Self::Symbols(args) => args.order.sort,
             Self::Classes(args) => args.order.sort,
-            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) => None,
+            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::BlastRadius(_) | Self::Completions(_) | Self::GodFiles(_) | Self::Cache(_) => None,
         }
     }
 
@@ -592,7 +765,7 @@ impl Command {
         match self {
             Self::Functions(args) | Self::Types(args) | Self::Symbols(args) => Some(&args.report),
             Self::Classes(args) => Some(&args.report),
-            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) => None,
+            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::BlastRadius(_) | Self::Completions(_) | Self::GodFiles(_) | Self::Cache(_) => None,
         }
     }
 
@@ -601,7 +774,7 @@ impl Command {
         match self {
             Self::Functions(args) | Self::Types(args) | Self::Symbols(args) => Some(&args.common.selection),
             Self::Classes(args) => Some(&args.selection),
-            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) => None,
+            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::BlastRadius(_) | Self::Completions(_) | Self::GodFiles(_) | Self::Cache(_) => None,
         }
     }
 
@@ -623,6 +796,9 @@ impl Command {
         }
         if self.prelude() {
             flags.push("--prelude");
+        }
+        if self.changed().is_some_and(|request| request.selects_declarations()) {
+            flags.push("--changed");
         }
         if self.scan_options().is_some_and(|scan| !scan.exclude_symbols.is_empty()) {
             flags.push("--exclude-symbols");
@@ -662,7 +838,7 @@ impl Command {
                 static_only: args.static_only,
                 instance_only: args.instance_only,
             }),
-            Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) => None,
+            Self::Refs(_) | Self::BlastRadius(_) | Self::Completions(_) | Self::GodFiles(_) | Self::Cache(_) => None,
         }
     }
 }
@@ -932,6 +1108,14 @@ fn run() -> Result<(), TreeHuggerError> {
         return Ok(());
     }
 
+    if let Command::Cache(args) = &cli.command {
+        let status = cache_command::run(args, &mut io::stdout().lock(), &mut io::stderr().lock());
+        if status != 0 {
+            std::process::exit(status);
+        }
+        return Ok(());
+    }
+
     let output_format = cli.output_format();
 
     let root_dir = current_dir()?;
@@ -990,6 +1174,10 @@ fn run() -> Result<(), TreeHuggerError> {
         return run_refs(&cli, args, git_root, pkg_root);
     }
 
+    if let Command::BlastRadius(args) = &cli.command {
+        return run_blast_radius(&cli, args, &root_dir);
+    }
+
     // Exactly one output mode, checked before any file is read.
     let output_mode = cli.command.report_args().map(|report| {
         let given = GivenOutput::new(
@@ -1044,7 +1232,7 @@ fn run() -> Result<(), TreeHuggerError> {
     // they never become explicit selectors, so fixtures and ignored files
     // are not re-included.
     let changed_request = cli.command.changed();
-    let changed_set = changed_request.as_ref().map(|request| {
+    let changed_set = changed_request.as_ref().filter(|request| !request.selects_declarations()).map(|request| {
         changed::resolve(request, &root_dir).unwrap_or_else(|message| {
             eprintln!("error: {}", render::neutralized(&message));
             std::process::exit(1);
@@ -1081,11 +1269,11 @@ fn run() -> Result<(), TreeHuggerError> {
             .into_iter()
             .filter(|file| changed.contains_identity(file))
             .collect(),
-        (Some(_), Err(TreeHuggerError::NoSourceFiles { .. })) => Vec::new(),
+        (_, Err(TreeHuggerError::NoSourceFiles { .. })) if changed_request.is_some() => Vec::new(),
         (_, result) => result?,
     };
 
-    let analyzer = Analyzer::new(symbol_cache(&scan.discovery), language, analysis_options.experimental_semantics);
+    let analyzer = Analyzer::new(symbol_cache(&scan.discovery, cli.verbose), language, analysis_options.experimental_semantics);
 
     let selection = cli.command.selection_args().map(|args| {
         Selection::new(args, &scan_filters.symbol_names, &scan.exclude_symbols, cli.command.exported())
@@ -1130,6 +1318,30 @@ fn run() -> Result<(), TreeHuggerError> {
                 tree: cli.command.report_args().is_some_and(|args| args.tree),
             },
         };
+        // `--changed`: Git is pinned and every eligible changed source is
+        // compared before anything is written; a request failure exits 1
+        // with an empty stdout.
+        let changes = changed_request.as_ref().filter(|request| request.selects_declarations()).map(|request| {
+            let query = command.query(format, selection.as_ref().expect("declaration commands carry selectors"));
+            let source_selection = tree_hugger::scanner::SourceSelection {
+                root: pkg_root.clone(),
+                inputs: file_filters.clone(),
+                explicit_files: explicit_files.clone(),
+                excluded_files: scan.discovery.exclude_files.clone(),
+                language,
+            };
+            let include_locals = query.may_select_scope(tree_hugger::SymbolScope::Local);
+            let report = changed::compare(request, &root_dir, source_selection, analyzer.cache(), include_locals)
+                .unwrap_or_else(|message| {
+                    eprintln!("error: {}", render::neutralized(&message));
+                    std::process::exit(1);
+                });
+            change_selection::ChangeSelection::new(report, &pkg_root)
+        });
+        let files = match &changes {
+            Some(changes) => files.into_iter().filter(|file| changes.contains_file(file)).collect(),
+            None => files,
+        };
         let status = declarations::run(
             DeclarationScan {
                 command,
@@ -1145,6 +1357,7 @@ fn run() -> Result<(), TreeHuggerError> {
                 },
                 format,
                 verbose: cli.verbose,
+                changes,
             },
             &analyzer,
         )?;
@@ -1316,11 +1529,165 @@ fn run() -> Result<(), TreeHuggerError> {
     Ok(())
 }
 
-/// The persistent cache, unless `--no-cache`. One cache directory serves
-/// every scan: the entry key names the file by its identity, so a file
-/// reached from two scan roots shares one entry.
-fn symbol_cache(discovery: &DiscoveryArgs) -> Option<SymbolCache> {
-    (!discovery.no_cache).then(|| SymbolCache::new(PersistentCache::default_cache(CACHE_PROJECT_ID, true)))
+/// The persistent cache, unless `--no-cache`. One database serves every
+/// scan: analyses are addressed by content, so a file reached from two scan
+/// roots, or a copy in another checkout, shares one analysis. Without a
+/// usable database path the scan runs uncached, and `verbose` says why.
+fn symbol_cache(discovery: &DiscoveryArgs, verbose: bool) -> Option<SymbolCache> {
+    if discovery.no_cache {
+        return None;
+    }
+    match SymbolCache::configured() {
+        Ok(cache) => Some(cache),
+        Err(error) => {
+            if verbose {
+                eprintln!("{}", render::neutralized(&format!("cache: uncached fallback: {error}")));
+            }
+            None
+        }
+    }
+}
+
+/// `hug blast-radius`: arguments are checked before any repository or file
+/// is read (exit 2); a request failure exits 1 with an empty stdout; a
+/// report with file errors keeps its entries and exits 1.
+fn run_blast_radius(cli: &Cli, args: &BlastRadiusArgs, root_dir: &Path) -> Result<(), TreeHuggerError> {
+    use clap::error::ErrorKind;
+    let usage = |kind: ErrorKind, message: String| -> ! { Cli::command().error(kind, message).exit() };
+    if cli.json_full {
+        usage(
+            ErrorKind::ArgumentConflict,
+            "`blast-radius` reports a listing, `--json`, `--jsonl` or `--count`; `--json-full` applies only to \
+             `functions`, `types`, `symbols` and `classes`"
+                .to_string(),
+        );
+    }
+    let modes: Vec<&str> = [(cli.json, "--json"), (args.jsonl, "--jsonl"), (args.count, "--count")]
+        .into_iter()
+        .filter_map(|(given, flag)| given.then_some(flag))
+        .collect();
+    if let [first, second, ..] = modes.as_slice() {
+        usage(ErrorKind::ArgumentConflict, format!("`{first}` and `{second}` are separate output modes; choose one"));
+    }
+    let include_formatting = args.include.contains(&IncludeArg::FormattingChanges);
+    let include_name_only = args.include.contains(&IncludeArg::NameOnly);
+    if args.classes.contains(&ClassArg::Formatting) && !include_formatting {
+        usage(
+            ErrorKind::MissingRequiredArgument,
+            "`--class formatting` selects formatting-only edits, which are reported only with \
+             `--include formatting-changes`"
+                .to_string(),
+        );
+    }
+    if args.depth.is_some() && (args.count || args.no_dependents) {
+        let other = if args.count { "--count" } else { "--no-dependents" };
+        usage(ErrorKind::ArgumentConflict, format!("`--depth` follows dependents, and `{other}` searches none"));
+    }
+    if include_name_only && (args.count || args.no_dependents) {
+        let other = if args.count { "--count" } else { "--no-dependents" };
+        usage(
+            ErrorKind::ArgumentConflict,
+            format!("`--include name-only` lists dependents, and `{other}` searches none"),
+        );
+    }
+
+    let language = args.discovery.language.map(ProgrammingLanguage::from);
+    let scan_filters = classify_filters(&args.filters, &CommandKind::Symbols, language);
+    let (file_inputs, explicit_files) = resolve_file_selectors(&args.selection.targets.files, root_dir)
+        .unwrap_or_else(|message| usage(ErrorKind::InvalidValue, message));
+    let inputs: Vec<String> = scan_filters.file_filters.iter().cloned().chain(file_inputs).collect();
+    let selection = Selection::new(&args.selection, &scan_filters.symbol_names, &args.exclude_symbols, args.exported);
+    let query = Declarations::Symbols.query(ReportFormat::Json, &selection);
+    let has_declaration_selectors = !args.selection.given_flags().is_empty()
+        || !scan_filters.symbol_names.is_empty()
+        || args.exported
+        || !args.exclude_symbols.is_empty();
+
+    let cache = symbol_cache(&args.discovery, cli.verbose);
+    let request = changed::ChangedRequest::new(changed::ChangedFlag::BlastBase, args.base.clone());
+    let report = tree_hugger::blast_radius(tree_hugger::BlastRadiusRequest {
+        start: root_dir,
+        base: request.base(),
+        selection: tree_hugger::scanner::SourceSelection {
+            root: root_dir.to_path_buf(),
+            inputs,
+            explicit_files,
+            excluded_files: args.discovery.exclude_files.clone(),
+            language,
+        },
+        cache: cache.as_ref().map_or(tree_hugger::change::CachePolicy::Disabled, tree_hugger::change::CachePolicy::Use),
+        query,
+        has_declaration_selectors,
+        changes: args
+            .changes
+            .iter()
+            .map(|change| match change {
+                ChangeArg::Added => tree_hugger::change::ChangeKind::Added,
+                ChangeArg::Removed => tree_hugger::change::ChangeKind::Removed,
+                ChangeArg::Modified => tree_hugger::change::ChangeKind::Modified,
+            })
+            .collect(),
+        classes: args
+            .classes
+            .iter()
+            .map(|class| match class {
+                ClassArg::Signature => tree_hugger::change::ChangeClass::Signature,
+                ClassArg::Body => tree_hugger::change::ChangeClass::Body,
+                ClassArg::Docs => tree_hugger::change::ChangeClass::Docs,
+                ClassArg::Formatting => tree_hugger::change::ChangeClass::Formatting,
+            })
+            .collect(),
+        include_formatting,
+        dependents: if args.no_dependents || args.count {
+            tree_hugger::DependentSearch::Skip
+        } else {
+            tree_hugger::DependentSearch::Search {
+                depth: args.depth.unwrap_or(std::num::NonZeroUsize::MIN),
+                include_name_only,
+            }
+        },
+    });
+    // The library makes its lookups internally, so the database's
+    // unavailability is reported once here, as a scan reports it.
+    if cli.verbose && let Some(reason) = cache.as_ref().and_then(SymbolCache::unavailable_reason) {
+        eprintln!("{}", render::neutralized(&format!("cache: uncached fallback: {reason}")));
+    }
+    let report = report.unwrap_or_else(|error| {
+        eprintln!("error: {}", render::neutralized(&changed::failure(&error, &request)));
+        std::process::exit(1);
+    });
+
+    let plain = cli.plain || !OutputConfig::new(cli.output_format()).use_colors;
+    let renderer = render::Renderer::new(
+        RenderOptions {
+            styled: !plain,
+            show_comments: false,
+            width: (!cli.plain).then(wrap_width).flatten(),
+            signatures: SignatureMode::default(),
+        },
+        Some(report.root.clone()),
+    );
+    let format = if cli.json {
+        blast_radius::BlastFormat::Json
+    } else if args.jsonl {
+        blast_radius::BlastFormat::JsonLines
+    } else if args.count {
+        blast_radius::BlastFormat::Count
+    } else {
+        blast_radius::BlastFormat::Terminal(&renderer)
+    };
+    let status = match blast_radius::write(&report, format) {
+        Ok(status) => status,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
+        Err(error) => {
+            eprintln!("error: cannot write output: {error}");
+            1
+        }
+    };
+    if status != 0 {
+        std::process::exit(status);
+    }
+    Ok(())
 }
 
 /// `hug refs`: exits with the report's status. Only text and `--json` are
@@ -1346,7 +1713,7 @@ fn run_refs(
     });
     let language = args.discovery.language.map(ProgrammingLanguage::from);
     let files = collect_selected_files(&pkg_root, &filters, &[], &args.discovery.exclude_files, language)?;
-    let analyzer = Analyzer::new(symbol_cache(&args.discovery), language, false);
+    let analyzer = Analyzer::new(symbol_cache(&args.discovery, cli.verbose), language, false);
     let format = if cli.json {
         refs::RefsFormat::Json
     } else {
@@ -1433,10 +1800,6 @@ fn current_dir() -> Result<PathBuf, TreeHuggerError> {
             source,
         })
 }
-
-/// The persistent-cache directory `hug` uses under
-/// `<temp>/tree-hugger/cache/`, the same for every scan root.
-const CACHE_PROJECT_ID: &str = "hug";
 
 /// Directory names skipped when completing filter paths (build/dep output).
 const COMPLETION_SKIPPED_DIRS: &[&str] =

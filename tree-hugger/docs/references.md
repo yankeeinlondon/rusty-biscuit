@@ -56,7 +56,8 @@ Asking for the function by its qualified name finds only the first call in
 ```text
 $ hug refs 'src/lib.rs#parse' 'src/**'
 References to private function parse(text: &str) -> usize src/lib.rs:3:1
-References are resolved within one file: only the declaration's own file is searched, so a caller in another file is never listed, even when it uses the same name.
+References are resolved within the declaration's package: its own file by file-local lookup and written types, and the package's other files by its language's import, include and path rules. A same-named use another file does not prove is never listed.
+Directory searched: . (no enclosing package).
 
 Established (Scoped to this declaration)
   src/lib.rs#run 7:1
@@ -99,8 +100,8 @@ owners, confidence, coverage, and the summaries built from them.
 
 ## Occurrences
 
-An **occurrence** is one place where a name is used: a call, or any other
-read of a name. Tree Hugger records each one with where it is written, the
+An **occurrence** is one place where a name is used: a call, any other
+read of a name, or (in Rust) a use of a field. Tree Hugger records each one with where it is written, the
 code that contains it, and how sure the analysis is about what it refers to.
 
 | Field | Meaning |
@@ -112,16 +113,109 @@ code that contains it, and how sure the analysis is about what it refers to.
 | `candidates` | For `NameOnly` only: the same-named declarations that might be meant, in declaration order. |
 | `import_span` | For a name bound to an import only: the name token of that import. |
 | `owner`, `owner_span` | The code the occurrence belongs to; see [Owners](#owners). |
+| `field_use` | For a field use only (Rust, Go, C and C++): its `access` and its `receiver` as written, with the receiver's `receiver_span`; see [Field uses](#field-uses). |
 
-Only reads are occurrences. The name in a declaration, everything an import
+Only reads and field uses are occurrences. The name in a declaration, everything an import
 statement writes, comments, strings and attributes are not, and neither is a
 keyword that only looks like a name (Java's inferred-type `var`, Rust's
 `Self`). [Language support](references/language-support.md#what-is-not-an-occurrence)
 lists the exact rules per language.
 
 Two captures of the same token are one occurrence, and two calls on one line
-are two. Occurrences are sorted by position, so the result never depends on
-the order in which the analysis found them.
+are two. The one exception is a token that is both a value and a field (a
+Rust shorthand field, a Go literal key under a named type; below). Occurrences are sorted by position, so the result
+never depends on the order in which the analysis found them.
+
+### Field uses
+
+In Rust, Go, C and C++, each use of a struct field is an occurrence of the
+field's name, with a `field_use` saying how it is used and what it is used
+through. Other languages record no field uses. Given, in Rust:
+
+```rust
+pub struct Point { pub x: u8 }
+
+fn demo(p: &mut Point, x: u8) -> u8 {
+    p.x = 2;                       // Write, receiver `p`
+    let q = Point { x: p.x };      // Initializer, receiver `Point`; then Read, receiver `p`
+    let Point { x: got } = q;      // Pattern, receiver `Point`
+    let r = Point { x };           // Initializer, and a read of the parameter `x`
+    got + r.x                      // Read, receiver `r`
+}
+```
+
+| `access` | Written as | `receiver` |
+|---|---|---|
+| `Read` | `p.x` anywhere but an assignment's left side, `&mut p.x` included | the value before the `.` (`p`, `self.a`) |
+| `Write` | `p.x = …` and `p.x += …` | the value before the `.` |
+| `Initializer` | `Point { x: 1 }` and the shorthand `Point { x }` | the struct path (`Point`, `geo::Point`, `Self`) |
+| `Pattern` | `Point { x: px }`, `Point { x }` and `Point { x, .. }` in a pattern | the struct path |
+
+A field use is always a `Usage`. A read or write has the written path
+(`target.qualified_name` is `p.x`); an initializer or pattern field has
+none. Its confidence is `NameOnly`, with the file's same-named fields as
+candidates, or `Unresolved` when the file declares none: which field it is
+depends on the receiver's type, which only the
+[package resolution](references/language-support.md#package-resolution)
+proves, from a written type. `hug refs` and `hug blast-radius` list a proven
+field use as `resolved` (in the field's own file too) and carry its access
+as `field_access`.
+
+A shorthand keeps its own meaning as a value. In `Point { x }` the token
+`x` is two occurrences at one span, in this order: the read of the local
+`x` (bound like any other use) and the field use. In the pattern
+`let Point { x } = q;` it binds a new local, which is no occurrence, so only
+the field use is listed; a later `x` reads that local. A method call
+(`p.x()`), a tuple index (`p.0`), a field's own declaration and anything
+inside a macro's token tree or an attribute are not field uses.
+
+Go, C and C++ write a field use through a selector or field access, and Go
+also as a composite literal's key:
+
+```go
+func demo(p *Point, c *geo.Circle) int {
+	p.X = 1                // Write, receiver `p`; so are `p.X++` and `p.X += 1`
+	q := Point{X: 2}       // Initializer, receiver `Point`; also a value read of `X`
+	a := struct{ X int }{X: 3} // Initializer, receiver `struct{ X int }`
+	return q.X + a.X + c.Center.X + geo.Max // Read `q`, `a`, `c.Center`; `geo.Max` is no field use
+}
+```
+
+```c
+int demo(struct Point *p, struct Box *b) {
+    p->x = 1;        /* Write, receiver `p`; so are `p->x++` and `(*p).x += 1` */
+    b->origin.x = 2; /* Read of `origin` (receiver `b`), Write of `x` (receiver `b->origin`) */
+    return p->cb();  /* a call occurrence, no field use */
+}
+```
+
+| `access` | Go | C and C++ |
+|---|---|---|
+| `Read` | `p.X` anywhere but an assignment's left side or an increment | `p.x`, `p->x`, `(*p).x` anywhere but an assignment's left side or an increment |
+| `Write` | `p.X = …`, `p.X += …`, `p.X++`, `p.X--` | `p->x = …`, `p->x += …`, `p->x++`, `--p->x` |
+| `Initializer` | the key of `T{X: 1}`, where `T` is written as a named, package-qualified, generic or `struct{…}` type | none |
+
+The receiver is the operand before the `.` or `->`, as written, or the
+literal's type. Syntax alone cannot tell everything apart, so:
+
+- a Go selector whose operand is a name the file imports (`geo.Max`) is a
+  package member, an ordinary occurrence with no `field_use`;
+- a Go selector that is not called is a `Read` even when it names a method
+  (`f := p.Norm`); a called one (`p.Norm()`, `((p.Norm))()`) is a call;
+- a Go key under a named type (`Point{X: 1}`) may as well be a map key or an
+  index expression, so the token is both a value read and a field use, in
+  that order; package resolution reads the literal's type and keeps only the
+  one that applies. A key under `struct{…}` is a field use alone, and a key
+  under a `map[…]`, slice or array type, or of an elided type
+  (`[]Point{{X: 1}}`), is no field use;
+- a C or C++ function-pointer field that is called (`o->cb()`,
+  `((o->cb))()`) is a call occurrence and no field use. A designated
+  initializer (`{ .x = 1 }`) is not a field use.
+
+In `hug refs` and `hug blast-radius` evidence, a Go, C or C++ field use's
+`written` text is its path with each run of whitespace as one space
+(`((struct Point *)v)->x`), and a Go initializer is written with its type
+(`Point{X`, where Rust writes `Point { x`).
 
 ## Owners
 
@@ -192,14 +286,27 @@ is `Complete`. `Complete` is never inferred from "nothing was found".
 [Coverage and limitation reasons](references/coverage.md) lists every
 reason.
 
-### Why results are file-local
+### Occurrences are file-local; `hug refs` is package-wide
 
-Resolution never leaves the file. Following an import into another file
-would mean resolving modules, packages and build configuration, which the
-syntax of one file cannot settle. So a name bound to an import is `Scoped`
-to that import, with no ID, and only the declaration's own file can
-reference a declaration. Every `hug refs` report states this boundary, even
-an empty one.
+An occurrence is resolved from one file's syntax alone. A name bound to an
+import is `Scoped` to that import, with no ID, because following the import
+into another file means resolving modules, packages and build configuration,
+which one file cannot settle.
+
+`hug refs` and [`hug blast-radius`](blast-radius.md) go one step further.
+They find the declaration's package (the nearest package manifest above
+its file, such as `Cargo.toml`, `package.json`, `go.mod` or `pom.xml`) and
+follow each import, include, re-export and module path of the package's
+other files to the declaration it names, by that language's rules. A use in
+another file is listed only when that route proves it; a same-named use
+that the route does not prove is never listed. A [field use](#field-uses)
+needs the package too, in the field's own file as well: its receiver's
+written type, resolved the same way, proves which field it is. A method
+called through a typed receiver (`p.norm()` with `p: P`) is proven the
+same way in its own file, so `hug refs --callers` lists it. Every
+`hug refs` report states this boundary, even an empty one.
+[Package resolution](references/language-support.md#package-resolution)
+lists the forms each language follows.
 
 ### Which languages resolve
 
@@ -306,7 +413,7 @@ for occurrence in &evidence.occurrences {
 }
 ```
 
-The persistent cache stores the evidence with each file's entry and checks
+The persistent cache stores the evidence with each file's analysis and checks
 it against the source before serving it; damaged or contradictory evidence
 is recomputed, never read as "no references" (see
 [Cache Design](./cache-design/robustness.md#reference-evidence)). These fields are part
@@ -327,8 +434,11 @@ hug refs --id <ID> --callees 'src/**'                     # calls the declaratio
 
 Give one selector, a name or `--id`; a name that matches more than one
 declaration is an error that lists each match. Incoming rows are split into
-**Established** (`Scoped` to the declaration) and **Name-only suggestions**,
-and `--json` writes the same report as one envelope.
+**Established** (`Scoped` to the declaration), **Resolved** (proven by
+package resolution: uses in other files, and in its own the uses only a
+written type or path proves, such as field uses and typed method calls) and
+**Name-only suggestions**, and `--json` writes the same report as one
+envelope.
 [`hug refs` in full](references/hug-refs.md) covers selection, every row
 type, the JSON shape and the cache behavior.
 

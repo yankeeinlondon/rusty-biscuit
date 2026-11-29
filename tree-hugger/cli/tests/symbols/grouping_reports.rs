@@ -63,7 +63,7 @@ fn root_unassigned_zero_and_empty_reports() {
             if !extra.is_empty() { assert!(report["groups"][0]["stats"]["doc_coverage"]["ratio"].is_null()); }
         }
         std::fs::remove_file(scratch.repo.path().join("lib.rs")).unwrap();
-        let report = json_of(&scratch.stdout(&["--json", "functions", "--stats", "--changed"]));
+        let report = json_of(&scratch.stdout(&["--json", "functions", "--stats", "--changed-files"]));
         assert!(report["package_root_dir"].is_string());
         assert_eq!(report["groups"], serde_json::json!([]));
         assert_eq!(report["stats"]["by_kind"], serde_json::json!({}));
@@ -90,23 +90,39 @@ fn terminal_sections_are_ordered_and_literal() {
     }
 }
 
+macro_rules! stats_conflict_tests {
+    ($($name:ident => $command:literal),+ $(,)?) => {
+        const STATS_CONFLICT_COMMANDS: &[&str] = &[$($command),+];
+        $(#[test] fn $name() { check_stats_option_conflicts_remain_argument_errors($command); })+
+    };
+}
+
+stats_conflict_tests! {
+    stats_option_conflicts_remain_argument_errors_functions => "functions",
+    stats_option_conflicts_remain_argument_errors_types => "types",
+    stats_option_conflicts_remain_argument_errors_symbols => "symbols",
+    stats_option_conflicts_remain_argument_errors_classes => "classes",
+}
+
 #[test]
-fn stats_option_conflicts_remain_argument_errors() {
+fn stats_option_conflict_tests_cover_every_declaration_command() {
+    assert_eq!(STATS_CONFLICT_COMMANDS, ["functions", "types", "symbols", "classes"]);
+}
+
+fn check_stats_option_conflicts_remain_argument_errors(command: &str) {
     let scratch = workspace();
-    for command in ["functions", "types", "symbols", "classes"] {
-        for flags in [vec!["--count"], vec!["--jsonl"], vec!["--json-full"], vec!["--sort", "file"], vec!["--signatures", "full"], vec!["--signatures", "short"], vec!["--signatures", "none"], vec!["--tree"]] {
-            let mut args = vec![command, "--stats"];
-            args.extend(flags);
-            let output = scratch.hug(&args);
-            assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
-            assert!(output.stdout.is_empty(), "{args:?}");
-            assert!(!output.stderr.is_empty(), "{args:?}");
-        }
-        for flags in [vec![], vec!["--json"], vec!["--format", "plain"], vec!["--format", "table"]] {
-            let mut args = vec![command, "--stats"];
-            args.extend(flags);
-            assert!(scratch.hug(&args).status.success(), "{args:?}");
-        }
+    for flags in [vec!["--count"], vec!["--jsonl"], vec!["--json-full"], vec!["--sort", "file"], vec!["--signatures", "full"], vec!["--signatures", "short"], vec!["--signatures", "none"], vec!["--tree"]] {
+        let mut args = vec![command, "--stats"];
+        args.extend(flags);
+        let output = scratch.hug(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(!output.stderr.is_empty(), "{args:?}");
+    }
+    for flags in [vec![], vec!["--json"], vec!["--format", "plain"], vec!["--format", "table"]] {
+        let mut args = vec![command, "--stats"];
+        args.extend(flags);
+        assert!(scratch.hug(&args).status.success(), "{args:?}");
     }
 }
 

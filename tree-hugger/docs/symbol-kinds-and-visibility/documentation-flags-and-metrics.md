@@ -309,8 +309,10 @@ func run() {
   `*.test.*` and `*.spec.*`; Rust files below the `tests/` directory of the
   nearest enclosing Cargo package (the nearest directory holding a
   `Cargo.toml`; with none, the rule does not apply). The package layout is
-  read on every query, cached or not, so adding, moving or removing a
-  manifest changes the answer without touching the file (see
+  read each time the file is read, cached or not, so adding, moving or
+  removing a manifest changes the answer without touching the file; a
+  historical file (a removed or base-side file of a comparison) is
+  classified by the layout of the commit it comes from (see
   [Cache Design](../cache-design/lookup.md#test-flags-source-facts-are-stored-file-wide-rules-are-not));
 - a declaration with a test attribute: Rust `#[test]` and `#[<path>::test]`
   (`#[tokio::test]`), Java `@Test` (also qualified, `@org.junit.Test`), C#

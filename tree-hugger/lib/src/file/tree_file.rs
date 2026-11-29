@@ -26,6 +26,7 @@ use crate::shared::schema_v2::{record_qualified_name, stable_key_path, stable_ke
 
 mod definitions;
 mod relations;
+pub(crate) use relations::rust_local_impl_owners;
 
 pub(crate) use definitions::{Definitions, ExtractedSymbol, MetadataSelection, RecordFacts};
 pub(crate) use relations::LexicalWalk;
@@ -69,6 +70,9 @@ pub struct TreeFile {
     grammar_id: &'static str,
     /// Whether to enable experimental semantic rules.
     pub experimental_semantics: bool,
+    /// The file-wide test classification captured with the source
+    /// ([`SourceFile::is_test_file`]).
+    pub(crate) is_test_file: bool,
     /// [`line_starts`] of `source`, built by the first diagnostic that
     /// needs a line's text.
     line_starts: OnceLock<Vec<usize>>,
@@ -119,6 +123,7 @@ impl TreeFile {
             grammar,
             grammar_id,
             experimental_semantics: false,
+            is_test_file: false,
             line_starts: OnceLock::new(),
         }
     }
@@ -395,13 +400,14 @@ impl TreeFile {
 
         while let Some(query_match) = matches.get() {
             for capture in query_match.captures {
+                let node = capture.node;
                 let (is_reference, is_member) = match capture_names.get(capture.index as usize) {
                     Some(&"reference") => (true, false),
                     Some(&"reference.member") => (false, true),
                     Some(&"reference.pattern") => (false, false),
+                    Some(&"reference.contextual") if crate::analysis::rust_macro::contextual_reference(node, &self.source) => (true, false),
                     _ => continue,
                 };
-                let node = capture.node;
                 let range = (node.start_byte(), node.end_byte());
                 match by_range.get(&range) {
                     Some(&idx) => {
@@ -443,6 +449,9 @@ impl TreeFile {
         // Check for various qualified access patterns by language
         match self.language {
             ProgrammingLanguage::Rust => {
+                if let Some(qualifier) = crate::analysis::rust_macro::written_qualifier(node, &self.source) {
+                    return (true, Some(qualifier.to_string()));
+                }
                 // Check for scoped_identifier (module::symbol)
                 if parent.kind() == "scoped_identifier"
                     && let Some(path_node) = parent.child_by_field_name("path")
@@ -1888,13 +1897,14 @@ impl TreeFile {
                     is_deprecated(&attributes, symbol.doc_comment.as_deref(), self.language);
                 // The file-wide rules (`is_test_file`) read the path and
                 // the package layout around it, which the cache does not
-                // key on; `SymbolQueryResult::finish` applies them after
-                // lookup.
+                // key on; `SymbolQueryResult::finish` applies the
+                // classification captured with the source after lookup.
                 let is_test = has_test_attribute(&attributes, self.language)
                     || (self.language == ProgrammingLanguage::Rust
                         && is_in_rust_cfg_test(declaration, &self.source, &mut inner_cfg_test));
                 (is_test, is_deprecated)
             });
+            let symbol_kind = symbol.kind;
             let name_span = text_span_from_code_range(&symbol.range);
             let name_bytes = symbol.range.start_byte..symbol.range.end_byte;
 
@@ -1908,7 +1918,7 @@ impl TreeFile {
             let stable_key = stable_key_with_path(symbol.language, &key_path, kind, qualified_name, sibling_ordinal);
             let mut record = SymbolRecord::with_stable_key(symbol, stable_key);
 
-            record.source.declaration_span = text_span_for_node(anchor);
+            record.source.declaration_span = text_span_for_node(member_declaration(symbol_kind, anchor, name, declaration));
             record.source.name_span = Some(name_span);
             record.source.body_span = body_span;
             record.visibility.is_exported = is_exported;
@@ -2048,7 +2058,31 @@ impl TreeFile {
     /// ## Errors
     /// Returns an error if any planned pass fails.
     pub fn query(&self, query: &SymbolQuery) -> Result<SymbolQueryResult, TreeHuggerError> {
-        Ok(crate::analysis::run_query(self, query)?.finish(query))
+        Ok(crate::analysis::run_query(self, query)?.finish(query, self.is_test_file))
+    }
+}
+
+/// The node a record's declaration span covers: `anchor`, except for a field
+/// or enum variant captured by its name alone, which covers its whole member
+/// declaration (`name: Type`, `Io(std::io::Error)`, `A = 1`) so an edit to
+/// its type or payload moves the span. A declaration of several names
+/// (`int a, b;`, Go `A, B int`, Swift `case a(Int), b`) is shared by each of
+/// them, as its signature text is: the type they share is written on it.
+fn member_declaration<'tree>(
+    kind: SymbolKind,
+    anchor: Node<'tree>,
+    name: Node<'tree>,
+    declaration: Node<'tree>,
+) -> Node<'tree> {
+    let is_member = matches!(kind, SymbolKind::Field | SymbolKind::EnumVariant);
+    if is_member
+        && anchor.id() == name.id()
+        && declaration.start_byte() <= name.start_byte()
+        && declaration.end_byte() >= name.end_byte()
+    {
+        declaration
+    } else {
+        anchor
     }
 }
 

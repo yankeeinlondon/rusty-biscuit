@@ -1,16 +1,19 @@
-//! The persistent-cache reader contract for the load-bearing entry and symbol
-//! fields, pinned through `hug --json-full symbols` output (the complete
-//! index, so every stored field reaches the report): for each field and each
-//! malformed shape, one edit to an entry `hug` wrote is either served (and
-//! the field's public value is the stated default) or rejected (and the output
-//! equals an uncached run). Every cell restores the written entry, renames
-//! a sentinel record and applies exactly one edit; the sentinel in the output
-//! shows the entry was served.
+//! The Tree Hugger database reader contract for the load-bearing analysis
+//! and symbol fields, pinned through `hug --json-full symbols` output (the
+//! complete index, so every stored field reaches the report): for each field
+//! and each shape the typed sections can hold, one edit to the analysis `hug`
+//! stored (through `tree_hugger::cache::testing`) is either served (and the
+//! field's public value is the stated one) or rejected (and the output equals
+//! an uncached run). Every cell rewrites the stored analysis, renames a
+//! sentinel record and applies exactly one edit; the sentinel in the output
+//! shows the analysis was served.
 //!
-//! The accepted record shapes are the schema's own defaults (optional values,
-//! default empty collections, an empty declaration text); no entry-level
-//! field has a default. A `schema_version`, on the entry or on a record, is
-//! served only when it is exactly the current version. See
+//! A shape the typed sections cannot hold (a value of the wrong type, a
+//! required member removed, a duplicate key, trailing JSON) never reaches a
+//! reader and is skipped; an absent optional value is stored as `None`, so it
+//! shares the `Null` cell's outcome. Damage below the typed value (checksum,
+//! length, postcard bytes, wire version, generation, a missing section, the
+//! coverage blob) is `damaged_stored_bytes_are_refused_and_recomputed`. See
 //! `docs/cache-design/robustness.md`.
 
 use std::path::Path;
@@ -18,7 +21,9 @@ use std::path::Path;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::cache_upgrade::{only_entry, read_json, rename_record};
+use tree_hugger::cache::testing::{read_entry, write_entry};
+
+use crate::cache_upgrade::{locator, rename_record};
 use crate::{JAVA_FIXTURE, PYTHON_FIXTURE, Scratch, json_of, stdout_of};
 
 /// One `#[test]` per named row of a shared table, each calling `$check` with
@@ -59,7 +64,6 @@ const STATIC_METHOD: &str = "static_method";
 const CLASS: &str = "PlainWidget";
 const FIELD: &str = "annotated_instance_field";
 const ASYNC_FUNCTION: &str = "async_function";
-const PLACEHOLDER: &str = "__matrix_edit__";
 
 #[derive(Debug, Clone, Copy)]
 enum Shape {
@@ -72,10 +76,6 @@ enum Shape {
     Empty,
     DuplicateKey,
     TrailingInvalid,
-    /// A well-formed version whose major differs from the current one.
-    IncompatibleMajor,
-    /// A well-formed version with the current major and another minor.
-    IncompatibleMinor,
 }
 
 const SHAPES: [Shape; 9] = [
@@ -90,9 +90,6 @@ const SHAPES: [Shape; 9] = [
     Shape::TrailingInvalid,
 ];
 
-/// Extra shapes for a `schema_version` column. The cache serves only the
-/// current version, exactly, so every one of these cells is rejected.
-const VERSION_SHAPES: [Shape; 2] = [Shape::IncompatibleMajor, Shape::IncompatibleMinor];
 
 /// `Served(value)`: the entry is read and the field's public value is `value`.
 /// `Repeated`: the cell is not run, because on this column it repeats a cell
@@ -204,10 +201,21 @@ fn columns() -> Vec<Column> {
             name: "relations.extends",
             target: Target::Record(GENERIC),
             path: &["relations", "extends"],
-            control: Some(json!([{ "name": "MatrixBase", "id": "matrix-id", "qualified_name": "MatrixBase" }])),
+            // The stored link is a locator, rebound to an ID on read, so
+            // the base's target (linked to `MatrixBase`) is the control and
+            // the public value omits the ID.
+            control: None,
             empty: None,
-            public: |out| or_empty_list(&record(out, GENERIC)["relations"]["extends"]),
-            outcomes: [S(json!([{ "name": "MatrixBase", "id": "matrix-id", "qualified_name": "MatrixBase" }])), S(json!([])), R, R, R, R, S(json!([])), R, R],
+            public: |out| {
+                let targets = or_empty_list(&record(out, GENERIC)["relations"]["extends"]);
+                targets
+                    .as_array()
+                    .expect("extends")
+                    .iter()
+                    .map(|target| json!({ "name": target["name"], "qualified_name": target["qualified_name"] }))
+                    .collect()
+            },
+            outcomes: [S(json!([{ "name": "MatrixBase", "qualified_name": "MatrixBase" }])), S(json!([])), R, R, R, R, S(json!([])), R, R],
         },
         Column {
             name: "relations.unclassified_bases",
@@ -280,15 +288,6 @@ fn columns() -> Vec<Column> {
             empty: Some(json!("")),
             public: |out| record(out, GENERIC)["relations"]["extends"][0]["name"].clone(),
             outcomes: [S(json!("MatrixBase")), R, R, R, R, R, S(json!("")), R, R],
-        },
-        Column {
-            name: "target id",
-            target: Target::Record(GENERIC),
-            path: &["relations", "extends", "0", "id"],
-            control: Some(json!("matrix-id")),
-            empty: Some(json!("")),
-            public: |out| record(out, GENERIC)["relations"]["extends"][0]["id"].clone(),
-            outcomes: [S(json!("matrix-id")), S(Value::Null), S(Value::Null), R, R, R, S(json!("")), R, R],
         },
         Column {
             name: "target qualified_name",
@@ -478,7 +477,9 @@ fn columns() -> Vec<Column> {
                 R,
                 R,
                 R,
-                R,
+                // A typed facet with no members set is every member `None`,
+                // the state the members' own `Null` cells serve.
+                S(json!({ "parameters": null, "has_docs": null, "lines": null, "cyclomatic": null })),
                 R,
                 R,
             ],
@@ -606,18 +607,9 @@ fn columns() -> Vec<Column> {
             ],
         },
         Column {
-            name: "kind_data.kind_data_type",
-            target: Target::Record(METHOD),
-            path: &["kind_data", "kind_data_type"],
-            control: None,
-            empty: None,
-            public: |out| record(out, METHOD)["kind_data"]["kind_data_type"].clone(),
-            outcomes: [S(json!("Function")), R, R, R, R, R, R, R, R],
-        },
-        Column {
             name: "type data fields",
             target: Target::Record(CLASS),
-            path: &["kind_data", "data", "fields"],
+            path: &["kind_data", "Type", "fields"],
             control: None,
             empty: None,
             public: |out| {
@@ -650,7 +642,7 @@ fn columns() -> Vec<Column> {
         Column {
             name: "field data visibility",
             target: Target::Record(FIELD),
-            path: &["kind_data", "data", "visibility"],
+            path: &["kind_data", "Field", "visibility"],
             control: Some(json!("Public")),
             empty: None,
             public: |out| record(out, FIELD)["kind_data"]["data"]["visibility"].clone(),
@@ -669,36 +661,22 @@ fn columns() -> Vec<Column> {
         Column {
             name: "field data is_static",
             target: Target::Record(FIELD),
-            path: &["kind_data", "data", "is_static"],
+            path: &["kind_data", "Field", "is_static"],
             control: Some(json!(true)),
             empty: None,
             public: |out| record(out, FIELD)["kind_data"]["data"]["is_static"].clone(),
             outcomes: [S(json!(true)), R, R, R, R, R, R, R, R],
         },
-        Column {
-            name: "record schema_version",
-            target: Target::Record(METHOD),
-            path: &["schema_version"],
-            control: None,
-            empty: None,
-            public: |out| record(out, METHOD)["schema_version"].clone(),
-            outcomes: [S(json!({ "major": 5, "minor": 2 })), R, R, R, R, R, R, R, R],
-        },
         // Entry-level fields: none has a default. An empty record list is
         // servable only where no stored evidence names a record (a file with
         // no records of the covered kinds); here the name-only occurrences of
         // this every-kind entry name records the list no longer holds.
-        entry_column("covered_kinds", Some(json!([])), [S(json!(true)), R, R, R, R, R, R, R, R]),
+        // The stored coverage spells "every kind" as no kind list, so `null`
+        // is the control's own state.
+        entry_column("covered_kinds", Some(json!([])), [S(json!(true)), R, S(json!(true)), R, R, R, R, R, R]),
         entry_column("completed_capabilities", None, [S(json!(true)), R, R, R, R, R, R, R, R]),
-        entry_column("schema_version", None, [S(json!(true)), R, R, R, R, R, R, R, R]),
-        entry_column("fingerprint", None, [S(json!(true)), R, R, R, R, R, R, R, R]),
-        entry_column("source_hash", None, [S(json!(true)), R, R, R, R, R, R, R, R]),
         entry_column("diagnostics_fingerprint", None, [S(json!(true)), R, R, R, R, R, R, R, R]),
         entry_column("records", None, [S(json!(true)), R, R, R, R, R, R, R, R]),
-        // `""` names another file or no language, so the entry is for other
-        // inputs.
-        entry_column("file", None, [S(json!(true)), R, R, R, R, R, R, R, R]),
-        entry_column("language", None, [S(json!(true)), R, R, R, R, R, R, R, R]),
         // This populated fixture cannot discard its source imports.
         entry_column("import_inventory", None, [S(json!(true)), R, R, R, R, R, R, R, R]),
         entry_column("imports", None, [S(json!(true)), R, R, R, R, R, R, R, R]),
@@ -746,13 +724,8 @@ fn entry_column(name: &'static str, empty: Option<Value>, outcomes: [Outcome; 9]
         path: match name {
             "covered_kinds" => &["covered_kinds"],
             "completed_capabilities" => &["completed_capabilities"],
-            "schema_version" => &["schema_version"],
-            "fingerprint" => &["fingerprint"],
-            "source_hash" => &["source_hash"],
             "diagnostics_fingerprint" => &["diagnostics_fingerprint"],
             "records" => &["records"],
-            "file" => &["file"],
-            "language" => &["language"],
             "imports" => &["imports"],
             "import_inventory" => &["import_inventory"],
             "exports" => &["exports"],
@@ -799,8 +772,9 @@ fn column_base(original: &Value, column: &Column) -> (Value, Value) {
     let parameter = &mut record_mut(&mut base, GENERIC)["type_info"]["generic_params"][0];
     parameter["default"] = json!("MatrixBase");
     parameter["variance"] = json!("out");
+    let base_locator = locator(record_mut(&mut base, "MatrixBase"));
     let target = &mut record_mut(&mut base, GENERIC)["relations"]["extends"][0];
-    target["id"] = json!("matrix-id");
+    target["id"] = base_locator;
     target["qualified_name"] = json!("MatrixBase");
     target["source_span"] = TARGET_SPAN.clone();
     field_base(base, column)
@@ -821,8 +795,10 @@ fn field_base(mut base: Value, column: &Column) -> (Value, Value) {
     (base, value)
 }
 
-/// The entry text for one cell: exactly one edit to `base`.
-fn edited_entry(base: &Value, column: &Column, shape: Shape, value: &Value) -> String {
+/// The stored view for one cell: exactly one edit to `base`. `None` for a
+/// shape only JSON text can hold (a duplicate key, trailing content): the
+/// typed store has no such state.
+fn edited_entry(base: &Value, column: &Column, shape: Shape, value: &Value) -> Option<Value> {
     let mut edited = base.clone();
     let (parent, key) = parent_mut(&mut edited, column);
     let elements = match value {
@@ -861,8 +837,6 @@ fn edited_entry(base: &Value, column: &Column, shape: Shape, value: &Value) -> S
             }
             _ => parent[key] = Value::Array(vec![json!(123); elements.len().max(1)]),
         },
-        Shape::IncompatibleMajor => parent[key] = json!({ "major": 3, "minor": 0 }),
-        Shape::IncompatibleMinor => parent[key] = json!({ "major": 5, "minor": 1 }),
         Shape::Empty => {
             parent[key] = match (&column.empty, value) {
                 (Some(empty), _) => empty.clone(),
@@ -872,27 +846,11 @@ fn edited_entry(base: &Value, column: &Column, shape: Shape, value: &Value) -> S
                 (None, other) => panic!("{}: no empty shape for {other}", column.name),
             };
         }
-        // `Value` cannot hold a duplicate key or invalid JSON, so these
-        // edits are made on the serialized text at a placeholder.
         Shape::DuplicateKey | Shape::TrailingInvalid => {
-            parent[key] = json!(PLACEHOLDER);
-            let text = serde_json::to_string(&edited).expect("serialize");
-            let marker = format!("\"{key}\":\"{PLACEHOLDER}\"");
-            assert_eq!(
-                text.matches(&marker).count(),
-                1,
-                "{}: one placeholder",
-                column.name
-            );
-            let field = format!("\"{key}\":{value}");
-            let replacement = match shape {
-                Shape::DuplicateKey => format!("{field},{field}"),
-                _ => format!("{field} trailing"),
-            };
-            return text.replacen(&marker, &replacement, 1);
+            return None;
         }
     }
-    serde_json::to_string(&edited).expect("serialize")
+    Some(edited)
 }
 
 fn has_sentinel(output: &Value) -> bool {
@@ -910,16 +868,12 @@ fn check_persisted_symbol_column(name: &str) {
         uncached,
         "the cache-writing run must match an uncached run"
     );
-    let entry = only_entry(scratch.temp.path());
-    let relative_entry = entry
-        .strip_prefix(scratch.temp.path())
-        .expect("entry under the scratch temp directory")
-        .to_path_buf();
-    let original = read_json(&entry);
+    let db = scratch.db();
+    let original = read_entry(&db);
 
     let column = columns().into_iter().find(|column| column.name == name).expect("listed column");
     let base = column_base(&original, &column);
-    let failures = check_column(&scratch, &CACHED_ARGS, &base, &uncached, &relative_entry, &column);
+    let failures = check_column(&scratch, &CACHED_ARGS, &base, &uncached, &db, &column);
     assert!(failures.is_empty(), "cache reader matrix:\n{}", failures.join("\n"));
 }
 
@@ -932,10 +886,11 @@ const MEMBER_SOURCE: &str = "\n@ReviewAttr(\"raw value\")\nfinal class MatrixSub
 const SUBJECT: &str = "MatrixSubject";
 const STATIC_SUBJECT: &str = "unit_subject";
 
-/// One column per member of a stored `Attribute` and `Modifier`, with
-/// controls written by extraction (no control overrides). An absent or
-/// `null` attribute `value` is the Option's `None`; every other member is
-/// required, and an empty modifier tag names no variant.
+/// One column per member of a stored `Attribute` and the value of a stored
+/// `Custom` modifier, with controls written by extraction (no control
+/// overrides). An absent or `null` attribute `value` is the Option's
+/// `None`; every other member is required. A modifier's variant is its
+/// typed tag, not a stored field, so it has no column.
 fn member_columns() -> Vec<Column> {
     vec![
         Column {
@@ -957,31 +912,13 @@ fn member_columns() -> Vec<Column> {
             outcomes: [S(json!("\"raw value\"")), S(Value::Null), S(Value::Null), R, R, R, S(json!("")), R, R],
         },
         Column {
-            name: "modifier type (Custom)",
-            target: Target::Record(SUBJECT),
-            path: &["modifiers", "0", "type"],
-            control: None,
-            empty: None,
-            public: |out| record(out, SUBJECT)["modifiers"][0]["type"].clone(),
-            outcomes: [S(json!("Custom")), R, R, R, R, R, R, R, R],
-        },
-        Column {
             name: "modifier Custom value",
             target: Target::Record(SUBJECT),
-            path: &["modifiers", "0", "value"],
+            path: &["modifiers", "0", "Custom"],
             control: None,
             empty: None,
             public: |out| record(out, SUBJECT)["modifiers"][0]["value"].clone(),
             outcomes: [S(json!("final")), R, R, R, R, R, S(json!("")), R, R],
-        },
-        Column {
-            name: "modifier type (Static)",
-            target: Target::Record(STATIC_SUBJECT),
-            path: &["modifiers", "0", "type"],
-            control: None,
-            empty: None,
-            public: |out| record(out, STATIC_SUBJECT)["modifiers"][0]["type"].clone(),
-            outcomes: [S(json!("Static")), R, R, R, R, R, R, R, R],
         },
     ]
 }
@@ -1004,49 +941,50 @@ fn check_attribute_or_modifier_column(name: &str) {
         "the controls come from extraction"
     );
     assert_eq!(written(STATIC_SUBJECT)["modifiers"], json!([{ "type": "Static" }]));
-    let entry = only_entry(scratch.temp.path());
-    let relative_entry = entry
-        .strip_prefix(scratch.temp.path())
-        .expect("entry under the scratch temp directory")
-        .to_path_buf();
-    let original = read_json(&entry);
+    let db = scratch.db();
+    let original = read_entry(&db);
 
     let column = member_columns().into_iter().find(|column| column.name == name).expect("listed member column");
     let base = field_base(original, &column);
-    let failures = check_column(&scratch, &MEMBER_ARGS, &base, &uncached, &relative_entry, &column);
+    let failures = check_column(&scratch, &MEMBER_ARGS, &base, &uncached, &db, &column);
     assert!(failures.is_empty(), "attribute and modifier member matrix:\n{}", failures.join("\n"));
 }
 
-/// Runs every cell of `column`, returning one message per cell whose outcome
-/// differs from the table.
+/// Stores `entry` as the only analysis in `db`, or returns `false` when the
+/// typed sections cannot hold it (a value of the wrong type, a required
+/// field removed): such a shape never reaches a reader.
+fn store_if_representable(db: &Path, entry: &Value) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write_entry(db, entry))).is_ok()
+}
+
+/// Runs every cell of `column` the typed store can hold, returning one
+/// message per cell whose outcome differs from the table. The control cell
+/// must always run.
 fn check_column(
     scratch: &Scratch,
     args: &[&str],
     (base, value): &(Value, Value),
     uncached: &Value,
-    relative_entry: &Path,
+    db: &Path,
     column: &Column,
 ) -> Vec<String> {
-    let temp = TempDir::new().expect("column temp");
-    let entry = temp.path().join(relative_entry);
-    std::fs::create_dir_all(entry.parent().expect("entry parent")).expect("create shard");
     let mut failures = Vec::new();
-    let version_cells = if column.path == ["schema_version"] {
-        &VERSION_SHAPES[..]
-    } else {
-        &[]
-    };
-    let cells = SHAPES
-        .iter()
-        .zip(&column.outcomes)
-        .chain(version_cells.iter().zip(std::iter::repeat(&Outcome::Rejected)));
-    for (shape, outcome) in cells {
+    for (shape, outcome) in SHAPES.iter().zip(&column.outcomes) {
         if matches!(outcome, Outcome::Repeated) {
             continue;
         }
-        std::fs::write(&entry, edited_entry(base, column, *shape, value))
-            .expect("write cache entry");
-        let output = json_of(&stdout_of(scratch.hug_with_temp(temp.path(), args), args));
+        let Some(edited) = edited_entry(base, column, *shape, value) else { continue };
+        // A typed section stores an absent optional value as `None`, the
+        // state the `Null` cell stores, so the two cells share its outcome.
+        let outcome = if matches!(shape, Shape::Absent) { &column.outcomes[2] } else { outcome };
+        if matches!(outcome, Outcome::Repeated) {
+            continue;
+        }
+        if !store_if_representable(db, &edited) {
+            assert!(!matches!(shape, Shape::Control), "{}: the control must be storable", column.name);
+            continue;
+        }
+        let output = json_of(&stdout_of(scratch.hug(args), args));
         let cell = format!("{} / {shape:?}", column.name);
         match outcome {
             Outcome::Served(expected) => {
@@ -1086,7 +1024,7 @@ fn the_cache_entry_records_the_coverage_it_holds() {
     let uncached = json_of(&scratch.stdout(&["--json-full", "symbols", "--no-cache", "lint_me.py"]));
     let cold = json_of(&scratch.stdout(&args));
 
-    let entry = read_json(&only_entry(scratch.temp.path()));
+    let entry = read_entry(&scratch.db());
     assert_eq!(entry["covered_kinds"], json!("all"));
     assert_eq!(
         entry["completed_capabilities"],
@@ -1100,7 +1038,9 @@ fn the_cache_entry_records_the_coverage_it_holds() {
             "diagnostics",
             "flags",
             "metrics",
-            "reexports"
+            "reexports",
+            "documentation",
+            "imports",
         ])
     );
     assert!(entry["diagnostics_fingerprint"].is_string(), "diagnostics carry their fingerprint");
@@ -1109,15 +1049,16 @@ fn the_cache_entry_records_the_coverage_it_holds() {
         entry["reference_coverage"].as_array().is_some_and(|regions| !regions.is_empty()),
         "the entry stores the coverage, the file-level region at least"
     );
-    // The entry writes every key, so absent, `null` and empty differ.
     assert_eq!(entry["reference_coverage"][0]["owner"], Value::Null, "the file region has a null owner");
-    assert!(
-        entry["reference_coverage"][0].as_object().is_some_and(|region| region.contains_key("owner")),
-        "the null owner is written, not omitted"
-    );
-    let public_coverage: Vec<tree_hugger::ReferenceCoverage> =
-        serde_json::from_value(entry["reference_coverage"].clone()).expect("stored coverage reads publicly");
-    let public_coverage = serde_json::to_value(public_coverage).expect("public coverage");
+    // Stored owners are locators, so regions are compared without them.
+    let regions = |list: &Value| -> Vec<(Value, Value, Value)> {
+        list.as_array()
+            .expect("coverage regions")
+            .iter()
+            .map(|region| (region["state"].clone(), region["span"].clone(), region["reasons"].clone()))
+            .collect()
+    };
+    let public_coverage = regions(&entry["reference_coverage"]);
     let stored_rules: Vec<&str> = entry["diagnostics"]
         .as_array()
         .expect("entry diagnostics")
@@ -1136,7 +1077,7 @@ fn the_cache_entry_records_the_coverage_it_holds() {
             "{label}"
         );
         assert_eq!(
-            index["reference_coverage"], public_coverage,
+            regions(&index["reference_coverage"]), public_coverage,
             "{label}: the complete index reports the stored coverage"
         );
         let rules: Vec<&str> = index["diagnostics"]
@@ -1157,16 +1098,9 @@ fn check_metric_count(key: &str) {
     let scratch = Scratch::new(&[(FILE, PYTHON_FIXTURE)]);
     let uncached = json_of(&scratch.stdout(&UNCACHED_ARGS));
     json_of(&scratch.stdout(&CACHED_ARGS));
-    let entry = only_entry(scratch.temp.path());
-    let relative_entry = entry
-        .strip_prefix(scratch.temp.path())
-        .expect("entry under the scratch temp directory")
-        .to_path_buf();
-    let original = read_json(&entry);
+    let db = scratch.db();
+    let original = read_entry(&db);
 
-    let temp = TempDir::new().expect("cell temp");
-    let cell_entry = temp.path().join(&relative_entry);
-    std::fs::create_dir_all(cell_entry.parent().expect("entry parent")).expect("create shard");
     {
         for (value, served) in [
             (json!(3.5), false),
@@ -1180,8 +1114,12 @@ fn check_metric_count(key: &str) {
             let mut edited = original.clone();
             rename_record(&mut edited, SENTINEL_FROM, SENTINEL_TO);
             record_mut(&mut edited, METHOD)["metrics"][key] = value.clone();
-            std::fs::write(&cell_entry, serde_json::to_string(&edited).expect("serialize")).expect("write entry");
-            let output = json_of(&stdout_of(scratch.hug_with_temp(temp.path(), &CACHED_ARGS), &CACHED_ARGS));
+            // Only `u32::MAX` is a `u32`; the typed section holds no other.
+            if !store_if_representable(&db, &edited) {
+                assert!(!served, "{cell}: storable");
+                continue;
+            }
+            let output = json_of(&stdout_of(scratch.hug(&CACHED_ARGS), &CACHED_ARGS));
             if served {
                 assert!(has_sentinel(&output), "{cell}: served");
                 assert_eq!(record(&output, METHOD)["metrics"][key], value, "{cell}: stored value");
@@ -1202,8 +1140,8 @@ fn an_absent_metrics_facet_is_not_requested_never_computed_null() {
     let scratch = Scratch::new(&[(FILE, PYTHON_FIXTURE)]);
     let listing = ["--json", "functions", FILE];
     json_of(&scratch.stdout(&listing));
-    let entry = only_entry(scratch.temp.path());
-    let written = read_json(&entry);
+    let db = scratch.db();
+    let written = read_entry(&db);
     assert!(
         !written["completed_capabilities"]
             .as_array()
@@ -1216,13 +1154,13 @@ fn an_absent_metrics_facet_is_not_requested_never_computed_null() {
             .as_array()
             .expect("entry records")
             .iter()
-            .all(|record| record.get("metrics").is_none()),
+            .all(|record| record["metrics"].is_null()),
         "no record carries a metrics facet"
     );
 
     let mut renamed = written.clone();
     rename_record(&mut renamed, SENTINEL_FROM, SENTINEL_TO);
-    std::fs::write(&entry, serde_json::to_string(&renamed).expect("serialize")).expect("write entry");
+    write_entry(&db, &renamed);
     let served = json_of(&scratch.stdout(&listing));
     let names: Vec<&Value> = served["files"][0]["symbols"]
         .as_array()
@@ -1234,7 +1172,7 @@ fn an_absent_metrics_facet_is_not_requested_never_computed_null() {
         "the entry is served to a request without metrics (names: {names:?})"
     );
 
-    std::fs::write(&entry, serde_json::to_string(&written).expect("serialize")).expect("restore entry");
+    write_entry(&db, &written);
     let widened = json_of(&scratch.stdout(&CACHED_ARGS));
     assert_eq!(widened, json_of(&scratch.stdout(&UNCACHED_ARGS)), "widened by metrics: an uncached result");
     assert_eq!(
@@ -1413,7 +1351,7 @@ fn span_leaf_columns() -> Vec<Column> {
 /// The occurrence-shaped reference to the stored record called `name`.
 fn reference_to(entry: &mut Value, name: &str) -> Value {
     let record = record_mut(entry, name);
-    json!({ "id": record["id"], "name": name, "qualified_name": record["identity"]["qualified_name"] })
+    json!({ "id": locator(record), "name": name, "qualified_name": record["identity"]["qualified_name"] })
 }
 
 fn region<'a>(entry: &'a mut Value, index: &str) -> &'a mut Value {
@@ -1520,34 +1458,36 @@ const INCONSISTENT_EVIDENCE: &[EntryEdit] = &[
         entry["occurrences"].as_array_mut().expect("occurrences").remove(0);
     }),
     ("a referenced-by edge no occurrence made", |entry| {
-        let caller = record_mut(entry, "caller")["id"].clone();
+        let caller = locator(record_mut(entry, "caller"));
         record_mut(entry, "size")["relations"]["referenced_by"] = json!([{ "id": caller, "name": "caller" }]);
     }),
     ("direct recursion with no call to itself", |entry| {
         record_mut(entry, "helper")["semantics"]["is_recursive"] = json!("Yes");
     }),
-    // A target ID is checked against the record it names wherever that
-    // record is retained, with or without an owner to make an edge.
+    // A target's link is checked against the record it names wherever that
+    // record is retained, with or without an owner to make an edge. Links
+    // are typed locators, so a malformed one cannot be stored; the nearest
+    // failure is a locator naming no record.
     ("an ownerless Scoped target naming another declaration", |entry| {
-        occurrence(entry, OWNERLESS)["target"]["id"] = record_mut(entry, "helper")["id"].clone();
+        occurrence(entry, OWNERLESS)["target"]["id"] = locator(record_mut(entry, "helper"));
     }),
-    ("an ownerless Scoped target with a malformed ID", |entry| {
-        occurrence(entry, OWNERLESS)["target"]["id"] = json!("bogus");
+    ("an ownerless Scoped target with a dangling locator", |entry| {
+        occurrence(entry, OWNERLESS)["target"]["id"] = PHANTOM_ID.clone();
     }),
     ("an ownerless Scoped target that lost its ID", |entry| {
         occurrence(entry, OWNERLESS)["target"]["id"] = Value::Null;
     }),
     ("a named owner's Scoped target naming another declaration", |entry| {
-        occurrence(entry, SELF_CALL)["target"]["id"] = record_mut(entry, "helper")["id"].clone();
+        occurrence(entry, SELF_CALL)["target"]["id"] = locator(record_mut(entry, "helper"));
     }),
-    ("a named owner's Scoped target with a malformed ID", |entry| {
-        occurrence(entry, SELF_CALL)["target"]["id"] = json!("bogus");
+    ("a named owner's Scoped target with a dangling locator", |entry| {
+        occurrence(entry, SELF_CALL)["target"]["id"] = PHANTOM_ID.clone();
     }),
     ("a candidate naming a declaration of another name", |entry| {
         occurrence(entry, NAME_ONLY)["candidates"][0] = reference_to(entry, "helper");
     }),
-    ("a region owner with a malformed ID", |entry| {
-        region(entry, LIMITED)["owner"]["id"] = json!("bogus");
+    ("a region owner with a dangling locator", |entry| {
+        region(entry, LIMITED)["owner"]["id"] = PHANTOM_ID.clone();
     }),
     ("a region owned by a declaration that is not a callable", |entry| {
         region(entry, EMPTY_CALLABLE)["owner"] = reference_to(entry, "Box");
@@ -1603,27 +1543,22 @@ const INCONSISTENT_EVIDENCE: &[EntryEdit] = &[
 ];
 
 /// A scratch repository holding [`EVIDENCE_SOURCE`], its uncached output,
-/// and the entry `hug` wrote for it (path relative to the scratch temp
-/// directory, and contents).
+/// its database and the analysis `hug` stored there.
 fn written_evidence() -> (Scratch, Value, std::path::PathBuf, Value) {
     let scratch = Scratch::new(&[(EVIDENCE_FILE, EVIDENCE_SOURCE)]);
     let uncached = json_of(&scratch.stdout(&["--json-full", "symbols", "--no-cache", EVIDENCE_FILE]));
     assert_eq!(json_of(&scratch.stdout(&EVIDENCE_ARGS)), uncached, "the cache-writing run");
-    let entry = only_entry(scratch.temp.path());
-    let relative_entry = entry
-        .strip_prefix(scratch.temp.path())
-        .expect("entry under the scratch temp directory")
-        .to_path_buf();
-    let original = read_json(&entry);
-    (scratch, uncached, relative_entry, original)
+    let db = scratch.db();
+    let original = read_entry(&db);
+    (scratch, uncached, db, original)
 }
 
 /// Checks every shape of one evidence field against the written entry.
 fn check_evidence_column(columns: Vec<Column>, name: &str) {
-    let (scratch, uncached, relative_entry, original) = written_evidence();
+    let (scratch, uncached, db, original) = written_evidence();
     let column = columns.into_iter().find(|column| column.name == name).expect("listed column");
     let base = field_base(original, &column);
-    let failures = check_column(&scratch, &EVIDENCE_ARGS, &base, &uncached, &relative_entry, &column);
+    let failures = check_column(&scratch, &EVIDENCE_ARGS, &base, &uncached, &db, &column);
     assert!(failures.is_empty(), "evidence matrix:\n{}", failures.join("\n"));
 }
 
@@ -1633,7 +1568,7 @@ fn check_evidence_column(columns: Vec<Column>, name: &str) {
 /// Field shapes and inconsistent edits are checked by the generated matrices.
 #[test]
 fn reference_evidence_is_served_only_when_consistent() {
-    let (_scratch, uncached, _relative_entry, original) = written_evidence();
+    let (_scratch, uncached, _db, original) = written_evidence();
 
     // The cells name these entries by position.
     let stored = |list: &str, index: &str| original[list][index.parse::<usize>().expect("index")].clone();
@@ -1653,7 +1588,7 @@ fn reference_evidence_is_served_only_when_consistent() {
     // a binding no record reports, beside a declaration of the same name.
     let scoped = |index: &str| {
         let occurrence = stored("occurrences", index);
-        (occurrence["owner"]["name"].clone(), occurrence["target"]["name"].clone(), occurrence["target"]["id"].is_string())
+        (occurrence["owner"]["name"].clone(), occurrence["target"]["name"].clone(), !occurrence["target"]["id"].is_null())
     };
     assert_eq!(scoped(SELF_CALL), (json!("again"), json!("again"), true));
     assert_eq!(scoped(OWNERLESS), (Value::Null, json!("again"), true));
@@ -1665,12 +1600,12 @@ fn reference_evidence_is_served_only_when_consistent() {
     let quiet = Scratch::new(&[("quiet.ts", "function module_function(): void {}\n")]);
     let quiet_args = ["--json-full", "symbols", "quiet.ts"];
     let cold = json_of(&quiet.stdout(&quiet_args));
-    let quiet_entry = only_entry(quiet.temp.path());
-    let mut written = read_json(&quiet_entry);
+    let quiet_db = quiet.db();
+    let mut written = read_entry(&quiet_db);
     assert_eq!(written["occurrences"], json!([]), "the file has no occurrences");
     assert_eq!(cold["indexes"][0]["reference_coverage"][0]["state"], "Complete");
     rename_record(&mut written, SENTINEL_FROM, SENTINEL_TO);
-    std::fs::write(&quiet_entry, serde_json::to_string(&written).expect("serialize")).expect("write entry");
+    write_entry(&quiet_db, &written);
     assert!(has_sentinel(&json_of(&quiet.stdout(&quiet_args))), "empty evidence of a quiet file is served");
 }
 
@@ -1701,7 +1636,9 @@ const LANGUAGE_FIXTURES: [(&str, &str, bool); 16] = [
 const RESOLVING: [&str; 3] = ["rust.rs", "typescript.ts", "javascript.js"];
 
 /// A well-formed ID no declaration has.
-const PHANTOM_ID: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+/// A link to a declaration no record is.
+static PHANTOM_ID: std::sync::LazyLock<Value> =
+    std::sync::LazyLock::new(|| json!({ "kind": "Function", "ordinal": 0, "qualified_name": "__phantom__" }));
 
 /// One identity edit of the evidence matrix: `None` when the entry has no
 /// site for it (the reason is the row's business, asserted by the test).
@@ -1717,28 +1654,28 @@ const IDENTITY_EDITS: [IdentityEdit; 5] = [
     ("phantom coverage owner", |entry| {
         let regions = entry["reference_coverage"].as_array_mut().expect("coverage");
         let mut phantom = regions.last()?.clone();
-        phantom["owner"] = json!({ "id": PHANTOM_ID, "name": "phantom", "qualified_name": "phantom" });
+        phantom["owner"] = json!({ "id": *PHANTOM_ID, "name": "phantom", "qualified_name": "phantom" });
         regions.push(phantom);
         Some(())
     }),
     ("phantom candidate ID", |entry| {
         let occurrence = occurrences_mut(entry).iter_mut().find(|occurrence| occurrence["confidence"] == "NameOnly")?;
-        occurrence["candidates"][0]["id"] = json!(PHANTOM_ID);
+        occurrence["candidates"][0]["id"] = PHANTOM_ID.clone();
         Some(())
     }),
     ("phantom ownerless established target ID", |entry| {
         let occurrence = occurrences_mut(entry).iter_mut().find(|occurrence| {
-            occurrence["confidence"] == "Scoped" && occurrence["owner"].is_null() && occurrence["target"]["id"].is_string()
+            occurrence["confidence"] == "Scoped" && occurrence["owner"].is_null() && occurrence["target"]["id"].is_object()
         })?;
-        occurrence["target"]["id"] = json!(PHANTOM_ID);
+        occurrence["target"]["id"] = PHANTOM_ID.clone();
         Some(())
     }),
     // Control: the target an edge is derived from.
     ("phantom named-owner target ID", |entry| {
         let occurrence = occurrences_mut(entry).iter_mut().find(|occurrence| {
-            occurrence["confidence"] == "Scoped" && occurrence["owner"].is_object() && occurrence["target"]["id"].is_string()
+            occurrence["confidence"] == "Scoped" && occurrence["owner"].is_object() && occurrence["target"]["id"].is_object()
         })?;
-        occurrence["target"]["id"] = json!(PHANTOM_ID);
+        occurrence["target"]["id"] = PHANTOM_ID.clone();
         Some(())
     }),
     // A named callable's region no occurrence names: removing it leaves the
@@ -1789,31 +1726,16 @@ fn check_identity_language(name: &str, selected: &str) {
     let mut write_args = vec!["--json-full", "symbols"];
     write_args.extend(files.iter().map(|(file, _)| *file));
     scratch.stdout(&write_args);
-    let written: Vec<(String, std::path::PathBuf, Value)> = crate::cache_entries(scratch.temp.path())
-        .into_iter()
-        .map(|path| {
-            let entry = read_json(&path);
-            let file = Path::new(entry["file"].as_str().expect("entry file"))
-                .file_name()
-                .expect("file name")
-                .to_string_lossy()
-                .into_owned();
-            let relative = path.strip_prefix(scratch.temp.path()).expect("under temp").to_path_buf();
-            (file, relative, entry)
-        })
-        .collect();
-    assert_eq!(written.len(), 1, "one entry per language");
-
-    let temp = TempDir::new().expect("cell temp");
+    assert_eq!(files.len(), 1, "one file per language");
+    let db = scratch.db();
+    let written: Vec<(String, std::path::PathBuf, Value)> = vec![(files[0].0.to_string(), db.clone(), read_entry(&db))];
     let mut failures = Vec::new();
     for (file, relative, original) in &written {
         let args = ["--verbose", "--json-full", "symbols", file.as_str()];
         let uncached = json_of(&scratch.stdout(&["--json-full", "symbols", "--no-cache", file.as_str()]));
         let serve = |entry: &Value| {
-            let path = temp.path().join(relative);
-            std::fs::create_dir_all(path.parent().expect("entry parent")).expect("create shard");
-            std::fs::write(&path, serde_json::to_vec(entry).expect("serialize")).expect("write entry");
-            let output = scratch.hug_with_temp(temp.path(), &args);
+            write_entry(relative, entry);
+            let output = scratch.hug(&args);
             let lookup = lookup_of(&output.stderr);
             (lookup, json_of(&stdout_of(output, &args)))
         };
@@ -1886,10 +1808,10 @@ const SOURCE_FACT_EDITS: [SourceFactEdit; 4] = [
         let regions = entry["reference_coverage"].as_array_mut().expect("coverage");
         let (region, name_span) = regions.iter_mut().find_map(|region| {
             let id = &region["owner"]["id"];
-            if !id.is_string() || owning.contains(id) {
+            if !id.is_object() || owning.contains(id) {
                 return None;
             }
-            let record = records.iter().find(|record| record["id"] == *id)?;
+            let record = records.iter().find(|record| locator(record) == *id)?;
             let name_span = record["source"]["name_span"].clone();
             (name_span.is_object() && record["source"]["body_span"].is_object()).then_some((region, name_span))
         })?;
@@ -1916,7 +1838,9 @@ const SOURCE_FACT_EDITS: [SourceFactEdit; 4] = [
     // two records is refused. Not applicable to Rust, TypeScript and
     // JavaScript, whose edges are checked by the other edits.
     ("fabricated edge", "a reference with no scoped occurrence", |entry| {
-        if entry["language"].as_str().is_some_and(|language| ["Rust", "TypeScript", "JavaScript"].contains(&language)) {
+        // Only those languages bind a `Scoped` occurrence; the stored
+        // analysis names no language.
+        if occurrences_mut(entry).iter().any(|occurrence| occurrence["confidence"] == "Scoped") {
             return None;
         }
         let records = entry["records"].as_array_mut().expect("records");
@@ -1929,7 +1853,7 @@ const SOURCE_FACT_EDITS: [SourceFactEdit; 4] = [
             .collect();
         let [from, to] = callables[..] else { return None };
         let reference = |record: &Value| {
-            json!({ "id": record["id"], "name": record["identity"]["name"], "qualified_name": record["identity"]["qualified_name"] })
+            json!({ "id": locator(record), "name": record["identity"]["name"], "qualified_name": record["identity"]["qualified_name"] })
         };
         let (target, owner) = (reference(&records[to]), reference(&records[from]));
         // An empty summary list is not written.
@@ -1972,31 +1896,16 @@ fn check_geometry_language(name: &str, selected: &str) {
     let mut write_args = vec!["--json-full", "symbols"];
     write_args.extend(files.iter().map(|(file, _)| *file));
     scratch.stdout(&write_args);
-    let written: Vec<(String, std::path::PathBuf, Value)> = crate::cache_entries(scratch.temp.path())
-        .into_iter()
-        .map(|path| {
-            let entry = read_json(&path);
-            let file = Path::new(entry["file"].as_str().expect("entry file"))
-                .file_name()
-                .expect("file name")
-                .to_string_lossy()
-                .into_owned();
-            let relative = path.strip_prefix(scratch.temp.path()).expect("under temp").to_path_buf();
-            (file, relative, entry)
-        })
-        .collect();
-    assert_eq!(written.len(), 1, "one entry per language");
-
-    let temp = TempDir::new().expect("cell temp");
+    assert_eq!(files.len(), 1, "one file per language");
+    let db = scratch.db();
+    let written: Vec<(String, std::path::PathBuf, Value)> = vec![(files[0].0.to_string(), db.clone(), read_entry(&db))];
     let mut failures = Vec::new();
     for (file, relative, original) in &written {
         let args = ["--verbose", "--json-full", "symbols", file.as_str()];
         let uncached = json_of(&scratch.stdout(&["--json-full", "symbols", "--no-cache", file.as_str()]));
         let serve = |entry: &Value| {
-            let path = temp.path().join(relative);
-            std::fs::create_dir_all(path.parent().expect("entry parent")).expect("create shard");
-            std::fs::write(&path, serde_json::to_vec(entry).expect("serialize")).expect("write entry");
-            let output = scratch.hug_with_temp(temp.path(), &args);
+            write_entry(relative, entry);
+            let output = scratch.hug(&args);
             let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
             (lookup_of(&output.stderr), stderr, json_of(&stdout_of(output, &args)))
         };
@@ -2019,7 +1928,7 @@ fn check_geometry_language(name: &str, selected: &str) {
             let (lookup, stderr, output) = serve(&edited);
             if lookup != "miss" {
                 failures.push(format!("{file}: {label}: expected a miss, entry was served"));
-            } else if !stderr.contains(&format!("inconsistent entry: {reason}")) {
+            } else if !stderr.contains(&format!("inconsistent stored analysis: {reason}")) {
                 failures.push(format!("{file}: {label}: refused for another reason: {stderr}"));
             } else if output != served {
                 failures.push(format!("{file}: {label}: missed, but output differs from the original"));
@@ -2119,10 +2028,10 @@ fn check_written_path_language(name: &str) {
         let uncached = json_of(&scratch.stdout(&["--json-full", "symbols", "--no-cache", file]));
         let written_run = scratch.hug_with_temp(temp.path(), &args);
         assert_eq!(lookup_of(&written_run.stderr), "miss", "{file}: the writing run");
-        let entry = only_entry(temp.path());
-        let original = read_json(&entry);
+        let entry = crate::db_in(temp.path());
+        let original = read_entry(&entry);
         let serve = |edited: &Value| {
-            std::fs::write(&entry, serde_json::to_vec(edited).expect("serialize")).expect("write entry");
+            write_entry(&entry, edited);
             let output = scratch.hug_with_temp(temp.path(), &args);
             let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
             (lookup_of(&output.stderr), stderr, json_of(&stdout_of(output, &args)))
@@ -2160,7 +2069,7 @@ fn check_written_path_language(name: &str) {
             let (lookup, stderr, output) = serve(&edited);
             if lookup != "miss" {
                 failures.push(format!("{file}: {label} deleted: expected a miss, entry was served"));
-            } else if !stderr.contains(&format!("inconsistent entry: {PATH_START}")) {
+            } else if !stderr.contains(&format!("inconsistent stored analysis: {PATH_START}")) {
                 failures.push(format!("{file}: {label} deleted: refused for another reason: {stderr}"));
             } else if output != served || !serves_path(&output, row.name, row.path) {
                 failures.push(format!("{file}: {label} deleted: the recomputed output lost the path"));
@@ -2183,9 +2092,8 @@ fn a_qualified_nonmember_path_and_its_start_are_served_only_unedited() {
     let uncached = json_of(&scratch.stdout(&["--json-full", "symbols", "--no-cache", "qualified.rs"]));
     assert!(serves_path(&uncached, "external", Some("other::external")));
     assert_eq!(json_of(&scratch.stdout(&args)), uncached, "the cache-writing run");
-    let entry = only_entry(scratch.temp.path());
-    let relative_entry = entry.strip_prefix(scratch.temp.path()).expect("under temp").to_path_buf();
-    let original = read_json(&entry);
+    let db = scratch.db();
+    let original = read_entry(&db);
     let at = original["occurrences"]
         .as_array()
         .expect("occurrences")
@@ -2201,7 +2109,7 @@ fn a_qualified_nonmember_path_and_its_start_are_served_only_unedited() {
         .iter()
         .flat_map(|column| {
             let base = field_base(original.clone(), column);
-            check_column(&scratch, &args, &base, &uncached, &relative_entry, column)
+            check_column(&scratch, &args, &base, &uncached, &db, column)
         })
         .collect();
     assert!(failures.is_empty(), "qualified nonmember path matrix:\n{}", failures.join("\n"));
@@ -2311,10 +2219,10 @@ fn check_summary_language(name: &str, selected: &str) {
     let uncached = json_of(&scratch.stdout(&["--json-full", "symbols", "--no-cache", file]));
     let written_run = scratch.hug_with_temp(temp.path(), &args);
     assert_eq!(lookup_of(&written_run.stderr), "miss", "{file}: the writing run");
-    let entry = only_entry(temp.path());
-    let original = read_json(&entry);
+    let entry = crate::db_in(temp.path());
+    let original = read_entry(&entry);
     let serve = |edited: &Value| {
-        std::fs::write(&entry, serde_json::to_vec(edited).expect("serialize")).expect("write entry");
+        write_entry(&entry, edited);
         let output = scratch.hug_with_temp(temp.path(), &args);
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         (lookup_of(&output.stderr), stderr, json_of(&stdout_of(output, &args)))
@@ -2339,7 +2247,7 @@ fn check_summary_language(name: &str, selected: &str) {
         let (lookup, stderr, output) = serve(&edited);
         if lookup != "miss" {
             failures.push(format!("{file}: {label}: expected a miss, entry was served"));
-        } else if !stderr.contains(&format!("inconsistent entry: {reason}")) {
+        } else if !stderr.contains(&format!("inconsistent stored analysis: {reason}")) {
             failures.push(format!("{file}: {label}: refused for another reason: {stderr}"));
         } else if output != served {
             failures.push(format!("{file}: {label}: missed, but output differs from the original"));
@@ -2377,10 +2285,9 @@ fn written_entry(file: &str, source: &str) -> (Scratch, Value, std::path::PathBu
     let scratch = Scratch::new(&[(file, source)]);
     let uncached = json_of(&scratch.stdout(&["--json-full", "symbols", "--no-cache", file]));
     assert_eq!(json_of(&scratch.stdout(&["--json-full", "symbols", file])), uncached, "the cache-writing run");
-    let entry = only_entry(scratch.temp.path());
-    let relative = entry.strip_prefix(scratch.temp.path()).expect("entry under the scratch temp directory").to_path_buf();
-    let original = read_json(&entry);
-    (scratch, uncached, relative, original)
+    let db = scratch.db();
+    let original = read_entry(&db);
+    (scratch, uncached, db, original)
 }
 
 /// A field served only unedited (an object, or an array holding members).
@@ -2492,7 +2399,7 @@ fn reexport_columns() -> Vec<Column> {
 fn check_reexport_column(
     scratch: &Scratch,
     args: &[&str],
-    (original, uncached, relative_entry): (&Value, &Value, &Path),
+    (original, uncached, db): (&Value, &Value, &Path),
     columns: &[Column],
     name: &str,
 ) {
@@ -2501,19 +2408,19 @@ fn check_reexport_column(
         .find(|column| column.name == name)
         .unwrap_or_else(|| panic!("no `{name}` column in the table"));
     let base = field_base(original.clone(), column);
-    let failures = check_column(scratch, args, &base, uncached, relative_entry, column);
+    let failures = check_column(scratch, args, &base, uncached, db, column);
     assert!(failures.is_empty(), "re-export matrix:\n{}", failures.join("\n"));
 }
 
 /// One column of a complete report, from a real entry: only the control and
 /// the cells whose edit is a no-op or a legal empty are served.
 fn check_complete_reexport_column(name: &str) {
-    let (scratch, uncached, relative_entry, original) = written_entry(REEXPORT_FILE, REEXPORT_SOURCE);
+    let (scratch, uncached, db, original) = written_entry(REEXPORT_FILE, REEXPORT_SOURCE);
     assert_eq!(original["reexports"]["coverage"]["state"], "complete", "a complete report");
     assert_eq!(original["reexports"]["entries"].as_array().map(Vec::len), Some(3));
     assert_eq!(original["imports"][0]["reexported"], true);
     assert_eq!(original["imports"][1]["reexported"], false);
-    check_reexport_column(&scratch, &REEXPORT_ARGS, (&original, &uncached, &relative_entry), &reexport_columns(), name);
+    check_reexport_column(&scratch, &REEXPORT_ARGS, (&original, &uncached, &db), &reexport_columns(), name);
 }
 
 mod complete_reexport_report_fields {
@@ -2582,9 +2489,9 @@ fn limited_reexport_columns() -> Vec<Column> {
 }
 
 fn check_limited_reexport_column(name: &str) {
-    let (scratch, uncached, relative_entry, original) = written_entry(LIMITED_FILE, LIMITED_SOURCE);
+    let (scratch, uncached, db, original) = written_entry(LIMITED_FILE, LIMITED_SOURCE);
     assert_eq!(original["reexports"]["coverage"]["state"], "limited");
-    check_reexport_column(&scratch, &LIMITED_ARGS, (&original, &uncached, &relative_entry), &limited_reexport_columns(), name);
+    check_reexport_column(&scratch, &LIMITED_ARGS, (&original, &uncached, &db), &limited_reexport_columns(), name);
 }
 
 mod limited_reexport_report_fields {
@@ -2608,7 +2515,7 @@ mod limited_reexport_report_fields {
 
 /// The lookup, refusal reason and output of one run over an edited entry.
 fn serve_edited(scratch: &Scratch, temp: &Path, entry: &Path, args: &[&str], edited: &Value) -> (&'static str, String, Value) {
-    std::fs::write(entry, serde_json::to_vec(edited).expect("serialize")).expect("write entry");
+    write_entry(entry, edited);
     let mut verbose = vec!["--verbose"];
     verbose.extend_from_slice(args);
     let output = scratch.hug_with_temp(temp, &verbose);
@@ -2637,8 +2544,8 @@ fn check_inconsistency(file: &str, source: &str, args: &[&str], cases: &[Inconsi
     verbose.extend_from_slice(args);
     let written = scratch.hug_with_temp(temp.path(), &verbose);
     assert_eq!(lookup_of(&written.stderr), "miss", "{file}: the writing run");
-    let entry = only_entry(temp.path());
-    let original = read_json(&entry);
+    let entry = crate::db_in(temp.path());
+    let original = read_entry(&entry);
     let (lookup, _, served) = serve_edited(&scratch, temp.path(), &entry, args, &original);
     assert_eq!((lookup, &served), ("hit", &uncached), "{file}: the unedited entry");
     let mut edited = original;
@@ -2646,7 +2553,7 @@ fn check_inconsistency(file: &str, source: &str, args: &[&str], cases: &[Inconsi
     let (lookup, stderr, output) = serve_edited(&scratch, temp.path(), &entry, args, &edited);
     assert_eq!(lookup, "miss", "{file} / {label}: expected a miss, entry was served");
     assert!(
-        stderr.contains(&format!("inconsistent entry: {reason}")),
+        stderr.contains(&format!("inconsistent stored analysis: {reason}")),
         "{file} / {label}: refused for another reason: {stderr}"
     );
     assert!(output == uncached, "{file} / {label}: missed, but output differs from an uncached run");
@@ -2659,7 +2566,9 @@ fn complete_reexport_inconsistencies() -> Vec<Inconsistency> {
             let capabilities = entry["completed_capabilities"].as_array_mut().expect("capabilities");
             capabilities.retain(|capability| capability != "reexports" && capability != "diagnostics");
             entry["diagnostics_fingerprint"] = Value::Null;
-            entry["diagnostics"] = json!([]);
+            let entry = entry.as_object_mut().expect("entry");
+            entry.remove("diagnostics");
+            entry.remove("diagnostics_section_fingerprint");
         }),
         ("a positive report's entries deleted", "an import marker that disagrees with the re-export entries", |entry| {
             entry["reexports"]["entries"] = json!([]);
@@ -2847,60 +2756,104 @@ fn an_entry_without_reexports_is_widened_not_read_as_empty() {
     let uncached = json_of(&scratch.stdout(&["--json-full", "symbols", "--no-cache", REEXPORT_FILE]));
     let narrow = scratch.hug_with_temp(temp.path(), &["symbols", REEXPORT_FILE]);
     assert!(narrow.status.success());
-    let entry = only_entry(temp.path());
-    assert!(read_json(&entry)["reexports"].is_null(), "the narrow entry computed no report");
-    assert!(read_json(&entry)["imports"].as_array().expect("imports").iter().all(|import| import["reexported"] == false));
+    let entry = crate::db_in(temp.path());
+    assert!(read_entry(&entry)["reexports"].is_null(), "the narrow entry computed no report");
+    assert!(read_entry(&entry)["imports"].as_array().expect("imports").iter().all(|import| import["reexported"] == false));
     let widened = scratch.hug_with_temp(temp.path(), &["--verbose", "--json-full", "symbols", REEXPORT_FILE]);
     assert!(String::from_utf8_lossy(&widened.stderr).contains("cache: 0 hits, 1 partial hits"), "the narrow entry is a partial hit");
     assert_eq!(json_of(&stdout_of(widened, &REEXPORT_ARGS)), uncached, "the widening run");
     for round in [2, 3] {
-        let (lookup, _, output) = serve_edited(&scratch, temp.path(), &entry, &REEXPORT_ARGS, &read_json(&entry));
+        let (lookup, _, output) = serve_edited(&scratch, temp.path(), &entry, &REEXPORT_ARGS, &read_entry(&entry));
         assert_eq!((lookup, &output), ("hit", &uncached), "round {round}");
     }
-    assert_eq!(read_json(&entry)["reexports"]["coverage"]["state"], "complete", "the widened entry is stored");
+    assert_eq!(read_entry(&entry)["reexports"]["coverage"]["state"], "complete", "the widened entry is stored");
 }
 
 /// A name that is `null` in the entry is served as `null`, and the report
 /// the caller sees says so: the edit is the public value.
 #[test]
 fn a_nullable_reexport_name_is_served_as_null() {
-    let (scratch, _, relative_entry, original) = written_entry(REEXPORT_FILE, REEXPORT_SOURCE);
-    let temp = TempDir::new().expect("cell temp");
-    let entry = temp.path().join(&relative_entry);
-    std::fs::create_dir_all(entry.parent().expect("shard")).expect("create shard");
+    let (scratch, _, db, original) = written_entry(REEXPORT_FILE, REEXPORT_SOURCE);
     let mut base = original.clone();
     rename_record(&mut base, SENTINEL_FROM, SENTINEL_TO);
     for (field, index) in [("local_name", 1), ("source", 0)] {
         let mut edited = base.clone();
         edited["reexports"]["entries"][index][field] = Value::Null;
-        let (lookup, stderr, output) = serve_edited(&scratch, temp.path(), &entry, &REEXPORT_ARGS, &edited);
+        let (lookup, stderr, output) = serve_edited(&scratch, scratch.temp.path(), &db, &REEXPORT_ARGS, &edited);
         assert_eq!(lookup, "hit", "{field}: {stderr}");
         assert!(has_sentinel(&output), "{field}: served from the entry");
         assert_eq!(output["indexes"][0]["reexports"]["entries"][index][field], Value::Null, "{field}");
     }
 }
 
-/// Raw JSON a map serializer cannot express: a duplicated or trailing member
-/// of a nested report leaf is refused and recomputed.
+/// The stored-byte failures a typed section can have, in place of the JSON
+/// document shapes (a duplicated or trailing member) it cannot: each is
+/// refused with its reason and recomputed to the uncached output, and the
+/// analysis the refusing run stores is a hit again.
 #[test]
-fn a_duplicated_or_trailing_reexport_member_is_refused_and_recomputed() {
-    let (scratch, uncached, relative_entry, original) = written_entry(REEXPORT_FILE, REEXPORT_SOURCE);
-    let temp = TempDir::new().expect("cell temp");
-    let entry = temp.path().join(&relative_entry);
-    std::fs::create_dir_all(entry.parent().expect("shard")).expect("create shard");
-    let mut base = original;
-    base["reexports"]["entries"][1]["local_name"] = json!("__dup__");
-    let text = serde_json::to_string(&base).expect("serialize");
-    for (label, replacement) in [
-        ("duplicate", "\"local_name\":\"gamma\",\"local_name\":\"gamma\""),
-        ("trailing", "\"local_name\":\"gamma\" trailing"),
-    ] {
-        std::fs::write(&entry, text.replacen("\"local_name\":\"__dup__\"", replacement, 1)).expect("write entry");
-        let mut verbose = vec!["--verbose"];
-        verbose.extend_from_slice(&REEXPORT_ARGS);
-        let output = scratch.hug_with_temp(temp.path(), &verbose);
-        assert_eq!(lookup_of(&output.stderr), "miss", "{label}");
+fn damaged_stored_bytes_are_refused_and_recomputed() {
+    use tree_hugger::cache::testing::{
+        RawSection, coverage_bytes, execute, only_analysis_key, raw_section, section_bytes, set_coverage_bytes,
+        set_raw_section, set_section_bytes,
+    };
+    type Damage = fn(&Path, &str);
+    let cases: [(&str, &str, Damage); 10] = [
+        ("a flipped payload byte", "malformed stored analysis", |db, key| {
+            let mut raw = raw_section(db, key, "imports").expect("imports");
+            raw.payload[0] ^= 0xff;
+            set_raw_section(db, key, "imports", &raw);
+        }),
+        ("a checksum of other bytes", "malformed stored analysis", |db, key| {
+            let raw = raw_section(db, key, "items").expect("items");
+            set_raw_section(db, key, "items", &RawSection { checksum: vec![0; 32], ..raw });
+        }),
+        ("a length that is not the payload's", "malformed stored analysis", |db, key| {
+            let raw = raw_section(db, key, "items").expect("items");
+            set_raw_section(db, key, "items", &RawSection { length: raw.length + 1, ..raw });
+        }),
+        ("a truncated postcard value", "malformed stored analysis", |db, key| {
+            let bytes = section_bytes(db, key, "items").expect("items");
+            set_section_bytes(db, key, "items", &bytes[..bytes.len() / 2]);
+        }),
+        ("trailing bytes after the value", "malformed stored analysis", |db, key| {
+            let mut bytes = section_bytes(db, key, "imports").expect("imports");
+            bytes.extend_from_slice(&[0, 0, 0]);
+            set_section_bytes(db, key, "imports", &bytes);
+        }),
+        ("another wire version", "stored analysis for a different", |db, key| {
+            let raw = raw_section(db, key, "items").expect("items");
+            set_raw_section(db, key, "items", &RawSection { wire_version: raw.wire_version + 1, ..raw });
+        }),
+        ("another generation", "", |db, key| {
+            let raw = raw_section(db, key, "locals").expect("locals");
+            set_raw_section(db, key, "locals", &RawSection { generation: raw.generation + 7, ..raw });
+        }),
+        ("a missing section row", "", |db, key| {
+            execute(db, &format!("DELETE FROM section WHERE analysis_key = x'{key}' AND kind = (SELECT min(kind) FROM section WHERE analysis_key = x'{key}')"));
+        }),
+        ("an undecodable coverage blob", "", |db, key| {
+            let mut coverage = coverage_bytes(db, key);
+            coverage.truncate(coverage.len() / 2);
+            coverage.push(0xff);
+            set_coverage_bytes(db, key, &coverage);
+        }),
+        ("an empty payload", "malformed stored analysis", |db, key| {
+            set_section_bytes(db, key, "items", &[]);
+        }),
+    ];
+    let (scratch, uncached, db, _) = written_entry(REEXPORT_FILE, REEXPORT_SOURCE);
+    let mut verbose = vec!["--verbose"];
+    verbose.extend_from_slice(&REEXPORT_ARGS);
+    for (label, reason, damage) in cases {
+        let key = only_analysis_key(&db);
+        damage(&db, &key);
+        let output = scratch.hug(&verbose);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(lookup_of(&output.stderr), "miss", "{label}: {stderr}");
+        assert!(stderr.contains(&format!("cache: {REEXPORT_FILE}: {reason}")), "{label}: refused for another reason: {stderr}");
         assert_eq!(json_of(&stdout_of(output, &verbose)), uncached, "{label}");
+        let again = scratch.hug(&verbose);
+        assert_eq!(lookup_of(&again.stderr), "hit", "{label}: the refusing run stores a servable analysis");
     }
 }
 
@@ -2918,7 +2871,6 @@ mod persisted_symbol_fields_are_served_or_recomputed_per_shape {
         generic_variance => "generic variance",
         generic_position => "generic position",
         target_name => "target name",
-        target_id => "target id",
         target_qualified_name => "target qualified_name",
         target_source_span => "target source_span",
         target_source_span_start_line => "target source_span.start.line",
@@ -2947,20 +2899,13 @@ mod persisted_symbol_fields_are_served_or_recomputed_per_shape {
         identity_keyword => "identity.keyword",
         source_signature_text => "source.signature_text",
         relations_implements => "relations.implements",
-        kind_data_kind_data_type => "kind_data.kind_data_type",
         type_data_fields => "type data fields",
         field_data_visibility => "field data visibility",
         field_data_is_static => "field data is_static",
-        record_schema_version => "record schema_version",
         covered_kinds => "covered_kinds",
         completed_capabilities => "completed_capabilities",
-        schema_version => "schema_version",
-        fingerprint => "fingerprint",
-        source_hash => "source_hash",
         diagnostics_fingerprint => "diagnostics_fingerprint",
         records => "records",
-        file => "file",
-        language => "language",
         import_inventory => "import_inventory",
         imports => "imports",
         exports => "exports",
@@ -3048,20 +2993,15 @@ mod reference_evidence_fields {
 }
 
 fn check_inconsistent_evidence(name: &str) {
-    let (scratch, uncached, relative_entry, original) = written_evidence();
+    let (scratch, uncached, db, original) = written_evidence();
     let mut base = original;
     rename_record(&mut base, SENTINEL_FROM, SENTINEL_TO);
-    let temp = TempDir::new().expect("edit temp");
-    let edited_path = temp.path().join(relative_entry);
-    std::fs::create_dir_all(edited_path.parent().expect("entry parent")).expect("create shard");
     let mut failures = Vec::new();
     for (label, edit) in INCONSISTENT_EVIDENCE.iter().filter(|(label, _)| *label == name) {
         let mut edited = base.clone();
         edit(&mut edited);
-        std::fs::write(&edited_path, serde_json::to_string(&edited).expect("serialize"))
-            .expect("write entry");
-        let output =
-            json_of(&stdout_of(scratch.hug_with_temp(temp.path(), &EVIDENCE_ARGS), &EVIDENCE_ARGS));
+        write_entry(&db, &edited);
+        let output = json_of(&stdout_of(scratch.hug(&EVIDENCE_ARGS), &EVIDENCE_ARGS));
         if has_sentinel(&output) {
             failures.push(format!("{label}: expected rejected, entry was served"));
         } else if output != uncached {
@@ -3099,12 +3039,12 @@ mod reference_evidence_inconsistencies {
         a_referenced_by_edge_no_occurrence_made => "a referenced-by edge no occurrence made",
         direct_recursion_with_no_call_to_itself => "direct recursion with no call to itself",
         an_ownerless_scoped_target_naming_another_declaration => "an ownerless Scoped target naming another declaration",
-        an_ownerless_scoped_target_with_a_malformed_id => "an ownerless Scoped target with a malformed ID",
+        an_ownerless_scoped_target_with_a_dangling_locator => "an ownerless Scoped target with a dangling locator",
         an_ownerless_scoped_target_that_lost_its_id => "an ownerless Scoped target that lost its ID",
         a_named_owner_s_scoped_target_naming_another_declaration => "a named owner's Scoped target naming another declaration",
-        a_named_owner_s_scoped_target_with_a_malformed_id => "a named owner's Scoped target with a malformed ID",
+        a_named_owner_s_scoped_target_with_a_dangling_locator => "a named owner's Scoped target with a dangling locator",
         a_candidate_naming_a_declaration_of_another_name => "a candidate naming a declaration of another name",
-        a_region_owner_with_a_malformed_id => "a region owner with a malformed ID",
+        a_region_owner_with_a_dangling_locator => "a region owner with a dangling locator",
         a_region_owned_by_a_declaration_that_is_not_a_callable => "a region owned by a declaration that is not a callable",
         a_repeated_coverage_region => "a repeated coverage region",
         a_callable_s_region_removed_although_it_owns_no_occurrence => "a callable's region removed although it owns no occurrence",
@@ -3271,8 +3211,6 @@ mod attribute_and_modifier_members_are_served_or_recomputed_per_shape {
     matrix_row_tests! { check_attribute_or_modifier_column;
         attribute_name => "attribute name",
         attribute_value => "attribute value",
-        modifier_type_custom => "modifier type (Custom)",
         modifier_custom_value => "modifier Custom value",
-        modifier_type_static => "modifier type (Static)",
     }
 }

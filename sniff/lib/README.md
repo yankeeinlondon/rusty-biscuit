@@ -431,6 +431,7 @@ remote-tracking refresh.
 - `RecentCommits::plain_blocks` - Each commit rendered as the plain block that `RecentCommits::to_plain` and `sniff repo recent-commits --plain` join with a blank line
 - `merge_conflicts_at` - Actual unresolved paths from the live repository index
 - `merge_conflicts_with_branch_at` - Read-only committed-tip prediction for merging a local branch into the current branch
+- `GitRepo::observe_changed_paths` / `changed_paths` - Paths changed against a `ChangedBase` (`head`, `upstream`, `default`, or a ref), with the pinned base commit (`ResolvedChangedBase`) and byte-native `GitPath`s; see [Changed Paths](../docs/sniff-library-architecture.md#changed-paths)
 
 **Detection Strategy:**
 

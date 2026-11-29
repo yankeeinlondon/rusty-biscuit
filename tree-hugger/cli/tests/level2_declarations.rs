@@ -21,8 +21,8 @@
 //! styling checks pin a wide `COLUMNS`; `check_wrapping` and `check_table`
 //! check `hug`'s own wrapping at the pane width and at an injected one.
 //!
-//! The report views (`--tree`, `--stats`, `--signatures full|none`, and
-//! `classes --format table`) are compared row for row, indentation included,
+//! The report views (`--tree`, `--stats`, `--signatures full|none`,
+//! `classes --format table`, and `--changed` context) are compared row for row, indentation included,
 //! so those checks need a pane at least 80 columns wide. Each view is a
 //! separate nextest case on every backend; the broker shares the pane without
 //! bundling the views into one long-running test.
@@ -103,6 +103,29 @@ impl Fixture {
         );
         fixture
     }
+
+    /// Commits every file as the base `--changed` compares against.
+    fn commit(&self) {
+        for args in [&["add", "-A"][..], &["-c", "user.name=fixture", "-c", "user.email=fixture@example.com",
+            "-c", "commit.gpgsign=false", "commit", "-q", "-m", "base"]]
+        {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(self.repo.path())
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("HOME", self.home.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .expect("run git in the scratch repository");
+            assert!(status.success(), "git {args:?} failed in the scratch repository");
+        }
+    }
+
+    /// The test-owned database; `HOME` alone does not isolate the default
+    /// one on every platform.
+    fn db(&self) -> PathBuf {
+        self.temp.path().join("tree-hugger.db")
+    }
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -142,11 +165,12 @@ fn run_hug<H: TerminalHarness>(
     let config = fixture.home.path().join(".config");
     let command = format!(
         "(cd {repo} && env -u CLICOLOR_FORCE -u NO_COLOR -u COLUMNS HOME={home} XDG_CONFIG_HOME={config} \
-         TMPDIR={temp} TMP={temp} TEMP={temp} RAYON_NUM_THREADS=2 {env} {hug} {args})",
+         TMPDIR={temp} TMP={temp} TEMP={temp} TREE_HUGGER_DB={db} RAYON_NUM_THREADS=2 {env} {hug} {args})",
         repo = shell_word(fixture.repo.path()),
         home = shell_word(fixture.home.path()),
         config = shell_word(&config),
         temp = shell_word(fixture.temp.path()),
+        db = shell_word(&fixture.db()),
         hug = shell_word(&hug()),
     );
     run_scoped(harness, &command, Duration::from_secs(20), pane.capture)
@@ -923,9 +947,55 @@ fn check_classes_table<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
     }
 }
 
+/// `--changed`: with only `area`'s body edited, the unchanged `Shape` is a
+/// dim `[in class Shape]` context line, never a styled declaration, in both
+/// the outline and `classes`; `classes` drops its field lists.
+fn check_changed<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.repo.path().join("uses.ts"), USES_TS).expect("write uses.ts");
+    fixture.commit();
+    let path = fixture.repo.path().join("geometry.ts");
+    let source = std::fs::read_to_string(&path).expect("read geometry.ts");
+    std::fs::write(&path, source.replace("this.size * scale", "this.size * scale * 2")).expect("edit geometry.ts");
+    assert_pane_fits(harness, pane, 80);
+    const CONTEXT: &str = "[in class Shape]";
+
+    let report = run_hug(harness, pane, &fixture, UNWRAPPED, "symbols --changed --tree geometry.ts");
+    assert_eq!(
+        shown_rows(&report),
+        ["geometry.ts", "  [in class Shape]", "    public method area(scale: number): Area [18:3]"],
+        "report:\n{}",
+        report.plain(),
+    );
+    assert_style(&report, CONTEXT, CONTEXT, &["2"], &["1", "35"], "a dim, unlabeled contextual heading");
+
+    let report = run_hug(harness, pane, &fixture, UNWRAPPED, "classes --changed geometry.ts");
+    assert_eq!(
+        shown_rows(&report),
+        [
+            "geometry.ts (TypeScript)",
+            "  [in class Shape]",
+            "    Instance Methods (1)",
+            "      - public area(scale: number): Area [in class Shape] [18:3]",
+        ],
+        "report:\n{}",
+        report.plain(),
+    );
+    assert_style(&report, CONTEXT, CONTEXT, &["2"], &["1", "35"], "a dim context line, not a magenta class row");
+}
+
 /// The boundary every `refs` report states.
-const REFS_BOUNDARY: &str = "References are resolved within one file: only the declaration's own file is \
-searched, so a caller in another file is never listed, even when it uses the same name.";
+const REFS_BOUNDARY: &str = "References are resolved within the declaration's package: its own file by \
+file-local lookup and written types, and the package's other files by its language's import, include and path rules. \
+A same-named use another file does not prove is never listed.";
+
+/// A second file of the fixture's directory scope that imports from
+/// `geometry.ts`: `make` uses `Shape`, `outer` calls `buildShape`, and
+/// `outermost` calls `outer` and an unbound `log`.
+const USES_TS: &str = "import { Shape, buildShape } from \"./geometry\";\n\n\
+export function make(): Shape {\n  return Shape.create(1);\n}\n\n\
+export function outer() {\n  return buildShape();\n}\n\n\
+export function outermost() {\n  return outer() + log();\n}\n";
 
 /// Whether `text` is one logical row of `report`, rejoining the rows a
 /// backend's capture split at the pane edge.
@@ -936,12 +1006,14 @@ fn has_logical<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>, report: &Rep
     }
 }
 
-/// `refs`: the heading, the boundary (also on an empty report), established
-/// rows grouped under their owners with bold names, dim locations linked to
-/// their lines, the callees view's dim explanations, and `hug`'s own
-/// wrapping of the boundary at an injected width.
+/// `refs`: the heading, the boundary (also on an empty report) and scope
+/// line, established and resolved rows grouped under their owners with bold
+/// names, dim locations linked to their lines, the callees view's dim
+/// explanations and package targets, and `hug`'s own wrapping of the
+/// boundary at an injected width.
 fn check_refs<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
     let fixture = Fixture::new();
+    std::fs::write(fixture.repo.path().join("uses.ts"), USES_TS).expect("write uses.ts");
 
     let report = run_hug(harness, pane, &fixture, UNWRAPPED, "refs Shape geometry.ts");
     const CALL: &str = "- Call Shape 15:16";
@@ -953,10 +1025,15 @@ fn check_refs<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
         "geometry.ts#buildShape 23:8",
         "- Usage Shape 23:31",
         "- Usage Shape 24:10",
+        "Resolved (proven by package resolution)",
+        "uses.ts#make 3:8",
+        "- Usage Shape 3:25",
+        "- Usage Shape 4:10",
     ]);
     for row in [
         "References to public class Shape { count: number, size: number } geometry.ts:10:8",
         REFS_BOUNDARY,
+        "Directory searched: . (no enclosing package).",
     ] {
         assert!(has_logical(harness, pane, &report, row), "expected the row {row:?}.\nreport:\n{}", report.plain());
     }
@@ -974,10 +1051,33 @@ fn check_refs<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
         );
     }
 
+    report.assert_styled("Resolved (proven by package resolution)", "Resolved", &["1"], "a bold group heading");
+    report.assert_styled("uses.ts#make 3:8", "uses.ts#make", &["1"], "a bold owner in another file");
+    report.assert_styled("- Usage Shape 4:10", "4:10", &["2"], "a dim location");
+    if pane.osc8 {
+        let row = report.row("- Usage Shape 4:10");
+        assert!(
+            has_hyperlink(&row.raw, "/uses.ts#L4", "4:10"),
+            "expected the location linked to uses.ts#L4.\nrow:\n{:?}",
+            row.raw,
+        );
+    }
+
+    let report = run_hug(harness, pane, &fixture, UNWRAPPED, "refs outer --callees uses.ts");
+    const RESOLVED_CALLEE: &str = "- Call buildShape 8:10 → geometry.ts#buildShape";
+    assert!(report.has_row(RESOLVED_CALLEE), "report:\n{}", report.plain());
+    report.assert_styled(RESOLVED_CALLEE, "→", &["2"], "a dim arrow before the package target");
+
+    // The file-local lookup leaves `Shape.create` name-only; the package
+    // resolver proves the static method, so the row names it instead.
     let report = run_hug(harness, pane, &fixture, UNWRAPPED, "refs buildShape --callees geometry.ts");
-    const CALLEE: &str = "- Call Shape.create 24:16";
+    const CALLEE: &str = "- Call Shape.create 24:16 → geometry.ts#Shape.create";
     report.assert_rows_in_order(&["coverage: limited (indirect_dispatch)", CALLEE]);
-    report.assert_styled(CALLEE, "— NameOnly", &["2"], "a dim explanation");
+
+    let report = run_hug(harness, pane, &fixture, UNWRAPPED, "refs outermost --callees uses.ts");
+    const UNBOUND: &str = "- Call log 12:20 — Unresolved (no binding or same-named declaration in this file)";
+    assert!(report.has_row(UNBOUND), "report:\n{}", report.plain());
+    report.assert_styled(UNBOUND, "— Unresolved", &["2"], "a dim explanation");
 
     let report = run_hug(harness, pane, &fixture, UNWRAPPED, "refs nowhere geometry.ts");
     assert!(report.has_row("No declaration named nowhere in the scanned files."), "report:\n{}", report.plain());
@@ -994,6 +1094,68 @@ fn check_refs<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
     assert!(rows.iter().all(|row| row.chars().count() <= 60), "no row past 60 columns: {rows:?}");
     let joined = rows[1..].iter().map(|row| row.trim()).collect::<Vec<_>>().join(" ");
     assert_eq!(joined, REFS_BOUNDARY);
+}
+
+/// `blast-radius`: the base and scope lines, the change heading, the
+/// declaration with its linked location, bold tier headings and owners, dim
+/// evidence locations linked to their lines, `hug`'s own wrapping, and a
+/// removal's italic dangling marker and dim distance under `--depth`.
+fn check_blast_radius<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.repo.path().join("uses.ts"), USES_TS).expect("write uses.ts");
+    fixture.commit();
+    let path = fixture.repo.path().join("geometry.ts");
+    let source = std::fs::read_to_string(&path).expect("read geometry.ts");
+    std::fs::write(&path, source.replace("export class Shape", "/** A shape. */\nexport class Shape"))
+        .expect("edit geometry.ts");
+
+    let report = run_hug(harness, pane, &fixture, UNWRAPPED, "blast-radius");
+    const OWNER: &str = "- geometry.ts#Shape.create 15:3 — Usage Shape 15:32, Call Shape 16:16";
+    report.assert_rows_in_order(&[
+        "Modified (docs)",
+        "public class Shape { count: number, size: number }  geometry.ts:11:8",
+        "established",
+        OWNER,
+        "- geometry.ts#buildShape 24:8 — Usage Shape 24:31, Usage Shape 25:10",
+        "resolved",
+        "- uses.ts#make 3:8 — Usage Shape 3:25, Usage Shape 4:10",
+        "1 change (1 declaration, 0 file-level); 3 dependents listed, 3 files searched.",
+    ]);
+    // The nested `widgets` package is outside the directory scope.
+    assert!(
+        has_logical(harness, pane, &report, "Scope: directory . (no enclosing package); references from outside it are not searched."),
+        "report:\n{}",
+        report.plain()
+    );
+    report.assert_styled("Modified (docs)", "Modified (docs)", &["1"], "a bold change heading");
+    report.assert_styled("established", "established", &["1"], "a bold tier heading");
+    report.assert_styled(OWNER, "geometry.ts#Shape.create", &["1"], "a bold owner");
+    report.assert_styled(OWNER, "16:16", &["2"], "a dim evidence location");
+    if pane.osc8 {
+        let row = report.row(OWNER);
+        assert!(
+            has_hyperlink(&row.raw, "/geometry.ts#L16", "16:16"),
+            "expected the evidence linked to geometry.ts#L16.\nrow:\n{:?}",
+            row.raw,
+        );
+    }
+
+    let report = run_hug(harness, pane, &fixture, "COLUMNS=50", "blast-radius");
+    let rows = shown_rows(&report);
+    assert!(rows.iter().all(|row| row.chars().count() <= 50), "no row past 50 columns: {rows:?}");
+    assert!(rows.iter().any(|row| row.trim_start().starts_with("- geometry.ts#Shape.create")), "{rows:?}");
+
+    // Removing `buildShape`, which `uses.ts` still imports: a dangling
+    // dependent, and its caller two steps away.
+    let source = std::fs::read_to_string(&path).expect("read geometry.ts");
+    let cut = source.find("export function buildShape").expect("buildShape in the fixture");
+    std::fs::write(&path, &source[..cut]).expect("remove buildShape");
+    let report = run_hug(harness, pane, &fixture, UNWRAPPED, "blast-radius --depth 2");
+    const DANGLING: &str = "- uses.ts#outer 7:8 dangling — Call buildShape 8:10";
+    const DEEPER: &str = "- uses.ts#outermost 11:8 (2 steps) — Call outer 12:10";
+    report.assert_rows_in_order(&["Removed", "public function buildShape(): Shape  geometry.ts (base 23:8)", "resolved", DANGLING, DEEPER]);
+    report.assert_styled(DANGLING, "dangling", &["3"], "an italic dangling marker");
+    report.assert_styled(DEEPER, "(2 steps)", &["2"], "a dim distance");
 }
 
 // ------------------------------------------------------------------
@@ -1031,6 +1193,12 @@ macro_rules! declaration_view_tests {
             #[test]
             #[serial(level2_terminal)]
             fn refs() { $run(check_refs); }
+            #[test]
+            #[serial(level2_terminal)]
+            fn changed() { $run(check_changed); }
+            #[test]
+            #[serial(level2_terminal)]
+            fn blast_radius() { $run(check_blast_radius); }
         }
     };
 }
@@ -1346,7 +1514,8 @@ fn ctags_header() -> &'static str {
     "!_TAG_FILE_FORMAT\t2\t/extended format/\n!_TAG_FILE_SORTED\t0\t/0=unsorted/\n"
 }
 
-/// Runs `hug` in `root` with the fixture's isolated home, config and temp.
+/// Runs `hug` in `root` with the fixture's isolated home, config, temp and
+/// database.
 fn run_hug_tags(fixture: &Fixture, root: &Path, args: &[String]) -> std::process::Output {
     std::process::Command::new(hug())
         .args(args)
@@ -1357,6 +1526,7 @@ fn run_hug_tags(fixture: &Fixture, root: &Path, args: &[String]) -> std::process
         .env("TMPDIR", fixture.temp.path())
         .env("TMP", fixture.temp.path())
         .env("TEMP", fixture.temp.path())
+        .env("TREE_HUGGER_DB", fixture.db())
         .env("NO_COLOR", "1")
         .output()
         .unwrap()

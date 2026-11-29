@@ -38,6 +38,45 @@ pub struct Occurrence {
     pub span: TextSpan,
     pub kind: OccurrenceKind,
     pub confidence: Confidence,
+    /// Present exactly when the token names a field (Rust, Go, C, C++):
+    /// then `target` is the field name, resolved over the file's same-named
+    /// member field records (never `Scoped`; a written type proves the field
+    /// only in the package layer). A Rust shorthand (`Point { x }`) or a Go
+    /// key under a named type (`Point{X: 1}`) is also a value: a second
+    /// occurrence at the same span, without `field_use`, ordered before
+    /// this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_use: Option<FieldUse>,
+}
+
+/// How a field-use occurrence uses its field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldUse {
+    pub access: FieldAccess,
+    /// The receiver as written, exactly the source text: the value before
+    /// the `.` (`p` in `p.x`, `self.a` in `self.a.x`) for a read or write,
+    /// the struct path (`Point` in `Point { x: 1 }`) for an initializer or
+    /// pattern field.
+    pub receiver: String,
+    /// Where `receiver` is written.
+    pub receiver_span: TextSpan,
+}
+
+/// The syntactic role of a field use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum FieldAccess {
+    /// `p.x` anywhere but an assignment's left side, borrows included
+    /// (`&mut p.x`). `p.x()` names a method, never a field.
+    Read,
+    /// `p.x` as the left side of an assignment or compound assignment
+    /// (`p.x = 1`, `p.x += 1`).
+    Write,
+    /// A struct-literal field, shorthand included (`Point { x: 1 }`,
+    /// `Point { x }`).
+    Initializer,
+    /// A struct-pattern field, shorthand included (`Point { x: px }`,
+    /// `Point { x, .. }`).
+    Pattern,
 }
 
 /// Whether an occurrence invokes its target.

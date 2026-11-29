@@ -29,8 +29,11 @@ fn library_and_hug_lint_agree_on_undefined_symbol_severity() {
         .collect();
     assert_eq!(library_severities.len(), 2, "`compute_total` and `items`");
 
+    // Unread under `--no-cache`; named so no flag change reaches the caller's database.
+    let db = tempfile::TempDir::new().unwrap();
     let output = Command::new(bin_exe!("hug"))
         .current_dir(dir.path())
+        .env("TREE_HUGGER_DB", db.path().join("tree-hugger.db"))
         .args(["--json", "lint", "--no-cache", "--experimental-semantics", "undefined_symbol.py"])
         .output()
         .expect("run hug");

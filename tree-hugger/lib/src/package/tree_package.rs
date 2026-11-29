@@ -186,8 +186,11 @@ pub fn find_package_root(start: &Path, git_root: &Path) -> PathBuf {
     start.to_path_buf()
 }
 
-/// Package manifest file names to check for.
-const MANIFESTS: &[&str] = &[
+/// Package manifest file names to check for. Every decision about which
+/// sources belong to a package (scope discovery, nested-package boundaries
+/// on both sides, change capture) reads this one list, so a package root a
+/// resolver models (`Package.swift` for Swift) must be listed here.
+pub(crate) const MANIFESTS: &[&str] = &[
     "Cargo.toml",
     "package.json",
     "go.mod",
@@ -197,6 +200,7 @@ const MANIFESTS: &[&str] = &[
     "build.gradle",
     "build.gradle.kts",
     "composer.json",
+    "Package.swift",
 ];
 
 /// Returns `true` if `path` contains a manifest that represents a real package

@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::{Scratch, cache_entries, json_of, stdout_of};
+use crate::{Scratch, json_of, stdout_of, stored_analyses};
 
 fn assert_sums(report: &Value) {
     let groups = report["groups"].as_array().expect("groups");
@@ -247,23 +247,46 @@ fn filtered_workspace() -> Scratch {
     ])
 }
 
-#[test]
-fn selectors_preserve_group_sums_and_count() {
+fn assert_selector_preserves_group_sums_and_count(filters: &[&str]) {
     let scratch = filtered_workspace();
-    for filters in [vec![], vec!["--file", "a/**"], vec!["--name", "chosen"], vec!["--scope", "member"], vec!["--visibility", "public"], vec!["--tests-only"], vec!["--exclude-tests"], vec!["--undocumented"], vec!["--deprecated"], vec!["--async"], vec!["--returns", "u32"], vec!["--param-type", "u32"], vec!["--min-params", "1"]] {
-        let args = [&["functions", "--stats"][..], &filters].concat();
-        let output = report(&scratch, &args);
-        let count_args = [&["functions", "--count"][..], &filters].concat();
-        let count: u64 = scratch.stdout(&count_args).trim().parse().unwrap();
-        assert!(count > 0, "load-bearing selector {filters:?}");
-        let actual: u64 = output["stats"]["by_kind"].as_object().unwrap().values().map(|v| v.as_u64().unwrap()).sum();
-        assert_eq!(actual, count, "{filters:?}");
-        if filters.first() == Some(&"--file") {
-            assert_eq!(output["groups"].as_array().unwrap().len(), 1);
-        } else {
-            assert_eq!(output["groups"].as_array().unwrap().len(), 2, "zero groups retained: {filters:?}");
-        }
+    let args = [&["functions", "--stats"][..], filters].concat();
+    let output = report(&scratch, &args);
+    let count_args = [&["functions", "--count"][..], filters].concat();
+    let count: u64 = scratch.stdout(&count_args).trim().parse().unwrap();
+    assert!(count > 0, "load-bearing selector {filters:?}");
+    let actual: u64 = output["stats"]["by_kind"].as_object().unwrap().values().map(|v| v.as_u64().unwrap()).sum();
+    assert_eq!(actual, count, "{filters:?}");
+    if filters.first() == Some(&"--file") {
+        assert_eq!(output["groups"].as_array().unwrap().len(), 1);
+    } else {
+        assert_eq!(output["groups"].as_array().unwrap().len(), 2, "zero groups retained: {filters:?}");
     }
+}
+
+// One test per selector row so nextest spreads the CLI spawns across cores.
+macro_rules! selectors_preserve_group_sums_and_count {
+    ($($name:ident: [$($arg:literal),*];)*) => {
+        mod selectors_preserve_group_sums_and_count {
+            use super::*;
+            $(#[test] fn $name() { assert_selector_preserves_group_sums_and_count(&[$($arg),*]); })*
+        }
+    };
+}
+
+selectors_preserve_group_sums_and_count! {
+    unfiltered: [];
+    file: ["--file", "a/**"];
+    name: ["--name", "chosen"];
+    member_scope: ["--scope", "member"];
+    public_visibility: ["--visibility", "public"];
+    tests_only: ["--tests-only"];
+    exclude_tests: ["--exclude-tests"];
+    undocumented: ["--undocumented"];
+    deprecated: ["--deprecated"];
+    async_functions: ["--async"];
+    returns: ["--returns", "u32"];
+    param_type: ["--param-type", "u32"];
+    min_params: ["--min-params", "1"];
 }
 
 #[test]
@@ -368,9 +391,9 @@ fn manifest_renames_refresh_groups_on_actual_cache_hits() {
     let cold = scratch.hug(&args);
     assert!(String::from_utf8_lossy(&cold.stderr).contains("0 hits, 0 partial hits, 1 misses; parsed 1 files"));
     let cold = json_of(&stdout_of(cold, &args));
-    let entries = cache_entries(scratch.temp.path());
-    assert_eq!(entries.len(), 1);
-    let entry = std::fs::read(&entries[0]).unwrap();
+    let keys = stored_analyses(scratch.temp.path());
+    assert_eq!(keys.len(), 1);
+    let stored = tree_hugger::cache::testing::read_analysis(&scratch.db(), &keys[0]);
     for name in ["after", "another name", "before"] {
         std::fs::write(scratch.repo.path().join("Cargo.toml"), format!("[package]\nname = '{name}'\nversion = '0.1.0'\n")).unwrap();
         for _ in 0..2 {
@@ -382,8 +405,8 @@ fn manifest_renames_refresh_groups_on_actual_cache_hits() {
             assert_eq!(warm["stats"], cold["stats"]);
             assert_eq!(warm["groups"][0]["stats"], cold["groups"][0]["stats"]);
             assert_eq!(warm["errors"], json!([]));
-            assert_eq!(cache_entries(scratch.temp.path()), entries);
-            assert_eq!(std::fs::read(&entries[0]).unwrap(), entry);
+            assert_eq!(stored_analyses(scratch.temp.path()), keys);
+            assert_eq!(tree_hugger::cache::testing::read_analysis(&scratch.db(), &keys[0]), stored);
         }
     }
 }

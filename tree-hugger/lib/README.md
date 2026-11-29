@@ -8,9 +8,13 @@ the engine behind the [`hug` CLI](../cli/README.md).
 - **Symbols** with kind, location, container, visibility, signature and type
   metadata, as a flat `SymbolInfo` or a full schema `SymbolRecord`.
 - **Selective analysis**: a `SymbolQuery` asks for only the kinds and work it
-  needs, and a persistent cache answers repeat queries without parsing.
+  needs, and a persistent cache (one SQLite database shared by every
+  checkout) answers repeat queries without parsing.
 - **References** resolved through lexical scopes in Rust, TypeScript and
-  JavaScript, each with a confidence.
+  JavaScript, each with a confidence, and followed through a package's
+  imports, includes and module paths in every supported language.
+- **Blast radius**: the declarations changed against a Git base, with what
+  depends on them in the same package, to any depth (`blast_radius`).
 - **Diagnostics**, ignore comments and oversized-file ("god file") analysis.
 
 ## Install
@@ -58,7 +62,9 @@ The output is trimmed; [the guide](../docs/library.md#quick-start) shows the ful
   how each language's declarations map to kinds and access levels.
 - [Scope-Aware References](../docs/references.md): occurrences, confidence
   and coverage.
-- [Tree Hugger's Persistent Symbol Cache](../docs/cache-design.md): keys,
-  entries and invalidation.
+- [Blast Radius](../docs/blast-radius.md): changed declarations and their
+  dependents.
+- [Tree Hugger's Persistent Symbol Cache](../docs/cache-design.md): the
+  database, keys and invalidation.
 
 Run the tests with `just test` from `tree-hugger/`.

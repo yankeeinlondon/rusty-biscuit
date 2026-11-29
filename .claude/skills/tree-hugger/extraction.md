@@ -63,7 +63,9 @@ pins both.
   cache `symbols_cache::qualified_reads_and_imports_hold_through_the_cache`, CLI
   `refs::qualified_java_annotations_and_services_are_suggestions_not_imports`/`csharp_using_directives_are_listed_by_imports`.
   An on-demand import (Java/Scala `a.b.*`, Rust glob, Python `from m import *`,
-  Go dot import) is one record named by the opened path's last segment, `alias`
+  Go dot import) is one record named by the opened path's last segment (a
+  Rust path keyword too: `super` for `use super::super::*;`, `crate` for
+  `use crate::*;`, test `tree_file::rust_keyword_globs_keep_their_whole_module_path`), `alias`
   that name, `original_name` `*` (Scala `given`); `unused-import` skips it
   (never a TS/JS `* as ns`). Scala: the query captures every flat
   `import_declaration` path segment and `should_skip_import` keeps only
@@ -245,7 +247,8 @@ pins both.
   `symbols_flags::doc_tag_readers_follow_fence_boundaries` (`FENCE_MATRIX`) is
   the row table to extend).
   `is_deprecated`/`has_test_attribute`/`is_in_rust_cfg_test` (in `records_from`)
-  and `is_test_file` (only in `finish`, never in a stored record) implement the
+  and `is_test_file` (decided once in the `SourceFile` constructors from the
+  source's own tree, applied only in `finish`, never in a stored record) implement the
   spec tables exactly (no prefix or substring matches; `cfg(any(test,…))` is not
   test). `parameters` = own list (all curried Scala lists) minus Rust `self`
   (`declared_parameters` returns `None` when no list exists and names a
@@ -318,6 +321,16 @@ pins both.
   `symbols_shared_context::shape_tests!`
   (`symbols_shared_context::every_linear_work_shape_has_its_own_test` fails on
   an unstamped label).
+- **A field's or enum variant's declaration span is its whole member.**
+  `records_from` passes `anchor` through `member_declaration`: a `Field` or
+  `EnumVariant` whose anchor is its bare name spans its `declaration` node
+  (Rust `field_declaration`/`enum_variant`, Java/C/C# `field_declaration`,
+  Python `assignment`, the Swift declaration or `case` entry, …), which a
+  multi-name declaration shares; `name_span` stays the token. Members that
+  already had a context capture or a whole-member name node (TS/C#
+  `Property`, Go fields, Java/C/TS/Scala/PHP variants) are unchanged.
+  Occurrence owners are callable body regions, so a member span never owns
+  an occurrence (`docs/symbol-records/fields.md#member-spans-fields-and-enum-variants`).
 - **A callable's body span is its own body, and `metrics.lines` and
   `metrics.cyclomatic` measure it** (`classify.rs::callable_body`,
   `metrics.rs::body_lines`, `extract/complexity/`): `records_from` reads the
@@ -391,7 +404,11 @@ pins both.
   written (`WrittenBase.text`, trimmed; C++ access/`virtual` dropped) plus a
   `BasePath` (segments, generic args dropped; Rust `crate`/`self`/`super`, PHP
   leading `\`, C++ leading `::` as `PathAnchor::Root`/`SelfModule`/`Super`; a
-  Rust leading `::` is `Extern` and never resolves) when it is a name;
+  Rust leading `::` is `Extern` and never resolves) when it is a name, and
+  then `WrittenBase.source_span`, the span of the path's terminal name
+  (`relations.rs::terminal_name`, which walks the node kinds
+  `collect_segments` walks; Swift without a path keeps the whole node),
+  copied to `SymbolRef::source_span` for every language;
   `Declarations` indexes **every** record (selected or not) once by the name it
   is bound under (`Declarations::binding_name`: the in-file qualified name,
   except a PHP class/interface/trait/enum/function, which binds in its
@@ -808,7 +825,9 @@ pins reports.
   `C::C() {}` is a container-less `Function`
 - **Go**: Struct and interface both captured as `SymbolKind::Type`
 - **Go**: embedded fields and fields of anonymous struct types are not reported;
-  grouped `X, Y int` fields share one span, so `hug` orders them by record ID
+  grouped `X, Y int` fields share one span (as do the names of every
+  multi-name member declaration: Java/C/C# `int a, b;`, PHP, Swift), so
+  `hug` orders them by name start (`cli/src/order.rs`)
 - **Scala**: `private enum E { … }` does not parse (grammar limit G1 in
   `docs/symbol-kinds-and-visibility/limitations.md#grammar-limits`)
 - **Python / JavaScript**: instance attributes assigned only through `self.x` /

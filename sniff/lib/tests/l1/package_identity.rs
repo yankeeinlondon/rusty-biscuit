@@ -80,7 +80,7 @@ fn go_name_matrix() {
     for replacement in ["", "module", "module ", "module \"\"", "module \"  \"", "module [alpha 123]", "module [123]", "module []", "module {}", "module alpha extra", "module alpha\nmodule other"] {
         assert_identity("go.mod", &GO.replace(module_line, replacement), None);
     }
-    for suffix in ["garbage ???", "require (", "require (\ngolang.org/x/text v0.3.8", "module \"unterminated", "module \"bad\\q\""] {
+    for suffix in ["garbage ???", "require (", "require (\ngolang.org/x/text v0.3.8", "module \"unterminated", "module \"bad\\q\"", "require example.com/b", "replace example.com/other", "replace (\nexample.com/other\n)", "go 1.27.1", "require example.com/b banana"] {
         assert_identity("go.mod", &format!("{GO}\n{suffix}"), None);
     }
     assert_identity("go.mod", &format!("{GO}\nrequire (\nexample.com/other v1.0.0\n)\n"), Some(name));
