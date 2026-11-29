@@ -1332,8 +1332,9 @@ decisions-for-review:
     - |-
       Phase 6: canonical prompt preparation in a dry run does not expand shell aliases:
       `ComposeOptions::with_passive_session` installs a passive alias record that starts no login shell and reads
-      every name as not an alias, so the built-in blacklist judges the authored commands on that route. Sequence
-      source expressions and templates use a separate lookup that can still start a shell. Found on Windows, where alias lookup started PowerShell during a
+      every name as not an alias, so the built-in blacklist judges the authored commands on that route. At the Phase 6
+      checkpoint, sequence source expressions and templates used a separate lookup that could still start a shell.
+      The current passive check covers those routes too. Found on Windows, where alias lookup started PowerShell during a
       `claudine --dry-run` and wrote its profile cache into the fixture home (`dry_run_check::a_dry_run_writes_nothing_anywhere`,
       `a_preview_leaves_what_needs_an_effect_as_written_and_marks_it`). The dry-run docs already promised no login-shell
       probe. Alternative: resolve aliases from a static profile read, which would keep blacklist parity for aliased
@@ -2189,9 +2190,9 @@ prompt inside a `task:` file is not located at the referencing site).
   one `composition.missing_properties` row under its task, graded once the whole cohort is known
   (`missing_input_severity`: warning only when the run could prompt and every missing shape is promptable). A task
   with a missing input now previews its available content and marks reads of the missing value.
-- `not checked` remains only for a command-backed list (root `$( … )`), a value known at launch (a command-backed
-  or `{{ }}` input), a check blocked by another finding (provider and inputs after an unreadable prompt), and the
-  `shell:`/`side_effect:` tasks a dry run never runs.
+- The report describes a command-backed list (root `$( … )`), a value known only at launch, and a blocked direct
+  prompt check as unchecked. Direct `shell:` and `side_effect:` steps also have a skipped-work row. Some equivalent
+  routes through a `task:` file or an unreadable container still omit that status. See the review 20 correction.
 
 ### Measure Coverage
 
@@ -3190,3 +3191,15 @@ group's capacity typo alongside the removed `execution:` key. A Markdown catalog
 the selected group and its legs. The independent `claudine sequence root.md --goose --dry-run --json` probes verified
 the authored key positions and the unselected-entry control. The DMLS client tests passed for the same three
 Markdown roles and their YAML equivalents. [Review 18 verification](./review-18.md#previous-finding-verification)
+
+### 2026-11-29 review 20 corrections
+
+- The Phase 6 note used present tense for the separate sequence expression lookup that could start a shell. The
+  current CLI defers the effectful call. I reran the Level 1 source-effect cases for the root expression, the
+  selected row's name template, and formal step templates. Each asserts that its fake shell was never started.
+  [Source-effect cases](claudine/cli/tests/l1/dry_run_source_effects.rs)
+- The Rehost Document Check description included unreadable prompts and skipped shell or side-effect tasks without
+  qualifying which routes describe them. With the same missing prompt written directly on the step, dry-run JSON
+  adds two linked unchecked rows. Moving it to a `kind: task` file keeps the located error and drops both rows.
+  Moving an otherwise valid shell or side-effect step to that file also drops its skipped-work row. The live
+  missing-prompt case still stops before any launch. [Review 20 reproduction](./review-20.md#r20-f1--sequence-reports-omit-work-that-could-not-run)
