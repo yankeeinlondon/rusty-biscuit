@@ -361,7 +361,7 @@ fn expected_comparison_id(
     let mut identity = serde_json::json!({
         "generation": 1,
         "mode": mode,
-        "analyzer_version": 4,
+        "analyzer_version": change_detection::report::ANALYZER_VERSION,
         "base": run.base_inventory_id,
         "head": run.head_inventory_id,
         "options": run.options_digest,

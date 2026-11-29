@@ -10,6 +10,7 @@ mod cargo_identity;
 mod common;
 mod declaration_spans;
 mod declaration_text;
+mod document_headers;
 mod manifest_regions;
 mod parse_sharing;
 mod rename_routing;
