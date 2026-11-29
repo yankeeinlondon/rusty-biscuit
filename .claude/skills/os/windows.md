@@ -278,6 +278,17 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   run extracts its binaries under `%TEMP%`, the fixtures' own volume, so the
   link can be to the extracted binary itself. The first launch of a freshly
   extracted large binary (28 MB `ci-push.exe`) took about 0.55 s once per run.
+  Claudine CLI tests install the fake provider with
+  `CliProcessFixture::install_fake_provider`, which links this way.
+- **A `has_alias`-family probe in a CLI test starts the inherited login
+  shell.** `CliProcessFixture` inherits `SHELL`, and Darkmatter's
+  `has_alias`/`has_builtin_function`/`has_user_function`/`can_execute`
+  start that shell with its profile on every real evaluation. On `build-win`
+  two `claudine-cli` tests whose real run evaluates `has_alias('zz')` took
+  10–13 s, and 3 s once the child's `SHELL` was removed
+  (`dry_run_discovery_shapes.rs::command_for`); with no `SHELL`, the Windows
+  fallback looks for `pwsh`/`powershell` on the fixture's `PATH`, which holds
+  neither. Remove `SHELL` unless the probe's answer is the subject.
 - **A Python helper process costs far more than its interpreter start.**
   Measured on `build-win` (Python 3.13): `python -c pass` about 21 ms, about
   45 ms when a Git Bash recipe starts it. With `PYTHONDONTWRITEBYTECODE=1` and
