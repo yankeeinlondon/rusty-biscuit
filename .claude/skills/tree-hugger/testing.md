@@ -48,7 +48,9 @@ When modifying queries or symbol extraction:
    Revision 53 forwarded both of two sequential Python imports of one name;
    its row is a `StaleRevision` (probe: the entries' sources). Revision 54
    folded a guarded `__all__.remove` into the list as definite; its row is a
-   `StaleRevision` (probe: coverage state, `complete` vs `limited`). An edited
+   `StaleRevision` (probe: coverage state, `complete` or `limited`). Revision 55
+   lost the root marker in Rust forwards and kept comments in import paths.
+   Its row compares the extracted sources. An edited
    import marker cannot stand for a stale revision: the import-inventory
    digest covers markers, so such a payload is refused on content.
    The re-export report's matrix lives in `cache_robustness`: shared tables
