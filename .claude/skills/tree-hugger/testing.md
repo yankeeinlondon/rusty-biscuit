@@ -129,6 +129,9 @@ The behavior these tests pin is in
   macro paths. See `entry_from_extractor_revision_sixty_five_is_not_served_after_macro_paths_capture_contextual_names`.
   Revision 68 limits proof where macro arguments can introduce their own
   bindings. See `entry_from_extractor_revision_sixty_seven_is_not_served_after_macro_arguments_lose_false_lexical_proof`.
+  Revision 70 leaves qualified Rust member uses outside their declaration's
+  feature gate open to package lookup instead of storing a scoped target.
+  See `entry_from_extractor_revision_sixty_nine_is_not_served_for_a_qualified_call_outside_its_impl_gate`.
   Revision 62 added the parse fact
   `parsed_with_recovery`.
 - **Store-level behavior** (identity refusals leave files byte-identical,

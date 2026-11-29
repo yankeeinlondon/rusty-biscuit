@@ -544,6 +544,13 @@ rules that impl out. Different impls can declare methods with the same
 qualified name, so the report follows the specific declaration selected
 by lookup.
 
+A feature gate on a module or enclosing block can make its impl available
+only in some builds. If a trait method can win when the inherent member
+is unavailable, the call stays `name_only`, including when checking a
+removed declaration in the pinned base. A field read through
+`let v = Value::make(); v.datum` also stays limited when the constructor
+selection cannot establish the type of `v`.
+
 For a dot call, Rust also checks for methods that can win before the
 borrow or dereference used by the package method. For example,
 `p.value` on `Rc<Point>` can prove the field on `Point`, while
@@ -551,6 +558,19 @@ borrow or dereference used by the package method. For example,
 `Point::clone`. An external type merely imported as `Rc` supplies no
 evidence about the type it contains.
 [Supported Rust receiver forms](references/language-support.md#rust-1)
+
+The earlier candidate can implement the same trait. For example, when both
+`Value` and `&Value` implement `Picks`, a dot call on `&&Value` can
+use the reference impl. The report keeps the call at distance one when it
+cannot prove which impl supplies the method. A qualified `Value::pick(v)`
+uses the written owner, which can still prove the nominal impl.
+
+The standard library can supply the earlier impl. When `Value`
+implements `Iterator`, `v.count()` on `&mut Value` or `Box<Value>`
+stays `name_only` for `Value::count`. The call stays at distance one
+after removal, too. A qualified `Value::count(v)` can still prove its
+binding to the original override and become dangling if the whole impl
+is removed.
 
 In Rust, a gated import may supply a different receiver type from an
 unconditional fallback. A use that depends on that choice is
@@ -676,6 +696,25 @@ a different `pick` under each parent. That disagreement limits the evidence
 and ends traversal through the site. A surviving member alternative also
 prevents dangling proof, including an authored `Deref` impl in a shared
 module.
+
+An implicit dereference can compete with a conditional direct Rust
+member in either snapshot. For example, if `Wrapper::pick` is
+feature-gated and `Wrapper` dereferences to a type with another `pick`,
+the written `value.pick()` is `name_only` for both changed declarations.
+The report keeps that call at distance one, including when the current
+lookup misses and the pinned binding was uncertain. An ambiguous field
+in a receiver chain limits uses that depend on its declared type.
+
+When a Rust impl uses a type alias in its header, such as
+`impl Deref for Access` with `type Access = Wrapper`, the resolver
+retains it as a possible implementation. If it could change lookup for a written
+use, the report keeps that use as `name_only`. The same rule applies to
+associated calls and constructor results when an implementation through
+an alias could supply the selected member for the written owner. The
+outer reference or standard pointer can rule out a nominal owner even
+when the full aliased type remains unresolved. Both snapshots apply the rule
+before marking a use dangling or traversing to another dependent.
+
 When a recursive placement, competing module files, or an unknown module
 directory can hide a Rust trait impl, a member lookup that depends on trait fallback reports
 `ambiguous_module_route`.

@@ -81,8 +81,12 @@ agrees on the target. Inline module paths select the source files of
 their children.
 Written paths in Rust macro arguments appear as usages, with limited
 evidence when an argument can introduce a closer binding.
-Competing conditional routes and earlier method candidates, including
-conversions from an authored Rust prelude, limit dependency and callee proof.
+Competing conditional routes and earlier method candidates limit dependency
+and callee proof, including when implicit dereferencing can bypass a
+feature-gated method or field, or when a reference or standard pointer can
+supply an earlier implementation of the same trait. An impl can inherit a
+feature gate from its module, and a written type alias in an impl header
+can leave its members as possible bindings.
 A surviving route into another crate also limits what a removal can prove.
 [Rust reference resolution](./docs/references/language-support.md#rust-1)
 

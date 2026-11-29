@@ -32,6 +32,12 @@ result that looks complete.
 | Nested callables | A closure is an anonymous owner. A nested `fn` is its own owner and is visible in its enclosing block. Calling a variable or parameter (a closure held in a `let`) is a call through a value. | Limited (`indirect_dispatch`) for calls through a value |
 | Macros | `name!(…)` is a `Usage` of the macro. Written names in arguments, including `default` in `vec![Value::default()]`, are also usages. The terminal token supplies the span and a qualified path preserves its source spelling. The expansion leaves the enclosing region's call coverage limited. | Limited (`unexpanded_macro`) |
 
+A call such as `Wrapper::pick(value)` outside the feature gate of its
+in-file inherent member keeps the written path without a scoped target.
+Another impl can supply `pick` when the gate is off. A call such as
+`Self::pick(self)` inside the shared gate can still establish that target
+from the file.
+
 ## TypeScript and JavaScript
 
 | Rule | Behavior | State |
@@ -640,6 +646,17 @@ site limited. On
 `Rc<Point>`, an earlier candidate may supply the method. An explicit
 `Point::clone(&p)` uses qualified lookup.
 
+Availability follows the module placement and any enclosing block as well
+as the attributes on the impl and member. For example, if
+`#[cfg(feature = "fast")] mod fast;` supplies an inherent `Value::pick`
+and an in-scope trait also supplies `pick`, outside callers receive limited
+evidence when the feature can change which method wins. A call under the
+same activation gate can still prove the inherent member. For example, a
+recursive call inside a directly gated method can prove that method. Inner
+`#![cfg(...)]` attributes can gate a module, impl, or method body. A
+conditional lint setting such as `#[cfg_attr(feature = "fast", allow(dead_code))]`
+leaves the item's availability definite.
+
 Later candidates need more evidence. For example, when `Cursor`
 implements `Iterator`, a call to `value.count()` on an owned `Cursor`
 can use the trait before borrowing `value` for `Cursor::count(&self)`.
@@ -696,9 +713,53 @@ for every instantiation of that type.
 Each explicit `*` removes one written layer, including a raw pointer.
 `self: Rc<Self>` supplies the written receiver in the method body. A
 compatible inherent method with that receiver can prove a direct dot
-call. A gated method leaves viable alternatives even when its receiver
-matches directly. A custom `Deref` can lead somewhere the resolver cannot establish,
-so lookup beyond it is `unsupported_form`.
+call.
+
+An impl header such as `impl Picks for Access`, where
+`type Access = Wrapper`, leaves the impl's owner unresolved because
+Tree Hugger stops at the type alias declaration. Calls on `Wrapper`
+stay limited when that impl could supply the selected member, including
+a method inherited from a trait default. An import rename such
+as `use crate::Wrapper as Access` still resolves to `Wrapper` and can
+establish the impl's owner.
+
+Different receiver types can implement the same trait. With
+`impl Picks for Value` and `impl Picks for &Value`, a call to
+`v.pick()` on `&&Value` stays limited when the reference impl can win
+before Rust reaches the nominal impl. This also applies when the reference
+impl uses a type alias or supplies a trait default. A shallow `&Value` call
+can still prove the nominal `pick(&self)` at its first receiver candidate.
+`Value::pick(v)` selects the written owner and rules out an impl known to
+require a reference or standard pointer. A generic trait can also supply
+multiple impls of the same type through different trait arguments. When
+the arguments that select an impl are uncertain, calls stay limited.
+
+The standard library supplies iterator impls for mutable references and
+boxes. For a `Value` that implements `Iterator`, `v.count()` on
+`&mut Value` or `Box<Value>` stays limited for `Value::count`. Even when
+a wrapper method forwards to the underlying type, the source call can
+bind to the wrapper. For example, `v.next()` on `Box<Value>` stays
+limited, while `v.next()` on `&mut Value` can prove `Value::next` at
+the first receiver position. A written `Value::count(v)` still uses
+the named owner. The same receiver order applies to the standard
+`DoubleEndedIterator`, `ExactSizeIterator`, and `Ord` wrappers. For
+example, `v.min(other)` on two `Box<Value>` values can use the box's
+`Ord` implementation before reaching an authored `Value::min`.
+
+A custom `Deref` can supply an alternative when a feature gate makes a
+direct method or field conditional. For example, if `Wrapper::pick` is
+feature-gated and `Wrapper` dereferences to `Target`, a call to
+`value.pick()` can reach either declaration. The package reports keep
+the call as limited evidence, including when the dereference impl is
+written as `impl Deref for Access` with the type alias above. The same
+rule applies to field reads and writes. When `value.inner` can select
+another field after dereferencing, `value.inner.leaf` and
+`value.inner.measure()` also stay limited because the type of `inner`
+is uncertain. A qualified call such as
+`Wrapper::pick(value)` and fields in a `Wrapper { ... }` literal or
+pattern select the written owner. When the receiver has no direct
+member, a possible custom dereference can limit lookup with
+`unsupported_form`.
 
 An unreadable or invalid `Cargo.toml` disables the resolver and is
 reported as a configuration limit.
