@@ -5,12 +5,15 @@ findings:
   - id: R23-F1
     priority: high
     description: Section reference checks use a pending command as a filename
+    result: fixed
   - id: R23-F2
     priority: high
     description: Recovered inclusions appear twice in Darkmatter compose reports
+    result: fixed
   - id: R23-F3
     priority: medium
     description: A blank section can send the author to a prompt with no expressions
+    result: fixed
 human-review: false
 human-in-the-loop: null
 has-blocked-findings: false
@@ -19,10 +22,13 @@ recurrence: true
 reviewed-by: codex/gpt-6.2-sol
 created: "2026-11-29T12:51:57+00:00"
 spec: 2026-11-22-better-errors-and-dry-run/spec.md
-implemented: false
+implemented: true
 description: "A **feature** review of `2026-11-22-better-errors-and-dry-run/spec.md`"
 feature: 2026-11-22-better-errors-and-dry-run/review-23.md
 previous: 2026-11-22-better-errors-and-dry-run/review-22.md
+next: 2026-11-22-better-errors-and-dry-run/review-24.md
+implemented-by: codex/gpt-6.2-sol
+repaired-on: "2026-11-29T13:06:32+00:00"
 ---
 
 # Review 23 — Better errors and a diagnostic dry run
@@ -214,3 +220,26 @@ I changed the Phase 4 summary and the review 22 note to date the old mixed-conte
 | R23-F3.S2 | Previously repaired mixed-content and inline/root advice retain their applicable edits and locations. | clean | Mixed inline and chained cases retain their correct causes in direct, sequence and group routes. Excluded-block position and inline/root declaration controls retain their applicable edits. |
 | R23-F3.S3 | Each overlay advice and corrected-input control completes within the Level 1 budget on Windows. | fixed | The old three-command test took 8.488 s in the focused Windows run and 5.007 s in isolation. Splitting the dry, live, and corrected-input controls kept all assertions. The three Windows cases passed in 1.613 s, 2.140 s, and 2.221 s. They took 1.291 s, 1.362 s, and 1.294 s in the full Linux run. |
 
+### Outcome
+
+**Complete** in 1 h 45 min 33 s.
+
+3 total = 3 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed.
+Remaining finding IDs — none.
+
+- `just test` passed in both areas. Darkmatter ran 18,701 tests and Claudine ran 15,563, with zero slow tests in the final runs.
+- `just build`, `just lint`, and `just publish-skills` passed in both areas. `just check-tier-coverage claudine darkmatter` found zero stranded tests. `git diff --check` passed.
+- Darkmatter `BISCUIT_TEST_REQUIRED_BACKENDS=tmux just test-l2 level2_reference_report::` exercised seven tmux cases. The WezTerm-specific hyperlink case capability-skipped. Claudine `BISCUIT_TEST_LEVEL_REQUIRED=2 just test-l2 level2_dry_run_approval_capture::` exercised one tmux case.
+- `just cross-check darkmatter-cli --os windows compose_combined_report:: compose_report_diagnostics::` passed 105 tests. The follow-up with `compose_missing_target_recovery::` passed 23.
+- `just cross-check darkmatter --os windows inclusion_target_sites:: single_flight_contention composed_body every_reported_code_has_its_fixture_pair_and_both_snapshots` passed 19 tests. `just cross-check claudine --os windows composed_body_empty` passed five.
+- `just cross-check claudine-cli --os windows pending_section dry_run_one_row_per_cause:: dry_run_recovered_warnings:: sequence_live_empty_prompt:: dry_run_empty_inline_prompt::` passed 130 assertions. A native rerun with `--features=daemon-tests,terminal-tests,test-fixtures --target x86_64-pc-windows-msvc --test-threads 1` cleared 15 of 16 timing cases. The final rerun with those options passed all three replacement overlay tests.
+
+The earlier Claudine Linux run flagged five cases while the one-minute load average was 20.80–21.48 on 16 cores. Each was rerun with `BISCUIT_TEST_FILTER='test(=<name>)' NEXTEST_TEST_THREADS=1 just test`.
+
+| Case | Loaded run | Isolated run | Final suite |
+| --- | ---: | ---: | ---: |
+| `a_retired_register_entry_is_fixed_and_a_second_fix_changes_nothing` | 5.022 s | 4.104 s | 4.129 s |
+| `a_prompt_file_accepts_the_suggested_provider_flag_or_its_own_mapping` | 6.169 s | 4.508 s | 4.494 s |
+| `absent_leg_name_cannot_register` | 5.007 s | 3.119 s | 3.230 s |
+| `capacity_one_retains_write_back_collision_guidance` | 5.085 s | 3.723 s | 3.939 s |
+| `selected_markdown_does_not_evaluate_an_obsolete_section_expression` | 5.678 s | 3.679 s | 3.875 s |

@@ -3240,3 +3240,107 @@ lifecycle and prospective reports. Keeping only the false block recovers the pre
 authored position. Giving the enabled block visible text clears the finding. Review 23 records a separate
 problem with the suggested edit when a section supplies the only authored prompt content.
 [Review 23 verification](./review-23.md#previous-finding-verification)
+
+### 2026-11-29 structural fix: post-initialize state
+
+Checks after `initialize` now read one post-initialize state, formed once, on every route.
+
+- **Darkmatter `md compose`.** `cli/src/commands/compose/initialized.rs` adds `Initialized`. The lifecycle host builds it once with `Initialized::after_initialize`, at the start of preparation, from the stack's `set` values installed as request data. The direct route builds it with `Initialized::without_initialize`. `check_references` and the three combined-report entry points (`after_refusal`, `after_inclusion_stop`, `after_check_failure`) take `&Initialized`, so none of them can be handed the bootstrap request. The host keeps the bootstrap request under its own name (`bootstrap`), and only the events before preparation read it. `cli/tests/l1/initialized_state_guard.rs` fails if `try_prepare` reads `self.bootstrap`, if the host uses `without_initialize`, or if another file installs `with_data_overrides`.
+- **Removed.** The data overrides used to be installed in the middle of `try_prepare`, after the reference check and the combined report had already read the request. That is the cause of R24-F4.1–.3. That code is gone.
+- **Claudine dry run.** `cli/src/commands/document_check/initialized.rs` adds `RootInitialize`, built in one place. It holds the keys the root's `set` writes and the root's rewrites of itself. It replaces four separate derivations from the authored root: `probe_written`, the `owner_inputs` and `root_absent` key sets, and the templated-destination key set in `declare_initialized_files`. It also replaces the `root_rewrites` field. In a sequence, `Check::session()` (`after_root_initialize`) declares every assigned key known only at launch for every pass. The pre-flight reference walk of the invocation document used to judge `::file {{ target }}` on the authored value even though the live pre-flight reads it after `initialize`. The new route × mutation table found this. `cli/tests/l1/document_check_initialize_guard.rs` keeps every other file of the check from reading the stack.
+- **Claudine real sequence run.** `run_for` (the preflight failure report and its advisories) uses `RootInitialize::ran()`, because the stack has already run. A key it assigned is among the report's values, so nothing is deferred on its account. An input that a `set` in an untaken branch would have written is now reported missing. Before, it was silently dropped as `not checked`.
+- **Composition is unchanged.** Composition still uses the document as loaded. A document's own `set_frontmatter` changes only what later lifecycle actions read in `md`, and the checks judge that same as-loaded document.
+- **Departure (overlap with the duplicates class).** Once the graph sees a section that `initialize` assigned, the graph row and the composition warning no longer matched on an authored offset, and R24-F3.4 printed two rows. `reconcile_recovered_inclusions` now pairs occurrences that have no authored position on both sides, keyed by file, reference and enclosing sites. The one remaining row is the graph's, which carries the hint.
+- **Tests.**
+  - `darkmatter/cli/tests/l1/compose_after_initialize.rs`: 6 mutations × 4 constructs × 2 file states × 2 allowances, which is 96 lifecycle runs, plus the R24-F4.3 section and block cases.
+  - `claudine/cli/tests/l1/initialize_state_matrix.rs`: 45 tests over 3 routes × 6 mutations × {`::file`, `prologue:`, tolerated `::file`} × 2 file states. Each dry run is paired with the real run as its oracle. One more case covers the real preflight report.
+- **Docs.** Updated the following pages:
+  - `darkmatter/docs/cli/compose.md`: what runs after `initialize` reads.
+  - `claudine/docs/topics/flow-control/sequences.md`: the root `initialize` keys in the pre-flight inclusion check.
+  - `claudine/docs/topics/pre-flight-checks.md`: the real report's inputs.
+
+### 2026-11-29 structural fix: value origin and section-shape identity
+
+A finding about a `prologue:`/`epilogue:` value now cites the supplier that won the key, recorded where the winner is chosen, on every route.
+
+- **Enforcement point.** `prepare_frontmatter_for_compose` (`darkmatter/lib/src/markdown/compose/util.rs`) and the setter plan (`setters.rs::apply_setter_plan`) record each supplied key's `Supplier { noun, at }` (`value_origin.rs`) on the prepared `Markdown` (`value_winners`). Suppliers: `--set`, a data override (named by its host through `ComposeOptions::with_value_suppliers`), a `key=value` setter, `--state` filling an absent or `null` key, and an inherited directive `set`. Darkmatter's lifecycle host names the `initialize` stack's `set` action (`Initialized::after_initialize`). Claudine names the task's `with.{key}`, the `proxy` action's `with.{key}`, a lifecycle `set`, and the command-line setter, through `LayeredOverrides` (`runtime_state.rs`, carried by `PrepareOptions`/`CallerInputLayers::value_suppliers`) and the dry run's `passive_prepare_options`.
+- **One accessor.** `compose/transclusion/section_site.rs` owns `section_origin` and `InclusionSite::of_section_value`, which ask who supplied the value before locating it; the text locator `frontmatter_value_range` is private there. Composition (`engine.rs`), the pre-flight walk (`collect.rs`), the reference graph (`graph.rs`), and the local query (`reference/mod.rs`) read it. `InclusionSite` carries the supplier, its equality includes it, and a supplied site is the supplier's proven position or the document's file alone. `lib/tests/l1/section_site_guard.rs` pins every caller.
+- **Supplier in findings.** The JSON shape is unchanged: the message ends `(the value came from …)` (`with_missing_target`, `TransclusionError` display), `ReferenceIssue::supplier` (not serialized) carries it to `md validate refs` rows and Claudine's preview, and the live status block adds a `Value from:` row.
+- **Section shape.** New `TransclusionError::SectionShape { key, ctx, line, supplier }`: code `dm.directive.parse_failure`, the section's own hint (`SECTION_SHAPE_HINT`, R24-F5), the key's line in the container file (an inline prompt's frontmatter origin is used when the generated document has no loaded source), no line for a supplied value. Claudine's inline translator matches only `ParseDirective`, so it passes through with its code and source (R24-F6).
+- **Removed.** The text-equality heuristic (`declared == pending.authored`) in `collect.rs`; `InclusionSite::of_frontmatter_value` and the public `frontmatter_value_range` export; the `parse_frontmatter_refs_observing` read of raw frontmatter (it now reads the prepared document).
+- **R24-F7.** `darkmatter/docs/cli/validate.md` no longer claims composition reports `prologue: 3`; it states the raw-shape check and the default schema's coercion.
+- **Tests.** `darkmatter/lib/tests/l1/section_value_origin.rs`: 8 winners × 3 constructs × 4 routes for a missing target (each with the fixed-value and supplier-removed controls, 96 cells plus controls), and 4 winners × 2 constructs × 4 routes for a `null` shape, under 1 s. `claudine/cli/tests/l1/section_value_origin.rs`: a task `with:` section and a caller setter (dry run file-only naming the supplier, real run refused, the supplier-removed control at line 3), and an inline prompt's blank `prologue:` (`dm.directive.parse_failure` at line 3 of the container file, dry run and live).
+- **Departures.**
+  - The winners live on the prepared `Markdown`, not in `FrontmatterProvenance`: every reader already holds the prepared copy, and provenance stays template-versus-data.
+  - No host proves a supplier's position yet (task `with:` positions are not proven), so supplied findings are file-only in practice. Reference validation keeps its issues keyed to the document, so a proven position elsewhere is named, not cited, there.
+  - `directive_error`'s `cause: Some(original)` safeguard was not added; `SectionShape` never reaches it.
+  - Claudine's `task_error_source`/`task_field_path` remap of task fields was kept: the accessor covers section values only.
+  - `attribute_frontmatter_failure` (interpolation errors) still derives the supplier from `set_overrides`.
+  - The local inclusion query maps `SectionShape` to `ReferenceError::ParseDirective`, keeping its message and code.
+  - The Claudine cases are three representative routes, not a full supplier × construct × route matrix; the library matrix carries the cross product.
+- **Docs.** `darkmatter/docs/cli/validate.md`, `darkmatter/docs/errors/composition-problems.md`, `claudine/docs/topics/flow-control/sequences.md` (task inputs).
+
+### 2026-11-29 structural fix: finding identity
+
+A problem is reported once per occurrence. Two stages meeting one occurrence share a typed identity, and two occurrences that render alike keep different ones.
+
+- **Identity.** `darkmatter/lib/src/findings/identity.rs` defines the `FindingKey`. It is made of two parts.
+  - The occurrence:
+    - the document;
+    - the `Slot`: an `Authored` or `Inserted` offset, `Section(SectionKey)` for an unplaced `prologue`/`epilogue`, `Line`, or `Unplaced`;
+    - the enclosing inclusion slots;
+    - an ordinal.
+  - A typed `Cause`.
+- **Where it is set.**
+  - The key lives on `Diagnostic::identity`. It is not serialized and not part of equality.
+  - It is assigned at the traversal. The graph's `ReferenceTrailStep` gained `section`. Composition's `RecoveredInclusion` gained `section`, and its enclosing steps now include a supplied section's step.
+  - `number_occurrences` numbers the ordinal per batch, so the k-th occurrence from the check pairs with the k-th from composition.
+  - `FindingKey::of_reference` covers a located host record: `error_diagnostics` and `Diagnostic::identified_by_reference`.
+- **Sink.** `FindingSink::push` merges by key when both findings carry one, and otherwise by rendered equality. A merge fills a missing source line, span, hint, notes, related entries or reference details, and never replaces what the held finding has.
+- **Routes through the sink.**
+  - md: `ReportSink` now holds a `FindingSink`, which covers the JSON envelope, the failure merge and the footer. `compose.rs::drop_held_by_references` covers the success, failure and lifecycle routes, and the combined report uses `push_all`.
+  - Claudine: preview warnings (`WalkedReferences::holds`), `push_reference_occurrences`, the root probe and `FindingReport::retaining_severities`.
+- **Removed.**
+  - `reconcile_recovered_inclusions`: the method, the free function, `InclusionOccurrence` and its keys.
+  - `blocked_diagnostics_after_references`, `refused_by_walk`, and the `==` filter in `ReportSink::failure`.
+  - The `retain_severities` bypass and `FindingSink::push_occurrence`.
+  - The rendered-row matcher in `push_reference_occurrences`.
+- **Schema and grammar.** `tasks.rs` now classifies causes instead of matching findings:
+  - `schema_shape(problem) -> Option<ChildShapeKind>`, in the grammar's own vocabulary;
+  - `schema_cause`, a typed `SchemaCause` that backs `same_authored_problem`.
+  - `grammar_rows` stores the grammar row's `ChildShapeKind` in place of a loop-cap flag. `child_equivalent` compares classified causes. The R9-F2, R10-F3 and R18-F3 tests pass unchanged.
+- **Departure.** A tolerated inclusion whose opener no site places (an inline prompt's generated body) now carries its missing target in `RecoveredInclusion::missing_reference` (`phases.rs`), so its identity matches the walk's row. Before, `refused_by_walk` matched this case by rendering.
+- **R24-F1.** Each instance gives one row per occurrence. The remaining live duplicate was a child included through a supplied section that held a missing `::file` (an error row plus a warning row). It now gives one row, and two for a two-entry list.
+- **`--set prologue` and an included file.** These are two genuine occurrences, not one occurrence reported twice. With a parent that includes `child.md` twice, the parent's own prologue and the child's inherited prologue at each inclusion are separate attempts. A present `clip.md` even includes itself, a cycle. The rows are told apart by `included_via` and the trail. The rule for passing state from parent to child is unchanged.
+- **Output.** The JSON and plain shapes are unchanged, and the `md validate refs` snapshots pass unchanged.
+- **Tests.**
+  - `darkmatter/lib/tests/l1/findings.rs` adds four sink tests:
+    - the same key pushed in either order gives one finding (grade kept, hint filled);
+    - a held hint or location is never replaced;
+    - the same rendering under different keys gives two findings, both for both keys and for list entries;
+    - `retaining_severities`.
+  - `inclusion_target_sites.rs`: 8 constructs.
+    - Check rows plus recovered warnings through the sink give n findings with pairwise distinct keys, and each recovery is its own check row.
+    - Each refused failure's `dm.reference.*` records carry an identity.
+  - `darkmatter/cli/tests/l1/finding_identity_matrix.rs`: 8 constructs × 4 routes (JSON, lifecycle, human, `validate refs`) × 2 policies, each with the remove-one and fix controls. That is up to 192 runs (`validate refs` skips the `--state` cells), under 2 s per construct.
+  - `claudine/cli/tests/l1/dry_run_occurrence_matrix.rs`: 4 constructs × 2 routes (compose, inline-prompt task) × 2 policies × 3 variants.
+- **Docs.** `darkmatter/docs/cli/compose.md`, plus the darkmatter and claudine repo skills.
+- **Open.** The guard is a test, not a runtime assertion. Hosts build `dm.reference.missing_document` records directly, so the sink falls back to rendered equality for an unidentified record instead of panicking.
+
+### 2026-11-29 structural fix: construct-keyed remedies
+
+- **Construct identity.** `darkmatter::findings::AuthoredConstruct` (`Reference(ReferenceSyntax) | Body | Host(HostConstruct)`) replaces the `Option<&'static str>` construct strings on `InclusionSite`, `TargetNotFound`, `missing_target*` and `DocumentConstruct` (now `{ host, launch_dir }`). Claudine supplies hosts from `ExecutableField::construct()`, which also covers `shell:` and `side_effect:` (they were `"reference"` before). `InclusionSite::written_by(kind)` lets a body directive's site name its directive.
+- **One remedy table per family.** `TransclusionError`, `PageBlockError`, `ConditionError`, `TocLinkingError` and `FileLinksError` each have `remedy()`, and `MarkdownError::remedy()` delegates to them. It also covers frontmatter parse, fence mismatch, file load, URL fetch and interpolation (`blocks::interpolation_remedy`). Each family's `status_block` takes its hint from `remedy_hint(&self.remedy())`. `leaf_diagnostic` sets `hint: error.remedy()`. The removed items are `SECTION_SHAPE_HINT`, `PENDING_SECTION_TARGET_HINT`, `capitalized` and every per-arm `.hint(...)` in those blocks. Error text that used to sit in hints (`Error: …`, operator lists, `Callback:`) now goes in the body.
+- **Failure-backed warnings.** `ComposeWarning::from_failure(stage, code, message, &MarkdownError)` is the only producer used for a tolerated failure. It is used by `tolerated_failure_warning`, by tolerated `::file-links` failures, and by the two lenient frontmatter assignments. The failure's record is held privately (`failure`). `warning_diagnostic` overlays that record's hint, notes and reference evidence while keeping the warning's code, location and identity. It debug-asserts that the hint is non-empty. `terminal_markup` prints the record, hint included. The allowed, denied, prospective, lifecycle and dry-run routes all go through `warning_diagnostic`.
+- **Empty body.** `EmptyBodyCause::hint(construct)` gives "add text after the frontmatter" for an md document and "… of the prompt file" for a Claudine prompt (`claudine::composition::prompt_body()`).
+- **Claudine.** `InlinePromptDirectiveFailed` carries `remedy`, which the translator fills from the inner error's remedy. Its block shows it as the hint. `CompositionError::remedy()` covers the sequence hint, the inline directive, `RemovedGrammar` and any wrapped Darkmatter failure. The catch-all block, `push_error`, the retired-grammar row, the task-grammar row and the slot refusal row all use it.
+- **Identity.** `missing_document` / `check_document` return `UnidentifiedReference`, which can reach the sink only through `identified_by_reference()` / `identified_by(key)`. `FindingSink::push` debug-asserts that every `dm.reference.*` record has an identity. This closes the open item of the finding-identity fix.
+- **R24-F3.** Tolerated misses, unsupported targets and unparseable children now keep their hints on every route (`remedy_guard.rs`, `compose_missing_target_recovery.rs`). **R24-F5.** The section-shape hint comes from the one table: it names `` `prologue: []` `` and never `::file` (`section_value_origin.rs`).
+- **Reference report.** The `md validate refs` / `md compose` reference table prints each issue's `hint:` row (`reference_issue_diagnostic`'s hint; a literal glob keeps the resolver's glob hint). A detail that restates the hint is shown once. The reference baselines were re-blessed: the only change is the added hint rows.
+- **Tests.**
+  - `darkmatter/lib/tests/l1/remedy_guard.rs`: 8 defects across `::file`, `::code`, `prologue:`, `epilogue:` and a child that does not parse. In each, the record hint, the block hint and the tolerated-warning hint are equal and non-empty. The hint names its own construct and no other, and a one-edit fix clears the finding.
+  - `darkmatter/cli/tests/l1/compose_remedy_matrix.rs`: 9 construct × defect cases (missing, unsupported, null section, empty body) × the JSON, human, lifecycle and `--allow missing-transclusions` routes, 31 cells in all. JSON rows carry `hint` and human output carries its hint. Each hint names its own token and no other's, and the one-edit control clears the finding.
+  - `claudine/cli/tests/l1/dry_run_check.rs::codes::every_pinned_error_and_warning_row_has_a_hint` checks the key set of every pinned dry-run JSON report.
+  - Existing expectations were updated to the construct-specific wording.
+- **Departure.** The library guard lives in its own module, not in `report_diagnostics.rs`, because that module is compiled only with `effects-instrumentation`.
+- **In-flight.** Feature specs and earlier reviews still quote the old "or correct the reference" wording. They were left as written.
