@@ -105,7 +105,13 @@ flowchart TD
 5. **Removed declarations.** When a searched change is a removal, the base
    package is rebuilt from the pinned base commit (reusing the base files the
    comparison already read) and each surviving use is
-   looked up there; see [Dangling uses](#dangling-uses-of-a-removed-declaration).
+   looked up there. Each Cargo snapshot selects its own crate roots, build
+   script, and editions. For example, adding a custom `[[bin]]` path can
+   leave the old file on disk and remove its crate entry. A call in that
+   file needs a supported current module route and a proven pinned binding
+   to qualify as dangling. A switch from Rust 2018 to 2021 can also make
+   the implicit `TryInto` trait available with identical caller bytes. See
+   [Dangling uses](#dangling-uses-of-a-removed-declaration).
 6. **Depth.** With `--depth N`, proven dependents are followed further,
    up to `N` steps; see [Following dependents further](#following-dependents-further).
 7. **Output.** One listing, JSON document, JSON Lines stream or count.
@@ -487,6 +493,12 @@ re-export under another name is followed too: after
 `export { add as plus } from "./math"`, a use `m.plus()` is a dependent of
 `add`.
 
+In Rust, a surviving re-export into another crate can limit a historical
+match with `outside_scope`, even when the call is unchanged. For example,
+switching the package's `min` re-export to `std::cmp::min` leaves the
+caller valid. Its site cannot be dangling or lead to dependents at the
+next distance.
+
 ### Member uses
 
 A use of a field or method through a value (`p.x`, `p.norm()`) names the
@@ -513,12 +525,39 @@ A caller's later field and method uses through this result stay
 an annotation like `crate::model::Kid` can name a concrete type even within
 the scope of a parameter named `Kid`.
 
+Receiver evidence follows the binding visible at the use. In
+`let p: New = New { x: p.x };`, the field label belongs to `New` and
+the initializer's `p.x` uses the preceding `p`. Later uses of `p.x`
+use the new binding. A pattern can also shadow an outer receiver in a
+successful branch. When that pattern has no supported written type,
+its member uses stay `name_only` in both current and historical lookup.
+
+Rust follows references and identified standard pointers to resolve
+fields. For method calls it checks the inherent member's visibility or
+the implemented trait's identity in the caller's scope. It also checks
+which impl applies to the written type. For example, a method in
+`impl Value<u8>` can be proven for `&Value<u8>`, and calls on a written
+`&Value<u16>` use their own applicable candidates. With
+`struct Packet<const N: usize = 16>`, `impl Packet` applies to
+the defaulted type and to `Packet<16>`. A written `Packet<32>`
+rules that impl out. Different impls can declare methods with the same
+qualified name, so the report follows the specific declaration selected
+by lookup.
+
+For a dot call, Rust also checks for methods that can win before the
+borrow or dereference used by the package method. For example,
+`p.value` on `Rc<Point>` can prove the field on `Point`, while
+`p.clone()` can reach an earlier candidate and stays `name_only` for
+`Point::clone`. An external type merely imported as `Rc` supplies no
+evidence about the type it contains.
+[Supported Rust receiver forms](references/language-support.md#rust-1)
+
 In Rust, a gated import may supply a different receiver type from an
 unconditional fallback. A use that depends on that choice is
 `name_only` with `conditional_declaration`. It contributes no proven
 dependency, dangling site, or edge to the next distance. The same rule
 applies to different written receiver types of gated locals, parameters,
-and chained fields. [Rust resolution rules](references/language-support.md#rust)
+and chained fields. [Rust resolution rules](references/language-support.md#rust-1)
 
 In a nested block,
 `use crate::second::*;` can supply a new `Kid` for the annotations and
@@ -623,6 +662,23 @@ Removed
 
 A use in a file the base package did not have is never dangling, and a use
 a replacement now binds is not a dependent at all.
+
+Rust looks up a child of an inline module in the directory its literal
+`#[path]` specifies. If `mod scope { mod inner; }` redirects to
+`wiring`, an unused `scope/inner.rs` cannot supply a pinned binding
+for a dangling call. A conditional directory choice limits the sites
+that depend on it, including in the pinned snapshot.
+
+When a Rust source has several module placements, the resolver compares
+the written use across those placements separately in each snapshot. For
+example, two parents can mount one file whose `super::pick()` call reaches
+a different `pick` under each parent. That disagreement limits the evidence
+and ends traversal through the site. A surviving member alternative also
+prevents dangling proof, including an authored `Deref` impl in a shared
+module.
+When a recursive placement, competing module files, or an unknown module
+directory can hide a Rust trait impl, a member lookup that depends on trait fallback reports
+`ambiguous_module_route`.
 
 "Binds nothing" is a proof only when the resolver saw every source that
 could carry the binding. If a source of the language could not be read

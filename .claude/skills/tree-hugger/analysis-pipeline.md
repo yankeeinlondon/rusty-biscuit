@@ -78,7 +78,14 @@ post-lookup predicates.
   `Capability::Occurrences` (between References and Semantics; Semantics
   requires it) keeps the evidence; References alone resolves it and drops it in
   `run_query`; `coverage::record_passes_suffice` widens Semantics without a
-  parse only from stored Occurrences. `work_counters()` (atomics, incl.
+  parse only from stored Occurrences. A file-local Rust `Self::f` proof
+  inside a different impl defers applicability when the candidate's receiver
+  omits a declared generic default. The package resolver completes omitted
+  arguments for impl placement, written types, and explicit argument lists
+  in the type declaration's module and crate mount. Inference in bare
+  expressions and unsupported defaults stay uncertain. These package facts
+  are reconstructed separately for current and pinned trees.
+  `work_counters()` (atomics, incl.
   `reference_captures`, `occurrence_resolutions`) proves skipped work in tests;
   `symbols_query` is the L1 file to extend, `symbols_reference_summaries` for
   edges, recursion (`RECURSION_MATRIX`) and whole-file evidence.

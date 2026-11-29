@@ -71,10 +71,20 @@ hug lint 'src/**/*.rs'              # lint and syntax diagnostics
 ```
 
 The Rust reference reports preserve the trait as written in each reported
-`impl` and resolve member uses through written receiver types and the
-imports in scope.
-Competing conditional routes limit dependency and callee proof.
-[Rust reference resolution](./docs/references/language-support.md#rust)
+`impl` and resolve member uses through written receiver types, supported
+generic defaults, module visibility, and the traits in scope.
+The captured Cargo manifest selects Rust crate roots and build scripts.
+Each target's edition governs import roots and implicit preludes, including
+when a removal is traced through a pinned base.
+Rust references in a shared module resolve when every authored placement
+agrees on the target. Inline module paths select the source files of
+their children.
+Written paths in Rust macro arguments appear as usages, with limited
+evidence when an argument can introduce a closer binding.
+Competing conditional routes and earlier method candidates, including
+conversions from an authored Rust prelude, limit dependency and callee proof.
+A surviving route into another crate also limits what a removal can prove.
+[Rust reference resolution](./docs/references/language-support.md#rust-1)
 
 Repeat runs reuse each file's stored analysis from one SQLite database
 (`~/.tree-hugger.db`, or `TREE_HUGGER_DB`), so a warm scan parses only what
@@ -96,7 +106,7 @@ overview.
 - [Symbol Kinds, Visibility and `static`](./docs/symbol-kinds-and-visibility.md)
 - [Scope-Aware References](./docs/references.md): occurrences and `hug refs`
 - [Blast Radius](./docs/blast-radius.md): changed declarations and what
-  depends on them
+  depends on them, with member evidence tied to the receiver visible at each use
 - [Re-exports](./docs/reexports.md): what each language forwards, and how
   complete the report is
 - [Declared Type Relations](./docs/type-relations.md) and

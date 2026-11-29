@@ -30,7 +30,7 @@ result that looks complete.
 | Paths | `Self::f()` and `Type::f()` are `Scoped` only when `Type` (or the self type of the `impl` around `Self`) resolves to one in-file struct or enum and exactly one inherent `impl` of it declares `f`; `Enum::Variant` resolves the same way. Any other path keeps its written qualifier and is `NameOnly` or `Unresolved`; so is a rooted path (`::f`, `::m::f`), which is never looked up lexically and so never binds a shadowing `let` or parameter. Calling a path that names a value (`Self::C()` or `(S::C)()` with `const C: fn() = Self::f`), or whose candidates include a value, keeps the binding or candidates but is a call through a value: the constant's initializer is never followed. | Resolved; Limited (`indirect_dispatch`) for calls of a value |
 | Method calls | `x.f()` and `self.f()` are `NameOnly` with in-file `f` methods as candidates: trait dispatch and auto-deref can select another implementation. | Limited (`indirect_dispatch`) |
 | Nested callables | A closure is an anonymous owner. A nested `fn` is its own owner and is visible in its enclosing block. Calling a variable or parameter (a closure held in a `let`) is a call through a value. | Limited (`indirect_dispatch`) for calls through a value |
-| Macros | `name!(…)` is a `Usage` of the macro. Its expansion is unknown, so the enclosing region's call coverage is limited. | Limited (`unexpanded_macro`) |
+| Macros | `name!(…)` is a `Usage` of the macro. Written names in arguments, including `default` in `vec![Value::default()]`, are also usages. The terminal token supplies the span and a qualified path preserves its source spelling. The expansion leaves the enclosing region's call coverage limited. | Limited (`unexpanded_macro`) |
 
 ## TypeScript and JavaScript
 
@@ -438,37 +438,136 @@ language a member is proven only through a receiver whose type is written.
 ### Rust
 
 The resolver reads the package's `Cargo.toml` and builds one module tree per
-crate root, following Cargo's target rules.
+crate root, following Cargo's target rules. Each target uses its own
+edition when it declares one, or the package edition otherwise. A package
+without an edition uses Rust 2015. A package with `edition.workspace = true`
+takes that value from the captured workspace manifest within the same
+checkout. Use `workspace = "../workspace"` in `[package]` when Cargo's
+workspace location is explicit. An unavailable workspace edition limits
+package resolution.
+
+An explicit target claims its name and path within its own kind. For example,
+`[[bin]]` with `name = "probe"` and `path = "tools/probe.rs"` suppresses
+automatic discovery of `src/bin/probe.rs` and `src/bin/probe/main.rs`. An
+example also named `probe` can still have its own root. A suppressed file
+can still participate through an authored `mod` declaration. When an
+inferred target has competing paths, a package reference through that
+target stays limited until the manifest selects a path.
+An ignored conventional entry can still compete during target discovery.
+Its path informs that decision, while the symbol scan follows the normal
+ignore rules.
+
+In Rust 2015, an explicit target list, including `bin = []`, disables
+automatic discovery for that kind by default. Set `autobins = true` to
+discover other binaries alongside that list. The corresponding `auto*`
+flags control the other target kinds.
+
+A captured `build.rs` is a separate crate when `[package]` omits `build`
+or sets it to `true`. Set `build = false` to disable it, or set
+`build = "tools/build.rs"` to choose a script inside the package. The
+resolver reads the selected script and its modules as source. Invalid build
+settings and unsupported build-script arrays yield a located configuration
+diagnostic.
+
+A literal `#[path = "wiring"]` on `mod scope { mod inner; }` redirects
+`inner` to the `wiring` directory. A top-level attribute uses the
+directory containing the Rust source file. A nested attribute uses the
+enclosing inline module's directory. An inner `#![path = "wiring"]` in
+the inline module can supply the same redirect. An out-of-line module's
+source can use an inner `#![path]` attribute to find conventional child
+modules beside that file.
+
+A conditional or unsupported directory redirect limits evidence through
+affected child paths. Declarations authored directly in the inline
+module can still resolve. For example, given
+`#[cfg_attr(feature = "alt", path = "wiring")]` on `mod scope`,
+`scope::inner::pick()` stays limited while `scope::local()` can resolve
+to a function defined in the body of `scope`. If another module already
+loads `wiring/inner.rs`, a relative reference inside that file or its
+children stays limited when the redirect can give it another position.
+
+A source file can have several authored module placements within or across
+crates. The resolver checks a reference in every placement. For example, if
+two parents mount `shared.rs` as `child`, a `super::pick()` call is limited
+when the parents supply different declarations. An anchored
+`crate::left::pick()` can still resolve when all placements agree. Explicit
+paths such as `crate::left::child::run()` and `crate::right::child::run()`
+resolve to the same authored `run` declaration. Each concrete owner of a
+shared `impl` participates in member lookup.
+An omitted module placement can hide an `impl Shape for Value {}` that
+supplies a trait default. For example, `mod shape;` has two candidate files
+when both `shape.rs` and `shape/mod.rs` exist. If either candidate supplies
+an impl, dot calls and qualified calls in the affected crate or on its
+types report limited evidence when lookup depends on trait fallback.
+Direct fields and definite inherent members still resolve when they take
+precedence.
 
 | Form | Example | Result |
 |---|---|---|
-| Crate roots | `src/lib.rs`, `src/main.rs`, `src/bin/*.rs`, `tests/`, `examples/`, `benches/`, explicit `path`, the `auto*` flags; `build.rs` is its own root | Proven; other roots see the library by its crate name (`use demo::parse;`) |
-| Modules | `mod parse;` reaching `parse.rs` or `parse/mod.rs`, and `#[path = "…"]` | Proven |
+| Crate roots | `src/lib.rs`, `src/main.rs`, `src/bin/*.rs`, `tests/`, `examples/`, `benches/`, explicit `path`, the `auto*` flags, and the selected build script | Proven; binaries, tests, examples, and benches can reach the library by its crate name, including through a Rust 2015 `extern crate` import |
+| Modules | `mod parse;` reaching `parse.rs` or `parse/mod.rs`, and literal paths for out-of-line modules and inline child directories | Proven |
 | Imports | `use crate::parse::parse;`, `use super::super::x;`, `use a::b as c;` | Proven, route `import` |
 | Re-exports | `pub use point::Point;`, a chain of them, and an aliased one searched under the name it exposes | Proven, route `reexport` |
 | Globs | `use crate::geo::*;`, including keyword globs (`use super::*;`), globs in a function body and cyclic globs | Proven, route `glob` |
 | Paths | `crate::a::f()`, `self::f`, `Type::f`, `Self::f`, `Enum::Variant`, and paths written inside macro calls | Proven |
-| Members | `p.x` where `p: &Point` is written; struct literals, constructors returning `Self` or the type, field chains through declared field types (`Box`, `Rc`, `Arc` unwrapped); fields in struct literals and patterns | Proven when the written type identifies a concrete declaration |
+| Members | `p.x` where `p: &Point` is written; struct literals, constructors returning `Self` or the type, field chains through declared field types; fields in struct literals and patterns | Proven when the written type identifies a concrete declaration |
 | Traits | A positive `impl Shape<u8> for Circle` contributes one `implements` site at `Shape` with the written `Shape<u8>`. A direct or renamed import of the self type can identify a same-file owner. An empty impl for a type in another file has an ownerless site. A supertrait such as `Shape<Item = u8>` keeps its own header site. | Proven when the trait path resolves |
 | Shadowing | a local that hides an import | Excluded |
-| Outside | `std::`, `core::`, `alloc::`, or a first segment that names nothing in the package | Excluded |
+| Outside | `std::`, `core::`, `alloc::`, or a route through another crate | A known outside path is excluded from current package targets. A surviving outside binding can limit a historical match. |
 
 | Form | Limit |
 |---|---|
 | two globs binding one name differently | `ambiguous_binding` |
-| both `foo.rs` and `foo/mod.rs`, or one file reached twice in a crate | `ambiguous_module_route` |
-| competing bindings or written receiver types under `#[cfg]`, or a conditional `#[path]` | `conditional_declaration` |
+| competing target roots (`src/bin/probe.rs` and `src/bin/probe/main.rs`), competing module files (`foo.rs` and `foo/mod.rs`), a recursive module placement, a placement graph beyond the resolver's expansion budget, or placements that disagree on the binding | `ambiguous_module_route` |
+| competing bindings or written receiver types under `#[cfg]`, or a conditional or unsupported `#[path]` | `conditional_declaration` |
 | a file no crate root reaches, or a package without `Cargo.toml` | `module_not_in_tree` |
 | several trait or impl candidates for one member | `multiple_member_candidates` |
 | a receiver whose type is not written (`make().x`, an untyped `let`) | `unwritten_receiver_type` |
 | item-position macros, `macro_rules!` bodies, `$crate`, generic parameters, type aliases, `Deref` | `unsupported_form` |
-| items declared inside a block | `unmodeled_scope_rule` |
+| items declared inside a block, or names exposed to possible bindings inside a macro argument | `unmodeled_scope_rule` |
+| an outside wildcard may supply the name, or an outside binding survives a removal | `outside_scope` |
+
+In a Rust 2015 submodule, `use api::parse;` and `::api::parse()` start at
+the current crate's root. An ordinary `api::parse()` can still reach a
+local module. Starting in Rust 2018, the bare import also starts in the
+local scope and the leading `::` starts in the extern prelude. An
+explicit `crate::api::parse()` starts at the crate root in all editions.
+The same rules apply inside blocks, through re-exports, and to paths
+written in macro arguments.
 
 Rust looks for a binding in the nearest block that supplies the name in
 the requested namespace. For example, an inner `use crate::geo::*;` that
 supplies the type `Point` shadows an outer named import of another
 `Point`. Named imports take precedence over globs in their own scope.
 A value-only `fn Point()` leaves the outer type visible in `p: Point`.
+In `let p: Next = Next::make(p.x)`, the initializer reads the previous
+`p`. The new binding starts after the statement, including after a
+`let … else` failure arm. A `for` pattern starts in the body. A successful
+`if let` or `while let` pattern shadows the outer binding in later
+conditions and in the body. Untyped pattern receivers remain limited.
+An explicit closure parameter type, as in `|p: Point| p.x`, supplies the
+receiver type inside the closure.
+
+A bare pattern such as `Some(READY)` can read an imported constant. An
+unconditional route proves the constant from the pattern and leaves its
+binding visible to a macro argument in the body. If the name introduces
+a local instead, the pattern supplies no dependency on a package item.
+
+Paths in macro arguments use the same package lookup as ordinary paths.
+For example, `pass!(crate::api::union /* separator */ ::create())`
+looks up `create` through `crate::api::union` and keeps the written path.
+The resulting usage appears in incoming refs. It is outside the call-only
+directions because the macro determines what runs.
+
+When a macro argument can introduce a binding, the surrounding scope may
+no longer identify a token's target. In `matches!(callback, Some(build) if build())`,
+both `build` tokens stay limited. This also applies to guardless patterns
+in `matches!` and its directly imported aliases, closure parameters,
+and imports or declarations written inside an argument. A root such as
+`crate::api::build()` can still prove a target in the guard. A value-only
+binding leaves a type or module qualifier available. A nested module or
+impl can change the context of a relative `self`, `super`, or `Self` path.
+
 An import path such as `use geo::Point;` can use a block-local import of
 `geo` visible where that path is written. When a glob supplies that
 qualifier and an outer scope supplies a different `geo`, the import is
@@ -503,8 +602,103 @@ routes lead to the same declaration, the report uses the unconditional
 route when one exists. Qualified paths and re-exports preserve gating
 from each hop. Different declared types of gated locals, parameters or
 chained fields limit the member use. A gated binding can also compete with
-the package library's crate name or with `Box` or `std` when the
-corresponding prelude is available.
+the package library's crate name or an implicit prelude binding. For
+example, a gated package `String` import can compete with the standard
+library's `String`. A `no_std` crate uses the core prelude, which still
+supplies names such as `Option`, `Some`, and `drop`. A module with
+`no_implicit_prelude` can still import a prelude explicitly.
+
+A named or wildcard re-export can take a route outside the package.
+For example, if `pub use crate::local::min` changes to
+`pub use std::cmp::min`, the unchanged calls through that route have
+`outside_scope` evidence for the removed package function. The same
+rule applies to paths in macro arguments and authored `impl` clauses.
+An outside wildcard can supply both types and values. An unrelated
+`std::cmp::min` that already reached the standard library in the base
+is excluded from the removed function's report.
+
+A field read can follow built-in references and an identified standard
+`Box`, `Rc`, or `Arc` to its referent. The resolver recognizes prelude `Box`
+and the pointer types in `std` and `alloc`, including named imports,
+re-exports, and globs of the modeled standard modules. For example,
+`use std::rc::Rc as Shared;` supplies the standard receiver for
+`p: Shared<Point>`. An opaque external glob can hide the prelude name.
+`::std::boxed::Box<Point>` can still establish the standard type from its
+explicit root. An external type imported as `Box` keeps its own identity
+and limits lookup with `outside_scope`. When a written type is missing
+from a package import, the pinned base can prove a dangling member use if
+the current sources are complete. A recovered target module instead
+limits the use with `incomplete_sources`.
+
+For a dot call, Rust tries the written receiver, its shared and mutable
+borrows, then repeats that search after dereferencing. An inherent method
+that is visible from the caller's module and matches the written receiver
+directly can prove the call. For example, `p.clone()` on `&Point` can
+prove a public `Point::clone(&self)`. A private `clone` in a sibling
+module cannot supply that call, so a visible derived `Clone` may keep the
+site limited. On
+`Rc<Point>`, an earlier candidate may supply the method. An explicit
+`Point::clone(&p)` uses qualified lookup.
+
+Later candidates need more evidence. For example, when `Cursor`
+implements `Iterator`, a call to `value.count()` on an owned `Cursor`
+can use the trait before borrowing `value` for `Cursor::count(&self)`.
+A standard trait impl whose defaults are outside the package can limit
+fallthrough with `multiple_member_candidates`. Authored package trait
+methods and built-in derives can also supply earlier candidates, including
+derives inside nested conditional attributes. An
+opaque extension trait imported by name, as `_`, or through a glob
+limits fallthrough with `outside_scope`. These limits also prevent
+a surviving call from being marked dangling after a removal.
+[Rust method lookup order](https://doc.rust-lang.org/reference/expressions/method-call-expr.html#candidate-search)
+
+An implicit prelude uses its crate's edition. Rust 2021 adds `TryFrom`,
+`TryInto`, and `FromIterator`, and Rust 2024 adds `Future` and
+`IntoFuture`. In Rust 2018, for example, `value.try_into()` may need an
+explicit import of `std::convert::TryInto` after removal of an inherent
+method. The selected standard or core prelude also governs ordinary type
+and value references.
+
+An authored prelude glob can supply a blanket conversion even with
+`no_implicit_prelude`. For example, `use ::core::prelude::v1::*` can make
+`value.into()` use `Into` before Rust borrows the receiver for an
+inherent method. The 2021 and 2024 preludes also supply `TryInto`. These
+imports count inside blocks and through package re-exports. An authored
+2024 prelude also brings `IntoFuture` into scope. A visible
+conversion can also compete with a package trait method reached through
+`Value::into(value)`, including an impl of `Into` for a different
+destination type.
+
+Qualified calls and constructor-local initializers check the same member
+visibility. A trait impl can supply a receiver call only when the caller
+can reach that trait in scope, for example through `use crate::api::Rank as _`.
+An explicit `Rank::rank(value)` names the trait declaration through its
+written path. A definite inherent item takes precedence in qualified
+lookup. Qualified lookup checks trait fallbacks when an inherent
+member is unavailable. For example, `Cursor::count(value)` can still
+reach an `Iterator` method.
+
+A method also needs an applicable impl. For example, `Value<u8>::clone`
+can be proven from `&Value<u8>` or `Value::<u8>::clone`. A written
+`Value<u16>` rules that specialization out. The same check applies to
+written const arguments, trait methods, and custom dereference. A written
+type or explicit argument list supplies any supported omitted defaults in
+the declaring type's scope. For example, with
+`struct Packet<T, const N: usize = 16>(T)`, `impl<T> Packet<T>`
+and `Packet::<u8>::read` both use the default `16`. Bare expression
+paths and literals can leave arguments open to inference. Inferred
+arguments, unmodeled default expressions, and unproven trait bounds can
+leave a call as `multiple_member_candidates`.
+A constructor carries the instantiation in its declared return type into
+later member lookup. An ordinary field belongs to the named declaration
+for every instantiation of that type.
+
+Each explicit `*` removes one written layer, including a raw pointer.
+`self: Rc<Self>` supplies the written receiver in the method body. A
+compatible inherent method with that receiver can prove a direct dot
+call. A gated method leaves viable alternatives even when its receiver
+matches directly. A custom `Deref` can lead somewhere the resolver cannot establish,
+so lookup beyond it is `unsupported_form`.
 
 An unreadable or invalid `Cargo.toml` disables the resolver and is
 reported as a configuration limit.
@@ -627,6 +821,13 @@ are visible in its written types. In `func (h Holder[Point]) use(p Point)`,
 `p` has the receiver's generic type. In `func use(Point Point)`, the
 parameter's annotation can still name the package type.
 
+In `for _, p := range p.Items()`, the range expression reads the outer
+`p`. The loop body uses the new binding, whose receiver type is unwritten.
+Within a grouped `var` declaration, each binding starts after its own
+specification. A type switch's guard reads the outer binding, and its
+case bodies see the switch variable. In a `select`, `case p = <-ch` keeps
+the existing binding, while `case p := <-ch` creates a case-local one.
+
 A `go.mod` without exactly one valid `module` directive (missing, empty,
 repeated, or followed by anything but a comment) disables the Go resolver
 and is reported as a configuration limit with its line and column. So does
@@ -748,6 +949,13 @@ Written receiver annotations use the type namespace. In
 A generic parameter written as `Point` or `` `Point` `` hides that type
 within its scope.
 
+In `for p in p.items()`, the collection uses the outer `p` and the
+loop's `where` and body use the pattern binding. For `if let`,
+`while let`, or `guard let`, the initializer reads the previous binding.
+Later conditions can read the new binding. Failure branches keep the
+previous binding, and a successful `guard` exports its bindings to the
+rest of the block. The types of these pattern receivers remain limited.
+
 A `Package.swift` that sets a target's `path:`, `sources:`, `exclude:` or
 `resources:` changes which files a module compiles (a custom layout), so it
 disables the Swift resolver and is reported as a configuration limit with
@@ -816,6 +1024,11 @@ import and an inner wildcard that supply different declarations of
 outer import available. An inner import of a function named `Point`
 also leaves the outer type available in a type annotation.
 
+In `for (p <- p.items()) yield p.area()`, the source expression reads the
+outer `p`. The generator's pattern is visible in later enumerators and
+the body. A guard introduces no pattern binding of its own. Receivers
+whose types come from a generator remain limited.
+
 Import and export qualifiers are read in the clause's scope. For example,
 `import demo.inner.Tools` can supply the `Tools` in a later
 `export Tools.action`. A qualifier beginning with `_root_` starts at the
@@ -872,6 +1085,11 @@ int stray(void) { return twice(3); } /* name_only (ambiguous_module_route): an a
 | C++: an out-of-line member body (`int A::f() { … }`), a member a class with bases does not declare, a block-scope `using` | `unmodeled_scope_rule` |
 | C++: an `auto` receiver | `unwritten_receiver_type` |
 
+In `for (New& p : p.items)`, the range initializer reads the outer
+`p`, and the loop body uses the declared `New&`. A separate initializer
+in the same range loop is visible in the range expression. Variables
+declared in a C++ control condition are visible in the associated bodies.
+
 A header wrapped in `#ifdef __cplusplus` / `extern "C" {` does not parse
 as C, so its declarations are not reported as changes at all.
 
@@ -914,6 +1132,15 @@ The nearest declaration decides a written type name. For example, a
 member class named `Point` inside `Inner` is visible in `Inner` even if
 an outer class has a type parameter also named `Point`.
 
+In `for (New p : p.items())`, the sequence uses the outer `p`, and the
+loop body uses the `New` local. Each ordinary declarator binds at its own
+initializer. A resource variable in `try (Resource p = …)` is visible
+through later resources and the try body. A catch or finally block
+can still use the enclosing field. Pattern receivers in matched branches
+stay limited, while an outer binding may supply a type in an unmatched
+branch. A use after the conditional stays limited when the syntax leaves
+the pattern's visibility uncertain.
+
 ### C\#
 
 Namespaces come from block and file-scoped `namespace` declarations.
@@ -954,6 +1181,12 @@ declared as `Read<Point>(Point p)`, the method's type parameter can
 shadow an enclosing member class named `Point`. `Read<Point>(App.Point p)`
 can still use the concrete member class.
 
+In `foreach (New p in p.Items())`, the sequence uses the outer `p`
+and the body uses the `New` local. A deconstructed `var (p, q)` shadows
+those names in the body and limits member proof from their unwritten
+types. A pattern in a nested block or switch arm uses that declaration
+space. An enclosing field can still supply a type outside it.
+
 ### PHP
 
 Names are identified by their written `namespace`. Composer autoload
@@ -987,6 +1220,11 @@ function b($p) { return $p->norm(); } // name_only (unwritten_receiver_type)
 | a declaration inside `if`, a loop or a function | `conditional_declaration` |
 | an untyped receiver | `unwritten_receiver_type` |
 | one class declared twice | `ambiguous_binding` |
+
+Reading a typed parameter as the collection in `foreach ($p as $item)`
+preserves its receiver type. Using it as the iteration target, including
+in a destructuring pattern, or as the variable in `catch (Exception $p)`
+marks it as reassigned and limits its member uses.
 
 A limited static call whose class is written differently from the
 declaration's is still listed with its limit: after

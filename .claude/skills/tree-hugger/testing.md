@@ -122,7 +122,14 @@ The behavior these tests pin is in
   and CLI `cache_upgrade::entry_from_extractor_revision_sixty_two_…`) is
   followed by revision 64. Competing Rust conditional bindings now become
   name-only, which `entry_from_extractor_revision_sixty_three_is_not_served_after_conditional_fallbacks_are_visible`
-  verifies against a stale scoped call. Revision 62 added the parse fact
+  verifies against a stale scoped call. Revision 65 keeps a qualified
+  Rust occurrence limited when a specialized impl's applicability is
+  unknown. See `entry_from_extractor_revision_sixty_four_is_not_served_after_specialized_impls_lose_lexical_proof`.
+  Revision 66 records contextual Rust macro argument usages and qualified
+  macro paths. See `entry_from_extractor_revision_sixty_five_is_not_served_after_macro_paths_capture_contextual_names`.
+  Revision 68 limits proof where macro arguments can introduce their own
+  bindings. See `entry_from_extractor_revision_sixty_seven_is_not_served_after_macro_arguments_lose_false_lexical_proof`.
+  Revision 62 added the parse fact
   `parsed_with_recovery`.
 - **Store-level behavior** (identity refusals leave files byte-identical,
   generations, merge outcomes, projection markers, batches, busy timeout,
