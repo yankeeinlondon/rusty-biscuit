@@ -421,14 +421,22 @@ impl<'s> Walker<'s> {
                     self.assigned(left, cx);
                 }
             }
-            "pair" | "list_literal" | "global_declaration" | "static_variable_declaration" | "unset_statement" => {
+            "global_declaration" | "static_variable_declaration" | "unset_statement" => {
                 for child in named_children(node) {
                     self.assigned(child, cx);
                 }
             }
             "foreach_statement" => {
-                for child in named_children(node).into_iter().filter(|n| n.kind() == "variable_name" || n.kind() == "by_ref") {
-                    self.assigned(child, cx);
+                let mut cursor = node.walk();
+                let target = node.children(&mut cursor).skip_while(|child| child.kind() != "as")
+                    .skip(1).find(|child| child.is_named() && child.kind() != "comment");
+                if let Some(target) = target {
+                    self.assigned(target, cx);
+                }
+            }
+            "catch_clause" => {
+                if let Some(name) = node.child_by_field_name("name") {
+                    self.assigned(name, cx);
                 }
             }
             "dynamic_variable_name" => self.dynamic(cx),

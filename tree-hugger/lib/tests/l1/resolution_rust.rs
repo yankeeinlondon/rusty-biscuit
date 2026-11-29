@@ -200,7 +200,7 @@ fn a_path_inside_a_macro_is_resolved_as_written() {
     ]);
     repo.edit("src/geo.rs", "1\n", "2\n");
     let report = run(repo.path());
-    assert_eq!(dependents(&report, "origin"), ["Resolved src/caller.rs#run — Usage origin@2:32"]);
+    assert_eq!(dependents(&report, "origin"), ["Resolved src/caller.rs#run — Usage crate::geo::origin@2:32"]);
 }
 
 /// Every field-use form, in another file and in the declaring one: a read
@@ -573,4 +573,1957 @@ fn an_uppercase_module_alias_or_type_alias_qualifier_is_resolved_or_limited() {
     let report = run(repo.path());
     assert_eq!(dependents(&report, "parse"), ["Resolved src/caller.rs#run — Call Geo::parse@7:10"]);
     assert_eq!(dependents(&report, "Point::norm"), ["NameOnly src/caller.rs#run — Call Other::norm@7:27 (unsupported_form)"]);
+}
+
+#[test]
+fn review9_macro_paths_capture_contextual_terminals_at_the_written_sites() {
+    let repo = package(&[
+        ("src/lib.rs", "pub mod old; pub mod caller;"),
+        ("src/old.rs", r#"pub struct Value;
+macro_rules! pass { ($e:expr) => { $e }; }
+impl Value {
+    pub fn default() -> Self { Self }
+    pub fn union() -> Self { Self }
+    pub fn gen() -> Self { Self }
+    pub fn raw() -> Self { Self }
+    pub fn build() -> Self { Self }
+    pub fn same() -> (Self, Self) { (pass!(Self::default()), pass!(Self::build())) }
+}
+"#),
+        ("src/caller.rs", r#"use crate::old::Value;
+macro_rules! pass { ($e:expr) => { $e }; }
+pub fn plain() -> Value { Value::default() }
+pub fn named() -> Value { pass!(Value::default()) }
+pub fn nested() -> Vec<Value> { vec![Value::default()] }
+pub fn escaped() -> Value { pass!(Value::r#default()) }
+pub fn secondary() -> (Value, Value, Value) { (pass!(Value::union()), vec![Value::gen()].remove(0), pass!(Value::raw())) }
+pub fn relay() -> Vec<Value> { nested() }
+pub fn literal() -> &'static str { pass!("Value::default()") }
+"#),
+    ]);
+    for name in ["default", "union", "gen", "raw", "build"] {
+        let signature = format!("    pub fn {name}(");
+        repo.edit("src/old.rs", &signature, &format!("    /// Edited.\n{signature}"));
+    }
+    let report = tree_hugger::blast_radius(request(repo.path(), 2)).unwrap();
+    assert_eq!(dependents(&report, "Value::default"), [
+        "Established src/old.rs#Value::same — Usage Self::default@14:50",
+        "Resolved src/caller.rs#plain — Call Value::default@3:34",
+        "Resolved src/caller.rs#named — Usage Value::default@4:40",
+        "Resolved src/caller.rs#nested — Usage Value::default@5:45",
+        "Resolved src/caller.rs#escaped — Usage Value::r#default@6:42",
+        "Resolved @2 src/caller.rs#relay — Call nested@8:32",
+    ]);
+    assert_eq!(dependents(&report, "Value::union"), ["Resolved src/caller.rs#secondary — Usage Value::union@7:61"]);
+    assert_eq!(dependents(&report, "Value::gen"), ["Resolved src/caller.rs#secondary — Usage Value::gen@7:83"]);
+    assert_eq!(dependents(&report, "Value::raw"), ["Resolved src/caller.rs#secondary — Usage Value::raw@7:114"]);
+    assert_eq!(dependents(&report, "Value::build"), ["Established src/old.rs#Value::same — Usage Self::build@14:74"]);
+}
+
+#[test]
+fn review9_macro_paths_keep_contextual_segments_comments_and_lexical_scope() {
+    let repo = package(&[
+        ("src/lib.rs", "pub mod old; pub mod caller;"),
+        ("src/old.rs", r#"pub mod default { pub fn create() -> u8 { 1 } }
+pub mod union { pub fn create() -> u8 { 2 } }
+pub mod gen { pub fn create() -> u8 { 3 } }
+pub mod build { pub fn create() -> u8 { 4 } }
+"#),
+        ("src/caller.rs", r#"macro_rules! pass { ($e:expr) => { $e }; }
+fn create() -> u8 { 0 }
+pub fn defaults() -> u8 { pass!(crate::old::default::create()) }
+pub fn unions() -> u8 { pass!(crate::old::r#union::create()) + pass!(crate::old::union /* between */ ::create()) }
+pub fn gens() -> u8 { pass!(crate::old::gen::create()) }
+pub fn builds() -> u8 { pass!(crate::old::build /* between */ ::create()) }
+pub fn literal() -> &'static str { pass!("crate::old::default::create()") }
+"#),
+    ]);
+    for number in [1, 2, 3, 4] {
+        repo.edit("src/old.rs", &format!("-> u8 {{ {number} }}"), &format!("-> u8 {{ {number} + 1 }}"));
+    }
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "default::create"), [
+        "Resolved src/caller.rs#defaults — Usage crate::old::default::create@3:54",
+    ]);
+    assert_eq!(dependents(&report, "union::create"), [
+        "Resolved src/caller.rs#unions — Usage crate::old::r#union::create@4:52, Usage crate::old::union /* between */ ::create@4:104",
+    ]);
+    assert_eq!(dependents(&report, "gen::create"), [
+        "Resolved src/caller.rs#gens — Usage crate::old::gen::create@5:46",
+    ]);
+    assert_eq!(dependents(&report, "build::create"), [
+        "Resolved src/caller.rs#builds — Usage crate::old::build /* between */ ::create@6:65",
+    ]);
+}
+
+#[test]
+fn review9_macro_bare_contextual_uses_require_identifier_syntax() {
+    let repo = package(&[
+        ("src/lib.rs", "pub mod old; pub mod caller;"),
+        ("src/old.rs", "pub fn union() -> u8 { 1 }\npub const gen: u8 = 5;\n"),
+        ("src/caller.rs", r#"use crate::old::{union, gen};
+macro_rules! pass { ($e:expr) => { $e }; }
+macro_rules! ignore_tokens { ($($t:tt)*) => { () }; }
+pub fn call() -> u8 { pass!(union /* before arguments */ ()) }
+pub fn value() -> u8 { pass!(gen) + pass!(gen + 1) }
+pub fn item_tokens() { ignore_tokens!(union Placeholder { number: u8 }); }
+macro_rules! union { () => { 0 }; }
+pub fn nested_macro() -> u8 { pass!(union!()) }
+"#),
+    ]);
+    repo.edit("src/old.rs", "{ 1 }", "{ 2 }");
+    repo.edit("src/old.rs", "= 5;", "= 6;");
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "union"), ["Resolved src/caller.rs#call — Usage union@4:29"]);
+    assert_eq!(dependents(&report, "gen"), ["Resolved src/caller.rs#value — Usage gen@5:30, Usage gen@5:43"]);
+}
+
+#[test]
+fn review9_macro_paths_follow_pinned_missing_and_surviving_names_in_each_cache_mode() {
+    use tree_hugger::cache::{CacheLookup, SymbolCache};
+    use tree_hugger::change::CachePolicy;
+    use tree_hugger::{Capability, SourceFile, SymbolQuery};
+
+    let source = r#"use crate::old::Value;
+macro_rules! pass { ($e:expr) => { $e }; }
+pub fn plain() -> Value { Value::default() }
+pub fn named() -> Value { pass!(Value::default()) }
+pub fn escaped() -> Value { pass!(Value::r#default()) }
+pub fn named_relay() -> Value { named() }
+pub fn escaped_relay() -> Value { escaped() }
+"#;
+    let repo = package(&[
+        ("src/lib.rs", "pub mod old; pub mod caller;"),
+        ("src/old.rs", r#"pub struct Value;
+impl Value { pub fn default() -> Self { Self } }
+
+#[derive(Default)]
+pub struct Other;
+macro_rules! pass { ($e:expr) => { $e }; }
+impl Other {
+    pub fn default() -> Self { Self }
+    pub fn same() -> Self { pass!(Self::default()) }
+}
+pub fn survivor_relay() -> Other { Other::same() }
+"#),
+        ("src/caller.rs", source),
+    ]);
+    repo.edit("src/old.rs", "impl Value { pub fn default() -> Self { Self } }", "");
+    repo.edit("src/old.rs", "    pub fn default() -> Self { Self }\n", "");
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = SymbolCache::open(cache_dir.path().join("cache.db"));
+    for policy in [CachePolicy::Disabled, CachePolicy::Use(&cache), CachePolicy::Use(&cache)] {
+        let report = tree_hugger::blast_radius(tree_hugger::BlastRadiusRequest {
+            cache: policy,
+            ..request(repo.path(), 2)
+        }).unwrap();
+        assert_eq!(dependents(&report, "Value::default"), [
+            "Resolved dangling src/caller.rs#plain — Call Value::default@3:34",
+            "Resolved dangling src/caller.rs#named — Usage Value::default@4:40",
+            "Resolved dangling src/caller.rs#escaped — Usage Value::r#default@5:42",
+            "Resolved @2 src/caller.rs#named_relay — Call named@6:33",
+            "Resolved @2 src/caller.rs#escaped_relay — Call escaped@7:35",
+        ]);
+        assert_eq!(dependents(&report, "Other::default"), [
+            "NameOnly src/old.rs#Other::same — Usage Self::default@8:41 (outside_scope)",
+        ]);
+    }
+    let source = SourceFile::read(repo.path().join("src/caller.rs")).unwrap();
+    let query = SymbolQuery::new().capabilities([
+        Capability::Declarations, Capability::Containment, Capability::Reexports, Capability::Occurrences,
+    ]);
+    assert_eq!(cache.query(source, &query).unwrap().lookup, CacheLookup::Hit);
+}
+
+#[test]
+fn review10_macro_argument_bindings_limit_live_and_pinned_sites() {
+    use tree_hugger::cache::{CacheLookup, SymbolCache};
+    use tree_hugger::change::CachePolicy;
+    use tree_hugger::package::references::{EvidenceKind, ResolutionLimit};
+    use tree_hugger::{Capability, SourceFile, SymbolQuery};
+
+    let old = r#"pub fn default() -> bool { true }
+pub fn same(callback: Option<fn() -> bool>) -> bool { matches!(callback, Some(default) if default()) }
+pub fn same_relay(callback: Option<fn() -> bool>) -> bool { same(callback) }
+"#;
+    let caller = r#"use crate::old::*;
+use std::{matches as check_pattern};
+macro_rules! pass { ($e:expr) => { $e }; }
+macro_rules! default { () => { true }; }
+pub fn guarded(callback: Option<fn() -> bool>) -> bool { matches!(callback, Some(default) if default()) }
+pub fn guardless(callback: Option<fn() -> bool>) -> bool { matches!(callback, Some(default)) }
+pub fn binding() -> bool { pass!({ let r#default = || false; default() }) }
+pub fn closure() -> bool { pass!((|default: fn() -> bool| default())(|| false)) }
+pub fn anchored(callback: Option<fn() -> bool>) -> bool { matches!(callback, Some(default) if crate::old::default()) }
+pub fn sibling_relay(callback: Option<fn() -> bool>) -> bool { guarded(callback) }
+pub fn anchored_relay(callback: Option<fn() -> bool>) -> bool { anchored(callback) }
+pub fn clean() -> bool { pass!(default()) }
+pub fn outside() -> bool { let default = || false; pass!(default()) }
+pub fn ordinary(callback: Option<fn() -> bool>) -> bool { match callback { Some(default) => default(), None => false } }
+pub fn nested() -> bool { pass!(default!()) }
+pub fn scrutinee() -> bool { matches!(Some(default()), Some(default)) }
+pub fn alias(callback: Option<fn() -> bool>) -> bool { check_pattern!(Some(default()), Some(default)) || check_pattern!(callback, default) }
+"#;
+    let repo = package(&[
+        ("src/lib.rs", "pub mod old; pub mod caller;"),
+        ("src/old.rs", old),
+        ("src/caller.rs", caller),
+    ]);
+    repo.edit("src/old.rs", "{ true }", "{ false }");
+
+    for removed in [false, true] {
+        if removed {
+            repo.write("src/old.rs", old.lines().skip(1).collect::<Vec<_>>().join("\n"));
+        }
+        let cache_dir = tempfile::tempdir().unwrap();
+        let cache = SymbolCache::open(cache_dir.path().join("cache.db"));
+        for policy in [CachePolicy::Disabled, CachePolicy::Use(&cache), CachePolicy::Use(&cache)] {
+            let report = tree_hugger::blast_radius(tree_hugger::BlastRadiusRequest {
+                cache: policy,
+                ..request(repo.path(), 2)
+            }).unwrap();
+            let rows = &symbol(&report, "default").dependents.as_ref().unwrap().dependents;
+            let mut proven = Vec::new();
+            let mut limited = Vec::new();
+            for row in rows {
+                let owner = row.owner.as_ref().unwrap().name.as_str();
+                for site in &row.evidence {
+                    if row.tier == Tier::NameOnly {
+                        assert_eq!(row.distance, 1);
+                        assert!(!row.dangling);
+                        assert_eq!(site.limit, Some(ResolutionLimit::UnmodeledScopeRule), "{owner}: {site:?}");
+                        assert_eq!(site.kind, EvidenceKind::Usage, "{owner}");
+                        limited.push((owner, site.written.as_str()));
+                    } else {
+                        assert_eq!(row.tier, Tier::Resolved);
+                        assert_eq!(row.dangling, removed && row.distance == 1);
+                        assert_eq!(site.kind, if row.distance == 1 { EvidenceKind::Usage } else { EvidenceKind::Call });
+                        proven.push((owner, row.distance, site.written.as_str()));
+                    }
+                }
+            }
+            assert_eq!(proven, [
+                ("anchored", 1, "crate::old::default"),
+                ("clean", 1, "default"),
+                ("scrutinee", 1, "default"),
+                ("alias", 1, "default"),
+                ("anchored_relay", 2, "anchored"),
+            ]);
+            assert_eq!(limited, [
+                ("guarded", "default"), ("guarded", "default"), ("guardless", "default"),
+                ("binding", "r#default"), ("binding", "default"),
+                ("closure", "default"), ("closure", "default"), ("anchored", "default"),
+                ("scrutinee", "default"), ("alias", "default"), ("alias", "default"),
+                ("same", "default"), ("same", "default"),
+            ]);
+        }
+        let source = SourceFile::read(repo.path().join("src/caller.rs")).unwrap();
+        let query = SymbolQuery::new().capabilities([
+            Capability::Declarations, Capability::Containment, Capability::Reexports, Capability::Occurrences,
+        ]);
+        assert_eq!(cache.query(source, &query).unwrap().lookup, CacheLookup::Hit);
+    }
+}
+
+#[test]
+fn review10_macro_qualified_heads_follow_their_argument_scope() {
+    let old = r#"pub fn build() -> u8 { 1 }
+pub fn pick() -> u8 { 2 }
+pub struct Outer;
+impl Outer {
+    pub fn make() -> u8 { 3 }
+    pub fn read(&self) -> u8 { 4 }
+    pub fn nested(&self) -> u16 {
+        macro_rules! pass { ($e:expr) => { $e }; }
+        pass!({
+            struct Inner;
+            impl Inner {
+                fn make() -> u16 { 10 }
+                fn read(&self) -> u16 { 11 }
+                fn call(&self) -> u16 { Self::make() + self.read() }
+            }
+            Inner.call()
+        })
+    }
+}
+"#;
+    let caller = r#"use crate::old as api;
+use crate::old::build;
+macro_rules! pass { ($e:expr) => { $e }; }
+pub fn alt() -> u16 { 20 }
+pub fn pick() -> u16 { 21 }
+pub fn from_module() -> u16 { pass!({ mod api { pub fn build() -> u16 { 22 } } api::build() }) }
+pub fn from_import() -> u16 { pass!({ use crate::caller::alternate as api; api::build() }) }
+mod alternate { pub fn build() -> u16 { super::alt() } }
+pub fn anchored() -> u8 { pass!({ mod api { pub fn build() -> u16 { 23 } } crate::old::build() }) }
+pub fn self_control() -> u8 { pass!({ let _unused = false; self::build() }) }
+pub fn relative_roots() -> u16 {
+    pass!({
+        mod nested {
+            fn build() -> u16 { 24 }
+            pub fn call() -> u16 { self::build() + super::pick() + crate::old::pick() as u16 }
+        }
+        nested::call()
+    })
+}
+pub fn from_extern() -> u16 { pass!({ extern crate self as api; api::build() }) }
+pub fn pattern(callback: Option<fn() -> bool>) -> bool { matches!(callback, Some(build) if build()) }
+pub fn value_namespace() -> u8 { pass!({ let api = 0; api::build() }) }
+pub fn contains_template() -> u16 { pass!({ macro_rules! later { () => { crate::old::build() }; } 9 }) }
+"#;
+    let repo = package(&[
+        ("src/lib.rs", "pub mod old; pub mod caller; pub use old::pick; pub fn build() -> u16 { 100 }"),
+        ("src/old.rs", old),
+        ("src/caller.rs", caller),
+    ]);
+    for value in 1..=4 {
+        repo.edit("src/old.rs", &format!("{{ {value} }}"), &format!("{{ {value} + 1 }}"));
+    }
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "build"), [
+        "Resolved src/caller.rs#anchored — Usage crate::old::build@9:88",
+        "Resolved src/caller.rs#self_control — Usage self::build@10:66",
+        "Resolved src/caller.rs#value_namespace — Usage api::build@22:60",
+        "NameOnly src/caller.rs#from_module — Usage build@6:56 (unmodeled_scope_rule), Usage api::build@6:85 (unmodeled_scope_rule)",
+        "NameOnly src/caller.rs#from_import — Usage api::build@7:81 (unmodeled_scope_rule)",
+        "NameOnly src/caller.rs#anchored — Usage build@9:52 (unmodeled_scope_rule)",
+        "NameOnly src/caller.rs#relative_roots — Usage build@14:16 (unmodeled_scope_rule), Usage self::build@15:42 (unmodeled_scope_rule)",
+        "NameOnly src/caller.rs#from_extern — Usage api::build@20:70 (unmodeled_scope_rule)",
+        "NameOnly src/caller.rs#pattern — Usage build@21:82 (unmodeled_scope_rule), Usage build@21:92 (unmodeled_scope_rule)",
+        "NameOnly src/caller.rs#contains_template — Usage crate::old::build@23:86 (unmodeled_scope_rule)",
+    ]);
+    assert_eq!(dependents(&report, "pick"), [
+        "Resolved src/caller.rs#relative_roots — Usage crate::old::pick@15:80",
+        "NameOnly src/caller.rs#relative_roots — Usage super::pick@15:59 (unmodeled_scope_rule)",
+    ]);
+    assert_eq!(dependents(&report, "Outer::make"), [
+        "NameOnly src/old.rs#Outer::nested — Usage make@12:20 (unmodeled_scope_rule), Usage Self::make@14:47 (unmodeled_scope_rule)",
+    ]);
+    assert_eq!(dependents(&report, "Outer::read"), [
+        "NameOnly src/old.rs#Outer::nested — Usage read@13:20 (unmodeled_scope_rule), Usage read@14:61 (unmodeled_scope_rule)",
+    ]);
+}
+
+#[test]
+fn review10_macro_pinned_removal_keeps_compiling_macro_locals_limited() {
+    let called = r#"pub fn check(callback: Option<fn() -> bool>) -> bool {
+    matches!(callback, Some(default) if default())
+}
+pub fn relay(callback: Option<fn() -> bool>) -> bool { check(callback) }
+"#;
+    let old = format!("pub fn default() -> bool {{ true }}\n{called}");
+    let caller = format!("use crate::old::*;\n{called}");
+    let repo = package(&[
+        ("src/lib.rs", "pub mod old; pub mod caller;"),
+        ("src/old.rs", &old),
+        ("src/caller.rs", &caller),
+    ]);
+    repo.write("src/old.rs", called);
+    let report = tree_hugger::blast_radius(request(repo.path(), 2)).unwrap();
+    assert_eq!(dependents(&report, "default"), [
+        "NameOnly src/caller.rs#check — Usage default@3:29 (unmodeled_scope_rule), Usage default@3:41 (unmodeled_scope_rule)",
+        "NameOnly src/old.rs#check — Usage default@2:29 (unmodeled_scope_rule), Usage default@2:41 (unmodeled_scope_rule)",
+    ]);
+}
+
+#[test]
+fn review10_edition_legacy_paths_and_imports_bind_at_the_crate_root() {
+    use tree_hugger::package::references::EvidenceKind::{Call, Usage};
+
+    let root = "#[path = \"old.rs\"] pub mod api; pub mod user; pub mod glob; pub mod forward;\n";
+    let caller = r#"mod api { pub fn pick() -> u16 { 16 } }
+use api::pick;
+macro_rules! pass { ($e:expr) => { $e }; }
+pub fn imported() -> u8 { pick() }
+pub fn absolute() -> u8 { ::api::pick() }
+pub fn in_macro() -> u8 { pass!(::api::pick()) }
+pub fn preceded() -> bool { pass!(true && ::api::pick() > 0) }
+pub fn relative() -> u16 { api::pick() }
+pub fn explicit() -> u8 { crate::api::pick() }
+pub fn relay() -> u8 { imported() }
+pub fn block_named() -> u8 { use api::pick as local; local() }
+pub fn block_glob() -> u8 { use api::*; pick() }
+"#;
+    let glob = "mod api { pub fn pick() -> u16 { 16 } }\nuse api::*;\npub fn module_glob() -> u8 { pick() }\n";
+    let forward = r#"mod api { pub fn pick() -> u16 { 16 } }
+pub use api::pick as exported;
+pub fn forwarded() -> u8 { exported() }
+"#;
+    for edition in ["", "edition = \"2018\"\n"] {
+        let manifest = format!("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n{edition}");
+        let local = |src: &str| src.replace("-> u8", "-> u16");
+        let (user, glob, forward) = if edition.is_empty() {
+            (caller.to_owned(), glob.to_owned(), forward.to_owned())
+        } else {
+            let user = local(caller).lines().filter(|line| {
+                !["absolute", "in_macro", "preceded", "explicit"].iter().any(|name| line.starts_with(&format!("pub fn {name}")))
+            }).collect::<Vec<_>>().join("\n")
+                + "\npub fn explicit() -> u8 { crate::api::pick() }\n";
+            (user, local(glob), local(forward))
+        };
+        let repo = Repo::committed(&[
+            ("Cargo.toml", &manifest), ("src/lib.rs", root), ("src/old.rs", "pub fn pick() -> u8 { 8 }\n"),
+            ("src/user.rs", &user), ("src/glob.rs", &glob), ("src/forward.rs", &forward),
+        ]);
+        for removed in [false, true] {
+            repo.write("src/old.rs", if removed { "" } else { "pub fn pick() -> u8 { 9 }\n" });
+            let report = tree_hugger::blast_radius(request(repo.path(), 2)).unwrap();
+            let rows = &symbol(&report, "pick").dependents.as_ref().unwrap().dependents;
+            let got: Vec<_> = rows.iter().map(|row| {
+                let site = &row.evidence[0];
+                assert_eq!(row.evidence.len(), 1);
+                assert_eq!(row.tier, Tier::Resolved, "{site:?}");
+                (row.owner.as_ref().unwrap().name.as_str(), row.distance, row.dangling, site.kind, site.written.as_str())
+            }).collect();
+            let expected = if edition.is_empty() {
+                vec![
+                    ("forwarded", 1, removed, Call, "exported"), ("module_glob", 1, removed, Call, "pick"),
+                    ("imported", 1, removed, Call, "pick"), ("absolute", 1, removed, Call, "::api::pick"),
+                    ("in_macro", 1, removed, Usage, "::api::pick"), ("preceded", 1, removed, Usage, "::api::pick"),
+                    ("explicit", 1, removed, Call, "crate::api::pick"), ("block_named", 1, removed, Call, "local"),
+                    ("block_glob", 1, removed, Call, "pick"), ("relay", 2, false, Call, "imported"),
+                ]
+            } else {
+                vec![("explicit", 1, removed, Call, "crate::api::pick")]
+            };
+            assert_eq!(got, expected, "{edition:?} removed={removed}");
+        }
+    }
+}
+
+#[test]
+fn review10_edition_legacy_root_glob_braced_alias_and_visibility() {
+    let repo = Repo::committed(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2015\"\n"),
+        ("src/lib.rs", r#"pub fn pick() -> u8 { 8 }
+mod glob {
+    use *;
+    pub fn opened() -> u8 { pick() }
+}
+mod braced {
+    use ::{self as root};
+    pub fn via_alias() -> u8 { root::pick() }
+}
+mod owner {
+    pub(in owner) fn restricted() -> u8 { 8 }
+    mod inner { pub fn allowed() -> u8 { crate::owner::restricted() } }
+}
+mod outside { pub fn rejected() -> u8 { crate::owner::restricted() } }
+"#),
+    ]);
+    repo.edit("src/lib.rs", "pick() -> u8 { 8 }", "pick() -> u8 { 9 }");
+    repo.edit("src/lib.rs", "restricted() -> u8 { 8 }", "restricted() -> u8 { 9 }");
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "pick"), [
+        "Established src/lib.rs#glob::opened — Call pick@4:29",
+        "Established src/lib.rs#braced::via_alias — Call root::pick@8:38",
+    ]);
+    assert_eq!(dependents(&report, "owner::restricted"), [
+        "Established src/lib.rs#owner::inner::allowed — Call crate::owner::restricted@12:56",
+    ]);
+}
+
+#[test]
+fn review10_edition_targets_use_their_own_editions_and_legacy_auto_defaults() {
+    let manifest = r#"[package]
+name = "demo"
+version = "0.1.0"
+edition = "2015"
+
+[lib]
+edition = "2018"
+
+[[bin]]
+name = "legacy"
+path = "src/bin/legacy.rs"
+
+[[bin]]
+name = "modern"
+path = "src/bin/modern.rs"
+edition = "2021"
+"#;
+    let lib = r#"pub mod api { pub fn pick() -> u16 { 16 } }
+pub mod user {
+    mod api { pub fn pick() -> u8 { 8 } }
+    use api::pick;
+    pub fn library_local() -> u8 { pick() }
+}
+"#;
+    let legacy = r#"extern crate demo as library;
+use library::api::pick;
+pub fn opted_in() -> u16 { pick() }
+"#;
+    let modern = r#"use demo::api::pick;
+pub fn modern_import() -> u16 { pick() }
+"#;
+    let auto = "pub fn auto() -> u16 { demo::api::pick() }\n";
+    let repo = Repo::committed(&[
+        ("Cargo.toml", manifest), ("src/lib.rs", lib), ("src/bin/legacy.rs", legacy),
+        ("src/bin/modern.rs", modern), ("src/bin/auto.rs", auto),
+    ]);
+    repo.edit("src/lib.rs", "16 }", "17 }");
+    for automatic in [false, true] {
+        if automatic {
+            repo.edit("Cargo.toml", "edition = \"2015\"", "edition = \"2015\"\nautobins = true");
+        }
+        let rows = dependents(&run(repo.path()), "api::pick");
+        let expected = [
+            if automatic { "Resolved src/bin/auto.rs#auto — Call demo::api::pick@1:35" }
+            else { "NameOnly src/bin/auto.rs#auto — Call demo::api::pick@1:35 (module_not_in_tree)" },
+            "Resolved src/bin/legacy.rs#opted_in — Call pick@3:28",
+            "Resolved src/bin/modern.rs#modern_import — Call pick@2:33",
+        ];
+        assert_eq!(rows.len(), expected.len(), "{rows:?}");
+        for row in expected {
+            assert!(rows.iter().any(|found| found == row), "{row}: {rows:?}");
+        }
+    }
+}
+
+#[test]
+fn review10_edition_distinct_targets_can_mount_the_same_source() {
+    let manifest = r#"[package]
+name = "demo"
+version = "0.1.0"
+edition = "2015"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "mixed"
+path = "src/lib.rs"
+edition = "2018"
+"#;
+    let repo = Repo::committed(&[
+        ("Cargo.toml", manifest),
+        ("src/lib.rs", "#[path = \"old.rs\"] pub mod api; pub mod user; fn main() {}"),
+        ("src/old.rs", "pub fn pick() -> u8 { 8 }\n"),
+        ("src/user.rs", r#"mod api { pub fn pick() -> u16 { 16 } }
+use api::pick;
+pub fn disputed() { let _ = pick(); }
+pub fn unambiguous() { let _ = crate::api::pick(); }
+"#),
+    ]);
+    repo.edit("src/old.rs", "8 }", "9 }");
+    let rows = dependents(&run(repo.path()), "pick");
+    assert_eq!(rows, [
+        "Resolved src/user.rs#unambiguous — Call crate::api::pick@4:44",
+        "NameOnly src/user.rs#disputed — Call pick@3:29 (ambiguous_module_route)",
+    ]);
+}
+
+#[test]
+fn review10_edition_ordinary_trait_and_value_paths_use_their_prelude() {
+    let old = r#"pub trait TryFrom {}
+pub trait TryInto {}
+pub trait FromIterator {}
+pub trait Future {}
+pub trait IntoFuture {}
+pub fn size_of() -> usize { 8 }
+"#;
+    let user = r#"use crate::old::*;
+pub fn try_from<T: TryFrom>() {}
+pub fn try_into<T: TryInto>() {}
+pub fn from_iter<T: FromIterator>() {}
+pub fn future<T: Future>() {}
+pub fn into_future<T: IntoFuture>() {}
+pub fn size() -> usize { size_of() }
+use ::std::convert::TryFrom as Standard;
+pub fn imported<T: Standard<u8>>() {}
+pub fn written<T: ::std::convert::TryFrom<u8>>() {}
+"#;
+    for edition in ["2015", "2018", "2021", "2024"] {
+        let manifest = format!("[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n");
+        let repo = Repo::committed(&[
+            ("Cargo.toml", &manifest), ("src/lib.rs", "pub mod old; pub mod user;\n"),
+            ("src/old.rs", old), ("src/user.rs", user),
+        ]);
+        repo.write("src/old.rs", "");
+        let report = run(repo.path());
+        for (name, owner, since) in [
+            ("TryFrom", "try_from", "2021"), ("TryInto", "try_into", "2021"),
+            ("FromIterator", "from_iter", "2021"), ("Future", "future", "2024"),
+            ("IntoFuture", "into_future", "2024"), ("size_of", "size", "2015"),
+        ] {
+            let rows = &symbol(&report, name).dependents.as_ref().unwrap().dependents;
+            let site = &rows[0].evidence[0];
+            assert_eq!(rows.len(), 1, "{edition} {name}: {rows:?}");
+            assert_eq!(rows[0].owner.as_ref().unwrap().name, owner);
+            assert_eq!(site.written, name);
+            assert_eq!(rows[0].dangling, edition < since, "{edition} {name}: {rows:?}");
+            assert_eq!(rows[0].tier, if edition < since { Tier::Resolved } else { Tier::NameOnly });
+        }
+    }
+}
+
+const TARGET_PICK: &str = "pub fn pick() -> u8 { 8 }\npub fn retained() {}\n";
+const TARGET_FLAT: &str = "pub fn flat() -> u8 { demo::pick() }\nfn main() { flat(); }\n";
+const TARGET_NEST: &str = "pub fn nest() -> u8 { demo::pick() }\nfn main() { nest(); }\n";
+const TARGET_REAL: &str = "pub fn real() -> u8 { demo::pick() }\nfn main() { real(); }\n";
+
+fn cargo_target_caller(file: &str, owner: &str, tier: &str, limit: &str, legacy: bool) -> String {
+    let line = if legacy { 2 } else { 1 };
+    format!("{tier} {file}#{owner} — Call demo::pick@{line}:29{limit}")
+}
+
+fn cargo_target_relay(file: &str, caller: &str, legacy: bool) -> String {
+    let line = if legacy { 3 } else { 2 };
+    format!("Resolved @2 {file}#main — Call {caller}@{line}:13")
+}
+
+fn assert_cargo_target_rows(repo: &Repo, mut expected: Vec<String>) {
+    let report = tree_hugger::blast_radius(request(repo.path(), 2)).unwrap();
+    let mut rows = dependents(&report, "pick");
+    rows.sort();
+    expected.sort();
+    assert_eq!(rows, expected);
+}
+
+fn cargo_target_kind_shapes(kind: &str, flag: &str, dir: &str) {
+    let flat = format!("{dir}/probe.rs");
+    let nested = format!("{dir}/probe/main.rs");
+    let explicit = "tools/app.rs";
+    for (old, setting) in [(false, ""), (true, ""), (true, "true"), (false, "false")] {
+        for (conventional, owner, source) in [(&flat, "flat", TARGET_FLAT), (&nested, "nest", TARGET_NEST)] {
+            let edition = if old { "2015" } else { "2021" };
+            let flag = if setting.is_empty() { String::new() } else { format!("{flag} = {setting}\n") };
+            let manifest = format!("[package]\nname = \"demo\"\nedition = \"{edition}\"\n{flag}\n[[{kind}]]\nname = \"probe\"\npath = \"tools/app.rs\"\n");
+            let prefix = if old { "extern crate demo;\n" } else { "" };
+            let repo = Repo::committed(&[
+                ("Cargo.toml", &manifest),
+                ("src/lib.rs", TARGET_PICK),
+                (conventional, &format!("{prefix}{source}")),
+                (explicit, &format!("{prefix}{TARGET_REAL}")),
+            ]);
+            repo.edit("src/lib.rs", "{ 8 }", "{ 9 }");
+            assert_cargo_target_rows(&repo, vec![
+                cargo_target_caller(conventional, owner, "NameOnly", " (module_not_in_tree)", old),
+                cargo_target_caller(explicit, "real", "Resolved", "", old),
+                cargo_target_relay(explicit, "real", old),
+            ]);
+        }
+    }
+
+    let repo = package(&[("src/lib.rs", TARGET_PICK), (&flat, TARGET_FLAT), (&nested, TARGET_NEST)]);
+    repo.edit("src/lib.rs", "{ 8 }", "{ 9 }");
+    let ambiguous = vec![
+        cargo_target_caller(&flat, "flat", "NameOnly", " (ambiguous_module_route)", false),
+        cargo_target_caller(&nested, "nest", "NameOnly", " (ambiguous_module_route)", false),
+    ];
+    assert_cargo_target_rows(&repo, ambiguous.clone());
+    repo.write("Cargo.toml", format!("{CARGO}\n[[{kind}]]\nname = \"probe\"\n"));
+    assert_cargo_target_rows(&repo, ambiguous);
+    repo.write("Cargo.toml", format!("{CARGO}\n[[{kind}]]\nname = \"probe\"\n\n[[{kind}]]\nname = \"other\"\npath = \"{flat}\"\n"));
+    assert_cargo_target_rows(&repo, vec![
+        cargo_target_caller(&flat, "flat", "Resolved", "", false), cargo_target_relay(&flat, "flat", false),
+        cargo_target_caller(&nested, "nest", "NameOnly", " (ambiguous_module_route)", false),
+    ]);
+    repo.remove(&nested);
+    assert_cargo_target_rows(&repo, vec![
+        cargo_target_caller(&flat, "flat", "Resolved", "", false), cargo_target_relay(&flat, "flat", false),
+    ]);
+
+    let repo = package(&[("src/lib.rs", TARGET_PICK), (&flat, TARGET_FLAT), (explicit, TARGET_REAL)]);
+    repo.edit("src/lib.rs", "{ 8 }", "{ 9 }");
+    repo.write("Cargo.toml", format!("{CARGO}\n[[{kind}]]\nname = \"other\"\npath = \"tools/app.rs\"\n"));
+    assert_cargo_target_rows(&repo, vec![
+        cargo_target_caller(&flat, "flat", "Resolved", "", false), cargo_target_relay(&flat, "flat", false),
+        cargo_target_caller(explicit, "real", "Resolved", "", false), cargo_target_relay(explicit, "real", false),
+    ]);
+    repo.write(&flat, format!("extern crate demo;\n{TARGET_FLAT}"));
+    repo.write("Cargo.toml", format!("{CARGO}\n[[{kind}]]\nname = \"other\"\npath = \"./{flat}\"\nedition = \"2015\"\n"));
+    assert_cargo_target_rows(&repo, vec![
+        cargo_target_caller(&flat, "flat", "Resolved", "", true), cargo_target_relay(&flat, "flat", true),
+        cargo_target_caller(explicit, "real", "NameOnly", " (module_not_in_tree)", false),
+    ]);
+    // A second mount at the package edition would disagree on this rooted path.
+    let module = format!("{dir}/source/entry.rs");
+    repo.write(&module, "pub fn chosen() -> u8 { 8 }");
+    repo.write(&flat, "#[path = \"source/entry.rs\"] mod api;\npub fn flat() -> u8 { ::api::chosen() }\nfn main() {}");
+    assert_eq!(dependents(&run(repo.path()), "chosen"), [
+        format!("Resolved {flat}#flat — Call ::api::chosen@2:30"),
+    ]);
+}
+
+#[test]
+fn cargo_target_binaries() {
+    cargo_target_kind_shapes("bin", "autobins", "src/bin");
+}
+
+#[test]
+fn cargo_target_examples() {
+    cargo_target_kind_shapes("example", "autoexamples", "examples");
+}
+
+#[test]
+fn cargo_target_integration_tests() {
+    cargo_target_kind_shapes("test", "autotests", "tests");
+}
+
+#[test]
+fn cargo_target_benchmarks() {
+    cargo_target_kind_shapes("bench", "autobenches", "benches");
+}
+
+#[test]
+fn cargo_target_legacy_empty_array_disables_discovery_for_each_kind() {
+    let manifest = "[package]\nname = \"demo\"\nedition = \"2015\"\n";
+    let caller = format!("extern crate demo;\n{TARGET_FLAT}");
+    let conventional = ["src/bin/probe.rs", "examples/probe.rs", "tests/probe.rs", "benches/probe.rs"];
+    let mut files = vec![("Cargo.toml", manifest), ("src/lib.rs", TARGET_PICK)];
+    files.extend(conventional.into_iter().map(|path| (path, caller.as_str())));
+    let repo = Repo::committed(&files);
+    repo.edit("src/lib.rs", "{ 8 }", "{ 9 }");
+    let included = |path| [
+        cargo_target_caller(path, "flat", "Resolved", "", true),
+        cargo_target_relay(path, "flat", true),
+    ];
+    assert_cargo_target_rows(&repo, conventional.into_iter().flat_map(included).collect());
+    for (kind, excluded) in ["bin", "example", "test", "bench"].into_iter().zip(conventional) {
+        repo.write("Cargo.toml", format!("{kind} = []\n{manifest}"));
+        let mut expected = conventional.into_iter().filter(|path| *path != excluded).flat_map(included).collect::<Vec<_>>();
+        expected.push(cargo_target_caller(excluded, "flat", "NameOnly", " (module_not_in_tree)", true));
+        assert_cargo_target_rows(&repo, expected);
+    }
+}
+
+#[test]
+fn cargo_target_hidden_flat_and_directory_entries_are_never_inferred() {
+    let mut files = vec![("src/lib.rs", TARGET_PICK)];
+    let paths = [
+        "src/bin/.flat.rs", "src/bin/.nest/main.rs", "examples/.flat.rs", "examples/.nest/main.rs",
+        "tests/.flat.rs", "tests/.nest/main.rs", "benches/.flat.rs", "benches/.nest/main.rs",
+    ];
+    files.extend(paths.into_iter().map(|path| (path, TARGET_FLAT)));
+    let repo = package(&files);
+    repo.edit("src/lib.rs", "{ 8 }", "{ 9 }");
+    assert_cargo_target_rows(&repo, paths.into_iter().map(|path| {
+        cargo_target_caller(path, "flat", "NameOnly", " (module_not_in_tree)", false)
+    }).collect());
+}
+
+#[test]
+fn cargo_target_package_name_claims_main_and_an_unavailable_explicit_root_still_claims_its_name() {
+    let repo = package(&[
+        ("src/lib.rs", TARGET_PICK), ("src/main.rs", TARGET_FLAT), ("src/bin/demo.rs", TARGET_NEST),
+        ("tools/app.rs", TARGET_REAL), ("tools/fixtures/app.rs", TARGET_REAL),
+    ]);
+    repo.edit("src/lib.rs", "{ 8 }", "{ 9 }");
+    let main = "src/main.rs";
+    let bin = "src/bin/demo.rs";
+    let both = |limit| vec![
+        cargo_target_caller(main, "flat", "NameOnly", limit, false),
+        cargo_target_caller(bin, "nest", "NameOnly", limit, false),
+    ];
+    let explicit = "tools/app.rs";
+    let unselected_explicit = cargo_target_caller(explicit, "real", "NameOnly", " (module_not_in_tree)", false);
+    let mut ambiguous = both(" (ambiguous_module_route)");
+    ambiguous.push(unselected_explicit.clone());
+    assert_cargo_target_rows(&repo, ambiguous.clone());
+    repo.write("Cargo.toml", format!("{CARGO}\n[[bin]]\nname = \"demo\"\n"));
+    assert_cargo_target_rows(&repo, ambiguous);
+    for path in [explicit, "tools/fixtures/app.rs"] {
+        repo.write("Cargo.toml", format!("{CARGO}\n[[bin]]\nname = \"demo\"\npath = \"{path}\"\n"));
+        let mut expected = both(" (module_not_in_tree)");
+        if path == explicit {
+            expected.extend([cargo_target_caller(path, "real", "Resolved", "", false), cargo_target_relay(path, "real", false)]);
+        } else {
+            expected.push(unselected_explicit.clone());
+        }
+        assert_cargo_target_rows(&repo, expected);
+    }
+}
+
+#[test]
+fn cargo_target_claims_stay_within_the_target_kind() {
+    let bin = "src/bin/probe.rs";
+    let example = "tools/example.rs";
+    let repo = package(&[("src/lib.rs", TARGET_PICK), (bin, TARGET_FLAT), (example, TARGET_REAL)]);
+    repo.write("Cargo.toml", format!("{CARGO}\n[[example]]\nname = \"probe\"\npath = \"tools/example.rs\"\n"));
+    repo.edit("src/lib.rs", "{ 8 }", "{ 9 }");
+    assert_cargo_target_rows(&repo, vec![
+        cargo_target_caller(bin, "flat", "Resolved", "", false), cargo_target_relay(bin, "flat", false),
+        cargo_target_caller(example, "real", "Resolved", "", false), cargo_target_relay(example, "real", false),
+    ]);
+}
+
+#[test]
+fn cargo_target_library_uses_only_its_selected_path() {
+    let root = "tools/library.rs";
+    let bin = "src/bin/probe.rs";
+    let repo = package(&[("src/lib.rs", TARGET_PICK), (root, "pub fn pick() -> u8 { 16 }"), (bin, TARGET_FLAT)]);
+    repo.write("Cargo.toml", format!("{CARGO}\n[lib]\npath = \"tools/library.rs\"\n"));
+    repo.edit(root, "{ 16 }", "{ 17 }");
+    assert_cargo_target_rows(&repo, vec![
+        cargo_target_caller(bin, "flat", "Resolved", "", false), cargo_target_relay(bin, "flat", false),
+    ]);
+    repo.write("Cargo.toml", CARGO.replace("edition = \"2021\"", "edition = \"2021\"\nautolib = false"));
+    repo.write(root, "pub fn pick() -> u8 { 16 }");
+    repo.edit("src/lib.rs", "{ 8 }", "{ 9 }");
+    assert_cargo_target_rows(&repo, vec![cargo_target_caller(bin, "flat", "NameOnly", " (module_not_in_tree)", false)]);
+}
+
+#[test]
+fn cargo_target_suppressed_root_can_be_an_authored_module() {
+    let repo = Repo::committed(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n\n[[bin]]\nname = \"probe\"\npath = \"tools/app.rs\"\n"),
+        ("tools/app.rs", "#[path = \"../src/bin/probe.rs\"] mod authored;\npub fn pick() -> u8 { 8 }\nfn main() {}"),
+        ("src/bin/probe.rs", "pub fn run() -> u8 { crate::pick() }"),
+    ]);
+    repo.edit("tools/app.rs", "{ 8 }", "{ 9 }");
+    assert_eq!(dependents(&run(repo.path()), "pick"), [
+        "Resolved src/bin/probe.rs#run — Call crate::pick@1:29",
+    ]);
+}
+
+#[test]
+fn cargo_target_dangling_calls_require_current_and_pinned_placement() {
+    let bin = "src/bin/probe.rs";
+    let explicit = "tools/app.rs";
+    let override_manifest = format!("{CARGO}\n[[bin]]\nname = \"probe\"\npath = \"tools/app.rs\"\n");
+    for (base_override, current_override) in [(true, true), (false, true), (true, false), (false, false)] {
+        let repo = Repo::committed(&[
+            ("Cargo.toml", if base_override { &override_manifest } else { CARGO }),
+            ("src/lib.rs", TARGET_PICK), (bin, TARGET_FLAT), (explicit, TARGET_REAL),
+        ]);
+        repo.write("Cargo.toml", if current_override { &override_manifest } else { CARGO });
+        repo.write("src/lib.rs", "pub fn retained() {}\n");
+        let mut expected = Vec::new();
+        for (path, owner, on_both) in [
+            (bin, "flat", !base_override && !current_override),
+            (explicit, "real", base_override && current_override),
+        ] {
+            let (tier, limit) = if on_both { ("Resolved dangling", "") } else { ("NameOnly", " (module_not_in_tree)") };
+            expected.push(cargo_target_caller(path, owner, tier, limit, false));
+            if on_both {
+                expected.push(cargo_target_relay(path, owner, false));
+            }
+        }
+        assert_cargo_target_rows(&repo, expected);
+    }
+}
+
+#[test]
+fn cargo_target_duplicate_authored_names_are_checked_after_path_inference() {
+    let explicit = "tools/app.rs";
+    for (kind, dir) in [("bin", "src/bin"), ("example", "examples"), ("test", "tests"), ("bench", "benches")] {
+        let flat = format!("{dir}/probe.rs");
+        let nest = format!("{dir}/probe/main.rs");
+        let repo = package(&[("src/lib.rs", TARGET_PICK), (explicit, TARGET_REAL)]);
+        repo.edit("src/lib.rs", "{ 8 }", "{ 9 }");
+        let declared = format!("{CARGO}\n[[{kind}]]\nname = \"probe\"\npath = \"{explicit}\"\n\n[[{kind}]]\nname = \"probe\"\n");
+        let ambiguous = " (ambiguous_module_route)";
+        let explicit_limited = cargo_target_caller(explicit, "real", "NameOnly", ambiguous, false);
+        let explicit_resolved = || vec![
+            cargo_target_caller(explicit, "real", "Resolved", "", false), cargo_target_relay(explicit, "real", false),
+        ];
+        let uninferable = || if kind == "bin" { vec![explicit_limited.clone()] } else { explicit_resolved() };
+        repo.write("Cargo.toml", &declared);
+        assert_cargo_target_rows(&repo, uninferable());
+        repo.write(&flat, TARGET_FLAT);
+        let flat_limited = cargo_target_caller(&flat, "flat", "NameOnly", ambiguous, false);
+        assert_cargo_target_rows(&repo, vec![explicit_limited.clone(), flat_limited.clone()]);
+        repo.write(&nest, TARGET_NEST);
+        let nest_limited = cargo_target_caller(&nest, "nest", "NameOnly", ambiguous, false);
+        let mut expected = uninferable();
+        expected.extend([flat_limited.clone(), nest_limited]);
+        assert_cargo_target_rows(&repo, expected);
+
+        repo.remove(&nest);
+        repo.write("Cargo.toml", format!("{declared}path = \"{flat}\"\n"));
+        assert_cargo_target_rows(&repo, vec![explicit_limited, flat_limited]);
+    }
+}
+
+#[test]
+fn cargo_target_legacy_path_fallbacks_remain_selected() {
+    let extern_use = format!("extern crate demo;\n{TARGET_FLAT}");
+    let old = CARGO.replace("2021", "2015");
+    let legacy = format!("{old}\nautobins = false\n\n[lib]\nname = \"demo\"\n\n[[bin]]\nname = \"probe\"\n\n[[bench]]\nname = \"bench\"\n");
+    let bench_call = format!("extern crate demo;\n{TARGET_NEST}");
+    let repo = Repo::committed(&[
+        ("Cargo.toml", &legacy), ("src/demo.rs", TARGET_PICK), ("src/main.rs", &extern_use), ("src/bench.rs", &bench_call),
+    ]);
+    repo.edit("src/demo.rs", "{ 8 }", "{ 9 }");
+    assert_cargo_target_rows(&repo, vec![
+        cargo_target_caller("src/main.rs", "flat", "Resolved", "", true), cargo_target_relay("src/main.rs", "flat", true),
+        cargo_target_caller("src/bench.rs", "nest", "Resolved", "", true), cargo_target_relay("src/bench.rs", "nest", true),
+    ]);
+
+    let repo = Repo::committed(&[
+        ("Cargo.toml", &format!("{old}\n[[bin]]\nname = \"app\"\n")),
+        ("src/app.rs", "pub mod old;\npub fn run() { old::pick(); }\nfn main() {}"),
+        ("src/old.rs", "pub fn pick() { let _ = 8; }"),
+    ]);
+    repo.edit("src/old.rs", "8", "9");
+    assert_eq!(dependents(&run(repo.path()), "pick"), ["Resolved src/app.rs#run — Call old::pick@2:21"]);
+}
+
+#[test]
+fn cargo_target_competing_unreadable_source_still_counts_for_inference() {
+    let flat = "src/bin/probe.rs";
+    let nested = "src/bin/probe/main.rs";
+    let repo = package(&[
+        ("src/lib.rs", "pub fn library() {}"), (flat, "pub fn pick() { let _ = 8; }\npub fn run() { crate::pick(); }\nfn main() {}"),
+        (nested, "fn main() {}"),
+    ]);
+    repo.edit(flat, "8", "9");
+    assert_eq!(dependents(&run(repo.path()), "pick"), [
+        "NameOnly src/bin/probe.rs#run — Call crate::pick@2:23 (ambiguous_module_route)",
+    ]);
+    repo.unreadable(nested);
+    let report = run(repo.path());
+    assert_eq!(inaccessible(&report), [nested]);
+    assert_eq!(dependents(&report, "pick"), [
+        "NameOnly src/bin/probe.rs#run — Call crate::pick@2:23 (ambiguous_module_route)",
+    ]);
+    repo.remove(nested);
+    assert_eq!(dependents(&run(repo.path()), "pick"), ["Established src/bin/probe.rs#run — Call crate::pick@2:23"]);
+}
+
+#[test]
+fn cargo_target_suppressed_impl_and_macro_facts_cannot_limit_other_crates() {
+    let manifest = format!("{CARGO}\n[[bin]]\nname = \"probe\"\npath = \"tools/app.rs\"\n");
+    let repo = Repo::committed(&[
+        ("Cargo.toml", &manifest),
+        ("src/lib.rs", "pub mod user;\npub struct Value;\nimpl Value { pub fn pick(&self) {} }\npub fn gone() {}\n"),
+        ("src/user.rs", "pub fn run(v: crate::Value) { v.pick(); }\npub fn old_macro() { gone!(); }"),
+        ("tools/app.rs", "fn main() {}"),
+        ("src/bin/probe.rs", "impl core::ops::Deref for Unknown { type Target = Unknown; fn deref(&self) -> &Self { self } }\nmacro_rules! gone { () => {} }\nfn main() {}"),
+    ]);
+    repo.write("src/lib.rs", "pub mod user;\npub struct Value;\n");
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "Value::pick"), ["Resolved dangling src/user.rs#run — Call v.pick@1:33"]);
+    assert!(dependents(&report, "gone").is_empty());
+    repo.write("Cargo.toml", CARGO);
+    let report = run(repo.path());
+    assert_eq!(dependents(&report, "Value::pick"), ["NameOnly src/user.rs#run — Call v.pick@1:33 (unsupported_form)"]);
+    assert_eq!(dependents(&report, "gone"), ["NameOnly src/user.rs#old_macro — Usage gone@2:22 (unsupported_form)"]);
+}
+
+fn cargo_build_repo(setting: &str) -> Repo {
+    Repo::committed(&[
+        ("Cargo.toml", &format!("{CARGO}{setting}")),
+        ("src/lib.rs", "pub fn library() {}"),
+        ("build.rs", "mod old;\nfn main() { old::old_pick(); }"),
+        ("old.rs", "pub fn old_pick() { let _ = 8; }\npub fn retained() {}\n"),
+        ("tools/build.rs", "mod new;\nfn main() { new::new_pick(); }"),
+        ("tools/new.rs", "pub fn new_pick() { let _ = 8; }\npub fn retained() {}\n"),
+    ])
+}
+
+#[test]
+fn cargo_build_selection_controls_live_and_pinned_module_placement() {
+    for (base, current) in [
+        ("", ""), ("build = true\n", "build = true\n"), ("build = false\n", "build = false\n"),
+        ("build = \"./tools/build.rs\"\n", "build = \"./tools/build.rs\"\n"),
+        ("", "build = false\n"), ("build = false\n", ""), ("", "build = \"tools/build.rs\"\n"),
+        ("build = \"tools/build.rs\"\n", ""),
+    ] {
+        let repo = cargo_build_repo(base);
+        repo.write("Cargo.toml", format!("{CARGO}{current}"));
+        for removed in [false, true] {
+            for file in ["old.rs", "tools/new.rs"] {
+                let source = if removed {
+                    "pub fn retained() {}\n".into()
+                } else {
+                    repo.read(file).replace("8", "9")
+                };
+                repo.write(file, source);
+            }
+            let report = run(repo.path());
+            for (kind, file) in [("old", "build.rs"), ("new", "tools/build.rs")] {
+                let selected = |setting| match setting {
+                    "" | "build = true\n" => kind == "old",
+                    "build = false\n" => false,
+                    _ => kind == "new",
+                };
+                let (tier, limit) = if selected(current) && (!removed || selected(base)) {
+                    (if removed { "Resolved dangling" } else { "Resolved" }, "")
+                } else {
+                    ("NameOnly", " (module_not_in_tree)")
+                };
+                let pick = format!("{kind}_pick");
+                assert_eq!(dependents(&report, &pick), [
+                    format!("{tier} {file}#main — Call {kind}::{pick}@2:18{limit}"),
+                ], "base={base:?} current={current:?} removed={removed}");
+            }
+        }
+    }
+}
+
+#[test]
+fn cargo_build_invalid_or_unsupported_pinned_selection_cannot_prove_dangling() {
+    for setting in ["build = 1\n", "build = {}\n", "build = \"\"\n", "build = []\n", "build = [\"tools/build.rs\"]\n"] {
+        let repo = cargo_build_repo(setting);
+        repo.write("Cargo.toml", CARGO);
+        repo.write("old.rs", "pub fn retained() {}\n");
+        let report = run(repo.path());
+        assert_eq!(dependents(&report, "old_pick"), [
+            "NameOnly build.rs#main — Call old::old_pick@2:18 (unsupported_config)",
+        ]);
+        let [limit] = &report.coverage.config_limits[..] else { panic!("{report:?}") };
+        assert_eq!(portable_relative(&limit.path, &report.root), "Cargo.toml");
+        assert_eq!(limit.pointer, "/package/build");
+        assert_eq!(limit.location.unwrap().line, 5);
+    }
+}
+
+#[test]
+fn cargo_target_unmodeled_authored_routes_preserve_replacement_uncertainty() {
+    let manifest = format!("{CARGO}\n[features]\nalt = []\n\n[[bin]]\nname = \"probe\"\npath = \"tools/app.rs\"\n");
+    let conditional = "#[cfg_attr(feature = \"alt\", path = \"bin/probe.rs\")] mod variants;\n";
+    let root = "pub mod user;\npub struct Value;\n";
+    let repo = Repo::committed(&[
+        ("Cargo.toml", &manifest),
+        ("src/lib.rs", &format!("{conditional}{root}impl Value {{ pub fn pick(&self) {{}} }}\n")),
+        ("src/user.rs", "pub fn run(v: crate::Value) { v.pick(); }"),
+        ("src/variants.rs", ""),
+        ("tools/app.rs", "fn main() {}"),
+        ("src/bin/probe.rs", r#"pub struct Replacement;
+impl Replacement { pub fn pick(&self) {} }
+impl core::ops::Deref for crate::Value {
+    type Target = Replacement;
+    fn deref(&self) -> &Replacement { &Replacement }
+}
+"#),
+    ]);
+    for route in [conditional, "include!(\"bin/probe.rs\");\n"] {
+        repo.write("src/lib.rs", format!("{route}{root}"));
+        let report = run(repo.path());
+        assert_eq!(removed_dependents(&report, "pick"), [
+            "NameOnly src/user.rs#run — Call v.pick@1:33 (multiple_member_candidates)",
+        ]);
+    }
+    repo.write("src/lib.rs", format!("mod variants;\n{root}"));
+    let report = run(repo.path());
+    assert_eq!(removed_dependents(&report, "pick"), ["Resolved dangling src/user.rs#run — Call v.pick@1:33"]);
+}
+
+#[test]
+fn cargo_target_ignored_competitors_count_without_becoming_sources_in_either_snapshot() {
+    let flat = "src/bin/probe.rs";
+    let nested = "src/bin/probe/main.rs";
+    let ignored = format!("{nested}\n");
+    let expected_limited = || cargo_target_caller(flat, "flat", "NameOnly", " (ambiguous_module_route)", false);
+    let expected_relay = || cargo_target_relay(flat, "flat", false);
+
+    let repo = package(&[(".gitignore", &ignored), ("src/lib.rs", TARGET_PICK), (flat, TARGET_FLAT)]);
+    repo.edit("src/lib.rs", "{ 8 }", "{ 9 }");
+    assert_cargo_target_rows(&repo, vec![cargo_target_caller(flat, "flat", "Resolved", "", false), expected_relay()]);
+    repo.write(nested, TARGET_NEST);
+    assert_cargo_target_rows(&repo, vec![expected_limited()]);
+    repo.write("src/lib.rs", "pub fn retained() {}\n");
+    assert_cargo_target_rows(&repo, vec![expected_limited()]);
+    repo.remove(nested);
+    assert_cargo_target_rows(&repo, vec![cargo_target_caller(flat, "flat", "Resolved dangling", "", false), expected_relay()]);
+
+    let repo = package(&[("src/lib.rs", TARGET_PICK), (flat, TARGET_FLAT), (nested, TARGET_NEST)]);
+    repo.write(".gitignore", &ignored);
+    repo.recommit();
+    repo.remove(nested);
+    repo.write("src/lib.rs", "pub fn retained() {}\n");
+    assert_cargo_target_rows(&repo, vec![expected_limited()]);
+}
+
+const SHARED_MODULE_ORDERS: [&str; 2] = [
+    "pub mod right;\npub mod left;\n",
+    "pub mod left;\npub mod right;\n",
+];
+const LEFT_MOUNT: &str = "#[path = \"shared.rs\"] pub mod child;\npub fn pick() -> u8 { 8 }\n";
+const RIGHT_MOUNT: &str = "#[path = \"shared.rs\"] pub mod child;\npub fn pick() -> u8 { 9 }\n";
+
+fn two_parent_module(root: &str, shared: &str, extra: &[(&str, &str)]) -> Repo {
+    let mut files = vec![
+        ("src/lib.rs", root),
+        ("src/left.rs", LEFT_MOUNT),
+        ("src/right.rs", RIGHT_MOUNT),
+        ("src/shared.rs", shared),
+    ];
+    files.extend_from_slice(extra);
+    package(&files)
+}
+
+fn shared_module_depth(repo: &Repo) -> tree_hugger::BlastRadiusReport {
+    tree_hugger::blast_radius(request(repo.path(), 2)).unwrap()
+}
+
+#[test]
+fn shared_module_relative_calls_are_limited_for_only_the_competing_targets() {
+    let repo = two_parent_module(
+        SHARED_MODULE_ORDERS[0],
+        "pub fn run() -> u8 { super::pick() }\npub fn relay() -> u8 { run() }\n",
+        &[("src/unrelated.rs", "pub fn pick() -> u8 { 7 }\n")],
+    );
+    for root in SHARED_MODULE_ORDERS {
+        repo.write("src/lib.rs", format!("{root}pub mod unrelated;\n"));
+        for (file, old) in [("left", "8"), ("right", "9"), ("unrelated", "7")] {
+            let file_path = format!("src/{file}.rs");
+            repo.edit(&file_path, &format!("{{ {old} }}"), "{ 10 }");
+            let rows = dependents(&shared_module_depth(&repo), "pick");
+            if file == "unrelated" {
+                assert!(rows.is_empty(), "{root} {rows:?}");
+            } else {
+                assert_eq!(rows, [
+                    "NameOnly src/shared.rs#run — Call super::pick@1:29 (ambiguous_module_route)",
+                ], "{root} {file}");
+            }
+            repo.edit(&file_path, "{ 10 }", &format!("{{ {old} }}"));
+        }
+    }
+}
+
+#[test]
+fn shared_module_named_imports_and_globs_are_limited() {
+    let repo = two_parent_module(SHARED_MODULE_ORDERS[0], "", &[]);
+    repo.edit("src/left.rs", "{ 8 }", "{ 10 }");
+    for root in SHARED_MODULE_ORDERS {
+        repo.write("src/lib.rs", root);
+        for import in ["use super::pick;", "use super::*;"] {
+            repo.write("src/shared.rs", format!("{import}\npub fn run() -> u8 {{ pick() }}\npub fn relay() -> u8 {{ run() }}\n"));
+            assert_eq!(dependents(&shared_module_depth(&repo), "pick"), [
+                "NameOnly src/shared.rs#run — Call pick@2:22 (ambiguous_module_route)",
+            ], "{root} {import}");
+        }
+    }
+}
+
+#[test]
+fn shared_module_reexport_alias_continues_to_require_proof() {
+    let repo = two_parent_module(
+        SHARED_MODULE_ORDERS[0],
+        "pub fn run() -> u8 { super::alias() }\npub fn relay() -> u8 { run() }\n",
+        &[],
+    );
+    repo.write("src/left.rs", format!("{}pub use pick as alias;\n", LEFT_MOUNT.replace("{ 8 }", "{ 10 }")));
+    repo.write("src/right.rs", format!("{RIGHT_MOUNT}pub use pick as alias;\n"));
+    for root in SHARED_MODULE_ORDERS {
+        repo.write("src/lib.rs", root);
+        assert!(dependents(&shared_module_depth(&repo), "pick").is_empty(), "{root}");
+    }
+    repo.write("src/lib.rs", "pub mod left;\n");
+    let rows = dependents(&shared_module_depth(&repo), "pick");
+    assert!(rows.iter().any(|row| row == "Resolved src/shared.rs#run — Call super::alias@1:29"), "{rows:?}");
+    assert!(rows.iter().any(|row| row == "Resolved @2 src/shared.rs#relay — Call run@2:24"), "{rows:?}");
+}
+
+#[test]
+fn shared_module_macro_argument_keeps_its_written_usage() {
+    let repo = two_parent_module(
+        SHARED_MODULE_ORDERS[0],
+        "macro_rules! pass { ($value:expr) => { $value }; }\npub fn run() -> u8 { pass!(super::pick()) }\npub fn relay() -> u8 { run() }\n",
+        &[],
+    );
+    repo.edit("src/left.rs", "{ 8 }", "{ 10 }");
+    for root in SHARED_MODULE_ORDERS {
+        repo.write("src/lib.rs", root);
+        assert_eq!(dependents(&shared_module_depth(&repo), "pick"), [
+            "NameOnly src/shared.rs#run — Usage super::pick@2:35 (ambiguous_module_route)",
+        ], "{root}");
+    }
+}
+
+#[test]
+fn shared_module_anchored_paths_and_one_mount_resolve() {
+    let repo = two_parent_module(
+        SHARED_MODULE_ORDERS[0],
+        "pub fn run() -> u8 { crate::left::pick() }\npub fn relay() -> u8 { run() }\n",
+        &[],
+    );
+    repo.edit("src/left.rs", "{ 8 }", "{ 10 }");
+    for root in SHARED_MODULE_ORDERS {
+        repo.write("src/lib.rs", root);
+        assert_eq!(dependents(&shared_module_depth(&repo), "pick"), [
+            "Resolved src/shared.rs#run — Call crate::left::pick@1:35",
+            "Resolved @2 src/shared.rs#relay — Call run@2:24",
+        ], "{root}");
+    }
+    repo.write("src/lib.rs", "pub mod left;\n");
+    repo.edit("src/shared.rs", "crate::left::pick", "super::pick");
+    assert_eq!(dependents(&shared_module_depth(&repo), "pick"), [
+        "Resolved src/shared.rs#run — Call super::pick@1:29",
+        "Resolved @2 src/shared.rs#relay — Call run@2:24",
+    ]);
+}
+
+#[test]
+fn shared_module_cross_crate_relative_calls_stay_limited() {
+    let manifest = "[package]\nname = \"demo\"\nedition = \"2021\"\nbuild = \"src/build.rs\"\n";
+    let declaration = "#[path = \"shared.rs\"] pub mod child;\n";
+    let left = format!("{declaration}pub fn pick() -> u8 {{ 8 }}\n");
+    let right = format!("{declaration}pub fn pick() -> u8 {{ 9 }}\nfn main() {{}}\n");
+    let repo = Repo::committed(&[
+        ("Cargo.toml", manifest),
+        ("src/lib.rs", &left),
+        ("src/build.rs", &right),
+        ("src/shared.rs", "pub fn run() -> u8 { super::pick() }\npub fn relay() -> u8 { run() }\n"),
+    ]);
+    repo.edit("src/lib.rs", "{ 8 }", "{ 10 }");
+    assert_eq!(dependents(&shared_module_depth(&repo), "pick"), [
+        "NameOnly src/shared.rs#run — Call super::pick@1:29 (ambiguous_module_route)",
+    ]);
+}
+
+#[test]
+fn shared_module_both_explicit_paths_resolve_to_the_authored_declaration() {
+    let repo = two_parent_module(
+        SHARED_MODULE_ORDERS[0],
+        "pub fn run() -> u8 { super::pick() }\n",
+        &[("src/entry.rs", "pub fn a() -> u8 { crate::left::child::run() }\npub fn b() -> u8 { crate::right::child::run() }\n")],
+    );
+    repo.edit("src/shared.rs", "super::pick()", "super::pick() + 1");
+    for root in SHARED_MODULE_ORDERS {
+        repo.write("src/lib.rs", format!("{root}pub mod entry;\n"));
+        assert_eq!(dependents(&shared_module_depth(&repo), "run"), [
+            "Resolved src/entry.rs#a — Call crate::left::child::run@1:40",
+            "Resolved src/entry.rs#b — Call crate::right::child::run@2:41",
+        ], "{root}");
+    }
+}
+
+#[test]
+fn shared_module_pinned_ambiguity_never_proves_a_dangling_call() {
+    for root in SHARED_MODULE_ORDERS {
+        let repo = two_parent_module(root, "pub fn run() -> u8 { super::pick() }\npub fn relay() -> u8 { run() }\n", &[]);
+        repo.write("src/lib.rs", root.replace("pub mod left;", "#[cfg(any())] pub mod left;"));
+        repo.write("src/left.rs", "#[path = \"shared.rs\"] pub mod child;\n");
+        assert_eq!(removed_dependents(&shared_module_depth(&repo), "pick"), [
+            "NameOnly src/shared.rs#run — Call super::pick@1:29 (ambiguous_module_route)",
+        ], "{root}");
+    }
+}
+
+#[test]
+fn shared_module_impl_members_are_indexed_for_both_parent_types() {
+    let mount = "#[path = \"shared.rs\"] pub mod child;\npub struct Value;\n";
+    let entry = "pub fn left(v: &crate::left::Value) -> u8 { v.app_member() }\n\
+                 pub fn right(v: &crate::right::Value) -> u8 { v.app_member() }\n\
+                 pub fn left_qualified(v: &crate::left::Value) -> u8 { crate::left::Value::app_member(v) }\n\
+                 pub fn right_qualified(v: &crate::right::Value) -> u8 { crate::right::Value::app_member(v) }\n";
+    let root = format!("{}pub mod entry;\n", SHARED_MODULE_ORDERS[0]);
+    let repo = package(&[
+        ("src/lib.rs", &root),
+        ("src/left.rs", mount),
+        ("src/right.rs", mount),
+        ("src/shared.rs", "impl super::Value { pub fn app_member(&self) -> u8 { 8 } }\n"),
+        ("src/entry.rs", entry),
+    ]);
+    repo.edit("src/shared.rs", "{ 8 }", "{ 10 }");
+    for root in SHARED_MODULE_ORDERS {
+        repo.write("src/lib.rs", format!("{root}pub mod entry;\n"));
+        assert_eq!(dependents(&shared_module_depth(&repo), "app_member"), [
+            "Resolved src/entry.rs#left — Call v.app_member@1:47",
+            "Resolved src/entry.rs#right — Call v.app_member@2:49",
+            "Resolved src/entry.rs#left_qualified — Call crate::left::Value::app_member@3:75",
+            "Resolved src/entry.rs#right_qualified — Call crate::right::Value::app_member@4:78",
+        ], "{root}");
+    }
+}
+
+#[test]
+fn shared_module_typed_uses_and_impl_roles_are_limited_without_losing_local_proof() {
+    let left = r#"#[path = "shared.rs"] pub mod child;
+pub struct Value { pub pick_field: u8 }
+impl Value { pub fn pick_method(&self) -> u8 { self.pick_field as u8 } }
+pub trait Shape {}
+"#;
+    let right = left.replace("self.pick_field as u8", "self.pick_field");
+    let shared = "pub fn field(input: &super::Value) -> u16 { input.pick_field as u16 }\n\
+                  pub fn method(input: &super::Value) -> u8 { input.pick_method() }\n\
+                  pub fn relay(input: &super::Value) -> u16 { field(input) + method(input) as u16 }\n\
+                  pub struct Child;\nimpl super::Shape for Child {}\n";
+    let repo = package(&[
+        ("src/lib.rs", SHARED_MODULE_ORDERS[0]),
+        ("src/left.rs", left),
+        ("src/right.rs", &right),
+        ("src/shared.rs", shared),
+    ]);
+    repo.edit("src/left.rs", "pick_field: u8", "pick_field: u16");
+    repo.edit("src/left.rs", "self.pick_field as u8", "self.pick_field as u8 + 1");
+    repo.edit("src/left.rs", "trait Shape {}", "trait Shape: Sized {}");
+    for root in SHARED_MODULE_ORDERS {
+        repo.write("src/lib.rs", root);
+        let report = shared_module_depth(&repo);
+        assert_eq!(dependents(&report, "pick_field"), [
+            "Established src/left.rs#Value::pick_method — Usage self.pick_field@3:53",
+            "NameOnly src/shared.rs#field — Usage input.pick_field@1:51 (ambiguous_module_route)",
+        ], "{root}");
+        assert_eq!(dependents(&report, "pick_method"), [
+            "NameOnly src/shared.rs#method — Call input.pick_method@2:51 (ambiguous_module_route)",
+        ], "{root}");
+        assert_eq!(dependents(&report, "Shape"), [
+            "NameOnly src/shared.rs#Child — Implements super::Shape@5:13 (ambiguous_module_route)",
+        ], "{root}");
+        let field = symbol(&report, "pick_field").dependents.as_ref().unwrap();
+        assert!(field.dependents.iter().all(|row|
+            row.evidence[0].field_access == Some(tree_hugger::FieldAccess::Read)
+        ));
+    }
+}
+
+#[test]
+fn shared_module_surviving_deref_rules_out_dangling_members() {
+    let mount = r#"#[path = "shared.rs"] pub mod child;
+pub struct Value;
+"#;
+    let right = format!("{}impl Value {{ pub fn pick_method(&self) -> u8 {{ 8 }} }}\n",
+        mount.replace("Value;", "Value { pub pick_field: u8 }"));
+    let shared = r#"impl core::ops::Deref for super::Value {
+    type Target = crate::Target;
+    fn deref(&self) -> &Self::Target { &crate::Target { pick_field: 5 } }
+}
+"#;
+    let entry = "pub fn run(v: &crate::right::Value) -> u8 { v.pick_method() }\n\
+                 pub fn relay(v: &crate::right::Value) -> u8 { run(v) }\n\
+                 pub fn read(v: &crate::right::Value) -> u8 { v.pick_field }\n";
+    for root in SHARED_MODULE_ORDERS {
+        let root = format!("{root}pub mod entry;\npub struct Target {{ pub pick_field: u8 }}\nimpl Target {{ pub fn pick_method(&self) -> u8 {{ 3 }} }}\n");
+        let repo = package(&[
+            ("src/lib.rs", &root),
+            ("src/left.rs", mount),
+            ("src/right.rs", &right),
+            ("src/shared.rs", shared),
+            ("src/entry.rs", entry),
+        ]);
+        repo.write("src/right.rs", mount);
+        let report = shared_module_depth(&repo);
+        assert_eq!(removed_dependents(&report, "pick_method"), [
+            "NameOnly src/entry.rs#run — Call v.pick_method@1:47 (unsupported_form)",
+        ], "{root}");
+        assert_eq!(removed_dependents(&report, "pick_field"), [
+            "NameOnly src/entry.rs#read — Usage v.pick_field@3:48 (unsupported_form)",
+        ], "{root}");
+    }
+}
+
+#[test]
+fn shared_module_external_cycles_limit_the_repeated_branch() {
+    let repo = package(&[
+        ("src/lib.rs", "pub mod host;\npub mod entry;\npub fn pick() -> u8 { 8 }\n"),
+        ("src/host.rs", "#[path = \"shared.rs\"] pub mod child;\n"),
+        ("src/shared.rs", "#[path = \"host.rs\"] pub mod again;\npub fn run() -> u8 { crate::pick() }\n"),
+        ("src/entry.rs", "pub fn direct() -> u8 { crate::pick() }\npub fn cycle() -> u8 { crate::host::child::again::child::run() }\n"),
+    ]);
+    repo.edit("src/lib.rs", "{ 8 }", "{ 10 }");
+    repo.edit("src/shared.rs", "crate::pick()", "crate::pick() + 1");
+    let report = shared_module_depth(&repo);
+    assert_eq!(dependents(&report, "pick"), [
+        "Resolved src/entry.rs#direct — Call crate::pick@1:32",
+        "NameOnly src/shared.rs#run — Call crate::pick@2:29 (ambiguous_module_route)",
+    ]);
+    assert_eq!(dependents(&report, "run"), [
+        "NameOnly src/entry.rs#cycle — Call crate::host::child::again::child::run@2:58 (ambiguous_module_route)",
+    ]);
+}
+
+#[test]
+fn shared_module_cycle_keeps_unmodeled_trait_defaults_in_play() {
+    let cycle = "#[path = \"host.rs\"] pub mod again;\n";
+    let shared = format!(
+        "{cycle}pub struct Value;\nimpl Value {{ pub fn pick(&self) -> u8 {{ 8 }} }}\n"
+    );
+    let repo = package(&[
+        ("src/lib.rs", "pub mod host;\npub mod entry;\npub struct Value;\npub trait Shape { fn pick(&self) -> u8 { 4 } }\n"),
+        ("src/host.rs", "#[path = \"shared.rs\"] pub mod shared;\nimpl crate::Shape for super::Value {}\n"),
+        ("src/shared.rs", &shared),
+        ("src/entry.rs", "use crate::{host::shared::Value, Shape};\n\
+            pub fn dot(v: &Value) -> u8 { v.pick() }\n\
+            pub fn qualified(v: &Value) -> u8 { Value::pick(v) }\n\
+            pub fn relay(v: &Value) -> u8 { dot(v) + qualified(v) }\n"),
+        ("src/main.rs", "use demo::{host::shared::Value, Shape};\n\
+            pub fn cross(v: &Value) -> u8 { v.pick() }\n\
+            fn main() {}\n"),
+    ]);
+    repo.edit("src/shared.rs", "impl Value { pub fn pick(&self) -> u8 { 8 } }\n", "");
+
+    assert_eq!(removed_dependents(&shared_module_depth(&repo), "pick"), [
+        "NameOnly src/entry.rs#dot — Call v.pick@2:33 (ambiguous_module_route)",
+        "NameOnly src/entry.rs#qualified — Call Value::pick@3:44 (ambiguous_module_route)",
+        "NameOnly src/main.rs#cross — Call v.pick@2:35 (ambiguous_module_route)",
+    ]);
+
+    repo.edit("src/shared.rs", cycle, "");
+    assert_eq!(removed_dependents(&shared_module_depth(&repo), "pick"), [
+        "Resolved dangling src/entry.rs#dot — Call v.pick@2:33",
+        "Resolved dangling src/entry.rs#qualified — Call Value::pick@3:44",
+        "Resolved dangling src/main.rs#cross — Call v.pick@2:35",
+        "Resolved @2 src/entry.rs#relay — Call dot@4:33, Call qualified@4:42",
+    ]);
+}
+
+#[test]
+fn shared_module_cycle_keeps_authored_deref_as_a_field_alternative() {
+    let cycle = "#[path = \"host.rs\"] pub mod again;\n";
+    let shared = format!("{cycle}pub struct Value {{ pub pick_field: u8 }}\n");
+    let repo = package(&[
+        ("src/lib.rs", "pub mod host;\npub mod entry;\npub struct Value;\npub struct Target { pub pick_field: u8 }\n\
+            pub static TARGET: Target = Target { pick_field: 0 };\n"),
+        ("src/host.rs", "#[path = \"shared.rs\"] pub mod shared;\n\
+            impl core::ops::Deref for super::Value {\n\
+                type Target = crate::Target;\n\
+                fn deref(&self) -> &Self::Target { &crate::TARGET }\n\
+            }\n"),
+        ("src/shared.rs", &shared),
+        ("src/entry.rs", "use crate::host::shared::Value;\n\
+            pub fn read(v: &Value) -> u8 { v.pick_field }\n"),
+    ]);
+    repo.edit("src/shared.rs", "pub pick_field: u8", "");
+
+    assert_eq!(removed_dependents(&shared_module_depth(&repo), "pick_field"), [
+        "NameOnly src/entry.rs#read — Usage v.pick_field@2:34 (unsupported_form)",
+    ]);
+
+    repo.edit("src/shared.rs", cycle, "");
+    assert_eq!(removed_dependents(&shared_module_depth(&repo), "pick_field"), [
+        "Resolved dangling src/entry.rs#read — Usage v.pick_field@2:34",
+    ]);
+}
+
+#[test]
+fn shared_module_cut_paths_keep_unmodeled_trait_defaults_in_play() {
+    let repo = package(&[
+        ("src/lib.rs", "pub mod branch;\npub mod entry;\npub struct Value;\n\
+            pub trait Shape { fn pick(&self) -> u8 { 4 } }\n\
+            impl Value { pub fn pick(&self) -> u8 { 8 } }\n"),
+        ("src/branch.rs", "impl crate::Shape for crate::Value {}\n"),
+        ("src/branch/mod.rs", "pub struct Other;\n"),
+        ("src/entry.rs", "use crate::{Shape, Value};\n\
+            pub fn dot(v: &Value) -> u8 { v.pick() }\n\
+            pub fn qualified(v: &Value) -> u8 { Value::pick(v) }\n"),
+    ]);
+    repo.edit("src/lib.rs", "impl Value { pub fn pick(&self) -> u8 { 8 } }\n", "");
+    assert_eq!(removed_dependents(&shared_module_depth(&repo), "pick"), [
+        "NameOnly src/entry.rs#dot — Call v.pick@2:33 (ambiguous_module_route)",
+        "NameOnly src/entry.rs#qualified — Call Value::pick@3:44 (ambiguous_module_route)",
+    ]);
+
+    repo.remove("src/branch.rs");
+    assert_eq!(removed_dependents(&shared_module_depth(&repo), "pick"), [
+        "Resolved dangling src/entry.rs#dot — Call v.pick@2:33",
+        "Resolved dangling src/entry.rs#qualified — Call Value::pick@3:44",
+    ]);
+}
+
+#[test]
+fn shared_module_nested_routes_and_distinct_type_identities_are_preserved() {
+    let shared = "pub mod nested;\npub mod inline { pub fn scoped() -> u8 { super::super::pick() } pub struct Value; }\n";
+    let repo = two_parent_module(
+        SHARED_MODULE_ORDERS[0],
+        shared,
+        &[
+            ("src/nested.rs", "pub fn external() -> u8 { super::super::pick() }\n"),
+            ("src/entry.rs", "use crate::left::child::*;\nuse crate::right::child::*;\npub fn mixed() { let _ = inline::Value; }\n"),
+        ],
+    );
+    repo.edit("src/left.rs", "{ 8 }", "{ 10 }");
+    repo.edit("src/shared.rs", "pub struct Value;", "pub struct Value { pub new: u8 }");
+    for root in SHARED_MODULE_ORDERS {
+        repo.write("src/lib.rs", format!("{root}pub mod entry;\n"));
+        let report = shared_module_depth(&repo);
+        assert_eq!(dependents(&report, "pick"), [
+            "NameOnly src/nested.rs#external — Call super::super::pick@1:41 (ambiguous_module_route)",
+            "NameOnly src/shared.rs#inline::scoped — Call super::super::pick@2:56 (ambiguous_module_route)",
+        ], "{root}");
+        assert_eq!(dependents(&report, "Value"), [
+            "NameOnly src/entry.rs#mixed — Usage inline::Value@3:34 (ambiguous_binding)",
+        ], "{root}");
+    }
+}
+
+#[test]
+fn shared_module_mixed_definite_bindings_exclude_unrelated_targets() {
+    let repo = two_parent_module(
+        SHARED_MODULE_ORDERS[0],
+        "pub fn run() -> u8 { super::pick() }\npub fn relay() -> u8 { run() }\n",
+        &[("src/unrelated.rs", "pub fn pick() -> u8 { 7 }\n")],
+    );
+    repo.write("src/left.rs", "#[path = \"shared.rs\"] pub mod child;\n");
+    for root in SHARED_MODULE_ORDERS {
+        repo.write("src/lib.rs", format!("{}pub mod unrelated;\n", root.replace("pub mod left;", "#[cfg(any())] pub mod left;")));
+        repo.edit("src/unrelated.rs", "{ 7 }", "{ 10 }");
+        let report = shared_module_depth(&repo);
+        let unrelated = report.entries.iter().find_map(|entry| match entry {
+            BlastEntry::Symbol(symbol) if symbol.change.kind == ChangeKind::Modified && symbol.change.name == "pick" => Some(symbol),
+            _ => None,
+        }).expect("the unrelated pick changed");
+        assert!(unrelated.dependents.as_ref().unwrap().dependents.is_empty(), "{root}");
+        assert_eq!(removed_dependents(&report, "pick"), [
+            "NameOnly src/shared.rs#run — Call super::pick@1:29 (ambiguous_module_route)",
+        ], "{root}");
+        repo.edit("src/unrelated.rs", "{ 10 }", "{ 7 }");
+    }
+}
+
+#[test]
+fn shared_module_agreement_checks_every_forwarding_route() {
+    let head = "pub mod right;\npub mod left;\npub fn pick() -> u8 { 8 }\n";
+    let mount = "#[path = \"shared.rs\"] pub mod child;\npub use crate::pick;\n";
+    let repo = package(&[
+        ("src/lib.rs", head),
+        ("src/left.rs", mount),
+        ("src/right.rs", mount),
+        ("src/shared.rs", "pub fn run() -> u8 { super::pick() }\n"),
+    ]);
+    repo.edit("src/lib.rs", "{ 8 }", "{ 10 }");
+    let expected = ["Resolved src/shared.rs#run — Call super::pick@1:29"];
+    for root in SHARED_MODULE_ORDERS {
+        repo.write("src/lib.rs", format!("{root}pub fn pick() -> u8 {{ 10 }}\n"));
+        let report = run(repo.path());
+        assert_eq!(dependents(&report, "pick"), expected);
+        assert_eq!(route(&report, "pick", "src/shared.rs", "run"), ["Reexport src/left.rs:2"]);
+    }
+    repo.write("src/unrelated.rs", "pub fn broken(\n");
+    let report = run(repo.path());
+    assert_eq!(limited_files(&report), ["src/unrelated.rs"]);
+    assert_eq!(dependents(&report, "pick"), expected);
+
+    repo.write("src/right.rs", format!("{mount}pub fn broken(\n"));
+    let report = run(repo.path());
+    assert_eq!(limited_files(&report), ["src/right.rs", "src/unrelated.rs"]);
+    assert_eq!(dependents(&report, "pick"), [
+        "NameOnly src/shared.rs#run — Call super::pick@1:29 (incomplete_sources)",
+    ]);
+}
+
+#[test]
+fn shared_module_enum_variant_globs_do_not_collapse_distinct_mounts() {
+    let repo = two_parent_module(
+        SHARED_MODULE_ORDERS[0],
+        "pub enum Value { Pick = 8 }\n",
+        &[("src/entry.rs", "use crate::left::child::Value::*;\nuse crate::right::child::Value::*;\n\
+            pub fn left() -> impl Sized { crate::left::child::Value::Pick }\n\
+            pub fn right() -> impl Sized { crate::right::child::Value::Pick }\n\
+            pub fn mixed() -> impl Sized { Pick }\n")],
+    );
+    repo.edit("src/shared.rs", "= 8", "= 10");
+    for root in SHARED_MODULE_ORDERS {
+        repo.write("src/lib.rs", format!("{root}pub mod entry;\n"));
+        assert_eq!(dependents(&run(repo.path()), "Pick"), [
+            "Resolved src/entry.rs#left — Usage crate::left::child::Value::Pick@3:58",
+            "Resolved src/entry.rs#right — Usage crate::right::child::Value::Pick@4:60",
+            "NameOnly src/entry.rs#mixed — Usage Pick@5:32 (ambiguous_binding)",
+        ], "{root}");
+    }
+}
+
+#[test]
+fn shared_module_expansion_budget_cannot_select_a_partial_graph() {
+    let mut files = vec![("src/lib.rs".to_owned(), "pub mod level0;\npub fn pick() -> u8 { 8 }\n".to_owned())];
+    for i in 0..13 {
+        let next = i + 1;
+        files.push((format!("src/level{i}.rs"), format!("#[path = \"level{next}.rs\"] pub mod left;\n#[path = \"level{next}.rs\"] pub mod right;\n")));
+    }
+    files.push(("src/level13.rs".to_owned(), "pub fn run() -> u8 { crate::pick() }\n".to_owned()));
+    let sources: Vec<_> = files.iter().map(|(file, body)| (file.as_str(), body.as_str())).collect();
+    let repo = package(&sources);
+    repo.edit("src/lib.rs", "{ 8 }", "{ 10 }");
+    assert_eq!(dependents(&shared_module_depth(&repo), "pick"), [
+        "NameOnly src/level13.rs#run — Call crate::pick@1:29 (ambiguous_module_route)",
+    ]);
+}
+
+#[test]
+fn shared_module_historical_outside_binding_excludes_unrelated_removals() {
+    let left = "#[path = \"shared.rs\"] pub mod child;\npub fn pick() -> u32 { 8 }\n";
+    let right = left.replace("{ 8 }", "{ 9 }");
+    let replacement = "#[path = \"shared.rs\"] pub mod child;\npub use std::process::id as pick;\n";
+    for root in SHARED_MODULE_ORDERS {
+        let root = format!("{root}pub mod unrelated;\n");
+        let repo = package(&[
+            ("src/lib.rs", &root),
+            ("src/left.rs", left),
+            ("src/right.rs", &right),
+            ("src/unrelated.rs", "pub fn pick() -> u32 { 7 }\n"),
+            ("src/shared.rs", "pub fn run() -> u32 { super::pick() }\n"),
+        ]);
+        repo.write("src/left.rs", replacement);
+        repo.write("src/right.rs", replacement);
+        repo.write("src/unrelated.rs", "");
+        let report = shared_module_depth(&repo);
+        let mut verified = 0;
+        for entry in &report.entries {
+            let BlastEntry::Symbol(symbol) = entry else { continue };
+            if symbol.change.kind != ChangeKind::Removed || symbol.change.name != "pick" {
+                continue;
+            }
+            verified += 1;
+            let path = &symbol.change.base.as_ref().unwrap().path;
+            let found = &symbol.dependents.as_ref().unwrap().dependents;
+            if path.ends_with("unrelated.rs") {
+                assert!(found.is_empty(), "{found:?}");
+            } else {
+                let [row] = found.as_slice() else { panic!("{found:?}") };
+                assert!(row.path.ends_with("shared.rs"));
+                assert_eq!(row.tier, Tier::NameOnly);
+                assert!(!row.dangling);
+                assert_eq!(row.distance, 1);
+                let [site] = row.evidence.as_slice() else { panic!("{row:?}") };
+                assert_eq!(site.written, "super::pick");
+                assert_eq!(site.limit, Some(tree_hugger::package::references::ResolutionLimit::OutsideScope));
+            }
+        }
+        assert_eq!(verified, 3);
+    }
+}
+
+fn inline_path_rows(repo: &Repo, file: &str, name: &str) -> Vec<String> {
+    let mut request = request(repo.path(), 2);
+    request.selection.inputs.push(file.into());
+    dependents(&tree_hugger::blast_radius(request).unwrap(), name)
+}
+
+#[test]
+fn inline_path_selects_the_authored_directory_at_each_nesting_level() {
+    for (root, host, selected, stale, written) in [
+        ("#[path = \"wiring\"] pub mod scope { pub mod inner; }", "",
+            "src/wiring/inner.rs", "src/scope/inner.rs", "crate::scope::inner::pick"),
+        ("pub mod host;", "#[path = \"wiring\"] pub mod scope { pub mod inner; }",
+            "src/wiring/inner.rs", "src/host/scope/inner.rs", "crate::host::scope::inner::pick"),
+        ("pub mod host;", "pub mod outer { #[path = \"wiring\"] pub mod scope { pub mod inner; } }",
+            "src/host/outer/wiring/inner/mod.rs", "src/host/outer/scope/inner/mod.rs", "crate::host::outer::scope::inner::pick"),
+        ("#[path = \"first\"] pub mod outer { #[path = \"second\"] pub mod scope { pub mod inner; } }", "",
+            "src/first/second/inner.rs", "src/first/scope/inner.rs", "crate::outer::scope::inner::pick"),
+    ] {
+        let repo = package(&[
+            ("src/lib.rs", &format!("{root}\npub mod entry;\n")),
+            ("src/host.rs", host),
+            ("src/entry.rs", &format!("pub fn run() -> u8 {{ {written}() }}\npub fn relay() -> u8 {{ run() }}")),
+            (selected, "pub fn pick() -> u8 { 8 }"),
+            (stale, "pub fn pick() -> u8 { 7 }"),
+        ]);
+        repo.edit(selected, "{ 8 }", "{ 9 }");
+        repo.edit(stale, "{ 7 }", "{ 10 }");
+        let column = 22 + written.len() - "pick".len();
+        assert_eq!(inline_path_rows(&repo, selected, "pick"), [
+            format!("Resolved src/entry.rs#run — Call {written}@1:{column}"),
+            "Resolved @2 src/entry.rs#relay — Call run@2:24".to_string(),
+        ], "{selected}");
+        assert_eq!(inline_path_rows(&repo, stale, "pick"), Vec::<String>::new(), "{stale}");
+    }
+}
+
+#[test]
+fn inline_path_anchors_a_child_literal_and_preserves_its_super_position() {
+    let selected = "src/wiring/implementation.rs";
+    let stale = "src/host/scope/implementation.rs";
+    let child = "pub fn pick() -> u8 { 8 }\npub fn back() -> u8 { super::sentinel() }";
+    let repo = package(&[
+        ("src/lib.rs", "pub mod host;\npub mod entry;"),
+        ("src/host.rs", "#[path = \"wiring\"] pub mod scope {\n    #[path = \"implementation.rs\"] pub mod inner;\n    pub fn sentinel() -> u8 { 5 }\n}"),
+        ("src/entry.rs", "pub fn run() -> u8 { crate::host::scope::inner::pick() }"),
+        (selected, child),
+        (stale, child),
+    ]);
+    repo.edit(selected, "{ 8 }", "{ 9 }");
+    repo.edit(stale, "{ 8 }", "{ 7 }");
+    repo.edit("src/host.rs", "{ 5 }", "{ 6 }");
+    assert_eq!(inline_path_rows(&repo, selected, "pick"), [
+        "Resolved src/entry.rs#run — Call crate::host::scope::inner::pick@1:49",
+    ]);
+    assert_eq!(inline_path_rows(&repo, "src/host.rs", "sentinel"), [
+        "Resolved src/wiring/implementation.rs#back — Call super::sentinel@2:30",
+        "NameOnly src/host/scope/implementation.rs#back — Call super::sentinel@2:30 (module_not_in_tree)",
+    ]);
+    assert!(inline_path_rows(&repo, stale, "pick").is_empty());
+}
+
+#[test]
+fn inline_path_limits_conditional_children_and_keeps_the_inline_namespace() {
+    for (outer, inner) in [
+        ("#[cfg_attr(feature = \"alt\", path = \"wiring\")]", ""),
+        ("", "#![cfg_attr(feature = \"alt\", path = \"wiring\")]"),
+        ("#[cfg_attr(feature = \"alt\", cfg_attr(unix, path = \"wiring\"))]", ""),
+        ("#[cfg_attr(feature = \"alt\", path = \"wiring\")] #[path = \"scope\"]", ""),
+        ("#[path = concat!(\"wir\", \"ing\")]", ""),
+    ] {
+        let library = format!(
+            "{outer}\npub mod scope {{ {inner}\n    pub mod inner;\n    pub mod nested {{ pub mod deep; }}\n    pub fn own() -> u8 {{ 6 }}\n    pub fn inside() -> u8 {{ inner::pick() + nested::deep::item() }}\n}}\npub mod entry;"
+        );
+        let repo = package(&[
+            ("src/lib.rs", &library),
+            ("src/entry.rs", "pub fn out() -> u8 { crate::scope::inner::pick() }\n\
+                pub fn own() -> u8 { crate::scope::own() }\n\
+                pub fn relay() -> u8 { out() }"),
+            ("src/wiring/inner.rs", "pub fn pick() -> u8 { 8 }"),
+            ("src/scope/inner.rs", "pub fn pick() -> u8 { 7 }"),
+            ("src/wiring/nested/deep.rs", "pub fn item() -> u8 { 8 }"),
+            ("src/scope/nested/deep.rs", "pub fn item() -> u8 { 7 }"),
+        ]);
+        for (file, old) in [("src/wiring/inner.rs", "{ 8 }"), ("src/scope/inner.rs", "{ 7 }")] {
+            repo.edit(file, old, "{ 9 }");
+            assert_eq!(inline_path_rows(&repo, file, "pick"), [
+                "NameOnly src/entry.rs#out — Call crate::scope::inner::pick@1:43 (conditional_declaration)",
+                "NameOnly src/lib.rs#scope::inside — Call inner::pick@6:36 (conditional_declaration)",
+            ], "{outer} {inner} {file}");
+        }
+        for (file, old) in [("src/wiring/nested/deep.rs", "{ 8 }"), ("src/scope/nested/deep.rs", "{ 7 }")] {
+            repo.edit(file, old, "{ 9 }");
+            assert_eq!(inline_path_rows(&repo, file, "item"), [
+                "NameOnly src/lib.rs#scope::inside — Call nested::deep::item@6:59 (conditional_declaration)",
+            ], "{outer} {inner} {file}");
+        }
+        repo.edit("src/lib.rs", "{ 6 }", "{ 10 }");
+        assert_eq!(inline_path_rows(&repo, "src/lib.rs", "own"), [
+            "Resolved src/entry.rs#own — Call crate::scope::own@2:36",
+        ], "{outer} {inner}");
+    }
+}
+
+#[test]
+fn inline_path_and_external_controls_distinguish_fixed_and_conditional_routes() {
+    let repo = package(&[
+        ("src/lib.rs", "pub mod scope { pub mod inner; }\npub mod entry;"),
+        ("src/scope/inner.rs", "pub fn pick() -> u8 { 7 }"),
+        ("src/wiring/inner.rs", "pub fn pick() -> u8 { 8 }"),
+        ("src/inner.rs", "pub fn pick() -> u8 { 6 }"),
+        ("src/entry.rs", "pub fn run() -> u8 { crate::scope::inner::pick() }"),
+    ]);
+    let resolved = "Resolved src/entry.rs#run — Call crate::scope::inner::pick@1:43";
+    for (path, old) in [("src/scope/inner.rs", "{ 7 }"), ("src/wiring/inner.rs", "{ 8 }"), ("src/inner.rs", "{ 6 }")] {
+        repo.edit(path, old, "{ 9 }");
+    }
+    assert_eq!(inline_path_rows(&repo, "src/scope/inner.rs", "pick"), [resolved]);
+    assert!(inline_path_rows(&repo, "src/wiring/inner.rs", "pick").is_empty());
+
+    repo.write("src/lib.rs", "#[path = \"wiring/inner.rs\"] pub mod inner;\npub mod entry;");
+    repo.write("src/entry.rs", "pub fn run() -> u8 { crate::inner::pick() }");
+    assert_eq!(inline_path_rows(&repo, "src/wiring/inner.rs", "pick"), [
+        "Resolved src/entry.rs#run — Call crate::inner::pick@1:36",
+    ]);
+    assert!(inline_path_rows(&repo, "src/inner.rs", "pick").is_empty());
+
+    repo.write("src/lib.rs", "#[cfg_attr(feature = \"alt\", path = \"wiring/inner.rs\")] pub mod inner;\npub mod entry;");
+    for path in ["src/inner.rs", "src/wiring/inner.rs"] {
+        assert_eq!(inline_path_rows(&repo, path, "pick"), [
+            "NameOnly src/entry.rs#run — Call crate::inner::pick@1:36 (conditional_declaration)",
+        ], "{path}");
+    }
+}
+
+#[test]
+fn inline_path_reads_outer_and_inner_attributes_as_rust_syntax() {
+    let repo = package(&[
+        ("src/lib.rs", "pub mod entry;\npub mod host;"),
+        ("src/host.rs", "pub mod outer { pub mod scope { pub mod inner; } }"),
+        ("src/entry.rs", "pub fn run() -> u8 { crate::host::outer::scope::inner::pick() }"),
+        ("src/host/outer/wiring/inner.rs", "pub fn pick() -> u8 { 8 }"),
+        ("src/host/outer/scope/inner.rs", "pub fn pick() -> u8 { 7 }"),
+    ]);
+    for (path, old) in [("src/host/outer/wiring/inner.rs", "{ 8 }"), ("src/host/outer/scope/inner.rs", "{ 7 }")] {
+        repo.edit(path, old, "{ 9 }");
+    }
+    for (outer, inner) in [
+        (r###"#[ /* comment */ path /* name */ = r##"wiring"## ]"###, ""),
+        (r#"#[path = "w\x69r\u{69}ng"]"#, ""),
+        (r#"#[r#path = "wiring"]"#, ""),
+        ("", "#![path = \"wiring\"]"),
+        ("#[path = \"wiring\"]", "#![path = \"scope\"]"),
+    ] {
+        repo.write("src/host.rs", format!("pub mod outer {{ {outer} pub mod scope {{ {inner} pub mod inner; }} }}"));
+        assert_eq!(inline_path_rows(&repo, "src/host/outer/wiring/inner.rs", "pick"), [
+            "Resolved src/entry.rs#run — Call crate::host::outer::scope::inner::pick@1:56",
+        ], "{outer} {inner}");
+        assert!(inline_path_rows(&repo, "src/host/outer/scope/inner.rs", "pick").is_empty(), "{outer} {inner}");
+    }
+
+    repo.write("src/lib.rs", "#[cfg_attr(feature = \"path\", allow(dead_code))] pub mod host;\npub mod entry;");
+    repo.write("src/host.rs", "pub mod outer { pub mod scope { pub mod inner; } }");
+    assert_eq!(inline_path_rows(&repo, "src/host/outer/scope/inner.rs", "pick"), [
+        "Resolved src/entry.rs#run — Call crate::host::outer::scope::inner::pick@1:56",
+    ]);
+    assert!(inline_path_rows(&repo, "src/host/outer/wiring/inner.rs", "pick").is_empty());
+}
+
+#[test]
+fn inline_path_honors_external_source_directory_ownership() {
+    let repo = package(&[
+        ("src/lib.rs", "pub mod host;\npub mod entry;"),
+        ("src/host.rs", "#![path = \"ignored-as-a-directory\"]\npub mod scope { pub mod inner; }"),
+        ("src/entry.rs", "pub fn run() -> u8 { crate::host::scope::inner::pick() }"),
+        ("src/scope/inner.rs", "pub fn pick() -> u8 { 8 }"),
+        ("src/host/scope/inner.rs", "pub fn pick() -> u8 { 7 }"),
+    ]);
+    repo.edit("src/scope/inner.rs", "{ 8 }", "{ 9 }");
+    repo.edit("src/host/scope/inner.rs", "{ 7 }", "{ 10 }");
+    assert_eq!(inline_path_rows(&repo, "src/scope/inner.rs", "pick"), [
+        "Resolved src/entry.rs#run — Call crate::host::scope::inner::pick@1:49",
+    ]);
+    assert!(inline_path_rows(&repo, "src/host/scope/inner.rs", "pick").is_empty());
+
+    repo.write("src/host.rs", "#![cfg_attr(feature = \"alt\", path = \"ignored-as-a-directory\")]\npub mod scope { pub mod inner; }");
+    for path in ["src/scope/inner.rs", "src/host/scope/inner.rs"] {
+        assert_eq!(inline_path_rows(&repo, path, "pick"), [
+            "NameOnly src/entry.rs#run — Call crate::host::scope::inner::pick@1:49 (conditional_declaration)",
+        ], "{path}");
+    }
+}
+
+#[test]
+fn inline_path_proof_reaches_imports_macros_declared_receivers_and_trait_clauses() {
+    let root = "#[path = \"wiring\"] pub mod scope { pub mod inner; }\npub mod entry;\npub mod facade;\npub mod client;";
+    let entry = "use crate::scope::inner::pick as chosen;\n\
+        use crate::scope::inner::*;\n\
+        pub struct Wrapper;\n\
+        pub fn direct() -> u8 { crate::scope::inner::pick() }\n\
+        pub fn alias() -> u8 { chosen() }\n\
+        pub fn glob() -> u8 { pick() }\n\
+        pub fn forward() -> u8 { crate::facade::forwarded() }\n\
+        pub fn within_macro() { std::dbg!(crate::scope::inner::pick()); }\n\
+        pub fn read(v: &Value) -> u16 { u16::from(v.datum) }\n\
+        impl Shape for Wrapper {}\n\
+        pub fn relay() -> u8 { direct() + alias() + glob() + forward() }";
+    let api = "pub fn pick() -> u8 { 8 }\npub struct Value { pub datum: u8 }\npub trait Shape {}";
+    let repo = package(&[
+        ("src/lib.rs", root),
+        ("src/entry.rs", entry),
+        ("src/facade.rs", "pub use crate::scope::inner::pick as forwarded;"),
+        ("src/client.rs", "pub fn link(_: crate::entry::Wrapper) {}"),
+        ("src/wiring/inner.rs", api),
+        ("src/scope/inner.rs", api),
+    ]);
+    for path in ["src/wiring/inner.rs", "src/scope/inner.rs"] {
+        repo.write(path, api.replace("{ 8 }", "{ 9 }").replace("datum: u8", "datum: u16").replace("Shape {}", "Shape: Sized {}"));
+    }
+    let mut request = request(repo.path(), 2);
+    request.selection.inputs.push("src/wiring/inner.rs".into());
+    let selected = tree_hugger::blast_radius(request).unwrap();
+    let calls = dependents(&selected, "pick");
+    assert_eq!(calls, [
+        "Resolved src/entry.rs#direct — Call crate::scope::inner::pick@4:46",
+        "Resolved src/entry.rs#alias — Call chosen@5:24",
+        "Resolved src/entry.rs#glob — Call pick@6:23",
+        "Resolved src/entry.rs#forward — Call crate::facade::forwarded@7:41",
+        "Resolved src/entry.rs#within_macro — Usage crate::scope::inner::pick@8:56",
+        "Resolved @2 src/entry.rs#relay — Call direct@11:24, Call alias@11:35, Call glob@11:45, Call forward@11:54",
+    ], "{selected:?}");
+    assert_eq!(route(&selected, "pick", "src/entry.rs", "forward"), ["Reexport src/facade.rs:1"]);
+    assert_eq!(route(&selected, "pick", "src/entry.rs", "glob"), ["Glob src/entry.rs:2"]);
+    assert_eq!(dependents(&selected, "datum"), ["Resolved src/entry.rs#read — Usage v.datum@9:45"]);
+    let field = symbol(&selected, "datum").dependents.as_ref().unwrap();
+    assert_eq!(field.dependents[0].evidence[0].field_access, Some(tree_hugger::FieldAccess::Read));
+    assert_eq!(dependents(&selected, "Shape"), [
+        "Resolved src/entry.rs#Wrapper — Implements Shape@10:6",
+        "Resolved @2 src/client.rs#link — Usage crate::entry::Wrapper@1:30",
+        "Resolved @2 src/entry.rs#[1:11] — Usage Wrapper@10:16",
+    ]);
+    for name in ["pick", "datum", "Shape"] {
+        assert!(inline_path_rows(&repo, "src/scope/inner.rs", name).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn inline_path_pinned_lookup_excludes_stale_removals_and_surviving_replacements() {
+    let library = "#[path = \"wiring\"] pub mod scope { pub mod inner; }\npub mod entry;";
+    let repo = package(&[
+        ("src/lib.rs", library),
+        ("src/entry.rs", "use crate::scope::inner::pick as chosen;\n\
+            pub fn direct() -> u8 { crate::scope::inner::pick() }\n\
+            pub fn alias() -> u8 { chosen() }\n\
+            pub fn relay() -> u8 { direct() + alias() }"),
+        ("src/wiring/inner.rs", "pub fn pick() -> u8 { 8 }"),
+        ("src/scope/inner.rs", "pub fn pick() -> u8 { 7 }"),
+    ]);
+
+    repo.write("src/scope/inner.rs", "");
+    assert!(removed_dependents(&shared_module_depth(&repo), "pick").is_empty());
+
+    repo.write("src/scope/inner.rs", "pub fn pick() -> u8 { 7 }");
+    repo.remove("src/wiring/inner.rs");
+    repo.edit("src/lib.rs", "\"wiring\"", "\"scope\"");
+    assert!(removed_dependents(&shared_module_depth(&repo), "pick").is_empty());
+
+    repo.write("src/lib.rs", library);
+    repo.write("src/wiring/inner.rs", "");
+    assert_eq!(removed_dependents(&shared_module_depth(&repo), "pick"), [
+        "Resolved dangling src/entry.rs#direct — Call crate::scope::inner::pick@2:46",
+        "Resolved dangling src/entry.rs#alias — Call chosen@3:24",
+        "Resolved @2 src/entry.rs#relay — Call direct@4:24, Call alias@4:35",
+    ]);
+}
+
+#[test]
+fn inline_path_cut_branch_preserves_possible_authored_trait_default() {
+    let repo = package(&[
+        ("src/lib.rs", "#[cfg_attr(feature = \"alt\", path = \"wiring\")] pub mod scope { mod inner; }\n\
+            pub mod entry;\n\
+            pub struct Value;\n\
+            pub trait Shape { fn pick(&self) -> u8 { 4 } }\n\
+            impl Value { pub fn pick(&self) -> u8 { 8 } }"),
+        ("src/scope/inner.rs", ""),
+        ("src/wiring/inner.rs", "impl crate::Shape for crate::Value {}"),
+        ("src/entry.rs", "use crate::{Shape, Value};\n\
+            pub fn dot(v: &Value) -> u8 { v.pick() }\n\
+            pub fn qualified(v: &Value) -> u8 { Value::pick(v) }\n\
+            pub fn relay(v: &Value) -> u8 { dot(v) + qualified(v) }"),
+    ]);
+    repo.edit("src/lib.rs", "impl Value { pub fn pick(&self) -> u8 { 8 } }", "");
+    let mut request = request(repo.path(), 2);
+    request.selection.inputs.push("src/lib.rs".into());
+    assert_eq!(removed_dependents(&tree_hugger::blast_radius(request).unwrap(), "pick"), [
+        "NameOnly src/entry.rs#dot — Call v.pick@2:33 (ambiguous_module_route)",
+        "NameOnly src/entry.rs#qualified — Call Value::pick@3:44 (ambiguous_module_route)",
+    ]);
+}
+
+#[test]
+fn inline_path_cut_branch_allows_another_placement_of_a_known_trait_impl() {
+    let library = "#[path = \"wiring\"] pub mod known { mod inner; pub struct Value; }\n\
+        #[cfg_attr(feature = \"alt\", path = \"wiring\")] pub mod scope {\n\
+            mod inner; pub struct Value;\n\
+            impl Value { pub fn pick(&self) -> u8 { 8 } }\n\
+        }\npub mod entry;\npub trait Shape { fn pick(&self) -> u8 { 4 } }";
+    let repo = package(&[
+        ("src/lib.rs", library),
+        ("src/scope/inner.rs", ""),
+        ("src/wiring/inner.rs", "impl crate::Shape for super::Value {}"),
+        ("src/entry.rs", "use crate::{scope::Value, Shape};\n\
+            pub fn dot(v: &Value) -> u8 { v.pick() }\n\
+            pub fn qualified(v: &Value) -> u8 { Value::pick(v) }\n\
+            pub fn relay(v: &Value) -> u8 { dot(v) + qualified(v) }"),
+    ]);
+    repo.edit("src/lib.rs", "impl Value { pub fn pick(&self) -> u8 { 8 } }", "");
+    let mut request = request(repo.path(), 2);
+    request.selection.inputs.push("src/lib.rs".into());
+    assert_eq!(removed_dependents(&tree_hugger::blast_radius(request).unwrap(), "pick"), [
+        "NameOnly src/entry.rs#dot — Call v.pick@2:33 (ambiguous_module_route)",
+        "NameOnly src/entry.rs#qualified — Call Value::pick@3:44 (ambiguous_module_route)",
+    ]);
+}
+
+#[test]
+fn inline_path_conditional_alternate_mount_limits_a_previously_definite_source_site() {
+    let repo = package(&[
+        ("src/lib.rs", "#[path = \"wiring\"] pub mod known { pub fn pick() -> u8 { 8 } mod inner; }\n\
+            #[cfg_attr(feature = \"alt\", path = \"wiring\")] pub mod scope { pub fn pick() -> u8 { 7 } mod inner; }\n\
+            mod entry;"),
+        ("src/wiring/inner.rs", "mod nested;"),
+        ("src/wiring/inner/nested.rs", "pub fn call() -> u8 { super::super::pick() }\npub fn relay() -> u8 { call() }"),
+        ("src/scope/inner.rs", ""),
+        ("src/entry.rs", "pub fn outside() -> u8 { crate::known::pick() }"),
+    ]);
+    repo.edit("src/lib.rs", "{ 8 }", "{ 9 }");
+    assert_eq!(inline_path_rows(&repo, "src/lib.rs", "known::pick"), [
+        "Resolved src/entry.rs#outside — Call crate::known::pick@1:40",
+        "NameOnly src/wiring/inner/nested.rs#call — Call super::super::pick@1:37 (ambiguous_module_route)",
+    ]);
+    repo.edit("src/lib.rs", "{ 7 }", "{ 10 }");
+    assert_eq!(inline_path_rows(&repo, "src/lib.rs", "scope::pick"), [
+        "NameOnly src/wiring/inner/nested.rs#call — Call super::super::pick@1:37 (ambiguous_module_route)",
+    ]);
+}
+
+#[test]
+fn inline_path_alternative_directory_expansion_is_bounded() {
+    let declarations = (0..14).fold("mod leaf;".to_string(), |child, depth| {
+        format!("#[cfg_attr(feature = \"alt{depth}\", path = \"alternate\")] mod layer{depth} {{ {child} }}")
+    });
+    let repo = package(&[
+        ("src/lib.rs", &format!("mod entry;\npub fn pick() -> u8 {{ 8 }}\n{declarations}")),
+        ("src/entry.rs", "pub fn run() -> u8 { crate::pick() }"),
+    ]);
+    repo.edit("src/lib.rs", "{ 8 }", "{ 9 }");
+    assert_eq!(inline_path_rows(&repo, "src/lib.rs", "pick"), [
+        "NameOnly src/entry.rs#run — Call crate::pick@1:29 (ambiguous_module_route)",
+    ]);
 }

@@ -214,7 +214,7 @@ impl ShellResolver {
                 if !(reading.functions)(name) {
                     return Err(Limit::UnsupportedForm);
                 }
-                Ok(Some((Target { path: reading.path.to_path_buf(), qualified_name: name.to_string() }, Vec::new())))
+                Ok(Some((Target::named(reading.path.to_path_buf(), name.to_string()), Vec::new())))
             }
             Provider::Sourced { found, .. } => Ok(Some(found)),
         }

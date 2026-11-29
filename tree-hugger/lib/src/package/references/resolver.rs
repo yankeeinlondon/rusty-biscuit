@@ -7,7 +7,8 @@
 //! written reference: which declaration of the package, if any, the
 //! reference binds to. The answer is [`Lookup::Unique`] only when the
 //! language's rules prove one binding; anything it cannot prove is
-//! [`Lookup::Limited`] with a stable reason, never a guess.
+//! [`Lookup::Limited`] or [`Lookup::CompetingModuleTargets`] with a
+//! stable limitation, never a guess.
 //!
 //! Resolvers own everything they derive (module graphs, binding tables,
 //! package-only syntax facts); nothing they compute is persisted. User
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::config::{ConfigLimit, PackageConfig};
-use super::inventory::PackageScope;
+use super::inventory::{PackageInventory, PackageScope};
 use crate::file::source_file::SourceFile;
 use crate::shared::{FileSymbolIndex, Occurrence, ProgrammingLanguage, SymbolRecord, SymbolRef, TextSpan};
 
@@ -81,7 +82,8 @@ pub(crate) struct ResolverInput<'a> {
 pub(crate) struct ResolverContext<'a> {
     pub scope: &'a PackageScope,
     pub config: &'a PackageConfig,
-    /// Every captured source of the family, in path order.
+    pub inventory: &'a PackageInventory,
+    /// Every analyzed source of the family, in path order.
     pub files: &'a [ResolverInput<'a>],
 }
 
@@ -101,12 +103,24 @@ pub(crate) struct UseSite<'a> {
     pub index: &'a FileSymbolIndex,
 }
 
-/// A declaration of the package: its file and in-file qualified name, as in
-/// its record's `identity.qualified_name`.
+/// A declaration of the package. A Rust impl member can share its display
+/// name with other impls of the same nominal type.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Target {
     pub path: PathBuf,
     pub qualified_name: String,
+    pub id: Option<String>,
+}
+
+impl Target {
+    pub(crate) fn named(path: PathBuf, qualified_name: String) -> Self {
+        Self { path, qualified_name, id: None }
+    }
+
+    pub(crate) fn names(&self, record: &SymbolRecord) -> bool {
+        record.identity.qualified_name == self.qualified_name
+            && self.id.as_ref().is_none_or(|id| id == &record.id.0)
+    }
 }
 
 /// What a route step followed.
@@ -178,10 +192,24 @@ pub enum ResolutionLimit {
 pub(crate) enum Lookup {
     /// The language's rules bind the reference to exactly this declaration.
     Unique { target: Target, route: Vec<RouteStep> },
+    /// Every authored module context binds to the same declaration. The
+    /// search verifies all the routes before publishing a representative one.
+    AgreedModuleTarget {
+        target: Target,
+        routes: Vec<Vec<RouteStep>>,
+        context_files: BTreeSet<PathBuf>,
+    },
+    /// The module contexts disagree. Their known package targets are
+    /// exhaustive, so other targets can be ruled out.
+    CompetingModuleTargets(BTreeSet<Target>),
     /// Every supported route was checked and none binds the reference to a
-    /// declaration of the package (it names something outside it, such as a
-    /// standard library item, or nothing).
+    /// declaration.
     Missing,
+    /// The written path leads outside the package. Its declaration is
+    /// opaque, but its route cannot prove a package target or its absence.
+    Outside,
+    /// A local binding occupies the site and has no package target.
+    Local,
     /// The binding could not be proven.
     Limited(ResolutionLimit),
 }

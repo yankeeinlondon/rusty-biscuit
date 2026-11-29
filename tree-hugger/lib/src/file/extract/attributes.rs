@@ -159,7 +159,7 @@ pub(crate) fn rust_has_outer_attribute(item: Node<'_>, source: &str, matches: im
 
 /// Whether an outer or inner attribute wrapper has a matching Rust name.
 pub(crate) fn rust_attribute_matches(attribute: Node<'_>, source: &str, matches: impl Fn(&str) -> bool) -> bool {
-    find_child_by_kind(attribute, "attribute")
+    rust_attribute_node(attribute)
         .and_then(first_named_non_comment)
         .and_then(|name| source.get(name.byte_range()))
         .is_some_and(matches)
@@ -173,20 +173,55 @@ pub(crate) fn rust_outer_attributes(
     attributes: &mut Vec<SyntacticAttribute>,
 ) {
     let start = attributes.len();
-    let mut prev = item.prev_sibling();
-    while let Some(sibling) = prev {
-        match sibling.kind() {
-            "attribute_item" => {
-                if let Some(attribute) = find_child_by_kind(sibling, "attribute") {
-                    attributes.push(rust_attribute(attribute, source));
+    attributes.extend(rust_outer_attribute_nodes(item).map(|attribute| rust_attribute(attribute, source)));
+    attributes[start..].reverse();
+}
+
+pub(crate) fn rust_outer_attribute_nodes(item: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    std::iter::successors(item.prev_sibling(), Node::prev_sibling)
+        .take_while(|sibling| matches!(sibling.kind(), "attribute_item" | "line_comment" | "block_comment"))
+        .filter(|sibling| sibling.kind() == "attribute_item")
+        .filter_map(rust_attribute_node)
+}
+
+pub(crate) fn rust_attribute_node(wrapper: Node<'_>) -> Option<Node<'_>> {
+    find_child_by_kind(wrapper, "attribute")
+}
+
+/// Written derive paths, including those reachable through conditional attributes.
+pub(crate) fn rust_derives(item: Node<'_>, source: &str) -> Vec<String> {
+    let mut derives = Vec::new();
+    for attribute in rust_outer_attribute_nodes(item) {
+        if let Some(name) = first_named_non_comment(attribute)
+            && let Some(arguments) = attribute.child_by_field_name("arguments")
+        {
+            collect_rust_derives(name, arguments, source, &mut derives);
+        }
+    }
+    derives
+}
+
+fn collect_rust_derives(name: Node<'_>, arguments: Node<'_>, source: &str, derives: &mut Vec<String>) {
+    match node_source(name, source) {
+        "derive" => derives.extend(delimited_arguments(arguments, source)),
+        "cfg_attr" => {
+            let mut cursor = arguments.walk();
+            let mut nested = arguments.children(&mut cursor)
+                .skip_while(|token| token.kind() != ",")
+                .skip(1)
+                .filter(|token| !is_comment(*token))
+                .peekable();
+            while let Some(name) = nested.next() {
+                if let Some(arguments) = nested.next_if(|token| token.kind() == "token_tree") {
+                    collect_rust_derives(name, arguments, source, derives);
+                }
+                if nested.by_ref().find(|token| token.kind() == ",").is_none() {
+                    break;
                 }
             }
-            "line_comment" | "block_comment" => {}
-            _ => break,
         }
-        prev = sibling.prev_sibling();
+        _ => {}
     }
-    attributes[start..].reverse();
 }
 
 /// A Rust `attribute` node: its path, then a token tree or `= value`.
@@ -369,7 +404,7 @@ fn is_comment_kind(kind: &str) -> bool {
     matches!(kind, "comment" | "line_comment" | "block_comment" | "multiline_comment")
 }
 
-fn first_named_non_comment(node: Node<'_>) -> Option<Node<'_>> {
+pub(crate) fn first_named_non_comment(node: Node<'_>) -> Option<Node<'_>> {
     let mut cursor = node.walk();
     node.named_children(&mut cursor).find(|child| !is_comment(*child))
 }

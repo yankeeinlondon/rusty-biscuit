@@ -623,12 +623,16 @@ enum Command {
     Classes(ClassArgs),
     /// Run lint diagnostics on the file(s)
     Lint(LintArgs),
-    /// List the references to one declaration, or its calls, within its file
+    /// List file-local and proven package references to one declaration
     ///
-    /// Resolution is file-local: only the declaration's own file is searched,
-    /// so a caller in another file is never listed, even under the same
-    /// name. Established (Scoped) references are listed apart from
-    /// name-only suggestions. Text and `--json` output only.
+    /// The declaration's own file supplies established references and
+    /// name-only suggestions. Supported package resolution adds proven
+    /// references from other files and can resolve additional references
+    /// in the declaration's own file.
+    ///
+    /// Use `--callers` for incoming calls and `--callees` for outgoing calls.
+    /// The callee report names the target declaration when package
+    /// resolution proves the binding. Text and `--json` output only.
     #[command(after_help = "\
 Examples:
   hug refs parse 'src/**'
@@ -642,9 +646,14 @@ Examples:
     /// The invocation directory's nearest package is compared with BASE
     /// (uncommitted changes by default). Each added, removed or modified
     /// declaration is listed with the declarations and regions of the same
-    /// package that refer to it: `established` (bound in the same file) or
-    /// `name_only` (the same name, not proven). Filters select the changes;
-    /// the whole package, tests included, is searched for dependents.
+    /// package that refer to it. Dependents are `established` for a binding
+    /// in the declaration's own file, `resolved` for a proven binding from
+    /// another file, or `name_only` for an unproven same-name use.
+    ///
+    /// A surviving reference is marked `dangling` when the analysis proves
+    /// that it bound to the removed declaration at BASE and has no current
+    /// binding. Filters select the changes. The whole package, including
+    /// tests, is searched for dependents.
     #[command(after_help = "\
 Examples:
   hug blast-radius

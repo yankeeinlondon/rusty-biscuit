@@ -7,6 +7,8 @@
 //! by the scanner's normal rules, every language, tests included, and
 //! leaves out nested packages and independent checkouts. Each source is read
 //! once, and those exact bytes are what every lookup of one report uses.
+//! Conventional Cargo target paths can affect root selection even when their
+//! source is ignored, so the inventory also captures their path metadata.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -23,6 +25,65 @@ use crate::file::source_file::{SourceFile, file_identity};
 use crate::package::manifest::{ManifestError, ManifestFacts, PackageBoundary, classify_package_root};
 use crate::package::tree_package::MANIFESTS;
 use crate::scanner::{HistoricalIgnores, SourceSelection};
+
+pub(super) const CARGO_TARGET_DIRS: [&str; 4] = ["src/bin", "tests", "examples", "benches"];
+
+/// Paths that can participate in Cargo's conventional target selection.
+/// `src/*.rs` includes the pathless-target fallbacks for edition 2015.
+fn cargo_target_path(relative: &Path) -> bool {
+    relative.extension().is_some_and(|ext| ext == "rs")
+        && (relative.parent() == Some(Path::new("src"))
+            || CARGO_TARGET_DIRS.iter().any(|dir| {
+                let Ok(rest) = relative.strip_prefix(dir) else { return false };
+                match rest.iter().count() {
+                    1 => true,
+                    2 => rest.file_name().is_some_and(|name| name == "main.rs"),
+                    _ => false,
+                }
+            }))
+}
+
+fn live_cargo_target_paths(root: &Path, boundaries: &mut BoundaryCache) -> std::io::Result<Vec<PathBuf>> {
+    let file_type = |path: &Path| match path.symlink_metadata() {
+        Ok(metadata) => Ok(Some(metadata.file_type())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    };
+    let mut paths = Vec::new();
+    let has_src = file_type(&root.join("src"))?.is_some_and(|kind| kind.is_dir());
+    for dir in std::iter::once("src").chain(CARGO_TARGET_DIRS) {
+        let path = root.join(dir);
+        let exists = match dir {
+            "src" => has_src,
+            "src/bin" if !has_src => false,
+            _ => file_type(&path)?.is_some_and(|kind| kind.is_dir()),
+        };
+        if !exists || !boundaries.admits(root, &path.join("main.rs")) {
+            continue;
+        }
+        for entry in std::fs::read_dir(&path)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let path = entry.path();
+            let candidate = if kind.is_file() {
+                path
+            } else if kind.is_dir() && dir != "src" {
+                let main = path.join("main.rs");
+                if !boundaries.admits(root, &main) || !file_type(&main)?.is_some_and(|kind| kind.is_file()) {
+                    continue;
+                }
+                main
+            } else {
+                continue;
+            };
+            if candidate.strip_prefix(root).is_ok_and(cargo_target_path) {
+                paths.push(candidate);
+            }
+        }
+    }
+    paths.sort_unstable();
+    Ok(paths)
+}
 
 /// What bounds a [`PackageScope`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -141,8 +202,8 @@ pub struct PackageInventory {
     pub files: Vec<InventoryFile>,
     /// Sources the walk listed but that could not be read, in path order.
     pub inaccessible: Vec<InaccessibleSource>,
-    /// The configuration files at the scope root (and the nearest `go.work`
-    /// above it; see [`PackageConfig::read_live`]).
+    /// The configuration files at the scope root and their workspace
+    /// inputs (see [`PackageConfig::read_live`]).
     pub config: PackageConfig,
 }
 
@@ -256,7 +317,18 @@ impl PackageInventory {
             }
             supplied.extend(shared);
         }
-        let config = PackageConfig::read_live_with(&scope.root, supplied);
+        let mut config = PackageConfig::read_live_with(&scope.root, supplied);
+        if let Some(manifest) = config.get("Cargo.toml") {
+            match live_cargo_target_paths(root, &mut boundaries) {
+                Ok(paths) => config.cargo_target_paths = paths,
+                Err(error) => config.unreadable.push(ConfigLimit {
+                    path: manifest.path.clone(),
+                    pointer: String::new(),
+                    location: None,
+                    reason: format!("cannot inspect conventional Cargo targets: {error}"),
+                }),
+            }
+        }
         Ok(Self { scope, files, inaccessible, config })
     }
 
@@ -288,10 +360,13 @@ impl PackageInventory {
         let native = |entry: &GitPath| entry.to_native_path().ok().map(|path| tree.root().join(path));
         // Directories below the root that start another package or checkout.
         let mut boundaries: Vec<PathBuf> = Vec::new();
+        let mut has_cargo = false;
         for entry in &entries {
             let Some(path) = native(&entry.path) else { continue };
             let Some(dir) = path.parent() else { continue };
             let names_manifest = path.file_name().is_some_and(|name| MANIFESTS.iter().any(|manifest| name == *manifest));
+            has_cargo |= dir == scope.root && path.file_name().is_some_and(|name| name == "Cargo.toml")
+                && matches!(entry.kind, CommittedEntryKind::File { .. });
             if matches!(entry.kind, CommittedEntryKind::Submodule) {
                 boundaries.push(path.clone());
             } else if names_manifest && dir != scope.root {
@@ -310,6 +385,9 @@ impl PackageInventory {
             let Some(path) = native(&entry.path) else { continue };
             if boundaries.iter().any(|boundary| path.starts_with(boundary)) {
                 continue;
+            }
+            if has_cargo && path.strip_prefix(&scope.root).is_ok_and(cargo_target_path) {
+                config.cargo_target_paths.push(path.clone());
             }
             let config_name = path
                 .file_name()
@@ -344,6 +422,27 @@ impl PackageInventory {
             }
         }
         capture_base_go_work(&scope.root, tree, &mut config)?;
+        config.capture_cargo_workspace::<ChangeRequestError>(&scope.root, Some(tree.root()), |path, _| {
+            let Ok(relative) = path.strip_prefix(tree.root()) else { return Ok(None) };
+            let Some(git_path) = git_path_of(relative)? else { return Ok(None) };
+            let entry = snapshot.read_git_path(&git_path).map_err(|error| ChangeRequestError::BaseRead {
+                path: git_path.escaped(),
+                source: error,
+            })?;
+            match entry {
+                CommittedEntry::Absent => Ok(None),
+                CommittedEntry::Blob { bytes, .. } => {
+                    count_base_source_read();
+                    Ok(Some(Ok(bytes)))
+                }
+                _ => Ok(Some(Err(ConfigLimit {
+                    path: path.to_path_buf(),
+                    pointer: String::new(),
+                    location: None,
+                    reason: "is not a regular file in the base tree".to_string(),
+                }))),
+            }
+        })?;
         files.sort_by(|left, right| left.path.cmp(&right.path));
         Ok(Self { scope, files, inaccessible, config })
     }

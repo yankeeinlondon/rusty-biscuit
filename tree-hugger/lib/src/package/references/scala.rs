@@ -175,7 +175,7 @@ impl ScalaResolver {
     fn target(&self, at: &DefRef) -> Res<Target> {
         let entry = &self.files[at.file];
         let qualified = entry.records.get(&self.def(at).name_start).ok_or(Limit::UnsupportedForm)?;
-        Ok(Target { path: entry.path.clone(), qualified_name: qualified.clone() })
+        Ok(Target::named(entry.path.clone(), qualified.clone()))
     }
 
     /// The top-level definitions named `name` of one input file.

@@ -9,10 +9,11 @@
 
 mod crates;
 mod facts;
+mod generics;
 mod lookup;
 mod members;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -23,14 +24,21 @@ use super::config::ConfigLimit;
 use super::resolver::{
     ImplClause, Lookup, PackageResolver, ResolutionLimit, ResolverContext, RouteStep, Target, UseSite,
 };
-use crate::package::manifest::load_cargo_manifest;
 use crate::shared::{Occurrence, SymbolRecord, SymbolRef, SymbolScope};
 use lookup::SiteScope;
 use crates::Graph;
 use facts::FileFacts;
+use generics::{Applicability, Argument, ImplArguments};
 
 /// A declaration's input and name-token start: how its record is found.
 type DeclKey = (usize, u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StandardPointer {
+    Box,
+    Rc,
+    Arc,
+}
 
 /// What a written name or path segment binds to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,13 +46,31 @@ enum Res {
     /// A module item; `module` is the module node it was found in.
     Item { file: usize, local: usize, index: usize, module: usize },
     /// An enum variant of the item at `(file, local, index)`.
-    Variant { file: usize, local: usize, index: usize, variant: usize },
+    Variant { file: usize, local: usize, index: usize, variant: usize, module: usize },
     /// An associated item of an `impl` block or trait.
-    Assoc { file: usize, name_start: u32, return_type: Option<String> },
+    Assoc {
+        file: usize,
+        name_start: u32,
+        module: usize,
+        return_type: Option<String>,
+        receiver: Option<facts::MethodReceiver>,
+        inherent: bool,
+        tr: Option<Box<Res>>,
+    },
     Field { file: usize, name_start: u32 },
     Module(usize),
-    /// Something outside the package: another crate, the standard library,
-    /// the prelude or a primitive.
+    /// A known module along a route to a standard pointer.
+    StandardModule(&'static str),
+    StandardPointer(StandardPointer),
+    /// A standard trait whose identity survives imports and re-exports.
+    StandardTrait(&'static str),
+    /// A prelude enum variant can appear in a pattern without binding a local.
+    StandardVariant,
+    /// A glob whose exports the package cannot inspect.
+    OpaqueGlob,
+    /// A written type whose package route supplied no binding.
+    Unbound,
+    /// Something outside the package whose identity is opaque.
     Extern,
     Limit(ResolutionLimit),
 }
@@ -75,14 +101,56 @@ struct ImplMember {
     name: String,
     name_start: u32,
     return_type: Option<String>,
+    receiver: Option<facts::MethodReceiver>,
     cfg: bool,
-    trait_name: Option<String>,
+    vis: facts::Vis,
+    placement: Arc<ImplPlacement>,
+}
+
+/// A source file may be mounted in more than one module tree. Each
+/// placement contributes visibility and resolves its trait independently.
+#[derive(Debug)]
+struct ImplPlacement {
+    is_trait: bool,
+    sites: Vec<ImplSite>,
+}
+
+/// Concrete owners of one authored block, and whether another placement
+/// can introduce a member through an unresolved owner.
+#[derive(Debug, Default)]
+struct ImplOwners {
+    sites: HashMap<DeclKey, Vec<ImplSite>>,
+    unmodeled: bool,
+}
+
+#[derive(Debug)]
+struct ImplSite {
+    module: usize,
+    type_module: usize,
+    tr: Option<Cand>,
+    arguments: Arc<ImplArguments>,
+}
+
+#[derive(Debug)]
+struct InheritedMember {
+    tr: Res,
+    type_module: Option<usize>,
+    name: String,
+    receiver: Option<facts::MethodReceiver>,
+    arguments: Option<Arc<ImplArguments>>,
+}
+
+#[derive(Debug)]
+struct StandardTraitImpl {
+    name: &'static str,
+    arguments: Arc<ImplArguments>,
 }
 
 /// A use site's parse and facts, memoized by source hash.
 struct SiteSyntax {
     tree: Tree,
     facts: FileFacts,
+    macro_scopes: crate::analysis::rust_macro::ArgumentScopes,
     local_impl_owners: OnceLock<HashMap<u32, u32>>,
 }
 
@@ -90,17 +158,22 @@ pub(crate) struct RustResolver {
     paths: Vec<PathBuf>,
     by_path: HashMap<PathBuf, usize>,
     facts: Vec<Arc<FileFacts>>,
-    /// Item and member records by name-token start: in-file qualified names.
-    records: Vec<HashMap<u32, String>>,
+    /// Item and member records by name-token start, including exact identity
+    /// for impl members that share an in-file qualified name.
+    records: Vec<HashMap<u32, (String, String)>>,
     graph: Graph,
     config_limit: Option<ConfigLimit>,
     impls: HashMap<DeclKey, Vec<ImplMember>>,
     /// Member names some `impl` block declares for a self type that could
     /// not be resolved: a member lookup by such a name is not provable.
-    unplaced_members: HashSet<String>,
-    /// Names trait items declare: a type may have them through a default
-    /// method or a blanket impl the index does not place.
-    trait_members: HashSet<String>,
+    unplaced_members: HashMap<String, Vec<facts::MethodReceiver>>,
+    /// Trait methods available through an impl even when its body omits them.
+    inherited_methods: HashMap<DeclKey, Vec<InheritedMember>>,
+    /// A blanket or otherwise unplaced impl might introduce these trait items.
+    unplaced_trait_members: HashMap<usize, Vec<InheritedMember>>,
+    /// Standard trait impls can supply defaults whose API we do not index.
+    standard_trait_impls: HashMap<(DeclKey, usize), Vec<StandardTraitImpl>>,
+    unplaced_standard_trait_impls: HashMap<usize, HashSet<&'static str>>,
     macros: HashSet<String>,
     sites: Mutex<HashMap<String, Arc<SiteSyntax>>>,
     /// Input source hashes: a use site with its input's bytes needs no
@@ -110,24 +183,16 @@ pub(crate) struct RustResolver {
 }
 
 pub(crate) fn build(cx: &ResolverContext<'_>) -> Box<dyn PackageResolver> {
-    let (manifest, config_limit) = if let Some(limit) = cx.config.unreadable.iter().find(|limit| {
-        limit.path.file_name().is_some_and(|name| name == "Cargo.toml")
-    }) {
-        (None, Some(limit.clone()))
-    } else if let Some(file) = cx.config.get("Cargo.toml") {
-        match load_cargo_manifest(&file.path, &file.bytes) {
-            Ok(manifest) => (Some(manifest), None),
-            Err(error) => (None, Some(ConfigLimit::from_manifest_error(&error))),
-        }
-    } else {
-        (None, None)
+    let (manifest, config_limit) = match cx.config.cargo_manifest() {
+        Ok(manifest) => (manifest, None),
+        Err(limit) => (None, Some(limit)),
     };
     let facts: Vec<Arc<FileFacts>> = cx
         .files
         .par_iter()
         .map(|input| {
             let source = input.source.source();
-            Arc::new(facts::parse(source).map(|tree| facts::extract(&tree, source)).unwrap_or_default())
+            Arc::new(facts::parse(source).map(|tree| facts::extract(&tree, source, None)).unwrap_or_default())
         })
         .collect();
     let records = cx
@@ -141,7 +206,7 @@ pub(crate) fn build(cx: &ResolverContext<'_>) -> Box<dyn PackageResolver> {
                 .filter(|record| record.scope != SymbolScope::Local)
                 .filter_map(|record| {
                     let start = record.source.name_span.as_ref()?.start_byte;
-                    Some((start, record.identity.qualified_name.clone()))
+                    Some((start, (record.identity.qualified_name.clone(), record.id.0.clone())))
                 })
                 .collect()
         })
@@ -149,7 +214,12 @@ pub(crate) fn build(cx: &ResolverContext<'_>) -> Box<dyn PackageResolver> {
     let paths: Vec<PathBuf> = cx.files.iter().map(|input| input.path.to_path_buf()).collect();
     let path_refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
     let graph = match &manifest {
-        Some(manifest) => crates::build(manifest, &cx.scope.root, &path_refs, &facts),
+        Some((manifest, edition)) => {
+            let listed = cx.inventory.files.iter().map(|file| &file.path)
+                .chain(cx.inventory.inaccessible.iter().map(|file| &file.path))
+                .chain(&cx.config.cargo_target_paths);
+            crates::build(manifest, *edition, &cx.scope.root, &path_refs, &facts, listed)
+        }
         None => Graph::default(),
     };
     let mut resolver = RustResolver {
@@ -160,77 +230,150 @@ pub(crate) fn build(cx: &ResolverContext<'_>) -> Box<dyn PackageResolver> {
         graph,
         config_limit,
         impls: HashMap::new(),
-        unplaced_members: HashSet::new(),
-        trait_members: HashSet::new(),
+        unplaced_members: HashMap::new(),
+        inherited_methods: HashMap::new(),
+        unplaced_trait_members: HashMap::new(),
+        standard_trait_impls: HashMap::new(),
+        unplaced_standard_trait_impls: HashMap::new(),
         macros: HashSet::new(),
         sites: Mutex::new(HashMap::new()),
         hashes: cx.files.iter().map(|input| input.source.hash().to_string()).collect(),
         memo: Mutex::new(HashMap::new()),
     };
-    resolver.index_members();
+    if !resolver.graph.incomplete {
+        resolver.index_members();
+    }
     Box::new(resolver)
 }
 
 impl RustResolver {
-    /// Places every `impl` block's members under its resolved self type.
+    /// Indexes macros and impls that can belong to a selected crate.
     fn index_members(&mut self) {
-        for facts in &self.facts {
+        let possibly_mounted = |file| self.graph.may_reach_unmounted
+            || self.graph.at.contains_key(&(file, 0))
+            || self.graph.ambiguous.contains(&file);
+        for (_, facts) in self.facts.iter().enumerate().filter(|(file, _)| possibly_mounted(*file)) {
             for module in &facts.modules {
                 for item in &module.items {
-                    if item.kind == facts::ItemKind::Trait {
-                        self.trait_members.extend(item.members.iter().map(|member| member.name.clone()));
-                    }
                     if item.kind == facts::ItemKind::Macro {
                         self.macros.insert(item.name.clone());
                     }
                 }
             }
         }
-        let mut placed: HashMap<(usize, u32), Option<DeclKey>> = HashMap::new();
+        let mut placed: HashMap<(usize, u32), ImplOwners> = HashMap::new();
         let cx = lookup::Cx::new(None, Some(&self.memo));
         for module in 0..self.graph.mods.len() {
             let node = &self.graph.mods[module];
             let (file, local) = (node.file, node.local);
             for block in &self.facts[file].modules[local].impls {
-                let Some(first) = block.members.first() else { continue };
-                let owner = block.self_path.as_ref().and_then(|path| {
+                if block.members.is_empty() && block.trait_path.is_none() {
+                    continue;
+                }
+                let trait_binding = block.trait_path.as_ref().and_then(|path| {
                     let scope = SiteScope { facts: &self.facts[file], byte: block.start };
                     let cands = self.resolve_path(&cx, module, path, facts::TYPE, Some(&scope), 0);
-                    match self.binding(&cands) {
-                        Ok(Some(Cand { res: Res::Item { file, local, index, .. }, .. })) if self.item(*file, *local, *index).kind.is_type() => {
-                            Some((*file, self.item(*file, *local, *index).name_start))
+                    Self::binding(&cands).ok().flatten().cloned()
+                });
+                if node.possible {
+                    match trait_binding {
+                        Some(Cand { res: Res::StandardTrait(name), .. }) => {
+                            self.unplaced_standard_trait_impls.entry(node.krate).or_default().insert(name);
                         }
+                        _ if block.trait_path.is_some() => {
+                            self.graph.unmodeled_trait_crates.insert(node.krate);
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                let placement = block.self_path.as_ref().and_then(|path| {
+                    let scope = SiteScope { facts: &self.facts[file], byte: block.start };
+                    let cands = self.resolve_path(&cx, module, path, facts::TYPE, Some(&scope), 0);
+                    match Self::binding(&cands) {
+                        Ok(Some(Cand { res: res @ Res::Item { file, local, index, .. }, .. })) if self.item(*file, *local, *index).kind.is_type() => Some(res.clone()),
                         _ => None,
                     }
                 });
-                let slot = placed.entry((file, first.name_start)).or_insert(owner);
-                if *slot != owner {
-                    *slot = None;
+                let mut site_cx = lookup::Cx::new(None, Some(&self.memo));
+                site_cx.site = Some(&self.facts[file]);
+                let arguments = placement.as_ref().map(|owner| {
+                    Arc::new(block.generics.resolve(self, &site_cx, module, block.start, owner))
+                });
+                let placement = placement.and_then(|owner| match owner {
+                    Res::Item { module, .. } => self.key(&owner).map(|key| (key, module)),
+                    _ => None,
+                });
+                let owner = placement.map(|(key, _)| key);
+                let modeled_unplaced = owner.is_none() && trait_binding.as_ref().is_some_and(|candidate| {
+                    matches!(candidate.res, Res::Item { file, local, index, .. }
+                        if self.item(file, local, index).kind == facts::ItemKind::Trait)
+                });
+                if let Some(candidate) = &trait_binding {
+                    match candidate.res {
+                        Res::StandardTrait(trait_name) => {
+                            if let Some((placement, arguments)) = placement.zip(arguments.as_ref()) {
+                                self.standard_trait_impls.entry(placement).or_default()
+                                    .push(StandardTraitImpl { name: trait_name, arguments: arguments.clone() });
+                            } else {
+                                self.unplaced_standard_trait_impls.entry(node.krate).or_default().insert(trait_name);
+                            }
+                        }
+                        Res::Item { file, local, index, .. } if self.item(file, local, index).kind == facts::ItemKind::Trait => {
+                            let members = match owner {
+                                Some(owner) => self.inherited_methods.entry(owner).or_default(),
+                                None => self.unplaced_trait_members.entry(node.krate).or_default(),
+                            };
+                            let item = &self.facts[file].modules[local].items[index];
+                            members.extend(item.members.iter().filter(|member| {
+                                owner.is_none() || !block.members.iter().any(|provided| provided.name == member.name && !provided.cfg)
+                            }).map(|member| InheritedMember {
+                                tr: candidate.res.clone(),
+                                type_module: placement.map(|(_, module)| module),
+                                name: member.name.clone(),
+                                receiver: member.receiver.clone(),
+                                arguments: arguments.clone(),
+                            }));
+                        }
+                        _ => {}
+                    }
+                }
+                let slot = placed.entry((file, block.start)).or_default();
+                if let Some(((owner, type_module), arguments)) = placement.zip(arguments) {
+                    slot.sites.entry(owner).or_default().push(ImplSite { module, type_module, tr: trait_binding, arguments });
+                } else {
+                    slot.unmodeled |= !modeled_unplaced;
                 }
             }
         }
-        for facts_at in 0..self.facts.len() {
+        for facts_at in (0..self.facts.len()).filter(|&file| possibly_mounted(file)) {
             for module in &self.facts[facts_at].modules {
                 for block in &module.impls {
-                    let Some(first) = block.members.first() else { continue };
-                    let trait_name = block.trait_path.as_ref().and_then(|path| path.last().cloned());
-                    match placed.get(&(facts_at, first.name_start)).copied().flatten() {
-                        Some(owner) => {
-                            let entry = self.impls.entry(owner).or_default();
-                            for member in &block.members {
-                                entry.push(ImplMember {
-                                    file: facts_at,
-                                    name: member.name.clone(),
-                                    name_start: member.name_start,
-                                    return_type: member.type_text.clone(),
-                                    cfg: member.cfg || block.cfg,
-                                    trait_name: trait_name.clone(),
-                                });
-                            }
+                    let ImplOwners { sites, unmodeled } = placed.remove(&(facts_at, block.start))
+                        .unwrap_or_else(|| ImplOwners { unmodeled: true, ..ImplOwners::default() });
+                    for (owner, sites) in sites {
+                        let placement = Arc::new(ImplPlacement { is_trait: block.trait_path.is_some(), sites });
+                        let entry = self.impls.entry(owner).or_default();
+                        for member in &block.members {
+                            entry.push(ImplMember {
+                                file: facts_at,
+                                name: member.name.clone(),
+                                name_start: member.name_start,
+                                return_type: member.type_text.clone(),
+                                receiver: member.receiver.clone(),
+                                cfg: member.cfg || block.cfg,
+                                vis: member.vis.clone(),
+                                placement: Arc::clone(&placement),
+                            });
                         }
-                        // Outside the package, unprovable, or in no module
-                        // tree: a lookup by these names proves nothing.
-                        None => self.unplaced_members.extend(block.members.iter().map(|member| member.name.clone())),
+                    }
+                    if unmodeled || self.graph.ambiguous.contains(&facts_at) {
+                        // The impl can be in a selected crate, but its self
+                        // type or its authored module route is uncertain.
+                        for member in &block.members {
+                            let styles = self.unplaced_members.entry(member.name.clone()).or_default();
+                            styles.extend(member.receiver.iter().cloned());
+                        }
                     }
                 }
             }
@@ -241,21 +384,23 @@ impl RustResolver {
         &self.facts[file].modules[local].items[index]
     }
 
-    /// One binding after comparing routes to the same declaration. Prefer a
-    /// route that can supply the binding in every configuration.
-    fn binding<'a>(&self, cands: &'a [Cand]) -> Result<Option<&'a Cand>, ResolutionLimit> {
+    /// One binding in a single module context. Distinct mounts have distinct
+    /// Rust identities even when their declarations share an authored ID.
+    /// Prefer a route that can supply the binding in every configuration.
+    fn binding(cands: &[Cand]) -> Result<Option<&Cand>, ResolutionLimit> {
         let Some(first) = cands.first() else { return Ok(None) };
         let distinct = cands.iter().skip(1).any(|cand| match (&first.res, &cand.res) {
             // Equal limits can name different declarations the resolver does
             // not index, such as a gated and a definite block-local type.
             (Res::Limit(left), Res::Limit(right)) => left != right || first.cfg || cand.cfg,
-            (left, right) => self.key(left) != self.key(right),
+            (left, right) => left != right,
         });
         if distinct && cands.iter().any(|cand| cand.cfg) {
             return Err(ResolutionLimit::ConditionalDeclaration);
         }
         if let Some(limit) = cands.iter().find_map(|cand| match cand.res {
             Res::Limit(limit) => Some(limit),
+            Res::OpaqueGlob => Some(ResolutionLimit::OutsideScope),
             _ => None,
         }) {
             return Err(limit);
@@ -266,27 +411,83 @@ impl RustResolver {
         Ok(Some(cands.iter().find(|cand| !cand.cfg).unwrap_or(first)))
     }
 
-    /// The declaration identity of a resolution, for deduplication.
+    /// Standard trait impls from authored headers and the supported
+    /// built-in derives. For fallthrough in a dot call, the caller can
+    /// disregard a known receiver at the same or a later rank.
+    fn standard_trait_may_supply_method(
+        &self,
+        cx: &lookup::Cx<'_>,
+        site: (usize, Option<u32>),
+        receiver: (&Res, &[Argument]),
+        name: &str,
+        selected: Option<&Res>,
+        earlier: impl Fn(&facts::MethodReceiver) -> bool,
+    ) -> bool {
+        let (module, byte) = site;
+        let (owner, arguments) = receiver;
+        let may_supply = |trait_name: &'static str| {
+            let tr = Res::StandardTrait(trait_name);
+            selected != Some(&tr)
+                && lookup::standard_trait_method(trait_name, name).is_none_or(|receiver| receiver.as_ref().is_some_and(&earlier))
+                && self.trait_visibility(cx, module, byte, &tr).is_some()
+        };
+        let supplied = |trait_name: &'static str| {
+            may_supply(trait_name)
+                || (trait_name == "Clone" && may_supply("ToOwned"))
+                || (trait_name == "Display" && may_supply("ToString"))
+                || (trait_name == "Future" && may_supply("IntoFuture"))
+        };
+        // An unplaced impl may have a wrapper, reference, or generic self
+        // type. Its exact candidate rank is unknown.
+        let maybe_unplaced = self.unplaced_standard_trait_impls.get(&self.graph.mods[module].krate)
+            .is_some_and(|traits| traits.iter().any(|&trait_name| {
+                let tr = Res::StandardTrait(trait_name);
+                selected != Some(&tr)
+                    && lookup::standard_trait_method(trait_name, name).is_none_or(|receiver| receiver.is_some())
+                    && self.trait_visibility(cx, module, byte, &tr).is_some()
+            }));
+        let explicit = match *owner {
+            Res::Item { module, .. } => self.key(owner).and_then(|key| self.standard_trait_impls.get(&(key, module)))
+                .is_some_and(|traits| traits.iter().any(|implementation| {
+                    implementation.arguments.applicability(arguments) != Applicability::Disjoint && supplied(implementation.name)
+                })),
+            _ => false,
+        };
+        let derived = ["Clone", "PartialEq", "PartialOrd", "Ord"].into_iter()
+            .any(|tr| self.derived_trait(owner, |name| name == tr) && supplied(tr));
+        maybe_unplaced || explicit || derived
+    }
+
+    fn derived_trait(&self, owner: &Res, names: impl Fn(&str) -> bool) -> bool {
+        let Res::Item { file, local, index, .. } = *owner else { return false };
+        self.item(file, local, index).derives.iter().any(|derive| {
+            derive.rsplit("::").next().is_some_and(&names)
+        })
+    }
+
+    /// The authored declaration identity used by reports.
     fn key(&self, res: &Res) -> Option<DeclKey> {
         match res {
             Res::Item { file, local, index, .. } => Some((*file, self.item(*file, *local, *index).name_start)),
-            Res::Variant { file, local, index, variant } => {
+            Res::Variant { file, local, index, variant, .. } => {
                 Some((*file, self.item(*file, *local, *index).members[*variant].name_start))
             }
             Res::Assoc { file, name_start, .. } | Res::Field { file, name_start } => Some((*file, *name_start)),
             Res::Module(module) => {
                 Some(self.graph.mods[*module].decl.unwrap_or((usize::MAX, self.graph.root_of(*module) as u32)))
             }
-            Res::Extern => Some((usize::MAX, u32::MAX)),
-            Res::Limit(_) => None,
+            Res::Extern | Res::Unbound | Res::StandardModule(_) | Res::StandardPointer(_) | Res::StandardTrait(_)
+            | Res::StandardVariant | Res::OpaqueGlob | Res::Limit(_) => None,
         }
     }
 
-    /// The lookup `cands` proves: one package declaration, nothing in the
-    /// package, or the limit that stops a proof.
+    /// Outside candidates limit a proof of absence as well as a proof of a
+    /// package target. Only an empty route can enter historical settlement.
     fn conclude(&self, cands: Vec<Cand>) -> Lookup {
-        match self.binding(&cands) {
-            Ok(None) | Ok(Some(Cand { res: Res::Extern, .. })) => Lookup::Missing,
+        match Self::binding(&cands) {
+            Ok(None) | Ok(Some(Cand { res: Res::Unbound, .. })) => Lookup::Missing,
+            Ok(Some(Cand { res: Res::Extern | Res::StandardModule(_) | Res::StandardPointer(_)
+                | Res::StandardTrait(_) | Res::StandardVariant, .. })) => Lookup::Outside,
             Ok(Some(one)) => match self.target(&one.res) {
                 Some(target) => Lookup::Unique { target, route: one.route.clone() },
                 None => Lookup::Limited(ResolutionLimit::UnsupportedForm),
@@ -297,8 +498,8 @@ impl RustResolver {
 
     fn target(&self, res: &Res) -> Option<Target> {
         let (file, start) = self.key(res)?;
-        let qualified_name = self.records.get(file)?.get(&start)?.clone();
-        Some(Target { path: self.paths[file].clone(), qualified_name })
+        let (qualified_name, id) = self.records.get(file)?.get(&start)?.clone();
+        Some(Target { path: self.paths[file].clone(), qualified_name, id: Some(id) })
     }
 
     /// The parse and facts of `site`'s source.
@@ -309,8 +510,9 @@ impl RustResolver {
         }
         let source = site.source.source();
         let tree = facts::parse(source)?;
-        let facts = facts::extract(&tree, source);
-        let syntax = Arc::new(SiteSyntax { tree, facts, local_impl_owners: OnceLock::new() });
+        let mut macro_scopes = crate::analysis::rust_macro::ArgumentScopes::default();
+        let facts = facts::extract(&tree, source, Some(&mut macro_scopes));
+        let syntax = Arc::new(SiteSyntax { tree, facts, macro_scopes, local_impl_owners: OnceLock::new() });
         self.sites.lock().ok()?.insert(hash.to_string(), syntax.clone());
         Some(syntax)
     }
@@ -327,13 +529,16 @@ impl RustResolver {
         cx
     }
 
-    /// The module nodes the code at `byte` of `site` lives in: one per
-    /// crate (and module route) reaching its file.
+    /// The module nodes containing `byte`, one per authored route into
+    /// the file in each selected crate.
     fn positions(&self, file: usize, facts: &FileFacts, byte: u32) -> Result<Vec<usize>, ResolutionLimit> {
+        if self.graph.incomplete || self.graph.ambiguous.contains(&file) {
+            return Err(ResolutionLimit::AmbiguousModuleRoute);
+        }
         let inline = &facts.modules[facts.module_at(byte)].inline;
         let roots = self.graph.at.get(&(file, 0)).cloned().unwrap_or_default();
         if roots.is_empty() {
-            return Err(if self.graph.ambiguous.contains(&file) {
+            return Err(if self.graph.ambiguous_roots.contains(&file) {
                 ResolutionLimit::AmbiguousModuleRoute
             } else {
                 ResolutionLimit::ModuleNotInTree
@@ -363,19 +568,63 @@ impl RustResolver {
             Ok(positions) => positions,
             Err(limit) => return Lookup::Limited(limit),
         };
-        let mut answers = positions.into_iter().map(at);
+        let mut answers = positions.iter().copied().map(at);
         let Some(first) = answers.next() else { return Lookup::Limited(ResolutionLimit::ModuleNotInTree) };
-        let same = |left: &Lookup, right: &Lookup| match (left, right) {
-            (Lookup::Unique { target: a, .. }, Lookup::Unique { target: b, .. }) => a == b,
-            _ => left == right,
-        };
-        for other in answers {
-            if !same(&first, &other) {
-                return Lookup::Limited(ResolutionLimit::AmbiguousModuleRoute);
+        if positions.len() == 1 {
+            return first;
+        }
+        let ambiguous = Lookup::Limited(ResolutionLimit::AmbiguousModuleRoute);
+        let definite = |answer: &Lookup| matches!(answer, Lookup::Unique { .. } | Lookup::Missing | Lookup::Local);
+        let mut routes = Vec::new();
+        let mut competitors = BTreeSet::new();
+        let mut unanimous = true;
+        for answer in answers {
+            match (&first, answer) {
+                (Lookup::Unique { target, .. }, Lookup::Unique { target: other, route }) if *target == other => {
+                    if !routes.contains(&route) {
+                        routes.push(route);
+                    }
+                }
+                (first, answer) if *first == answer => {}
+                (first, answer) if definite(first) && definite(&answer) => {
+                    unanimous = false;
+                    if let Lookup::Unique { target, .. } = answer {
+                        competitors.insert(target);
+                    }
+                }
+                _ => return ambiguous,
             }
         }
-        first
+        if !unanimous {
+            if let Lookup::Unique { target, .. } = first {
+                competitors.insert(target);
+            }
+            return Lookup::CompetingModuleTargets(competitors);
+        }
+        let Lookup::Unique { target, route } = first else { return first };
+        if !routes.contains(&route) {
+            routes.push(route);
+        }
+        routes.sort_unstable_by(|left, right| route_order(left, right));
+        let mut context_files = BTreeSet::new();
+        for position in positions {
+            let mut next = Some(position);
+            while let Some(module) = next {
+                let node = &self.graph.mods[module];
+                context_files.insert(&self.paths[node.file]);
+                next = node.parent;
+            }
+        }
+        Lookup::AgreedModuleTarget { target, routes, context_files: context_files.into_iter().cloned().collect() }
     }
+}
+
+/// Use stable evidence when several contexts reach the same declaration.
+fn route_order(left: &[RouteStep], right: &[RouteStep]) -> std::cmp::Ordering {
+    fn key(step: &RouteStep) -> (&Path, u32, u32, super::resolver::RouteKind) {
+        (&step.path, step.span.start_byte, step.span.end_byte, step.kind)
+    }
+    left.iter().map(key).cmp(right.iter().map(key))
 }
 
 /// A relation target's written path without generic arguments
@@ -404,6 +653,9 @@ impl PackageResolver for RustResolver {
         };
         if occurrence.field_use.is_some() {
             return self.resolve_field(file, site, &syntax, source, node);
+        }
+        if syntax.macro_scopes.possibly_shadowed(node, source) {
+            return Lookup::Limited(ResolutionLimit::UnmodeledScopeRule);
         }
         let form = members::written_form(node, source);
         let cx = self.site_cx(file, site, &syntax.facts);
@@ -458,16 +710,22 @@ impl PackageResolver for RustResolver {
     }
 
     fn exposed_names(&self, target: &Target) -> Vec<String> {
+        if self.graph.incomplete {
+            return Vec::new();
+        }
         let cx = lookup::Cx::new(None, Some(&self.memo));
         let mut names: Vec<String> = Vec::new();
         for module in 0..self.graph.mods.len() {
             let node = &self.graph.mods[module];
+            if node.possible {
+                continue;
+            }
             for entry in &self.facts[node.file].modules[node.local].uses {
                 let facts::UseKind::Named { name } = &entry.kind else { continue };
                 if entry.block.is_some() || entry.path.last() == Some(name) || names.contains(name) {
                     continue;
                 }
-                let cands = self.resolve_path(&cx, module, &entry.path, facts::ANY, None, 0);
+                let cands = self.import_endpoint(&cx, module, entry, None, 0);
                 if let Lookup::Unique { target: found, .. } = self.conclude(cands)
                     && found == *target
                 {

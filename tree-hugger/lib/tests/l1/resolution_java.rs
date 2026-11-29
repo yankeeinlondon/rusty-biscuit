@@ -279,3 +279,121 @@ fn java_inner_type_shadows_an_outer_generic_in_a_receiver_annotation() {
         "Established src/App.java#App.Inner.concrete — Call k.area@5:40",
     ]);
 }
+
+#[test]
+fn review7_scope_java_for_declarators_and_resource_bindings() {
+    use tree_hugger::package::references::Tier::Resolved;
+    let repo = package(&[
+        ("Old.java", r#"final class Old {
+    final New[] items() { return new New[0]; }
+    final New fetch() { return new New(); }
+}
+"#),
+        ("New.java", r#"final class New {
+    int x;
+    final New[] items() { return new New[0]; }
+    final New fetch() { return new New(); }
+}
+"#),
+        ("Resource.java", r#"final class Resource implements AutoCloseable {
+    int x;
+    Resource() {}
+    Resource(int x) { this.x = x; }
+    public void close() {}
+}
+"#),
+        ("Boom.java", "final class Boom extends RuntimeException { int x; }"),
+        ("Scope.java", r#"class Scope {
+    Old p = new Old();
+    int loops() {
+        int sum = 0;
+        for (New p : p.items()) { sum += p.x; }
+        for (New other : p.items()) { sum += other.x; }
+        for (New first = p.fetch(), p = first; p.items() != null; ) { sum += p.x; break; }
+        return sum + p.items().length;
+    }
+    New adjacent() { New result = p.fetch(), p = new New(); return result; }
+    int resources() {
+        try (Resource p = new Resource(); Resource next = new Resource(p.x)) { return p.x; }
+        catch (Exception failure) { return p.items().length; }
+        finally { p.items(); }
+    }
+    int caught() {
+        try { throw new Boom(); }
+        catch (Boom p) { if (p.x != 0) return p.x; }
+        return p.items().length;
+    }
+}
+"#),
+    ]);
+    for path in ["Old.java", "New.java"] {
+        repo.edit(path, "    final New[] items()", "    /** Items. */\n    final New[] items()");
+        repo.edit(path, "    final New fetch()", "    /** Fetch. */\n    final New fetch()");
+    }
+    repo.edit("New.java", "    int x;", "    /** Coordinate. */\n    int x;");
+    repo.edit("Resource.java", "    int x;", "    /** Coordinate. */\n    int x;");
+    repo.edit("Boom.java", "int x;", "/** Coordinate. */\n    int x;");
+    let report = run(repo.path());
+    let lines = |name| scope_sites(&report, name, "Scope.java").into_iter().map(|site| (site.0, site.3)).collect::<Vec<_>>();
+    assert_eq!(lines("Old.items"), [(5, Resolved), (6, Resolved), (8, Resolved), (13, Resolved), (14, Resolved), (19, Resolved)]);
+    assert_eq!(lines("New.items"), [(7, Resolved)]);
+    assert_eq!(lines("Old.fetch"), [(7, Resolved), (10, Resolved)]);
+    assert!(lines("New.fetch").is_empty());
+    assert_eq!(lines("New.x"), [(5, Resolved), (6, Resolved), (7, Resolved)]);
+    assert_eq!(lines("Boom.x"), [(18, Resolved), (18, Resolved)]);
+    assert_eq!(lines("Resource.x"), [(12, Resolved), (12, Resolved)], "{:?}", dependents(&report, "Resource.x"));
+}
+
+#[test]
+fn review7_scope_java_pattern_success_and_failure_are_separate() {
+    use tree_hugger::package::references::Tier::{NameOnly, Resolved};
+    let repo = package(&[
+        ("Old.java", "final class Old { final int area() { return 1; } }"),
+        ("New.java", "final class New { final int area() { return 2; } }"),
+        ("Scope.java", r#"class Scope {
+    Old p = new Old();
+    int branch(Object input) {
+        if (input instanceof New p && p.area() > 0) return p.area();
+        else return p.area();
+    }
+    int guard(Object input) {
+        if (!(input instanceof New p)) { try { return 0; } finally {} }
+        return p.area();
+    }
+    int arms(Object input) {
+        return switch (input) {
+            case New p when p.area() > 0 -> p.area();
+            default -> p.area();
+        };
+    }
+    int direct() { return p.area(); }
+    int nestedBreak(Object input, boolean again) {
+        while (!(input instanceof New p)) {
+            while (again) { break; }
+            input = new New();
+        }
+        return p.area();
+    }
+    int loopExit(Object input) {
+        while (!(input instanceof New p)) { break /* Exit the outer loop. */; }
+        return p.area();
+    }
+    int endless(Object input) {
+        if (!(input instanceof New p)) { while (true) {} }
+        return p.area();
+    }
+    int normal(Object input) {
+        if (input instanceof New p) { while (ready()) {} }
+        return p.area();
+    }
+    boolean ready() { return false; }
+}
+"#),
+    ]);
+    repo.edit("Old.java", "return 1", "return 3");
+    repo.edit("New.java", "return 2", "return 4");
+    let report = run(repo.path());
+    let lines = |name| scope_sites(&report, name, "Scope.java").into_iter().map(|site| (site.0, site.3)).collect::<Vec<_>>();
+    assert_eq!(lines("Old.area"), [(4, NameOnly), (4, NameOnly), (5, Resolved), (9, NameOnly), (13, NameOnly), (13, NameOnly), (14, Resolved), (17, Resolved), (23, NameOnly), (27, Resolved), (31, NameOnly), (35, Resolved)]);
+    assert_eq!(lines("New.area"), [(4, NameOnly), (4, NameOnly), (9, NameOnly), (13, NameOnly), (13, NameOnly), (23, NameOnly), (31, NameOnly)]);
+}

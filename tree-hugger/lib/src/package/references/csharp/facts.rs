@@ -375,11 +375,10 @@ impl<'s> Walker<'s> {
             "variable_declaration" => {
                 let owner = node.parent().filter(|parent| parent.kind() == "local_declaration_statement").unwrap_or(node);
                 let scope = owner.parent().unwrap_or(owner);
-                let scope = if scope.kind() == "switch_section" { scope.parent().unwrap_or(scope) } else { scope };
                 let ty = node.child_by_field_name("type");
                 for declarator in named_children(node).into_iter().filter(|n| n.kind() == "variable_declarator") {
                     if let Some(name) = declarator.child_by_field_name("name") {
-                        self.local(name, ty, (scope.start_byte(), scope.end_byte()), scope.start_byte());
+                        self.local(name, ty, (scope.start_byte(), scope.end_byte()), node.start_byte());
                     } else if let Some(pattern) = named_children(declarator).into_iter().find(|part| part.kind() == "tuple_pattern") {
                         self.tuple_locals(pattern, scope);
                     }
@@ -447,9 +446,11 @@ fn expression_variable_scope(mut node: Node<'_>) -> Option<Node<'_>> {
     while let Some(parent) = node.parent() {
         match parent.kind() {
             "block" | "switch_expression_arm" | "switch_section" | "switch_statement" | "catch_clause"
-            | "while_statement" | "do_statement" | "for_statement" | "foreach_statement"
+            | "while_statement" | "do_statement" | "for_statement"
             | "using_statement" | "fixed_statement" | "lock_statement" | "arrow_expression_clause"
             | "lambda_expression" | "anonymous_method_expression" => return Some(parent),
+            "foreach_statement" if parent.child_by_field_name("left") == Some(node) => return parent.child_by_field_name("body"),
+            "foreach_statement" => return Some(parent),
             "if_statement" if ["consequence", "alternative"].into_iter().any(|field| parent.child_by_field_name(field) == Some(node)) => return Some(node),
             kind if TYPE_KINDS.contains(&kind) => return None,
             _ => node = parent,

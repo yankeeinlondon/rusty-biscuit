@@ -470,10 +470,10 @@ fn clause_binding<'t>(scope: Node<'t>, name: &str, pos: usize, source: &str) -> 
                     return Some(found);
                 }
             }
-            "range_clause" if child.end_byte() <= pos => {
-                if declares(child) && child.child_by_field_name("left").is_some_and(|left| list_has(left, name, source)) {
-                    return Some(Local::Opaque);
-                }
+            "range_clause" if child.end_byte() <= pos && declares(child)
+                && child.child_by_field_name("left").is_some_and(|left| list_has(left, name, source)) =>
+            {
+                return Some(Local::Opaque);
             }
             _ => {}
         }

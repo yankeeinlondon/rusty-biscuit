@@ -1563,3 +1563,211 @@ fn rust_impl_trait_spellings_are_distinct_in_every_blast_radius_projection() {
         (site["written"].as_str().unwrap(), site["span"]["start"]["line"].as_u64().unwrap(), site["span"]["start"]["column"].as_u64().unwrap())
     }).collect::<Vec<_>>(), expected);
 }
+
+#[test]
+fn review10_edition_malformed_value_is_located_before_reporting() {
+    let repo = Repo::committed(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2018\"\n"),
+        ("src/lib.rs", "pub fn pick() -> u8 { 8 }"),
+    ]);
+    repo.write("Cargo.toml", "[package]\nname = \"demo\"\nedition = 2018\n");
+    repo.write("src/lib.rs", "pub fn pick() -> u8 { 9 }");
+    let output = repo.hug(&["blast-radius", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Cargo.toml at /package/edition (line 3 column 11)"), "{stderr}");
+}
+
+#[test]
+fn cargo_target_override_proves_only_selected_caller_and_relay_in_every_cache_mode() {
+    let repo = Repo::committed(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n\n[[bin]]\nname = \"probe\"\npath = \"tools/app.rs\"\nedition = \"2018\"\n"),
+        ("src/lib.rs", "pub fn pick() -> u8 { 8 }"),
+        ("src/bin/probe.rs", "pub fn flat() -> u8 { demo::pick() }\nfn main() { flat(); }"),
+        ("tools/app.rs", "pub fn real() -> u8 { demo::pick() }\nfn main() { real(); }"),
+    ]);
+    repo.write("src/lib.rs", "pub fn pick() -> u8 { 9 }");
+    let args = ["blast-radius", "--json", "--depth", "2", "--include", "name-only", "pick"];
+    let mut uncached = args.to_vec();
+    uncached.push("--no-cache");
+    let expected = [
+        ("name_only", "src/bin/probe.rs", "flat", 1, "demo::pick", Some("module_not_in_tree")),
+        ("resolved", "tools/app.rs", "main", 2, "real", None),
+        ("resolved", "tools/app.rs", "real", 1, "demo::pick", None),
+    ];
+    let mut initial = None;
+    for args in [&uncached[..], &args, &args] {
+        let report = repo.json(args);
+        assert_eq!(report["changes"].as_array().unwrap().len(), 1, "{report}");
+        assert_eq!(report["changes"][0]["name"], "pick");
+        let mut rows: Vec<_> = report["changes"][0]["dependents"].as_array().unwrap().iter().map(|row| {
+            assert_eq!(row["dangling"], false, "{row}");
+            let [site] = row["evidence"].as_array().unwrap().as_slice() else { panic!("{row}") };
+            assert_eq!(site["kind"], "call");
+            (
+                row["tier"].as_str().unwrap(), row["file"].as_str().unwrap(), row["owner"]["qualified_name"].as_str().unwrap(),
+                row["distance"].as_u64().unwrap(), site["written"].as_str().unwrap(), site["limit"].as_str(),
+            )
+        }).collect();
+        rows.sort_unstable();
+        assert_eq!(rows, expected, "{report}");
+        if let Some(initial) = &initial {
+            assert_eq!(&report, initial);
+        } else {
+            initial = Some(report);
+        }
+    }
+}
+
+#[test]
+fn cargo_build_invalid_and_unsupported_configurations_are_located() {
+    let manifest = "[package]\nname = \"demo\"\nedition = \"2021\"\n";
+    let repo = Repo::committed(&[
+        ("Cargo.toml", manifest), ("src/lib.rs", "pub fn library() {}"),
+        ("build.rs", "mod helper;\nfn main() { helper::pick(); }"),
+        ("helper.rs", "pub fn pick() { let _ = 8; }"),
+    ]);
+    repo.write("helper.rs", "pub fn pick() { let _ = 9; }");
+    let args = ["blast-radius", "--json", "--include", "name-only", "pick"];
+    let report = repo.json(&args);
+    let [row] = report["changes"][0]["dependents"].as_array().unwrap().as_slice() else { panic!("{report}") };
+    assert_eq!(row["tier"], "resolved");
+    assert_eq!((row["file"].as_str(), row["owner"]["qualified_name"].as_str()), (Some("build.rs"), Some("main")));
+    assert_eq!(row["evidence"][0]["written"], "helper::pick");
+    repo.write("Cargo.toml", &format!("{manifest}build = 1\n"));
+    let output = repo.hug(&args);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Cargo.toml at /package/build (line 4 column 9)"), "{stderr}");
+    repo.write("Cargo.toml", &format!("{manifest}build = []\n"));
+    let report = repo.json(&args);
+    let [row] = report["changes"][0]["dependents"].as_array().unwrap().as_slice() else { panic!("{report}") };
+    assert_eq!(row["tier"], "name_only");
+    assert_eq!((row["file"].as_str(), row["owner"]["qualified_name"].as_str()), (Some("build.rs"), Some("main")));
+    assert_eq!(row["evidence"][0]["limit"], "unsupported_config");
+    assert_eq!(report["coverage"]["config_limits"], serde_json::json!([
+        {"file": "Cargo.toml", "pointer": "/package/build", "line": 4, "column": 9,
+            "reason": "multiple build scripts require an unstable Cargo feature"}
+    ]));
+
+    let symbols = repo.json(&["symbols", "--json-full", "build.rs"]);
+    let [file] = symbols["indexes"].as_array().unwrap().as_slice() else { panic!("{symbols}") };
+    let uses: Vec<_> = file["occurrences"].as_array().unwrap().iter()
+        .filter(|site| site["target"]["qualified_name"] == "helper::pick")
+        .collect();
+    assert_eq!(uses.len(), 1, "{symbols}");
+    assert_eq!(uses[0]["owner"]["name"], "main");
+    assert!(uses[0]["target"]["id"].is_null());
+}
+
+#[test]
+fn shared_module_blast_radius_is_limited_with_disabled_cold_and_warm_caches() {
+    for root in ["pub mod right;\npub mod left;\n", "pub mod left;\npub mod right;\n"] {
+        let repo = Repo::committed(&[
+            ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n"),
+            ("src/lib.rs", root),
+            ("src/left.rs", "#[path = \"shared.rs\"] pub mod child;\npub fn pick() -> u8 { 8 }\n"),
+            ("src/right.rs", "#[path = \"shared.rs\"] pub mod child;\npub fn pick() -> u8 { 9 }\n"),
+            ("src/shared.rs", "pub fn run() -> u8 { super::pick() }\npub fn relay() -> u8 { run() }\n"),
+        ]);
+        repo.write("src/left.rs", "#[path = \"shared.rs\"] pub mod child;\npub fn pick() -> u8 { 10 }\n");
+        let args = ["blast-radius", "--json", "--depth", "2", "--file", "src/left.rs", "pick"];
+        let mut uncached = args.to_vec();
+        uncached.push("--no-cache");
+        let offline = repo.json(&uncached);
+        let [seed] = offline["changes"].as_array().unwrap().as_slice() else { panic!("{offline}") };
+        assert_eq!(seed["name"], "pick");
+        let [row] = seed["dependents"].as_array().unwrap().as_slice() else { panic!("{offline}") };
+        assert_eq!(row["file"], "src/shared.rs");
+        assert_eq!(row["owner"]["qualified_name"], "run");
+        assert_eq!(row["tier"], "name_only");
+        assert_eq!(row["distance"], 1);
+        assert_eq!(row["dangling"], false);
+        let [site] = row["evidence"].as_array().unwrap().as_slice() else { panic!("{row}") };
+        assert_eq!(site["kind"], "call");
+        assert_eq!(site["written"], "super::pick");
+        assert_eq!(site["limit"], "ambiguous_module_route");
+        assert_eq!(site["span"]["start"], serde_json::json!({"line": 1, "column": 29}));
+        assert_eq!(repo.json(&args), offline);
+        assert_eq!(repo.json(&args), offline);
+    }
+}
+
+#[test]
+fn inline_path_blast_radius_selects_the_same_child_with_disabled_cold_and_warm_cache() {
+    use tree_hugger::cache::{CacheLookup, SymbolCache};
+    use tree_hugger::{Capability, SourceFile, SymbolQuery};
+
+    let selected = "src/wiring/inner.rs";
+    let stale = "src/scope/inner.rs";
+    let repo = Repo::committed(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "#[path = \"wiring\"] pub mod scope { pub mod inner; }\npub mod entry;"),
+        (selected, "pub fn pick() -> u8 { 8 }"),
+        (stale, "pub fn pick() -> u8 { 7 }"),
+        ("src/entry.rs", "use crate::scope::inner::pick as chosen;\n\
+            pub fn direct() -> u8 { crate::scope::inner::pick() }\n\
+            pub fn alias() -> u8 { chosen() }\n\
+            pub fn relay() -> u8 { direct() + alias() }"),
+    ]);
+    repo.write(selected, "pub fn pick() -> u8 { 9 }");
+    repo.write(stale, "pub fn pick() -> u8 { 10 }");
+
+    let args = ["blast-radius", "--json", "--depth", "2", "--file", selected, "--file", stale, "pick"];
+    let mut no_cache = args.to_vec();
+    no_cache.push("--no-cache");
+    let uncached = repo.json(&no_cache);
+    let changes = uncached["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 2, "{uncached}");
+    let seed = |file| changes.iter().find(|entry| entry["current"]["path"] == file).unwrap_or_else(|| panic!("{uncached}"));
+    let [direct, alias, relay] = seed(selected)["dependents"].as_array().unwrap().as_slice() else { panic!("{uncached}") };
+    for (row, owner, tier, distance, count) in [
+        (direct, "direct", "resolved", 1, 1),
+        (alias, "alias", "resolved", 1, 1),
+        (relay, "relay", "resolved", 2, 2),
+    ] {
+        assert_eq!(row["file"], "src/entry.rs");
+        assert_eq!(row["owner"]["qualified_name"], owner);
+        assert_eq!(row["tier"], tier);
+        assert_eq!(row["distance"], distance);
+        assert_eq!(row["dangling"], false);
+        assert_eq!(row["evidence"].as_array().unwrap().len(), count);
+    }
+    for (site, written, line, column) in [
+        (&direct["evidence"][0], "crate::scope::inner::pick", 2, 46),
+        (&alias["evidence"][0], "chosen", 3, 24),
+        (&relay["evidence"][0], "direct", 4, 24),
+        (&relay["evidence"][1], "alias", 4, 35),
+    ] {
+        assert_eq!(site["kind"], "call");
+        assert_eq!(site["written"], written);
+        assert_eq!(site["span"]["start"], serde_json::json!({"line": line, "column": column}));
+        assert!(site["limit"].is_null(), "{site}");
+    }
+    assert_eq!(seed(stale)["dependents"], serde_json::json!([]));
+
+    let db = crate::db_in(repo.temp.path());
+    assert!(!db.exists());
+    assert_eq!(repo.json(&args), uncached);
+    {
+        let cache = SymbolCache::open(db);
+        let source = SourceFile::read(repo.dir.path().join("src/entry.rs")).unwrap();
+        let query = SymbolQuery::new().capabilities([
+            Capability::Declarations, Capability::Containment, Capability::Reexports, Capability::Occurrences,
+        ]);
+        assert_eq!(cache.query(source, &query).unwrap().lookup, CacheLookup::Hit);
+    }
+    assert_eq!(repo.json(&args), uncached);
+
+    repo.write(selected, "pub fn pick() -> u8 { 8 }");
+    repo.write(stale, "");
+    let stale_removal = repo.json(&no_cache);
+    let [removal] = stale_removal["changes"].as_array().unwrap().as_slice() else {
+        panic!("only the stale removal should remain: {stale_removal}");
+    };
+    assert_eq!(removal["base"]["path"], stale);
+    assert_eq!(removal["change"], "removed");
+    assert_eq!(removal["dependents"], serde_json::json!([]));
+}

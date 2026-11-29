@@ -403,7 +403,7 @@ impl SwiftResolver {
     fn target(&self, file: usize, name_start: u32) -> Res<Target> {
         let entry = &self.files[file];
         let qualified = entry.records.get(&name_start).ok_or(Limit::UnsupportedForm)?;
-        Ok(Target { path: entry.path.clone(), qualified_name: qualified.clone() })
+        Ok(Target::named(entry.path.clone(), qualified.clone()))
     }
 
     fn decl_val(&self, file: usize, top: &facts::Top) -> Val {

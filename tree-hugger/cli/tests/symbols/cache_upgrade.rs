@@ -2604,3 +2604,162 @@ pub fn Sentinel() {
         },
     });
 }
+
+#[test]
+fn entry_from_extractor_revision_sixty_four_is_not_served_after_specialized_impls_lose_lexical_proof() {
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "64", key: OldKey::Computed, file: "impls.rs", language: "rust",
+        source: r#"#[derive(Clone)]
+pub struct Value<T>(pub T);
+impl Value<u8> {
+    pub fn clone(&self) -> u8 { self.0 }
+}
+impl<T: Clone> Value<T> {
+    pub fn Sentinel(&self) -> Self { Self::clone(self) }
+}
+"#.to_string(),
+        sentinel: "Sentinel",
+        probe: |out| {
+            out["indexes"][0]["occurrences"].as_array().expect("occurrences").iter()
+                .find(|occurrence| occurrence["target"]["name"] == "clone").expect("clone call")["confidence"].clone()
+        },
+        repaired: Value::from("NameOnly"), stale: Value::from("Scoped"),
+        revert: |snapshot| {
+            let id = locator(record_named(snapshot, "clone"));
+            let call = snapshot["occurrences"].as_array_mut().expect("occurrences").iter_mut()
+                .find(|occurrence| occurrence["target"]["name"] == "clone").expect("clone call");
+            let owner = call["owner"].clone();
+            let target = call["candidates"].as_array().expect("call candidates").iter()
+                .find(|candidate| candidate["id"] == id).expect("specialized candidate").clone();
+            call["confidence"] = Value::from("Scoped");
+            call["target"]["id"] = id;
+            call["candidates"] = Value::from(Vec::<Value>::new());
+            record_named(snapshot, "Sentinel")["relations"]["references"] = Value::from(vec![target]);
+            record_named(snapshot, "clone")["relations"]["referenced_by"] = Value::from(vec![owner]);
+        },
+    });
+}
+
+#[test]
+fn entry_from_extractor_revision_sixty_five_is_not_served_after_macro_paths_capture_contextual_names() {
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "65", key: OldKey::Computed, file: "macro.rs", language: "rust",
+        source: r#"pub struct Value;
+impl Value { pub fn default() -> Self { Self } }
+macro_rules! pass { ($e:expr) => { $e }; }
+pub fn Sentinel() -> Value { pass!(Value::default()) }
+"#.to_string(),
+        sentinel: "Sentinel",
+        probe: |out| {
+            let occurrences = out["indexes"][0]["occurrences"].as_array().expect("occurrences");
+            Value::from(occurrences.iter().filter(|site| {
+                site["target"]["qualified_name"] == "Value::default" && site["kind"] == "Usage"
+                    && site["span"]["start"]["line"] == 4
+            }).count())
+        },
+        repaired: Value::from(1), stale: Value::from(0),
+        revert: |snapshot| {
+            snapshot["occurrences"].as_array_mut().expect("occurrences")
+                .retain(|site| site["target"]["name"] != "default");
+        },
+    });
+}
+
+#[test]
+fn entry_from_extractor_revision_sixty_six_is_not_served_after_defaulted_impls_lose_false_lexical_proof() {
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "66", key: OldKey::Computed, file: "defaults.rs", language: "rust",
+        source: r#"pub struct Packet<const N: usize = 16>;
+pub trait Codec { fn decode(&self) -> u16 { 32 } }
+impl Codec for Packet<32> {}
+impl Packet { pub fn decode(&self) -> u8 { 16 } }
+impl Packet<32> { pub fn Sentinel(&self) -> u16 { Self::decode(self) } }
+"#.to_string(),
+        sentinel: "Sentinel",
+        probe: |out| {
+            out["indexes"][0]["occurrences"].as_array().expect("occurrences").iter()
+                .find(|site| site["target"]["qualified_name"] == "Self::decode").expect("Self call")["confidence"].clone()
+        },
+        repaired: Value::from("NameOnly"), stale: Value::from("Scoped"),
+        revert: |snapshot| {
+            let decode_id = |record: &&mut Value| record["identity"]["qualified_name"] == "Packet::decode";
+            let id = locator(snapshot["records"].as_array_mut().expect("records").iter_mut()
+                .find(decode_id).expect("inherent method"));
+            let call = snapshot["occurrences"].as_array_mut().expect("occurrences").iter_mut()
+                .find(|site| site["target"]["qualified_name"] == "Self::decode").expect("Self call");
+            let owner = call["owner"].clone();
+            let target = call["candidates"].as_array().expect("candidates").iter()
+                .find(|candidate| candidate["id"] == id).expect("inherent candidate").clone();
+            call["confidence"] = Value::from("Scoped");
+            call["target"]["id"] = id;
+            call["candidates"] = Value::from(Vec::<Value>::new());
+            record_named(snapshot, "Sentinel")["relations"]["references"] = Value::from(vec![target]);
+            let decode = snapshot["records"].as_array_mut().expect("records").iter_mut()
+                .find(decode_id).expect("inherent method");
+            decode["relations"]["referenced_by"] = Value::from(vec![owner]);
+        },
+    });
+}
+
+#[test]
+fn entry_from_extractor_revision_sixty_seven_is_not_served_after_macro_arguments_lose_false_lexical_proof() {
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "67", key: OldKey::Computed, file: "macro_scope.rs", language: "rust",
+        source: r#"fn default() -> bool { true }
+pub fn Sentinel(callback: Option<fn() -> bool>) -> bool {
+    matches!(callback, Some(default) if default())
+}
+"#.to_string(),
+        sentinel: "Sentinel",
+        probe: |out| {
+            let occurrences = out["indexes"][0]["occurrences"].as_array().expect("occurrences");
+            Value::from(occurrences.iter().filter(|site| {
+                site["target"]["name"] == "default" && site["confidence"] == "Scoped" && !site["target"]["id"].is_null()
+            }).count())
+        },
+        repaired: Value::from(0), stale: Value::from(2),
+        revert: |snapshot| {
+            let id = locator(record_named(snapshot, "default"));
+            let mut references = None;
+            let mut referenced_by = None;
+            for site in snapshot["occurrences"].as_array_mut().expect("occurrences").iter_mut()
+                .filter(|site| site["target"]["name"] == "default")
+            {
+                let candidate = site["candidates"].as_array().expect("default candidate").iter()
+                    .find(|candidate| candidate["id"] == id).expect("local default").clone();
+                references = Some(candidate);
+                referenced_by = Some(site["owner"].clone());
+                site["confidence"] = Value::from("Scoped");
+                site["target"]["id"] = id.clone();
+                site["candidates"] = Value::from(Vec::<Value>::new());
+            }
+            record_named(snapshot, "Sentinel")["relations"]["references"].as_array_mut()
+                .expect("existing callback reference").push(references.unwrap());
+            record_named(snapshot, "default")["relations"]["referenced_by"] = Value::from(vec![referenced_by.unwrap()]);
+        },
+    });
+}
+
+#[test]
+fn entry_from_extractor_revision_sixty_eight_is_not_served_after_macro_roots_keep_their_qualifier() {
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "68", key: OldKey::Computed, file: "macro_root.rs", language: "rust",
+        source: r#"macro_rules! pass { ($e:expr) => { $e }; }
+pub fn Sentinel() -> bool { pass!(true && ::api::pick() > 0) }
+"#.to_string(),
+        sentinel: "Sentinel",
+        probe: |out| {
+            out["indexes"][0]["occurrences"].as_array().expect("occurrences").iter()
+                .find(|site| site["target"]["name"] == "pick").expect("written macro path")["target"]["qualified_name"].clone()
+        },
+        repaired: Value::from("::api::pick"), stale: Value::Null,
+        revert: |snapshot| {
+            for occurrence in snapshot["occurrences"].as_array_mut().expect("stored occurrences") {
+                if matches!(occurrence["target"]["name"].as_str(), Some("api" | "pick")) {
+                    occurrence["target"].as_object_mut().expect("target").remove("qualified_name");
+                    occurrence["path_start_byte"] = Value::Null;
+                }
+            }
+        },
+    });
+}

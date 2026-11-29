@@ -11,8 +11,8 @@
 use std::path::Path;
 
 use tree_hugger::package::manifest::{
-    CargoManifest, ExportCondition, ExportTarget, ManifestError, ManifestFacts, NodeExports, NodeManifest,
-    PackageBoundary, classify_manifest, classify_package_root, load_cargo_manifest, load_node_manifest,
+    CargoBuildScript, CargoEdition, CargoManifest, ExportCondition, ExportTarget, ManifestError, ManifestFacts, NodeExports, NodeManifest,
+    PackageBoundary, RustEdition, classify_manifest, classify_package_root, load_cargo_manifest, load_node_manifest,
 };
 
 const CARGO: &str = r#"[package]
@@ -123,13 +123,22 @@ const CARGO_MATRIX: &[(&str, &[&str])] = &[
     ("autotests", &["positive", "invalid"]),
     ("autoexamples", &["positive", "invalid"]),
     ("autobenches", &["positive", "invalid"]),
+    ("build", &["absent", "conventional", "disabled", "path", "wrong_type", "table", "empty_path",
+        "outside_package", "absolute", "wrong_one_element", "wrong_every_element", "empty_element", "empty_array", "multiple_scripts"]),
+    ("package_edition", &["absent", "explicit", "inherited", "dotted", "empty", "unknown", "wrong_type",
+        "wrong_inheritance_type", "inheritance_false", "empty_inheritance"]),
+    ("package_workspace", &["absent", "positive", "invalid", "empty"]),
+    ("workspace_package", &["positive", "invalid"]),
+    ("workspace_edition", &["absent", "positive", "invalid"]),
+    ("lib_edition", &["absent", "positive", "invalid"]),
+    ("bin_edition", &["positive", "invalid"]),
     ("bin", &["control", "absent", "wrong_type", "wrong_one_element", "wrong_every_element", "empty"]),
     ("test", &["positive", "invalid"]),
     ("example", &["positive", "invalid"]),
     ("bench", &["positive", "invalid"]),
     ("lib_path", &["control", "absent", "wrong_type", "empty", "escapes_scope", "absolute"]),
     ("bin_path", &["positive", "invalid"]),
-    ("document", &["duplicate_key", "trailing_content", "not_utf8", "unrelated_fields"]),
+    ("document", &["duplicate_key", "trailing_content", "not_utf8", "unrelated_fields", "null"]),
 ];
 
 cells! { CARGO_CELLS, cargo:
@@ -147,7 +156,7 @@ cells! { CARGO_CELLS, cargo:
     cargo_package_empty: "name = \"sample\"\nversion = \"0.1.0\"\nautolib = true\nautobins = true\nautotests = true\nautoexamples = true\nautobenches = true\n" => "", |r| {
         let package = r.unwrap().package.expect("an empty [package] still bounds a package");
         assert_eq!(package.name, None);
-        assert!(package.autolib && package.autobins);
+        assert!(package.autolib && package.autobins.is_none());
     };
     cargo_workspace_positive: "[dependencies]" => "[workspace]\nmembers = []\n\n[dependencies]", |r| {
         let manifest = r.unwrap();
@@ -168,14 +177,86 @@ cells! { CARGO_CELLS, cargo:
     cargo_autolib_absent: "autolib = true\n" => "", |r| assert!(r.unwrap().package.unwrap().autolib, "omitted means true");
     cargo_autolib_wrong_type: "autolib = true" => "autolib = \"yes\"", |r| invalid_at(r, "/package/autolib");
     cargo_autolib_false: "autolib = true" => "autolib = false", |r| assert!(!r.unwrap().package.unwrap().autolib);
-    cargo_autobins_positive: "autobins = true" => "autobins = false", |r| assert!(!r.unwrap().package.unwrap().autobins);
+    cargo_autobins_positive: "autobins = true" => "autobins = false", |r| assert_eq!(r.unwrap().package.unwrap().autobins, Some(false));
     cargo_autobins_invalid: "autobins = true" => "autobins = 0", |r| invalid_at(r, "/package/autobins");
-    cargo_autotests_positive: "autotests = true" => "autotests = false", |r| assert!(!r.unwrap().package.unwrap().autotests);
+    cargo_autotests_positive: "autotests = true" => "autotests = false", |r| assert_eq!(r.unwrap().package.unwrap().autotests, Some(false));
     cargo_autotests_invalid: "autotests = true" => "autotests = []", |r| invalid_at(r, "/package/autotests");
-    cargo_autoexamples_positive: "autoexamples = true" => "autoexamples = false", |r| assert!(!r.unwrap().package.unwrap().autoexamples);
+    cargo_autoexamples_positive: "autoexamples = true" => "autoexamples = false", |r| assert_eq!(r.unwrap().package.unwrap().autoexamples, Some(false));
     cargo_autoexamples_invalid: "autoexamples = true" => "autoexamples = \"\"", |r| invalid_at(r, "/package/autoexamples");
-    cargo_autobenches_positive: "autobenches = true" => "autobenches = false", |r| assert!(!r.unwrap().package.unwrap().autobenches);
+    cargo_autobenches_positive: "autobenches = true" => "autobenches = false", |r| assert_eq!(r.unwrap().package.unwrap().autobenches, Some(false));
     cargo_autobenches_invalid: "autobenches = true" => "autobenches = 1.5", |r| invalid_at(r, "/package/autobenches");
+    cargo_build_absent: "" => "", |r| assert_eq!(r.unwrap().package.unwrap().build, CargoBuildScript::Conventional);
+    cargo_build_conventional: "autobins = true" => "autobins = true\nbuild = true", |r| {
+        assert_eq!(r.unwrap().package.unwrap().build, CargoBuildScript::Conventional);
+    };
+    cargo_build_disabled: "autobins = true" => "autobins = true\nbuild = false", |r| {
+        assert_eq!(r.unwrap().package.unwrap().build, CargoBuildScript::Disabled);
+    };
+    cargo_build_path: "autobins = true" => "autobins = true\nbuild = \"tools/build.rs\"", |r| {
+        assert_eq!(r.unwrap().package.unwrap().build, CargoBuildScript::Path("tools/build.rs".into()));
+    };
+    cargo_build_wrong_type: "autobins = true" => "autobins = true\nbuild = 1", |r| invalid_at(r, "/package/build");
+    cargo_build_table: "autobins = true" => "autobins = true\nbuild = {}", |r| invalid_at(r, "/package/build");
+    cargo_build_empty_path: "autobins = true" => "autobins = true\nbuild = \"\"", |r| invalid_at(r, "/package/build");
+    cargo_build_outside_package: "autobins = true" => "autobins = true\nbuild = \"../build.rs\"", |r| invalid_at(r, "/package/build");
+    cargo_build_absolute: "autobins = true" => "autobins = true\nbuild = \"/build.rs\"", |r| invalid_at(r, "/package/build");
+    cargo_build_wrong_one_element: "autobins = true" => "autobins = true\nbuild = [\"build.rs\", 7]", |r| invalid_at(r, "/package/build/1");
+    cargo_build_wrong_every_element: "autobins = true" => "autobins = true\nbuild = [1, false]", |r| invalid_at(r, "/package/build/0");
+    cargo_build_empty_element: "autobins = true" => "autobins = true\nbuild = [\"\"]", |r| invalid_at(r, "/package/build/0");
+    cargo_build_empty_array: "autobins = true" => "autobins = true\nbuild = []", |r| unsupported_build(r);
+    cargo_build_multiple_scripts: "autobins = true" => "autobins = true\nbuild = [\"build.rs\", \"tools/build.rs\"]", |r| unsupported_build(r);
+    cargo_package_edition_absent: "" => "", |r| {
+        assert_eq!(r.unwrap().package.unwrap().edition, CargoEdition::Known(RustEdition::Rust2015));
+    };
+    cargo_package_edition_explicit: "version = \"0.1.0\"" => "version = \"0.1.0\"\nedition = \"2021\"", |r| {
+        assert_eq!(r.unwrap().package.unwrap().edition, CargoEdition::Known(RustEdition::Rust2021));
+    };
+    cargo_package_edition_inherited: "version = \"0.1.0\"" => "version = \"0.1.0\"\nedition = { workspace = true }", |r| {
+        assert_eq!(r.unwrap().package.unwrap().edition, CargoEdition::Workspace);
+    };
+    cargo_package_edition_dotted: "version = \"0.1.0\"" => "version = \"0.1.0\"\nedition.workspace = true", |r| {
+        assert_eq!(r.unwrap().package.unwrap().edition, CargoEdition::Workspace);
+    };
+    cargo_package_edition_empty: "version = \"0.1.0\"" => "version = \"0.1.0\"\nedition = \"\"", |r| invalid_at(r, "/package/edition");
+    cargo_package_edition_unknown: "version = \"0.1.0\"" => "version = \"0.1.0\"\nedition = \"2099\"", |r| invalid_at(r, "/package/edition");
+    cargo_package_edition_wrong_type: "version = \"0.1.0\"" => "version = \"0.1.0\"\nedition = 2021", |r| invalid_at(r, "/package/edition");
+    cargo_package_edition_wrong_inheritance_type: "version = \"0.1.0\"" => "version = \"0.1.0\"\nedition.workspace = \"true\"", |r| {
+        invalid_at(r, "/package/edition/workspace");
+    };
+    cargo_package_edition_inheritance_false: "version = \"0.1.0\"" => "version = \"0.1.0\"\nedition.workspace = false", |r| {
+        invalid_at(r, "/package/edition/workspace");
+    };
+    cargo_package_edition_empty_inheritance: "version = \"0.1.0\"" => "version = \"0.1.0\"\nedition = {}", |r| {
+        invalid_at(r, "/package/edition/workspace");
+    };
+    cargo_package_workspace_absent: "" => "", |r| assert_eq!(r.unwrap().package.unwrap().workspace, None);
+    cargo_package_workspace_positive: "version = \"0.1.0\"" => "version = \"0.1.0\"\nworkspace = \"..\"", |r| {
+        assert_eq!(r.unwrap().package.unwrap().workspace.as_deref(), Some(".."));
+    };
+    cargo_package_workspace_invalid: "version = \"0.1.0\"" => "version = \"0.1.0\"\nworkspace = 1", |r| invalid_at(r, "/package/workspace");
+    cargo_package_workspace_empty: "version = \"0.1.0\"" => "version = \"0.1.0\"\nworkspace = \"\"", |r| invalid_at(r, "/package/workspace");
+    cargo_workspace_package_positive: "[dependencies]" => "[workspace]\npackage = { edition = \"2018\" }\n\n[dependencies]", |r| {
+        assert_eq!(r.unwrap().workspace_edition, Some(RustEdition::Rust2018));
+    };
+    cargo_workspace_package_invalid: "[dependencies]" => "[workspace]\npackage = []\n\n[dependencies]", |r| invalid_at(r, "/workspace/package");
+    cargo_workspace_edition_absent: "[dependencies]" => "[workspace.package]\n\n[dependencies]", |r| assert_eq!(r.unwrap().workspace_edition, None);
+    cargo_workspace_edition_positive: "[dependencies]" => "[workspace.package]\nedition = \"2024\"\n\n[dependencies]", |r| {
+        assert_eq!(r.unwrap().workspace_edition, Some(RustEdition::Rust2024));
+    };
+    cargo_workspace_edition_invalid: "[dependencies]" => "[workspace.package]\nedition = { workspace = true }\n\n[dependencies]", |r| {
+        invalid_at(r, "/workspace/package/edition");
+    };
+    cargo_lib_edition_absent: "" => "", |r| assert_eq!(r.unwrap().lib.unwrap().edition, None);
+    cargo_lib_edition_positive: "path = \"src/lib.rs\"" => "path = \"src/lib.rs\"\nedition = \"2015\"", |r| {
+        assert_eq!(r.unwrap().lib.unwrap().edition, Some(RustEdition::Rust2015));
+    };
+    cargo_lib_edition_invalid: "path = \"src/lib.rs\"" => "path = \"src/lib.rs\"\nedition = []", |r| invalid_at(r, "/lib/edition");
+    cargo_bin_edition_positive: "path = \"src/bin/tool.rs\"" => "path = \"src/bin/tool.rs\"\nedition = \"2021\"", |r| {
+        assert_eq!(r.unwrap().bins.unwrap()[0].edition, Some(RustEdition::Rust2021));
+    };
+    cargo_bin_edition_invalid: "path = \"src/bin/tool.rs\"" => "path = \"src/bin/tool.rs\"\nedition.workspace = true", |r| {
+        invalid_at(r, "/bin/0/edition");
+    };
     cargo_bin_control: "" => "", |r| {
         let bins = r.unwrap().bins.unwrap();
         assert_eq!(bins.len(), 1);
@@ -202,11 +283,21 @@ cells! { CARGO_CELLS, cargo:
     cargo_bin_path_invalid: "path = \"src/bin/tool.rs\"" => "path = \"..\\\\tool.rs\"", |r| invalid_at(r, "/bin/0/path");
     cargo_document_duplicate_key: "version = \"0.1.0\"" => "version = \"0.1.0\"\nname = \"again\"", |r| invalid_at(r, "");
     cargo_document_trailing_content: "[dependencies]" => "[dependencies]\n}", |r| invalid_at(r, "");
+    cargo_document_null: "autobins = true" => "autobins = true\nbuild = null", |r| invalid_at(r, "");
     cargo_document_not_utf8: "" => "", |_r| {
         let bytes = [CARGO.as_bytes(), b"# \xff\n"].concat();
         assert!(matches!(load_cargo_manifest(Path::new("Cargo.toml"), &bytes), Err(ManifestError::Invalid { .. })));
     };
     cargo_document_unrelated_fields: "[dependencies]" => "[features]\nextra = []\n\n[package.metadata.x]\nanything = { nested = [1, \"two\"] }\n\n[dependencies]", |r| assert!(r.is_ok());
+}
+
+fn unsupported_build(result: Result<CargoManifest, ManifestError>) {
+    let CargoBuildScript::Unsupported(limit) = result.unwrap().package.unwrap().build else {
+        panic!("multiple build scripts must be limited");
+    };
+    assert_eq!(limit.pointer, "/package/build");
+    assert!(limit.location.is_some());
+    assert!(limit.reason.contains("unstable"), "{limit:?}");
 }
 
 // ─── Node ───────────────────────────────────────────────────────────────

@@ -25,6 +25,7 @@ pub(crate) mod field_uses;
 pub(crate) mod occurrences;
 pub(crate) mod reexports;
 pub(crate) mod name_identity;
+pub(crate) mod rust_macro;
 pub(crate) mod scope;
 pub(crate) mod syntax_markers;
 

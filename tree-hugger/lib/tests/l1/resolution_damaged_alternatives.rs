@@ -221,11 +221,11 @@ fn relations_and_fields_through_a_redirect_to_a_recovered_module_are_not_danglin
     repo.write("src/replacement.ts", "export class Other {}\n");
     assert_eq!(dependents(&run(repo.path()), "Shape"), ["Resolved dangling src/kid.ts#Kid — Extends Shape@3:26"], "completed");
 
-    let read = "use crate::fwd::P;\n\npub fn read(p: &P) -> u8 {\n    p.x\n}\n";
+    let read = "use crate::fwd::P;\n\npub fn read(p: &P) -> u8 {\n    p.x\n}\n\npub fn call(p: &P) -> u8 {\n    p.area()\n}\n\npub fn chain(p: &P) -> u8 {\n    p.inner.x\n}\n";
     let repo = Repo::committed(&[
         CARGO,
         ("src/lib.rs", "pub mod point;\npub mod fwd;\npub mod replacement;\nmod caller;\n"),
-        ("src/point.rs", "pub struct P {\n    pub x: u8,\n}\n"),
+        ("src/point.rs", "pub struct P {\n    pub x: u8,\n    pub inner: Box<P>,\n}\nimpl P {\n    pub fn area(&self) -> u8 { self.x }\n}\n"),
         ("src/fwd.rs", "pub use crate::point::P;\n"),
         ("src/replacement.rs", "pub struct Q;\n"),
         ("src/caller.rs", read),
@@ -235,9 +235,20 @@ fn relations_and_fields_through_a_redirect_to_a_recovered_module_are_not_danglin
     repo.write("src/fwd.rs", "pub use crate::replacement::P;\n");
     repo.write("src/replacement.rs", "pub struct Q;\n\npub struct Writing {\n");
     for report in runs(&repo, 1) {
-        assert_eq!(removed_dependents(&report, "x"), ["NameOnly src/caller.rs#read — Usage p.x@4:7 (incomplete_sources)"]);
+        assert_eq!(removed_dependents(&report, "x"), [
+            "NameOnly src/caller.rs#read — Usage p.x@4:7 (incomplete_sources)",
+            "NameOnly src/caller.rs#chain — Usage p.inner.x@12:13 (incomplete_sources)",
+        ]);
+        assert_eq!(removed_dependents(&report, "area"), ["NameOnly src/caller.rs#call — Call p.area@8:7 (incomplete_sources)"]);
         assert_eq!(limited_files(&report), ["src/replacement.rs"]);
     }
+    repo.write("src/replacement.rs", "pub struct Q;\n");
+    let report = run(repo.path());
+    assert_eq!(removed_dependents(&report, "x"), [
+        "Resolved dangling src/caller.rs#read — Usage p.x@4:7",
+        "Resolved dangling src/caller.rs#chain — Usage p.inner.x@12:13",
+    ]);
+    assert_eq!(removed_dependents(&report, "area"), ["Resolved dangling src/caller.rs#call — Call p.area@8:7"]);
 }
 
 /// R4-F1.7 (control): a Lua forwarder with an unfinished local before its

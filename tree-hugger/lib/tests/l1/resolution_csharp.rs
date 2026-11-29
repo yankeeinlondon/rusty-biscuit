@@ -311,3 +311,69 @@ fn csharp_inner_type_shadows_an_outer_generic_in_a_receiver_annotation() {
         "Established app.cs#App.Inner.Concrete — Call k.Area@4:47",
     ]);
 }
+
+#[test]
+fn review7_scope_csharp_foreach_and_nested_pattern_declarations() {
+    use tree_hugger::package::references::Tier::{NameOnly, Resolved};
+    let repo = package(&[
+        ("Old.cs", r#"public sealed class Old {
+    public int X;
+    public New[] Items() { return new New[0]; }
+    public (New, int)[] Pairs() { return new (New, int)[0]; }
+    public int Area() { return 1; }
+}
+"#),
+        ("New.cs", r#"public sealed class New {
+    public int X;
+    public New[] Items() { return new New[0]; }
+    public int Area() { return 2; }
+}
+"#),
+        ("Scope.cs", r#"public class Scope {
+    Old p = new Old();
+    int Loop(object input) {
+        foreach (New p in p.Items()) { return p.X; }
+        foreach (New other in p.Items()) { return other.X; }
+        foreach (var (p, q) in p.Pairs()) { return p.Area() + q; }
+        foreach ((New p, int q) in p.Pairs()) { return p.Area() + q; }
+        { if (input is New p) { return p.Items().Length + this.p.Items().Length; } }
+        return p.Items().Length + p.Area();
+    }
+    int Arms(object input) => input switch {
+        New p when p.Area() > 0 => p.Area(),
+        _ => p.Area()
+    };
+    int ForeachOut(object input) {
+        foreach (var q in Get(input, out New p)) { return p.Area() + q; }
+        return p.Area();
+    }
+    int[] Get(object input, out New p) { p = new New(); return new int[0]; }
+    int Tuple() { { var (p, q) = (new New(), 1); if (q == 0) return p.Area(); } return p.Area(); }
+    int Catch(object input) {
+        try { throw new System.Exception(); }
+        catch (System.Exception) when (input is New p && p.Area() > 0) { return p.Area(); }
+        catch (System.Exception) { return p.Area(); }
+    }
+    int While(object input) {
+        while (input is New p && p.Area() > 0) { return p.Area(); }
+        return p.Area();
+    }
+}
+"#),
+    ]);
+    for path in ["Old.cs", "New.cs"] {
+        repo.edit(path, "    public int X;", "    /// Coordinate.\n    public int X;");
+        repo.edit(path, "    public New[] Items()", "    /// Items.\n    public New[] Items()");
+        repo.edit(path, "    public int Area()", "    /// Area.\n    public int Area()");
+    }
+    repo.edit("Old.cs", "    public (New, int)[] Pairs()", "    /// Pairs.\n    public (New, int)[] Pairs()");
+    let report = run(repo.path());
+    let lines = |name| scope_sites(&report, name, "Scope.cs").into_iter().map(|site| (site.0, site.3)).collect::<Vec<_>>();
+    assert_eq!(lines("Old.Items"), [(4, Resolved), (5, Resolved), (8, Resolved), (9, Resolved)]);
+    assert_eq!(lines("New.Items"), [(8, Resolved)]);
+    assert_eq!(lines("New.X"), [(4, Resolved), (5, Resolved)]);
+    assert!(lines("Old.X").is_empty());
+    assert_eq!(lines("Pairs"), [(6, Resolved), (7, Resolved)]);
+    assert_eq!(lines("Old.Area"), [(6, NameOnly), (9, Resolved), (13, Resolved), (17, Resolved), (20, NameOnly), (20, Resolved), (24, Resolved), (28, Resolved)]);
+    assert_eq!(lines("New.Area"), [(6, NameOnly), (7, Resolved), (12, Resolved), (12, Resolved), (16, Resolved), (20, NameOnly), (23, Resolved), (23, Resolved), (27, Resolved), (27, Resolved)]);
+}

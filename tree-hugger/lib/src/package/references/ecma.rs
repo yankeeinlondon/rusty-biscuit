@@ -521,7 +521,7 @@ impl EcmaResolver {
         };
         let qualified = format!("{}.{name}", owner.qualified_name);
         if index.symbols.iter().any(|record| record.scope != SymbolScope::Local && record.identity.qualified_name == qualified) {
-            return Ok((Bound::Declaration(Target { path: owner.path, qualified_name: qualified }), route));
+            return Ok((Bound::Declaration(Target::named(owner.path, qualified)), route));
         }
         let declared = index.symbols.iter().find(|record| record.identity.qualified_name == owner.qualified_name);
         match declared {
@@ -629,7 +629,7 @@ fn settle(found: Vec<Found>) -> Option<Found> {
 }
 
 fn target(path: &Path, record: &SymbolRecord) -> Target {
-    Target { path: path.to_path_buf(), qualified_name: record.identity.qualified_name.clone() }
+    Target::named(path.to_path_buf(), record.identity.qualified_name.clone())
 }
 
 fn is_container(kind: SymbolKindV2) -> bool {

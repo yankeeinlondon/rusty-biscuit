@@ -193,7 +193,7 @@ impl<'a> Side<'a> {
                     _ => None,
                 })
                 .collect();
-            let cx = ResolverContext { scope: &inventory.scope, config: &inventory.config, files: &inputs };
+            let cx = ResolverContext { scope: &inventory.scope, config: &inventory.config, inventory, files: &inputs };
             let built = resolver::build(family, &cx);
             side.resolvers.insert(family, built);
         }
@@ -259,25 +259,38 @@ impl<'a> Side<'a> {
             !files.iter().any(|file| self.parsed_with_recovery(file))
                 && consulted.is_none_or(|consulted| !consulted.iter().any(|file| self.parsed_with_recovery(file)))
         };
+        let unique_trusted = |target: &Target, route: &[RouteStep]| {
+            let modeled = match coverage {
+                ModelCoverage::Complete => true,
+                ModelCoverage::Unavailable => target.path == path,
+                ModelCoverage::Recovered => target.path == path || self.route_isolates(language, target, route),
+            };
+            let touched: Vec<&Path> =
+                [path, target.path.as_path()].into_iter().chain(route.iter().map(|step| step.path.as_path())).collect();
+            modeled && clean(&touched)
+        };
         let proven = match &lookup {
-            Lookup::Missing => match coverage {
+            Lookup::Missing | Lookup::Outside | Lookup::Local => match coverage {
                 ModelCoverage::Complete => clean(&[path]),
                 ModelCoverage::Recovered => consulted.is_some() && clean(&[path]),
                 ModelCoverage::Unavailable => false,
             },
-            Lookup::Unique { target, route } => {
-                let modeled = match coverage {
-                    ModelCoverage::Complete => true,
-                    ModelCoverage::Unavailable => target.path == path,
-                    ModelCoverage::Recovered => target.path == path || self.route_isolates(language, target, route),
-                };
-                let touched: Vec<&Path> =
-                    [path, target.path.as_path()].into_iter().chain(route.iter().map(|step| step.path.as_path())).collect();
-                modeled && clean(&touched)
+            Lookup::Unique { target, route } => unique_trusted(target, route),
+            Lookup::AgreedModuleTarget { target, routes, context_files } => {
+                coverage != ModelCoverage::Unavailable
+                    && context_files.iter().all(|file| !self.parsed_with_recovery(file))
+                    && routes.iter().all(|route| unique_trusted(target, route))
             }
+            Lookup::CompetingModuleTargets(_) => coverage == ModelCoverage::Complete && clean(&[path]),
             Lookup::Limited(_) => true,
         };
-        if proven { lookup } else { Lookup::Limited(ResolutionLimit::IncompleteSources) }
+        if !proven {
+            return Lookup::Limited(ResolutionLimit::IncompleteSources);
+        }
+        match lookup {
+            Lookup::AgreedModuleTarget { target, mut routes, .. } => Lookup::Unique { target, route: routes.swap_remove(0) },
+            lookup => lookup,
+        }
     }
 
     /// Whether the side's source at `path` parsed only with recovery
@@ -310,9 +323,11 @@ impl<'a> Side<'a> {
     }
 
     /// The modeled declaration `target` names.
-    fn record(&self, target: &Target) -> Option<&SymbolRecord> {
+    pub(super) fn record(&self, target: &Target) -> Option<&SymbolRecord> {
         let analyzed = self.models.get(&target.path)?.as_ref().as_ref().ok()?;
-        analyzed.index.symbols.iter().find(|record| record.identity.qualified_name == target.qualified_name)
+        let mut records = analyzed.index.symbols.iter().filter(|record| target.names(record));
+        let record = records.next()?;
+        if analyzed.index.language != ProgrammingLanguage::Rust || records.next().is_none() { Some(record) } else { None }
     }
 
     fn resolver(&self, language: ProgrammingLanguage) -> Option<&dyn PackageResolver> {
@@ -341,12 +356,7 @@ pub(super) struct LevelSeed {
     pub seed: ReferenceSeed,
     /// Other names the seed is reachable by.
     pub aliases: Vec<String>,
-}
-
-impl LevelSeed {
-    fn target(&self) -> Target {
-        Target { path: self.seed.file.clone(), qualified_name: self.seed.qualified_name.clone() }
-    }
+    pub target: Target,
 }
 
 /// One piece of evidence before grouping.
@@ -503,20 +513,69 @@ fn settle_lookup(
     resolve: impl Fn(&dyn PackageResolver) -> Lookup,
 ) -> Settled {
     let lookup = cx.current.judged(resolver, cx.path, cx.index.language, &resolve);
-    let target = seed.target();
+    let target = &seed.target;
+    // A public removed seed can omit its original ID. Equal spelling
+    // among several Rust records leaves the base declaration uncertain.
+    let unknown_base_id = |found: &Target| {
+        target.id.is_none() && found.id.is_some() && found.path == target.path && found.qualified_name == target.qualified_name
+    };
+    let base_matches = |found: &Target| found == target || unknown_base_id(found);
     let same_file = cx.path == seed.seed.file;
     let tier = if same_file { Tier::Established } else { Tier::Resolved };
     match lookup {
-        Lookup::Unique { target: found, route } if seed.seed.id.is_some() && found == target => Settled::Proven { tier, route },
-        Lookup::Unique { .. } => Settled::Excluded,
+        Lookup::Unique { target: found, route } if seed.seed.id.is_some() && &found == target => Settled::Proven { tier, route },
+        Lookup::Unique { .. } | Lookup::Local => Settled::Excluded,
+        Lookup::Outside if seed.seed.id.is_some() => Settled::Excluded,
+        // The base can rule out an unrelated outside use, but an outside
+        // current route never supplies the absence needed for dangling.
+        Lookup::Outside => match base_lookup(cx, &resolve) {
+            Some(Lookup::Unique { target: found, .. }) if !base_matches(&found) => Settled::Excluded,
+            Some(Lookup::CompetingModuleTargets(found)) if !found.iter().any(base_matches) => Settled::Excluded,
+            Some(Lookup::Outside | Lookup::Local | Lookup::Missing) => Settled::Excluded,
+            _ => Settled::Unproven(Some(ResolutionLimit::OutsideScope)),
+        },
+        Lookup::Limited(ResolutionLimit::OutsideScope)
+            if seed.seed.id.is_none() && cx.index.language == ProgrammingLanguage::Rust =>
+        {
+            match base_lookup(cx, &resolve) {
+                Some(Lookup::Unique { target: found, .. }) if !base_matches(&found) => Settled::Excluded,
+                Some(Lookup::CompetingModuleTargets(found)) if !found.iter().any(base_matches) => Settled::Excluded,
+                _ => Settled::Unproven(Some(ResolutionLimit::OutsideScope)),
+            }
+        }
         Lookup::Limited(limit) => Settled::Unproven(Some(limit)),
+        Lookup::AgreedModuleTarget { .. } => unreachable!("source validation settles agreeing module targets"),
+        Lookup::CompetingModuleTargets(found) => {
+            let relevant = if seed.seed.id.is_some() {
+                found.contains(target)
+            } else {
+                match base_lookup(cx, &resolve) {
+                    Some(Lookup::Unique { target: found, .. }) => base_matches(&found),
+                    Some(Lookup::CompetingModuleTargets(found)) => found.iter().any(base_matches),
+                    Some(Lookup::Outside | Lookup::Local | Lookup::Missing) => false,
+                    Some(Lookup::AgreedModuleTarget { .. }) => unreachable!("source validation settles agreeing module targets"),
+                    Some(Lookup::Limited(_)) | None => true,
+                }
+            };
+            if relevant {
+                Settled::Unproven(Some(ResolutionLimit::AmbiguousModuleRoute))
+            } else {
+                Settled::Excluded
+            }
+        }
         Lookup::Missing if seed.seed.id.is_some() => Settled::Excluded,
         // A removed seed: nothing binds the use now. It is dangling when the
         // base package binds it uniquely to the removed declaration.
         Lookup::Missing => match base_lookup(cx, &resolve) {
             None => Settled::Unproven(None),
-            Some(Lookup::Unique { target: found, route }) if found == target => Settled::Proven { tier, route },
+            Some(Lookup::Unique { target: found, route }) if &found == target => Settled::Proven { tier, route },
+            Some(Lookup::Unique { target: found, .. }) if unknown_base_id(&found) => {
+                Settled::Unproven(Some(ResolutionLimit::MultipleMemberCandidates))
+            }
             Some(Lookup::Limited(limit)) => Settled::Unproven(Some(limit)),
+            Some(Lookup::CompetingModuleTargets(found)) if found.iter().any(base_matches) => {
+                Settled::Unproven(Some(ResolutionLimit::AmbiguousModuleRoute))
+            }
             Some(_) => Settled::Excluded,
         },
     }
@@ -902,7 +961,7 @@ fn impl_owner<'a>(cx: &FileCx<'a>, resolver: &dyn PackageResolver, clause: &Impl
     match lookup {
         Lookup::Unique { target, .. } if target.path == cx.path => {
             let mut records = cx.index.symbols.iter().filter(is_type)
-                .filter(|record| record.identity.qualified_name == target.qualified_name);
+                .filter(|record| target.names(record));
             let record = records.next()?;
             records.next().is_none().then_some(record)
         }
@@ -1278,10 +1337,7 @@ pub(super) fn file_targets(side: &mut Side<'_>, path: &Path) -> Vec<(TextSpan, s
         }
         let lookup = side.judged(resolver, path, index.language, |resolver| resolver.resolve(&site, occurrence));
         let Lookup::Unique { target, route } = lookup else { continue };
-        let record = side.models.get(&target.path).and_then(|analysis| analysis.as_ref().as_ref().ok()).and_then(|analyzed| {
-            analyzed.index.symbols.iter().find(|record| record.identity.qualified_name == target.qualified_name)
-        });
-        let Some(record) = record else { continue };
+        let Some(record) = side.record(&target) else { continue };
         found.push((occurrence.span.clone(), super::ResolvedTarget {
             path: target.path,
             id: record.id.clone(),

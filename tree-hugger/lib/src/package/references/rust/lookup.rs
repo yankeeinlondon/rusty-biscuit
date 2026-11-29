@@ -6,11 +6,12 @@
 //! namespace. A gated binding leaves lower-priority candidates visible.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 
 use super::facts::{self, ItemKind, MemberKind, ModFacts, UseEntry, UseKind, Vis, ANY, TYPE, VALUE};
-use super::{Cand, Res, RustResolver};
+use super::{Applicability, Argument, Cand, ImplMember, ImplSite, Res, RustResolver, StandardPointer};
+use crate::package::manifest::RustEdition;
 use crate::package::references::resolver::{ResolutionLimit, RouteKind, RouteStep};
 
 /// Hops a lookup may follow before it gives up.
@@ -22,11 +23,188 @@ pub(super) type Memo = HashMap<(usize, String, usize), Vec<Cand>>;
 type MemoKey = (usize, String, usize);
 type BlockPath = (usize, u32);
 
-fn definitely_bound(candidates: &[Cand]) -> u8 {
-    candidates.iter().filter(|candidate| !candidate.cfg).fold(0, |namespaces, candidate| namespaces | candidate.ns)
+enum ScopeLookup {
+    Namespace(u8),
+    Traits,
 }
 
-fn extend_in(found: &mut Vec<Cand>, candidates: Vec<Cand>, namespaces: u8) {
+fn definitely_bound(candidates: &[Cand]) -> u8 {
+    candidates.iter().filter(|candidate| !candidate.cfg && candidate.res != Res::OpaqueGlob)
+        .fold(0, |namespaces, candidate| namespaces | candidate.ns)
+}
+
+fn prelude_base(module: &str) -> &str {
+    match module {
+        "legacy edition prelude" | "2021 edition prelude" => "edition prelude",
+        "legacy core edition prelude" | "2021 core edition prelude" => "core edition prelude",
+        _ => module,
+    }
+}
+
+fn prelude_exports(module: &str, name: &str) -> bool {
+    let edition = match module {
+        "legacy edition prelude" | "legacy core edition prelude" => 2015,
+        "2021 edition prelude" | "2021 core edition prelude" => 2021,
+        _ => return true,
+    };
+    match name {
+        "FromIterator" | "TryFrom" | "TryInto" => edition >= 2021,
+        "Future" | "IntoFuture" => edition >= 2024,
+        _ => true,
+    }
+}
+
+fn edition_prelude(edition: RustEdition, std: bool) -> &'static str {
+    match (edition, std) {
+        (RustEdition::Rust2015 | RustEdition::Rust2018, true) => "legacy edition prelude",
+        (RustEdition::Rust2015 | RustEdition::Rust2018, false) => "legacy core edition prelude",
+        (RustEdition::Rust2021, true) => "2021 edition prelude",
+        (RustEdition::Rust2021, false) => "2021 core edition prelude",
+        (RustEdition::Rust2024, true) => "edition prelude",
+        (RustEdition::Rust2024, false) => "core edition prelude",
+    }
+}
+
+/// Recognize open method surfaces as traits rather than enumerating their
+/// methods. An upgrade can add defaults to these traits.
+fn standard_trait(module: &str, name: &str) -> Option<&'static str> {
+    match (module, name) {
+        ("iter" | "edition prelude" | "core edition prelude", "Iterator") => Some("Iterator"),
+        ("iter" | "edition prelude" | "core edition prelude", "DoubleEndedIterator") => Some("DoubleEndedIterator"),
+        ("iter" | "edition prelude" | "core edition prelude", "ExactSizeIterator") => Some("ExactSizeIterator"),
+        ("iter" | "edition prelude" | "core edition prelude", "IntoIterator") => Some("IntoIterator"),
+        ("iter" | "edition prelude" | "core edition prelude", "Extend") => Some("Extend"),
+        ("future" | "edition prelude" | "core edition prelude", "Future") => Some("Future"),
+        ("future" | "edition prelude" | "core edition prelude", "IntoFuture") => Some("IntoFuture"),
+        ("clone" | "edition prelude" | "core edition prelude", "Clone") => Some("Clone"),
+        ("borrow" | "edition prelude", "ToOwned") => Some("ToOwned"),
+        ("string" | "edition prelude", "ToString") => Some("ToString"),
+        ("fmt", "Display") => Some("Display"),
+        ("convert" | "edition prelude" | "core edition prelude", "AsRef") => Some("AsRef"),
+        ("convert" | "edition prelude" | "core edition prelude", "AsMut") => Some("AsMut"),
+        ("convert" | "edition prelude" | "core edition prelude", "From") => Some("From"),
+        ("convert" | "edition prelude" | "core edition prelude", "Into") => Some("Into"),
+        ("convert" | "edition prelude" | "core edition prelude", "TryFrom") => Some("TryFrom"),
+        ("convert" | "edition prelude" | "core edition prelude", "TryInto") => Some("TryInto"),
+        ("default" | "edition prelude" | "core edition prelude", "Default") => Some("Default"),
+        ("cmp" | "edition prelude" | "core edition prelude", "PartialEq") => Some("PartialEq"),
+        ("cmp" | "edition prelude" | "core edition prelude", "PartialOrd") => Some("PartialOrd"),
+        ("cmp" | "edition prelude" | "core edition prelude", "Ord") => Some("Ord"),
+        ("ops", "Deref") => Some("Deref"),
+        ("ops", "DerefMut") => Some("DerefMut"),
+        _ => None,
+    }
+}
+
+pub(super) fn blanket_conversion_trait(name: &str) -> Option<&'static str> {
+    match name {
+        "from" => Some("From"),
+        "into" => Some("Into"),
+        "try_from" => Some("TryFrom"),
+        "try_into" => Some("TryInto"),
+        _ => None,
+    }
+}
+
+/// What a recognized trait can supply before the inherent candidate.
+/// `None` means the trait's whole method surface is opaque.
+pub(super) fn standard_trait_method(trait_name: &str, name: &str) -> Option<Option<facts::MethodReceiver>> {
+    use facts::MethodReceiver::{Mutable, Shared, Value};
+    match trait_name {
+        "Clone" => Some(match name {
+            "clone" => Some(Shared),
+            "clone_from" => Some(Mutable),
+            _ => None,
+        }),
+        "ToOwned" => Some(match name {
+            "to_owned" | "clone_into" => Some(Shared),
+            _ => None,
+        }),
+        "Display" => Some((name == "fmt").then_some(Shared)),
+        "ToString" => Some((name == "to_string").then_some(Shared)),
+        "AsRef" => Some((name == "as_ref").then_some(Shared)),
+        "AsMut" => Some((name == "as_mut").then_some(Mutable)),
+        "Into" => Some((name == "into").then_some(Value)),
+        "TryInto" => Some((name == "try_into").then_some(Value)),
+        "IntoFuture" => Some((name == "into_future").then_some(Value)),
+        "Future" => Some((name == "poll").then(|| facts::MethodReceiver::Explicit("Pin<&mut Self>".to_owned()))),
+        "From" | "TryFrom" | "Default" => Some(None),
+        "PartialEq" => Some(matches!(name, "eq" | "ne").then_some(Shared)),
+        "PartialOrd" => Some(matches!(name, "partial_cmp" | "lt" | "le" | "gt" | "ge").then_some(Shared)),
+        "Ord" => Some(match name {
+            "cmp" => Some(Shared),
+            "min" | "max" | "clamp" => Some(Value),
+            _ => None,
+        }),
+        "Deref" => Some((name == "deref").then_some(Shared)),
+        "DerefMut" => Some((name == "deref_mut").then_some(Mutable)),
+        _ => None,
+    }
+}
+
+/// Standard identities needed for written receivers and method competition.
+fn standard_member(module: &str, name: &str) -> Option<Res> {
+    match (module, name) {
+        ("std" | "alloc", "boxed") => Some(Res::StandardModule("boxed")),
+        ("std" | "alloc", "rc") => Some(Res::StandardModule("rc")),
+        ("std" | "alloc", "sync") => Some(Res::StandardModule("sync")),
+        ("std" | "core", "iter") => Some(Res::StandardModule("iter")),
+        ("std" | "core", "future") => Some(Res::StandardModule("future")),
+        ("std" | "core", "ops") => Some(Res::StandardModule("ops")),
+        ("std" | "core", "clone") => Some(Res::StandardModule("clone")),
+        ("std" | "core", "convert") => Some(Res::StandardModule("convert")),
+        ("std" | "core", "cmp") => Some(Res::StandardModule("cmp")),
+        ("std" | "core", "fmt") => Some(Res::StandardModule("fmt")),
+        ("std" | "core", "default") => Some(Res::StandardModule("default")),
+        ("std" | "alloc", "borrow") => Some(Res::StandardModule("borrow")),
+        ("std" | "alloc", "string") => Some(Res::StandardModule("string")),
+        ("std", "prelude") => Some(Res::StandardModule("std prelude")),
+        ("core", "prelude") => Some(Res::StandardModule("core prelude")),
+        ("std prelude", "v1" | "rust_2015" | "rust_2018") => Some(Res::StandardModule("legacy edition prelude")),
+        ("core prelude", "v1" | "rust_2015" | "rust_2018") => Some(Res::StandardModule("legacy core edition prelude")),
+        ("std prelude", "rust_2021") => Some(Res::StandardModule("2021 edition prelude")),
+        ("core prelude", "rust_2021") => Some(Res::StandardModule("2021 core edition prelude")),
+        ("std prelude", "rust_2024") => Some(Res::StandardModule("edition prelude")),
+        ("core prelude", "rust_2024") => Some(Res::StandardModule("core edition prelude")),
+        ("boxed" | "edition prelude", "Box") => Some(Res::StandardPointer(StandardPointer::Box)),
+        ("rc", "Rc") => Some(Res::StandardPointer(StandardPointer::Rc)),
+        ("sync", "Arc") => Some(Res::StandardPointer(StandardPointer::Arc)),
+        (module, name) => standard_trait(module, name).map(Res::StandardTrait),
+    }
+}
+
+fn standard_binding(module: &str, name: &str) -> Option<Cand> {
+    let normalized = facts::name_key(name);
+    let name = normalized.as_ref();
+    if !prelude_exports(module, name) {
+        return None;
+    }
+    let module = prelude_base(module);
+    if let Some(res) = standard_member(module, name) {
+        return Some(Cand::of(res, TYPE));
+    }
+    let (res, ns) = match (module, name) {
+        ("edition prelude", "String" | "Vec") => (Res::Extern, TYPE),
+        ("edition prelude" | "core edition prelude", "Some" | "None" | "Ok" | "Err") => (Res::StandardVariant, TYPE | VALUE),
+        ("edition prelude" | "core edition prelude", "drop" | "align_of" | "align_of_val" | "size_of" | "size_of_val") => {
+            (Res::Extern, VALUE)
+        }
+        ("edition prelude" | "core edition prelude", "Option" | "Result" | "Copy" | "Send" | "Sized" | "Sync" | "Unpin"
+            | "Drop" | "Fn" | "FnMut" | "FnOnce" | "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce" | "Eq"
+            | "FromIterator") => (Res::Extern, TYPE),
+        _ => return None,
+    };
+    Some(Cand::of(res, ns))
+}
+
+/// Most standard modules are only partly modeled. An unlisted export can
+/// still exist, but a prelude has its own bounded set of type and value names.
+fn standard_glob_may_export(module: &str, name: &str) -> bool {
+    !matches!(prelude_base(module), "std prelude" | "core prelude" | "edition prelude" | "core edition prelude")
+        && !matches!(name, "Box" | "Rc" | "Arc")
+}
+
+fn extend_in(found: &mut Vec<Cand>, candidates: impl IntoIterator<Item = Cand>, namespaces: u8) {
     found.extend(candidates.into_iter().filter_map(|mut candidate| {
         candidate.ns &= namespaces;
         (candidate.ns != 0).then_some(candidate)
@@ -128,10 +306,17 @@ impl RustResolver {
                 if !same_crate {
                     return false;
                 }
-                let mut module = owner;
+                let mut module = if graph.edition_of(owner) == RustEdition::Rust2015
+                    && !matches!(path.first().map(String::as_str), Some("self" | "super"))
+                {
+                    graph.root_of(owner)
+                } else {
+                    owner
+                };
                 for (at, segment) in path.iter().enumerate() {
                     module = match (at, segment.as_str()) {
                         (0, "crate") => graph.root_of(owner),
+                        (0, "") if graph.edition_of(owner) == RustEdition::Rust2015 => graph.root_of(owner),
                         (_, "super") => match graph.mods[module].parent {
                             Some(parent) => parent,
                             None => return true,
@@ -196,12 +381,18 @@ impl RustResolver {
             if item.name != name || !self.visible(&item.vis, module, from) {
                 continue;
             }
-            let res = match item.kind {
-                ItemKind::ExternCrate { self_crate: true } => Res::Module(self.graph.root_of(module)),
-                ItemKind::ExternCrate { .. } => Res::Extern,
-                _ => Res::Item { file: node.file, local: node.local, index, module },
-            };
+            let res = item.extern_name.as_deref().map(|name| self.extern_crate(module, name))
+                .unwrap_or(Res::Item { file: node.file, local: node.local, index, module });
             explicit.push(Cand { res, ns: item.ns, route: Vec::new(), cfg: item.cfg });
+        }
+        if node.parent.is_none() && self.graph.mods[from].krate == node.krate
+            && self.graph.edition_of(module) == RustEdition::Rust2015 && definitely_bound(&explicit) & TYPE == 0
+            && name == if self.has_std(module) { "std" } else { "core" }
+            && let Some(root) = facts::standard_root(name)
+        {
+            // Rust 2015 injects this extern crate at the crate root, even
+            // when the source opts out of the implicit lexical preludes.
+            explicit.push(Cand::of(Res::StandardModule(root), TYPE));
         }
         for (child, cfg, vis) in node.children.get(name).into_iter().flatten() {
             if !self.visible(vis, module, from) {
@@ -221,7 +412,7 @@ impl RustResolver {
             }
             let kind = if module == from { RouteKind::Import } else { RouteKind::Reexport };
             let step = RouteStep { kind, path: file_path.clone(), span: entry.span.clone() };
-            for mut cand in self.resolve_path(cx, module, &entry.path, ANY, None, depth + 1) {
+            for mut cand in self.import_endpoint(cx, module, entry, None, depth + 1) {
                 cand.route.insert(0, step.clone());
                 cand.cfg |= entry.cfg;
                 explicit.push(cand);
@@ -234,7 +425,7 @@ impl RustResolver {
                 continue;
             }
             let step = RouteStep { kind: RouteKind::Glob, path: file_path.clone(), span: entry.span.clone() };
-            let opened = self.resolve_path(cx, module, &entry.path, TYPE, None, depth + 1);
+            let opened = self.import_endpoint(cx, module, entry, None, depth + 1);
             for mut cand in self.glob_bindings(cx, module, &opened, name, depth) {
                 cand.ns &= !shadowed;
                 if cand.ns == 0 {
@@ -251,27 +442,31 @@ impl RustResolver {
 
     /// What `name` binds to through a glob that opens `opened`.
     fn glob_bindings(&self, cx: &Cx<'_>, module: usize, opened: &[Cand], name: &str, depth: usize) -> Vec<Cand> {
-        let opened = match self.binding(opened) {
+        let opened = match Self::binding(opened) {
             Ok(Some(opened)) => opened,
             Ok(None) => return Vec::new(),
             Err(limit) => return vec![Cand::limit(limit)],
         };
         let mut found = match opened.res {
             Res::Module(opened) => self.bindings(cx, opened, name, module, depth + 1),
-            Res::Item { file, local, index, .. } if self.item(file, local, index).kind == ItemKind::Enum => self
+            Res::Item { file, local, index, module: owner } if self.item(file, local, index).kind == ItemKind::Enum => self
                 .item(file, local, index)
                 .members
                 .iter()
                 .enumerate()
                 .filter(|(_, variant)| variant.name == name)
                 .map(|(variant, member)| Cand {
-                    res: Res::Variant { file, local, index, variant },
+                    res: Res::Variant { file, local, index, variant, module: owner },
                     ns: TYPE | VALUE,
                     route: Vec::new(),
                     cfg: member.cfg,
                 })
                 .collect(),
-            Res::Extern => Vec::new(),
+            Res::StandardModule(path) => standard_binding(path, name)
+                .or_else(|| standard_glob_may_export(path, name).then(|| Cand::of(Res::OpaqueGlob, ANY)))
+                .into_iter().collect(),
+            Res::Extern | Res::OpaqueGlob => vec![Cand::of(Res::OpaqueGlob, ANY)],
+            Res::Unbound => Vec::new(),
             _ => vec![Cand::limit(ResolutionLimit::UnsupportedForm)],
         };
         inherit_path(&mut found, opened);
@@ -296,10 +491,12 @@ impl RustResolver {
             active.push((key, false));
         }
         let site = SiteScope { facts, byte: entry.span.start_byte };
-        let ns = if entry.kind == UseKind::Glob { TYPE } else { ANY };
-        let found = self.resolve_path(cx, module, &entry.path, ns, Some(&site), depth + 1);
+        let mut found = self.import_endpoint(cx, module, entry, Some(&site), depth + 1);
         let mut active = cx.active_block_paths.borrow_mut();
         let cut_short = active.pop().is_some_and(|(_, cut_short)| cut_short);
+        if cut_short {
+            found.retain(|candidate| !matches!(candidate.res, Res::Extern | Res::OpaqueGlob));
+        }
         if !cut_short {
             cx.block_paths.borrow_mut().insert(key, found.clone());
         } else if !active.is_empty() {
@@ -311,11 +508,38 @@ impl RustResolver {
         found
     }
 
+    pub(super) fn import_endpoint(&self, cx: &Cx<'_>, module: usize, entry: &UseEntry, site: Option<&SiteScope<'_>>, depth: usize) -> Vec<Cand> {
+        let ns = if entry.kind == UseKind::Glob { TYPE } else { ANY };
+        let legacy = self.graph.edition_of(module) == RustEdition::Rust2015;
+        let mut found = if legacy && !matches!(entry.path.first().map(String::as_str), Some("" | "crate" | "self" | "super" | "$crate")) {
+            let rooted: Vec<_> = std::iter::once(String::new()).chain(entry.path.iter().cloned()).collect();
+            self.resolve_path(cx, module, &rooted, ns, site, depth)
+        } else {
+            self.resolve_path(cx, module, &entry.path, ns, site, depth)
+        };
+        let authored_miss = found.iter().any(|candidate| candidate.res == Res::Unbound);
+        found.retain(|candidate| candidate.res != Res::Unbound);
+        // A bare `use dep;` can name an extern-prelude root while expanding
+        // its own binding. A recursive multi-segment alias cannot invent one.
+        if !legacy && found.is_empty() && let [name] = entry.path.as_slice()
+            && (!authored_miss || matches!(&entry.kind, UseKind::Named { name: bound } if bound == name))
+            && facts::is_identifier(name) && self.graph.mods[module].implicit_prelude
+        {
+            let roots = self.external_roots(module, name);
+            if roots.is_empty() {
+                return vec![Cand::of(Res::Extern, TYPE)];
+            }
+            return roots;
+        }
+        found
+    }
+
     fn block_import(&self, cx: &Cx<'_>, module: usize, entry: &UseEntry, name: &str, facts: &facts::FileFacts, depth: usize) -> Vec<Cand> {
         let opened = self.block_path(cx, module, entry, facts, depth);
         let (kind, mut found) = match entry.kind {
             UseKind::Named { .. } => (RouteKind::Import, opened),
             UseKind::Glob => (RouteKind::Glob, self.glob_bindings(cx, module, &opened, name, depth)),
+            UseKind::Anonymous => return Vec::new(),
         };
         if !found.is_empty() {
             let step = RouteStep { kind, path: self.paths[self.graph.mods[module].file].clone(), span: entry.span.clone() };
@@ -327,24 +551,243 @@ impl RustResolver {
         found
     }
 
-    /// The first path segment, starting at the nearest block that binds it
-    /// in the queried namespace and falling back to the module.
+    /// A known outside trait may supply a method even when its blanket
+    /// impl lives outside the package.
+    pub(super) fn outside_member_fallback(
+        &self, cx: &Cx<'_>, site: (usize, Option<u32>), name: &str, known_trait: Option<&'static str>,
+    ) -> bool {
+        let (module, byte) = site;
+        known_trait.is_some_and(|tr| self.trait_visibility(cx, module, byte, &Res::StandardTrait(tr)).is_some())
+            || byte.is_some_and(|byte| self.method_import_may_supply(cx, module, byte, name))
+    }
+
+    /// Follow package glob re-exports for imports with unknown method
+    /// competition or a recognized dot method surface.
+    fn method_import_may_supply(
+        &self, cx: &Cx<'_>, module: usize, byte: u32, name: &str,
+    ) -> bool {
+        let mut visited = HashSet::from([module]);
+        let mut pending: Vec<_> = self.uses(cx, module).into_iter().map(|entry| (module, entry)).collect();
+        if let Some(facts) = cx.site {
+            let at = &facts.modules[facts.module_at(byte)];
+            pending.extend(at.uses.iter().filter(|entry| {
+                entry.block.is_some_and(|(start, end)| start <= byte && byte < end)
+            }).map(|entry| (module, entry)));
+        }
+        while let Some((owner, entry)) = pending.pop() {
+            let glob = entry.kind == UseKind::Glob;
+            let endpoints = match (cx.site, entry.block) {
+                (Some(facts), Some(_)) => self.block_path(cx, owner, entry, facts, 0),
+                _ => self.import_endpoint(cx, owner, entry, None, 0),
+            };
+            for endpoint in endpoints {
+                match endpoint.res {
+                    Res::Extern | Res::OpaqueGlob | Res::Limit(_) if endpoint.ns & TYPE != 0 => return true,
+                    Res::StandardTrait(trait_name)
+                        if standard_trait_method(trait_name, name).is_none_or(|method| method.is_some()) => return true,
+                    Res::StandardModule("iter" | "future" | "ops" | "clone" | "convert" | "cmp" | "fmt" | "borrow" | "string") if glob => return true,
+                    Res::Module(opened) if glob && visited.insert(opened) => {
+                        pending.extend(self.uses(cx, opened).into_iter().filter(|entry| self.visible(&entry.vis, opened, module))
+                            .map(|entry| (opened, entry)));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether this exact trait is in scope, with its conditional status.
+    /// Compare the identity supplied by each enclosing scope. An inner
+    /// lexical name can hide an outer trait in a written path while its
+    /// methods remain available through the receiver.
+    pub(super) fn trait_visibility(&self, cx: &Cx<'_>, module: usize, byte: Option<u32>, tr: &Res) -> Option<bool> {
+        let name = match *tr {
+            Res::Item { file, local, index, .. } if self.item(file, local, index).kind == ItemKind::Trait => {
+                self.item(file, local, index).name.as_str()
+            }
+            Res::StandardTrait(name) => name,
+            _ => return None,
+        };
+        let site = cx.site.zip(byte).map(|(facts, byte)| SiteScope { facts, byte });
+        let matches = |items: &[Cand]| {
+            Self::binding(items).ok().flatten().filter(|candidate| candidate.res == *tr).map(|candidate| candidate.cfg)
+        };
+        let named = |name| self.scope_lookup(cx, module, name, ScopeLookup::Traits, site.as_ref(), 0)
+            .into_iter().filter(|candidate| candidate.res == *tr).map(|candidate| candidate.cfg).min();
+        let mut conditional = match named(name) {
+            Some(false) => return Some(false),
+            Some(true) => true,
+            None => false,
+        };
+        let mut visited = HashSet::from([(module, false)]);
+        let mut pending: Vec<_> = self.uses(cx, module).into_iter().map(|entry| (module, entry, false)).collect();
+        if let Some(site) = &site {
+            let at = &site.facts.modules[site.facts.module_at(site.byte)];
+            if let Some(found) = at.impls.iter().filter(|block| block.start <= site.byte && site.byte < block.end)
+                .min_by_key(|block| block.end - block.start)
+                .and_then(|block| {
+                    let path = block.trait_path.as_ref()?;
+                    let header = SiteScope { facts: site.facts, byte: block.start };
+                    matches(&self.resolve_path(cx, module, path, TYPE, Some(&header), 0))
+                })
+            {
+                if !found {
+                    return Some(false);
+                }
+                conditional = true;
+            }
+            pending.extend(at.uses.iter().filter(|entry| {
+                entry.block.is_some_and(|(start, end)| start <= site.byte && site.byte < end)
+            }).map(|entry| (module, entry, false)));
+        }
+        while let Some((owner, entry, gate)) = pending.pop() {
+            if let UseKind::Named { name: bound } = &entry.kind {
+                // For forwarded aliases, the actual visible name and all
+                // transitively gated hops are checked by scope lookup.
+                if bound != name && let Some(found) = named(bound) {
+                    if !found {
+                        return Some(false);
+                    }
+                    conditional = true;
+                }
+                continue;
+            }
+            let endpoints = match (cx.site, entry.block) {
+                (Some(facts), Some(_)) => self.block_path(cx, owner, entry, facts, 0),
+                _ => self.import_endpoint(cx, owner, entry, None, 0),
+            };
+            if let Ok(Some(endpoint)) = Self::binding(&endpoints) {
+                let gate = gate || entry.cfg || endpoint.cfg;
+                match (&entry.kind, &endpoint.res) {
+                    (UseKind::Anonymous, res) if res == tr => {
+                        if !gate {
+                            return Some(false);
+                        }
+                        conditional = true;
+                    }
+                    (UseKind::Glob, Res::Module(opened)) if visited.insert((*opened, gate)) => {
+                        pending.extend(self.uses(cx, *opened).into_iter().filter(|entry| self.visible(&entry.vis, *opened, module))
+                            .map(|entry| (*opened, entry, gate)));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        conditional.then_some(true)
+    }
+
+    fn impl_member_access<'m>(
+        &self,
+        cx: &Cx<'_>,
+        caller: (usize, Option<u32>),
+        owner: usize,
+        arguments: &[Argument],
+        member: &'m ImplMember,
+    ) -> Result<Option<(bool, &'m ImplSite)>, ResolutionLimit> {
+        let (module, byte) = caller;
+        let caller_crate = self.graph.mods[module].krate;
+        let owner_crate = self.graph.mods[owner].krate;
+        let mut conditional = None;
+        let mut opaque = false;
+        let mut unresolved = false;
+        for site in member.placement.sites.iter().filter(|site| site.type_module == owner) {
+            let applicability = site.arguments.applicability(arguments);
+            if applicability == Applicability::Disjoint {
+                continue;
+            }
+            let impl_crate = self.graph.mods[site.module].krate;
+            let gate = if !member.placement.is_trait {
+                if impl_crate == owner_crate && self.visible(&member.vis, site.module, module) {
+                    Some(false)
+                } else {
+                    None
+                }
+            } else if impl_crate == owner_crate || impl_crate == caller_crate {
+                match &site.tr {
+                    Some(tr) if matches!(tr.res, Res::Item { .. } | Res::StandardTrait(_)) => {
+                        self.trait_visibility(cx, module, byte, &tr.res).map(|gate| gate || tr.cfg)
+                    }
+                    _ => {
+                        opaque = true;
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            if let Some(gate) = gate {
+                if applicability == Applicability::Unknown {
+                    unresolved = true;
+                } else if gate {
+                    conditional = Some((true, site));
+                } else {
+                    return Ok(Some((false, site)));
+                }
+            }
+        }
+        if unresolved {
+            return Err(ResolutionLimit::MultipleMemberCandidates);
+        }
+        if opaque {
+            return Err(ResolutionLimit::OutsideScope);
+        }
+        Ok(conditional)
+    }
+
+    /// A scoped trait can supply an omitted default or a member through
+    /// an impl whose receiver type could not be placed.
+    pub(super) fn inherited_member(
+        &self,
+        cx: &Cx<'_>,
+        site: (usize, Option<u32>),
+        receiver: (&Res, &[Argument]),
+        name: &str,
+        selected: Option<&Res>,
+        eligible: impl Fn(Option<&facts::MethodReceiver>, bool) -> bool,
+    ) -> bool {
+        let (module, byte) = site;
+        let (owner, arguments) = receiver;
+        let owner_module = match owner {
+            Res::Item { module, .. } => Some(*module),
+            _ => None,
+        };
+        let placed = self.key(owner).and_then(|key| self.inherited_methods.get(&key));
+        let unplaced = self.unplaced_trait_members.get(&self.graph.mods[module].krate);
+        placed.into_iter().chain(unplaced).flatten().any(|member| {
+            let unplaced = member.type_module.is_none();
+            (unplaced || member.type_module == owner_module)
+                && member.arguments.as_ref().is_none_or(|required| required.applicability(arguments) != Applicability::Disjoint)
+                // The selected concrete impl already accounts for this trait.
+                && (!unplaced || selected != Some(&member.tr))
+                && member.name == name && eligible(member.receiver.as_ref(), unplaced) &&
+                self.trait_visibility(cx, module, byte, &member.tr).is_some()
+        })
+    }
+
+    /// Read the first path segment from the closest applicable scope.
+    /// Trait method search admits traits from every enclosing scope.
     fn scope_lookup(
         &self,
         cx: &Cx<'_>,
         module: usize,
         name: &str,
-        ns: u8,
+        mode: ScopeLookup,
         site: Option<&SiteScope<'_>>,
         depth: usize,
     ) -> Vec<Cand> {
         if depth > MAX_DEPTH {
             return vec![Cand::limit(ResolutionLimit::UnsupportedForm)];
         }
+        let (ns, search_traits) = match mode {
+            ScopeLookup::Namespace(ns) => (ns, false),
+            ScopeLookup::Traits => (TYPE, true),
+        };
         let normalized = facts::name_key(name);
         let name = normalized.as_ref();
         let mut found = Vec::new();
         let mut remaining = ns;
+        let mut unresolved_named_import = false;
         if let Some(site) = site {
             let expanding = !cx.active_block_paths.borrow().is_empty();
             let byte = site.byte;
@@ -364,7 +807,7 @@ impl RustResolver {
                     scopes.entry(block.0).or_default().1.push(entry);
                 }
             }
-            let generic = site.facts.type_parameter_start(byte, name);
+            let generic = if search_traits { None } else { site.facts.type_parameter_start(byte, name) };
             for (start, (items, imports)) in scopes.into_iter().rev() {
                 let eligible = if generic.is_some_and(|scope| start < scope) { remaining & !TYPE } else { remaining };
                 if eligible == 0 {
@@ -373,7 +816,9 @@ impl RustResolver {
                 let before = found.len();
                 extend_in(&mut found, items, eligible);
                 for entry in imports.iter().copied().filter(|entry| matches!(entry.kind, UseKind::Named { .. })) {
-                    extend_in(&mut found, self.block_import(cx, module, entry, name, site.facts, depth), eligible);
+                    let path = self.block_import(cx, module, entry, name, site.facts, depth);
+                    unresolved_named_import |= path.is_empty();
+                    extend_in(&mut found, path, eligible);
                 }
                 let explicit = definitely_bound(&found[before..]);
                 if eligible & !explicit != 0 {
@@ -384,7 +829,9 @@ impl RustResolver {
                 // During import resolution a glob cannot silently hide a
                 // different binding of its path head in an outer scope.
                 let shadowed = if expanding { explicit } else { definitely_bound(&found[before..]) };
-                remaining &= !shadowed;
+                if !search_traits {
+                    remaining &= !shadowed;
+                }
                 if remaining == 0 {
                     return found;
                 }
@@ -397,41 +844,75 @@ impl RustResolver {
         if remaining != 0 {
             extend_in(&mut found, self.bindings(cx, module, name, module, depth), remaining);
         }
-        if !found.is_empty() {
-            if remaining & TYPE != 0
-                && definitely_bound(&found) & TYPE == 0
-                && found.iter().any(|cand| cand.cfg && cand.ns & TYPE != 0)
-                && let Some(fallback) = self.implicit_type(module, name)
-            {
-                found.push(fallback);
+        let expanding_this_name = cx.active.borrow().iter().any(|((owner, known, from), _)| {
+            *owner == module && known == name && *from == module
+        });
+        if !expanding_this_name {
+            let unbound = if search_traits { TYPE } else { remaining & !definitely_bound(&found) };
+            if unbound != 0 {
+                extend_in(&mut found, self.implicit_bindings(module, name, unbound), unbound);
             }
-            return found;
+            if found.is_empty() && !matches!(name, "std" | "core" | "alloc") && self.decls(module).has_item_macro {
+                return vec![Cand::limit(ResolutionLimit::UnsupportedForm)];
+            }
         }
-        // The name's own lookup in this module is in progress (`use
-        // a::{a}` resolving `a`): it is not an outside name.
-        let key = (module, name.to_string(), module);
-        if cx.active.borrow().iter().any(|(known, _)| *known == key) {
-            return Vec::new();
+        // A failed named package route or its recursive expansion cannot
+        // turn that spelling into a new guessed external path head.
+        if found.is_empty() && (expanding_this_name || unresolved_named_import
+            || self.uses(cx, module).iter().any(|entry| matches!(&entry.kind, UseKind::Named { name: bound } if bound == name)))
+        {
+            found.push(Cand::of(Res::Unbound, ns));
         }
-        if let Some(lib) = self.library(module, name) {
-            return vec![lib];
-        }
-        if !matches!(name, "std" | "core" | "alloc") && self.decls(module).has_item_macro {
-            return vec![Cand::limit(ResolutionLimit::UnsupportedForm)];
-        }
-        vec![Cand::of(Res::Extern, ANY)]
+        found
     }
 
-    // Known prelude types can compete with a gated package name. Receiver
-    // lookup already recognizes standard Box and qualified std paths.
-    fn implicit_type(&self, module: usize, name: &str) -> Option<Cand> {
+    fn implicit_bindings(&self, module: usize, name: &str, ns: u8) -> Vec<Cand> {
         if !self.graph.mods[module].implicit_prelude {
-            return None;
+            return Vec::new();
         }
-        self.library(module, name).or_else(|| {
-            let root_file = self.graph.mods[self.graph.root_of(module)].file;
-            (matches!(name, "Box" | "std") && !self.facts[root_file].no_std).then(|| Cand::of(Res::Extern, TYPE))
-        })
+        let mut found = if ns & TYPE != 0 { self.external_roots(module, name) } else { Vec::new() };
+        let prelude = edition_prelude(self.graph.edition_of(module), self.has_std(module));
+        let unbound = ns & !definitely_bound(&found);
+        extend_in(&mut found, standard_binding(prelude, name), unbound);
+        found
+    }
+
+    pub(super) fn implicit_prelude_supplies_trait(&self, module: usize, name: &str) -> bool {
+        self.graph.mods[module].implicit_prelude
+            && standard_binding(edition_prelude(self.graph.edition_of(module), self.has_std(module)), name)
+                .is_some_and(|candidate| matches!(candidate.res, Res::StandardTrait(_)))
+    }
+
+    pub(super) fn has_std(&self, module: usize) -> bool {
+        let root_file = self.graph.mods[self.graph.root_of(module)].file;
+        !self.facts[root_file].no_std
+    }
+
+    /// Crate-root `extern crate` names and the implicit external prelude.
+    fn external_roots(&self, module: usize, name: &str) -> Vec<Cand> {
+        let name = facts::name_key(name);
+        let name = name.as_ref();
+        let root = self.graph.root_of(module);
+        let mut found: Vec<_> = self.decls(root).items.iter().filter_map(|item| {
+            let original = item.extern_name.as_deref().filter(|_| item.name == name)?;
+            Some(Cand { res: self.extern_crate(module, original), ns: TYPE, route: Vec::new(), cfg: item.cfg })
+        }).collect();
+        if definitely_bound(&found) == 0 {
+            found.extend(self.library(module, name).or_else(|| match name {
+                "std" if self.has_std(module) => Some(Cand::of(Res::StandardModule("std"), TYPE)),
+                "core" => Some(Cand::of(Res::StandardModule("core"), TYPE)),
+                _ => None,
+            }));
+        }
+        found
+    }
+
+    fn extern_crate(&self, module: usize, original: &str) -> Res {
+        match original {
+            "self" => Res::Module(self.graph.root_of(module)),
+            name => self.library(module, name).map(|candidate| candidate.res)
+                .or_else(|| facts::standard_root(name).map(Res::StandardModule)).unwrap_or(Res::Extern),
+        }
     }
 
     /// The package's library named `name` as an extern crate of the crate
@@ -462,9 +943,16 @@ impl RustResolver {
         let Some(first) = segments.first() else { return Vec::new() };
         let graph = &self.graph;
         let (mut current, mut next) = match first.as_str() {
+            "" if graph.edition_of(module) == RustEdition::Rust2015 => {
+                (vec![Cand::of(Res::Module(graph.root_of(module)), TYPE)], 1)
+            }
             "" => {
                 let Some(name) = segments.get(1) else { return Vec::new() };
-                (vec![self.library(module, name).unwrap_or(Cand::of(Res::Extern, TYPE))], 2)
+                let mut found = self.external_roots(module, name);
+                if found.is_empty() {
+                    found.push(Cand::of(Res::Extern, TYPE));
+                }
+                (found, 2)
             }
             "crate" => (vec![Cand::of(Res::Module(graph.root_of(module)), TYPE)], 1),
             "self" => (vec![Cand::of(Res::Module(module), TYPE)], 1),
@@ -486,11 +974,15 @@ impl RustResolver {
                 // A qualified path needs a type head. A bare value path
                 // can still name a function or tuple constructor.
                 let head = if segments.len() > 1 { TYPE } else { ns };
-                (self.scope_lookup(cx, module, name, head, site, depth), 1)
+                let mut found = self.scope_lookup(cx, module, name, ScopeLookup::Namespace(head), site, depth);
+                if found.is_empty() && segments.len() > 1 && graph.mods[module].implicit_prelude {
+                    found.push(Cand::of(Res::Extern, TYPE));
+                }
+                (found, 1)
             }
         };
         while let Some(segment) = segments.get(next) {
-            current = self.step(cx, module, current, segment, depth);
+            current = self.step(cx, module, current, segment, site.map(|site| site.byte), depth);
             next += 1;
         }
         current.retain_mut(|cand| {
@@ -502,9 +994,17 @@ impl RustResolver {
 
     /// The bindings of `segment` inside the single module or type `current`
     /// names, as seen from `from`.
-    pub(super) fn step(&self, cx: &Cx<'_>, from: usize, mut current: Vec<Cand>, segment: &str, depth: usize) -> Vec<Cand> {
+    pub(super) fn step(&self, cx: &Cx<'_>, from: usize, current: Vec<Cand>, segment: &str, byte: Option<u32>, depth: usize) -> Vec<Cand> {
+        self.instantiated_step(cx, (from, byte), current, segment, &[], depth)
+    }
+
+    pub(super) fn instantiated_step(
+        &self, cx: &Cx<'_>, site: (usize, Option<u32>), mut current: Vec<Cand>, segment: &str,
+        arguments: &[Argument], depth: usize,
+    ) -> Vec<Cand> {
+        let (from, _) = site;
         current.retain(|cand| cand.ns & TYPE != 0);
-        let owner = match self.binding(&current) {
+        let owner = match Self::binding(&current) {
             Ok(Some(owner)) => owner,
             Ok(None) => return Vec::new(),
             Err(limit) => return vec![Cand::limit(limit)],
@@ -518,7 +1018,10 @@ impl RustResolver {
                     found
                 }
             }
-            Res::Item { .. } => self.type_members(&owner.res, segment, false),
+            Res::Item { .. } => self.qualified_members(cx, site, (&owner.res, arguments), segment),
+            Res::StandardModule(path) => vec![standard_binding(path, segment).unwrap_or_else(|| Cand::of(Res::Extern, ANY))],
+            Res::StandardPointer(_) | Res::StandardTrait(_) | Res::StandardVariant => vec![Cand::limit(ResolutionLimit::OutsideScope)],
+            Res::Unbound => Vec::new(),
             Res::Extern => vec![Cand::of(Res::Extern, ANY)],
             _ => vec![Cand::limit(ResolutionLimit::UnsupportedForm)],
         };
@@ -526,14 +1029,91 @@ impl RustResolver {
         found
     }
 
-    /// The members named `name` of the type `owner` resolves to: variants,
-    /// trait items and `impl` members (fields too, for `fields`).
-    pub(super) fn type_members(&self, owner: &Res, name: &str, fields: bool) -> Vec<Cand> {
+    /// Check visibility before a qualified member can win over fallback.
+    /// A gated member may vanish in another configuration.
+    pub(super) fn qualified_members(
+        &self, cx: &Cx<'_>, site: (usize, Option<u32>), receiver: (&Res, &[Argument]), name: &str,
+    ) -> Vec<Cand> {
+        let (module, byte) = site;
+        let (owner, _) = receiver;
+        let mut found = self.member_candidates(receiver, name, Some((cx, module, byte)));
+        if found.iter().any(|candidate| !candidate.cfg && matches!(candidate.res, Res::Assoc { inherent: true, .. })) {
+            // A definite inherent item wins qualified lookup even when an
+            // in-scope trait provides an item of the same name.
+            found.retain(|candidate| !matches!(candidate.res, Res::Assoc { inherent: false, tr: Some(_), .. }));
+        }
+        if found.len() > 1 {
+            return vec![Cand::limit(ResolutionLimit::MultipleMemberCandidates)];
+        }
+        let normalized = facts::name_key(name);
+        let name = normalized.as_ref();
+        let possible_trait = |selected| self.inherited_member(cx, site, receiver, name, selected, |_, _| true)
+            || self.standard_trait_may_supply_method(cx, site, receiver, name, selected, |_| true);
+        let outside = || self.outside_associated_fallback(cx, module, owner, name, byte);
+        if let Some(candidate) = found.first().filter(|candidate| !candidate.cfg) {
+            if let Res::Assoc { inherent: false, tr, .. } = &candidate.res
+                && matches!(*owner, Res::Item { file, local, index, .. } if self.item(file, local, index).kind != ItemKind::Trait)
+            {
+                if possible_trait(tr.as_deref()) {
+                    return vec![Cand::limit(ResolutionLimit::MultipleMemberCandidates)];
+                }
+                if self.may_have_unmodeled_trait_impl(module, owner) {
+                    return vec![Cand::limit(ResolutionLimit::AmbiguousModuleRoute)];
+                }
+                // A blanket conversion can share the selected trait's identity
+                // while differing in its destination type.
+                if outside() {
+                    return vec![Cand::limit(ResolutionLimit::OutsideScope)];
+                }
+            }
+            return found;
+        }
+        let limit = if possible_trait(None) {
+            ResolutionLimit::MultipleMemberCandidates
+        } else if self.may_have_unmodeled_trait_impl(module, owner) {
+            ResolutionLimit::AmbiguousModuleRoute
+        } else if outside() {
+            ResolutionLimit::OutsideScope
+        } else {
+            return found;
+        };
+        vec![Cand::limit(if found.is_empty() { limit } else { ResolutionLimit::ConditionalDeclaration })]
+    }
+
+    /// Trait defaults can come from an impl with no authored members. A
+    /// cut placement in the caller's or receiver's crate can supply one.
+    pub(super) fn may_have_unmodeled_trait_impl(&self, module: usize, owner: &Res) -> bool {
+        let crates = &self.graph.unmodeled_trait_crates;
+        crates.contains(&self.graph.mods[module].krate)
+            || matches!(owner, Res::Item { module, .. } if crates.contains(&self.graph.mods[*module].krate))
+    }
+
+    fn outside_associated_fallback(&self, cx: &Cx<'_>, module: usize, owner: &Res, name: &str, byte: Option<u32>) -> bool {
+        let trait_name = blanket_conversion_trait(name).or_else(|| {
+            (name == "default" && self.derived_trait(owner, |name| name == "Default")).then_some("Default")
+        });
+        self.outside_member_fallback(cx, (module, byte), name, trait_name)
+    }
+
+    pub(super) fn type_fields(&self, owner: &Res, name: &str) -> Vec<Cand> {
+        let found = self.member_candidates((owner, &[]), name, None);
+        if found.len() > 1 {
+            return vec![Cand::limit(ResolutionLimit::MultipleMemberCandidates)];
+        }
+        found
+    }
+
+    /// Fields use their declared owner directly. Associated lookup needs
+    /// the call position to check access to the impl or its trait.
+    pub(super) fn member_candidates(
+        &self, receiver: (&Res, &[Argument]), name: &str, access: Option<(&Cx<'_>, usize, Option<u32>)>,
+    ) -> Vec<Cand> {
+        let (owner, arguments) = receiver;
         let normalized = facts::name_key(name);
         let name = normalized.as_ref();
         let mut found: Vec<Cand> = Vec::new();
         match *owner {
-            Res::Item { file, local, index, .. } => {
+            Res::Item { file, local, index, module: owner_module } => {
                 let item = self.item(file, local, index);
                 match item.kind {
                     ItemKind::TypeAlias => return vec![Cand::limit(ResolutionLimit::UnsupportedForm)],
@@ -542,27 +1122,42 @@ impl RustResolver {
                 }
                 for (at, member) in item.members.iter().enumerate().filter(|(_, member)| member.name == name) {
                     let res = match member.kind {
-                        MemberKind::Variant => Res::Variant { file, local, index, variant: at },
-                        MemberKind::Field if fields => Res::Field { file, name_start: member.name_start },
+                        MemberKind::Variant => Res::Variant { file, local, index, variant: at, module: owner_module },
+                        MemberKind::Field if access.is_none() => Res::Field { file, name_start: member.name_start },
                         MemberKind::Field => continue,
                         MemberKind::Assoc => {
-                            Res::Assoc { file, name_start: member.name_start, return_type: member.type_text.clone() }
+                            Res::Assoc {
+                                file, name_start: member.name_start, module: owner_module, return_type: member.type_text.clone(),
+                                receiver: member.receiver.clone(), inherent: false, tr: None,
+                            }
                         }
                     };
                     found.push(Cand { res, ns: ANY, route: Vec::new(), cfg: member.cfg });
                 }
-                if !fields {
+                if let Some((cx, module, byte)) = access {
                     for member in self.impls.get(&(file, item.name_start)).into_iter().flatten().filter(|member| member.name == name) {
+                        let (conditional, placement) = match self.impl_member_access(cx, (module, byte), owner_module, arguments, member) {
+                            Ok(Some(access)) => access,
+                            Ok(None) => continue,
+                            Err(limit) => {
+                                found.push(Cand::limit(limit));
+                                continue;
+                            }
+                        };
                         found.push(Cand {
-                            res: Res::Assoc { file: member.file, name_start: member.name_start, return_type: member.return_type.clone() },
+                            res: Res::Assoc {
+                                file: member.file, name_start: member.name_start, module: placement.module, return_type: member.return_type.clone(),
+                                receiver: member.receiver.clone(), inherent: !member.placement.is_trait,
+                                tr: placement.tr.as_ref().map(|candidate| Box::new(candidate.res.clone())),
+                            },
                             ns: ANY,
                             route: Vec::new(),
-                            cfg: member.cfg,
+                            cfg: member.cfg || conditional,
                         });
                     }
                 }
             }
-            Res::Variant { file, local, index, variant } if fields => {
+            Res::Variant { file, local, index, variant, .. } if access.is_none() => {
                 let member = &self.item(file, local, index).members[variant];
                 for field in member.fields.iter().filter(|field| field.name == name) {
                     found.push(Cand { res: Res::Field { file, name_start: field.name_start }, ns: ANY, route: Vec::new(), cfg: field.cfg });
@@ -571,10 +1166,7 @@ impl RustResolver {
             Res::Extern => {}
             _ => return vec![Cand::limit(ResolutionLimit::UnsupportedForm)],
         }
-        if found.len() > 1 {
-            return vec![Cand::limit(ResolutionLimit::MultipleMemberCandidates)];
-        }
-        if found.is_empty() && !fields && (self.trait_members.contains(name) || self.unplaced_members.contains(name)) {
+        if found.is_empty() && access.is_some() && self.unplaced_members.contains_key(name) {
             return vec![Cand::limit(ResolutionLimit::MultipleMemberCandidates)];
         }
         found
@@ -582,12 +1174,16 @@ impl RustResolver {
 
     /// Whether the type `owner` has an `impl Deref`, through which a field
     /// of another type may be reached.
-    pub(super) fn derefs(&self, owner: &Res) -> bool {
-        let Res::Item { file, local, index, .. } = *owner else { return true };
+    pub(super) fn derefs(&self, owner: &Res, arguments: &[Argument]) -> bool {
+        let Res::Item { file, local, index, module } = *owner else { return true };
         let start = self.item(file, local, index).name_start;
         self.impls
             .get(&(file, start))
-            .is_some_and(|members| members.iter().any(|member| member.trait_name.as_deref().is_some_and(|name| name == "Deref" || name == "DerefMut")))
-            || self.unplaced_members.contains("deref")
+            .is_some_and(|members| members.iter().any(|member| member.placement.is_trait
+                && matches!(member.name.as_str(), "deref" | "deref_mut")
+                && member.placement.sites.iter().any(|site| {
+                    site.type_module == module && site.arguments.applicability(arguments) != Applicability::Disjoint
+                })))
+            || self.unplaced_members.contains_key("deref")
     }
 }

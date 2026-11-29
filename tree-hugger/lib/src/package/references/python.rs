@@ -296,7 +296,7 @@ impl Walk<'_> {
         if self.kinds(path, qualified).is_empty() {
             return Err(Limit::UnsupportedForm);
         }
-        Ok(Value::Decl(Target { path: path.to_path_buf(), qualified_name: qualified.to_string() }))
+        Ok(Value::Decl(Target::named(path.to_path_buf(), qualified.to_string())))
     }
 
     /// The single file of `module`, or `None` when no file of the package

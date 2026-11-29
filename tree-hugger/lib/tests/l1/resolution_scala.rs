@@ -478,3 +478,42 @@ fn r6_f1_scala_many_wildcards_keep_a_unique_lexical_qualifier() {
     ]);
     assert_eq!(route(&report, "demo.a0.action", "Use.scala", "demo.app.run"), ["Glob Use.scala:2"]);
 }
+
+#[test]
+fn review7_scope_scala_enumerators_bind_only_their_patterns_after_each_source() {
+    use tree_hugger::package::references::Tier::{NameOnly, Resolved};
+    let repo = Repo::committed(&[
+        ("build.sbt", "scalaVersion := \"3.4.0\"\n"),
+        ("Model.scala", r#"package demo
+final class Point {
+  final def area(): Int = 1
+  final def items(): List[Item] = Nil
+}
+final class Item { final def area(): Int = 2; final def items(): List[Item] = Nil }
+"#),
+        ("Caller.scala", r#"package demo
+object Caller {
+  def simple(p: Point): List[Int] =
+    for (p <- p.items()) yield p.area()
+  def renamed(p: Point): List[Int] =
+    for (i <- p.items()) yield i.area()
+  def guards(p: Point): List[Int] =
+    for (p <- p.items(); if p.area() > 0; q = p.area()) yield p.area() + q
+  def onlyPattern(p: Point): List[Int] =
+    for (i <- p.items(); if p.area() > 0) yield p.area()
+  def chained(p: Point): List[Int] =
+    for (p <- p.items(); i <- p.items()) yield i.area()
+}
+"#),
+    ]);
+    repo.edit("Model.scala", "area(): Int = 1", "area(): Int = 3");
+    repo.edit("Model.scala", "area(): Int = 2", "area(): Int = 4");
+    repo.edit("Model.scala", "  final def items()", "  /** Items. */\n  final def items()");
+    let report = run(repo.path());
+    let lines = |name| scope_sites(&report, name, "Caller.scala").into_iter().map(|site| (site.0, site.3)).collect::<Vec<_>>();
+    assert_eq!(lines("demo.Point.items"), [(4, Resolved), (6, Resolved), (8, Resolved), (10, Resolved), (12, Resolved), (12, NameOnly)]);
+    assert_eq!(lines("demo.Point.area"), [
+        (4, NameOnly), (6, NameOnly), (8, NameOnly), (8, NameOnly), (8, NameOnly), (10, Resolved), (10, Resolved), (12, NameOnly),
+    ]);
+    assert_eq!(lines("demo.Item.area"), [(4, NameOnly), (6, NameOnly), (8, NameOnly), (8, NameOnly), (8, NameOnly), (12, NameOnly)]);
+}

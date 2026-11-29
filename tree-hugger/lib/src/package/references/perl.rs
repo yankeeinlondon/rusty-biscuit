@@ -204,7 +204,7 @@ impl PerlResolver {
                 if !view.subs.contains(&qualified) {
                     return Err(Limit::UnsupportedForm);
                 }
-                found.push((Target { path: view.path.clone(), qualified_name: qualified.clone() }, Vec::new()));
+                found.push((Target::named(view.path.clone(), qualified.clone()), Vec::new()));
             }
             for import in facts.uses.iter().filter(|import| import.package == *package) {
                 if import.module.starts_with(|c: char| c.is_lowercase()) {
@@ -331,7 +331,7 @@ impl PerlResolver {
                 if !view.subs.contains(&qualified) {
                     return Err(Limit::UnsupportedForm);
                 }
-                Ok(Some((Target { path: view.path.clone(), qualified_name: qualified }, Vec::new())))
+                Ok(Some((Target::named(view.path.clone(), qualified), Vec::new())))
             }
             (0, [entry]) => {
                 if entry.conditional {

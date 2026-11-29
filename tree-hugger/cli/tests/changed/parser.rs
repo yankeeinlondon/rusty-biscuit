@@ -187,6 +187,7 @@ fn declaration_help_explains_changed_selection() {
             "Cannot be combined with --changed or --prelude",
             "Cannot be combined with --changed-files, --prelude or --json-full",
             "Select only declarations added or modified against BASE",
+            "Select only files Git reports as changed",
         ] {
             assert!(words.contains(phrase), "hug {command} --help lacks {phrase}: {help}");
         }
@@ -194,4 +195,54 @@ fn declaration_help_explains_changed_selection() {
         assert!(short.contains("--changed-files[=<BASE>]"), "hug {command} -h: {short}");
         assert!(short.contains("--changed[=<BASE>]"), "hug {command} -h: {short}");
     }
+}
+
+fn assert_help_contains(repo: &Repo, args: &[&str], phrases: &[&str]) {
+    let help = repo.stdout(args);
+    let words = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for phrase in phrases {
+        assert!(words.contains(phrase), "hug {args:?} lacks {phrase}: {help}");
+    }
+}
+
+#[test]
+fn reference_command_help_introduces_package_proof() {
+    let repo = Repo::unborn();
+    for args in [&["--help"][..], &["refs", "-h"][..]] {
+        assert_help_contains(&repo, args, &["List file-local and proven package references to one declaration"]);
+    }
+}
+
+#[test]
+fn reference_command_help_explains_both_directions() {
+    let repo = Repo::unborn();
+    for args in [["refs", "--help"], ["help", "refs"]] {
+        assert_help_contains(&repo, &args, &[
+            "The declaration's own file supplies established references and name-only suggestions",
+            "Supported package resolution adds proven references from other files",
+            "`--callers` for incoming calls and `--callees` for outgoing calls",
+            "The callee report names the target declaration when package resolution proves the binding",
+            "List only the calls the declaration's own body makes, uncertain and external ones included",
+        ]);
+    }
+}
+
+#[test]
+fn reference_command_help_scopes_blast_radius_to_the_package() {
+    let repo = Repo::unborn();
+    assert_help_contains(&repo, &["blast-radius", "-h"], &[
+        "Report the declarations changed against a Git base and what depends on them within the package",
+    ]);
+}
+
+#[test]
+fn reference_command_help_explains_blast_radius_evidence() {
+    let repo = Repo::unborn();
+    assert_help_contains(&repo, &["blast-radius", "--help"], &[
+        "`established` for a binding in the declaration's own file",
+        "`resolved` for a proven binding from another file",
+        "`name_only` for an unproven same-name use",
+        "`dangling` when the analysis proves that it bound to the removed declaration at BASE and has no current binding",
+        "Filters select the changes. The whole package, including tests, is searched for dependents",
+    ]);
 }

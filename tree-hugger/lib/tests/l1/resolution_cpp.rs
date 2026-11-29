@@ -320,3 +320,38 @@ fn r6_f1_cpp_block_using_limits_unqualified_lookup_only() {
         "NameOnly use.cpp#run — Call area@4:12 (unmodeled_scope_rule)",
     ]);
 }
+
+#[test]
+fn review7_scope_cpp_range_and_condition_initializers_have_separate_scopes() {
+    use tree_hugger::package::references::Tier::Resolved;
+    let repo = Repo::committed(&[
+        ("model.hpp", r#"struct New {
+    int items[1];
+    explicit operator bool() const { return false; }
+};
+struct Old { New items[1]; };
+"#),
+        ("scope.cpp", r#"#include "model.hpp"
+int run(Old p) {
+    int count = 0;
+    for (New& p : p.items) count += p.items[0];
+    for (New& other : p.items) count += other.items[0];
+    for (New p{1}; auto i : p.items) count += i;
+    if (New p{1}; p.items[0]) count += p.items[0]; else count += p.items[0];
+    if (New p{1}) count += p.items[0];
+    while (New p{1}) count += p.items[0];
+    switch (New p{1}; p.items[0]) { default: count += p.items[0]; }
+    return count + sizeof(p.items);
+}
+"#),
+    ]);
+    repo.edit("model.hpp", "    int items[1];", "    /** New items. */\n    int items[1];");
+    repo.edit("model.hpp", "New items[1];", "/** Old items. */\n    New items[1];");
+    let report = run(repo.path());
+    let lines = |name| scope_sites(&report, name, "scope.cpp").into_iter().map(|site| (site.0, site.3)).collect::<Vec<_>>();
+    assert_eq!(lines("Old::items"), [(4, Resolved), (5, Resolved), (11, Resolved)]);
+    assert_eq!(lines("New::items"), [
+        (4, Resolved), (5, Resolved), (6, Resolved), (7, Resolved), (7, Resolved), (7, Resolved),
+        (8, Resolved), (9, Resolved), (10, Resolved), (10, Resolved),
+    ]);
+}

@@ -26,7 +26,7 @@ fn limits_of(file: &str, bytes: &[u8]) -> Vec<String> {
         scope: PackageScope { kind: ScopeKind::Directory, root: root.clone(), name: None, manifest: None },
         files: Vec::new(),
         inaccessible: Vec::new(),
-        config: PackageConfig { files, unreadable: Vec::new() },
+        config: PackageConfig { files, ..PackageConfig::default() },
     };
     let seeds = [ReferenceSeed {
         file: root.join("src/math.ts"),

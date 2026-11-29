@@ -295,3 +295,19 @@ pub fn assert_damage_withholds_dangling(
     assert_eq!(dependents(&report, name), expected, "{damaged} damaged in the base");
     assert!(!limited_files(&report).iter().any(|file| file == damaged), "{damaged}: {:?}", limited_files(&report));
 }
+
+/// Exact sites for one seed in the caller file, including both proof and limits.
+pub fn scope_sites<'a>(
+    report: &'a BlastRadiusReport,
+    name: &str,
+    caller: &str,
+) -> Vec<(u32, u32, &'a str, tree_hugger::package::references::Tier)> {
+    let mut sites: Vec<_> = symbol(report, name).dependents.as_ref().unwrap().dependents.iter()
+        .filter(|row| portable_relative(&row.path, &report.root) == caller)
+        .flat_map(|row| row.evidence.iter().map(move |evidence| {
+            (evidence.span.start.line, evidence.span.start.column, evidence.written.as_str(), row.tier)
+        }))
+        .collect();
+    sites.sort_unstable();
+    sites
+}

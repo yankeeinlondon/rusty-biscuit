@@ -4833,3 +4833,726 @@ pub fn control() {
     assert!(callers["files"][0]["occurrences"].as_array().unwrap().is_empty(), "{callers}");
     assert!(resolved_rows(&callers).is_empty(), "{callers}");
 }
+
+#[test]
+fn review7_scope_rust_incoming_and_outgoing_share_the_binding_at_each_site() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod old; pub mod new; pub mod caller;"),
+        ("src/old.rs", "pub struct Old { pub x: u8 }\nimpl Old { pub fn area(&self) -> u8 { self.x } }\n"),
+        ("src/new.rs", "pub struct New { pub x: u8 }\nimpl New { pub fn area(&self) -> u8 { self.x } }\n"),
+        ("src/caller.rs", r#"use crate::{new::New, old::Old};
+pub fn convert(value: Old) -> u8 {
+    let value: New = New { x: value.x + value.area() };
+    value.x + value.area()
+}
+"#),
+    ]);
+    for flags in [&[][..], &["--callers"][..]] {
+        for (name, site) in [("src/old.rs#Old::area", "3:47"), ("src/new.rs#New::area", "4:21")] {
+            let mut args = vec![name, "src/**", "--no-cache"];
+            args.extend_from_slice(flags);
+            let report = refs_json(&scratch, &args);
+            assert_eq!(resolved_rows(&report), [resolved("src/caller.rs", "value.area", site, "-")], "{report}");
+        }
+    }
+    let report = refs_json(&scratch, &["convert", "src/**", "--callees", "--no-cache"]);
+    let calls = report["files"][0]["occurrences"].as_array().unwrap();
+    assert_eq!(calls.iter().map(|row| row["resolved_target"]["qualified_name"].as_str()).collect::<Vec<_>>(), [
+        Some("src/old.rs#Old::area"), Some("src/new.rs#New::area"),
+    ], "{report}");
+}
+
+#[test]
+fn review7_pointer_rust_refs_keep_foreign_fields_and_calls_out_of_package_proof() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod old; pub mod ext; pub mod user;"),
+        ("src/old.rs", r#"pub struct Old { pub start: u8 }
+impl Old { pub fn get_mut(&mut self) -> &mut Self { self } }
+"#),
+        ("src/ext.rs", "pub use std::ops::Range as Arc;"),
+        ("src/user.rs", r#"use crate::{ext, old::Old};
+use std::cell::RefCell as Box;
+pub struct Holder { pub wrapped: ext::Arc<Old> }
+pub fn first(value: &mut Box<Old>) -> u8 { value.get_mut().start }
+pub fn control(value: &mut Old) -> u8 { value.get_mut().start }
+pub fn range(value: &mut ext::Arc<Old>, new: Old) { value.start = new; }
+pub fn chain(value: Holder) -> Old { value.wrapped.start }
+pub fn local(a: ext::Arc<Old>) -> Old { let v: ext::Arc<Old> = a; v.start }
+pub fn genuine(value: ::std::boxed::Box<Old>) -> u8 { value.start }
+"#),
+    ]);
+    let field = ["src/old.rs#Old::start", "src/**"];
+    let uncached = refs_json(&scratch, &[field[0], field[1], "--no-cache"]);
+    let expected = [resolved("src/user.rs", "value.start", "9:61", "Read")];
+    assert_eq!(resolved_rows(&uncached), expected, "{uncached}");
+    for _ in 0..2 {
+        let cached = refs_json(&scratch, &field);
+        assert_eq!(resolved_rows(&cached), expected, "{cached}");
+        assert_eq!(cached, uncached);
+    }
+    for flags in [&[][..], &["--callers"][..]] {
+        let mut args = vec!["src/old.rs#Old::get_mut", "src/**", "--no-cache"];
+        args.extend_from_slice(flags);
+        let incoming = refs_json(&scratch, &args);
+        assert_eq!(resolved_rows(&incoming), [resolved("src/user.rs", "value.get_mut", "5:47", "-")], "{incoming}");
+    }
+    for (function, expected) in [("first", None), ("control", Some("src/old.rs#Old::get_mut"))] {
+        let report = refs_json(&scratch, &[function, "src/**", "--callees", "--no-cache"]);
+        let calls = report["files"][0]["occurrences"].as_array().unwrap();
+        assert_eq!(calls.len(), 1, "{report}");
+        assert_eq!(calls[0]["resolved_target"]["qualified_name"].as_str(), expected, "{report}");
+    }
+}
+
+#[test]
+fn review8_dot_refs_require_an_earlier_receiver_check_in_both_directions() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod cursor; pub mod user;"),
+        ("src/cursor.rs", r#"#[derive(Clone, Copy)]
+pub struct Cursor;
+macro_rules! pass { ($arg:expr) => { $arg }; }
+impl Cursor {
+    pub fn is_sorted(&self) -> u8 { 1 }
+    pub fn boxed(self: Box<Self>) -> bool { self.is_sorted() }
+    pub fn expanded(self: Box<Self>) -> bool { pass!(self.is_sorted()) }
+    pub fn direct(&self) -> u8 { self.is_sorted() }
+}
+impl Iterator for Cursor {
+    type Item = u8;
+    fn next(&mut self) -> Option<u8> { None }
+}
+"#),
+        ("src/user.rs", r#"use crate::cursor::Cursor;
+pub fn boxed(value: Box<Cursor>) -> bool { value.is_sorted() }
+pub fn direct(value: &Cursor) -> u8 { value.is_sorted() }
+pub fn qualified(value: Box<Cursor>) -> u8 { Cursor::is_sorted(&value) }
+"#),
+    ]);
+    for direction in [None, Some("--callers")] {
+        let mut args = vec!["src/cursor.rs#Cursor::is_sorted", "src/**", "--no-cache"];
+        args.extend(direction);
+        let report = refs_json(&scratch, &args);
+        assert_eq!(resolved_rows(&report), [
+            resolved("src/cursor.rs", "self.is_sorted", "8:39", "-"),
+            resolved("src/user.rs", "value.is_sorted", "3:45", "-"),
+            resolved("src/user.rs", "Cursor::is_sorted", "4:54", "-"),
+        ], "{report}");
+        assert!(rows(&report, "occurrences").is_empty(), "{report}");
+    }
+    for (name, target) in [
+        ("src/user.rs#boxed", None),
+        ("src/user.rs#direct", Some("src/cursor.rs#Cursor::is_sorted")),
+        ("src/user.rs#qualified", Some("src/cursor.rs#Cursor::is_sorted")),
+    ] {
+        let report = refs_json(&scratch, &[name, "src/**", "--callees", "--no-cache"]);
+        let calls = report["files"][0]["occurrences"].as_array().unwrap();
+        assert_eq!(calls.len(), 1, "{report}");
+        assert_eq!(calls[0]["resolved_target"]["qualified_name"].as_str(), target, "{report}");
+    }
+}
+
+#[test]
+fn review8_outside_refs_keep_replaced_routes_out_of_package_proofs() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod old; pub mod bridge; pub mod user;"),
+        ("src/old.rs", r#"pub fn min(a: u8, b: u8) -> u8 { if a < b { a } else { b } }
+pub trait Display { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result; }
+pub struct Range<T> { pub start: T, pub end: T }
+"#),
+        ("src/bridge.rs", "pub use crate::old::{Display, Range, min};"),
+        ("src/user.rs", r#"use crate::bridge::{Display, Range, min};
+pub fn call() -> u8 { min(1, 2) + crate::bridge::min(1, 2) }
+pub struct Item;
+impl Display for Item {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "item") }
+}
+pub fn read(v: Range<u8>) -> u8 { v.start }
+"#),
+    ]);
+    let expected = [
+        ("src/old.rs#min", vec![resolved("src/user.rs", "min", "2:23", "-"), resolved("src/user.rs", "crate::bridge::min", "2:50", "-")]),
+        ("src/old.rs#Display", vec![resolved("src/user.rs", "Display", "4:6", "-")]),
+        ("src/old.rs#Range::start", vec![resolved("src/user.rs", "v.start", "7:37", "Read")]),
+    ];
+    for (name, rows) in &expected {
+        let report = refs_json(&scratch, &["--no-cache", name, "src/**"]);
+        assert_eq!(&resolved_rows(&report), rows, "{report}");
+    }
+    let outgoing = |expected| {
+        let report = refs_json(&scratch, &["--no-cache", "src/user.rs#call", "--callees", "src/**"]);
+        let calls = report["files"][0]["occurrences"].as_array().unwrap();
+        assert_eq!(calls.iter().map(|row| row["target"]["name"].as_str()).collect::<Vec<_>>(), [Some("min"), Some("min")], "{report}");
+        assert!(calls.iter().all(|row| row["resolved_target"]["qualified_name"].as_str() == expected), "{report}");
+    };
+    outgoing(Some("src/old.rs#min"));
+
+    std::fs::write(scratch.repo.path().join("src/bridge.rs"), "pub use std::{cmp::min, fmt::Display, ops::Range};").unwrap();
+    for (name, _) in &expected {
+        let report = refs_json(&scratch, &["--no-cache", name, "src/**"]);
+        assert!(resolved_rows(&report).is_empty(), "{report}");
+    }
+    outgoing(None);
+}
+
+#[test]
+fn review9_scope_refs_use_the_callers_module_in_both_directions() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod old; pub mod user;"),
+        ("src/old.rs", r#"#[derive(Clone)]
+pub struct Value;
+impl Value {
+    fn clone(&self) -> u8 { 1 }
+    pub fn inner(&self) -> u8 { self.clone() }
+    pub(super) fn open(&self) -> u8 { self.clone() }
+}
+"#),
+        ("src/user.rs", r#"use crate::old::Value;
+pub fn dot(v: &Value) -> Value { v.clone() }
+pub fn path(v: &Value) -> Value { Value::clone(v) }
+pub fn visible(v: &Value) -> u8 { v.open() }
+"#),
+    ]);
+    for direction in [None, Some("--callers")] {
+        let mut args = vec!["src/old.rs#Value::clone", "src/**", "--no-cache"];
+        args.extend(direction);
+        let report = refs_json(&scratch, &args);
+        assert_eq!(resolved_rows(&report), [
+            resolved("src/old.rs", "self.clone", "5:38", "-"),
+            resolved("src/old.rs", "self.clone", "6:44", "-"),
+        ], "{report}");
+        assert!(rows(&report, "occurrences").is_empty(), "{report}");
+    }
+    for (name, target) in [
+        ("src/user.rs#dot", None),
+        ("src/user.rs#path", None),
+        ("src/user.rs#visible", Some("src/old.rs#Value::open")),
+    ] {
+        let report = refs_json(&scratch, &[name, "src/**", "--callees", "--no-cache"]);
+        let calls = report["files"][0]["occurrences"].as_array().unwrap();
+        assert_eq!(calls.len(), 1, "{report}");
+        assert_eq!(calls[0]["resolved_target"]["qualified_name"].as_str(), target, "{report}");
+    }
+}
+
+#[test]
+fn review9_scope_refs_exclude_unavailable_trait_impls_and_keep_macro_usages() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod old; pub mod user;"),
+        ("src/old.rs", r#"#[derive(Clone)]
+pub struct Value;
+pub trait Local {
+    fn clone(&self) -> u8;
+    fn rank(&self) -> u8;
+}
+impl Local for Value {
+    fn clone(&self) -> u8 { 1 }
+    fn rank(&self) -> u8 { 2 }
+}
+"#),
+        ("src/user.rs", r#"use crate::old::Value;
+macro_rules! pass { ($arg:expr) => { $arg }; }
+pub fn hidden(v: &Value) -> Value { pass!(Value::clone(v)) }
+pub fn direct(v: &Value) -> u8 { use crate::old::Local as _; Value::rank(v) }
+pub fn visible(v: &Value) -> u8 { use crate::old::Local as _; pass!(Value::rank(v)) }
+"#),
+    ]);
+    for direction in [None, Some("--callers")] {
+        let mut args = vec!["src/old.rs#Value::clone", "src/**", "--no-cache"];
+        args.extend(direction);
+        let hidden = refs_json(&scratch, &args);
+        assert!(resolved_rows(&hidden).is_empty(), "{hidden}");
+        args[0] = "src/old.rs#Value::rank";
+        let visible = refs_json(&scratch, &args);
+        let mut expected = vec![resolved("src/user.rs", "Value::rank", "4:69", "-")];
+        if direction.is_none() {
+            expected.push(resolved("src/user.rs", "Value::rank", "5:76", "-"));
+        }
+        assert_eq!(resolved_rows(&visible), expected, "{visible}");
+    }
+}
+
+#[test]
+fn review9_applicability_refs_resolve_only_the_written_instantiation() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod old; pub mod user;"),
+        ("src/old.rs", r#"#[derive(Clone)]
+pub struct Value<T>(pub T);
+impl Value<u8> { pub fn clone(&self) -> u8 { self.0 } }
+"#),
+        ("src/user.rs", r#"use crate::old::Value;
+pub fn wrong_dot(v: &Value<u16>) -> Value<u16> { v.clone() }
+pub fn wrong_path(v: &Value<u16>) -> Value<u16> { Value::<u16>::clone(v) }
+pub fn exact_dot(v: &Value<u8>) -> u8 { v.clone() }
+pub fn exact_path(v: &Value<u8>) -> u8 { Value::<u8>::clone(v) }
+"#),
+    ]);
+    for direction in [None, Some("--callers")] {
+        let mut args = vec!["src/old.rs#Value::clone", "src/**", "--no-cache"];
+        args.extend(direction);
+        let report = refs_json(&scratch, &args);
+        assert_eq!(resolved_rows(&report), [
+            resolved("src/user.rs", "v.clone", "4:43", "-"),
+            resolved("src/user.rs", "Value::<u8>::clone", "5:55", "-"),
+        ], "{report}");
+    }
+    for (name, proven) in [("wrong_dot", false), ("wrong_path", false), ("exact_dot", true), ("exact_path", true)] {
+        let selector = format!("src/user.rs#{name}");
+        let report = refs_json(&scratch, &[&selector, "src/**", "--callees", "--no-cache"]);
+        let calls = report["files"][0]["occurrences"].as_array().unwrap();
+        assert_eq!(calls.len(), 1, "{report}");
+        assert!(calls[0]["target"]["id"].is_null(), "{report}");
+        assert_eq!(calls[0]["resolved_target"]["qualified_name"].as_str(), proven.then_some("src/old.rs#Value::clone"), "{report}");
+    }
+}
+
+#[test]
+fn review9_applicability_does_not_use_the_wrong_lexical_self_target() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", r#"#[derive(Clone)]
+pub struct Value<T>(pub T);
+impl Value<u8> {
+    pub fn clone(&self) -> u8 { self.0 }
+    pub fn exact(&self) -> u8 { Self::clone(self) }
+}
+impl<T: Clone> Value<T> {
+    pub fn generic(&self) -> Self { Self::clone(self) }
+}
+"#),
+    ]);
+    for direction in [None, Some("--callers")] {
+        let mut args = vec!["src/lib.rs#Value::clone", "src/**", "--no-cache"];
+        args.extend(direction);
+        let report = refs_json(&scratch, &args);
+        let calls = report["files"][0]["occurrences"].as_array().unwrap();
+        assert_eq!(calls.len(), 1, "{report}");
+        assert_eq!(calls[0]["owner"]["name"], "exact", "{report}");
+        assert!(resolved_rows(&report).is_empty(), "{report}");
+    }
+    let generic = refs_json(&scratch, &["src/lib.rs#Value::generic", "src/**", "--callees", "--no-cache"]);
+    let calls = generic["files"][0]["occurrences"].as_array().unwrap();
+    assert_eq!(calls.len(), 1, "{generic}");
+    assert_eq!(calls[0]["target"]["name"], "clone", "{generic}");
+    assert!(calls[0]["target"]["id"].is_null(), "{generic}");
+    assert!(calls[0]["resolved_target"].is_null(), "{generic}");
+}
+
+#[test]
+fn review9_applicability_callees_use_distinct_impl_targets_with_the_same_name() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod old; pub mod user;"),
+        ("src/old.rs", r#"pub struct Value<T: ?Sized>(pub T);
+pub trait Pick { fn pick(&self) -> bool; }
+impl Pick for Value<str> { fn pick(&self) -> bool { true } }
+impl<T> Value<T> { pub fn pick(&self) -> u8 { 8 } }
+"#),
+        ("src/user.rs", r#"use crate::old::{Pick, Value};
+pub fn alternate(v: &Value<str>) -> bool { v.pick() }
+pub fn selected(v: &Value<u8>) -> u8 { v.pick() }
+"#),
+    ]);
+    let mut ids = Vec::new();
+    for (name, expected_line) in [("alternate", 3), ("selected", 4)] {
+        let selector = format!("src/user.rs#{name}");
+        let report = refs_json(&scratch, &[&selector, "src/**", "--callees", "--no-cache"]);
+        let calls = report["files"][0]["occurrences"].as_array().unwrap();
+        assert_eq!(calls.len(), 1, "{report}");
+        assert_eq!(calls[0]["resolved_target"]["qualified_name"], "src/old.rs#Value::pick", "{report}");
+        assert_eq!(calls[0]["resolved_target"]["span"]["start"]["line"], expected_line, "{report}");
+        ids.push(calls[0]["resolved_target"]["id"].as_str().expect("resolved ID").to_owned());
+    }
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[test]
+fn review9_prelude_refs_preserve_only_the_exact_inherent_receiver() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "#![no_implicit_prelude]\nextern crate core;\npub mod old; pub mod user;"),
+        ("src/old.rs", r#"pub struct Value;
+pub struct Output;
+impl crate::core::convert::From<Value> for Output {
+    fn from(_: Value) -> Self { Self }
+}
+impl Value { pub fn into(&self) -> u8 { 1 } }
+"#),
+        ("src/user.rs", r#"use crate::old::{Output, Value};
+use crate::core::prelude::v1::*;
+pub fn convert(v: Value) -> Output { v.into() }
+pub fn exact(v: &Value) -> u8 { v.into() }
+"#),
+    ]);
+    for direction in [None, Some("--callers")] {
+        let mut args = vec!["src/old.rs#Value::into", "src/**", "--no-cache"];
+        args.extend(direction);
+        let report = refs_json(&scratch, &args);
+        assert_eq!(resolved_rows(&report), [resolved("src/user.rs", "v.into", "4:35", "-")], "{report}");
+    }
+    for (name, target) in [("convert", None), ("exact", Some("src/old.rs#Value::into"))] {
+        let selector = format!("src/user.rs#{name}");
+        let report = refs_json(&scratch, &[&selector, "src/**", "--callees", "--no-cache"]);
+        let calls = report["files"][0]["occurrences"].as_array().unwrap();
+        assert_eq!(calls.len(), 1, "{report}");
+        assert_eq!(calls[0]["target"]["name"], "into", "{report}");
+        assert!(calls[0]["target"]["id"].is_null(), "{report}");
+        assert_eq!(calls[0]["resolved_target"]["qualified_name"].as_str(), target, "{report}");
+    }
+}
+
+#[test]
+fn review9_macro_contextual_paths_are_usages_in_refs() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod old; pub mod caller;"),
+        ("src/old.rs", "pub struct Value;\nimpl Value { pub fn default() -> Self { Self } }\n"),
+        ("src/caller.rs", r#"use crate::old::Value;
+macro_rules! pass { ($e:expr) => { $e }; }
+pub fn plain() -> Value { Value::default() }
+pub fn named() -> Value { pass!(Value::default()) }
+pub fn escaped() -> Value { pass!(Value::r#default()) }
+"#),
+    ]);
+    let selector = "src/old.rs#Value::default";
+    let incoming = refs_json(&scratch, &[selector, "src/**", "--no-cache"]);
+    assert_eq!(resolved_rows(&incoming), [
+        resolved("src/caller.rs", "Value::default", "3:34", "-"),
+        resolved("src/caller.rs", "Value::default", "4:40", "-"),
+        resolved("src/caller.rs", "Value::r#default", "5:42", "-"),
+    ], "{incoming}");
+    let callers = refs_json(&scratch, &[selector, "src/**", "--callers", "--no-cache"]);
+    assert_eq!(resolved_rows(&callers), [resolved("src/caller.rs", "Value::default", "3:34", "-")], "{callers}");
+    let outgoing = refs_json(&scratch, &["src/caller.rs#plain", "src/**", "--callees", "--no-cache"]);
+    let calls = outgoing["files"][0]["occurrences"].as_array().unwrap();
+    assert_eq!(calls.len(), 1, "{outgoing}");
+    assert_eq!(calls[0]["resolved_target"]["qualified_name"], selector, "{outgoing}");
+    let outgoing_macro = refs_json(&scratch, &["src/caller.rs#named", "src/**", "--callees", "--no-cache"]);
+    let calls = outgoing_macro["files"][0]["occurrences"].as_array().unwrap();
+    assert!(calls.iter().all(|call| call["target"]["name"] != "default"), "{outgoing_macro}");
+}
+
+#[test]
+fn review10_defaults_refs_share_instantiation_proof_in_every_direction() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod old; pub mod user;"),
+        ("src/old.rs", r#"pub struct Packet<const N: usize = 16>;
+pub trait Codec {
+    fn decode(&self) -> u16 { 32 }
+    fn build() -> Other { Other }
+}
+pub struct Other;
+impl Codec for Packet<32> {}
+impl Packet {
+    pub fn decode(&self) -> u8 { 16 }
+    pub fn build() -> Self { Self }
+}
+macro_rules! pass { ($e:expr) => { $e }; }
+impl Packet<32> {
+    fn wrong_self(&self) -> u16 { Self::decode(self) }
+    fn wrong_macro(&self) -> u16 { pass!(Self::decode(self)) }
+}
+impl Packet<16> {
+    fn exact_self(&self) -> u8 { Self::decode(self) }
+}
+"#),
+        ("src/user.rs", r#"use crate::old::{Codec, Other, Packet};
+pub fn wrong_dot(p: &Packet<32>) -> u16 { p.decode() }
+pub fn wrong_path(p: &Packet<32>) -> u16 { Packet::<32>::decode(p) }
+pub fn wrong_constructor() -> Other { Packet::<32>::build() }
+pub fn exact_dot(p: &Packet) -> u8 { p.decode() }
+pub fn exact_path(p: &Packet<16>) -> u8 { Packet::<16>::decode(p) }
+"#),
+    ]);
+    let index = json_of(&scratch.stdout(&["--json-full", "symbols", "src/old.rs", "--no-cache"]));
+    let lexical: Vec<_> = index["indexes"][0]["occurrences"].as_array().unwrap().iter()
+        .filter(|site| site["target"]["qualified_name"] == "Self::decode")
+        .map(|site| (site["owner"]["name"].as_str().unwrap(), site["kind"].as_str().unwrap(), site["target"]["id"].is_null()))
+        .collect();
+    assert_eq!(lexical, [("wrong_self", "Call", true), ("wrong_macro", "Usage", true), ("exact_self", "Call", true)]);
+
+    let mut seed = None;
+    for direction in [None, Some("--callers")] {
+        let mut args = vec!["src/old.rs#Packet::decode", "src/**"];
+        args.extend(direction);
+        args.push("--no-cache");
+        let report = refs_json(&scratch, &args);
+        args.pop();
+        if direction.is_none() {
+            assert_eq!(refs_json(&scratch, &args), report, "cold refs");
+            assert_eq!(refs_json(&scratch, &args), report, "warm refs");
+        }
+        let local = report["files"][0]["occurrences"].as_array().unwrap();
+        assert!(local.is_empty(), "{report}");
+        assert_eq!(resolved_rows(&report), [
+            resolved("src/old.rs", "Self::decode", "18:40", "-"),
+            resolved("src/user.rs", "p.decode", "5:40", "-"),
+            resolved("src/user.rs", "Packet::<16>::decode", "6:57", "-"),
+        ], "{report}");
+        seed = Some(report["declaration"]["id"].clone());
+    }
+    for (name, expected) in [
+        ("wrong_dot", false), ("wrong_path", false), ("wrong_constructor", false),
+        ("exact_dot", true), ("exact_path", true),
+    ] {
+        let selector = format!("src/user.rs#{name}");
+        let report = refs_json(&scratch, &[&selector, "src/**", "--callees", "--no-cache"]);
+        let calls = report["files"][0]["occurrences"].as_array().unwrap();
+        assert_eq!(calls.len(), 1, "{report}");
+        assert!(calls[0]["target"]["id"].is_null(), "{report}");
+        assert_eq!(calls[0]["resolved_target"]["id"], if expected { seed.clone().unwrap() } else { Value::Null }, "{report}");
+    }
+}
+
+#[test]
+fn review10_macro_argument_refs_keep_only_proven_sites_and_their_direction() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod old; pub mod caller;"),
+        ("src/old.rs", r#"pub fn default() -> bool { true }
+pub fn same(callback: Option<fn() -> bool>) -> bool { matches!(callback, Some(default) if default()) }
+"#),
+        ("src/caller.rs", r#"use crate::old::default;
+macro_rules! pass { ($e:expr) => { $e }; }
+macro_rules! default { () => { false }; }
+pub fn guarded(callback: Option<fn() -> bool>) -> bool { matches!(callback, Some(default) if default()) }
+pub fn anchored(callback: Option<fn() -> bool>) -> bool { matches!(callback, Some(default) if crate::old::default()) }
+pub fn bare() -> bool { pass!(default()) }
+pub fn outside() -> bool { let default = || false; pass!(default()) }
+pub fn ordinary(callback: Option<fn() -> bool>) -> bool { match callback { Some(default) => default(), None => false } }
+pub fn nested() -> bool { pass!(default!()) }
+pub fn plain() -> bool { default() }
+"#),
+    ]);
+    let complete = json_of(&scratch.stdout(&["--json-full", "symbols", "src/**", "--no-cache"]));
+    let guarded: Vec<_> = complete["indexes"].as_array().unwrap().iter()
+        .filter_map(|file| file["occurrences"].as_array()).flatten()
+        .filter(|site| site["target"]["name"] == "default"
+            && matches!(site["owner"]["name"].as_str(), Some("same" | "guarded")))
+        .map(|site| {
+            assert!(site["target"]["id"].is_null(), "{site}");
+            assert!(site["import_span"].is_null(), "{site}");
+            assert_eq!(site["kind"], "Usage", "{site}");
+            (site["owner"]["name"].as_str().unwrap(), site["confidence"].as_str().unwrap())
+        }).collect();
+    assert_eq!(guarded, [
+        ("guarded", "NameOnly"), ("guarded", "NameOnly"),
+        ("same", "NameOnly"), ("same", "NameOnly"),
+    ]);
+    let selector = "src/old.rs#default";
+    let incoming = refs_json(&scratch, &[selector, "src/**", "--no-cache"]);
+    let files = incoming["files"].as_array().unwrap();
+    assert!(files.iter().all(|file| file["occurrences"].as_array().unwrap().is_empty()), "{incoming}");
+    assert_eq!(resolved_rows(&incoming), [
+        resolved("src/caller.rs", "crate::old::default", "5:107", "-"),
+        resolved("src/caller.rs", "default", "6:31", "-"),
+        resolved("src/caller.rs", "default", "10:26", "-"),
+    ], "{incoming}");
+    let callers = refs_json(&scratch, &[selector, "src/**", "--callers", "--no-cache"]);
+    assert_eq!(resolved_rows(&callers), [
+        resolved("src/caller.rs", "default", "10:26", "-"),
+    ], "{callers}");
+    for name in ["src/old.rs#same", "src/caller.rs#guarded", "src/caller.rs#anchored"] {
+        let outgoing = refs_json(&scratch, &[name, "src/**", "--callees", "--no-cache"]);
+        assert!(outgoing["files"][0]["occurrences"].as_array().unwrap().is_empty(), "{outgoing}");
+    }
+}
+
+#[test]
+fn review10_edition_refs_keeps_legacy_methods_in_both_directions() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2018\"\n"),
+        ("src/lib.rs", "pub mod old; pub mod user;"),
+        ("src/old.rs", r#"pub struct Value;
+pub struct Output;
+impl std::convert::TryFrom<Value> for Output {
+    type Error = ();
+    fn try_from(_: Value) -> Result<Self, ()> { Ok(Self) }
+}
+impl Value { pub fn try_into(&self) -> u8 { 8 } }
+"#),
+        ("src/user.rs", r#"use crate::old::Value;
+pub fn owned(v: Value) -> u8 { v.try_into() }
+pub fn qualified(v: &Value) -> u8 { Value::try_into(v) }
+"#),
+    ]);
+    let selector = "src/old.rs#Value::try_into";
+    let incoming = refs_json(&scratch, &[selector, "src/**", "--no-cache"]);
+    assert_eq!(resolved_rows(&incoming), [
+        resolved("src/user.rs", "v.try_into", "2:34", "-"),
+        resolved("src/user.rs", "Value::try_into", "3:44", "-"),
+    ]);
+    let callers = refs_json(&scratch, &[selector, "src/**", "--callers", "--no-cache"]);
+    assert_eq!(resolved_rows(&callers), resolved_rows(&incoming));
+    let outgoing = refs_json(&scratch, &["src/user.rs#owned", "src/**", "--callees", "--no-cache"]);
+    let calls = outgoing["files"][0]["occurrences"].as_array().unwrap();
+    assert_eq!(calls.len(), 1, "{outgoing}");
+    assert_eq!(calls[0]["resolved_target"]["id"], incoming["declaration"]["id"], "{outgoing}");
+}
+
+#[test]
+fn review10_edition_refs_preserves_legacy_import_and_macro_targets() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"),
+        ("src/lib.rs", "#[path = \"old.rs\"] pub mod api; pub mod user;"),
+        ("src/old.rs", "pub fn pick() -> u8 { 8 }\n"),
+        ("src/user.rs", r#"mod api { pub fn pick() -> u16 { 16 } }
+use api::pick;
+macro_rules! pass { ($e:expr) => { $e }; }
+pub fn imported() -> u8 { pick() }
+pub fn qualified() -> u8 { ::api::pick() }
+pub fn in_macro() -> u8 { pass!(::api::pick()) }
+pub fn relative() -> u16 { api::pick() }
+"#),
+    ]);
+    let selector = "src/old.rs#pick";
+    let args = [selector, "src/**"];
+    let incoming = refs_json(&scratch, &[selector, "src/**", "--no-cache"]);
+    assert_eq!(refs_json(&scratch, &args), incoming, "cold refs");
+    assert_eq!(refs_json(&scratch, &args), incoming, "warm refs");
+    assert_eq!(resolved_rows(&incoming), [
+        resolved("src/user.rs", "pick", "4:27", "-"),
+        resolved("src/user.rs", "::api::pick", "5:35", "-"),
+        resolved("src/user.rs", "::api::pick", "6:40", "-"),
+    ]);
+    let route = &incoming["files"][1]["resolved"][0]["route"][0];
+    assert_eq!(route["kind"], "import");
+    assert_eq!(route["file"], "src/user.rs");
+    assert_eq!(route["span"]["start"]["line"], 2);
+    let callers = refs_json(&scratch, &[selector, "src/**", "--callers", "--no-cache"]);
+    assert_eq!(resolved_rows(&callers), [
+        resolved("src/user.rs", "pick", "4:27", "-"),
+        resolved("src/user.rs", "::api::pick", "5:35", "-"),
+    ]);
+    let outgoing = refs_json(&scratch, &["src/user.rs#imported", "src/**", "--callees", "--no-cache"]);
+    let calls = outgoing["files"][0]["occurrences"].as_array().unwrap();
+    assert_eq!(calls.len(), 1, "{outgoing}");
+    assert_eq!(calls[0]["resolved_target"]["id"], incoming["declaration"]["id"], "{outgoing}");
+}
+
+#[test]
+fn cargo_target_override_controls_refs_directions_and_keeps_lexical_occurrences() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n\n[[bin]]\nname = \"probe\"\npath = \"tools/app.rs\"\nedition = \"2018\"\n"),
+        ("src/lib.rs", "pub fn pick() -> u8 { 8 }"),
+        ("src/bin/probe.rs", "pub fn flat() -> u8 { demo::pick() }\nfn main() { flat(); }"),
+        ("tools/app.rs", "pub fn real() -> u8 { demo::pick() }\nfn main() { real(); }"),
+    ]);
+    let seed = "src/lib.rs#pick";
+    let incoming = refs_json(&scratch, &[seed, "--no-cache"]);
+    let callers = refs_json(&scratch, &[seed, "--callers", "--no-cache"]);
+    for report in [&incoming, &callers] {
+        assert_eq!(resolved_rows(report), [resolved("tools/app.rs", "demo::pick", "1:29", "-")]);
+        assert_eq!(report["files"][1]["resolved"][0]["owner"]["qualified_name"], "tools/app.rs#real");
+    }
+    let outgoing = [("tools/app.rs#real", true), ("src/bin/probe.rs#flat", false)].map(|(owner, mounted)| {
+        let report = refs_json(&scratch, &[owner, "--callees", "--no-cache"]);
+        let calls = report["files"][0]["occurrences"].as_array().unwrap();
+        assert_eq!(calls.len(), 1, "{report}");
+        assert_eq!(calls[0]["target"]["qualified_name"], "demo::pick");
+        assert!(calls[0]["target"]["id"].is_null());
+        if mounted {
+            assert_eq!(calls[0]["resolved_target"]["id"], incoming["declaration"]["id"], "{report}");
+        } else {
+            assert!(calls[0]["resolved_target"].is_null(), "{report}");
+        }
+        calls[0]["target"].clone()
+    });
+    let index = json_of(&scratch.stdout(&["--json-full", "symbols", "src/bin/probe.rs", "--no-cache"]));
+    let [file] = index["indexes"].as_array().unwrap().as_slice() else { panic!("{index}") };
+    let sites: Vec<_> = file["occurrences"].as_array().unwrap().iter()
+        .filter(|site| site["target"]["qualified_name"] == "demo::pick")
+        .collect();
+    assert_eq!(sites.len(), 1, "{index}");
+    assert_eq!(sites[0]["owner"]["name"], "flat");
+    assert_eq!(sites[0]["target"], outgoing[1]);
+    assert_eq!(outgoing[0], outgoing[1]);
+    assert!(file["symbols"].as_array().unwrap().iter().any(|symbol| symbol["identity"]["qualified_name"] == "src/bin/probe.rs#flat"), "{index}");
+}
+
+#[test]
+fn shared_module_refs_keep_the_written_call_without_a_package_target() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod right;\npub mod left;\n"),
+        ("src/left.rs", "#[path = \"shared.rs\"] pub mod child;\npub fn pick() -> u8 { 8 }\n"),
+        ("src/right.rs", "#[path = \"shared.rs\"] pub mod child;\npub fn pick() -> u8 { 9 }\n"),
+        ("src/shared.rs", "pub fn run() -> u8 { super::pick() }\n"),
+    ]);
+    for root in ["pub mod right;\npub mod left;\n", "pub mod left;\npub mod right;\n"] {
+        std::fs::write(scratch.repo.path().join("src/lib.rs"), root).unwrap();
+        let incoming = refs_json(&scratch, &["src/left.rs#pick", "--no-cache"]);
+        let callers = refs_json(&scratch, &["src/left.rs#pick", "--callers", "--no-cache"]);
+        assert!(resolved_rows(&incoming).is_empty(), "{incoming}");
+        assert!(resolved_rows(&callers).is_empty(), "{callers}");
+
+        let outgoing = refs_json(&scratch, &["src/shared.rs#run", "--callees", "--no-cache"]);
+        let [call] = outgoing["files"][0]["occurrences"].as_array().unwrap().as_slice() else { panic!("{outgoing}") };
+        assert_eq!(call["kind"], "Call");
+        assert_eq!(call["target"]["qualified_name"], "super::pick");
+        assert!(call["target"]["id"].is_null());
+        assert!(call["resolved_target"].is_null(), "{outgoing}");
+
+        let symbols = json_of(&scratch.stdout(&["--json-full", "symbols", "--file", "src/shared.rs", "--no-cache"]));
+        let [file] = symbols["indexes"].as_array().unwrap().as_slice() else { panic!("{symbols}") };
+        let sites: Vec<_> = file["occurrences"].as_array().unwrap().iter()
+            .filter(|site| site["target"]["qualified_name"] == "super::pick")
+            .collect();
+        let [site] = sites.as_slice() else { panic!("{symbols}") };
+        assert_eq!(site["target"], call["target"]);
+        assert_eq!(site["span"], call["span"]);
+        assert_eq!(site["owner"]["name"], "run");
+    }
+}
+
+#[test]
+fn inline_path_refs_bind_only_to_the_selected_source_in_both_directions() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "#[path = \"wiring\"] pub mod scope { pub mod inner; }\npub mod entry;"),
+        ("src/wiring/inner.rs", "pub fn pick() -> u8 { 8 }"),
+        ("src/scope/inner.rs", "pub fn pick() -> u8 { 7 }"),
+        ("src/entry.rs", "use crate::scope::inner::pick as chosen;\n\
+            pub fn direct() -> u8 { crate::scope::inner::pick() }\n\
+            pub fn alias() -> u8 { chosen() }"),
+    ]);
+    let selected = "src/wiring/inner.rs#pick";
+    let stale = "src/scope/inner.rs#pick";
+    let expected = [
+        ("src/entry.rs".into(), "crate::scope::inner::pick".into(), "2:46".into(), "-".into()),
+        ("src/entry.rs".into(), "chosen".into(), "3:24".into(), "-".into()),
+    ];
+    for settings in [&["--no-cache"][..], &["--no-cache", "--callers"][..]] {
+        let incoming = |target| refs_json(&scratch, &[&[target], settings].concat());
+        assert_eq!(resolved_rows(&incoming(selected)), expected);
+        assert!(resolved_rows(&incoming(stale)).is_empty());
+    }
+
+    let outgoing = refs_json(&scratch, &["src/entry.rs#direct", "--callees", "--no-cache"]);
+    let [call] = outgoing["files"][0]["occurrences"].as_array().unwrap().as_slice() else { panic!("{outgoing}") };
+    assert_eq!(call["kind"], "Call");
+    assert_eq!(call["target"]["qualified_name"], "crate::scope::inner::pick");
+    assert_eq!(call["resolved_target"]["file"], "src/wiring/inner.rs");
+    assert_eq!(call["resolved_target"]["qualified_name"], selected);
+    let declarations = json_of(&scratch.stdout(&["--json-full", "symbols", "--file", "src/wiring/inner.rs", "--no-cache"]));
+    let [declaration] = declarations["indexes"][0]["symbols"].as_array().unwrap().as_slice() else { panic!("{declarations}") };
+    assert_eq!(call["resolved_target"]["id"], declaration["id"]);
+    assert!(!call["resolved_target"]["id"].is_null());
+
+    let index = json_of(&scratch.stdout(&["--json-full", "symbols", "--file", "src/entry.rs", "--no-cache"]));
+    let sites: Vec<_> = index["indexes"][0]["occurrences"].as_array().unwrap().iter()
+        .filter(|site| site["target"]["qualified_name"] == "crate::scope::inner::pick")
+        .collect();
+    let [site] = sites.as_slice() else { panic!("{index}") };
+    assert_eq!(site["target"], call["target"]);
+    assert_eq!(site["span"], call["span"]);
+    assert_eq!(site["owner"]["name"], "direct");
+    assert!(site["target"]["id"].is_null());
+}

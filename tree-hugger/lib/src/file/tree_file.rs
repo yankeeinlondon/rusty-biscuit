@@ -400,13 +400,14 @@ impl TreeFile {
 
         while let Some(query_match) = matches.get() {
             for capture in query_match.captures {
+                let node = capture.node;
                 let (is_reference, is_member) = match capture_names.get(capture.index as usize) {
                     Some(&"reference") => (true, false),
                     Some(&"reference.member") => (false, true),
                     Some(&"reference.pattern") => (false, false),
+                    Some(&"reference.contextual") if crate::analysis::rust_macro::contextual_reference(node, &self.source) => (true, false),
                     _ => continue,
                 };
-                let node = capture.node;
                 let range = (node.start_byte(), node.end_byte());
                 match by_range.get(&range) {
                     Some(&idx) => {
@@ -448,6 +449,9 @@ impl TreeFile {
         // Check for various qualified access patterns by language
         match self.language {
             ProgrammingLanguage::Rust => {
+                if let Some(qualifier) = crate::analysis::rust_macro::written_qualifier(node, &self.source) {
+                    return (true, Some(qualifier.to_string()));
+                }
                 // Check for scoped_identifier (module::symbol)
                 if parent.kind() == "scoped_identifier"
                     && let Some(path_node) = parent.child_by_field_name("path")

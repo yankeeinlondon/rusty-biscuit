@@ -108,7 +108,7 @@ pub enum PackageBoundary {
 #[non_exhaustive]
 pub enum ManifestFacts {
     /// `Cargo.toml`.
-    Cargo(CargoManifest),
+    Cargo(Box<CargoManifest>),
     /// `package.json`.
     Node(NodeManifest),
     /// A manifest whose presence alone makes a package (`go.mod`,
@@ -169,7 +169,7 @@ pub fn classify_manifest(path: &Path, bytes: &[u8]) -> Result<PackageBoundary, M
             Ok(if cargo.package.is_some() {
                 PackageBoundary::Package {
                     manifest,
-                    facts: ManifestFacts::Cargo(cargo),
+                    facts: ManifestFacts::Cargo(Box::new(cargo)),
                 }
             } else {
                 PackageBoundary::WorkspaceOnly { manifest }
@@ -203,6 +203,8 @@ pub struct CargoManifest {
     pub package: Option<CargoPackage>,
     /// Whether `[workspace]` is present.
     pub workspace: bool,
+    /// `workspace.package.edition`, when the workspace supplies it.
+    pub workspace_edition: Option<RustEdition>,
     /// `[lib]`, when written.
     pub lib: Option<CargoTarget>,
     /// `[[bin]]`; `None` means convention-based discovery only.
@@ -220,26 +222,63 @@ pub struct CargoManifest {
 pub struct CargoPackage {
     /// `package.name`.
     pub name: Option<String>,
+    /// The explicit, defaulted, or inherited package edition.
+    pub edition: CargoEdition,
+    /// An explicitly selected workspace directory, relative to this package
+    /// or absolute.
+    pub workspace: Option<String>,
+    /// The selection made by `package.build`.
+    pub build: CargoBuildScript,
     /// `autolib`; omitted means `true`.
     pub autolib: bool,
-    /// `autobins`; omitted means `true`.
-    pub autobins: bool,
-    /// `autotests`; omitted means `true`.
-    pub autotests: bool,
-    /// `autoexamples`; omitted means `true`.
-    pub autoexamples: bool,
-    /// `autobenches`; omitted means `true`.
-    pub autobenches: bool,
+    /// `autobins`, when written.
+    pub autobins: Option<bool>,
+    /// `autotests`, when written.
+    pub autotests: Option<bool>,
+    /// `autoexamples`, when written.
+    pub autoexamples: Option<bool>,
+    /// `autobenches`, when written.
+    pub autobenches: Option<bool>,
 }
 
-/// One declared target. A missing `path` means Cargo's conventional path
-/// for its name.
+/// The editions the package resolver recognizes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RustEdition {
+    Rust2015,
+    Rust2018,
+    Rust2021,
+    Rust2024,
+}
+
+/// A package edition or an instruction to read it from the workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CargoEdition {
+    Known(RustEdition),
+    Workspace,
+}
+
+/// How the manifest selects a build script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CargoBuildScript {
+    /// Omitted or `true`, selecting `build.rs` if captured.
+    Conventional,
+    /// `false`, disabling build-script discovery.
+    Disabled,
+    /// An explicit path inside the package.
+    Path(String),
+    /// An unstable list of build scripts.
+    Unsupported(Limitation),
+}
+
+/// One declared target. An omitted `path` asks Cargo to infer it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CargoTarget {
     /// `name`; required for every target kind except `[lib]`.
     pub name: Option<String>,
     /// `path`, package-relative and inside the package.
     pub path: Option<String>,
+    /// A target-level override of the package's edition.
+    pub edition: Option<RustEdition>,
 }
 
 /// Loads a `Cargo.toml` strictly.
@@ -266,24 +305,36 @@ pub fn load_cargo_manifest(path: &Path, bytes: &[u8]) -> Result<CargoManifest, M
         None => None,
         Some(table) => Some(CargoPackage {
             name: cx.nonempty_string(table, "/package", "name")?,
-            autolib: cx.flag(table, "/package", "autolib")?,
+            edition: cx.package_edition(table)?,
+            workspace: cx.nonempty_string(table, "/package", "workspace")?,
+            build: cx.build_script(table)?,
+            autolib: cx.flag(table, "/package", "autolib")?.unwrap_or(true),
             autobins: cx.flag(table, "/package", "autobins")?,
             autotests: cx.flag(table, "/package", "autotests")?,
             autoexamples: cx.flag(table, "/package", "autoexamples")?,
             autobenches: cx.flag(table, "/package", "autobenches")?,
         }),
     };
-    let workspace = cx.table(root, "", "workspace")?.is_some();
-    if package.is_none() && !workspace {
+    let workspace = cx.table(root, "", "workspace")?;
+    if package.is_none() && workspace.is_none() {
         return Err(cx.error("", "has neither a [package] nor a [workspace] table"));
     }
+    let workspace_edition = if let Some(workspace) = workspace {
+        cx.table(workspace, "/workspace", "package")?
+            .and_then(|package| package.get("edition"))
+            .map(|edition| cx.edition(edition, "/workspace/package/edition"))
+            .transpose()?
+    } else {
+        None
+    };
     let lib = match cx.table(root, "", "lib")? {
         None => None,
         Some(table) => Some(cx.target(table, "/lib", false)?),
     };
     Ok(CargoManifest {
         package,
-        workspace,
+        workspace: workspace.is_some(),
+        workspace_edition,
         lib,
         bins: cx.targets(root, "bin")?,
         tests: cx.targets(root, "test")?,
@@ -320,12 +371,66 @@ impl TomlCx<'_> {
         }
     }
 
-    fn flag(&self, parent: &Table, at: &str, key: &str) -> Result<bool, ManifestError> {
+    fn flag(&self, parent: &Table, at: &str, key: &str) -> Result<Option<bool>, ManifestError> {
         match parent.get(key) {
-            None => Ok(true),
-            Some(TomlValue::Boolean(value)) => Ok(*value),
+            None => Ok(None),
+            Some(TomlValue::Boolean(value)) => Ok(Some(*value)),
             Some(_) => Err(self.error(&child(at, key), "must be a boolean")),
         }
+    }
+
+    fn edition(&self, value: &TomlValue, pointer: &str) -> Result<RustEdition, ManifestError> {
+        match value.as_str() {
+            Some("2015") => Ok(RustEdition::Rust2015),
+            Some("2018") => Ok(RustEdition::Rust2018),
+            Some("2021") => Ok(RustEdition::Rust2021),
+            Some("2024") => Ok(RustEdition::Rust2024),
+            _ => Err(self.error(pointer, "must be one of the edition strings \"2015\", \"2018\", \"2021\", or \"2024\"")),
+        }
+    }
+
+    fn package_edition(&self, package: &Table) -> Result<CargoEdition, ManifestError> {
+        let pointer = "/package/edition";
+        match package.get("edition") {
+            None => Ok(CargoEdition::Known(RustEdition::Rust2015)),
+            Some(TomlValue::Table(inherited)) => match inherited.get("workspace") {
+                Some(TomlValue::Boolean(true)) => Ok(CargoEdition::Workspace),
+                _ => Err(self.error("/package/edition/workspace", "must be true to inherit the workspace edition")),
+            },
+            Some(value) => self.edition(value, pointer).map(CargoEdition::Known),
+        }
+    }
+
+    fn build_script(&self, package: &Table) -> Result<CargoBuildScript, ManifestError> {
+        let pointer = "/package/build";
+        match package.get("build") {
+            None | Some(TomlValue::Boolean(true)) => Ok(CargoBuildScript::Conventional),
+            Some(TomlValue::Boolean(false)) => Ok(CargoBuildScript::Disabled),
+            Some(TomlValue::String(path)) => self.relative_path(path, pointer).map(CargoBuildScript::Path),
+            Some(TomlValue::Array(scripts)) => {
+                for (index, script) in scripts.iter().enumerate() {
+                    let at = format!("{pointer}/{index}");
+                    let Some(path) = script.as_str() else {
+                        return Err(self.error(&at, "must be a nonempty string"));
+                    };
+                    self.relative_path(path, &at)?;
+                }
+                let location = biscuit_file::locate_toml(self.text, pointer)
+                    .and_then(|offset| biscuit_file::source_position(self.text, offset))
+                    .map(|(line, column)| SourceLocation { line, column });
+                Ok(CargoBuildScript::Unsupported(Limitation {
+                    pointer: pointer.to_owned(),
+                    location,
+                    reason: "multiple build scripts require an unstable Cargo feature".to_owned(),
+                }))
+            }
+            Some(_) => Err(self.error(pointer, "must be a boolean or a nonempty path string")),
+        }
+    }
+
+    fn relative_path(&self, path: &str, pointer: &str) -> Result<String, ManifestError> {
+        package_relative(path).map_err(|reason| self.error(pointer, reason))?;
+        Ok(path.to_owned())
     }
 
     fn target(&self, table: &Table, at: &str, needs_name: bool) -> Result<CargoTarget, ManifestError> {
@@ -335,16 +440,11 @@ impl TomlCx<'_> {
         }
         let path = match table.get("path") {
             None => None,
-            Some(TomlValue::String(text)) => {
-                let pointer = child(at, "path");
-                if let Err(reason) = package_relative(text) {
-                    return Err(self.error(&pointer, reason));
-                }
-                Some(text.clone())
-            }
+            Some(TomlValue::String(text)) => Some(self.relative_path(text, &child(at, "path"))?),
             Some(_) => return Err(self.error(&child(at, "path"), "must be a nonempty string")),
         };
-        Ok(CargoTarget { name, path })
+        let edition = table.get("edition").map(|value| self.edition(value, &child(at, "edition"))).transpose()?;
+        Ok(CargoTarget { name, path, edition })
     }
 
     fn targets(&self, root: &Table, key: &str) -> Result<Option<Vec<CargoTarget>>, ManifestError> {

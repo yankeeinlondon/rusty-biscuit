@@ -166,7 +166,7 @@ impl Table {
         if !self.records.contains(&(path.to_path_buf(), qualified.to_string())) {
             return Err(ResolutionLimit::UnsupportedForm);
         }
-        Ok(Target { path: path.to_path_buf(), qualified_name: qualified.to_string() })
+        Ok(Target::named(path.to_path_buf(), qualified.to_string()))
     }
 
     pub fn type_target(&self, index: usize) -> Res<Target> {

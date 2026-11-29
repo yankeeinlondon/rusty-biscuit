@@ -26,7 +26,7 @@ use crate::file::source_file::{SourceFile, file_identity};
 use crate::package::checkout::{ChangeRequestError, ChangedBase, ResolvedChangedBase};
 use crate::package::references::{
     CapturedSource, ConfigLimit, InaccessibleSource, LimitedFile, PackageInventory, PackageReferenceRequest, PackageScope, ReferenceSeed,
-    SeedDependents, package_references,
+    SeedDependents, package_references_with_base_ids,
 };
 use crate::scanner::SourceSelection;
 use crate::error::TreeHuggerError;
@@ -224,14 +224,20 @@ pub fn blast_radius(request: BlastRadiusRequest<'_>) -> Result<BlastRadiusReport
                 BlastEntry::FileLevel(_) => unreachable!("only symbol entries are searched"),
             })
             .collect();
-        let found = package_references(PackageReferenceRequest {
+        let base_ids: Vec<_> = searchable.iter().map(|&position| match &entries[position] {
+            BlastEntry::Symbol(symbol) if symbol.change.kind == ChangeKind::Removed => {
+                symbol.change.base.as_ref().map(|base| base.id.clone())
+            }
+            _ => None,
+        }).collect();
+        let found = package_references_with_base_ids(PackageReferenceRequest {
             inventory: &inventory,
             seeds: &seeds,
             cache: request.cache,
             include_name_only,
             depth,
             base: base_inventory.as_ref(),
-        })
+        }, &base_ids)
         .map_err(ChangeRequestError::Selection)?;
         for (&position, dependents) in searchable.iter().zip(found.seeds) {
             if let BlastEntry::Symbol(symbol) = &mut entries[position] {

@@ -305,6 +305,7 @@ struct Walk<'tree> {
     /// The field-use tokens that are no value reference as well
     /// ([`FieldSite::value`]), by id: never plain occurrences.
     field_only: HashSet<usize>,
+    rust_macro_scopes: super::rust_macro::ArgumentScopes,
 }
 
 /// What [`Walk::run`] knows of the nodes on its path.
@@ -396,14 +397,16 @@ impl<'tree> Walk<'tree> {
         }
         self.dynamics.extend(rules.dynamic(node, source));
         match rules {
-            LanguageRules::Rust => self.visit_rust(node),
+            LanguageRules::Rust => self.visit_rust(node, source),
             LanguageRules::Ecma { .. } => self.visit_ecma(node, rules.language(), source),
         }
     }
 
-    fn visit_rust(&mut self, node: Node<'tree>) {
+    fn visit_rust(&mut self, node: Node<'tree>, source: &str) {
         match node.kind() {
             "macro_invocation" => self.reasons.push((node, LimitReason::UnexpandedMacro)),
+            "token_tree" => self.rust_macro_scopes.record(node, source),
+            "use_as_clause" => self.rust_macro_scopes.record_alias(node, source),
             "call_expression" => {
                 let function = node
                     .child_by_field_name("function")
@@ -771,6 +774,9 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
         scopes: &ScopeTree<'tree>,
         rules: LanguageRules,
     ) -> Resolution {
+        if rules == LanguageRules::Rust && self.walk.rust_macro_scopes.possibly_shadowed(node, self.syntax.source) {
+            return self.uncertain(&self.item_records(name), false);
+        }
         if is_member {
             // `x.f()`: dispatch can select another implementation.
             let members = self.records_named(name, |idx| {
@@ -791,6 +797,12 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
                 .and_then(|parent| parent.child_by_field_name("path"))
         {
             return self.resolve_rust_path(path, name, scopes);
+        }
+        if rules == LanguageRules::Rust && super::rust_macro::is_qualified(node) {
+            // A written selector reaches package lookup even when a local
+            // with the same name is in scope.
+            let candidates = self.records_named(name, |idx| self.syntax.definitions[idx].scope != SymbolScope::Local);
+            return self.uncertain(&candidates, false);
         }
         if self.pattern_reads.unknown.contains(&(node.start_byte(), node.end_byte())) {
             // A bare pattern name that may bind or read a constant.
@@ -880,14 +892,16 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
     /// `Self::f`/`Type::f`: `Scoped` only when the path is `Self` in an
     /// inherent or trait `impl` of one in-file type, or a name that lookup
     /// establishes as one in-file type, and exactly one inherent `impl` of
-    /// that type (or the enum itself, for a variant) declares `f`. Calling a
+    /// that type (or the enum itself, for a variant) declares `f`. An
+    /// impl with arguments, omitted defaults, or bounds needs package
+    /// applicability evidence. `Self` supplies it inside that very impl. Calling a
     /// value member or candidate (`Self::C()` with `const C: fn()`) is
     /// indirect either way.
     fn resolve_rust_path(&self, path: Node<'tree>, name: &str, scopes: &ScopeTree<'tree>) -> Resolution {
+        let self_impl = (path.kind() == "identifier" && self.text(path) == "Self")
+            .then(|| ancestors(path).find(|ancestor| ancestor.kind() == "impl_item")).flatten();
         let owner = match path.kind() {
-            "identifier" if self.text(path) == "Self" => ancestors(path)
-                .find(|ancestor| ancestor.kind() == "impl_item")
-                .and_then(|impl_item| self.rust_impl_type(impl_item, scopes)),
+            "identifier" if self.text(path) == "Self" => self_impl.and_then(|impl_item| self.rust_impl_type(impl_item, scopes)),
             "identifier" | "type_identifier" => self.rust_type_record(path, scopes),
             _ => None,
         };
@@ -899,7 +913,24 @@ impl<'a, 'tree> Resolver<'a, 'tree> {
                 })
             })
             .unwrap_or_default();
-        if let [idx] = members[..] {
+        if let [idx] = members[..]
+            && self.syntax.definitions[idx].container_impl.is_none_or(|impl_item| {
+                if self_impl == Some(impl_item) {
+                    return true;
+                }
+                let mut cursor = impl_item.walk();
+                !impl_item.named_children(&mut cursor).any(|node| node.kind() == "where_clause")
+                    && impl_item.child_by_field_name("type").is_some_and(|ty| ty.kind() != "generic_type")
+                    && owner.is_some_and(|owner| {
+                        let Some(params) = self.syntax.definitions[owner].declaration.child_by_field_name("type_parameters")
+                        else { return true };
+                        let mut cursor = params.walk();
+                        !params.named_children(&mut cursor).any(|param| {
+                            crate::file::extract::rust_impl::generic_parameter_default(param).is_some()
+                        })
+                    })
+            })
+        {
             return Resolution {
                 confidence: Confidence::Scoped,
                 id: Some(self.records[idx].id.clone()),
@@ -1465,6 +1496,11 @@ fn is_rooted(path: Node<'_>, name: Node<'_>) -> bool {
 /// (`B` in `A::B::f`, written right-nested), so an outer namespace is never
 /// lost.
 fn written_path(node: Node<'_>, source: &str, language: ProgrammingLanguage) -> Option<String> {
+    if language == ProgrammingLanguage::Rust
+        && let Some(path) = super::rust_macro::written_path(node, source)
+    {
+        return Some(path.to_string());
+    }
     if let Some(start) = php_namespace_segment_start(node) {
         return source.get(start..node.end_byte()).map(str::to_string);
     }

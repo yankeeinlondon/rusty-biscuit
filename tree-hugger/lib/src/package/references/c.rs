@@ -145,7 +145,7 @@ impl NativeFile {
     }
 
     pub fn target(&self, decl: &Decl) -> Target {
-        Target { path: self.path.clone(), qualified_name: decl.qualified.clone() }
+        Target::named(self.path.clone(), decl.qualified.clone())
     }
 
     /// A definition other files can link to, or a visible one that wins

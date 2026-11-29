@@ -266,6 +266,14 @@ pub struct PackageReferenceReport {
 /// [`PackageReferenceReport::inaccessible`], and unusable configuration is
 /// [`PackageReferenceReport::config_limits`].
 pub fn package_references(request: PackageReferenceRequest<'_>) -> Result<PackageReferenceReport, TreeHuggerError> {
+    package_references_with_base_ids(request, &[])
+}
+
+/// Blast radius has the exact base record for each removal. Carry those
+/// identities alongside the public request's current-side seed IDs.
+pub(crate) fn package_references_with_base_ids(
+    request: PackageReferenceRequest<'_>, base_ids: &[Option<SymbolId>],
+) -> Result<PackageReferenceReport, TreeHuggerError> {
     let inventory = request.inventory;
     let mut report = PackageReferenceReport {
         seeds: vec![SeedDependents::default(); request.seeds.len()],
@@ -291,9 +299,10 @@ pub fn package_references(request: PackageReferenceRequest<'_>) -> Result<Packag
     let level_seeds: Vec<LevelSeed> = request
         .seeds
         .iter()
-        .map(|seed| {
+        .enumerate()
+        .map(|(at, seed)| {
             let side = if seed.id.is_none() { base.as_ref().unwrap_or(&current) } else { &current };
-            LevelSeed { seed: seed.clone(), aliases: exposed_names(side, seed) }
+            level_seed(side, seed, base_ids.get(at).and_then(Option::as_ref))
         })
         .collect();
     let first = search::search_level(&mut current, base.as_ref(), &level_seeds);
@@ -387,13 +396,16 @@ pub fn package_targets(inventory: &PackageInventory, path: &std::path::Path, cac
     found
 }
 
-/// The other names `seed` is reachable by on its side.
-fn exposed_names(side: &Side<'_>, seed: &ReferenceSeed) -> Vec<String> {
-    let Some(resolver) = side.resolvers.get(&ResolverFamily::of(seed.language)) else {
-        return Vec::new();
-    };
-    let target = resolver::Target { path: seed.file.clone(), qualified_name: seed.qualified_name.clone() };
-    resolver.exposed_names(&target).into_iter().filter(|name| *name != seed.name).collect()
+fn level_seed(side: &Side<'_>, seed: &ReferenceSeed, base_id: Option<&SymbolId>) -> LevelSeed {
+    let family = ResolverFamily::of(seed.language);
+    let mut target = resolver::Target::named(seed.file.clone(), seed.qualified_name.clone());
+    if family == ResolverFamily::Rust {
+        target.id = seed.id.as_ref().or(base_id).map(|id| id.0.clone()).or_else(|| side.record(&target).map(|record| record.id.0.clone()));
+    }
+    let aliases = side.resolvers.get(&family).map_or_else(Vec::new, |resolver| {
+        resolver.exposed_names(&target).into_iter().filter(|name| *name != seed.name).collect()
+    });
+    LevelSeed { seed: seed.clone(), aliases, target }
 }
 
 fn absorb(report: &mut PackageReferenceReport, limited: Vec<LimitedFile>, inaccessible: Vec<InaccessibleSource>) {
@@ -455,7 +467,7 @@ fn deepen(current: &mut Side<'_>, report: &mut PackageReferenceReport, seeds: &[
         let mut owners: Vec<(usize, Tier)> = Vec::new();
         for (walk_at, walk) in walks.iter().enumerate() {
             for (seed, tier) in &walk.frontier {
-                level.push(LevelSeed { seed: seed.clone(), aliases: exposed_names(current, seed) });
+                level.push(level_seed(current, seed, None));
                 owners.push((walk_at, *tier));
             }
         }

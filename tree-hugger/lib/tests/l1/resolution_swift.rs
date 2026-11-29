@@ -521,3 +521,73 @@ fn swift_value_parameter_does_not_shadow_its_written_type() {
         "Resolved Sources/App/Use.swift#read — Call Point.norm@3:40",
     ]);
 }
+
+#[test]
+fn review7_scope_swift_sequence_conditions_failures_and_later_declarators() {
+    use tree_hugger::package::references::Tier::{NameOnly, Resolved};
+    let repo = package(&[
+        ("Sources/Geo/ScopePoint.swift", r#"struct ScopePoint {
+    var x: Int
+    func items() -> [ScopeItem] { [] }
+    func next() -> ScopeItem? { nil }
+    func area() -> Int { 1 }
+}
+struct ScopeItem {
+    var x: Int
+    func next() -> ScopeItem? { nil }
+    func area() -> Int { 2 }
+}
+"#),
+        ("Sources/Geo/ScopeUser.swift", r#"func loop(p: ScopePoint) -> Int {
+    for p in p.items() where p.x > 0 { return p.x }
+    return p.x
+}
+func branch(p: ScopePoint) -> Int {
+    if let p = p.next(), let q = p.next() { return p.x + q.x }
+    else if let q = p.next() { return p.x + q.x }
+    else { return p.x }
+}
+func guarded(p: ScopePoint) -> Int {
+    guard let p = p.next(), let q = p.next() else { return p.x }
+    return p.x + q.x
+}
+func conditionalLoop(p: ScopePoint) -> Int {
+    while let p = p.next(), p.x > 0 { return p.x }
+    return p.x
+}
+func bindings(p: ScopePoint) -> Int {
+    let a = p.area(), p: ScopeItem = ScopeItem(x: 1), b = p.area()
+    return p.area()
+}
+func cases(p: ScopePoint, e: Envelope) -> Int {
+    if case let .contains(p) = e { return p.x }
+    switch e {
+    case let .contains(p) where p.x > 0: return p.x
+    default: return p.x
+    }
+}
+enum Envelope { case contains(ScopeItem) }
+"#),
+    ]);
+    let model = "Sources/Geo/ScopePoint.swift";
+    for (before, after) in [
+        ("func items()", "/// Items.\n    func items()"),
+        ("func next()", "/// Next.\n    func next()"),
+        ("func area() -> Int { 1 }", "func area() -> Int { 3 }"),
+        ("func area() -> Int { 2 }", "func area() -> Int { 4 }"),
+        ("var x: Int", "/// Coordinate.\n    var x: Int"),
+    ] {
+        repo.edit(model, before, after);
+    }
+    let report = run(repo.path());
+    let user = "Sources/Geo/ScopeUser.swift";
+    let lines = |name, tier| scope_sites(&report, name, user).into_iter()
+        .filter(|site| site.3 == tier).map(|site| site.0).collect::<Vec<_>>();
+    assert_eq!(lines("ScopePoint.items", Resolved), [2]);
+    assert_eq!(lines("ScopePoint.next", Resolved), [6, 7, 11, 15]);
+    assert_eq!(lines("ScopePoint.next", NameOnly), [6, 11]);
+    assert_eq!(lines("ScopePoint.x", Resolved), [3, 7, 8, 11, 16, 26]);
+    assert_eq!(lines("ScopePoint.x", NameOnly), [2, 2, 6, 6, 7, 12, 12, 15, 15, 23, 25, 25]);
+    assert_eq!(lines("ScopePoint.area", Resolved), [19]);
+    assert_eq!(lines("ScopeItem.area", Resolved), [19, 20], "{:?}", dependents(&report, "ScopeItem.area"));
+}

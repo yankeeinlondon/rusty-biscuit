@@ -266,7 +266,7 @@ impl GoResolver {
     fn target(&self, file: usize, name_start: u32) -> Res<Target> {
         let entry = &self.files[file];
         let qualified = entry.records.get(&name_start).ok_or(Limit::UnsupportedForm)?;
-        Ok(Target { path: entry.path.clone(), qualified_name: qualified.clone() })
+        Ok(Target::named(entry.path.clone(), qualified.clone()))
     }
 
     fn classify(&self, path: &str) -> ImportTarget {

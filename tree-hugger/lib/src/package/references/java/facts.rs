@@ -410,7 +410,9 @@ fn instanceof_ranges(mut condition: Node<'_>, source: &str) -> Vec<(usize, usize
             "if_statement" | "ternary_expression" if parent.child_by_field_name("condition") == Some(condition) => {
                 let (matched, other) = if matched_when { ("consequence", "alternative") } else { ("alternative", "consequence") };
                 add(parent.child_by_field_name(matched));
-                if parent.kind() == "if_statement" && parent.child_by_field_name(other).is_some_and(abrupt) {
+                if parent.kind() == "if_statement"
+                    && parent.child_by_field_name(other).is_some_and(|branch| !can_complete_normally(branch, source))
+                {
                     after = Some(parent);
                 }
                 break;
@@ -419,7 +421,7 @@ fn instanceof_ranges(mut condition: Node<'_>, source: &str) -> Vec<(usize, usize
                 if matched_when && parent.kind() != "do_statement" {
                     add(parent.child_by_field_name("body"));
                     add(parent.child_by_field_name("update"));
-                } else if !matched_when && !parent.child_by_field_name("body").is_some_and(may_break) {
+                } else if !matched_when && !breaks_out_of(parent) {
                     after = Some(parent);
                 }
                 break;
@@ -436,23 +438,53 @@ fn instanceof_ranges(mut condition: Node<'_>, source: &str) -> Vec<(usize, usize
     ranges
 }
 
-fn abrupt(statement: Node<'_>) -> bool {
+/// Whether normal completion has a syntactic witness. An unmodeled exit
+/// leaves later uses opaque rather than letting an outer field supply proof.
+fn can_complete_normally(statement: Node<'_>, source: &str) -> bool {
     match statement.kind() {
-        "return_statement" | "throw_statement" | "break_statement" | "continue_statement" | "yield_statement" => true,
+        "expression_statement" | "local_variable_declaration" | "empty_statement" | "assert_statement" => true,
+        kind if TYPE_KINDS.contains(&kind) => true,
         "block" => named_children(statement).into_iter().rev()
-            .find(|child| !child.kind().ends_with("comment")).is_some_and(abrupt),
+            .find(|child| !child.kind().ends_with("comment")).is_none_or(|last| can_complete_normally(last, source)),
         "if_statement" => ["consequence", "alternative"].into_iter()
-            .all(|branch| statement.child_by_field_name(branch).is_some_and(abrupt)),
+            .any(|branch| statement.child_by_field_name(branch).is_none_or(|branch| can_complete_normally(branch, source))),
+        "synchronized_statement" => statement.child_by_field_name("body").is_some_and(|body| can_complete_normally(body, source)),
+        "try_statement" | "try_with_resources_statement" => {
+            let clauses = named_children(statement);
+            clauses.iter().filter(|clause| clause.kind() == "finally_clause")
+                .all(|clause| clause.named_child(0).is_some_and(|body| can_complete_normally(body, source)))
+                && (statement.child_by_field_name("body").is_some_and(|body| can_complete_normally(body, source))
+                    || clauses.iter().filter(|clause| clause.kind() == "catch_clause")
+                        .any(|clause| clause.child_by_field_name("body").is_some_and(|body| can_complete_normally(body, source))))
+        }
+        "enhanced_for_statement" => true,
+        "while_statement" | "for_statement" | "do_statement" => {
+            breaks_out_of(statement) || (condition_can_be_false(statement.child_by_field_name("condition"), source)
+                && (statement.kind() != "do_statement"
+                    || statement.child_by_field_name("body").is_some_and(|body| can_complete_normally(body, source))))
+        }
         _ => false,
     }
 }
 
-fn may_break(statement: Node<'_>) -> bool {
-    let mut pending = vec![statement];
+fn condition_can_be_false(condition: Option<Node<'_>>, source: &str) -> bool {
+    let Some(condition) = condition else { return false };
+    match condition.kind() {
+        "parenthesized_expression" => condition_can_be_false(condition.named_child(0), source),
+        "false" | "instanceof_expression" | "method_invocation" => true,
+        "unary_expression" => condition.child_by_field_name("operator").is_some_and(|op| text(op, source) == "!")
+            && condition.child_by_field_name("operand").is_some_and(|operand| matches!(operand.kind(), "true" | "method_invocation")),
+        _ => false,
+    }
+}
+
+fn breaks_out_of(statement: Node<'_>) -> bool {
+    let mut pending: Vec<_> = statement.child_by_field_name("body").into_iter().collect();
     while let Some(node) = pending.pop() {
         match node.kind() {
-            "break_statement" => return true,
-            "lambda_expression" | "class_body" => {}
+            "break_statement" if !named_children(node).iter().any(|child| child.kind() == "identifier") => return true,
+            "lambda_expression" | "class_body" | "for_statement" | "enhanced_for_statement"
+            | "while_statement" | "do_statement" | "switch_expression" => {}
             _ => pending.extend(named_children(node)),
         }
     }

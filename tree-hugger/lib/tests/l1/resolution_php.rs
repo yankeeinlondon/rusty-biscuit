@@ -255,3 +255,42 @@ fn php_recovered_namespace_source_proves_no_dangling_use() {
         &["NameOnly src/App/Run.php#App\\App\\run — Call double@8:12 (incomplete_sources)".to_string()],
     );
 }
+
+#[test]
+fn review7_scope_php_foreach_reads_and_catch_assignments() {
+    use tree_hugger::package::references::Tier::{NameOnly, Resolved};
+    let repo = package(&[
+        ("src/Old.php", "<?php\nnamespace App;\nfinal class Old { public int $x = 0; public function area() { return 1; } }\n"),
+        ("src/Replacement.php", "<?php\nnamespace App;\nfinal class Replacement extends \\RuntimeException { public function area() { return 2; } }\n"),
+        ("src/Scope.php", r#"<?php
+namespace App;
+function sequence(Old $p) {
+    foreach ($p as $item) { if ($item) break; }
+    foreach ($p as $key => $value) { if ($value) break; }
+    return $p->area();
+}
+function rewritten(Old $p) {
+    foreach ([new Replacement()] as $p) { return $p->area(); }
+    return 0;
+}
+function caught(Old $p) {
+    try { throw new Replacement(); }
+    catch (Replacement $p) { return $p->area(); }
+}
+function destructured(Old $p) {
+    foreach ([[new Replacement()]] as [$p]) { return $p->area(); }
+    return 0;
+}
+function unnamed(Old $p) {
+    try { throw new Replacement(); }
+    catch (Replacement) { return $p->area(); }
+}
+"#),
+    ]);
+    repo.edit("src/Old.php", "return 1", "return 3");
+    repo.edit("src/Replacement.php", "return 2", "return 4");
+    let report = run(repo.path());
+    let lines = |name| scope_sites(&report, name, "src/Scope.php").into_iter().map(|site| (site.0, site.3)).collect::<Vec<_>>();
+    assert_eq!(lines("App\\Old::area"), [(6, Resolved), (9, NameOnly), (14, NameOnly), (17, NameOnly), (22, Resolved)]);
+    assert_eq!(lines("App\\Replacement::area"), [(9, NameOnly), (14, NameOnly), (17, NameOnly)]);
+}

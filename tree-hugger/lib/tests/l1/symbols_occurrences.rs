@@ -8718,3 +8718,115 @@ int use(Shape s, Shape *p) {\n    p->w = 2;\n    return s.w + s.size();\n}\n";
     assert!(file.fields("size").is_empty());
     assert_eq!(file.at(8, "size", 0).kind, OccurrenceKind::Call);
 }
+
+#[test]
+fn review9_macro_contextual_occurrences_keep_terminal_spans_and_owners() {
+    let source = r#"use crate::api::union;
+macro_rules! pass { ($e:expr) => { $e }; }
+macro_rules! ignore_tokens { ($($t:tt)*) => { () }; }
+fn sentinel() {
+    let _ = pass!(Value:: /* :: */ default());
+    let _ = vec![Value::union()];
+    let _ = pass!(Value::gen());
+    let _ = pass!(Value::raw());
+    let _ = pass!(Value::r#default());
+    let _ = pass!(union());
+    let _ = pass!(union + 1);
+    let _ = pass!("Value::default()");
+    ignore_tokens!(union Placeholder { field: u8 });
+}
+macro_rules! body { () => { Value::default() }; }
+#[doc = stringify!(Value::default())]
+fn documented() {}
+"#;
+    let mut file = tempfile::Builder::new().suffix(".rs").tempfile().unwrap();
+    file.write_all(source.as_bytes()).unwrap();
+    let tree = TreeFile::new(file.path()).unwrap();
+    let index = tree.symbol_index_v2().unwrap();
+    let evidence = tree.reference_evidence().unwrap();
+    let expected = [
+        ("Value:: /* :: */ default", "default", 5, 36),
+        ("Value::union", "union", 6, 25),
+        ("Value::gen", "gen", 7, 26),
+        ("Value::raw", "raw", 8, 26),
+        ("Value::r#default", "r#default", 9, 26),
+        ("union", "union", 10, 19),
+        ("union", "union", 11, 19),
+    ];
+    for occurrences in [&index.occurrences, &evidence.occurrences] {
+        let found: Vec<_> = occurrences.iter()
+            .filter(|site| matches!(site.target.name.as_str(), "default" | "union" | "gen" | "raw" | "r#default"))
+            .map(|site| {
+                assert_eq!(site.kind, OccurrenceKind::Usage);
+                assert_eq!(site.owner.as_ref().unwrap().name, "sentinel");
+                assert_eq!(&source[site.span.start_byte as usize..site.span.end_byte as usize], site.target.name);
+                (site.target.qualified_name.as_deref().unwrap_or(&site.target.name),
+                    site.target.name.as_str(), site.span.start.line, site.span.start.column)
+            })
+            .collect();
+        assert_eq!(found, expected);
+    }
+    let references = tree.referenced_symbols().unwrap();
+    let qualified: Vec<_> = references.iter().filter(|reference| {
+        matches!(reference.name.as_str(), "default" | "union" | "gen" | "raw" | "r#default") && reference.is_qualified
+    }).map(|reference| (reference.name.as_str(), reference.qualifier.as_deref())).collect();
+    assert_eq!(qualified, ["default", "union", "gen", "raw", "r#default"].map(|name| (name, Some("Value"))));
+}
+
+#[test]
+fn review10_macro_argument_bindings_do_not_borrow_same_file_or_import_proof() {
+    let source = r#"fn default() -> bool { true }
+use crate::other::build;
+macro_rules! pass { ($e:expr) => { $e }; }
+fn same(value: Option<fn() -> bool>) -> bool { matches!(value, Some(default) if default()) }
+fn imported(value: Option<fn() -> bool>) -> bool { matches!(value, Some(build) if build()) }
+fn untouched() -> bool { pass!(default()) && pass!(build()) }
+"#;
+    let file = Analyzed::new(source, "rs");
+    let id = file.index.symbols.iter().find(|record| record.identity.name == "default").unwrap().id.clone();
+    for view in [&file.evidence.occurrences, &file.index.occurrences] {
+        let mut limited = Vec::new();
+        let mut proven = Vec::new();
+        for site in view.iter().filter(|site| matches!(site.target.name.as_str(), "default" | "build")) {
+            let owner = site.owner.as_ref().unwrap().name.as_str();
+            let name = site.target.name.as_str();
+            assert_eq!(site.kind, OccurrenceKind::Usage);
+            assert_eq!(&source[site.span.start_byte as usize..site.span.end_byte as usize], name);
+            if owner == "untouched" {
+                assert_eq!(site.confidence, Confidence::Scoped);
+                assert_eq!(site.target.id.as_ref(), (name == "default").then_some(&id));
+                assert_eq!(site.import_span.is_some(), name == "build");
+                proven.push((owner, name));
+            } else {
+                assert_eq!(site.confidence, if name == "default" { Confidence::NameOnly } else { Confidence::Unresolved });
+                assert!(site.target.id.is_none(), "{site:?}");
+                assert!(site.import_span.is_none(), "{site:?}");
+                limited.push((owner, name));
+            }
+        }
+        assert_eq!(limited, [("same", "default"), ("same", "default"), ("imported", "build"), ("imported", "build")]);
+        assert_eq!(proven, [("untouched", "default"), ("untouched", "build")]);
+    }
+}
+
+#[test]
+fn review10_macro_nested_definition_withholds_the_outer_macro_id() {
+    let source = r#"macro_rules! pass { ($e:expr) => { $e }; }
+macro_rules! chosen { () => { 1 } }
+fn local() -> u8 { pass!({ macro_rules! chosen { () => { 2 } } chosen!() }) }
+fn outer() -> u8 { pass!(chosen!()) }
+fn value_namespace() -> u8 { pass!({ let chosen = 0; chosen!() }) }
+"#;
+    let file = Analyzed::new(source, "rs");
+    let id = file.index.symbols.iter().find(|record| record.identity.name == "chosen").unwrap().id.clone();
+    let found: Vec<_> = file.index.occurrences.iter().filter(|site| site.target.name == "chosen").map(|site| {
+        (site.owner.as_ref().unwrap().name.as_str(), site.kind, site.confidence, site.target.id.as_ref())
+    }).collect();
+    assert_eq!(found, [
+        ("local", OccurrenceKind::Usage, Confidence::NameOnly, None),
+        ("local", OccurrenceKind::Usage, Confidence::NameOnly, None),
+        ("outer", OccurrenceKind::Usage, Confidence::Scoped, Some(&id)),
+        ("value_namespace", OccurrenceKind::Usage, Confidence::NameOnly, None),
+        ("value_namespace", OccurrenceKind::Usage, Confidence::Scoped, Some(&id)),
+    ]);
+}

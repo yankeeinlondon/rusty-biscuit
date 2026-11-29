@@ -562,3 +562,59 @@ fn go_value_parameter_does_not_shadow_its_written_type() {
         "Resolved geo/use.go#geo.Read — Call Point.Norm@3:43",
     ]);
 }
+
+#[test]
+fn review7_scope_go_ranges_grouped_specs_guards_and_assignments() {
+    use tree_hugger::package::references::Tier::{NameOnly, Resolved};
+    let repo = Repo::committed(&[
+        GO_MOD,
+        ("model.go", r#"package demo
+type Old struct {
+    X int
+    Payload any
+}
+func (p *Old) Area() int { return 1 }
+func (p *Old) Items() []*Old { return nil }
+"#),
+        ("scope.go", r#"package demo
+func Loop(p *Old) int {
+    for _, p := range p.Items() { return p.Area() }
+    return len(p.Items()) + p.Area()
+}
+func Group(p *Old) int {
+    var (
+        q *Old = p
+        n = q.Area()
+    )
+    return n
+}
+func Guard(p *Old) int {
+    switch p := p.Payload.(type) {
+    case *Old: return p.X
+    }
+    return p.X
+}
+func Receive(p *Old, ch chan *Old) int {
+    select {
+    case p = <-ch: return p.Area()
+    case p := <-ch: return p.Area()
+    }
+}
+func Again(p *Old) int {
+    p, ok := get()
+    if ok { return p.Area() }
+    return 0
+}
+func get() (*Old, bool) { return nil, false }
+"#),
+    ]);
+    for before in ["    X int", "    Payload any", "func (p *Old) Area()", "func (p *Old) Items()"] {
+        repo.edit("model.go", before, &format!("// Edit.\n{before}"));
+    }
+    let report = run(repo.path());
+    let lines = |name| scope_sites(&report, name, "scope.go").into_iter().map(|site| (site.0, site.3)).collect::<Vec<_>>();
+    assert_eq!(lines("demo.Old.Items"), [(3, Resolved), (4, Resolved)]);
+    assert_eq!(lines("demo.Old.Area"), [(3, NameOnly), (4, Resolved), (9, Resolved), (21, Resolved), (22, NameOnly), (27, Resolved)]);
+    assert_eq!(lines("demo.Old.Payload"), [(14, Resolved)]);
+    assert_eq!(lines("demo.Old.X"), [(15, NameOnly), (17, Resolved)]);
+}

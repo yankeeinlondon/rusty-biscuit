@@ -198,7 +198,7 @@ impl LuaResolver {
         let qualified = if count(&qualified) == 0 && count(&method) > 0 { method } else { qualified };
         match count(&qualified) {
             0 => Ok(None),
-            1 => Ok(Some((Target { path: view.path.to_path_buf(), qualified_name: qualified }, Vec::new()))),
+            1 => Ok(Some((Target::named(view.path.to_path_buf(), qualified), Vec::new()))),
             _ => Err(Limit::AmbiguousBinding),
         }
     }
