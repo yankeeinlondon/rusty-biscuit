@@ -149,10 +149,11 @@ decisions_for_review:
   for a path names a reader file, package or transcluding document that does
   not exist on that side, every record for that path is withheld and the
   path gets `test_input_facts_incomplete`; valid records for other paths are
-  kept. The internal prompt folders are skipped. The planner's "source paths
-  are not test inputs" restriction is left to the producer, since the
-  analyzer only applies records it is given. Alternative: keep the valid
-  records of a partly invalid path. Redoing: one branch in impact.rs.
+  kept. Supplied reader facts and their coverage checks skip internal
+  prompt folders. Declared Cargo source-input candidates currently have
+  no equivalent exclusion. The supplied fact producer applies the
+  planner's source-path eligibility restriction. Alternative: keep the
+  valid records of a partly invalid path. Redoing: one branch in impact.rs.
 - |-
   Which hop a multi-step Cargo effect's `conditional` describes. For an
   indirect effect (app -> mid -> core), `conditional` is the declaration
@@ -175,8 +176,9 @@ decisions_for_review:
   `source`) when its suffix is a recognized programming language (Python,
   JavaScript/TypeScript, Go, Java, C/C++, Ruby, shell, Swift, Kotlin) and
   `unsupported_format` (analysis `config`) otherwise, matching report.md's
-  `.txt` example. A row whose final bytes equal HEAD (`unchanged_on_disk`)
-  gets no detailed analysis and no limit. Alternative: use a language
+  `.txt` example. Per-file change analysis skips `unchanged_on_disk` rows.
+  Independent scans can still attach limits to those paths, including
+  unresolved documentation declarations. Alternative: use a language
   detector such as Sniff's hyperpolyglot. Redoing: `is_other_source_language`
   in lib.rs.
 - |-
@@ -195,8 +197,9 @@ decisions_for_review:
   into report.md and repoint the README and caller-skill links.
 - |-
   Analyzer version not bumped for the two Phase 3 loader fixes. YAML
-  config diagnostics now always carry a location, and a malformed
-  lockfile `root` value no longer reads as an empty lockfile. Both change
+  parser diagnostics on decoded input carry a text location. Rejection at
+  UTF-8 decoding carries the file path only. A malformed lockfile `root`
+  value no longer reads as an empty lockfile. Both fixes change
   report output for those inputs, but the package has never been released,
   so I left ANALYZER_VERSION unchanged. Alternative: bump it so reports
   from before and after the fixes cannot share an identity. Redoing: one
@@ -731,7 +734,7 @@ results. The exceptions:
 | Validator | Exception |
 |---|---|
 | string list / table list | `[]` is valid and distinct from absent; bad elements are diagnosed per index and valid siblings are kept; a members list with bad elements keeps its valid claims |
-| boolean | absent follows Cargo's default; a wrong type makes the fact `unestablished` |
+| boolean | absent follows Cargo's default. Wrong-type `optional` and `default-features` flags yield `unestablished` where they determine the effective value. A wrong-type Cargo auto-discovery flag produces a diagnostic and leaves targets that depend on it unestablished. Independently valid explicit targets remain visible. |
 | `package.name` | absent is `invalid_field` (required) |
 | lock version | absent is the legacy form; an invalid value also adds `lock_resolution_unestablished` |
 | lock records | an omitted list with no valid `[root]` is unestablished; an exact duplicate is `duplicate_package` |
@@ -848,3 +851,47 @@ Two descriptions above no longer matched the repaired implementation:
 
 The statements were corrected in place; the original spec was not changed
 apart from its requested review-iteration metadata.
+
+### Record corrections, 2026-11-28 (review 5)
+
+- The decision record said a staging-only row could have no limit. Only
+  per-file change analysis skips that row. I staged and reverted a body
+  edit to a `README.md` whose frontmatter declared a missing target.
+  `change repo --json` returned an `unchanged_on_disk` row for `README.md`
+  and a `blast_radius_unresolved` limit on that document on both sides.
+- The decision record said every YAML diagnostic has a location. The YAML
+  parser supplies locations after UTF-8 decoding. I staged an invalid UTF-8
+  byte in an otherwise ordinary `settings.yaml` and ran
+  `change repo --staged --json`. It returned a new-side `malformed_document`
+  diagnostic with the file path and no text span.
+
+### Record correction, 2026-11-28 (review 6)
+
+The boolean summary said every wrong-type flag becomes unestablished.
+In a staged Cargo fixture with a modified test, the shipped
+`change repo --staged --json` located `autotests = "false"` as an invalid
+field and still reported the conventional named integration-test target.
+Equivalent probes gave the same result for the other four auto flags.
+R6-F3 records the missing uncertainty in target discovery.
+
+### Record correction, 2026-11-28 (review 7)
+
+The initial decision said internal prompt folders were skipped without
+identifying which report path did the skipping. A staged `change repo
+--staged --json` probe produced declared Cargo candidates for tracked Rust
+files under `prompts/`, `darkmatter/prompts/`, and `claudine/prompts/`.
+A public `analyze` probe omitted those same paths from supplied-reader
+effects and completeness checks, both with and without supplied records
+for the prompts. A Markdown reader fact served as the positive control.
+The decision now states the boundary verified by those probes.
+
+### Record correction, 2026-11-29 (review 10)
+
+The boolean-validator table still described the behavior observed in review 6,
+where a malformed Cargo auto-discovery flag yielded a named conventional
+target. The repaired analyzer retains the test declaration as a candidate
+and leaves its conventional target unknown. In the fresh `just test` run,
+the public `target_discovery` cases for all five auto flags asserted a
+located diagnostic, the target limit, and zero named targets for the
+affected candidate. The explicit-target control kept its independently
+established name.
