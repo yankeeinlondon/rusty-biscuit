@@ -32,7 +32,7 @@ can do changes, then `just publish-skills`).
 | `lib/src/capture.rs` (+ `capture/`) | Pinning both sides once; `identity.rs` (generation-1 digests), `rows.rs` (file rows, renames), `snapshot.rs` (sides and the shared blob cache), `worktree.rs` (anchored no-follow disk reads) |
 | `lib/src/config.rs` (+ `config/`) | Strict TOML/JSON/YAML loaders into one `Value` tree, value diff, `ParseCache` |
 | `lib/src/cargo.rs` (+ `cargo/`) | `CargoSide`: workspace membership (`workspace.rs`), declared vs effective deps (`deps.rs`), targets and literal module tree (`targets.rs`), `Cargo.lock` rows (`lock.rs`), locator sanitizing (`locator.rs`), field shape validators (`shape.rs`) |
-| `lib/src/source.rs` (+ `source/`) | Rust facts from Tree Hugger (`facts.rs`) and declaration pairing, facets, changed ranges, tests, file-local effects, Rust limits (`compare.rs`) |
+| `lib/src/source.rs` (+ `source/`) | Rust facts from Tree Hugger (`facts.rs`), declaration pairing, facets, changed ranges, tests, file-local effects and limits (`compare.rs`), and forwarding observations (`compare/reexports.rs`) |
 | `lib/src/documentation.rs` (+ `documentation/`) | `blast_radius` candidates; `frontmatter.rs` reads only the leading fenced block |
 | `lib/src/impact.rs` | Side-local reverse Cargo dependents, declared `source-inputs`, test-input fact binding |
 | `cli/src/args.rs` | Clap definition, `--json`/`--plain` conflict check across `repo`, mode mapping, `is_bare` |
@@ -87,8 +87,23 @@ Every module except `report` is private; the public surface is `lib.rs` plus
   both sides and declaration comparison), and the digest cache in
   `documentation::match_documents`. A new reader of the same content takes
   the existing cache as an argument; never call `FileFacts::analyze` or a
-  loader directly. Caches hold content facts only; target and module
-  context stays with the caller.
+  loader directly. The Rust cache retains trees only for captured blob
+  digests eligible for detailed comparison. Placement-only entries keep
+  the literal module projection and release the parsed tree. Detailed
+  extraction runs when a changed-file comparison requests it. Caches hold
+  content facts only; target and module context stays with the caller.
+- **Test placements are side-local.** One lazy index per captured side walks
+  each distinct ordinary or build-script root once. Compare consuming
+  manifests, targets, and module paths before grouping test records. The
+  nearest file owner is available for an unplaced candidate. Keep uncertainty
+  scoped to the consuming manifest and preserve each route's cfg qualifiers
+  for roles and limits. Candidate names and module paths use Rust identifier
+  identity without the raw prefix. Declaration observations keep the written
+  spelling.
+- **Declared test inputs.** Cargo validates authored `source-inputs` against
+  the declaring manifest directory and that side's regular file paths. The
+  impact join applies the changed-path and internal-prompt filters, sharing the
+  prompt predicate with supplied fact binding.
 - **Size bounds** live in `side.rs` (8 MiB per file per side, 1 MiB
   frontmatter, 10,000 relationships per origin) and surface as
   `analysis_limit_reached`.
@@ -97,8 +112,8 @@ Every module except `report` is private; the public surface is `lib.rs` plus
 Upstream APIs this package relies on: Sniff's byte-native comparison inputs
 and `parse_blast_radius_detailed` (see the `sniff` skill,
 `remote-and-repository.md`) and Tree Hugger's
-`SourceFile::from_identified_source` / `captured_rust_analysis` (see the
-`tree-hugger` skill, `api-reference.md`).
+`SourceFile::from_identified_source`, `captured_rust_module_declarations`,
+and `captured_rust_analysis` (see the `tree-hugger` skill, `api-reference.md`).
 
 ## Tests
 
@@ -114,6 +129,11 @@ Load the `rust-testing` skill before writing tests.
   (analyzer contracts), `robustness.rs` (the per-loader input matrix),
   `manifest_regions.rs` (dependency decisions with an unreadable manifest
   or dependency region, compared in both directions),
+  `rename_routing.rs` (per-side rename domain routing and same-format
+  malformed equality controls), `cargo_identity.rs` (side-local internal
+  path-target checks shared by automatic membership and reverse edges),
+  `test_identities.rs` (side-local test placements, exact renames, and
+  uncertain Cargo context),
   `root_interpretation.rs` (the comparison identity across original,
   relocated, and bare copies, plus native backslash and drive-prefix
   `blast_radius` spellings and portable relative controls).
@@ -131,9 +151,10 @@ Load the `rust-testing` skill before writing tests.
   failures (`fail_reads`). Use it for `capture_changed`, `pin_changed`, and
   `capture_failed` cases; never sleep or race.
   `analyze_recording_parses` returns the report plus every parse
-  (`Parser::{Rust, Config, Documentation}` and the exact bytes), logged by
-  the extractors themselves; `tests/l1/parse_sharing.rs` uses it to prove
-  the one-parse-per-content rule through the public pipeline.
+  (`Parser::{Rust, Config, Documentation}`) and the separate detailed Rust
+  work (`Parser::RustAnalysis`), each with the exact bytes. The
+  `tests/l1/parse_sharing.rs` fixtures check the work done by the public
+  pipeline and the report facts it establishes.
 
 ```sh
 just -f change-detection/justfile test   # L1 for both crates
