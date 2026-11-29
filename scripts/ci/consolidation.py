@@ -1208,9 +1208,13 @@ def capture_package(
     out_dir.mkdir(parents=True, exist_ok=True)
     written = []
     env = _filter_env(False)
+    # Capturing different feature sets can relink a binary a live test runs.
+    # Cargo resolves the normal directory, including user configuration.
+    capture_target = Path(metadata["target_directory"]) / "consolidation-capture"
     for features in sets:
         feature_args = ["--features", ",".join(features)] if features else []
-        base = ["cargo", "nextest", "list", "--color=never", "-p", package, *feature_args, "--message-format", "json"]
+        base = ["cargo", "nextest", "list", "--color=never", "-p", package, *feature_args,
+                "--target-dir", str(capture_target), "--message-format", "json"]
         tag = feature_tag(features)
         log(f"capture {host}/{package}/{tag}: building")
         _run(base, cwd=repo, env=env)

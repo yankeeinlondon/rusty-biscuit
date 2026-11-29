@@ -489,6 +489,11 @@ runs inherit the flag by design; see the `rust-testing` skill for why.
 Ctrl+C stops it immediately with exit code 130, and
 `just check-test-interrupts` verifies that contract for every area.
 
+`just check-tier-coverage claudine` checks whether tests are assigned to a
+tier the area does not run. The audit builds its roster in `tier-coverage/`
+under Cargo's resolved target directory, so a concurrently running suite
+keeps the executables Cargo selected for it.
+
 ### How long a run took
 
 Every test recipe that runs tests ends by telling you how long the whole run

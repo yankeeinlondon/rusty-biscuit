@@ -21,20 +21,20 @@ cyan := '\033[36m'
 # rulings session, then the cycle continues; a review that marks every finding
 # blocked without asking for a ruling ends it, because another cycle would
 # change nothing.
-# The agents and models are fixed defaults; a `--use-defaults` flag is accepted
-# and ignored so older invocations keep working.
+# Pass `--use-defaults` to skip the agent and model prompts.
 [positional-arguments]
 fix +args:
     #!/usr/bin/env bash
     set -euo pipefail
 
     max_cycles=5
+    use_defaults=false
     spec=""
     for arg in "$@"; do
         case "${arg}" in
-            --use-defaults) ;;
+            --use-defaults) use_defaults=true ;;
             -*)
-                echo -e "{{ red }}ERROR:{{ reset }} unknown option '${arg}'" >&2
+                echo -e "{{ red }}ERROR:{{ reset }} unknown option '${arg}' (supported: --use-defaults)" >&2
                 exit 1
                 ;;
             *)
@@ -47,7 +47,7 @@ fix +args:
         esac
     done
     if [[ -z "${spec}" ]]; then
-        echo -e "{{ red }}ERROR:{{ reset }} no spec given; usage: just fix <spec>" >&2
+        echo -e "{{ red }}ERROR:{{ reset }} no spec given; usage: just fix <spec> [--use-defaults]" >&2
         exit 1
     fi
 
@@ -119,10 +119,33 @@ fix +args:
         fi
     }
 
+    choose_agent() {
+        local label="$1" default="$2"
+        { printf '%s\n' "${default}"; printf '%b' "{{ agents }}" | awk -v default="${default}" 'NF && $0 != default'; } \
+            | fzf --height=12 --border --border-label "${label} agent (default: ${default})"
+    }
+    choose_model() {
+        local label="$1" default="$2" answer
+        printf '%b' "${label} model [{{ bold }}${default}{{ reset }}]: " >&2
+        read -r answer || return 1
+        printf '%s\n' "${answer:-${default}}"
+    }
+
     review_agent="codex"
     review_model="gpt-6.2-sol"
     implement_agent="claude"
     implement_model="opus"
+
+    if [[ "${use_defaults}" == "false" ]]; then
+        if [[ ! -t 0 ]]; then
+            echo -e "{{ red }}ERROR:{{ reset }} choosing agents and models requires a terminal or --use-defaults" >&2
+            exit 1
+        fi
+        review_agent="$(choose_agent Review "${review_agent}")"
+        review_model="$(choose_model Review "${review_model}")"
+        implement_agent="$(choose_agent Implementation "${implement_agent}")"
+        implement_model="$(choose_model Implementation "${implement_model}")"
+    fi
 
     echo
     echo -e "Review/fix cycle for $(just _link "${spec}") (at most ${max_cycles} cycles)"

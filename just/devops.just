@@ -2082,6 +2082,7 @@ _check_tier_coverage *args="":
     trap '[[ "${BASHPID}" == "${main_pid}" ]] && rm -f "${meta_file}" "${listing}"' EXIT
     cargo metadata --no-deps --format-version 1 > "${meta_file}" || exit 2
     workspace_root="$(jq -r '.workspace_root' "${meta_file}")"
+    audit_target="$(jq -er '.target_directory' "${meta_file}")/tier-coverage" || exit 2
 
     failures=()
     checked=()
@@ -2120,7 +2121,9 @@ _check_tier_coverage *args="":
         echo -e "🔎 {{ bold }}${area}{{ reset }} {{ dim }}stubs: ${stubbed[*]} — listing ${packages[*]}{{ reset }}"
         for tier in "${stubbed[@]}"; do
             filter="$(just _tier_filter "${tier}")"
-            if ! cargo nextest list "${selection[@]}" -E "${filter}" \
+            # Listing builds default-feature binaries. Keep their launch
+            # paths separate from any suite running a fixture-enabled build.
+            if ! cargo nextest list "${selection[@]}" -E "${filter}" --target-dir "${audit_target}" \
                 --message-format json > "${listing}" 2>/dev/null; then
                 echo -e "  {{ red }}❌ could not list ${area} for ${tier}{{ reset }}"
                 failures+=("${area} (${tier}: listing failed)")
