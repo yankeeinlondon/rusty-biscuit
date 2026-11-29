@@ -313,7 +313,7 @@ fn resolve_selection_and_launch(
             source: request.session_interactive_source,
         };
         let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, key);
-        let document = interactivity::LaunchDocument { path: &request.prepared.resolved_path, supplier: &supplier };
+        let document = interactivity::LaunchDocument { path: &request.prepared.resolved_path, supplier: &supplier, authored_setting: None };
         if let Some(refusal) = interactivity::inline_interactive_refusal(provider, session, is_inline, &document) {
             return Err(refusal.into());
         }
@@ -845,7 +845,7 @@ fn construct_argv_and_system_prompt(
                     );
                     let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, key);
                     let document =
-                        interactivity::LaunchDocument { path: &request.prepared.resolved_path, supplier: &supplier };
+                        interactivity::LaunchDocument { path: &request.prepared.resolved_path, supplier: &supplier, authored_setting: None };
                     let origin = chosen_by_document.then(|| document.origin("agent")).flatten();
                     claudine::composition::CompositionError::model_required(provider, origin).into()
                 }
@@ -981,7 +981,7 @@ fn construct_argv_and_system_prompt(
         // timeout plan: `interactive: true` selects interactive mode as well
         // as `-i`, which clap already refuses beside a timeout flag.
         let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, key);
-        let document = interactivity::LaunchDocument { path: &request.prepared.resolved_path, supplier: &supplier };
+        let document = interactivity::LaunchDocument { path: &request.prepared.resolved_path, supplier: &supplier, authored_setting: None };
         if let Some(conflict) = interactivity::interactive_timeout_conflict(
             claudine::composition::ResolvedSessionInteractivity {
                 value: request.session_interactive,

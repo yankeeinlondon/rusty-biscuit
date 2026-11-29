@@ -101,13 +101,15 @@ pub struct CheckFailure {
 pub struct SiteFrame {
     /// The enclosing task's identity.
     pub identity: TaskIdentity,
-    /// The enclosing task's executable.
+    /// The executable declared at the enclosing occurrence.
     pub executable: Option<ExecutableField>,
+    /// The executable reached through the occurrence, including task files.
+    pub terminal_executable: Option<ExecutableField>,
     /// Its display name.
     pub name: String,
-    /// Its authored property path in [`Self::file`].
+    /// Its authored property path.
     pub property: String,
-    /// The file that authored it.
+    /// The file containing its authored property.
     pub file: PathBuf,
 }
 
@@ -118,21 +120,19 @@ pub struct TaskSite {
     pub identity: TaskIdentity,
     /// Its display name: the authored `name`, else `step-<n>`.
     pub name: String,
-    /// The file that authored the task.
+    /// The file whose sequence plan contains this occurrence.
     pub file: PathBuf,
-    /// Its authored property path in [`Self::file`] (`sequence[1]`,
-    /// `sequence[0].group.tasks[2]`, `tasks[0]` in a group file).
+    /// Its property path in that plan. A data selection supplies its own
+    /// authored address through [`Self::row`].
     pub property: String,
     /// The enclosing tasks, outermost first.
     pub frames: Vec<SiteFrame>,
-    /// Where a selected data row was written, when that is not
-    /// [`Self::file`]: the data file and the row's property in it (`[1]`,
-    /// `rows[1]`). A data selection resolves from [`Self::file`], the file
-    /// that selected it, and reads there; what is wrong with the row itself
-    /// is located here. `None` for a task its own file wrote.
+    /// The source address when the plan's address was generated: a selected
+    /// or template-supplied row, or the list declaration when an expression
+    /// supplied rows with no individually authored address.
     pub row: Option<(PathBuf, String)>,
-    /// The selected or nested data row's decoded pointer segments. An
-    /// offset segment is a literal mapping key even when it uses brackets.
+    /// The decoded pointer to a selected or template-supplied row. An offset
+    /// segment is a literal mapping key even when it uses brackets.
     pub row_pointer: Option<Vec<YamlPathSegment>>,
 }
 
@@ -145,6 +145,28 @@ impl TaskSite {
             Some((file, property)) => (file, property),
             None => (&self.file, &self.property),
         }
+    }
+
+    /// Display a typed property path without losing the authored key spelling.
+    #[must_use]
+    pub fn display_property(path: &[YamlPathSegment]) -> String {
+        use std::fmt::Write;
+
+        let mut property = String::new();
+        for segment in path {
+            match segment {
+                YamlPathSegment::Key(key) => {
+                    if !property.is_empty() {
+                        property.push('.');
+                    }
+                    property.push_str(key);
+                }
+                YamlPathSegment::Index(index) => {
+                    let _ = write!(property, "[{index}]");
+                }
+            }
+        }
+        property
     }
 }
 
@@ -168,16 +190,16 @@ pub struct CheckedTask {
     pub site: TaskSite,
     /// The item after the owning list's template fills missing keys.
     pub item: Value,
-    /// The template's JSON Pointer and the effective step keys it supplied.
-    pub template_source: Option<(String, Vec<String>)>,
+    /// The authored path to the template and the step keys it supplies.
+    pub template_source: Option<(Vec<YamlPathSegment>, Vec<String>)>,
     /// The operator applied to this selected row before step normalization.
     pub data_operator: Option<super::super::grammar::SourceOperator>,
     /// Whether this occurrence is the top of a file-backed data selection.
     pub selected_row: bool,
     /// The executable it declares; `None` composes its document's body.
     pub executable: Option<ExecutableField>,
-    /// The executable and owning file reached through a standalone task
-    /// reference, once its target's task grammar has been checked.
+    /// The unique executable named by a loaded standalone task and the
+    /// file that declares it, even if another field prevents admission.
     pub referenced_task: Option<(ExecutableField, PathBuf)>,
     /// The prompt document a `prompt:` task (or the task a `task:` file
     /// declares) composes, once resolved.
@@ -185,6 +207,8 @@ pub struct CheckedTask {
     /// The graph-backed composition mode of an explicit prompt or nested
     /// body step. The root's body and probes use the invocation's mode.
     pub prompt_mode: Option<crate::composition::CompositionMode>,
+    /// A prompt task's own `operation`, before a group's default applies.
+    pub declared_operation: Option<String>,
     /// The task's `with:` inputs, as authored.
     pub with: Map<String, Value>,
     /// The `with:` values known before the run, evaluated against the
@@ -209,8 +233,14 @@ pub struct CheckedTask {
     /// The `seq` binding a sequence step's document reads at its turn
     /// (position, neighbors, `run_id`; outputs empty); `None` for a group leg.
     pub seq: Option<Value>,
-    /// Why the task could not be read; empty when it was.
+    /// Refusals established at this occurrence, including checks that did
+    /// not stop the walk.
     pub failures: Vec<CheckFailure>,
+    /// Index in `failures` of the refusal that stopped task admission.
+    pub admission_failure: Option<usize>,
+    /// The walk reached this container's child list, even if it was empty
+    /// or its children had their own failures.
+    pub children_reached: bool,
     /// The task, group, catalog, and sequence files this task's own
     /// reference read, in read order: what a verdict on such a file that no
     /// task inside it owns belongs to.
@@ -232,6 +262,12 @@ pub struct CheckedTask {
 }
 
 impl CheckedTask {
+    /// What work this occurrence names, following standalone task files
+    /// when they supplied a unique executable.
+    pub fn terminal_executable(&self) -> Option<ExecutableField> {
+        self.referenced_task.as_ref().map(|(field, _)| *field).or(self.executable)
+    }
+
     /// Whether the task runs inside a lexically established group (a leg,
     /// at any depth below one, whatever file declared the group), so its
     /// document reads `group` at its turn: the graph's own placement for a
@@ -239,7 +275,7 @@ impl CheckedTask {
     /// enclosing `group:` task.
     pub fn in_group(&self) -> bool {
         self.reference.as_ref().map_or_else(
-            || self.site.frames.iter().any(|frame| frame.executable == Some(ExecutableField::Group)),
+            || self.site.frames.iter().any(|frame| frame.terminal_executable == Some(ExecutableField::Group)),
             |reference| reference.in_group,
         )
     }
@@ -385,9 +421,11 @@ pub(super) struct SiteSeed<'s> {
 }
 
 impl SiteSeed<'_> {
-    fn template_source(&self) -> Option<(String, Vec<String>)> {
+    fn template_source(&self) -> Option<(Vec<YamlPathSegment>, Vec<String>)> {
+        use simplified_schema::validation::JsonPointer;
+
         let (list, index) = self.authored_list?;
-        let item = self.item.as_object()?;
+        self.item.as_object()?;
         let owner = list.parent()?;
         // A default can supply a nested list too. Only use this cursor if
         // the containing object actually wrote the list we walked.
@@ -398,10 +436,13 @@ impl SiteSeed<'_> {
         let row = list.at(index);
         let authored = row.key_order().unwrap_or_default();
         let keys: Vec<_> = template.key_order()?.iter()
-            .filter(|key| item.contains_key(*key) && !authored.contains(key))
+            .filter(|key| !authored.contains(key))
             .cloned()
             .collect();
-        (!keys.is_empty()).then(|| (template.pointer().to_owned(), keys))
+        let path = JsonPointer::parse(template.pointer()).segments().iter()
+            .map(|segment| segment.parse().map_or_else(|_| YamlPathSegment::Key(segment.clone()), YamlPathSegment::Index))
+            .collect();
+        (!keys.is_empty()).then_some((path, keys))
     }
 }
 
@@ -449,31 +490,84 @@ impl CheckState {
         self.documents.entry(path.to_path_buf()).or_insert_with(|| Arc::clone(document));
     }
 
-    fn enclosing_data_row(&self, seed: &SiteSeed<'_>) -> Option<((PathBuf, String), Vec<YamlPathSegment>)> {
+    fn inline_parent(&self, seed: &SiteSeed<'_>) -> Option<&CheckedTask> {
         let task = &self.tasks[*self.open.last()?];
-        let parent = &task.site;
-        let (path, property) = parent.row.as_ref()?;
-        let suffix = seed.property.strip_prefix(&parent.property)?.strip_prefix('.')?;
-        if parent.file != seed.file {
-            return None;
-        }
-        let mut pointer = parent.row_pointer.clone()?;
-        let source_field = |field: &str| YamlPathSegment::Key(task.data_operator.as_ref()
-            .and_then(|operator| operator.source_field(field)).unwrap_or(field).to_owned());
-        match seed.slot {
-            Slot::SequenceChild(index) => pointer.extend([source_field("sequence"), YamlPathSegment::Index(index)]),
-            Slot::Leg(index) => pointer.extend([source_field("group"), YamlPathSegment::Key("tasks".into()), YamlPathSegment::Index(index)]),
-            Slot::Root(_) => return None,
-        }
-        Some(((path.clone(), format!("{property}.{suffix}")), pointer))
+        seed.property.strip_prefix(&task.site.property)?.strip_prefix('.')?;
+        (task.site.file == seed.file).then_some(task)
     }
 
-    fn push(&mut self, seed: SiteSeed<'_>) -> usize {
+    fn enclosing_data_row(&self, seed: &SiteSeed<'_>) -> Option<((PathBuf, String), Vec<YamlPathSegment>)> {
+        let parent = self.inline_parent(seed)?;
+        let (field, index) = match seed.slot {
+            Slot::SequenceChild(index) => ("sequence", index),
+            Slot::Leg(index) => ("group", index),
+            Slot::Root(_) => return None,
+        };
+        let (mut pointer, authored) = if let Some((path, supplied)) = &parent.template_source
+            && supplied.iter().any(|key| key == field)
+        {
+            (path.clone(), field)
+        } else {
+            let authored = match &parent.data_operator {
+                Some(operator) => operator.source_field(field)?,
+                None => field,
+            };
+            (parent.site.row_pointer.clone()?, authored)
+        };
+        pointer.push(YamlPathSegment::Key(authored.into()));
+        if matches!(seed.slot, Slot::Leg(_)) {
+            pointer.push(YamlPathSegment::Key("tasks".into()));
+        }
+        pointer.push(YamlPathSegment::Index(index));
+        let path = parent.site.authored().0;
+        Some(((path.to_path_buf(), TaskSite::display_property(&pointer)), pointer))
+    }
+
+    fn computed_list(&self, seed: &SiteSeed<'_>) -> Option<(PathBuf, String)> {
+        if matches!(seed.data_source, Some(SequenceSource::Expression)) {
+            let (declaration, _) = seed.property.rsplit_once('[')?;
+            return Some((seed.file.to_path_buf(), declaration.to_owned()));
+        }
+        let parent = &self.inline_parent(seed)?.site;
+        if parent.row_pointer.is_some() {
+            return None;
+        }
+        parent.row.clone()
+    }
+
+    /// An operator can move a container without rewriting the template the
+    /// container declares. Its admitted data still identifies the template
+    /// keys that were absent from this child's original object.
+    fn selected_template_source(
+        &self, file: &Path, row: &[YamlPathSegment],
+    ) -> Option<(Vec<YamlPathSegment>, Vec<String>)> {
+        let [owner @ .., YamlPathSegment::Key(_), YamlPathSegment::Index(_)] = row else { return None };
+        let parent = &self.tasks[*self.open.last()?];
+        let mut path = owner.to_vec();
+        let key = super::super::declarations::TEMPLATE_KEY;
+        let authored = match &parent.data_operator {
+            Some(operator) => operator.source_field(key)?,
+            None => key,
+        };
+        path.push(YamlPathSegment::Key(authored.into()));
+        let document = &self.documents.get(file)?.value;
+        let read = |path: &[YamlPathSegment]| {
+            path.iter().try_fold(document, |value, segment| match segment {
+                YamlPathSegment::Key(key) => value.get(key),
+                YamlPathSegment::Index(index) => value.get(*index),
+            })
+        };
+        let original = read(row)?.as_object()?;
+        let template = read(&path)?.as_object()?;
+        let keys: Vec<_> = template.keys().filter(|key| !original.contains_key(*key)).cloned().collect();
+        (!keys.is_empty()).then_some((path, keys))
+    }
+
+    fn push(&mut self, mut seed: SiteSeed<'_>) -> usize {
         use super::super::model::SequenceSource;
-        let template_source = seed.template_source();
         let selected_row = seed.row.is_some();
         let mut data_operator = None;
-        let (row, row_pointer) = if let Some(row) = seed.row {
+        let (row, row_pointer) = if let Some(row) = seed.row.take() {
             let index = match seed.slot {
                 Slot::Root(index) | Slot::SequenceChild(index) | Slot::Leg(index) => index,
             };
@@ -486,8 +580,17 @@ impl CheckState {
             };
             pointer.push(YamlPathSegment::Index(index));
             (Some(row), Some(pointer))
+        } else if let Some((row, pointer)) = self.enclosing_data_row(&seed) {
+            (Some(row), Some(pointer))
         } else {
-            self.enclosing_data_row(&seed).map_or((None, None), |(row, pointer)| (Some(row), Some(pointer)))
+            (self.computed_list(&seed), None)
+        };
+        let template_source = match (&row, &row_pointer) {
+            (Some((file, _)), Some(pointer)) if !selected_row && matches!(seed.slot, Slot::SequenceChild(_)) => {
+                self.selected_template_source(file, pointer)
+            }
+            (None, _) => seed.template_source(),
+            _ => None,
         };
         let site = TaskSite {
             identity: self.identity(seed.slot),
@@ -508,6 +611,7 @@ impl CheckState {
             referenced_task: None,
             prompt: None,
             prompt_mode: None,
+            declared_operation: None,
             with: Map::new(),
             with_evaluated: Map::new(),
             with_late: Vec::new(),
@@ -516,6 +620,8 @@ impl CheckState {
             sequence_document: None,
             seq: seed.seq,
             failures: Vec::new(),
+            admission_failure: None,
+            children_reached: false,
             loaded: Vec::new(),
             // A copy: what a later task writes is not this one's.
             turn_writes: self.turn.as_ref().map(darkmatter::markdown::compose::passive::PassiveSession::forking_declarations),
@@ -715,6 +821,23 @@ impl Loader<'_> {
             && let Some(slot) = check.open.last().copied()
         {
             check.tasks[slot].referenced_task = Some((field, path.to_path_buf()));
+            check.frames.last_mut().expect("an open task has a frame").terminal_executable = Some(field);
+        }
+    }
+
+    pub(super) fn note_declared_operation(&mut self, operation: &str) {
+        if let Some(check) = self.check.as_mut()
+            && let Some(slot) = check.open.last().copied()
+        {
+            check.tasks[slot].declared_operation = Some(operation.to_string());
+        }
+    }
+
+    pub(super) fn note_container_children(&mut self) {
+        if let Some(check) = self.check.as_mut()
+            && let Some(slot) = check.open.last().copied()
+        {
+            check.tasks[slot].children_reached = true;
         }
     }
 
@@ -753,13 +876,14 @@ impl Loader<'_> {
 
     /// In check mode, record the root items the plan set aside, located in
     /// `origin` (and, for a data selection, at their rows of `source`).
-    pub(super) fn record_root_item_failures(&mut self, origin: &Path, source: &super::super::model::SequenceSource) {
+    pub(super) fn record_root_item_failures(&mut self, origin: &Path, plan: &SequencePlan) {
         let Some(check) = self.check.as_mut() else { return };
         for (index, item, error) in std::mem::take(&mut check.root_item_failures) {
             let seed = SiteSeed {
                 slot: Slot::Root(index), name: item_name(&item, index), file: origin,
                 property: format!("sequence[{index}]"), item: &item, executable: item_executable(&item),
-                seq: None, row: source.data_row(index), data_source: Some(source), authored_list: None,
+                seq: None, row: plan.source.data_row(index), data_source: Some(&plan.source),
+                authored_list: (!plan.source.is_dynamic()).then_some((&plan.authored, index)),
             };
             self.record_item_failure(seed, error);
         }
@@ -772,7 +896,9 @@ impl Loader<'_> {
         check.pending_created = None;
         let slot = check.push(seed);
         let failure = check.failure(error);
-        check.tasks[slot].failures.push(failure);
+        let task = &mut check.tasks[slot];
+        task.admission_failure = Some(0);
+        task.failures.push(failure);
     }
 
     /// Judge every graph command discovered since the last call against the
@@ -835,12 +961,14 @@ impl Loader<'_> {
         let slot = check.push(seed);
         let frame = {
             let site = &check.tasks[slot].site;
+            let (file, property) = site.authored();
             SiteFrame {
                 identity: site.identity.clone(),
                 executable: check.tasks[slot].executable,
+                terminal_executable: check.tasks[slot].executable,
                 name: site.name.clone(),
-                property: site.property.clone(),
-                file: site.file.clone(),
+                property: property.to_owned(),
+                file: file.to_path_buf(),
             }
         };
         check.frames.push(frame);
@@ -881,7 +1009,9 @@ impl Loader<'_> {
             }
             Err(error) => {
                 let failure = check.failure(error);
-                check.tasks[slot].failures.push(failure);
+                let task = &mut check.tasks[slot];
+                task.admission_failure = Some(task.failures.len());
+                task.failures.push(failure);
                 Ok(None)
             }
         }
@@ -901,7 +1031,10 @@ pub(super) fn item_name(item: &Value, index: usize) -> String {
 
 /// The executable an authored item declares, when it names exactly one.
 pub(super) fn item_executable(item: &Value) -> Option<ExecutableField> {
-    let map = item.as_object()?;
+    object_executable(item.as_object()?)
+}
+
+pub(super) fn object_executable(map: &Map<String, Value>) -> Option<ExecutableField> {
     let mut fields = map.keys().filter_map(|key| ExecutableField::from_key(key));
     let field = fields.next()?;
     fields.next().is_none().then_some(field)

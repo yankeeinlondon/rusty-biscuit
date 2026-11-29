@@ -203,7 +203,8 @@ applicable schema arms. Prepared validation
 rewrites a `false`-property violation into `RemovedKey` (path = owner,
 `offending_property` = key, `hint` = replacement) and hints `UnknownKey` in
 `validate::annotate_key_problems`; `validate::key_advice` produces
-`NearMissKey` advice, returned beside an accepted value
+`NearMissKey` advice with the declared candidate in
+`ValidationEvidence::NearMissKey`, returned beside an accepted value
 (`ValidationSuccess::key_advice`) and never among a failure's problems. Every
 suggestion ranks with `validation::suggest` (`md clean` uses it too). These
 annotations are skipped as key metadata by the projections in

@@ -2653,7 +2653,7 @@ fn advise_at<'a>(
                             None => Some(suggest::did_you_mean(near)),
                         };
                         if let Some(hint) = hint {
-                            out.push(near_miss_problem(segments, key, hint));
+                            out.push(near_miss_problem(segments, key, near, hint));
                         }
                     }
                 }
@@ -2714,7 +2714,7 @@ fn placement_hint(
     None
 }
 
-fn near_miss_problem(segments: &[String], key: &str, hint: String) -> ValidationProblem {
+fn near_miss_problem(segments: &[String], key: &str, candidate: &str, hint: String) -> ValidationProblem {
     let instance_path = JsonPointer::from_segments(segments.to_vec());
     ValidationProblem {
         path: instance_path.as_pointer_string(),
@@ -2732,7 +2732,7 @@ fn near_miss_problem(segments: &[String], key: &str, hint: String) -> Validation
         offending_properties: vec![key.to_string()],
         file_reference: None,
         caller_file: None,
-        evidence: None,
+        evidence: Some(ValidationEvidence::NearMissKey { candidate: candidate.to_string() }),
         default: None,
         hint: Some(hint),
     }

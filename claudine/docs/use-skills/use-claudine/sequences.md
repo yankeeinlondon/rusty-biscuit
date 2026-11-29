@@ -232,8 +232,15 @@ refuses too), provider switches before `--` the chosen provider cannot take
 refuses (`composition.shell_approval`), …),
 then exits `2` if any is an error or warning, else `0`. On a terminal a
 choice the run would ask about is a warning; without one it is an error.
-When the task list is unavailable, the dry run still checks known root
-inclusions and independent sequence settings such as `mode`.
+When the task list is unavailable, the dry run reports the walk as unchecked
+and still checks known root inclusions and independent settings such as `mode`.
+A missing prompt blocks the provider and input checks for its task, including
+when the prompt is declared in a referenced `kind: task` file.
+Use a finding's source and trail to identify the field to edit. For
+`./steps.yaml -> rows::map(candidate, prompt)`, a missing prompt points to
+the `candidate` field that supplied the reference, under the task that used it.
+When an inline prompt composes to nothing, edit the `prompt:` property or
+the task's `with.prompt` value, according to the report.
 A nested body step checks its prompt at the step's turn. A prior lifecycle
 write that may add a section leaves that section unchecked. Static
 inclusions checked before tasks start still need their files at preflight.
@@ -258,8 +265,10 @@ report's first row. If preflight passes, new warnings (a step's own
 Follow the hint at the named task. A `task:` reference can supply prompt
 inputs inside the referenced file beside its `prompt:`. Set a body step's
 provider or model on the document whose body runs. Spelling advice suggests
-a same-object rename only when the task accepts the corrected key. For a
-referenced list, edit the authored key at the source location in the report.
+a same-object rename only when the task accepts the corrected key and the
+source operator can still use the row. For a referenced list, edit the key
+at the reported source location. If `::map(incoming, sequence)` supplied a
+child step, its key is under `incoming` in the data file.
 Task, group, and group catalog references use the same key rules in YAML and
 Markdown frontmatter. A sequence report includes the catalog entry it selects.
 

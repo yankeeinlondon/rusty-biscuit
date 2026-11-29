@@ -192,7 +192,7 @@ struct PromptTask<'a> {
     /// The `with:` values known before the run, evaluated as the task's turn
     /// will see them.
     with_evaluated: Map<String, Value>,
-    /// The task's authored object, which may come from a selected data row.
+    /// The mapping supplying `with:`, which may come from a row or template.
     with_source: Option<(&'a Path, Vec<YamlPathSegment>)>,
     /// The `with:` keys known only at the task's turn.
     with_late: Vec<String>,
@@ -410,6 +410,10 @@ struct Check {
     root_subject: Option<SubjectId>,
     root: Option<ResolvedCompositionSource>,
     root_yaml: Option<std::sync::Arc<biscuit_file::serde_yaml_ng::Value>>,
+    /// The invocation's own prompt declaration refused before composition.
+    prompt_declaration: Option<FindingId>,
+    /// The mode a sequence invocation reaches after optional cleanup.
+    sequence_prompt_mode: composition::CompositionMode,
     locations: positions::Locations,
     setters: Map<String, Value>,
     invocation: Option<InvocationContext>,
@@ -452,9 +456,8 @@ struct Check {
     /// as unusable; their document's schema verdict on that same `agent`
     /// is not reported again.
     agent_reported: std::collections::HashSet<SubjectId>,
-    /// The selection hints (`agent`, `model`, `interactive`, `yolo`) a
-    /// subject's run refuses before it composes, each already one row: a
-    /// preview's refusal of the same key's composed value is not a second.
+    /// Controls whose value already has a refusal under this subject, so
+    /// subsequent preview and launch checks do not repeat it.
     hint_refused: std::collections::HashSet<(SubjectId, &'static str)>,
     /// Each task occurrence's trail, which its `not checked` rows carry so
     /// occurrences sharing a file stay apart in data output.
@@ -536,6 +539,8 @@ impl Check {
             root_subject: None,
             root: None,
             root_yaml: None,
+            prompt_declaration: None,
+            sequence_prompt_mode: composition::CompositionMode::ChainedDocument,
             locations: positions::Locations::default(),
             setters: Map::new(),
             invocation: None,
@@ -915,9 +920,11 @@ impl Check {
                 DocumentCheck::Missing(finding) => {
                     // A bare name the real command's picker takes is a
                     // choice it asks for, not a miss.
-                    if !self.root_choice(file, context, &finding) {
-                        let subject = self.root_subject();
-                        self.sink.push(subject, *finding);
+                    let subject = self.root_subject();
+                    let blocker = self.root_choice(file, context, &finding)
+                        .unwrap_or_else(|| self.sink.push(subject, *finding));
+                    if self.mode == Mode::Sequence {
+                        self.not_checked(subject, "tasks", "the sequence document could not be loaded", Some(blocker));
                     }
                     return None;
                 }
@@ -936,7 +943,10 @@ impl Check {
             Ok(root) => Some(root),
             Err(error) => {
                 let subject = self.root_subject();
-                self.push_error(subject, &error, Trail::default());
+                let blocker = self.push_error(subject, &error, Trail::default());
+                if self.mode == Mode::Sequence {
+                    self.not_checked(subject, "tasks", "the sequence document could not be loaded", blocker);
+                }
                 None
             }
         }
@@ -987,6 +997,12 @@ impl Check {
         {
             return self.push_error_context(subject, composition.presented(), trail, document, task);
         }
+        if let Some(error) = error.downcast_ref::<CompositionError>()
+            && let Some(document) = document
+            && let Some(id) = self.push_prompt_property_error(subject, error, document, trail.clone())
+        {
+            return Some(id);
+        }
         if let Some(CompositionError::RemovedGrammar { site: Some(site), removed, .. }) = error.downcast_ref::<CompositionError>() {
             let root_pass = self.root_positions.recording == Some(subject) || self.root_positions.probing == Some(subject);
             if let Some(row) = self.retired_read_rows.iter().find(|row| {
@@ -1030,7 +1046,14 @@ impl Check {
             // row's source already says where, so the message says what.
             let source = match property {
                 _ if *line > 0 => DiagnosticSource::at(Some(source_file.clone()), *line, 1),
-                Some(property) => self.locate_in(source_file, property, None, true),
+                Some(property) => {
+                    let (file, field) = tasks::authored_task_path(source_file, property, task);
+                    if field.is_empty() {
+                        DiagnosticSource::file_only(Some(file.to_path_buf()))
+                    } else {
+                        self.locate_path(file, &field, true)
+                    }
+                }
                 None => DiagnosticSource::file_only(Some(source_file.clone())),
             };
             let diagnostic = Diagnostic::actionable(
@@ -1073,11 +1096,14 @@ impl Check {
         }
         let composition = error.downcast_ref::<CompositionError>();
         let mut diagnostic = match claudine::diagnostics::as_diagnostic(error) {
-            // A sequence error's row says what its block says: the same
-            // hint, at its file.
+            // The typed cause supplies the meaning and hint. The report
+            // carries the authored address separately.
             Some(known) => {
                 let hint = composition.and_then(CompositionError::sequence_hint);
-                let mut diagnostic = Diagnostic::projected(known.code(), Severity::Error, error.to_string(), hint);
+                let message = task.filter(|task| task.site.row.is_some() || task.template_source.is_some())
+                    .and(composition).and_then(Self::task_grammar_message)
+                    .unwrap_or_else(|| error.to_string());
+                let mut diagnostic = Diagnostic::projected(known.code(), Severity::Error, message, hint);
                 if let Some(CompositionError::SequenceSourceShape { actual_type, .. }) = composition {
                     diagnostic.actual_type = Some((*actual_type).to_string());
                 }
@@ -1108,65 +1134,128 @@ impl Check {
         self.locate_path(&self.root_ref().resolved_path, path, value)
     }
 
-    /// Where `error` was written, as far as it is proven: its site's file at
-    /// the position the parser reported, else at its authored property's
-    /// value, else the file alone; a Markdown document that failed to load
-    /// at its own reported position, else that file. `None` when the error
-    /// names no file.
-    fn error_source(&self, error: &CompositionError) -> Option<DiagnosticSource> {
-        self.task_error_source(error, None)
-    }
-
-    fn task_error_source(&self, error: &CompositionError, task: Option<&composition::CheckedTask>) -> Option<DiagnosticSource> {
-        let locate = |file: &Path, property: &str, value| {
-            if let Some(task) = task.filter(|task| task.site.row.is_some()) {
-                for (base_file, base) in [task.site.authored(), (task.site.file.as_path(), task.site.property.as_str())] {
-                    if file == base_file && let Some(tail) = property.strip_prefix(base)
-                        && (tail.is_empty() || tail.starts_with('.'))
-                    {
-                        return self.locate_task_field(task, tasks::property_segments(tail), value);
-                    }
-                }
-            }
-            self.locate_in(file, property, None, value)
+    /// Resolve a typed grammar field once for both its trail and its token
+    /// position. A selected row or template can supply the effective field.
+    fn task_error_address<'a>(
+        error: &'a CompositionError, task: Option<&'a composition::CheckedTask>,
+    ) -> Option<(&'a Path, Vec<YamlPathSegment>, bool)> {
+        let address = |file, property, value| {
+            let (file, path) = tasks::authored_task_path(file, property, task);
+            (file, path, value)
         };
         if let Some(site) = error.sequence_site() {
-            let file = site.file.clone()?;
-            if let Some((line, column)) = site.position {
-                return Some(DiagnosticSource::at(Some(file), line, column));
-            }
-            if matches!(error, CompositionError::SequenceOffsetNotAList { .. } | CompositionError::SequenceOffsetMissing { .. })
-                && let Some(offset) = &site.property
-            {
+            let file = site.file.as_deref()?;
+            let property = site.property.as_deref()?;
+            if matches!(error.presented(), CompositionError::SequenceOffsetNotAList { .. } | CompositionError::SequenceOffsetMissing { .. }) {
+                let offset = property;
                 let path: Vec<_> = offset.split('.').map(|key| YamlPathSegment::Key(key.into())).collect();
-                return Some(self.locate_path(&file, &path, true));
+                return Some((file, path, true));
             }
-            return Some(match &site.property {
-                Some(property) => {
-                    let located = locate(&file, property, true);
-                    if located.line.is_none() && matches!(error, CompositionError::SequenceSourceShape { .. }) {
-                        locate(&file, property, false)
-                    } else {
-                        located
-                    }
-                }
-                None => DiagnosticSource::file_only(Some(file)),
-            });
+            return Some(address(file, property, true));
         }
-        match error {
+        match error.presented() {
+            CompositionError::ShellApprovalUnavailable { source_file, line: 0, property: Some(property), .. } => {
+                Some(address(source_file, property, true))
+            }
             CompositionError::LifecycleStackInvalidShape { source_path, property, .. }
             | CompositionError::LoopInvalid { source_path, property, .. }
             | CompositionError::TaskWhenInvalid { source_path, property, .. } => {
-                return Some(locate(source_path, property, true));
+                Some(address(source_path, property, true))
             }
-            CompositionError::LifecycleWithNotMapping { source_path, property, path, .. } => {
+            CompositionError::LifecycleWithNotMapping { source_path, property, path, .. }
+            | CompositionError::LifecycleWithWholeMapping { source_path, property, path, .. }
+            | CompositionError::LifecycleWithDynamicKey { source_path, property, path, .. }
+            | CompositionError::LifecycleWithEvaluationFailed { source_path, property, path, .. } => {
                 let property = if property.is_empty() { path.clone() } else { format!("{property}.{path}") };
-                return Some(locate(source_path, &property, true));
+                let (file, path) = tasks::authored_task_path(source_path, &property, task);
+                Some((file, path, !matches!(error.presented(), CompositionError::LifecycleWithDynamicKey { .. })))
             }
             CompositionError::WhenMisplaced { source_path, property, .. }
             | CompositionError::SequenceDeclarationMisplaced { source_path, property, .. } => {
-                return Some(locate(source_path, property, false));
+                Some(address(source_path, property, false))
             }
+            CompositionError::SequenceDeclarationShape { source_path, property, .. }
+            | CompositionError::SequenceDeclarationLoad { source_path, property, .. }
+            | CompositionError::TaskLoopMisplaced { source_path, property, .. } => {
+                Some(address(source_path, property, true))
+            }
+            _ => None,
+        }
+    }
+
+    /// Grammar messages use the effective construct name. Its where is
+    /// carried by the diagnostic source and authored trail.
+    fn task_grammar_message(error: &CompositionError) -> Option<String> {
+        fn field_name(property: &str) -> &str {
+            property.rsplit('.').next().unwrap_or(property)
+        }
+        match error.presented() {
+            CompositionError::TaskWhenInvalid { message, .. } => Some(format!("invalid task guard: {message}")),
+            CompositionError::LifecycleWithNotMapping { path, actual, .. } => {
+                Some(format!("`{path}` must be a mapping, got {actual}"))
+            }
+            CompositionError::LifecycleWithWholeMapping { path, raw, .. } => {
+                Some(format!("`{path}` cannot be supplied as a whole-mapping interpolation `{raw}`"))
+            }
+            CompositionError::LifecycleWithDynamicKey { key, .. } => {
+                Some(format!("`with:` has a dynamic key `{key}`; keys must be static strings"))
+            }
+            CompositionError::LifecycleWithEvaluationFailed { path, message, .. } => {
+                Some(format!("`{path}` could not be resolved: {message}"))
+            }
+            CompositionError::LifecycleStackInvalidShape { property, message, .. } => {
+                Some(format!("invalid lifecycle stack item in `{}`: {message}", field_name(property)))
+            }
+            CompositionError::LoopInvalid { property, message, .. } => {
+                let message = match property.rsplit_once(".loop") {
+                    Some((owner, _)) => message.replace(&format!("`{owner}.loop"), "`loop"),
+                    None => message.clone(),
+                };
+                Some(format!("invalid loop definition: {message}"))
+            }
+            CompositionError::WhenMisplaced { property, hint, .. }
+            | CompositionError::TaskLoopMisplaced { property, hint, .. }
+            | CompositionError::SequenceDeclarationMisplaced { property, hint, .. } => {
+                Some(format!("`{}` is not accepted here: {hint}", field_name(property)))
+            }
+            CompositionError::SequenceDeclarationShape { property, message, .. } => {
+                Some(format!("invalid sequence declaration `{}`: {message}", field_name(property)))
+            }
+            CompositionError::SequenceDeclarationLoad { property, source, .. } => {
+                Some(format!("sequence declaration `{}` could not be loaded: {source}", field_name(property)))
+            }
+            CompositionError::SequenceReferenceInvalid { path, problem, site, .. }
+                if site.file.as_ref() == Some(path) => {
+                    let field = site.property.as_deref()?.rsplit('.').next()?;
+                    claudine::composition::ExecutableField::from_key(field)
+                        .map(|field| format!("`{}:` {problem}", field.key()))
+                }
+            _ => None,
+        }
+    }
+
+    /// A parser's proven position, the authored field's token, or the file
+    /// alone when neither position can be established.
+    fn task_error_source(&self, error: &CompositionError, task: Option<&composition::CheckedTask>) -> Option<DiagnosticSource> {
+        if let Some(site) = error.sequence_site()
+            && let Some((line, column)) = site.position
+        {
+            return Some(DiagnosticSource::at(site.file.clone(), line, column));
+        }
+        if let Some((file, path, value)) = Self::task_error_address(error, task) {
+            if path.is_empty() {
+                return Some(DiagnosticSource::file_only(Some(file.to_path_buf())));
+            }
+            let located = self.locate_path(file, &path, value);
+            if located.line.is_none() && matches!(error.presented(), CompositionError::SequenceSourceShape { .. }) {
+                return Some(self.locate_path(file, &path, false));
+            }
+            return Some(located);
+        }
+        if let Some(site) = error.sequence_site() {
+            return site.file.clone().map(|file| DiagnosticSource::file_only(Some(file)));
+        }
+        match error.presented() {
             // At the `$schema` the document wrote, when it wrote one.
             CompositionError::SchemaLoad { source_path, .. } => {
                 return Some(self.locate_in(source_path, "$schema", None, true));
@@ -1176,7 +1265,7 @@ impl Check {
             }
             _ => {}
         }
-        let CompositionError::MarkdownLoad { path, source } = error else { return None };
+        let CompositionError::MarkdownLoad { path, source } = error.presented() else { return None };
         let located = match source {
             // Darkmatter places a frontmatter failure in its file's frame.
             claudine::composition::MarkdownLoadCause::Parse(markdown) => {
@@ -1212,11 +1301,63 @@ impl Check {
         shown(&self.root_ref().resolved_path, self.launch_dir.as_deref())
     }
 
+    fn push_prompt_property_error(
+        &mut self, subject: SubjectId, error: &CompositionError, file: &Path, trail: Trail,
+    ) -> Option<FindingId> {
+        use simplified_schema::ValidationProblemCode;
+
+        let (row, source) = match error {
+            CompositionError::PromptPropertyWrongType(actual) => {
+                let hint = if self.mode == Mode::Sequence && self.root_subject == Some(subject) {
+                    "write `prompt:` as a string, or remove it to compose the Markdown body"
+                } else {
+                    "write a string such as `prompt: Review this draft.`"
+                };
+                let mut row = Diagnostic::actionable(ValidationProblemCode::TypeMismatch.diagnostic_code(), Severity::Error, error.to_string(), hint);
+                row.expected_type = Some("string".into());
+                row.actual_type = Some(actual.clone());
+                let value = self.locate_in(file, "prompt", None, true);
+                (row, if value.line.is_some() { value } else { self.locate_in(file, "prompt", None, false) })
+            }
+            CompositionError::PromptPropertyMissing => (
+                Diagnostic::actionable(
+                    ValidationProblemCode::MissingRequired.diagnostic_code(), Severity::Error, error.to_string(),
+                    "add a `prompt:` string to frontmatter or pass `prompt=<text>` after the file",
+                ),
+                DiagnosticSource::file_only(Some(file.to_path_buf())),
+            ),
+            CompositionError::InlineComposeSequenceMismatch { .. } => (
+                Diagnostic::actionable(
+                    "composition.inline_sequence_mismatch", Severity::Error, error.to_string(),
+                    "run the document with `claudine sequence <file>`",
+                ),
+                self.locate_in(file, "sequence", None, true),
+            ),
+            _ => return None,
+        };
+        if !matches!(error, CompositionError::PromptPropertyMissing) {
+            self.hint_refused.insert((subject, "prompt"));
+        }
+        Some(self.push_row(subject, row.with_source(source).with_trail(trail)))
+    }
+
+    /// Only the invocation's own input and body checks depend on its mode.
+    fn prompt_declaration_for(&self, task: &PromptTask<'_>) -> Option<FindingId> {
+        let blocker = self.prompt_declaration?;
+        (!matches!(task.launch, LaunchStage::Task) && task.prompt.resolved_path == self.root_ref().resolved_path)
+            .then_some(blocker)
+    }
+
     fn check_single(&mut self) {
         self.tasks = 1;
         let subject = self.root_subject();
         let chosen = self.supplied_file_choices();
         let root = self.root_ref().clone();
+        if self.mode == Mode::InlineCompose
+            && let Err(error) = super::compose::inline_prompt_declaration(&root)
+        {
+            self.prompt_declaration = self.push_prompt_property_error(subject, &error, &root.resolved_path, Trail::default());
+        }
         let task = PromptTask {
             subject,
             trail: Trail::default(),
@@ -1473,6 +1614,17 @@ impl Check {
         format!("{} failed its own checks", shown(document, self.launch_dir.as_deref()))
     }
 
+}
+
+/// The declaration gate already accounts for this stored-value schema
+/// refusal. Keep constraints on the string and evidence from other fields.
+fn prompt_shape_problem(problem: &simplified_schema::ValidationProblem) -> bool {
+    use simplified_schema::{ValidationEvidence, ValidationProblemCode};
+    problem.default.is_none() && problem.caller_file.is_none()
+        && ((matches!(problem.instance_path.segments(), [key] if key == "prompt")
+            && (problem.code == ValidationProblemCode::TypeMismatch || problem.evidence == Some(ValidationEvidence::UnionTypeMismatch)))
+            || (problem.instance_path.is_empty() && problem.code == ValidationProblemCode::MissingRequired
+                && problem.property.as_deref() == Some("prompt")))
 }
 
 /// The state a real sequence run is in where its passive report is taken.

@@ -145,7 +145,7 @@ assert_eq!(decode_leaf(&token), Some(Ok("{{ kept as data }}".to_string())));
 - [Authoring a schema](./docs/topics/language/index.md): what a schema looks like, its main forms, the language reference, and its limitations.
 - [Objects and named types](./docs/topics/language/objects-and-named-types.md): nested objects, reusable and imported named types, and object composition, which copies one object's properties into another with `...name` or `$extends`.
 - [Conversion](./docs/topics/conversion.md): which almost-right values soft validation converts.
-- [Diagnostics](./docs/topics/diagnostics.md) covers typed errors, source locations, constraint evidence, and spelling hints for the authored object.
+- [Diagnostics](./docs/topics/diagnostics.md) covers typed errors, source locations, constraint evidence, and structured near-miss suggestions for the authored object.
 - [Selecting a schema file](./docs/topics/selecting-schema-files.md): which file a schema reference names, what was probed, where a missing file would be created, and whether the file is a valid `$schema` target.
 - [Custom vocabulary](./docs/topics/custom-vocabulary.md): the `darkmatter-*` formats and `x-darkmatter-*` keywords in a lowered schema, and what other JSON Schema validators miss.
 - [Host capabilities](./docs/topics/host-capabilities.md): which checks need a file system, and when the library reads the running process.

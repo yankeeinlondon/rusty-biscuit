@@ -581,6 +581,16 @@ pub const CODES: &[CodeSpec] = &[
         severity_override: Some(Severity::Warning),
         detail: &[],
     },
+    // The passive check observes the inline-compose command's mode guard.
+    CodeSpec {
+        code: "composition.inline_sequence_mismatch",
+        category: Category::Composition,
+        disposition: Disposition::Correctable,
+        origin: Origin::Caller,
+        dry_run_report: true,
+        severity_override: None,
+        detail: &["source_path"],
+    },
     CodeSpec {
         code: "composition.failed",
         category: Category::Composition,
@@ -933,7 +943,7 @@ mod tests {
         // A launch-only refusal: the dry run reports a slot by its own code.
         assert!(!code_spec("composition.schema_slot_failed").unwrap().dry_run_report);
         assert!(!code_spec("internal.bug").unwrap().dry_run_report);
-        assert_eq!(scoped.len(), 17, "{scoped:?}");
+        assert_eq!(scoped.len(), 18, "{scoped:?}");
     }
 
     #[test]
@@ -959,8 +969,9 @@ mod tests {
         // interactive-session refusals `composition.inline_interactive_unsupported`
         // and `composition.interactive_timeout_conflict` → 66, plus a
         // forwarded provider argument the resolved provider refuses
-        // (`composition.provider_tail_mismatch`) → 67.
+        // (`composition.provider_tail_mismatch`) → 67, plus the dry run's
+        // inline sequence mismatch (`composition.inline_sequence_mismatch`) → 68.
         // This pins the count so an accidental drop or duplicate is caught.
-        assert_eq!(CODES.len(), 67);
+        assert_eq!(CODES.len(), 68);
     }
 }

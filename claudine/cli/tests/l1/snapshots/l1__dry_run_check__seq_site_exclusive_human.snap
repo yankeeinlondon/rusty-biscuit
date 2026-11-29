@@ -9,6 +9,6 @@ task both (sequence[0])
       at seq.md:4:5
       hint: keep exactly one executable per task, and move the others
             into their own tasks
-  ℹ not checked: provider, inputs (more than one executable)
+  ℹ not checked: task (more than one executable)
 
-Dry run found 1 error and 0 warnings; 2 checks not run. Previewed 0 of 1 task.
+Dry run found 1 error and 0 warnings; 1 check not run. Previewed 0 of 1 task.

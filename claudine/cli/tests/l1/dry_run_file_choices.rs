@@ -137,8 +137,11 @@ fn a_bare_sequence_root_with_a_candidate_is_a_pending_choice() {
     let fixture = fixture("dry-run-choice-sequence");
     let json = run(&fixture, TERMINAL, &["sequence", "flow.md", "--dry-run", "--json"]);
     assert_eq!(json.code, Some(2), "{}", json.stderr);
-    assert_eq!(json.rows(), [pending()]);
+    assert_eq!(json.rows(), [pending(), ("dm.check.not_checked".into(), "info".into())]);
     assert_eq!(json.row("composition.file_choice_pending")["notes"], serde_json::json!(["~/.claudine/prompts/flow.md"]));
+    let unchecked = json.row("dm.check.not_checked");
+    assert_eq!(unchecked["message"], "not checked: tasks (the sequence document could not be loaded)");
+    assert!(unchecked["related"].is_null(), "a pending choice has no authored source: {unchecked:#}");
 }
 
 /// A redirected run cannot ask, so its picker refuses: the miss is an

@@ -965,9 +965,11 @@ fn direct_composition_empty_body_returns_composed_body_empty() {
         CompositionError::ComposedBodyEmpty {
             source_path,
             mode,
+            inline_input,
             provided_overrides,
             cause,
         } => {
+            assert_eq!(inline_input, None);
             assert_eq!(cause, darkmatter::findings::EmptyBodyCause::Whitespace);
             assert_eq!(source_path, source.resolved_path);
             assert_eq!(mode, CompositionMode::ChainedDocument);

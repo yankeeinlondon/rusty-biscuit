@@ -7,7 +7,7 @@
 //! read-only `PATH` snapshot, and the configuration from the passive load.
 
 use claudine::composition::sequence::preflight::TaskIdentity;
-use claudine::composition::sequence::preflight::providers::{HintState, LaunchDecision, ProviderPrediction};
+use claudine::composition::sequence::preflight::providers::{HintLayer, HintState, LaunchDecision, ProviderPrediction};
 use claudine::composition::{
     AgentResolutionState, EffectiveSelectionHints, InstalledProviderSnapshot, ResolvedExecutionTarget,
     ResolvedSessionInteractivity, SequenceTaskProviderProblem,
@@ -134,12 +134,12 @@ impl Check {
                     Some(favorite) => format!("; the picker defaults to the configured `preferred_agent` ({favorite})"),
                     None => String::new(),
                 };
-                self.push_unresolved(task, &state, &trace, Severity::Warning, &format!("an interactive run asks you to choose{picker}"));
+                self.push_unresolved(task, &state, &trace, Severity::Warning, &format!("an interactive run asks you to choose{picker}"), None);
                 Selected::None
             }
             TargetDecision::Refused(_) => {
                 let state = classify_after_trace(&hints, &self.selection_env().snapshot);
-                self.push_unresolved(task, &state, &trace, Severity::Error, "a non-interactive run fails here");
+                self.push_unresolved(task, &state, &trace, Severity::Error, "a non-interactive run fails here", None);
                 Selected::None
             }
         }
@@ -207,9 +207,9 @@ impl Check {
                 // A sequence reviews every unresolved task on a terminal
                 // (`review::needs_review`) and fails without one.
                 if self.stderr_is_tty {
-                    self.push_unresolved(task, &state, &trace, Severity::Warning, "an interactive run asks you to choose");
+                    self.push_unresolved(task, &state, &trace, Severity::Warning, "an interactive run asks you to choose", None);
                 } else {
-                    self.push_unresolved(task, &state, &trace, Severity::Error, "a non-interactive run fails here");
+                    self.push_unresolved(task, &state, &trace, Severity::Error, "a non-interactive run fails here", None);
                 }
                 Selected::None
             }
@@ -228,18 +228,27 @@ impl Check {
                 {
                     self.hint_refused.insert((task.subject, key));
                 }
-                if let CompositionError::SequenceTaskProviderSelection { problem, .. } = &error
+                if let CompositionError::SequenceTaskProviderSelection { hint_path, property, problem, .. } = &error
                     && let SequenceTaskProviderProblem::Unresolvable { state, .. } = problem.as_ref()
                 {
-                    self.push_unresolved(task, state, &trace, Severity::Error, "the run fails before any task starts");
+                    let source = self.provider_hint_source(task, hint_path, property);
+                    self.push_unresolved(task, state, &trace, Severity::Error, "the run fails before any task starts", source);
                 } else {
                     let code = claudine::diagnostics::as_diagnostic(&error).map_or(INTERNAL_BUG, |known| known.code());
-                    let remedy = match &error {
-                        CompositionError::SequenceTaskProviderSelection { problem, .. } => Some(problem.remedy().to_string()),
-                        _ => None,
+                    let (message, remedy, source) = match &error {
+                        CompositionError::SequenceTaskProviderSelection { hint_path, property, problem, .. } => {
+                            let key = property.rsplit('.').next().unwrap_or(property);
+                            let setting = if key == "model" { "model" } else { "provider" };
+                            let message = format!("cannot select a {setting} from `{key}` because {problem}");
+                            (message, Some(problem.remedy().to_string()), self.provider_hint_source(task, hint_path, property))
+                        }
+                        _ => (error.to_string(), None, None),
                     };
-                    let mut finding = Diagnostic::projected(code, Severity::Error, error.to_string(), remedy)
+                    let mut finding = Diagnostic::projected(code, Severity::Error, message, remedy)
                         .with_trail(task.trail.clone());
+                    if let Some(source) = source {
+                        finding = finding.with_source(source);
+                    }
                     for line in trace.lines() {
                         finding = finding.with_note(line);
                     }
@@ -247,6 +256,28 @@ impl Check {
                 }
                 Selected::None
             }
+        }
+    }
+
+    fn provider_hint_source(&self, task: &PromptTask<'_>, file: &Path, property: &str) -> Option<DiagnosticSource> {
+        let layer = match &task.selection {
+            TaskHints::Task { prediction: Some(prediction), .. } => [&prediction.agent, &prediction.model]
+                .into_iter().find_map(|state| {
+                    let source = match state {
+                        HintState::Absent => return None,
+                        HintState::Static { source, .. } | HintState::DecidedAtLaunch { source, .. }
+                        | HintState::Failed { source, .. } | HintState::Circular { source, .. }
+                        | HintState::EmptyAgentList { source } => source,
+                    };
+                    (source.source_path == file && source.property == property).then_some(source.layer)
+                }),
+            _ => None,
+        };
+        match layer {
+            Some(HintLayer::With) => self.with_field_source(task, property.rsplit('.').next()?, true)
+                .or_else(|| Some(DiagnosticSource::file_only(Some(file.to_path_buf())))),
+            Some(HintLayer::CallerSetter) => None,
+            _ => Some(self.locate_in(file, property, None, true)),
         }
     }
 
@@ -288,6 +319,7 @@ impl Check {
         trace: &SelectionTrace,
         severity: Severity,
         consequence: &str,
+        source: Option<DiagnosticSource>,
     ) {
         // A run that fails here never reads the composed `agent`.
         if severity == Severity::Error {
@@ -355,6 +387,9 @@ impl Check {
             }
         };
         let mut finding = Diagnostic::actionable(code, severity, message, hint).with_trail(task.trail.clone());
+        if let Some(source) = source {
+            finding = finding.with_source(source);
+        }
         for line in trace.lines() {
             finding = finding.with_note(line);
         }
@@ -404,9 +439,13 @@ impl Check {
                 | claudine::composition::ProviderResolutionReason::FrontmatterList
         );
         let origin = chosen_by_document
-            .then(|| match self.layered_supplier(task, "agent") {
-                Some(supplier) => Some(claudine::composition::SettingOrigin::supplied(supplier)),
-                None => claudine::composition::SettingOrigin::document_key(&task.prompt.resolved_path, "agent"),
+            .then(|| {
+                let supplier = |key: &str| self.layered_supplier(task, key);
+                let setting_origin = |key: &str| self.with_setting_origin(task, key);
+                let document = interactivity::LaunchDocument {
+                    path: &task.prompt.resolved_path, supplier: &supplier, authored_setting: Some(&setting_origin),
+                };
+                document.origin("agent")
             })
             .flatten();
         let refusal = CompositionError::model_required(provider, origin);
@@ -449,7 +488,10 @@ impl Check {
     ) {
         let late_timeout = ["timeout", "step_timeout"].into_iter().find_map(|key| launch.late(key));
         let supplier = |key: &str| self.layered_supplier(task, key);
-        let document = interactivity::LaunchDocument { path: &task.prompt.resolved_path, supplier: &supplier };
+        let setting_origin = |key: &str| self.with_setting_origin(task, key);
+        let document = interactivity::LaunchDocument {
+            path: &task.prompt.resolved_path, supplier: &supplier, authored_setting: Some(&setting_origin),
+        };
         let refusals = |session| {
             let inline = provider.and_then(|provider| {
                 interactivity::inline_interactive_refusal(provider, session, task.mode == composition::CompositionMode::InlineFrontmatterPrompt, &document)
@@ -552,6 +594,18 @@ impl Check {
         layered.then(|| interactivity::supplier_phrase(key, self.mode == Mode::Sequence))
     }
 
+    /// A mapped or template-supplied setting has a document token even
+    /// though it was layered over the prompt document.
+    fn with_setting_origin(&self, task: &PromptTask<'_>, key: &str) -> Option<claudine::composition::SettingOrigin> {
+        if self.setters.contains_key(key) || !task.with_evaluated.contains_key(key) {
+            return None;
+        }
+        let source = self.with_field_source(task, key, false)?;
+        Some(claudine::composition::SettingOrigin::Document {
+            file: source.file?, key: key.to_string(), line: source.line?, column: source.column?,
+        })
+    }
+
     /// The document's selection hints under the caller's setters, as a real
     /// run reads them; a hint of the wrong type is recorded.
     ///
@@ -606,8 +660,23 @@ impl Check {
         }
         let Some(verdict) = self.launch_schema_refusal(task, key) else { return false };
         let code = claudine::diagnostics::as_diagnostic(&verdict).map_or("composition.schema_validation", |known| known.code());
-        let row = Diagnostic::projected(code, Severity::Error, verdict.to_string(), None)
-            .with_source(self.locate_in(&task.prompt.resolved_path, key, None, true));
+        let supplied = self.setters.contains_key(key);
+        let overlaid = task.with_evaluated.contains_key(key);
+        let message = match &verdict {
+            CompositionError::SchemaValidation { message, .. } if supplied || overlaid => {
+                format!("schema validation failed: {message}")
+            }
+            _ => verdict.to_string(),
+        };
+        let source = if supplied {
+            DiagnosticSource::file_only(None)
+        } else if overlaid {
+            self.with_field_source(task, key, true)
+                .unwrap_or_else(|| DiagnosticSource::file_only(Some(task.task_path.clone())))
+        } else {
+            self.locate_in(&task.prompt.resolved_path, key, None, true)
+        };
+        let row = Diagnostic::projected(code, Severity::Error, message, None).with_source(source);
         let row = if task.trail.is_empty() { row } else { row.with_trail(task.trail.clone()) };
         self.push_row(task.subject, row);
         self.hint_refused.insert((task.subject, key));

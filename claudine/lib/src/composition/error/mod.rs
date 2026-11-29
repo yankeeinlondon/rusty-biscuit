@@ -31,9 +31,11 @@ use crate::harness::ResolutionDetail;
 use crate::provider::Provider;
 use thiserror::Error;
 
+mod empty_prompt;
 mod lifecycle_authoring;
 mod lifecycle_preflight;
 mod site;
+pub use empty_prompt::InlinePromptInput;
 pub use site::{SequenceSite, SettingOrigin};
 #[allow(missing_docs)]
 mod render;
@@ -3397,27 +3399,21 @@ pub enum CompositionError {
         query: String,
     },
 
-    /// Composition succeeded but produced an empty body.
+    /// Composition succeeded but produced an empty prompt.
     ///
     /// The Markdown composed cleanly (no transclusion or shell-expansion
     /// failures), but the prompt is empty; `cause` says why. Sending the result to a provider
     /// CLI would surface as `"Input must be provided ..."` from the provider
     /// rather than naming the real cause, so the composition layer short-
     /// circuits here with an actionable error.
-    #[error(
-        "composed prompt body is empty for {}{}",
-        biscuit_file::to_forward_slash_string(source_path),
-        if provided_overrides.is_empty() {
-            String::new()
-        } else {
-            format!(" (provided: {})", provided_overrides.join(", "))
-        }
-    )]
+    #[error("{}", empty_prompt::empty_prompt_message(source_path, *inline_input, cause, provided_overrides))]
     ComposedBodyEmpty {
         /// The prompt file that produced the empty body.
         source_path: PathBuf,
         /// Composition mode in effect when the body was produced.
         mode: super::types::CompositionMode,
+        /// The winning input for inline composition.
+        inline_input: Option<InlinePromptInput>,
         /// Top-level keys of `key=value` / `--set` overrides applied during
         /// composition, in declaration order. Useful for telling the user
         /// which variables were actually visible to `::block when=…`

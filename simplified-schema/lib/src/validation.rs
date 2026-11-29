@@ -111,6 +111,11 @@ pub enum ValidationEvidence {
     MinimumNumber(Value),
     /// The string does not match this pattern.
     Pattern(String),
+    /// The declared field a near-miss advisory suggests for the authored key.
+    NearMissKey {
+        /// The exact property named by the advice, before rendering the hint.
+        candidate: String,
+    },
     /// Each `anyOf` arm's scalar refusals at this value, in schema order.
     /// Present only when these operands account for every reported arm error.
     UnionScalarRejections(Vec<Vec<ScalarRejection>>),

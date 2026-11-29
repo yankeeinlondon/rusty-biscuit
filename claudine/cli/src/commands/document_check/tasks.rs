@@ -209,33 +209,46 @@ pub(super) fn property_segments(property: &str) -> Vec<YamlPathSegment> {
     segments
 }
 
-/// Maps a parser's execution address back to the selected row's authored
-/// pointer, including literal offset keys that contain bracket characters.
-fn authored_parser_owner<'a>(file: &'a Path, property: &str, task: Option<&'a TaskSite>) -> (&'a Path, Vec<String>) {
-    if let Some(task) = task
-        && let Some(pointer) = &task.row_pointer
-        && let Some((authored_file, authored_property)) = &task.row
-    {
-        for (address_file, address) in [(authored_file, authored_property), (&task.file, &task.property)] {
-            if file == address_file && let Some(suffix) = property.strip_prefix(address) {
-                if suffix.is_empty() {
-                    return (authored_file, super::positions::segments(pointer));
-                }
-                if let Some(suffix) = suffix.strip_prefix('.') {
-                    let mut owner = super::positions::segments(pointer);
-                    owner.extend(property_pointer(suffix));
-                    return (authored_file, owner);
-                }
+/// Maps a parser's execution address to the row and fields that supplied
+/// it, preserving literal offset keys and mapped container operands.
+fn authored_parser_owner<'a>(file: &'a Path, property: &str, task: Option<&'a CheckedTask>) -> (&'a Path, Vec<String>) {
+    let (file, owner) = authored_task_path(file, property, task);
+    (file, super::positions::segments(&owner))
+}
+
+/// A parser can name a task's plan address or the selected row's address.
+/// In either frame, its suffix names an effective task field.
+pub(super) fn authored_task_path<'a>(
+    file: &'a Path, property: &str, task: Option<&'a CheckedTask>,
+) -> (&'a Path, Vec<YamlPathSegment>) {
+    if let Some(task) = task {
+        let (authored_file, _) = task.site.authored();
+        for (address_file, address) in [task.site.authored(), (task.site.file.as_path(), task.site.property.as_str())] {
+            if file == address_file && let Some(suffix) = property.strip_prefix(address)
+                && (suffix.is_empty() || suffix.starts_with('.'))
+            {
+                return (authored_file, task_field_path(task, property_segments(suffix)));
             }
         }
     }
-    (file, property_pointer(property))
+    (file, property_segments(property))
 }
 
 /// Path to the supplier of an effective field below a task. Offset keys
 /// and operator operands are literal segments, including any brackets.
 fn task_field_path(task: &CheckedTask, mut fields: Vec<YamlPathSegment>) -> Vec<YamlPathSegment> {
+    if let Some(YamlPathSegment::Key(field)) = fields.first()
+        && let Some((template, supplied)) = &task.template_source
+        && supplied.contains(field)
+    {
+        let mut path = template.clone();
+        path.append(&mut fields);
+        return path;
+    }
     let Some(pointer) = &task.site.row_pointer else {
+        if task.site.row.is_some() {
+            return Vec::new();
+        }
         let mut path = property_segments(&task.site.property);
         path.append(&mut fields);
         return path;
@@ -267,6 +280,7 @@ fn frame_noun(executable: Option<ExecutableField>) -> &'static str {
 
 /// The trail of a task at `site`: its enclosing tasks, then the task.
 pub(super) fn site_trail(site: &TaskSite) -> Trail {
+    let (_, property) = site.authored();
     let frames = site
         .frames
         .iter()
@@ -279,10 +293,37 @@ pub(super) fn site_trail(site: &TaskSite) -> Trail {
         .chain(std::iter::once(TrailFrame::Host {
             host: "task",
             label: site.name.clone(),
-            property: site.property.clone(),
+            property: property.to_owned(),
             source: None,
         }))
         .collect();
+    Trail::new(frames)
+}
+
+/// Replace the occurrence's address with its authored field. A field in
+/// a separate document follows the occurrence that reached that document.
+fn task_field_trail(task: &CheckedTask, trail: &Trail, file: &Path, field: &[YamlPathSegment]) -> Trail {
+    if field.is_empty() {
+        return trail.clone();
+    }
+    let mut frames = trail.frames().to_vec();
+    let authored_file = task.site.authored().0;
+    let authored_property = TaskSite::display_property(field);
+    if file != authored_file {
+        if let Some(TrailFrame::Host { property, .. }) = frames.last_mut()
+            && let Some(executable) = task.executable
+        {
+            *property = TaskSite::display_property(&task_field_path(task, vec![YamlPathSegment::Key(executable.key().into())]));
+        }
+        frames.push(TrailFrame::Host {
+            host: frame_noun(task.terminal_executable()),
+            label: file.file_name().unwrap_or(file.as_os_str()).to_string_lossy().into_owned(),
+            property: authored_property,
+            source: Some(DiagnosticSource::file_only(Some(file.to_path_buf()))),
+        });
+    } else if let Some(TrailFrame::Host { property, .. }) = frames.last_mut() {
+        *property = authored_property;
+    }
     Trail::new(frames)
 }
 
@@ -363,6 +404,16 @@ impl Check {
             .partition(|verdict| verdict.owner.len() > 1 && verdict.owner[0] == "sequence");
         let root_subject = self.root_subject();
         self.push_key_rows(root_subject, &Trail::default(), &own.iter().collect::<Vec<_>>(), false);
+        match super::super::compose::authored_prompt(&root) {
+            Ok(Some(_)) => self.sequence_prompt_mode = composition::CompositionMode::InlineFrontmatterPrompt,
+            Ok(None) => {}
+            Err(error) => {
+                self.prompt_declaration = self.push_prompt_property_error(root_subject, &error, &root.resolved_path, Trail::default());
+                // The root's Markdown body cannot stand in for a refused
+                // declaration. Only independently authored sections are read.
+                self.sequence_prompt_mode = composition::CompositionMode::InlineFrontmatterPrompt;
+            }
+        }
         if self.purpose != Purpose::Advisory {
             self.sequence_supplied_files();
         }
@@ -403,14 +454,17 @@ impl Check {
         // The real run drops the root's invalid optional values, with a
         // warning, before it reads any task (`commands/sequence.rs`).
         if self.purpose == Purpose::DryRun {
-            let (_, _, dropped) = composition::drop_invalid_optionals(
+            let (scrubbed, _, dropped) = composition::drop_invalid_optionals(
                 root.clone(),
                 (!self.setters.is_empty()).then(|| Value::Object(self.setters.clone())),
                 Some(invocation.launch_cwd()),
                 source_context.file_resolution_context(),
                 invocation.trigger_findings(),
             );
-            for drop in &dropped {
+            if self.prompt_declaration.is_none() && !scrubbed.markdown.frontmatter().as_map().contains_key("prompt") {
+                self.sequence_prompt_mode = composition::CompositionMode::ChainedDocument;
+            }
+            for drop in dropped.iter().filter(|drop| self.prompt_declaration.is_none() || drop.property != "prompt") {
                 if self.dropped_reported.insert((root.resolved_path.clone(), drop.property.clone())) {
                     let row = super::preview::dropped_row(self, &root.resolved_path, drop);
                     self.sink.push(root_subject, row);
@@ -471,6 +525,7 @@ impl Check {
         self.push_key_rows(root_subject, &Trail::default(), &root_keys, false);
 
         let mut blocker = None;
+        let mut source_command_blocker = None;
         let (strict_root, other_failures): (Vec<_>, _) = std::mem::take(&mut check.root_failures)
             .into_iter().partition(|failure| matches!(&failure.error,
                 CompositionError::SchemaValidation { source_path, violations, .. }
@@ -479,7 +534,10 @@ impl Check {
         for failure in &check.root_failures {
             // For an unread list, the source failure follows the independent
             // root checks. That source failure alone blocks the task walk.
-            blocker = self.push_failure(root_subject, failure, Trail::default(), None, None);
+            blocker = self.push_failure(root_subject, failure, Trail::default(), None);
+            if matches!(failure.error, CompositionError::SequenceShellFailed { .. }) {
+                source_command_blocker = blocker;
+            }
         }
         // The root's supplied files are judged on their own, before the walk
         // (`sequence_supplied_files`); the same verdict is not a second row.
@@ -496,7 +554,7 @@ impl Check {
         let child_grammar = child_grammar(&check, &root, &task_keys);
         let mut root_violations = Vec::new();
         for owner in check.owner_failures.iter().filter(|owner| owner.task.is_none()).filter(|owner| !supplied_only(owner)) {
-            if positions && owner.document == root.resolved_path && self.root_verdict_awaits_launch(&root) {
+            if positions && self.prompt_declaration.is_none() && owner.document == root.resolved_path && self.root_verdict_awaits_launch(&root) {
                 self.root_verdict_deferred = true;
                 continue;
             }
@@ -581,7 +639,12 @@ impl Check {
         let mut rows = Vec::new();
         match check.list {
             RootList::Command => {
-                self.not_checked(root_subject, "tasks", "the list comes from a shell command a dry run skips", None);
+                let reason = if source_command_blocker.is_some() {
+                    "the shell command that supplies the list was refused"
+                } else {
+                    "the list comes from a shell command a dry run skips"
+                };
+                self.not_checked(root_subject, "tasks", reason, source_command_blocker);
             }
             // The root failure already said why the list was not decided.
             RootList::Deferred => {}
@@ -628,8 +691,8 @@ impl Check {
         }
     }
 
-    /// Records `failure` for `subject`: its reference finding (located at
-    /// `source`) when it has one, else its projected error. A key refusal a
+    /// Records `failure` at the authored field that supplied it, whether it
+    /// carries a reference finding or a typed error. A key refusal a
     /// schema-key row already reported is not reported again; the row
     /// stands for it (its id when `subject` holds it, else `None`).
     fn push_failure(
@@ -637,7 +700,6 @@ impl Check {
         subject: SubjectId,
         failure: &CheckFailure,
         trail: Trail,
-        source: Option<DiagnosticSource>,
         task: Option<&CheckedTask>,
     ) -> Option<FindingId> {
         let parser_key = match &failure.error {
@@ -655,13 +717,14 @@ impl Check {
             && (owner.is_empty() || owner.ends_with('.'))
         {
             let owner = owner.strip_suffix('.').unwrap_or(owner);
-            let (file, owner) = authored_parser_owner(file, owner, task.map(|task| &task.site));
+            let (file, owner) = authored_parser_owner(file, owner, task);
             let owner = simplified_schema::validation::JsonPointer::from_segments(owner).as_pointer_string();
             if self.key_is_covered(&AuthoredKey {
                 file: file.to_path_buf(), owner: owner.clone(), key: key.clone(), code: code.diagnostic_code(),
             }, task.map(|task| &task.site)) {
                 return self.keyed.get(&(file.to_path_buf(), key.clone()))?.iter()
-                    .find(|row| row.subject == subject && row.path == owner)
+                    .find(|row| row.subject == subject && row.path == owner
+                        && self.sink.get(row.id).is_some_and(|record| record.code == code.diagnostic_code()))
                     .map(|row| row.id);
             }
         }
@@ -686,12 +749,14 @@ impl Check {
             self.not_checked(subject, check, &reason.describe(), None);
             return None;
         }
+        let trail = match task.zip(Self::task_error_address(&failure.error, task)) {
+            Some((task, (file, path, _))) if !path.is_empty() => task_field_trail(task, &trail, file, &path),
+            _ => trail,
+        };
         let id = match &failure.finding {
             Some(finding) => {
                 let finding = finding.clone().with_trail(trail);
-                let source = source.or_else(|| {
-                    finding.source.is_none().then(|| self.error_source(&failure.error)).flatten()
-                });
+                let source = self.task_error_source(&failure.error, task);
                 let finding = match source {
                     Some(source) => finding.with_source(source),
                     None => finding,
@@ -700,18 +765,14 @@ impl Check {
             }
             None => self.push_error_context(subject, &failure.error, trail, None, task),
         };
-        if let Some(id) = id {
-            let authored = match &failure.error {
-                CompositionError::SequenceSourceShape { site, .. } => site.file.as_ref().zip(site.property.as_deref()),
-                CompositionError::LifecycleStackInvalidShape { source_path, property, .. }
-                | CompositionError::LoopInvalid { source_path, property, .. } => Some((source_path, property.as_str())),
-                _ => None,
-            };
-            if let Some((file, property)) = authored {
-                let pointer = property_pointer(property);
-                let loop_cap = matches!(&failure.error, CompositionError::LoopInvalid { .. }) && loop_cap_property(&pointer);
-                self.grammar_rows.insert((subject, file.clone(), pointer), (id, loop_cap));
-            }
+        if let Some(id) = id
+            && matches!(&failure.error, CompositionError::SequenceSourceShape { .. }
+                | CompositionError::LifecycleStackInvalidShape { .. } | CompositionError::LoopInvalid { .. })
+            && let Some((file, path, _)) = Self::task_error_address(&failure.error, task)
+        {
+            let pointer = super::positions::segments(&path);
+            let loop_cap = matches!(&failure.error, CompositionError::LoopInvalid { .. }) && loop_cap_property(&pointer);
+            self.grammar_rows.insert((subject, file.to_path_buf(), pointer), (id, loop_cap));
         }
         id
     }
@@ -727,12 +788,20 @@ impl Check {
     }
 
     pub(super) fn locate_task_field(&self, task: &CheckedTask, fields: Vec<YamlPathSegment>, value: bool) -> DiagnosticSource {
-        self.locate_path(task.site.authored().0, &task_field_path(task, fields), value)
+        let file = task.site.authored().0;
+        let field = task_field_path(task, fields);
+        if field.is_empty() {
+            return DiagnosticSource::file_only(Some(file.to_path_buf()));
+        }
+        self.locate_path(file, &field, value)
     }
 
     fn task_anchor(&self, task: &CheckedTask) -> DiagnosticSource {
         let file = task.site.authored().0;
         let mut path = task_field_path(task, Vec::new());
+        if path.is_empty() {
+            return DiagnosticSource::file_only(Some(file.to_path_buf()));
+        }
         if task.item.get("name").is_some() {
             path.push(YamlPathSegment::Key("name".into()));
             let name = self.locate_path(file, &path, false);
@@ -788,7 +857,7 @@ impl Check {
         reported: &[&ValidationProblem],
     ) -> Option<FindingId> {
         let CompositionError::SchemaValidation { source_path, problems, violations, .. } = &owner.failure.error else {
-            return self.push_failure(subject, &owner.failure, trail, None, None);
+            return self.push_failure(subject, &owner.failure, trail, None);
         };
         let held = |problem: &ValidationProblem| {
             use simplified_schema::ValidationProblemCode;
@@ -810,6 +879,13 @@ impl Check {
         let mut represented = None;
         let remaining: Vec<_> = violations.iter().filter(|problem| {
             if reported.iter().any(|old| same_authored_problem(old, problem)) { return false; }
+            if self.prompt_declaration.is_some()
+                && self.root_subject == Some(subject)
+                && *source_path == self.root_ref().resolved_path
+                && prompt_shape_problem(problem)
+            {
+                return false;
+            }
             if let Some(id) = held(problem) {
                 represented.get_or_insert(id);
                 return false;
@@ -855,7 +931,7 @@ impl Check {
         let narrowed = remaining.len() < violations.len();
         let first = if narrowed { remaining.first().map(|problem| &problem.path) } else { problems.first() };
         if !narrowed && first.is_none_or(|pointer| !pointer.starts_with('/')) {
-            return self.push_failure(subject, &owner.failure, trail, None, None);
+            return self.push_failure(subject, &owner.failure, trail, None);
         }
         let source = match first.filter(|pointer| pointer.starts_with('/')) {
             Some(first) => {
@@ -933,8 +1009,9 @@ impl Check {
         let site = &task.site;
         // A data row selected by another file is located where it was
         // written; it resolves from the file that selected it.
-        let (authored_file, _) = site.authored();
-        let container = matches!(task.executable, Some(ExecutableField::Group | ExecutableField::Sequence));
+        let (authored_file, authored_property) = site.authored();
+        let terminal = task.terminal_executable();
+        let container = matches!(terminal, Some(ExecutableField::Group | ExecutableField::Sequence));
         if !container {
             self.tasks += 1;
         }
@@ -945,8 +1022,8 @@ impl Check {
         let subject = self.sink.register_subject(Subject::construct(
             "task",
             label,
-            site.property.clone(),
-            Some(site.file.clone()),
+            authored_property,
+            Some(authored_file.to_path_buf()),
         ));
         self.task_subjects.insert(site.identity.as_str().to_string(), subject);
         let trail = site_trail(site);
@@ -968,13 +1045,12 @@ impl Check {
             for (key, noun) in [("agent", "provider"), ("model", "model")] {
                 if let Some(value) = step.get(key) {
                     let written = scalar_text(value);
-                    let template_property = task.template_source.as_ref()
-                        .filter(|(_, keys)| keys.iter().any(|name| name == key))
-                        .map(|(pointer, _)| super::launch::pointer_property(pointer));
-                    let mut key_trail = trail.frames().to_vec();
-                    if let Some(TrailFrame::Host { property, .. }) = key_trail.last_mut() {
-                        *property = format!("{}.{key}", template_property.as_deref().unwrap_or(&site.property));
-                    }
+                    let field = task_field_path(task, vec![YamlPathSegment::Key(key.into())]);
+                    let source = if field.is_empty() {
+                        DiagnosticSource::file_only(Some(authored_file.to_path_buf()))
+                    } else {
+                        self.locate_path(authored_file, &field, false)
+                    };
                     let finding = Diagnostic::actionable(
                         SELECTION_KEY_AS_DATA,
                         Severity::Warning,
@@ -993,11 +1069,8 @@ impl Check {
                             _ => format!("remove `{key}:` if the sequence does not read `seq.{key}`"),
                         },
                     )
-                    .with_source(match &template_property {
-                        Some(property) => self.locate_in(authored_file, property, Some(key), false),
-                        None => self.locate_task_field(task, vec![YamlPathSegment::Key(key.to_string())], false),
-                    })
-                    .with_trail(Trail::new(key_trail));
+                    .with_source(source)
+                    .with_trail(task_field_trail(task, &trail, authored_file, &field));
                     self.sink.push(subject, finding);
                 }
             }
@@ -1005,7 +1078,7 @@ impl Check {
 
         if executables.len() > 1 {
             let keys: Vec<String> = executables.iter().map(|field| format!("`{}`", field.key())).collect();
-            self.sink.push(
+            let blocker = self.sink.push(
                 subject,
                 Diagnostic::actionable(
                     MULTIPLE_EXECUTABLES,
@@ -1016,62 +1089,60 @@ impl Check {
                 .with_source(self.locate_task_field(task, Vec::new(), true))
                 .with_trail(trail.clone()),
             );
-            self.not_checked(subject, "provider", "more than one executable", None);
-            self.not_checked(subject, "inputs", "more than one executable", None);
+            self.not_checked(subject, "task", "more than one executable", Some(blocker));
             return;
         }
 
+        let mut command_blocker = None;
         if !task.failures.is_empty() {
             let mut blocker = None;
-            let mut list_blocker = None;
-            for failure in &task.failures {
-                // A reference finding points at the reference as written,
-                // when the task itself wrote it (not a task file it names).
-                let written_here = failure.finding.as_ref()
-                    .and_then(|finding| finding.reference_details.as_ref())
-                    .and_then(|details| details.base.as_deref())
-                    == Some(to_forward_slash_string(&site.file).as_str());
-                let source = written_here.then(|| {
-                    task.executable.map(|field| self.locate_task_field(task, vec![YamlPathSegment::Key(field.key().into())], true))
-                }).flatten();
-                // …and its trail ends at the executable's property.
-                let failure_trail = match (&failure.finding, task.executable) {
-                    (Some(_), Some(field)) => {
-                        let mut frames = trail.frames().to_vec();
-                        if let Some(TrailFrame::Host { property, .. }) = frames.last_mut() {
-                            *property = format!("{}.{}", site.property, field.key());
-                        }
-                        Trail::new(frames)
-                    }
-                    _ => trail.clone(),
-                };
-                if let Some(id) = self.push_failure(subject, failure, failure_trail, source, Some(task)) {
-                    blocker.get_or_insert(id);
-                    if matches!(&failure.error, CompositionError::SequenceSourceShape { list_only: true, .. }) {
-                        list_blocker = Some(id);
-                    }
+            let stopped_before_children = task.admission_failure.filter(|_| !task.children_reached);
+            for (index, failure) in task.failures.iter().enumerate() {
+                let stopped = stopped_before_children == Some(index);
+                let id = self.push_failure(subject, failure, trail.clone(), Some(task));
+                if stopped {
+                    blocker = id;
+                }
+                if terminal == Some(ExecutableField::Shell)
+                    && matches!(failure.error, CompositionError::ShellApprovalUnavailable { .. })
+                {
+                    command_blocker = command_blocker.or(id);
                 }
             }
-            // A task whose prompt was read (a refused lifecycle literal) is
-            // still checked; one whose prompt was never reached is not.
-            if task.prompt.is_none() {
-                if task.executable == Some(ExecutableField::Prompt) {
-                    let reason = if task.failures.iter().any(|failure| failure.finding.is_some()) {
-                        "the prompt file could not be read"
-                    } else {
-                        "the task could not be read"
-                    };
-                    self.not_checked(subject, "provider", reason, blocker);
-                    self.not_checked(subject, "inputs", reason, blocker);
-                } else if task.executable == Some(ExecutableField::Sequence) && list_blocker.is_some() {
-                    self.not_checked(subject, "tasks", "the sequence list could not be read", list_blocker);
+            if let Some(index) = stopped_before_children {
+                let failure = &task.failures[index];
+                // A launch-time dependency is already reported by `push_failure`.
+                if failure.error.deferral_reason().is_some() || failure.pending.is_some() {
+                    return;
+                }
+                let unread = "the task could not be read";
+                match terminal {
+                    Some(ExecutableField::Prompt) => {
+                        let unread = if failure.finding.is_some() { "the prompt file could not be read" } else { unread };
+                        self.unchecked_prompt(subject, unread, blocker);
+                    }
+                    Some(ExecutableField::Sequence) => {
+                        self.not_checked(subject, "tasks", "the sequence list could not be read", blocker);
+                    }
+                    Some(ExecutableField::Group) => {
+                        self.not_checked(subject, "tasks", "the group list could not be read", blocker);
+                    }
+                    Some(ExecutableField::Shell) => {
+                        self.not_checked(subject, "command", unread, blocker);
+                    }
+                    Some(ExecutableField::SideEffect) => {
+                        self.not_checked(subject, "side effect", unread, blocker);
+                    }
+                    Some(ExecutableField::Task) | None => {
+                        self.not_checked(subject, "task", unread, blocker);
+                    }
                 }
                 return;
             }
         }
 
         let step_agent = step.get("agent");
-        match (task.executable, &task.prompt) {
+        match (terminal, &task.prompt) {
             (None, _) => self.check_body_task(task, subject, trail, rows),
             (_, Some(prompt)) => {
                 let Some(document) = self.load_document(subject, prompt, &trail) else { return };
@@ -1085,16 +1156,17 @@ impl Check {
                     .flatten()
                     .map(|name| (name.clone(), DeferralReason::MissingInput { name: name.clone() }))
                     .collect();
+                let with_source = match referenced_prompt {
+                    Some(path) => (path, vec![YamlPathSegment::Key("with".into())]),
+                    None => (authored_file, task_field_path(task, vec![YamlPathSegment::Key("with".into())])),
+                };
                 let prompt_task = PromptTask {
                     subject,
                     trail,
                     prompt: &document,
                     mode: task.prompt_mode.expect("an explicit prompt has a graph-backed mode"),
                     with_evaluated: task.with_evaluated.clone(),
-                    with_source: Some(match referenced_prompt {
-                        Some(path) => (path, vec![YamlPathSegment::Key("with".into())]),
-                        None => (authored_file, task_field_path(task, vec![YamlPathSegment::Key("with".into())])),
-                    }),
+                    with_source: (!with_source.1.is_empty()).then_some(with_source),
                     with_late: task.with_late.clone(),
                     step_agent,
                     referenced_prompt,
@@ -1114,9 +1186,9 @@ impl Check {
                     allow_empty_body: false,
                     launch: LaunchStage::Task,
                     // A group's direct leg without its own takes the group's.
-                    operation: match step.get("operation") {
-                        Some(Value::String(operation)) => TaskOperation::Known(operation.clone()),
-                        _ if site.frames.last().is_some_and(|frame| frame.executable == Some(ExecutableField::Group)) => {
+                    operation: match &task.declared_operation {
+                        Some(operation) => TaskOperation::Known(operation.clone()),
+                        None if site.frames.last().is_some_and(|frame| frame.terminal_executable == Some(ExecutableField::Group)) => {
                             TaskOperation::FromGroup
                         }
                         _ => TaskOperation::None,
@@ -1125,13 +1197,13 @@ impl Check {
                 self.check_task_prompt(&prompt_task, rows);
             }
             (Some(ExecutableField::Shell), None) => {
-                self.not_checked(subject, "command", "a dry run runs no commands", None);
+                let reason = if command_blocker.is_some() { "the shell command was refused" } else { "a dry run runs no commands" };
+                self.not_checked(subject, "command", reason, command_blocker);
             }
             (Some(ExecutableField::SideEffect), None) => {
                 self.not_checked(subject, "side effect", "a dry run dispatches no side effects", None);
             }
-            // A container's children are tasks of their own; a task file's
-            // command or side effect is not run.
+            // A container's children are checked at their own occurrences.
             (Some(_), None) => {}
         }
     }
@@ -1147,6 +1219,10 @@ impl Check {
     ) {
         let site = &task.site;
         let root_step = site.frames.is_empty();
+        if root_step && let Some(blocker) = self.prompt_declaration {
+            self.not_checked(subject, "preview", "the invocation's prompt declaration was refused", Some(blocker));
+            return;
+        }
         let prompt_path = self.body_prompt_path(site);
         let is_root = self.root_ref().resolved_path == prompt_path;
         // A root step can compose a YAML invocation. A nested body goes
@@ -1162,7 +1238,7 @@ impl Check {
         let label = shown(&document.resolved_path, self.launch_dir.as_deref());
         let authored = document.markdown.frontmatter().as_map();
         let mode = if root_step {
-            self.root_prompt_mode()
+            self.sequence_prompt_mode
         } else {
             task.prompt_mode.expect("a nested body step has a graph-backed mode")
         };
@@ -1203,8 +1279,7 @@ impl Check {
                 .with_source(source)
                 .with_trail(trail),
             );
-            self.not_checked(subject, "provider", "no executable", Some(blocker));
-            self.not_checked(subject, "inputs", "no executable", Some(blocker));
+            self.unchecked_prompt(subject, "no executable", Some(blocker));
             return;
         }
         self.sink.push(
@@ -1274,14 +1349,6 @@ impl Check {
         }
     }
 
-    fn root_prompt_mode(&self) -> composition::CompositionMode {
-        if self.root_ref().markdown.frontmatter().as_map().get("prompt").is_some_and(Value::is_string) {
-            composition::CompositionMode::InlineFrontmatterPrompt
-        } else {
-            composition::CompositionMode::ChainedDocument
-        }
-    }
-
     /// The invocation document before a step position or launch target is
     /// bound. Its passive reference walk also uses this view of the root.
     fn root_probe_task<'a>(&self, root: &'a ResolvedCompositionSource, subject: SubjectId) -> PromptTask<'a> {
@@ -1289,7 +1356,7 @@ impl Check {
             subject,
             trail: Trail::default(),
             prompt: root,
-            mode: self.root_prompt_mode(),
+            mode: self.sequence_prompt_mode,
             with_evaluated: Map::new(),
             with_source: None,
             with_late: Vec::new(),
@@ -1374,7 +1441,7 @@ impl Check {
             .map(|(_, id, _)| *id);
         // When all positions are invalid, no body preview reached the
         // independent reference walk.
-        if probed.is_empty() && steps.iter().any(|step| step.failures.is_empty()) {
+        if self.prompt_declaration.is_none() && probed.is_empty() && steps.iter().any(|step| step.failures.is_empty()) {
             return;
         }
         self.root_positions.probing = Some(subject);
@@ -1387,6 +1454,13 @@ impl Check {
                 self.reference_rows(&task, &[])
             }
         };
+        if let Some(blocker) = self.prompt_declaration {
+            if !probed.is_empty() {
+                self.not_checked(subject, "composition", "the invocation's prompt declaration was refused", Some(blocker));
+            }
+            self.root_positions.probing = None;
+            return;
+        }
         if owner_failed {
             let reason = match blocker {
                 Some(blocker) => self.blocked_reason(blocker, &root.resolved_path),
@@ -1424,7 +1498,7 @@ impl Check {
             subject: self.root_subject(),
             trail: Trail::default(),
             prompt: root,
-            mode: self.root_prompt_mode(),
+            mode: self.sequence_prompt_mode,
             with_evaluated: Map::new(),
             with_source: None,
             with_late: Vec::new(),
@@ -1542,7 +1616,17 @@ impl Check {
             .iter()
             .map(|row| (row.property.name.clone(), DeferralReason::MissingInput { name: row.property.name.clone() }))
             .collect();
+        if let Some(blocker) = self.prompt_declaration_for(task) {
+            self.reference_rows(task, &missing);
+            self.not_checked(task.subject, "preview", "the invocation's prompt declaration was refused", Some(blocker));
+            return;
+        }
         self.preview(task, &missing);
+    }
+
+    fn unchecked_prompt(&mut self, subject: SubjectId, reason: &str, blocker: Option<FindingId>) {
+        self.not_checked(subject, "provider", reason, blocker);
+        self.not_checked(subject, "inputs", reason, blocker);
     }
 
     /// The document at `path`: the walk's read of a prompt, else this
@@ -1560,7 +1644,8 @@ impl Check {
                 Some(document)
             }
             Err(error) => {
-                self.push_error(subject, &error, trail.clone());
+                let blocker = self.push_error(subject, &error, trail.clone());
+                self.unchecked_prompt(subject, "the prompt file could not be read", blocker);
                 None
             }
         }

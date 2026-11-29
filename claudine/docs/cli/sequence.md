@@ -597,6 +597,23 @@ names what failed and why, the place it was written when that is known, and
 a hint with the next step. A check that could not run is an `ℹ not checked`
 row that says what blocked it, instead of silence.
 
+A missing prompt leaves the provider and input checks unchecked, including
+when `task: ./review.yaml` reads `prompt: ./review.md` from the task file.
+The rows link to the missing prompt. If `review.yaml` itself is missing, the
+report marks the task unchecked because its executable is unknown. A group
+or sequence whose list cannot be read gets one unchecked row for its children.
+The report still checks siblings it can reach. A missing or unparseable
+invocation document leaves the whole task walk unchecked.
+
+The invocation document's `prompt:` must be a string when present, even if
+every task names another executable. Remove `prompt: null` to use the
+invocation's Markdown body for body steps, or supply a string to compose
+inline. A referenced prompt document can compose its body when its own
+`prompt:` is absent or `null`.
+If a local optional schema rejects a string for its content, such as an
+`enum` that excludes it, the run warns about dropping it and body steps
+compose the Markdown body.
+
 What the check does:
 
 - No command runs, even with `--yolo`: `$( … )` values, `::shell` lines, and
@@ -1211,7 +1228,19 @@ the check meets, even a root document that cannot be read or an invalid
 configuration, is a finding in this one report.
 
 For a selected list such as `./steps.yaml -> rows::map(candidate, prompt)`,
-a missing prompt points to the `candidate` value that supplied the path.
+a missing prompt points to the `candidate` value that supplied the path,
+and its trail ends at `rows[0].candidate` for the first row. The task heading
+names `rows[0]`. For a standalone task, the trail keeps the outer `task:`
+reference and then names the field in the task file.
+When a default supplies the reference, the trail names `template.prompt`.
+A computed list gives the list declaration as context when its generated
+rows have no authored position.
+When `map(incoming, sequence)` moves an inline list into the plan, a child
+key warning such as `wth` points to the key under `incoming`. A row-name
+expression like `template(sequence[0].name)` still permits that suggestion.
+If the expression reads `sequence[0].wth` or `sequence[0].with`, changing
+the spelling could change the expression's result, so the check suppresses
+the suggestion.
 Block and inline YAML use the coordinates of the authored token when available.
 A direct `kind: sequence` YAML file with `prompt: 42` reports one task error.
 Fixing the prompt clears that error even if the document has a separate

@@ -228,3 +228,8 @@ question, and nothing is written. What needs a command stays as written,
 marked `[not evaluated in a dry run]`. The provider is chosen as a real run
 chooses it, so name one (`--claude`, `agent:`) for a clean report. Exit `2`
 when any finding is an error or warning, else `0`.
+
+For `inline-compose`, fix a non-string `prompt:` in frontmatter. If the
+property is absent, add it or supply a string with a caller setter such as
+`prompt='Review this draft.'`. If composition yields an empty prompt, edit
+the frontmatter property or the setter that supplied the value.

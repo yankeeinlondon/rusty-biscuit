@@ -390,15 +390,8 @@ impl Check {
         let message = message.strip_prefix(&format!("{}: ", path.display())).map_or(message.clone(), str::to_string);
         let source = match at {
             Some((_, key)) if self.setters.contains_key(key) => DiagnosticSource::file_only(None),
-            Some((field, key)) if task.with_evaluated.contains_key(key) => match &task.with_source {
-                Some((file, property)) => {
-                    let mut with = property.clone();
-                    with.push(YamlPathSegment::Key(key.to_string()));
-                    let location = self.locate_path(file, &with, field.is_some());
-                    if location.line.is_some() { location } else { self.locate_path(file, &with, false) }
-                }
-                _ => DiagnosticSource::file_only(Some(task.task_path.clone())),
-            },
+            Some((field, key)) if task.with_evaluated.contains_key(key) => self.with_field_source(task, key, field.is_some())
+                .unwrap_or_else(|| DiagnosticSource::file_only(Some(task.task_path.clone()))),
             // A value written empty (`timeout:`) has no span of its own:
             // its key is where it is written.
             Some((None, key)) => self.locate_in(path, key, None, false),
@@ -418,6 +411,16 @@ impl Check {
             finding = finding.with_note(format!("`{key}` was supplied by the caller"));
         }
         self.push_row(task.subject, finding);
+    }
+
+    /// The token that supplied a task's `with:` setting, when the mapping
+    /// has an authored address.
+    pub(super) fn with_field_source(&self, task: &PromptTask<'_>, key: &str, value: bool) -> Option<DiagnosticSource> {
+        let (file, path) = task.with_source.as_ref()?;
+        let mut field = path.clone();
+        field.push(YamlPathSegment::Key(key.to_string()));
+        let source = self.locate_path(file, &field, value);
+        Some(if value && source.line.is_none() { self.locate_path(file, &field, false) } else { source })
     }
 }
 

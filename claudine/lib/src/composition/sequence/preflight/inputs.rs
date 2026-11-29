@@ -634,7 +634,7 @@ impl Discovery<'_> {
                 let (document, _) = self.loader.load_data_document(&path, ExecutableField::Task, None)?;
                 let root = expect_object(&document.value, "task file", &path)?;
                 expect_kind(root, "task", &path)?;
-                let (field, value, options) = parse_task_object(root, &path, "")?;
+                let (field, value, options) = parse_task_object(root, &path, "", self.options.recover)?;
                 self.loader.enter(&path)?;
                 let leaf = Scope { owner: scope.owner, template: None, values: Arc::clone(&scope.values) };
                 let result = self.walk_executable(field, &value, &options, &path, "", &leaf);
@@ -687,7 +687,7 @@ impl Discovery<'_> {
         for (index, leg) in group.get("tasks").and_then(Value::as_array).into_iter().flatten().enumerate() {
             let Value::Object(leg) = leg else { continue };
             let leg_property = property_child(property, &format!("tasks[{index}]"));
-            let walked = parse_task_object(leg, origin, &leg_property)
+            let walked = parse_task_object(leg, origin, &leg_property, self.options.recover)
                 .and_then(|(field, value, options)| self.walk_executable(field, &value, &options, origin, &leg_property, scope));
             self.recovered(walked)?;
         }

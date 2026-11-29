@@ -702,7 +702,12 @@ pub(crate) fn graph_blacklist_refusals(
 ) -> Vec<CompositionError> {
     let commands: Vec<DiscoveredCommand> = commands
         .iter()
-        .map(|command| (command.command.clone(), command.source_file.clone(), CommandLocation::default()))
+        .map(|command| {
+            let location = CommandLocation(command.property.as_ref().map(|key| ShellCommandOrigin::Frontmatter {
+                key: key.clone(), line: None,
+            }));
+            (command.command.clone(), command.source_file.clone(), location)
+        })
         .collect();
     blacklist_refusals(&commands, candidates)
 }

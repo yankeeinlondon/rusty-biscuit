@@ -3544,6 +3544,7 @@ fn composed_body_empty_lists_each_override_on_its_own_row() {
     let err = CompositionError::ComposedBodyEmpty {
         source_path: PathBuf::from("prompts/run.md"),
         mode: super::super::types::CompositionMode::ChainedDocument,
+        inline_input: None,
         provided_overrides: vec!["topic".into(), "tone".into()],
         cause: darkmatter::findings::EmptyBodyCause::EmptyRendered,
     };
@@ -3558,6 +3559,7 @@ fn composed_body_empty_names_each_excluded_block_and_claims_nothing_else() {
     let err = CompositionError::ComposedBodyEmpty {
         source_path: PathBuf::from("prompts/run.md"),
         mode: super::super::types::CompositionMode::ChainedDocument,
+        inline_input: None,
         provided_overrides: Vec::new(),
         cause: darkmatter::findings::EmptyBodyCause::ExcludedBlocks {
             blocks: vec![darkmatter::findings::ExcludedBlock { line: 4, condition: "review".into() }],
@@ -3572,6 +3574,7 @@ fn composed_body_empty_names_each_excluded_block_and_claims_nothing_else() {
     let whitespace = CompositionError::ComposedBodyEmpty {
         source_path: PathBuf::from("prompts/run.md"),
         mode: super::super::types::CompositionMode::ChainedDocument,
+        inline_input: None,
         provided_overrides: Vec::new(),
         cause: darkmatter::findings::EmptyBodyCause::Whitespace,
     };

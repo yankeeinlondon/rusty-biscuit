@@ -666,11 +666,7 @@ fn inline_prompt_text(
     fm: &darkmatter::markdown::Frontmatter,
     set_overrides: Option<&serde_json::Value>,
 ) -> Result<String, CompositionError> {
-    let overlay = set_overrides
-        .and_then(serde_json::Value::as_object)
-        .and_then(|overrides| overrides.get("prompt"))
-        .filter(|value| !value.is_null());
-    let value = overlay
+    let value = inline_prompt_override(set_overrides)
         .or_else(|| fm.as_map().get("prompt"))
         .ok_or(CompositionError::PromptPropertyMissing)?;
     match value {
@@ -679,6 +675,10 @@ fn inline_prompt_text(
             json_type_name(other).to_string(),
         )),
     }
+}
+
+fn inline_prompt_override(set_overrides: Option<&serde_json::Value>) -> Option<&serde_json::Value> {
+    set_overrides?.as_object()?.get("prompt").filter(|value| !value.is_null())
 }
 
 /// Why the `prompt` an inline run of the document at `path` delivers is
@@ -691,11 +691,7 @@ pub(super) fn rewritten_prompt(
     path: &Path,
     set_overrides: Option<&serde_json::Value>,
 ) -> Option<darkmatter::markdown::compose::passive::DeferralReason> {
-    let supplied = set_overrides
-        .and_then(serde_json::Value::as_object)
-        .and_then(|overrides| overrides.get("prompt"))
-        .is_some_and(|value| !value.is_null());
-    if supplied {
+    if inline_prompt_override(set_overrides).is_some() {
         return None;
     }
     passive?.rewritten_field(path, "prompt")
@@ -864,8 +860,14 @@ pub fn unresolved_inclusions(
     use darkmatter::markdown::reference::types::ReferenceKind;
     use darkmatter::markdown::reference::validate::{ReferenceSeverity, ReferenceValidationOptions};
 
-    let Ok(document) = document_for_mode(&source.markdown, &source.resolved_path, mode, options.set_overrides.as_ref(), options.passive.as_ref()) else {
-        return Ok(Vec::new());
+    let document = match document_for_mode(&source.markdown, &source.resolved_path, mode, options.set_overrides.as_ref(), options.passive.as_ref()) {
+        Ok(document) => document,
+        // An unusable inline prompt supplies no body references. Its own
+        // prologue and epilogue still have independently authored targets.
+        Err(CompositionError::PromptPropertyMissing | CompositionError::PromptPropertyWrongType(_)) => {
+            std::borrow::Cow::Owned(inline_document(&source.markdown, &source.resolved_path, String::new()))
+        }
+        Err(error) => return Err(error),
     };
     // An inline run's generated body has no file; its references resolve
     // from the source's folder, as its composition resolves them, and carry
@@ -952,15 +954,18 @@ pub(super) fn document_for_mode<'a>(
             } else {
                 inline_prompt_text(frontmatter, set_overrides)?
             };
-            let generated = Markdown::with_frontmatter(frontmatter.clone(), prompt)
-                .with_context_identity(PromptOrigin::context_identity(path));
-            // The frontmatter is still the file's: a `prologue:`/`epilogue:`
-            // failure names its key at the value the file wrote.
-            Ok(std::borrow::Cow::Owned(match markdown.source_text() {
-                Some(text) => generated.with_frontmatter_authored_in(path, text),
-                None => generated,
-            }))
+            Ok(std::borrow::Cow::Owned(inline_document(markdown, path, prompt)))
         }
+    }
+}
+
+fn inline_document(markdown: &Markdown, path: &Path, prompt: String) -> Markdown {
+    let generated = Markdown::with_frontmatter(markdown.frontmatter().clone(), prompt)
+        .with_context_identity(PromptOrigin::context_identity(path));
+    // Sections retain their authored value positions in the original file.
+    match markdown.source_text() {
+        Some(text) => generated.with_frontmatter_authored_in(path, text),
+        None => generated,
     }
 }
 
@@ -1283,7 +1288,7 @@ fn schema_phase_for(mode: CompositionMode) -> Option<SchemaPhase> {
     }
 }
 
-use super::error::CompositionError;
+use super::error::{CompositionError, InlinePromptInput};
 use super::guardrails::{load_or_create_guardrails, retired_custom_guardrails_path};
 use super::lifecycle::{
     claudine_registry, validate_no_err_in_no_error_events,
@@ -1321,6 +1326,36 @@ fn empty_body_cause(
 ) -> darkmatter::findings::EmptyBodyCause {
     darkmatter::findings::EmptyBodyCause::classify_composed(authored, rendered, &report.excluded_blocks)
         .unwrap_or(darkmatter::findings::EmptyBodyCause::EmptyRendered)
+}
+
+fn empty_inline_input(source: &ResolvedCompositionSource, options: &PrepareOptions) -> InlinePromptInput {
+    if inline_prompt_override(options.set_overrides.as_ref()).is_some() {
+        return if options.data_override_keys.contains("prompt") {
+            InlinePromptInput::Overlay
+        } else {
+            InlinePromptInput::Caller
+        };
+    }
+    if options.proxy_overlay.values().get("prompt").is_some_and(serde_json::Value::is_string) {
+        return InlinePromptInput::LifecycleOverlay;
+    }
+    InlinePromptInput::Frontmatter { position: authored_prompt_position(source) }
+}
+
+fn authored_prompt_position(source: &ResolvedCompositionSource) -> Option<(usize, usize)> {
+    use biscuit_file::yaml::{YamlPathSegment, locate_yaml_key, locate_yaml_value};
+
+    let text = source.original_text.strip_prefix('\u{feff}').unwrap_or(&source.original_text);
+    let (yaml, first_line) = if super::is_yaml_source(&source.resolved_path) {
+        (text, 1)
+    } else {
+        let frontmatter = biscuit_file::frontmatter::extract_frontmatter_block(text).ok()??;
+        (frontmatter.yaml, frontmatter.yaml_base_line)
+    };
+    let key = [YamlPathSegment::Key("prompt".into())];
+    let offset = locate_yaml_value(yaml, &key).map(|value| value.span.start)
+        .or_else(|| locate_yaml_key(yaml, &key).map(|span| span.start))?;
+    biscuit_file::source_position(yaml, offset).map(|(line, column)| (line + first_line - 1, column))
 }
 
 /// Prepare a direct (chained) composition with effective frontmatter.
@@ -1749,6 +1784,7 @@ fn prepare_direct_on(
                 return Err(CompositionError::ComposedBodyEmpty {
                     source_path: source.resolved_path.clone(),
                     mode: CompositionMode::ChainedDocument,
+                    inline_input: None,
                     provided_overrides: override_keys,
                     cause: empty_body_cause(source.markdown.content(), &prompt, &report),
                 });
@@ -1935,6 +1971,7 @@ fn prepare_inline_on(
         return Err(CompositionError::ComposedBodyEmpty {
             source_path: source.resolved_path.clone(),
             mode: CompositionMode::InlineFrontmatterPrompt,
+            inline_input: Some(empty_inline_input(source, &options)),
             provided_overrides: override_keys,
             cause: empty_body_cause(temp_md.content(), &body, &report),
         });

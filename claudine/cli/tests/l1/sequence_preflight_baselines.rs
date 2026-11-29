@@ -324,9 +324,9 @@ fn an_advisory_warning_is_printed_once_before_the_first_task() {
 #[test]
 fn a_bad_row_in_a_root_reference_keeps_its_typed_failure() {
     let rows = "  - name: one\n    prompt: ./ask.md\n  - name: two\n    shell: echo hi\n    prompt: ./ask.md\n  - name: three\n    prompt: ./ask.md\n";
-    for (child, text) in [
-        ("child.yaml", format!("kind: sequence\nsequence:\n{rows}")),
-        ("rows.yaml", rows.lines().map(|line| format!("{}\n", &line[2..])).collect()),
+    for (child, text, heading) in [
+        ("child.yaml", format!("kind: sequence\nsequence:\n{rows}"), "task two (sequence[1])"),
+        ("rows.yaml", rows.lines().map(|line| format!("{}\n", &line[2..])).collect(), "task two ([1])"),
     ] {
         let outcome = run(&[
             ("ask.md", "ask\n"),
@@ -335,7 +335,7 @@ fn a_bad_row_in_a_root_reference_keeps_its_typed_failure() {
         ]);
         assert_baseline(&outcome, 1, "composition.failed composition correctable author",
             "step 2 declares more than one executable field (shell, prompt)",
-            &["task two (sequence[1])", "this task names more than one executable"]);
+            &[heading, "this task names more than one executable"]);
     }
 }
 

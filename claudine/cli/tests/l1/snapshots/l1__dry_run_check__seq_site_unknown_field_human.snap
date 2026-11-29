@@ -8,5 +8,6 @@ task t (sequence[0])
   ✗ Additional properties are not allowed ('whem' was unexpected)
       at t.yaml:3:1
       hint: did you mean `when`?
+  ℹ not checked: provider, inputs (the task could not be read)
 
-Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 0 of 1 task.
+Dry run found 1 error and 0 warnings; 2 checks not run. Previewed 0 of 1 task.

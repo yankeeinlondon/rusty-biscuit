@@ -41,6 +41,26 @@ mod setters;
 pub(crate) use setters::{json_type_name, merge_set_overrides, parse_composition_positionals};
 pub(crate) use loop_run::{TriggerWarningDrain, emit_trigger_warnings};
 
+/// The invocation document's declaration, before optional schema cleanup or
+/// caller overlays. An omitted value is available to a later input layer.
+#[allow(clippy::result_large_err)]
+pub(crate) fn authored_prompt(source: &ResolvedCompositionSource) -> Result<Option<&str>, CompositionError> {
+    match source.markdown.frontmatter().as_map().get("prompt") {
+        None => Ok(None),
+        Some(serde_json::Value::String(prompt)) => Ok(Some(prompt)),
+        Some(value) => Err(CompositionError::PromptPropertyWrongType(json_type_name(value).to_owned())),
+    }
+}
+
+/// `inline-compose` refuses a sequence document before judging its prompt.
+#[allow(clippy::result_large_err)]
+pub(crate) fn inline_prompt_declaration(source: &ResolvedCompositionSource) -> Result<Option<&str>, CompositionError> {
+    if claudine::composition::is_inline_sequence_mismatch(source) {
+        return Err(CompositionError::InlineComposeSequenceMismatch { source_path: source.resolved_path.clone() });
+    }
+    authored_prompt(source)
+}
+
 /// The help footer shared by the composition commands: one command-specific
 /// example of the positional syntax and the `--` forwarding boundary.
 macro_rules! composition_help_footer {
@@ -511,38 +531,14 @@ impl CompositionKind {
                 let stderr_is_tty = std::io::stderr().is_terminal()
                     || std::env::var_os("FORCE_COLOR").is_some();
 
-                // -- Fail-fast: inline-compose / sequence mismatch ------------------
-                //
-                // A document authoring both a non-null `prompt` and a non-null
-                // `sequence` defines an inline sequence and must run under
-                // `claudine sequence`. Reject it here — after load/parse (so
-                // `FrontmatterParse` keeps precedence) but before the
-                // prompt-property pre-validation, schema scrubbing, overrides,
-                // composition, provider selection, and execution.
-                if claudine::composition::is_inline_sequence_mismatch(&source) {
-                    return Err(CompositionError::InlineComposeSequenceMismatch {
-                        source_path: source.resolved_path.clone(),
-                    }
-                    .enrich_frontmatter(&source, stderr_is_tty));
+                let declared = inline_prompt_declaration(&source);
+                if let Err(error @ CompositionError::InlineComposeSequenceMismatch { .. }) = declared {
+                    return Err(error.enrich_frontmatter(&source, stderr_is_tty));
                 }
+                let has_prompt = !matches!(&declared, Ok(None));
+                let is_non_empty = matches!(&declared, Ok(Some(prompt)) if !prompt.trim().is_empty());
 
-                // -- Pre-validation: prompt frontmatter property --------------------
-                //
-                // This MUST run before the schema-aware pre-validation.
-                // Otherwise a schema like `$schema: { prompt: string }` with
-                // `prompt: 123` would be dropped by the invalid-optional scrub,
-                // and inline-compose would then incorrectly report
-                // `PromptPropertyMissing` instead of `PromptPropertyWrongType`
-                // — masking the real problem.
-                let prompt_value =
-                    source.markdown.frontmatter().as_map().get("prompt").cloned();
-                let has_prompt = prompt_value.is_some();
-                let is_non_empty = prompt_value
-                    .as_ref()
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|s| !s.trim().is_empty());
-
-                // A present-but-empty prompt is reported fail-fast before the
+                // A present value with no prompt text is reported before the
                 // header; the success line is deferred to the reporting block
                 // after the early header so nothing precedes the execution line.
                 // A *missing* prompt is not judged here: the schema-aware
@@ -557,16 +553,7 @@ impl CompositionKind {
                     );
                 }
 
-                // A wrong-type `prompt` is a contract error before any schema
-                // scrubbing can drop it as an invalid optional.
-                if let Some(ref value) = prompt_value
-                    && !matches!(value, serde_json::Value::String(_))
-                {
-                    return Err(CompositionError::PromptPropertyWrongType(
-                        json_type_name(value).to_string(),
-                    )
-                    .enrich_frontmatter(&source, stderr_is_tty));
-                }
+                declared.map_err(|error| error.enrich_frontmatter(&source, stderr_is_tty))?;
 
                 Ok((
                     source,

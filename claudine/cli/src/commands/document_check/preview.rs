@@ -20,7 +20,7 @@
 
 use std::borrow::Cow;
 
-use claudine::composition::CallerInputLayers;
+use claudine::composition::{CallerInputLayers, InlinePromptInput};
 use darkmatter::markdown::compose::passive::{Deferral, DeferralReason, DeferredConstruct, PassiveSession};
 use darkmatter::markdown::compose::report_diagnostics::{error_diagnostics, reference_issue_diagnostic, warning_diagnostic};
 use darkmatter::markdown::reference::validate::ReferenceIssue;
@@ -108,7 +108,9 @@ impl Check {
                 }
                 self.previews.push(marked(&prepared.prompt, &deferrals));
             }
-            Err(CompositionError::ComposedBodyEmpty { cause, .. }) => self.push_empty_body(task, &cause),
+            Err(CompositionError::ComposedBodyEmpty { source_path, inline_input, cause, .. }) => {
+                self.push_empty_body(task, &source_path, inline_input, &cause);
+            }
             Err(error) => {
                 // A task's barrier judges its schema before it composes, so
                 // a literal hint that schema refuses is that verdict.
@@ -178,17 +180,46 @@ impl Check {
     }
 
     /// The finding of `task`'s prompt composing to nothing.
-    fn push_empty_body(&mut self, task: &PromptTask<'_>, cause: &darkmatter::findings::EmptyBodyCause) {
+    fn push_empty_body(
+        &mut self,
+        task: &PromptTask<'_>,
+        file: &Path,
+        inline_input: Option<InlinePromptInput>,
+        cause: &darkmatter::findings::EmptyBodyCause,
+    ) {
+        let (message, hint, source) = if let Some(input) = inline_input {
+            let (input, source) = match input {
+                InlinePromptInput::Frontmatter { position: Some((line, column)) } => {
+                    (input, DiagnosticSource::at(Some(file.to_path_buf()), line, column))
+                }
+                InlinePromptInput::Frontmatter { position: None } => {
+                    (input, DiagnosticSource::file_only(Some(file.to_path_buf())))
+                }
+                // A passive preview's data override came from this task's
+                // evaluated `with`. Runtime values and handoffs are deferred.
+                InlinePromptInput::Overlay | InlinePromptInput::TaskWith => {
+                    let source = self.with_field_source(task, "prompt", true)
+                        .unwrap_or_else(|| DiagnosticSource::file_only(None));
+                    (InlinePromptInput::TaskWith, source)
+                }
+                InlinePromptInput::Caller | InlinePromptInput::LifecycleOverlay => {
+                    (input, DiagnosticSource::file_only(None))
+                }
+            };
+            let (message, hint) = input.finding_text(cause);
+            (message, hint, source)
+        } else {
+            (
+                format!("the prompt for this task is empty: {}", cause.phrase()),
+                cause.hint().to_string(),
+                DiagnosticSource::file_only(Some(file.to_path_buf())),
+            )
+        };
         self.push_row(
             task.subject,
-            Diagnostic::actionable(
-                EMPTY_BODY_CODE,
-                Severity::Error,
-                format!("the prompt for this task is empty: {}", cause.phrase()),
-                cause.hint(),
-            )
-            .with_source(DiagnosticSource::file_only(Some(task.prompt.resolved_path.clone())))
-            .with_trail(task.trail.clone()),
+            Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Error, message, hint)
+                .with_source(source)
+                .with_trail(task.trail.clone()),
         );
     }
 
@@ -439,7 +470,9 @@ impl Check {
     /// composes, unless the walk or the input check already reported it.
     fn push_refusal(&mut self, task: &PromptTask<'_>, error: CompositionError, walked: &[Diagnostic]) {
         match error {
-            CompositionError::ComposedBodyEmpty { cause, .. } => self.push_empty_body(task, &cause),
+            CompositionError::ComposedBodyEmpty { source_path, inline_input, cause, .. } => {
+                self.push_empty_body(task, &source_path, inline_input, &cause);
+            }
             error if !reported_by_walk(&error, walked) && !self.schema_reported_for(task, &error)
                 && !self.report_repeated_body_schema(task, &error, true) => {
                 self.push_error_in(task.subject, &error, task.trail.clone(), Some(&task.prompt.resolved_path));

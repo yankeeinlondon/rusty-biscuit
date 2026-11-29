@@ -1165,6 +1165,18 @@ claudine compose release.md --dry-run > body.md   # keep only the preview
 claudine sequence plan.md --dry-run --json        # one JSON report for a script
 ```
 
+Use the diagnostic's source to find the input to edit. For `inline-compose`,
+an authored `prompt: null` or `prompt: [review]` needs a string such as
+`prompt: Review this draft.`. If the document omits the property, you can
+supply it with `prompt='Review this draft.'` on the command line. When a
+valid string composes to nothing, edit the value named by the error. For
+example, add unconditional text to `prompt:`, a caller's `prompt=` setter,
+or a sequence task's `with.prompt`. The report labels excluded block lines
+relative to the inline prompt. For `compose`, edit the Markdown body.
+When both `prompt:` and `sequence:` have non-null values, the document runs
+with `claudine sequence`. An inline-compose dry run reports this as
+`composition.inline_sequence_mismatch` and points to `sequence:`.
+
 ### What it does not do
 
 A dry run is passive. Even with `--yolo` it:

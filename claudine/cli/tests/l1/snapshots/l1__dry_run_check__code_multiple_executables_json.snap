@@ -33,30 +33,23 @@ expression: envelope
     {
       "code": "dm.check.not_checked",
       "severity": "info",
-      "message": "not checked: provider (more than one executable)",
+      "message": "not checked: task (more than one executable)",
       "source": null,
       "expected_type": null,
       "actual_type": null,
       "span": null,
       "iteration_path": [],
-      "trail": [
+      "related": [
         {
-          "kind": "host",
-          "host": "task",
-          "label": "both",
-          "property": "sequence[0]"
+          "message": "this task names more than one executable: `shell`, `prompt`",
+          "source": {
+            "file": "/work/seq.yaml",
+            "line": 2,
+            "column": 5,
+            "inserted": false
+          }
         }
-      ]
-    },
-    {
-      "code": "dm.check.not_checked",
-      "severity": "info",
-      "message": "not checked: inputs (more than one executable)",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
+      ],
       "trail": [
         {
           "kind": "host",
@@ -70,6 +63,6 @@ expression: envelope
   "summary": {
     "errors": 1,
     "warnings": 0,
-    "info": 2
+    "info": 1
   }
 }

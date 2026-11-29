@@ -628,8 +628,12 @@ seam `CLAUDINE_TEST_SOURCE_OPENS`, `composition/source_open_log.rs`),
 (`simplified_schema::work_counters::source_opens`).
 `document_check/preview.rs` turns each `session.deferrals()` entry into a
 `not checked` row and marks the construct in the human preview
-(`[not evaluated in a dry run]`); `ComposedBodyEmpty { cause }` becomes
-`dm.compose.empty_body` with `EmptyBodyCause::phrase`/`hint`. A sequence
+(`[not evaluated in a dry run]`); `ComposedBodyEmpty` becomes
+`dm.compose.empty_body`. Chained composition uses `EmptyBodyCause::phrase`
+and `hint`. Inline preparation carries `InlinePromptInput`, so the live
+block, step failure, and passive check name the winning input and label
+excluded block lines relative to the extracted prompt. The passive check
+can locate an evaluated task overlay at its `with.prompt` supplier. A sequence
 body task with an authored `prologue` or `epilogue` reaches the reference
 walk and preview even with a blank body. The composer decides emptiness
 after reading the sections and defers that verdict if a section read is
@@ -964,7 +968,12 @@ as for a `::block` condition. Tests: `cli/tests/l1/dry_run_collection_deferrals.
 (every option site, direct/inline/sequence-inline effectful callbacks).
 The walk is the real preflight `Loader` with `check: Some(CheckState)`:
 `check_task` records a task before its children and turns its failure into a
-record instead of an early return; lists normalize through
+record instead of an early return. `CheckedTask` distinguishes the refusal
+that stopped admission from other findings and records whether the walk
+reached a container's children. A standalone task supplies its unique
+terminal executable as soon as its kind and field are known. The CLI uses
+those facts to describe passive work or link unchecked checks to their
+blocker. Lists normalize through
 `normalize_plan_recovering_at` / `formal::normalize_formal_plan_recovering` /
 `source::plan_referenced_sequence_recovering` (an unreadable item keeps its
 authored position); an inline group's legs are judged one by one with
@@ -1043,7 +1052,13 @@ row (`SequenceSource::data_row`), and `TaskSite::authored()` is the location
 every `locate_in` call uses; a deep layer
 raises an unlocated site and the first caller that knows it calls
 `CompositionError::locate_sequence` (innermost wins; `referenced_as` fills the
-construct noun). A referenced file's failure is `SequenceReferenceResolution`,
+construct noun). Selected-row schema keys use `SourceOperator::source_field`,
+like the task field locator and descendant walk, to reach an intact
+child key under the supplying operand. The report's parser reconciliation
+uses that authored owner and the task occurrence. For near-miss advice,
+`keys.rs::selected_key_rows` checks the original object and the template's
+structured selectors against both the old and proposed key.
+A referenced file's failure is `SequenceReferenceResolution`,
 `SequenceSourceRead`, or `SequenceSourceParse` (with its parse stage); each
 variant has its own arm in `render/sequence.rs`, and its passive-check row
 carries the same hint. Wording changes keep the old facets
@@ -1062,7 +1077,12 @@ once the required value is fixed), and `check_sequence` runs the root's
 `drop_invalid_optionals` as `commands/sequence.rs` does; each drop is one
 `composition.optional_dropped` warning per `(document, property)`
 (`DroppedOptional::message`, the run's own warning; dry run only, never in a
-preflight failure report). A `prompt:` task, or a nested or referenced body
+preflight failure report). `commands/compose::authored_prompt` judges the
+invocation document's original `prompt:` before a scrub can hide an invalid
+type. Dry run reconciles the resulting declaration finding with schema
+refusals at that same field, while checking independent schema and section
+inputs. Inline-compose checks for its sequence mismatch before that shape
+check. A `prompt:` task, or a nested or referenced body
 step, stays strict, since the real run's barrier
 (`task_run.rs::validate` → `validate_document_shell_late_values`) refuses before
 its JIT pre-validation could drop. Tests:
@@ -2021,4 +2041,4 @@ Cross-provider summaries, per-provider hooks research, ACP support, and the
 schema-enforced topic fleets are indexed in
 [research-index.md](research-index.md).
 
-Sequence key diagnostics share per-source positions in `cli/src/commands/document_check/positions.rs`. Formal and selected reports use the same YAML projection and JSON-family index. Fallback YAML diagnostics use the lexical block locator and the same projection for exact flow tokens. Preserve the admitted YAML or Markdown frame. Selected field lookups use the typed row path and the operator operand. Direct formal YAML strict violations pass through owner and child reconciliation before publication.
+Sequence diagnostics share per-source positions in `cli/src/commands/document_check/positions.rs`. Formal and selected reports use the same YAML projection and JSON-family index. Fallback YAML diagnostics use the lexical block locator and the same projection for exact flow tokens. Preserve the admitted YAML or Markdown frame. Headings and host trails use the graph's authored row address. Leaf trails and source lookups share the typed path through the row, operator operand, or template, and a separate task file keeps its own field after the referencing occurrence. Computed rows carry the list declaration and have no token lookup. Plan addresses and identities still drive the graph and selection. Direct formal YAML strict violations pass through owner and child reconciliation before publication.

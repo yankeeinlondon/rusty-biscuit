@@ -360,6 +360,10 @@ definition.
 | `dm.schema.unknown_key` (`UnknownKey`) | `` did you mean `name`? `` for an available close spelling. A removal hint can list up to eight available declared keys in order. Scoped objects use their placement rules to decide which edit to suggest. |
 | `dm.schema.near_miss_key` (`NearMissKey`) | `` did you mean `prompt`? ``; advice on an opted-in open object, never a failure (see [`$advise-unknown-keys`](language/objects-and-named-types.md#advice-on-near-miss-keys-advise-unknown-keys)) |
 
+For a near miss, `ValidationEvidence::NearMissKey { candidate }` gives the
+declared field the advice points to. For example, when `promt` gets a
+suggestion, `offending_property` is `promt` and `candidate` is `prompt`.
+
 Every suggestion comes from one ranker, `validation::suggest`: lengths under
 three never match, case and `-`/`_` variants always do, otherwise one edit
 (two for keys of five characters or more), where an adjacent transposition

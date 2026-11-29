@@ -217,6 +217,9 @@ pub struct DiscoveredCommand {
     pub source_file: PathBuf,
     /// A human label locating the command within that document.
     pub origin: String,
+    /// The task field for a passive finding. A live approval uses the
+    /// command's ordinary audit location.
+    pub property: Option<String>,
 }
 
 /// A `prompt:` document reached from the task graph.
@@ -1500,7 +1503,7 @@ impl<'a> Loader<'a> {
             self.owner = rows_origin.clone();
         }
         self.seed_steps(entered)?;
-        self.record_root_item_failures(&rows_origin, &plan.source);
+        self.record_root_item_failures(&rows_origin, plan);
         for (index, step) in plan.steps.iter().enumerate() {
             // A check that set unreadable items aside names each step by its
             // authored position, and its tasks by their authored paths.
@@ -1769,8 +1772,11 @@ impl<'a> Loader<'a> {
         // catalog already rejects an explicit one — so a group default is
         // simply not propagated to non-prompt siblings rather than erroring.
         let prompt_task = matches!(action, PreflightAction::Prompt { .. });
-        let operation = option_string(options, "operation")
-            .or_else(|| prompt_task.then(|| group_defaults.and_then(|d| d.operation.clone())).flatten());
+        let declared_operation = option_string(options, "operation");
+        if prompt_task && let Some(operation) = &declared_operation {
+            self.note_declared_operation(operation);
+        }
+        let operation = declared_operation.or_else(|| prompt_task.then(|| group_defaults.and_then(|d| d.operation.clone())).flatten());
         let flow = option_string(options, "flow")
             .or_else(|| prompt_task.then(|| group_defaults.and_then(|d| d.flow.clone())).flatten());
 
@@ -2050,6 +2056,7 @@ impl<'a> Loader<'a> {
         let events = self.prepare_container_events(lifecycle, child_origin, label, state, placement);
         self.recover_container_events(events)?;
         self.note_container_entry_writes(lifecycle, &check::CONTAINER_ENTRY, child_origin);
+        self.note_container_children();
         let child_property = |index: usize| if entered { format!("sequence[{index}]") }
             else { property_child(property, &format!("sequence[{index}]")) };
         let (ordinals, failures) = recovered_items.unzip();
@@ -2060,7 +2067,7 @@ impl<'a> Loader<'a> {
         for (index, step) in plan.steps.iter().enumerate() {
             let ordinal = ordinals.as_ref().and_then(|ordinals| ordinals.get(index).copied()).unwrap_or(index);
             while let Some((failed, item, error)) = failures.next_if(|(failed, ..)| *failed < ordinal) {
-                self.record_child_item_failure(failed, &item, error, child_origin, &child_property, &plan.source);
+                self.record_child_item_failure(failed, &item, error, child_origin, &child_property, plan);
             }
             let child_label = format!("{label} → step {} (`{}`)", ordinal + 1, step.state.id);
             let child_property = child_property(ordinal);
@@ -2082,7 +2089,7 @@ impl<'a> Loader<'a> {
             steps.push(PreflightStep { index, id: step.state.id.clone(), name: step.name.clone(), task });
         }
         for (failed, item, error) in failures {
-            self.record_child_item_failure(failed, &item, error, child_origin, &child_property, &plan.source);
+            self.record_child_item_failure(failed, &item, error, child_origin, &child_property, plan);
         }
         Ok(steps)
     }
@@ -2091,12 +2098,13 @@ impl<'a> Loader<'a> {
     fn record_child_item_failure(
         &mut self, index: usize, item: &Value, error: CompositionError, origin: &Path,
         property: &dyn Fn(usize) -> String,
-        source: &super::model::SequenceSource,
+        plan: &SequencePlan,
     ) {
         let seed = check::SiteSeed {
             slot: check::Slot::SequenceChild(index), name: check::item_name(item, index), file: origin,
             property: property(index), item, executable: check::item_executable(item),
-            seq: None, row: source.data_row(index), data_source: Some(source), authored_list: None,
+            seq: None, row: plan.source.data_row(index), data_source: Some(&plan.source),
+            authored_list: (!plan.source.is_dynamic()).then_some((&plan.authored, index)),
         };
         self.record_item_failure(seed, error);
     }
@@ -2120,8 +2128,10 @@ impl<'a> Loader<'a> {
         let root = expect_object(&document.value, "task file", &path)?;
 
         expect_kind(root, "task", &path)?;
-        let (field, value, options) = parse_task_object(root, &path, "")?;
-        self.note_referenced_task(field, &path);
+        if self.checking() && let Some(field) = check::object_executable(root) {
+            self.note_referenced_task(field, &path);
+        }
+        let (field, value, options) = parse_task_object(root, &path, "", self.checking())?;
 
         let nested_label = format!(
             "{label} → task `{}`",
@@ -2370,6 +2380,7 @@ impl<'a> Loader<'a> {
                 )));
             }
         };
+        self.note_container_children();
 
         let mut tasks = Vec::with_capacity(raw_tasks.len());
         let mut leg_names = std::collections::HashSet::new();
@@ -2391,10 +2402,10 @@ impl<'a> Loader<'a> {
                 if !leg_names.insert(leg_name.to_string()) { return Err(invalid(&format!("tasks[{index}].name"), format!("duplicate leg name `{leg_name}` at tasks[{index}]; use unique names"))); }
                 // The strict plan judged an inline group's legs with the
                 // enclosing task. Recovery judges each leg at its boundary.
-                if inline && loader.recovering_rows() {
+                if inline && loader.recovering_write_back {
                     super::grammar::validate_task_grammar_shallow(task_map, origin, &task_property)?;
                 }
-                let (field, value, options) = parse_task_object(task_map, origin, &task_property)?;
+                let (field, value, options) = parse_task_object(task_map, origin, &task_property, loader.checking())?;
                 let task_label = format!("{label} → task {} of group `{name}`", index + 1);
                 let mut leg = loader.load_task(
                     field,
@@ -2611,6 +2622,13 @@ impl<'a> Loader<'a> {
         let mut approvals = Vec::new();
         let mut sites = Vec::with_capacity(raw.len());
         for (index, command) in raw.into_iter().enumerate() {
+            let indexed_scope;
+            let scope = if self.checking() && value.is_array() {
+                indexed_scope = SiteScope { property: format!("{}[{index}]", scope.property), ..*scope };
+                &indexed_scope
+            } else {
+                scope
+            };
             let prepared = self.prepare_site(
                 &command,
                 ShellSiteKind::Command,
@@ -3057,6 +3075,7 @@ impl<'a> Loader<'a> {
                 command: resolved.to_string(),
                 source_file: scope.origin.to_path_buf(),
                 origin: scope.label.to_string(),
+                property: self.checking().then(|| scope.property.clone()),
             });
             return Ok((resolved.to_string(), None));
         };
@@ -3097,6 +3116,7 @@ impl<'a> Loader<'a> {
                 command,
                 source_file: scope.origin.to_path_buf(),
                 origin: format!("{} `set.{key}`", scope.label),
+                property: self.checking().then(|| scope.property.clone()),
             });
         }
         Ok((resolved.to_string(), Some(value)))
@@ -3897,6 +3917,7 @@ fn select_catalog_group<'a>(
 /// Parse a task object into its single executable field, that field's value,
 /// and its validated option map. `property` is the task's authored path in
 /// `origin` (empty for a `kind: task` file, whose root is the task).
+/// A recovering walk judges each descendant at its own boundary.
 ///
 /// ## Errors
 ///
@@ -3908,6 +3929,7 @@ fn parse_task_object(
     map: &Map<String, Value>,
     origin: &Path,
     property: &str,
+    recover: bool,
 ) -> Result<(ExecutableField, Value, Map<String, Value>), CompositionError> {
     let invalid = |problem: String| CompositionError::SequenceReferenceInvalid {
         context: "task".to_string(),
@@ -3916,7 +3938,11 @@ fn parse_task_object(
         site: Box::new(SequenceSite::at(origin, property)),
     };
 
-    super::grammar::validate_task_grammar(map, origin, property)?;
+    if recover {
+        super::grammar::validate_task_grammar_shallow(map, origin, property)?;
+    } else {
+        super::grammar::validate_task_grammar(map, origin, property)?;
+    }
     let executables: Vec<&str> = map
         .keys()
         .map(String::as_str)

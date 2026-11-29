@@ -433,7 +433,10 @@ fn run_sequence_inner(
     // metadata; document-authored values resolve source-relative, then against
     // the repository, never through launch as another candidate.
     let launch_area_fallback = Some(invocation.launch_cwd().to_path_buf());
-    let (authored_source, set_overrides, dropped_optionals) =
+    // Keep a refused invocation declaration for the mode decision at the
+    // existing preflight boundary, even if a local schema would drop it.
+    let refused_prompt = super::compose::authored_prompt(&source).is_err().then(|| source.clone());
+    let (authored_source, set_overrides, mut dropped_optionals) =
         composition::drop_invalid_optionals(
             source,
             set_overrides,
@@ -441,6 +444,9 @@ fn run_sequence_inner(
             &file_resolution_context,
             invocation.trigger_findings(),
         );
+    if refused_prompt.is_some() {
+        dropped_optionals.retain(|drop| drop.property != "prompt");
+    }
     emit_dropped_optional_warnings(&dropped_optionals);
     // Composition reads the document without its `$state`/`template:` and its
     // inline containers' declarations; the plan is filled from the document
@@ -449,7 +455,7 @@ fn run_sequence_inner(
     let source = composition::without_formal_sequence_keys(&authored_source);
     let root_sequence = super::wrap::sequence::RootSequence {
         sequence_id,
-        authored: authored_source,
+        authored: refused_prompt.unwrap_or(authored_source),
         yaml,
         shell_runner: &shell_runner,
     };

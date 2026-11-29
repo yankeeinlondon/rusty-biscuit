@@ -889,6 +889,13 @@ fn registration_admission(
             .find(|row| row["message"].as_str().unwrap().contains(refusal))
             .unwrap_or_else(|| panic!("{report:#}"));
         assert_trail(row, refusal_trail);
+        if let Some(file) = refusal_trail.last().filter(|label| label.ends_with(".yaml")) {
+            let leaf = row["trail"].as_array().unwrap().last().unwrap();
+            assert!(leaf["property"].as_str().is_some_and(|path| path.ends_with(refusal)), "{row:#}");
+            let source = leaf["source"]["file"].as_str().map(std::path::Path::new)
+                .and_then(|path| path.file_name()).and_then(|name| name.to_str());
+            assert_eq!(source, Some(*file), "{row:#}");
+        }
     }
 }
 
@@ -926,7 +933,7 @@ registration_admission_cases! {
     referenced_registering_group_respects_capacity:
         format!("{PARALLEL}  - {{name: registering, group: ./register.yaml}}\n{SECOND_PARALLEL}"),
         [("register.yaml", "kind: group\nname: writer\nmax_parallel: 0\ntasks: [{name: writer, prompt: ./child.md}]\n".into())]
-        => "max_parallel", &["registering"], "max_parallel", false;
+        => "max_parallel", &["registering", "register.yaml"], "max_parallel", false;
     admitted_referenced_group_registers:
         format!("{PARALLEL}  - {{name: registering, group: ./register.yaml}}\n{SECOND_PARALLEL}"),
         [("register.yaml", "kind: group\nname: writer\nmax_parallel: 1\ntasks: [{name: writer, prompt: ./child.md}]\n".into())]
@@ -934,7 +941,7 @@ registration_admission_cases! {
     rejected_selected_catalog_group_does_not_register:
         format!("{PARALLEL}  - {{name: registering, group: writer@./groups.yaml}}\n{SECOND_PARALLEL}"),
         [("groups.yaml", "kind: group-catalog\ngroups:\n  - name: other\n    tasks: [{name: writer, prompt: ./child.md}]\n  - name: writer\n    max_parallel: 0\n    tasks: [{name: writer, prompt: ./child.md}]\n".into())]
-        => "max_parallel", &["registering"], "max_parallel", false;
+        => "max_parallel", &["registering", "groups.yaml"], "max_parallel", false;
     admitted_selected_catalog_group_registers:
         format!("{PARALLEL}  - {{name: registering, group: writer@./groups.yaml}}\n{SECOND_PARALLEL}"),
         [("groups.yaml", "kind: group-catalog\ngroups:\n  - name: writer\n    max_parallel: 1\n    tasks: [{name: writer, prompt: ./child.md}]\n".into())]
@@ -942,7 +949,7 @@ registration_admission_cases! {
     rejected_standalone_task_group_does_not_register:
         format!("{PARALLEL}  - {{name: enclosing, task: ./register.yaml}}\n{SECOND_PARALLEL}"),
         [("register.yaml", "kind: task\ngroup:\n  max_parallel: 0\n  tasks: [{name: writer, prompt: ./child.md}]\n".into())]
-        => "max_parallel", &["enclosing"], "max_parallel", false;
+        => "max_parallel", &["enclosing", "register.yaml"], "max_parallel", false;
     rejected_group_of_referenced_sequence_does_not_register:
         format!("{PARALLEL}  - {{name: enclosing, sequence: ./register.yaml}}\n{SECOND_PARALLEL}"),
         [("register.yaml", format!("kind: sequence\nsequence:\n{REGISTER_GROUP}"))]

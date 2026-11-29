@@ -448,6 +448,40 @@ fn loader_controls_read_their_admitted_syntax() {
     assert!(null.tasks[1].failures.is_empty());
 }
 
+#[test]
+fn closed_container_tasks_recover_their_reachable_children_and_discover_inputs() {
+    let root = "---\nsequence: [{ name: outer, task: ./task.yaml }]\n---\n";
+    let cases = [
+        (ExecutableField::Sequence, "kind: task\nsequence:\n  - { name: refused, prompt: ./refused.md, when: 3 }\n  - { name: admitted, prompt: ./ok.md }\n"),
+        (ExecutableField::Group, "kind: task\ngroup:\n  tasks:\n    - { name: refused, prompt: ./refused.md, when: 3 }\n    - { name: admitted, prompt: ./ok.md }\n"),
+    ];
+    for (executable, task) in cases {
+        let graph = check_files(&[("seq.md", root), ("task.yaml", task), ("refused.md", "unused\n"), OK]);
+        let [outer, refused, admitted] = graph.tasks.as_slice() else {
+            panic!("{}: {:#?}", executable.key(), rows(&graph));
+        };
+        assert_eq!(outer.terminal_executable(), Some(executable));
+        assert!(outer.children_reached);
+        assert!(outer.admission_failure.is_none());
+        assert_eq!(refused.site.name, "refused");
+        assert_eq!(refused.admission_failure, Some(0));
+        assert!(matches!(&refused.failures[0].error, CompositionError::TaskWhenInvalid { .. }));
+        assert!(refused.prompt.is_none());
+        assert_eq!(admitted.site.name, "admitted");
+        assert!(admitted.failures.is_empty());
+        assert!(admitted.prompt.as_ref().is_some_and(|path| path.ends_with("ok.md")));
+        // List input discovery reads references before normalizing the list;
+        // a closed group leg validates its own options before following it.
+        let inventory = graph.inventory.unwrap();
+        let prompts: Vec<_> = inventory.prompts.iter().map(|prompt| prompt.path.file_name().unwrap().to_str().unwrap()).collect();
+        let expected: &[&str] = match executable {
+            ExecutableField::Sequence => &["refused.md", "ok.md"],
+            _ => &["ok.md"],
+        };
+        assert_eq!(prompts, expected);
+    }
+}
+
 /// The root's own refusals do not wait for its list: a removed read in the
 /// body is reported even when the list comes from a command, and once when
 /// the list is read.
@@ -819,6 +853,41 @@ fn an_owners_own_schema_failure_is_recorded_at_its_owner() {
         .map(|owner| (owner.task.as_ref().map(|task| task.as_str().to_string()), owner.document.file_name().unwrap().to_owned()))
         .collect();
     assert_eq!(owners, [(Some("tasks[1]".to_string()), std::ffi::OsString::from("child.md"))]);
+}
+
+#[test]
+fn a_selected_child_keeps_its_authored_row_and_template_supplier() {
+    use biscuit_file::yaml::YamlPathSegment::{Index, Key};
+
+    let source = "\"01\":\n  - name: outer\n    template: {agent: goose}\n    incoming: [{name: leaf, prompt: ./ok.md}]\n";
+    let check = check_files(&[
+        OK, ("rows", source),
+        ("seq.md", "---\nsequence: './rows -> 01::map(incoming, sequence)'\n---\n"),
+    ]);
+    let [outer, leaf] = check.tasks.as_slice() else { panic!("{:#?}", rows(&check)) };
+    assert!(outer.failures.is_empty() && leaf.failures.is_empty(), "{:#?}", rows(&check));
+    assert_eq!(outer.site.property, "sequence[0]");
+    assert_eq!(leaf.site.property, "sequence[0].sequence[0]");
+    assert_eq!(leaf.site.authored().1, "01[0].incoming[0]");
+    assert!(leaf.site.authored().0.ends_with("rows"));
+    assert_eq!(leaf.site.frames[0].property, "01[0]");
+    assert!(leaf.site.frames[0].file.ends_with("rows"));
+    assert_eq!(leaf.site.row_pointer.as_deref(), Some([
+        Key("01".into()), Index(0), Key("incoming".into()), Index(0),
+    ].as_slice()));
+    assert_eq!(leaf.template_source, Some((vec![Key("01".into()), Index(0), Key("template".into())], vec!["agent".into()])));
+}
+
+#[test]
+fn a_computed_step_uses_its_list_declaration_without_an_authored_row_pointer() {
+    let check = check_files(&[
+        OK, ("seq.md", "---\nitems: [{name: leaf, prompt: ./ok.md}]\nsequence: '{{ items }}'\n---\n"),
+    ]);
+    let [leaf] = check.tasks.as_slice() else { panic!("{:#?}", rows(&check)) };
+    assert!(leaf.failures.is_empty(), "{:#?}", rows(&check));
+    assert_eq!(leaf.site.property, "sequence[0]");
+    assert_eq!(leaf.site.authored().1, "sequence");
+    assert_eq!(leaf.site.row_pointer, None);
 }
 
 /// The check reads the graph's runtime writes as the real graph does: it

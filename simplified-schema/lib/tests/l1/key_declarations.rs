@@ -8,7 +8,7 @@
 use serde_json::{Value, json};
 use simplified_schema::{
     SCHEMA_NEAR_MISS_KEY_CODE, SCHEMA_REMOVED_KEY_CODE, SimplifiedSchema, ValidationFailure, ValidationProblem,
-    ValidationProblemCode,
+    ValidationEvidence, ValidationProblemCode,
 };
 
 #[track_caller]
@@ -213,6 +213,7 @@ fn an_opted_in_open_object_advises_on_a_unique_near_miss_only() {
     assert_eq!(advice.code.diagnostic_code(), SCHEMA_NEAR_MISS_KEY_CODE);
     assert_eq!(advice.path, "/steps/0");
     assert_eq!(advice.offending_property.as_deref(), Some("promt"));
+    assert_eq!(advice.evidence, Some(ValidationEvidence::NearMissKey { candidate: "prompt".into() }));
     assert_eq!(advice.hint.as_deref(), Some("did you mean `prompt`?"));
     assert_eq!(schema.key_advice(&value).len(), 1);
 }

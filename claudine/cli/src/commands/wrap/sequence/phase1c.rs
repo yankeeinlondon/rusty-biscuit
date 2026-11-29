@@ -173,8 +173,9 @@ pub(crate) struct RootSequence<'a> {
     /// The invocation token, allocated before the root's `initialize` so its
     /// events and the plan share one `seq.run_id`.
     pub(crate) sequence_id: String,
-    /// The root document as authored, with its `$state`/`template:` and its
-    /// inline containers' declarations, which the composition view drops.
+    /// The root document with the declarations the composition view drops.
+    /// Schema cleanup retains the original document when its authored prompt
+    /// type will stop preflight before planning reads it.
     pub(crate) authored: ResolvedCompositionSource,
     /// The authored YAML parse for a whole-YAML sequence invocation.
     pub(crate) yaml: Option<std::sync::Arc<biscuit_file::serde_yaml_ng::Value>>,

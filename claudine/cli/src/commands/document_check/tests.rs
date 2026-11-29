@@ -160,7 +160,7 @@ fn a_markdown_frontmatter_failure_is_located_in_the_files_frame() {
         };
         let shared = Probe::try_parse_from(["probe", "--dry-run"]).unwrap().shared;
         let check = Check::new(Mode::Sequence, shared, false);
-        let source = check.error_source(&error)?;
+        let source = check.task_error_source(&error, None)?;
         Some((source.file?, source.line?, source.column?))
     };
     for n in [0, 3] {

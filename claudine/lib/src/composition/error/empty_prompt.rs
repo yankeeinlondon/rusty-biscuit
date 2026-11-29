@@ -1,0 +1,78 @@
+use darkmatter::findings::EmptyBodyCause;
+use renderable::markdown::code_span;
+use std::path::Path;
+
+/// The input that supplied an inline prompt which composed to nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InlinePromptInput {
+    /// The prompt document's own frontmatter.
+    Frontmatter {
+        /// One-based line and column of the value in the original document.
+        position: Option<(usize, usize)>,
+    },
+    /// A value supplied with the caller's setters or collected at launch.
+    Caller,
+    /// An effective task or runtime override whose particular supplier is unknown.
+    Overlay,
+    /// An anchored overlay applied during a lifecycle transition.
+    LifecycleOverlay,
+    /// The task's `with.prompt` value, when the passive check can identify it.
+    TaskWith,
+}
+
+impl InlinePromptInput {
+    /// The established cause and the edit appropriate to the winning input.
+    /// Block lines refer to the extracted prompt, whose text can span or fold
+    /// YAML lines and can also come from outside the document.
+    #[must_use]
+    pub fn finding_text(self, cause: &EmptyBodyCause) -> (String, String) {
+        let (subject, edit) = match self {
+            Self::Frontmatter { .. } => ("inline prompt in frontmatter `prompt:`", "frontmatter `prompt:`"),
+            Self::Caller => ("caller-supplied inline prompt", "the supplied `prompt=` or `--set` value"),
+            Self::Overlay => ("inline prompt supplied by an overlay", "the supplying overlay's `prompt` value"),
+            Self::LifecycleOverlay => ("inline prompt supplied by a lifecycle overlay", "the lifecycle overlay's `prompt` value"),
+            Self::TaskWith => ("inline prompt supplied by `with.prompt`", "the task's `with.prompt` value"),
+        };
+        let (reason, hint) = match cause {
+            EmptyBodyCause::AuthoredEmpty => ("is empty".to_string(), format!("write prompt text in {edit}")),
+            EmptyBodyCause::Whitespace => ("contains only whitespace".to_string(), format!("write prompt text in {edit}")),
+            EmptyBodyCause::ExcludedBlocks { blocks } => {
+                let conditions = blocks.iter().map(|block| {
+                    format!("{} (line {} of the inline prompt)", code_span(&block.condition), block.line)
+                }).collect::<Vec<_>>().join(", ");
+                (
+                    format!("rendered to nothing because every block's condition was false: {conditions}"),
+                    format!("supply values that satisfy a block condition, or add unconditional text in {edit}"),
+                )
+            }
+            EmptyBodyCause::EmptyRendered => (
+                "rendered to nothing".to_string(),
+                format!("check the values read by the expressions and blocks in {edit}"),
+            ),
+        };
+        (format!("The {subject} {reason}."), hint)
+    }
+}
+
+pub(super) fn empty_prompt_message(
+    path: &Path,
+    inline_input: Option<InlinePromptInput>,
+    cause: &EmptyBodyCause,
+    provided_overrides: &[String],
+) -> String {
+    let file = biscuit_file::to_forward_slash_string(path);
+    let supplied = if provided_overrides.is_empty() {
+        String::new()
+    } else {
+        format!(" (provided: {})", provided_overrides.join(", "))
+    };
+    let Some(input) = inline_input else {
+        return format!("composed prompt body is empty for {file}{supplied}");
+    };
+    let location = match input {
+        InlinePromptInput::Frontmatter { position: Some((line, column)) } => format!("{file}:{line}:{column}"),
+        _ => file,
+    };
+    let (message, hint) = input.finding_text(cause);
+    format!("{message} Composition of {location}{supplied} stopped. To continue, {hint}.")
+}

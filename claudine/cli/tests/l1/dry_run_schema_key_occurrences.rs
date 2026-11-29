@@ -1171,7 +1171,7 @@ fn a_closed_leg_inside_a_selected_row_keeps_its_authored_path() {
     let (code, envelope) = check_json(&fixture, "seq.md");
     assert_eq!(code, Some(2), "{envelope:#}");
     assert_eq!(findings(&envelope), vec![
-        whem(at("steps.yaml", 7, 11), &["group@sequence[0]", "leg@rows[1][0].group.tasks[0].whem"]),
+        whem(at("steps.yaml", 7, 11), &["group@rows[1][0]", "leg@rows[1][0].group.tasks[0].whem"]),
     ]);
 }
 
@@ -1323,4 +1323,247 @@ fn direct_formal_yaml_reports_each_independent_refusal(
         assert_eq!(error.at, at("root.yaml", line, if line == 2 { 14 } else { 32 }), "{error:?}");
     }
     assert_eq!(status, Some(if expected_lines.is_empty() { 0 } else { 2 }));
+}
+
+#[rstest::rstest]
+#[case("incoming", "::map(incoming, sequence)")]
+#[case("sequence", "")]
+#[case("sequence", "::map(sequence, sequence)")]
+#[case("sequence", "::map(alias, copy)")]
+fn selected_sequence_child_keeps_its_authored_advice(#[case] field: &str, #[case] operator: &str) {
+    let reference = format!("./rows{operator}");
+    let source = format!("- name: outer\n  alias: label\n  {field}:\n    - name: leg\n      prompt: ./ok.md\n      wth: {{}}\n");
+    let fixture = fixture("selected-sequence-child", &[
+        ("root.md", &root_reference(&reference)), ("rows", &source), ("ok.md", "Okay."),
+    ]);
+    let trail = format!("leg@[0].{field}[0].wth");
+    let (code, report) = check_json(&fixture, "root.md");
+    assert_eq!(code, Some(2), "{report:#}");
+    assert_eq!(findings(&report), [wth(at("rows", 6, 7), &["outer@[0]", &trail])]);
+
+    fs::write(fixture.cwd().join("rows"), source.replace("wth", "with")).unwrap();
+    let (code, report) = check_json(&fixture, "root.md");
+    assert_eq!(code, Some(0), "{report:#}");
+    assert!(findings(&report).is_empty(), "{report:#}");
+}
+
+#[rstest::rstest]
+#[case("incoming", "::map(incoming, group)")]
+#[case("group", "")]
+fn selected_group_leg_keeps_its_authored_refusal(#[case] field: &str, #[case] operator: &str) {
+    let reference = format!("./rows{operator}");
+    let source = format!("- name: outer\n  {field}:\n    tasks:\n      - name: leg\n        prompt: ./ok.md\n        wth: {{}}\n");
+    let fixture = fixture("selected-group-leg", &[
+        ("root.md", &root_reference(&reference)), ("rows", &source), ("ok.md", "Okay."),
+    ]);
+    let trail = format!("leg@[0].{field}.tasks[0].wth");
+    let (code, report) = check_json(&fixture, "root.md");
+    assert_eq!(code, Some(2), "{report:#}");
+    assert_eq!(findings(&report), [Row {
+        code: "dm.schema.unknown_key".into(),
+        severity: "error".into(),
+        message: "Additional properties are not allowed ('wth' was unexpected)".into(),
+        hint: Some(WTH_HINT.into()),
+        at: at("rows", 6, 9),
+        trail: vec!["outer@[0]".into(), trail],
+    }]);
+
+    fs::write(fixture.cwd().join("rows"), source.replace("wth", "with")).unwrap();
+    let (code, report) = check_json(&fixture, "root.md");
+    assert_eq!(code, Some(0), "{report:#}");
+    assert!(findings(&report).is_empty(), "{report:#}");
+}
+
+#[rstest::rstest]
+#[case("sequence", "", "  sequence:\n    - name: leg\n      prompt: ./ok.md\n      setup: null\n", 5, 7, "leg@[0].sequence[0].setup")]
+#[case("sequence", "::map(incoming, sequence)", "  incoming:\n    - name: leg\n      prompt: ./ok.md\n      setup: null\n", 5, 7, "leg@[0].incoming[0].setup")]
+#[case("group", "", "  group:\n    tasks:\n      - name: leg\n        prompt: ./ok.md\n        setup: null\n", 6, 9, "leg@[0].group.tasks[0].setup")]
+#[case("group", "::map(incoming, group)", "  incoming:\n    tasks:\n      - name: leg\n        prompt: ./ok.md\n        setup: null\n", 6, 9, "leg@[0].incoming.tasks[0].setup")]
+fn selected_child_removal_names_the_authored_key(
+    #[case] container: &str, #[case] operator: &str, #[case] row: &str,
+    #[case] line: u64, #[case] column: u64, #[case] trail: &str,
+) {
+    let reference = format!("./rows{operator}");
+    let source = format!("- name: {container}\n{row}");
+    let fixture = fixture("selected-child-removal", &[
+        ("root.md", &root_reference(&reference)), ("rows", &source), ("ok.md", "Okay."),
+    ]);
+    let (code, report) = check_json(&fixture, "root.md");
+    let found = findings(&report);
+    assert_eq!(code, Some(2), "{report:#}");
+    assert_eq!(found.len(), 1, "{report:#}");
+    assert_eq!(found[0].code, "dm.schema.removed_key");
+    assert_eq!(found[0].severity, "error");
+    assert_eq!(found[0].at, at("rows", line, column));
+    assert_eq!(found[0].trail, [format!("{container}@[0]"), trail.into()]);
+
+    let corrected = source.lines().filter(|line| !line.contains("setup: null")).collect::<Vec<_>>().join("\n");
+    fs::write(fixture.cwd().join("rows"), corrected).unwrap();
+    let (code, report) = check_json(&fixture, "root.md");
+    assert_eq!(code, Some(0), "{report:#}");
+    assert!(findings(&report).is_empty(), "{report:#}");
+}
+
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn live_selected_group_removal_reports_the_authored_key_and_typed_stop() {
+    let fixture = CliProcessFixture::named("selected-group-live-removal");
+    fs::write(fixture.cwd().join("root.md"), root_reference("./rows::map(incoming, group)")).unwrap();
+    fs::write(fixture.cwd().join("rows"), "- name: outer\n  incoming:\n    tasks:\n      - name: leg\n        prompt: ./ok.md\n        setup: null\n").unwrap();
+    fs::write(fixture.cwd().join("ok.md"), "Okay.").unwrap();
+    fixture.seed_user_config();
+    fixture.install_fake_provider("goose");
+    let marker = fixture.cwd().join("launched.log");
+    let snapshot = fixture.cwd().join("failure.json");
+    let output = fixture.command()
+        .env("NO_COLOR", "1").env("PROVIDER_MARKER", &marker)
+        .env("CLAUDINE_TEST_DIAGNOSTIC_SNAPSHOT", &snapshot)
+        .args(["sequence", "root.md"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let (report, cause) = stderr.split_once("The run stopped at:").unwrap_or_else(|| panic!("{stderr}"));
+    assert!(report.contains("rows:6:9"), "{stderr}");
+    assert!(report.contains("`setup` has been removed"), "{stderr}");
+    assert!(cause.contains("rows") && cause.contains("uses the removed `setup` grammar"), "{stderr}");
+    let selected: Value = serde_json::from_slice(&fs::read(snapshot).unwrap()).unwrap();
+    assert_eq!(selected["code"], "composition.lifecycle_invalid", "{selected:#}");
+    assert!(!marker.exists());
+}
+
+#[test]
+fn missing_reference_in_mapped_group_still_points_to_its_supplier() {
+    let source = "\"01\":\r\n  - {name: outer, tag: élève, incoming: {tasks: [{name: leg, prompt: ./oks.md}]}}\r\n";
+    let fixture = fixture("mapped-group-missing-reference", &[
+        ("root.md", &root_reference("./rows -> 01::map(incoming, group)")), ("rows", source), ("ok.md", "Okay."),
+    ]);
+    let (code, report) = check_json(&fixture, "root.md");
+    let found = findings(&report);
+    assert_eq!(code, Some(2), "{report:#}");
+    assert_eq!(found.len(), 1, "{report:#}");
+    assert_eq!(found[0].code, "dm.reference.missing_document");
+    assert_eq!(found[0].at, at("rows", 2, 70));
+    assert!(found[0].hint.as_deref().is_some_and(|hint| hint.contains("correct the reference")), "{report:#}");
+    assert!(report["diagnostics"][0]["suggestions"].as_array().is_some_and(|paths| {
+        paths.iter().any(|path| path.as_str().is_some_and(|path| path.ends_with("/ok.md")))
+    }), "{report:#}");
+
+    fs::write(fixture.cwd().join("rows"), source.replace("oks.md", "ok.md")).unwrap();
+    let (code, report) = check_json(&fixture, "root.md");
+    assert_eq!(code, Some(0), "{report:#}");
+    assert!(findings(&report).is_empty(), "{report:#}");
+}
+
+#[rstest::rstest]
+#[case("name(alias)", "parent", true, 0)]
+#[case("template(alias)", "parent", true, 0)]
+#[case("template(sequence[0].name)", "leg", true, 0)]
+#[case("template(fm[\"sequence\"][-1][\"name\"])", "leg", true, 0)]
+#[case("template(sequence[pick].name)", "leg", true, 0)]
+#[case("template(sequence[0].wth.label)", "parent", false, 2)]
+#[case("template(sequence[0].with.label || alias)", "parent", false, 0)]
+#[case("template(sequence[pick].wth.label)", "parent", false, 2)]
+#[case("template(sequence[0])", "", false, 0)]
+#[case("template(fm)", "", false, 0)]
+fn selected_template_advice_depends_on_which_key_is_read(
+    #[case] operator: &str, #[case] name: &str, #[case] warn: bool, #[case] corrected_exit: i32,
+) {
+    let reference = format!("./rows::{operator}");
+    let source = "- alias: parent\n  pick: 0\n  sequence:\n    - name: leg\n      prompt: ./ok.md\n      wth: {label: parent}\n";
+    let fixture = fixture("selected-template-child", &[
+        ("root.md", &root_reference(&reference)), ("rows", source), ("ok.md", "Okay."),
+    ]);
+    let (code, report) = check_json(&fixture, "root.md");
+    if warn {
+        let parent = format!("{name}@[0]");
+        assert_eq!(code, Some(2), "{report:#}");
+        assert_eq!(findings(&report), [wth(at("rows", 6, 7), &[&parent, "leg@[0].sequence[0].wth"])]);
+    } else {
+        assert_eq!(code, Some(0), "{report:#}");
+        assert!(findings(&report).is_empty(), "{report:#}");
+    }
+
+    fs::write(fixture.cwd().join("rows"), source.replace("wth", "with")).unwrap();
+    let (code, report) = check_json(&fixture, "root.md");
+    assert_eq!(code, Some(corrected_exit), "{report:#}");
+    let found = findings(&report);
+    if corrected_exit == 0 {
+        assert!(found.is_empty(), "{report:#}");
+    } else {
+        assert_eq!(found.len(), 1, "{report:#}");
+        assert!(found[0].message.contains("empty name"), "{report:#}");
+    }
+}
+
+#[test]
+fn a_template_may_read_an_unrelated_absent_reserved_field() {
+    let source = "- alias: parent\n  prompt: ./ok.md\n  wth: {}\n";
+    let fixture = fixture("selected-template-unrelated-absent", &[
+        ("root.md", &root_reference("./rows::template(when || alias)")), ("rows", source), ("ok.md", "Okay."),
+    ]);
+    let (code, report) = check_json(&fixture, "root.md");
+    assert_eq!(code, Some(2), "{report:#}");
+    assert_eq!(findings(&report), [wth(at("rows", 3, 3), &["parent@[0].wth"])]);
+
+    fs::write(fixture.cwd().join("rows"), source.replace("wth", "with")).unwrap();
+    let (code, report) = check_json(&fixture, "root.md");
+    assert_eq!(code, Some(0), "{report:#}");
+    assert!(findings(&report).is_empty(), "{report:#}");
+}
+
+#[test]
+fn a_mapped_group_key_covers_its_containers_parser_refusal() {
+    let source = "- name: outer\n  incoming:\n    execution: serial\n    tasks: [{name: leg, prompt: ./ok.md}]\n";
+    let fixture = fixture("selected-group-key", &[
+        ("root.md", &root_reference("./rows::map(incoming, group)")), ("rows", source), ("ok.md", "Okay."),
+    ]);
+    let (code, report) = check_json(&fixture, "root.md");
+    assert_eq!(code, Some(2), "{report:#}");
+    assert_eq!(findings(&report), [Row {
+        code: "dm.schema.removed_key".into(),
+        severity: "error".into(),
+        message: "key `execution` has been removed".into(),
+        hint: Some("omit execution; use a nested sequence for ordered work".into()),
+        at: at("rows", 3, 5),
+        trail: vec!["outer@[0].incoming.execution".into()],
+    }]);
+
+    fs::write(fixture.cwd().join("rows"), source.replace("    execution: serial\n", "")).unwrap();
+    let (code, report) = check_json(&fixture, "root.md");
+    assert_eq!(code, Some(0), "{report:#}");
+    assert!(findings(&report).is_empty(), "{report:#}");
+}
+
+#[test]
+fn selected_key_advice_cannot_replace_the_consumed_map_operand() {
+    let source = "- name: outer\n  prompt: ./ok.md\n  with: {}\n  wth: {}\n";
+    let fixture = fixture("selected-replacement-collision", &[
+        ("root.md", &root_reference("./rows::map(with, alias)")), ("rows", source), ("ok.md", "Okay."),
+    ]);
+    let (code, report) = check_json(&fixture, "root.md");
+    assert_eq!(code, Some(0), "{report:#}");
+    assert!(findings(&report).is_empty(), "{report:#}");
+
+    fs::write(fixture.cwd().join("root.md"), root_reference("./rows::map(alternate, alias)")).unwrap();
+    fs::write(fixture.cwd().join("rows"), source.replace("  with:", "  alternate:")).unwrap();
+    let (code, report) = check_json(&fixture, "root.md");
+    assert_eq!(code, Some(2), "{report:#}");
+    assert_eq!(findings(&report), [wth(at("rows", 4, 3), &["outer@[0].wth"])]);
+}
+
+#[test]
+fn selected_numeric_supplier_keys_preserve_the_authored_path_per_occurrence() {
+    let root = "---\nagent: goose\nsequence:\n  - {name: first, sequence: './rows -> rows[1]::map(01, sequence)'}\n  - {name: again, sequence: './rows -> rows[1]::map(01, sequence)'}\n---\n";
+    let source = "rows[1]:\n  - name: outer\n    '01':\n      - name: leg\n        prompt: ./ok.md\n        wth: {}\n";
+    let fixture = fixture("selected-numeric-supplier-key", &[("root.md", root), ("rows", source), ("ok.md", "Okay.")]);
+    let (code, report) = check_json(&fixture, "root.md");
+    assert_eq!(code, Some(2), "{report:#}");
+    assert_eq!(findings(&report), [
+        wth(at("rows", 6, 9), &["first@sequence[0]", "outer@rows[1][0]", "leg@rows[1][0].01[0].wth"]),
+        wth(at("rows", 6, 9), &["again@sequence[1]", "outer@rows[1][0]", "leg@rows[1][0].01[0].wth"]),
+    ]);
+
+    fs::write(fixture.cwd().join("rows"), source.replace("wth", "with")).unwrap();
+    let (code, report) = check_json(&fixture, "root.md");
+    assert_eq!(code, Some(0), "{report:#}");
+    assert!(findings(&report).is_empty(), "{report:#}");
 }

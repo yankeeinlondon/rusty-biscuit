@@ -1,14 +1,19 @@
 //! Claudine's schema-key verdicts on the documents a sequence check loaded,
 //! judged once per file and attached to each task occurrence that uses them.
 
+use std::cell::OnceCell;
 use std::collections::HashSet;
 
 use claudine::composition::CheckedTask;
 use claudine::composition::sequence::SourceOperator;
 use claudine::composition::sequence::data::SourceFormat;
 use claudine::composition::sequence::preflight::{CheckedSource, SequenceCheck};
+use darkmatter::markdown::compose::expression::{
+    AccessStep, Expr, FmPath, StaticAccessRead, fm_namespace_path, is_reserved_namespace, parse,
+    static_access_reads,
+};
 use simplified_schema::validation::JsonPointer;
-use simplified_schema::{Prepared, ValidationProblem, ValidationProblemCode};
+use simplified_schema::{Prepared, ValidationEvidence, ValidationProblem, ValidationProblemCode};
 use darkmatter::findings::TrailFrame;
 
 use super::*;
@@ -62,18 +67,21 @@ impl KeyVerdict {
 
 }
 
-fn authored_property(prefix: &str, owner: &[String], key: Option<&str>) -> String {
+fn authored_property(prefix: &str, owner: &[String], key: Option<&str>, mut row: Option<&Value>) -> String {
     use std::fmt::Write;
 
     let mut property = prefix.to_string();
     for segment in owner {
-        if let Ok(index) = segment.parse::<usize>() {
+        let index = segment.parse::<usize>().ok().filter(|_| row.is_none_or(Value::is_array));
+        if let Some(index) = index {
             let _ = write!(property, "[{index}]");
+            row = row.and_then(|value| value.get(index));
         } else {
             if !property.is_empty() {
                 property.push('.');
             }
             property.push_str(segment);
+            row = row.and_then(|value| value.get(segment));
         }
     }
     if let Some(key) = key {
@@ -200,9 +208,9 @@ impl Check {
     }
 
     /// A file-backed data selection uses the shared step declaration on the
-    /// rows that actually enter the plan. The selected offset and effective
-    /// operator output establish placement; the original row establishes
-    /// whether there is an authored key the reported edit can change.
+    /// rows that actually enter the plan. The schema judges the effective
+    /// task. Key locations and proposed edits use the authoring row that
+    /// supplied its value, with the selection's occurrence retained.
     pub(super) fn selected_key_rows(&self, tree: &SequenceCheck) -> Vec<KeyVerdict> {
         let Some(invocation) = &self.invocation else { return Vec::new() };
         let mut schemas = std::collections::HashMap::new();
@@ -218,25 +226,41 @@ impl Check {
             let prefix = super::positions::segments(prefix);
             let pointer = JsonPointer::from_segments(prefix.clone()).as_pointer_string();
             let Some(authored) = source.value.pointer(&pointer) else { continue };
+            let operator = task.data_operator.as_ref();
+            let template = OnceCell::new();
+            let template_reads = OnceCell::new();
             let instance = serde_json::json!({"kind": "sequence", "sequence": [&task.item]});
             let mut problems = data_key_problems(schema, &instance);
             problems.retain_mut(|problem| {
                 let Some(relative) = problem.instance_path.segments().get(2..) else { return false };
                 let Some(key) = problem.offending_property.as_deref() else { return false };
-                if !selected_key_survives(task.data_operator.as_ref(), &task.item, relative, key, problem.code)
-                    || authored.pointer(&JsonPointer::from_segments(relative.to_vec()).as_pointer_string())
-                        .and_then(|object| object.get(key)).is_none()
-                {
-                    return false;
+                let Some(relative) = selected_key_owner(operator, relative.to_vec(), key) else { return false };
+                let Some(object) = authored.pointer(&JsonPointer::from_segments(relative.clone()).as_pointer_string())
+                    .and_then(Value::as_object).filter(|object| object.contains_key(key)) else { return false };
+                if let Some(ValidationEvidence::NearMissKey { candidate }) = &problem.evidence {
+                    if object.contains_key(candidate) {
+                        return false;
+                    }
+                    let reads = match operator {
+                        Some(SourceOperator::Template { expr }) => template_reads.get_or_init(|| {
+                            template.get_or_init(|| parse(expr).ok()).as_ref().map(|expression| {
+                                static_access_reads(expression).iter().filter_map(template_read_path).collect::<Vec<_>>()
+                            })
+                        }).as_deref(),
+                        _ => None,
+                    };
+                    if !selected_edit_is_safe(operator, reads, authored, &relative, key, candidate) {
+                        return false;
+                    }
                 }
                 let mut owner = prefix.clone();
-                owner.extend_from_slice(relative);
+                owner.extend(relative);
                 problem.instance_path = JsonPointer::from_segments(owner);
                 problem.path = problem.instance_path.as_pointer_string();
                 true
             });
             self.locate_schema_keys(file, &mut problems);
-            rows.extend(verdicts(file, problems, Some((&task.site.identity, property, prefix.len()))));
+            rows.extend(verdicts(file, problems, Some((&task.site.identity, property, prefix.len(), authored))));
         }
         rows
     }
@@ -285,32 +309,97 @@ impl Check {
     }
 }
 
-/// An operator's generated field has no authored key. For edits to a
-/// retained key, a copy still needs its original spelling and an expression
-/// needs every statically accessed field. A dependency on the whole
-/// frontmatter or on a possible destination leaves the edit unproven.
-fn selected_key_survives(
-    operator: Option<&SourceOperator>, effective: &Value, owner: &[String], key: &str, code: ValidationProblemCode,
-) -> bool {
-    use claudine::composition::sequence::reserved::{is_executable_key, is_task_option_key};
-    use darkmatter::markdown::compose::expression::{parse, static_access_reads};
+/// The operator can supply an intact object's children under a new name.
+/// A row-level spelling introduced by the operator belongs to its selector.
+fn selected_key_owner(operator: Option<&SourceOperator>, mut owner: Vec<String>, key: &str) -> Option<Vec<String>> {
+    let Some(operator) = operator else { return Some(owner) };
+    if let Some(field) = owner.first_mut() {
+        *field = operator.source_field(field)?.to_owned();
+        Some(owner)
+    } else {
+        (operator.source_field(key) == Some(key)).then_some(owner)
+    }
+}
 
-    let top = owner.first().map_or(key, String::as_str);
-    let advice = code == ValidationProblemCode::NearMissKey;
+fn selected_edit_is_safe(
+    operator: Option<&SourceOperator>, reads: Option<&[Vec<ReadStep<'_>>]>, row: &Value,
+    owner: &[String], key: &str, candidate: &str,
+) -> bool {
     match operator {
-        Some(SourceOperator::Map { from, to }) => (top != to || !advice && from == to) && (!advice || top != from),
-        Some(SourceOperator::Name { from }) => top != "name" && (!advice || top != from),
-        Some(SourceOperator::Template { expr }) => top != "name" && (!advice || parse(expr).is_ok_and(|expr| {
-            static_access_reads(&expr).iter().all(|read| {
-                let path = read.static_path();
-                let path = path.strip_prefix("fm.").unwrap_or(&path);
-                let root = path.split('.').next().unwrap_or(path);
-                let could_add_root = owner.is_empty() && effective.get(root).is_none()
-                    && (is_executable_key(root) || is_task_option_key(root));
-                root != "fm" && root != top && !could_add_root
-            })
-        })),
+        Some(SourceOperator::Map { from, .. } | SourceOperator::Name { from }) => !owner.is_empty() || key != from,
+        Some(SourceOperator::Template { .. }) => reads.is_some_and(|reads| {
+            !reads.iter().any(|read| read_observes_edit(read, row, owner, key, candidate))
+        }),
         None => true,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ReadStep<'a> {
+    Key(&'a str),
+    Index(f64),
+    Dynamic,
+    InvalidIndex,
+}
+
+fn index_step(index: &Expr) -> ReadStep<'_> {
+    match index {
+        Expr::Paren(inner) => index_step(inner),
+        Expr::StringLiteral(key) => ReadStep::Key(key),
+        Expr::NumberLiteral(index) => ReadStep::Index(*index),
+        Expr::UnaryMinus(inner) => match index_step(inner) {
+            ReadStep::Index(index) => ReadStep::Index(-index),
+            _ => ReadStep::Dynamic,
+        },
+        Expr::BoolLiteral(_) | Expr::ObjectLiteral(_) | Expr::ArrayLiteral(_) => ReadStep::InvalidIndex,
+        _ => ReadStep::Dynamic,
+    }
+}
+
+fn template_read_path<'a>(read: &StaticAccessRead<'a>) -> Option<Vec<ReadStep<'a>>> {
+    let base = match fm_namespace_path(read.variable) {
+        Some(FmPath::Whole) => "",
+        Some(FmPath::Member(path)) => path,
+        None if is_reserved_namespace(read.root()) => return None,
+        None => read.variable,
+    };
+    let mut path: Vec<_> = base.split('.').filter(|segment| !segment.is_empty()).map(ReadStep::Key).collect();
+    for step in &read.steps {
+        match step {
+            AccessStep::Member(name) => path.extend(name.split('.').map(ReadStep::Key)),
+            AccessStep::Key(key) => path.push(ReadStep::Key(key)),
+            AccessStep::Index { index, .. } => path.push(index_step(index)),
+        }
+    }
+    Some(path)
+}
+
+/// The read can see an edited key if it follows the authored path to that
+/// key or stops on an ancestor. A computed index can take any matching
+/// route, but its subsequent selectors can still disprove an overlap.
+fn read_observes_edit(mut read: &[ReadStep<'_>], mut row: &Value, owner: &[String], key: &str, candidate: &str) -> bool {
+    for segment in owner {
+        let Some((&step, remaining)) = read.split_first() else { return true };
+        let next = match (row, step) {
+            (Value::Object(map), ReadStep::Key(field)) if field == segment => map.get(segment),
+            (Value::Object(map), ReadStep::Dynamic) => map.get(segment),
+            (Value::Array(items), ReadStep::Index(_) | ReadStep::Dynamic) => {
+                segment.parse::<usize>().ok().filter(|&wanted| match step {
+                    ReadStep::Index(index) if index < 0.0 => items.len() as f64 + index == wanted as f64,
+                    ReadStep::Index(index) => index == wanted as f64,
+                    _ => true,
+                }).and_then(|index| items.get(index))
+            }
+            _ => None,
+        };
+        let Some(next) = next else { return false };
+        row = next;
+        read = remaining;
+    }
+    match read.first() {
+        None | Some(ReadStep::Dynamic) => true,
+        Some(ReadStep::Key(field)) => *field == key || *field == candidate,
+        Some(ReadStep::Index(_) | ReadStep::InvalidIndex) => false,
     }
 }
 
@@ -342,7 +431,7 @@ fn data_key_problems(schema: &Prepared, instance: &Value) -> Vec<ValidationProbl
 }
 
 fn verdicts(
-    file: &Path, problems: Vec<ValidationProblem>, selection: Option<(&TaskIdentity, &str, usize)>,
+    file: &Path, problems: Vec<ValidationProblem>, selection: Option<(&TaskIdentity, &str, usize, &Value)>,
 ) -> Vec<KeyVerdict> {
     let mut seen = HashSet::new();
     problems.into_iter().filter_map(|problem| {
@@ -355,13 +444,13 @@ fn verdicts(
             (None, _) => DiagnosticSource::file_only(Some(file.to_path_buf())),
         };
         let owner = problem.instance_path.segments();
-        let (prefix, depth) = selection.map_or(("", 0), |(_, property, depth)| (property, depth));
+        let (prefix, depth, row) = selection.map_or(("", 0, None), |(_, property, depth, row)| (property, depth, Some(row)));
         Some(KeyVerdict {
             file: file.to_path_buf(),
             owner: owner.to_vec(),
             instance_path: problem.path,
-            property: authored_property(prefix, &owner[depth..], problem.offending_property.as_deref()),
-            selection: selection.map(|(identity, _, _)| identity.clone()),
+            property: authored_property(prefix, &owner[depth..], problem.offending_property.as_deref(), row),
+            selection: selection.map(|(identity, ..)| identity.clone()),
             offending_keys: problem.offending_properties,
             refusal: severity == Severity::Error,
             code: problem.code,
@@ -395,6 +484,7 @@ mod key_owner_tests {
             referenced_task: None,
             prompt: None,
             prompt_mode: None,
+            declared_operation: None,
             with: Map::new(),
             with_evaluated: Map::new(),
             with_late: Vec::new(),
@@ -403,6 +493,8 @@ mod key_owner_tests {
             sequence_document: None,
             seq: None,
             failures: Vec::new(),
+            admission_failure: None,
+            children_reached: false,
             loaded: loaded
                 .iter()
                 .map(|(path, property)| LoadedDocument { path: PathBuf::from(path), property: Some(property.to_string()) })
@@ -416,7 +508,7 @@ mod key_owner_tests {
             file: PathBuf::from(file),
             owner: JsonPointer::parse(pointer).segments().to_vec(),
             instance_path: pointer.to_string(),
-            property: authored_property("", JsonPointer::parse(pointer).segments(), Some(key)),
+            property: authored_property("", JsonPointer::parse(pointer).segments(), Some(key), None),
             selection: None,
             offending_keys: vec![key.to_string()],
             refusal: true,
@@ -445,10 +537,11 @@ mod key_owner_tests {
             let site = &tasks[outer].site;
             let frame = claudine::composition::SiteFrame {
                 identity: site.identity.clone(),
-                file: site.file.clone(),
                 name: site.name.clone(),
                 property: site.property.clone(),
+                file: site.file.clone(),
                 executable: Some(ExecutableField::Sequence),
+                terminal_executable: Some(ExecutableField::Sequence),
             };
             tasks[inner].site.identity = frame.identity.sequence_child(0);
             tasks[inner].site.frames.push(frame);
@@ -471,10 +564,11 @@ mod key_owner_tests {
         child.site.identity = continued.site.identity.sequence_child(0);
         child.site.frames.push(claudine::composition::SiteFrame {
             identity: continued.site.identity.clone(),
-            file: continued.site.file.clone(),
             name: continued.site.name.clone(),
             property: continued.site.property.clone(),
+            file: continued.site.file.clone(),
             executable: Some(ExecutableField::Sequence),
+            terminal_executable: Some(ExecutableField::Sequence),
         });
         assert_eq!(
             key_owners(&[stopped, continued, child], &verdict("child.yaml", "/sequence/0", "wth")),

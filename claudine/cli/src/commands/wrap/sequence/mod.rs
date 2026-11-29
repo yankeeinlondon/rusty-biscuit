@@ -524,26 +524,9 @@ fn execute_sequence_inner(
 ) -> Result<i32> {
     let silent = shared.silent;
 
-    // Inline vs compose is decided once for the whole sequence by the
-    // presence of a `prompt` frontmatter property — the same signal that
-    // splits the top-level `compose` and `inline-compose` commands. When
-    // `prompt` is present, every step runs as an inline composition: the
-    // composed `prompt` becomes the agent prompt and the provider's output
-    // replaces the document body on disk (see `prepare_inline_with_schema`
-    // and the `CompositionClosurePlan::Inline` write-back). Each step reads
-    // the live file at run time, so it sees the prior step's rewritten body.
-    // A present-but-non-string `prompt` is rejected up front with the same
-    // typed error `inline-compose` raises, rather than once per step.
-    let inline_mode = match source.markdown.frontmatter().as_map().get("prompt") {
-        Some(serde_json::Value::String(_)) => true,
-        Some(other) => {
-            return Err(CompositionError::PromptPropertyWrongType(
-                crate::commands::compose::json_type_name(other).to_string(),
-            )
-            .into());
-        }
-        None => false,
-    };
+    // The invocation chooses the mode for body steps once. A malformed
+    // declaration survives optional schema cleanup in `root_sequence.authored`.
+    let inline_mode = crate::commands::compose::authored_prompt(&root_sequence.authored)?.is_some();
 
     let mut perf_accumulator = if perf_enabled {
         startup_timings.map(|timings| {

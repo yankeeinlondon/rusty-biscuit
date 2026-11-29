@@ -67,7 +67,10 @@ impl Check {
                 // A value the task already waits for (its sequence's own
                 // missing input) is reported once, by its owner.
                 let waits = |name: &str| task.absent.iter().any(|(absent, _)| absent == name) || task.with_late.iter().any(|key| key == name);
-                for property in missing.into_iter().filter(|property| !waits(&property.name)) {
+                let prompt_refused = self.prompt_declaration_for(task).is_some();
+                for property in missing.into_iter().filter(|property| {
+                    !(waits(&property.name) || (prompt_refused && property.name == "prompt"))
+                }) {
                     if session.written_value(&property.name).is_some() {
                         self.not_checked(
                             task.subject,
@@ -92,10 +95,22 @@ impl Check {
                     });
                 }
             }
-            // The schema's aggregate verdict is the preview's to report: it
-            // runs next over the same document and gives each problem its
-            // own typed, located row, where this copy would be a second,
-            // unlocated one.
+            // A refused declaration prevents the preview from reporting
+            // independent findings from this frontmatter-only check.
+            Err(CompositionError::SchemaValidation { source_path, violations, .. })
+                if self.prompt_declaration_for(task).is_some() => {
+                for problem in violations.iter().filter(|problem| !prompt_shape_problem(problem)) {
+                    let source = if problem.default.is_some() || problem.instance_path.is_empty() {
+                        DiagnosticSource::file_only(Some(source_path.clone()))
+                    } else {
+                        self.locate_in(&source_path, &super::launch::pointer_property(&problem.path), None, true)
+                    };
+                    let row = Diagnostic::projected(problem.code.diagnostic_code(), Severity::Error, problem.message.clone(), problem.hint.clone())
+                        .with_source(source).with_trail(task.trail.clone());
+                    self.push_row(task.subject, row);
+                }
+            }
+            // The preview normally owns the schema's typed, located rows.
             Err(CompositionError::SchemaValidation { .. }) => {}
             // A `$schema` that cannot be prepared is this check's to report,
             // by the class the real launch check gives it (a slot by each
@@ -107,6 +122,9 @@ impl Check {
             ) => {
                 self.schema_reported.insert((task.subject, task.prompt.resolved_path.clone()));
                 self.push_error(task.subject, &error, task.trail.clone());
+            }
+            Err(error @ (CompositionError::PromptPropertyWrongType(_) | CompositionError::PromptPropertyMissing)) => {
+                self.push_prompt_property_error(task.subject, &error, &task.prompt.resolved_path, task.trail.clone());
             }
             Err(error) => {
                 self.push_error(task.subject, &error, task.trail.clone());

@@ -773,7 +773,8 @@ fn a_provider_flag_does_not_replace_a_circular_model() {
     let run = run(&fixture, &record, &["--claude"]);
     assert_eq!(run.code, Some(1), "stderr:\n{}", run.stderr);
     assert!(run.launches.is_empty(), "a task launched: {:?}", run.launches);
-    assert!(run.stderr.contains("cannot select a provider from"), "stderr:\n{}", run.stderr);
+    assert!(run.stderr.contains("cannot select a model from `model`"), "stderr:\n{}", run.stderr);
+    assert!(run.stderr.contains("task.md:3:8"), "stderr:\n{}", run.stderr);
     assert!(run.stderr.contains("env.MODEL"), "stderr:\n{}", run.stderr);
     // The rendered hint wraps behind a gutter.
     let text = run.stderr.replace("┃ ", "");
@@ -789,7 +790,8 @@ fn a_circular_agent_with_no_override_fails_before_any_launch() {
     let run = run(&fixture, &record, &[]);
     assert_eq!(run.code, Some(1), "stderr:\n{}", run.stderr);
     assert!(run.launches.is_empty(), "a task launched: {:?}", run.launches);
-    assert!(run.stderr.contains("tasks[0].with.agent"), "stderr:\n{}", run.stderr);
+    assert!(run.stderr.contains("cannot select a provider from `agent`"), "stderr:\n{}", run.stderr);
+    assert!(run.stderr.contains("seq.md:6:20"), "stderr:\n{}", run.stderr);
     assert!(run.stderr.contains("env.AGENT"), "stderr:\n{}", run.stderr);
 }
 
@@ -798,7 +800,10 @@ fn a_circular_agent_with_no_override_fails_before_any_launch() {
 /// fail after the first task ran, so preflight fails before either launches.
 #[test]
 fn a_provider_flag_does_not_excuse_a_failed_or_empty_agent() {
-    for (name, agent) in [("failed", "'{{ no_such_function() }}'"), ("empty", "[]")] {
+    for (name, agent, cause) in [
+        ("failed", "'{{ no_such_function() }}'", "cannot select a provider from `agent` because it could not be evaluated"),
+        ("empty", "[]", "an `agent` list needs at least one entry"),
+    ] {
         let (fixture, record) = stage(
             &format!("seq-task-providers-override-{name}"),
             &[
@@ -815,7 +820,8 @@ fn a_provider_flag_does_not_excuse_a_failed_or_empty_agent() {
         let run = run(&fixture, &record, &["--claude"]);
         assert_eq!(run.code, Some(1), "{name}; stderr:\n{}", run.stderr);
         assert!(run.launches.is_empty(), "{name}: a task launched: {:?}", run.launches);
-        assert!(run.stderr.contains("tasks[1].with.agent"), "{name}; stderr:\n{}", run.stderr);
+        assert!(run.stderr.contains(cause), "{name}; stderr:\n{}", run.stderr);
+        assert!(run.stderr.contains("seq.md:8:14"), "{name}; stderr:\n{}", run.stderr);
         assert!(!run.stderr.replace("┃ ", "").contains("pass --claude"), "{name}; stderr:\n{}", run.stderr);
     }
 }

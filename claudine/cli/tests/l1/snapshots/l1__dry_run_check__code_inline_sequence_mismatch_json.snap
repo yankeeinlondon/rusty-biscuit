@@ -1,0 +1,52 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: envelope
+---
+{
+  "file": "/work/doc.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "composition.inline_sequence_mismatch",
+      "severity": "error",
+      "message": "`inline-compose` cannot run a document configured as a sequence",
+      "source": {
+        "file": "/work/doc.md",
+        "line": 4,
+        "column": 11,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "run the document with `claudine sequence <file>`"
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: preview (the invocation's prompt declaration was refused)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "`inline-compose` cannot run a document configured as a sequence",
+          "source": {
+            "file": "/work/doc.md",
+            "line": 4,
+            "column": 11,
+            "inserted": false
+          }
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 1
+  }
+}

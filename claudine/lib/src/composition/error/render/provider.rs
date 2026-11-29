@@ -19,16 +19,21 @@ pub(super) fn status_block(err: &CompositionError, term: &Terminal) -> StatusBlo
         CompositionError::ComposedBodyEmpty {
             source_path,
             mode,
+            inline_input,
             provided_overrides,
             cause,
         } => {
-            let file_link = super::render_file_link(source_path);
+            let mut file_link = super::render_file_link(source_path);
+            if let Some(InlinePromptInput::Frontmatter { position: Some((line, column)) }) = inline_input {
+                file_link.push_str(&format!(":{line}:{column}"));
+            }
             let mode_label = match mode {
                 CompositionMode::ChainedDocument => "chained (compose)",
                 CompositionMode::InlineFrontmatterPrompt => "inline (inline-compose)",
             };
+            let subject = if inline_input.is_some() { "inline prompt" } else { "prompt body" };
             let mut body = vec![Prose::new(format!(
-                "Composition produced an <b>empty prompt body</b> for {file_link}.\n\n\
+                "Composition produced an <b>empty {subject}</b> for {file_link}.\n\n\
                  Mode: <i>{mode_label}</i>"
             ))];
             if provided_overrides.is_empty() {
@@ -40,7 +45,14 @@ pub(super) fn status_block(err: &CompositionError, term: &Terminal) -> StatusBlo
                 }
                 body.push(rows(overrides));
             }
-            body.push(empty_body_explanation(cause));
+            let (explanation, hint) = match inline_input {
+                Some(input) => {
+                    let (message, hint) = input.finding_text(cause);
+                    (Prose::new(message), hint)
+                }
+                None => (empty_body_explanation(cause), cause.hint().to_string()),
+            };
+            body.push(explanation);
             body.push(Prose::new(
                 "The provider CLI would otherwise reject this as \"Input must be provided …\" \
                  without naming the real cause.",
@@ -51,7 +63,7 @@ pub(super) fn status_block(err: &CompositionError, term: &Terminal) -> StatusBlo
                     "composed prompt is empty",
                 ))
                 .body(body)
-                .hint(cause.hint())
+                .hint(hint)
         }
         CompositionError::ShellExpansionFailed { error, .. } => {
             // Delegate to the structured shell-expansion block so the

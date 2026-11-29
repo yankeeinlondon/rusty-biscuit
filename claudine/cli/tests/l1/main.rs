@@ -82,6 +82,8 @@ mod diagnostic_discovery;
 mod dispatch_inventory;
 mod doctor;
 mod dry_run_check;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_authored_trails;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod dry_run_launch_hints;
@@ -106,6 +108,10 @@ mod dry_run_body_sections;
 mod dry_run_body_source;
 #[cfg(feature = "test-fixtures")]
 mod dry_run_body_mode;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_inline_prompt_declarations;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_empty_inline_prompt;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod dry_run_duration_flags;

@@ -13,6 +13,8 @@ use claudine::provider::{Provider, provider_info};
 
 use super::timeouts::{TimeoutResolutionInput, resolve_single_timeout};
 
+type AuthoredSetting<'a> = &'a dyn Fn(&str) -> Option<SettingOrigin>;
+
 /// The prompt document a session launches, as its refusals name the
 /// settings it read: who supplied a frontmatter key.
 pub(crate) struct LaunchDocument<'a> {
@@ -22,12 +24,17 @@ pub(crate) struct LaunchDocument<'a> {
     /// `with:`), as a phrase completing "supplied by …"; `None` when the run
     /// reads the document's own value.
     pub(crate) supplier: &'a dyn Fn(&str) -> Option<String>,
+    /// A proven authored location for a setting supplied by a task.
+    pub(crate) authored_setting: Option<AuthoredSetting<'a>>,
 }
 
 impl LaunchDocument<'_> {
     /// Who supplied frontmatter `key`: its caller, else the document where it
     /// writes the key; `None` when neither (a schema default).
     pub(crate) fn origin(&self, key: &str) -> Option<SettingOrigin> {
+        if let Some(origin) = self.authored_setting.and_then(|authored| authored(key)) {
+            return Some(origin);
+        }
         match (self.supplier)(key) {
             Some(supplier) => Some(SettingOrigin::supplied(supplier)),
             None => SettingOrigin::document_key(self.path, key),
