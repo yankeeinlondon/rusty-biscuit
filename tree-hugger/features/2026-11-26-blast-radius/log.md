@@ -7,6 +7,12 @@ implementation_3: "2026-11-27T16:47:59-08:00"
 implementation_4: "2026-11-27T19:36:50-08:00"
 implementation_5: "2026-11-28T00:25:31-08:00"
 implementation_6: "2026-11-28T01:21:44-08:00"
+implementation_7: "2026-11-28T02:16:50-08:00"
+implementation_8: "2026-11-28T03:24:18-08:00"
+implementation_9: "2026-11-28T04:22:15-08:00"
+implementation_10: "2026-11-28T14:51:17-08:00"
+implementation_11: "2026-11-28T16:14:13-08:00"
+implementation_12: "2026-11-28T17:02:05-08:00"
 ---
 
 # Blast Radius Review Log
@@ -1355,36 +1361,76 @@ claims to the verified repairs. [Review 7](review-7.md)
 
 | ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
 | --- | --- | --- | --- |
-| R7-F1 | Receiver lookup applies local bindings outside their scope | pending | |
-| R7-F1.1 | Rust typed, literal and constructor local initializers. Resolve the read and call in the initializer to `Old`. Keep the literal's field label and the following accesses on `New`. | pending | |
-| R7-F1.2 | Rust refutable bindings in `let … else`, conditions, and `for`. Resolve all the pre-binding sites and failure-arm reads to the written parameter type. Keep the newly bound pattern value limited when its type is unwritten. | pending | |
-| R7-F1.3 | Rust successful pattern scopes and match control. Keep the successful body uses limited, since the pattern introduces a new value without a written type. Preserve the match control. | pending | |
-| R7-F1.4 | Rust bare macro arguments and file-local lexical evidence. Both macro arguments refer to the imported function. Preserve the existing boundaries in ordinary lexical occurrences. [File-local Rust scope](../../lib/src/analysis/scope/rust.rs#L142) | pending | |
-| R7-F1.5 | Swift loop and optional-binding scopes. Keep the written parameter visible in the sequence expression, the binding initializers and the failure arms. [Swift receiver scope](../../lib/src/package/references/swift/facts.rs#L341) | pending | |
-| R7-F1.6 | Scala generator source and body. Keep the source calls on `Point`. Keep the generator's unwritten receiver limited in either body. [Scala receiver scope](../../lib/src/package/references/scala/facts.rs#L379) | pending | |
-| R7-F1.7 | Java enhanced `for` and C# `foreach`. Resolve the sequence call through the field's `Old` type and the body read through the `New` iteration variable. [Java scope collector](../../lib/src/package/references/java/facts.rs#L180) · [C# scope collector](../../lib/src/package/references/csharp/facts.rs#L383) · [Java language specification](https://docs.oracle.com/javase/specs/jls/se21/html/jls-6.html#jls-6.3) · [C# language specification](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/statements#1395-the-foreach-statement) | pending | |
-| R7-F1.8 | Java adjacent declarators and resource declarations. Start each ordinary binding at its own declarator. End resource-variable visibility at the end of the try body. Both calls here are through the `Old` field. | pending | |
-| R7-F1.9 | C# pattern in a nested block. Keep the successful pattern proof inside its block. The use outside that block refers to the field. | pending | |
-| R7-F1.10 | C++ range statement and Go range control. C++ should use the outer `Old` parameter for the sequence. Retain the Go behavior. [Native scope lookup](../../lib/src/package/references/c.rs#L765) · [Go range lookup](../../lib/src/package/references/go/facts.rs#L439) | pending | |
-| R7-F1.11 | Incoming refs, callers, outgoing callees and same-file proof. Each method gets exactly its own site. Both outgoing targets and both blast-radius tiers agree with the binding at each use. | pending | |
-| R7-F1.12 | Base lookup, dangling classification, depth and cache. All these pattern-body uses are limited. No dangling flag or second-hop row follows them. The cache modes agree on the corrected result. | pending | |
-| R7-F1.13 | Other lexical readers. Preserve those controls and scope contracts. [ECMAScript package lookup](../../lib/src/package/references/ecma.rs) · [Python package lookup](../../lib/src/package/references/python.rs) | pending | |
-| R7-F1.14 | Rust let chains, typed closures, and non-capturing items. Prior successful binders shadow later conditions, typed closure parameters supply their written type, and untyped parameters and item boundaries restrict the lookup. | pending | |
-| R7-F1.15 | Swift multiple conditions, loop where clauses, conditional cases, and comma-separated locals. Preserve the outer binding in each initializer and failure arm. Apply new evidence only to subsequent successful conditions, body, or declarators. | pending | |
-| R7-F1.16 | Scala generator chains, guards, and value enumerators. Bind each pattern after its own right-hand side, through later enumerators and the body. A guard or right-hand side contributes no pattern binding. | pending | |
-| R7-F1.17 | C# foreach deconstruction and switch/catch/loop pattern scopes. Keep declaration evidence in its declaration space, giving each disjoint arm its own bindings. | pending | |
-| R7-F1.18 | C++ if/switch/while condition declarations and range-loop initializers. Keep the written initializer binding throughout the control statement and inside the range source when it precedes the range declaration. | pending | |
-| R7-F1.19 | Go grouped declarations, short redeclarations, type-switch guards, and select receives. Apply each binding at its spec or clause boundary and preserve existing variables on assignment. | pending | |
-| R7-F1.20 | Java pattern flow and case scopes. Keep actual pattern uses limited and preserve written outer field evidence where a pattern is out of scope. | pending | |
-| R7-F2 | Rust pointer lookup credits members to the wrapped type without proof | pending | |
-| R7-F2.1 | Rust written parameter and reference types, field reads and writes. Give no proof to `Old::start` for range storage. Preserve the standard box field proof. | pending | |
-| R7-F2.2 | Rust qualified re-export, typed local and declared intermediate field. Preserve the external or limited type through the re-export, local annotation and field chain. Withhold the two wrong field proofs. | pending | |
-| R7-F2.3 | Rust conditional external alias versus standard fallback. Keep the unqualified type limited while the two external routes compete. Preserve the absolute standard path and the package-defined controls. [Rust candidate identity](../../lib/src/package/references/rust.rs#L246) · [Standard fallback](../../lib/src/package/references/rust/lookup.rs#L427) | pending | |
-| R7-F2.4 | Rust call on a foreign wrapper, incoming refs, callers and callees. No report proves `Old::get_mut` at this site. Keep an appropriate coverage limit if the external receiver prevents a positive proof. | pending | |
-| R7-F2.5 | Rust earlier methods on genuine wrappers. Apply member lookup at the wrapper before crediting the enclosed method. Withhold proof where an earlier candidate can supply the call. Preserve the field and direct-method controls. | pending | |
-| R7-F2.6 | Pinned base, dangling and depth. No dangling flag or depth-two edge follows the foreign call. | pending | |
-| R7-F2.7 | Other pointer readers and Rust field-literal controls. Preserve the direct spelling, package control and built-in pointer rules. [Rust field forms](../../lib/src/package/references/rust/members.rs#L533) · [Go type forms](../../lib/src/package/references/go.rs#L431) · [C and C++ receiver forms](../../lib/src/package/references/c.rs#L668) | pending | |
-| R7-F2.8 | Rust built-in references and explicit dereference. Keep the reference layer when deciding the implicit call. Preserve the explicit dereference and ordinary field controls. | pending | |
+| R7-F1 | Receiver lookup applies local bindings outside their scope | fixed | All 22 required and discovered rows verified in the focused 421-test run and independent public-result probes. The source lookup uses the binding visible at the site. |
+| R7-F1.1 | Rust typed, literal and constructor local initializers. Resolve the read and call in the initializer to `Old`. Keep the literal's field label and the following accesses on `New`. | fixed | `review7_scope_rust_initializers_and_following_uses_keep_their_own_sites` checks exact old and new call/read positions for typed, literal and constructor forms, plus the New literal labels and write. |
+| R7-F1.2 | Rust refutable bindings in `let … else`, conditions, and `for`. Resolve all the pre-binding sites and failure-arm reads to the written parameter type. Keep the newly bound pattern value limited when its type is unwritten. | fixed | `review7_scope_rust_patterns_keep_prebinding_and_failure_receivers` proves `Old::next`, `Old::iter`, the `let … else` failure read and the `if let` alternative, with exact excluded target checks. |
+| R7-F1.3 | Rust successful pattern scopes and match control. Keep the successful body uses limited, since the pattern introduces a new value without a written type. Preserve the match control. | fixed | `review7_scope_rust_patterns_keep_prebinding_and_failure_receivers` limits each successful conditional body and match guard/arm, and proves the wildcard-arm `Old::x` control. |
+| R7-F1.4 | Rust bare macro arguments and file-local lexical evidence. Both macro arguments refer to the imported function. Preserve the existing boundaries in ordinary lexical occurrences. [File-local Rust scope](../../lib/src/analysis/scope/rust.rs#L142) | fixed | `review7_scope_rust_macro_arguments_bind_after_let_and_respect_item_boundaries` proves the two initializer arguments and the imported function in a non-capturing constant. |
+| R7-F1.4.1 | File-local `let` and iteration intervals retain their original binding IDs. | clean | `review7_scope_rust_file_local_lexical_intervals_are_preserved` asserts the outer declaration ID at the initializer or iterator and excludes it in the visible local scope. The shared helper extraction preserves stored occurrence behavior. |
+| R7-F1.5 | Swift loop and optional-binding scopes. Keep the written parameter visible in the sequence expression, the binding initializers and the failure arms. [Swift receiver scope](../../lib/src/package/references/swift/facts.rs#L341) | fixed | `review7_scope_swift_sequence_conditions_failures_and_later_declarators` asserts the exact outer `items`, `next` and `x` sites, plus the limited inner sites and ordinary controls. |
+| R7-F1.6 | Scala generator source and body. Keep the source calls on `Point`. Keep the generator's unwritten receiver limited in either body. [Scala receiver scope](../../lib/src/package/references/scala/facts.rs#L379) | fixed | `review7_scope_scala_enumerators_bind_only_their_patterns_after_each_source` proves both `Point.items` sites and gives both body spellings only `name_only` area evidence. |
+| R7-F1.7 | Java enhanced `for` and C# `foreach`. Resolve the sequence call through the field's `Old` type and the body read through the `New` iteration variable. [Java scope collector](../../lib/src/package/references/java/facts.rs#L180) · [C# scope collector](../../lib/src/package/references/csharp/facts.rs#L383) · [Java language specification](https://docs.oracle.com/javase/specs/jls/se21/html/jls-6.html#jls-6.3) · [C# language specification](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/statements#1395-the-foreach-statement) | fixed | The Java and C# loop regressions require the Old sequence calls and New body field reads for the same-name and renamed iterations. |
+| R7-F1.7.1 | Java enhanced-for header and body. | fixed | `review7_scope_java_for_declarators_and_resource_bindings` checks `Old.items` then `New.x` for both iteration spellings and excludes `New.items` in the enhanced headers. |
+| R7-F1.7.2 | C# foreach header and body. | fixed | `review7_scope_csharp_foreach_and_nested_pattern_declarations` checks `Old.Items` then `New.X`, and excludes `Old.X` in both bodies. |
+| R7-F1.8 | Java adjacent declarators and resource declarations. Start each ordinary binding at its own declarator. End resource-variable visibility at the end of the try body. Both calls here are through the `Old` field. | fixed | `review7_scope_java_for_declarators_and_resource_bindings` proves the earlier `Old.fetch`, resource reads in the next resource and try body, and `Old.items` in catch/finally. |
+| R7-F1.9 | C# pattern in a nested block. Keep the successful pattern proof inside its block. The use outside that block refers to the field. | fixed | `review7_scope_csharp_foreach_and_nested_pattern_declarations` requires New within the pattern block and Old outside it, with no extra proven calls. |
+| R7-F1.10 | C++ range statement and Go range control. C++ should use the outer `Old` parameter for the sequence. Retain the Go behavior. [Native scope lookup](../../lib/src/package/references/c.rs#L765) · [Go range lookup](../../lib/src/package/references/go/facts.rs#L439) | fixed | `review7_scope_cpp_range_and_condition_initializers_have_separate_scopes` proves the two Old sequence sites and separate New body sites. The Go control is recorded below. |
+| R7-F1.10.1 | Go range header and ordinary method receive the outer type. | clean | The Go scope regression expects `Old.Items` on both range and ordinary lines and expects a limited receiver inside the shadowing `:=` body. |
+| R7-F1.11 | Incoming refs, callers, outgoing callees and same-file proof. Each method gets exactly its own site. Both outgoing targets and both blast-radius tiers agree with the binding at each use. | fixed | The exact same-file, cross-file, incoming and outgoing checks below agree on the lexical target. |
+| R7-F1.11.1 | Current candidate collection assigns each source span to its unique package member and chooses its tier. | fixed | Library exact-site tests require three calls of each target with `resolved` across files and `established` in the merged file. Each expected list excludes the sibling target spans. |
+| R7-F1.11.2 | Default incoming `hug refs` gives each method its exact site. | fixed | `review7_scope_rust_incoming_and_outgoing_share_the_binding_at_each_site` and the independent scratch crate require Old `3:47` and New `4:21`. |
+| R7-F1.11.3 | Incoming `hug refs --callers` gives each method its exact call site. | fixed | The same public CLI regression checks the separate caller projection and expects exactly the same one call per target. |
+| R7-F1.11.4 | Outgoing `hug refs --callees` annotates both sites with their corresponding targets. | fixed | The CLI regression and scratch probe require outgoing `Old::area` then `New::area` in source order. |
+| R7-F1.12 | Base lookup, dangling classification, depth and cache. All these pattern-body uses are limited. No dangling flag or second-hop row follows them. The cache modes agree on the corrected result. | fixed | Both `review7_scope_rust_pattern_bodies_do_not_create_dangling_or_depth_edges` and the independent pinned CLI report retain the limited body and stop the path. The cache regression asserts expected targets independently. |
+| R7-F1.12.1 | Pinned historical lookup does not look through a surviving local or opaque pattern receiver. | fixed | The pinned pattern-body and pinned replacement-binding regressions check both the limited and private `Lookup::Local` outcomes. `settle_lookup` excludes the latter before the base-only `Missing` branch. |
+| R7-F1.12.2 | Dangling classification withholds false historical proof. | fixed | The Rust removal tests assert exact `unwritten_receiver_type` or `unmodeled_scope_rule` sites and `dangling == false`; the independent probe compiles both revisions. |
+| R7-F1.12.3 | Depth expansion stops at the direct limited occurrence. | fixed | Pinned tests at depth 2 require all rows at distance 1 and exclude the `relay` path. The independent CLI probe matches. |
+| R7-F1.12.4 | Disabled, cold and warm cache runs retain the same independently expected target and access sites. | fixed | The Rust initializer regression asserts exact old/new sites and field roles for all three policies and confirms an occurrence cache hit. |
+| R7-F1.13 | Other lexical readers. Preserve those controls and scope contracts. [ECMAScript package lookup](../../lib/src/package/references/ecma.rs) · [Python package lookup](../../lib/src/package/references/python.rs) | clean | The downstream lexical controls below passed. The PHP assignment sibling found in this sweep has its own repair in R7-F1.21. |
+| R7-F1.13.1 | ECMAScript and Python lexical controls. | clean | `resolution_ecma_local_shadowing_is_excluded`, `resolution_python_aliases_and_shadowing` and `resolution_python_global_and_reassignment_are_unmodeled` verify positive import sites and exclude or limit shadowed/reassigned sites. ECMAScript uses the receiver occurrence’s lexical identity. Python uses its function-wide binding table. |
+| R7-F1.13.2 | Perl, Lua and shell controls. | clean | `perl_import_binds_only_its_package_and_local_subs_shadow`, `lua_shadowing_reassignment_and_receiver_chains_are_not_proven`, `bash_order_shadowing_and_redefinition_are_not_proven` and `zsh_conditional_eval_and_shadowing_are_limited` passed. Perl limits runtime receivers, Lua follows the lexical module-table identity, and the shells resolve authored commands and sourced functions. |
+| R7-F1.13.3 | PHP typed and reassigned-parameter controls. | clean | Existing PHP package tests pass. `variable` uses a written parameter type only in its callable without recorded reassignment. The implementation correction that identifies those assignments is verified in R7-F1.21. |
+| R7-F1.14 | Rust let chains, typed closures, and non-capturing items. Prior successful binders shadow later conditions, typed closure parameters supply their written type, and untyped parameters and item boundaries restrict the lookup. | fixed | `review7_scope_rust_typed_closures_and_successive_let_conditions` and the macro/item control cover typed closures, successive conditions, condition failure and a non-capturing constant initializer. |
+| R7-F1.15 | Swift multiple conditions, loop where clauses, conditional cases, and comma-separated locals. Preserve the outer binding in each initializer and failure arm. Apply new evidence only to subsequent successful conditions, body, or declarators. | fixed | `review7_scope_swift_sequence_conditions_failures_and_later_declarators` verifies sequential conditions, guard continuation, loop `where`, case pattern and switch guard scopes, and later declarators. |
+| R7-F1.16 | Scala generator chains, guards, and value enumerators. Bind each pattern after its own right-hand side, through later enumerators and the body. A guard or right-hand side contributes no pattern binding. | fixed | `review7_scope_scala_enumerators_bind_only_their_patterns_after_each_source` verifies later generator sources, guards and value enumerators without treating a right-hand expression as a binding. |
+| R7-F1.17 | C# foreach deconstruction and switch/catch/loop pattern scopes. Keep declaration evidence in its declaration space, giving each disjoint arm its own bindings. | fixed | C# regressions assert inferred tuple limits, exact typed tuple and foreach `out` sites, switch-arm separation, catch filters, and other block declaration spaces. |
+| R7-F1.18 | C++ if/switch/while condition declarations and range-loop initializers. Keep the written initializer binding throughout the control statement and inside the range source when it precedes the range declaration. | fixed | The C++ regression proves typed range initializers and `if`, `while` and `switch` conditions in their correct regions. `g++ -std=c++20 -fsyntax-only` accepted the fixture. |
+| R7-F1.19 | Go grouped declarations, short redeclarations, type-switch guards, and select receives. Apply each binding at its spec or clause boundary and preserve existing variables on assignment. | fixed | `review7_scope_go_ranges_grouped_specs_guards_and_assignments` requires the declared spec, header, case, receive and parameter-reassignment results at their exact lines. |
+| R7-F1.20 | Java pattern flow and case scopes. Keep actual pattern uses limited and preserve written outer field evidence where a pattern is out of scope. | fixed | The Java pattern regression and independent CLI probe prove the direct failure arm and normal continuation, and limit the legitimate pattern uses in guards, switch arms, infinite loops, returning try/finally and nested-break paths. When syntax cannot establish the continuation, the reader preserves an opaque binding instead of claiming an outer field. |
+| R7-F1.21 | PHP iteration and catch assignments. The collection is a read, loop binding patterns and catch names reassign their variables, and catches without a variable leave the parameter available. | fixed | `review7_scope_php_foreach_reads_and_catch_assignments` requires typed collection and anonymous-catch controls while limiting the named/colliding loop and catch reassignments. |
+| R7-F1.22 | Rust bare value patterns in successful scopes. A confirmed value pattern supplies the authored and macro references. An actual local pattern excludes the authored token and ordinary local use from package matches. A conditional constant remains opaque, and a surviving replacement pattern variable prevents dangling and depth edges. | fixed | `review7_scope_rust_bare_value_patterns_do_not_create_macro_local_bindings` and `review7_scope_rust_replacement_pattern_binding_prevents_dangling` verify definite and gated patterns, exact token vs body proof, the live replacement binding and no historical proof. |
+| R7-F2 | Rust pointer lookup credits members to the wrapped type without proof | fixed | Exact field and method reports, the prior package shadow controls, and independent rustc-backed probes verify the cases below. Review 8 found additional receiver and path forms that require repair. |
+| R7-F2.1 | Rust written parameter and reference types, field reads and writes. Give no proof to `Old::start` for range storage. Preserve the standard box field proof. | fixed | `review7_pointer_foreign_field_aliases_and_chains_are_limited_across_cache_modes` expects limited Range reads and writes with their access roles, and proves the absolute standard Box field. |
+| R7-F2.2 | Rust qualified re-export, typed local and declared intermediate field. Preserve the external or limited type through the re-export, local annotation and field chain. Withhold the two wrong field proofs. | fixed | The same library test checks exact `wrapped.start` local and field-chain sites as `outside_scope` and proves `Holder::wrapped` on the intermediate hop. The CLI field and cache consumers agree. |
+| R7-F2.2.1 | Current intermediate-field lookup proves `Holder::wrapped` before limiting the external `start`. | fixed | The library cache matrix requires `established` for exactly the intermediate site and `outside_scope` for the subsequent Range field. |
+| R7-F2.2.2 | Incoming field refs and disabled, cold and warm runs retain exact expected facts. | fixed | The CLI pointer refs regression requires only the absolute standard field. The library matrix independently verifies access roles and reasons in all modes and confirms an actual occurrence cache hit. |
+| R7-F2.3 | Rust conditional external alias versus standard fallback. Keep the unqualified type limited while the two external routes compete. Preserve the absolute standard path and the package-defined controls. [Rust candidate identity](../../lib/src/package/references/rust.rs#L246) · [Standard fallback](../../lib/src/package/references/rust/lookup.rs#L427) | fixed | `review7_pointer_conditional_identity_and_opaque_glob_compete_with_prelude_box` limits gated Range versus prelude Box and proves both the absolute path and a gated route to the identical standard pointer. Prior package-defined Box and std cases pass. |
+| R7-F2.3.1 | Candidate identity and conditional selection keep distinct wrapper routes apart and coalesce the genuine same identity. | fixed | The conditional/glob test checks distinct and identical external routes, and `r6_f2_rust_gated_standard_pointer_shadows_keep_the_standard_alternative` keeps both package-defined shadow controls. |
+| R7-F2.4 | Rust call on a foreign wrapper, incoming refs, callers and callees. No report proves `Old::get_mut` at this site. Keep an appropriate coverage limit if the external receiver prevents a positive proof. | fixed | The pinned library and CLI refs regressions withhold `Old::get_mut` at the RefCell site and preserve the direct call control. The receiver has `outside_scope` in the package report. |
+| R7-F2.4.1 | Default incoming refs exclude the foreign call and preserve the direct package call. | fixed | `review7_pointer_rust_refs_keep_foreign_fields_and_calls_out_of_package_proof` requires exactly the direct `value.get_mut` line and column. |
+| R7-F2.4.2 | Incoming `--callers` uses the same corrected evidence. | fixed | The separate caller projection in that CLI regression gives the same exact positive site and excludes the foreign site. |
+| R7-F2.4.3 | Outgoing `--callees` attaches no package target to the foreign call. | fixed | The CLI regression and independent scratch probe require a null resolved target on the foreign call and a named target on the direct control. |
+| R7-F2.5 | Rust earlier methods on genuine wrappers. Apply member lookup at the wrapper before crediting the enclosed method. Withhold proof where an earlier candidate can supply the call. Preserve the field and direct-method controls. | fixed | `review7_pointer_builtin_layers_keep_only_proven_method_candidates` limits the genuine Rc/Arc `clone` and Box `as_ref` cases, and proves ordinary direct-reference methods, inner fields, and unambiguous `(&Box<Old>).area()`. |
+| R7-F2.6 | Pinned base, dangling and depth. No dangling flag or depth-two edge follows the foreign call. | fixed | `review7_pointer_removed_package_methods_do_not_make_surviving_calls_dangle` requires the exact limited `get_mut` use, zero dangling flags and only distance one. Both independently checked Rust revisions compile. |
+| R7-F2.6.1 | Current foreign wrapper proof stops before historical lookup. | fixed | The receiver returns `Lookup::Limited(OutsideScope)`. `settle_lookup` reaches the pinned base only after `Lookup::Missing`. The removal report asserts exact outside-scope evidence. |
+| R7-F2.6.2 | Dangling and depth exclude the false sibling and preserve the direct limited row. | fixed | The pointer pinned tests and independent before-and-after Rustc probe require one `name_only` row, `dangling == false`, and distance one with the relay excluded. |
+| R7-F2.6.3 | Disabled, cold and warm cache modes agree with independently expected removal evidence. | fixed | The library removal regression checks both the explicit-self and external-wrapper situations under all cache policies and confirms a stored occurrence hit. |
+| R7-F2.7 | Other pointer readers and Rust field-literal controls. Preserve the direct spelling, package control and built-in pointer rules. [Rust field forms](../../lib/src/package/references/rust/members.rs#L533) · [Go type forms](../../lib/src/package/references/go.rs#L431) · [C and C++ receiver forms](../../lib/src/package/references/c.rs#L668) | clean | `field_reads_literals_and_patterns_resolve_from_written_types` keeps Rust labels, literal and pattern ownership. The package-defined wrapper and the Go and native pointer tests retain their earlier proofs. |
+| R7-F2.7.1 | Rust package-defined pointer, field labels and patterns. | clean | `a_generic_named_box_is_not_a_standard_pointer` and `field_reads_literals_and_patterns_resolve_from_written_types` assert real package member proof and exact literal/pattern sites; field labels resolve their written owner without a value-receiver dereference. |
+| R7-F2.7.2 | Go and C/C++ native pointer controls. | clean | `go_members_from_written_types` and `cpp_members_of_written_classes` pass. Native access follows the parsed declarator and access operator, and Go’s typed receiver uses the parsed pointer form. Neither derives wrapper identity from a terminal spelling. |
+| R7-F2.8 | Rust built-in references and explicit dereference. Keep the reference layer when deciding the implicit call. Preserve the explicit dereference and ordinary field controls. | fixed | The built-in layer regression limits the shared-reference copy, proves `(*v).clone()` on the written mutable reference, and keeps normal reference field and method controls. |
+| R7-F2.9 | Standard pointer import aliases, re-exports, and known standard globs. Preserve the standard identity and inner field proof under its authored name. | fixed | Named `Rc` aliases, package re-exports of the same standard identity, known standard globs, block module aliases and `alloc` aliases prove exact inner field sites. The `no_std` core-prelude example independently proves both the package and the allocator-backed field. |
+| R7-F2.10 | Rust typed `self` and `impl` receiver. Withhold the inner `clone` for typed `self: Rc<Self>` and preserve the wrapped field read in an impl for a genuine pointer. | fixed | `review7_pointer_typed_self_and_pointer_impl_keep_authored_layers` withholds the typed-self `clone`, proves the pointer-impl field, and keeps exact same-file and cross-file calls of a package method declared `self: Rc<Self>`. |
+| R7-F2.11 | Package-defined `Deref`. A custom dereference that could supply a method stays limited, and a genuine earlier package member can still be proven. | fixed | `review7_pointer_custom_deref_preserves_only_own_members` limits the method reached by an aliased custom `Deref`, while proving both the wrapper’s declared method and the direct Old method. |
+| R7-F2.12 | An extension trait provides the earlier method on a standard wrapper. Keep the enclosed method unproven while retaining the direct and ordinary pointer controls. | fixed | `review7_pointer_wrapper_trait_and_reference_trait_compete_at_their_layers` limits earlier traits on a standard pointer and on a built-in reference. The exact immediate inherent method still proves its own site. Rustc pins the competing calls with their return types. |
+| R7-F2.13 | An opaque external glob can shadow the standard prelude. Withhold the unqualified `Box` proof and keep the explicitly rooted standard pointer proof. | fixed | The conditional/glob regression and the independent Rust fixture with an external crate limit the unqualified opaque-glob `Box` and prove its adjacent `::std::boxed::Box` control. |
+| R7-F2.14 | Nested generic arguments and explicit dereference depth. Keep positive nested-pointer and explicitly dereferenced raw-pointer field sites. A single dereference leaves the next wrapper active, while a second dereference can reach the inner method. | fixed | The nested/generic and raw-borrow regressions separately prove field and method sites after the permitted dereferences, and limit the raw `is_null`, reference-copy and remaining wrapper sites. |
+| R7-F2.15 | Anonymous, named, and wildcard imports of external extension traits can supply an earlier method. Retain proof for an immediate inherent method. | fixed | `review7_pointer_opaque_extension_imports_limit_only_fallback_method_lookup` checks four opaque extension routes and preserves both the immediate inherent reference call and a wrapper call without a competing import. |
+| R7-F2.16 | Pinned removal of a compatible explicit-self method while a standard wrapper exposes a surviving method. Preserve the prior proof when it is current, then withhold dangling and depth proof when the wrapper remains callable. | fixed | The pinned pointer method regression proves the earlier authored `self: Rc<Self>` method while current, then records only the later wrapper candidate’s limitation with no dangling or second hop in all cache modes. |
+| R7-F2.17 | A qualified associated path survives through a genuine standard pointer after a package declaration is removed. Withhold historical dangling and depth proof for the surviving outside path. | fixed | `review7_pointer_qualified_standard_replacement_blocks_historical_dangling` proves the package `Box::new` before removal, then limits the surviving qualified standard call without following its relay. Both independent pinned revisions compile. |
+| R7-F2.18 | A package type absent from a resolved route remains distinct from an opaque external type through fields, chained fields, and dot calls. Recovered source limits proof, and clean absence permits pinned dangling lookup. | fixed | `relations_and_fields_through_a_redirect_to_a_recovered_module_are_not_dangling` first reproduced the full-gate failure in isolation. The expanded test passes with `incomplete_sources` on recovered direct and chained fields and a dot call. A clean route makes the same three sites genuinely dangling. The independent foreign-pointer controls still use `outside_scope`. |
+| R7-F2.18.1 | Written type and current lookup retain missing package-route evidence. | fixed | `type_of_path` treats an empty candidate set or an unqualified route-less fallback as unbound. It keeps an opaque named external route as outside scope. Field, chain and method consumers carry unbound evidence to source trust. |
+| R7-F2.18.2 | Source coverage and pinned-base consumers distinguish a recovered source from a clean miss. | fixed | The expanded existing regression checks the three exact incomplete sites with the damaged target, then the three exact dangling sites with a clean target. It passes in isolation and in the final Level 1 run. |
 
 ### Implementation Progress
 
@@ -1393,3 +1439,881 @@ claims to the verified repairs. [Review 7](review-7.md)
         - Defect class: receiver evidence is applied at a source position where the language has yet to introduce the binding, has already ended its scope, or has introduced a shadowing binding.
         - The scope sweep followed Rust local and macro lookup, Swift and Scala receiver lookup, Java and C# lexical facts and member fallback, C/C++ declarators, Go statement and clause bindings, the ECMAScript and Python occurrence gates, and PHP, Perl, Lua, and shell resolver contracts. It followed resolved and limited decisions through current and pinned-base lookup, dependent expansion, and all three refs projections.
         - Scratch CLI reproductions before repair confirmed missing Rust typed-closure proof and false let-chain proof, missing Swift later-declarator proof, false C# switch-arm proof, missing Java failure-arm and C++ condition-body proof, and missing Go grouped and receive proof. The AST fixtures also expose the initializer, clause, and body positions for the new rows.
+        - A follow-up PHP probe reproduced two sides of the assignment boundary. The collection variable incorrectly lost its written receiver proof, and a reused catch variable incorrectly kept that proof. The scan distinguishes the iteration target and catch name from the source and anonymous catches. The existing whole-callable limit still applies to parameters the code reassigns.
+        - The Java after-flow probe caught a false shadow when a break had a child comment. The same regression now checks the normal arm, matched arm, a returning try/finally, a nested loop break and an outer loop break with a comment.
+        - Java flow keeps an opaque continuation when the syntax cannot establish normal completion of the opposite branch. Direct unmatched branches and structurally normal continuations still use the outer field. The regression exercises a constant-true loop and an ordinary method-call condition. [Java scope rules](https://docs.oracle.com/javase/specs/jls/se21/html/jls-6.html#jls-6.3.2)
+        - Rust package lookup now shares pattern names, match-pattern extraction, item boundaries and selected binding intervals with the file-local analysis. The lexical outputs and stored occurrence schema are unchanged in this finding; the regression checks the existing same-file initializer and iterator boundaries. [Rust scope rules](https://doc.rust-lang.org/reference/names/scopes.html)
+        - A rustc-compiled scratch crate reproduced the loss of the imported constant in a successful conditional pattern. The package lookup now checks the identity at the authored pattern before treating it as a local. The regression pairs an imported constant with an actual pattern variable and checks both macro positions.
+        - The shared lookup now distinguishes a known local from a missing target. Current known locals exclude package proof and stop historical resolution before a previous constant can create a dangling edge. The separate pinned test retains a limited macro use and no second hop.
+        - Focused Linux nextest selected 421 tests, including 18 new scope regressions. All passed. The longest selected test took 0.413 seconds. Scoped library Clippy and the whitespace check passed. Six Rust source fixtures and the C++20 control compiled independently.
+- work completed for 'R7-F1 — Receiver lookup applies local bindings outside their scope' at 02:47:11
+        - The start-of-run snapshot accounts for the two commits that appeared independently during this finding (`d6ed04f49` and `6e0b579a1`). They captured prior review changes and some of the in-progress scope repair. The checked source still includes the full scope repair.
+- starting the work on 'R7-F2 — Rust pointer lookup credits members to the wrapped type without proof' at 02:47:56
+        - Defect class: receiver lookup drops an outer type before it establishes that type's identity and rules out an earlier member candidate.
+        - Rustc-compiled scratch probes reproduced the named defects in incoming refs, callees and pinned blast-radius output. The added cases reproduced lost standard alias and impl-field proofs, false typed-self and extension-trait calls, a missing custom-deref limitation, and false proof through the prelude when an opaque glob can supply the name.
+        - The pointer sweep checked `bindings`, `scope_lookup`, `step` and glob endpoints, the method and field branches of `resolve_form`, written parameters, typed locals, declared fields and both meanings of `self`. It followed the candidate through current and pinned-base settlement, depth expansion, incoming references, caller filtering and outgoing callee attachment. Go and C/C++ use parsed native pointer syntax, and Rust literal and pattern fields resolve the named owner directly.
+        - A scratch fixture compiled by rustc reproduced missing nested-generic and explicitly dereferenced raw-pointer fields, a wrong clone through two reference layers, and a lost inner method after two explicit dereferences. A retained outer layer determines each decision.
+        - Rustc verified that an anonymous external trait import can win a wrapper call and that an immediate inherent reference method still wins the same spelling. The baseline credited both sites to the inner type. A separate compiler reproduction found a trait on `&Old` winning over a hidden trait implemented for `Old`. The earlier-layer guard accounts for both without a trait solver.
+        - A typed inherent method such as `consume(self: Rc<Self>)` can itself match a recognized outer layer. Exact authored signatures preserve that proof. Missing package methods check the modeled wrapper candidates before historical settlement.
+        - A compiler-checked qualified `Box::new` retained the std prelude target after removal of the package `Box`. A qualified member on a recognized pointer now keeps its outside-scope boundary through historical lookup. The pointer identity is known while its associated member is outside the package index.
+        - Scoped nextest passed all 190 selected tests, including 14 new pointer regressions. The longest took 0.738 seconds. The focused library Clippy and whitespace checks passed. Independent rustc runs accepted eleven fixture families and both revisions of the pinned removals. Nine rebuilt CLI probes passed their independent exact-site assertions.
+        - Final Linux Level 1 stopped at the recovered package-route fixture. An isolated rerun reproduced `outside_scope` where the current package model should produce `incomplete_sources`. The type reader used the same result for a known package path with no binding and a real opaque external type. The correction preserves absence through each member consumer and exercises the clean and recovered paths independently.
+        - The repaired regression passed in isolation at 0.242 s and in the final Level 1 gate. It verifies that source recovery and a clean missing type lead to different decisions across all three member forms.
+- work completed for 'R7-F2 — Rust pointer lookup credits members to the wrapped type without proof' at 03:11:03
+
+### Completion Report
+
+- **complete** in 0:55:51. Parent findings `total = fixed + already fixed + blocked + unresolved + disputed` is `2 = 2 + 0 + 0 + 0 + 0`. The 68 child rows comprise 59 fixed instances and nine clean controls. No finding or child remains open.
+- R7-F1 verifies the exact lexical binding at the use, including successful and failure paths, initializers, guards, declarators, and module or item boundaries. Current refs, callers, callees and pinned depth agree. For Java continuations whose normal completion the syntax cannot establish, the resolver retains a limited pattern binding. The existing PHP assignment contract still limits receivers when a parameter is reassigned in the callable.
+- R7-F2 verifies the ledger's standard pointer alias and forwarding cases, its conditional alternatives and its field and method sites. The tested external receivers, competing methods and qualified `Box::new` call keep their coverage limits. The final-gate fixture distinguishes an incomplete source model from a clean missing type and preserves genuine dangling results.
+- Linux verification ran over `tree-hugger` and `tree-hugger-cli` in the `tree-hugger/` area. All changed lookup and test fixtures use source-language syntax and platform-independent logic.
+        - `just build` built both packages and `just lint` passed their Clippy checks.
+        - `just test` passed **6,897 Level 1 tests** with zero skipped and zero at or above 5.0 s. The maximum was 1.860 s. The first attempt exposed `R7-F2.18`; its isolated baseline reproduced the failure and its expanded isolated test passed in 0.242 s after repair. The second full run verified both findings, including all new public and cache assertions.
+        - `BISCUIT_TEST_REQUIRED_BACKENDS=tmux just test-l2` passed **37 entries**. Twelve ran in headless tmux. The remaining terminal backend entries passed their availability gates. The styled reference and blast-radius reports were exercised without taking focus.
+        - `just check-tier-coverage tree-hugger` found zero stranded tests. `git diff --check` passed.
+        - Seven final rustc-backed CLI probes verified both findings, including exact source spans, excluded call targets, no false dangling or second hop, opaque and standard globs, typed receivers, and cache parity against independent expectations. The focused worker runs selected 421 scope-related tests and 190 pointer-related tests, all passing.
+- Changed files, measured against the start-of-iteration snapshot so the two concurrent commits do not hide in-flight changes.
+        - Resolver source
+                - `tree-hugger/lib/src/analysis/scope/mod.rs`
+                - `tree-hugger/lib/src/analysis/scope/rust.rs`
+                - `tree-hugger/lib/src/package/references/c.rs`
+                - `tree-hugger/lib/src/package/references/csharp/facts.rs`
+                - `tree-hugger/lib/src/package/references/go/facts.rs`
+                - `tree-hugger/lib/src/package/references/java/facts.rs`
+                - `tree-hugger/lib/src/package/references/php/facts.rs`
+                - `tree-hugger/lib/src/package/references/resolver.rs`
+                - `tree-hugger/lib/src/package/references/rust/facts.rs`
+                - `tree-hugger/lib/src/package/references/rust/lookup.rs`
+                - `tree-hugger/lib/src/package/references/rust/members.rs`
+                - `tree-hugger/lib/src/package/references/rust.rs`
+                - `tree-hugger/lib/src/package/references/scala/facts.rs`
+                - `tree-hugger/lib/src/package/references/search.rs`
+                - `tree-hugger/lib/src/package/references/swift/facts.rs`
+        - Regression tests
+                - `tree-hugger/cli/tests/symbols/refs.rs`
+                - `tree-hugger/lib/tests/l1/resolution_cpp.rs`
+                - `tree-hugger/lib/tests/l1/resolution_csharp.rs`
+                - `tree-hugger/lib/tests/l1/resolution_damaged_alternatives.rs`
+                - `tree-hugger/lib/tests/l1/resolution_go.rs`
+                - `tree-hugger/lib/tests/l1/resolution_java.rs`
+                - `tree-hugger/lib/tests/l1/resolution_php.rs`
+                - `tree-hugger/lib/tests/l1/resolution_rust_self_types.rs`
+                - `tree-hugger/lib/tests/l1/resolution_scala.rs`
+                - `tree-hugger/lib/tests/l1/resolution_support.rs`
+                - `tree-hugger/lib/tests/l1/resolution_swift.rs`
+        - Documentation and cycle records
+                - `tree-hugger/README.md`
+                - `tree-hugger/docs/blast-radius.md`
+                - `tree-hugger/docs/references/language-support.md`
+                - `tree-hugger/features/2026-11-26-blast-radius/log.md`
+                - `tree-hugger/features/2026-11-26-blast-radius/review-7.md`
+                - `.claude/skills/tree-hugger/cli-architecture.md`
+
+### 2026-11-28 review 8 correction
+
+The ledger and completion summary generalized the verified Rust pointer
+fixtures to every method candidate and qualified standard member. Compiled
+scratch packages show that `Iterator::is_sorted` can win on a boxed or
+borrowed iterator even when `hug blast-radius --json --no-cache --depth 2`
+credits the call to an inherent method. The report also emitted dangling
+calls and an `impl` clause after a re-export switched to a standard library
+declaration. Both revisions compiled. The specific `Rc` and `Arc` clone,
+`Box` field and `Box::new` controls still pass. The claims above now name
+the verified cases. [Review 8](review-8.md)
+
+## Implementation of Review Findings #8
+
+> **started at:** 2026-11-28T03:24:18-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/home/build/wt/rusty-biscuit/feat-symbol-blast-radius/tree-hugger/features/2026-11-26-blast-radius/review-8.md'
+- this is iteration 8 of the review-to-implement cycle
+- Both high findings cite the member-resolution, dependent-proof, and replacement rules in the spec. The review has no blockers or pending human rulings.
+- The worktree already contains Review 7 work and Review 8 review records. This cycle preserves those edits.
+- The repairs change Rust source-language binding decisions. The configuration and storage input robustness matrix does not apply to these changes.
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R8-F1 | Dot lookup must withhold a local proof if a trait could win at an earlier receiver candidate | fixed | Ranked receiver lookup retains authored competition for current and historical proof. The 313-test scoped run, subsequent nested-derive regression, and final compiler-backed CLI oracles all verified this rule. |
+| R8-F1.1 | Box, mutable reference, Rc, Arc parameters keep Iterator competition | fixed | `review8_dot_iterator_defaults_limit_all_earlier_receiver_forms` asserts exact Box, mutable-reference, Rc and Arc sites and no proven rows for them. Independent compiled edit and removal confirm those sites. |
+| R8-F1.2 | Owned and explicitly dereferenced values keep competition before the nominal borrow | fixed | The Iterator fixture and compiled CLI oracle record owned and explicitly dereferenced calls as name-only. |
+| R8-F1.3 | Typed local, typed field, literal and constructor local use the same rule; intermediate field still proves | fixed | The Iterator fixture asserts every typed local, declared field, literal and constructor site, plus the established intermediate field occurrence. |
+| R8-F1.4 | Explicit and ordinary self, including macro usage, keep competition and preserve the usage kind | fixed | The Iterator fixture asserts all three same-file self sites and verifies call versus macro usage at the corresponding spans. |
+| R8-F1.5 | External named, underscore and glob extension imports limit owned calls and preserve immediate inherent reference calls | fixed | `review8_dot_owned_extension_imports_do_not_hide_exact_inherent_receivers` checks named, underscore and glob imports on owned and exact reference receivers. A separately compiled dependency verifies the same method selection. |
+| R8-F1.6 | Exact and qualified inherent calls, prior wrapper and trait controls, and ordinary field lookups preserve expected proofs and limits | clean | The Iterator fixture retains the exact and qualified calls. The prior pointer, typed-self, custom dereference, package-trait and field controls passed their original assertions in the scoped run. |
+| R8-F1.7 | Incoming usages, callers and outgoing callees agree on the exact sites and keep packaged targets off limited calls | fixed | `review8_dot_refs_require_an_earlier_receiver_check_in_both_directions` compares exact incoming results and callers and verifies present and absent package targets on the exact, qualified and boxed callees. |
+| R8-F1.8 | Pinned removal does not create dangling or a distance-two path, independently asserted for disabled, cold and warm cache | fixed | The pinned Iterator edit and removal assert independent expected sites and cache hits, with every row at distance one and no dangling result. The compiled CLI probe separately compares disabled, cold and warm JSON. |
+| R8-F1.9 | Language guide describes the proof boundary and its coverage reasons | fixed | The Rust language support guide describes candidate order, opaque imports, trait defaults, gated alternatives, and historical scope. The README and repo skill carry the current boundary. |
+| R8-F1.10 | Defaults inherited from package traits, including blanket and reference impls, can compete at earlier receiver candidates | fixed | `review8_dot_package_trait_defaults_follow_owned_and_borrowed_candidate_order` and `review8_dot_blanket_and_reference_trait_defaults_limit_only_fallthrough` assert positive immediate results and precise default competition. The concrete same-rank generic trait control passes. |
+| R8-F1.11 | A by-value exact inherent match stays proven in the presence of an opaque extension import | clean | An owned inherent `take(self)` is proven with an outside glob open. The opaque-extension fixture also asserts that borrowed method candidates do not receive the same proof. |
+| R8-F1.12 | A derived standard trait with a shared receiver can win before an inherent mutable borrow, while an immediate mutable reference still proves | fixed | `review8_dot_shared_standard_traits_compete_only_before_a_later_receiver` checks Clone, ToOwned, PartialEq, AsRef and gated derives. The compiled Clone oracle independently keeps the exact mutable control. |
+| R8-F1.13 | A trait impl inside a block still contributes method competition at package call sites | fixed | `review8_dot_block_trait_impl_supplies_defaults_outside_its_block` proves the exact reference and limits the owned call through a block-scoped Iterator alias. |
+| R8-F1.14 | A gated immediate inherent method can disappear and leave a same-rank or later trait candidate viable | fixed | `review8_dot_gated_immediate_method_keeps_surviving_candidates` checks a surviving same-rank derive, a definite immediate method and a gated sole candidate. The compiler-backed probe verified the conditional limit. |
+| R8-F1.15 | Recursive named block imports must not supply a synthetic external extension candidate | fixed | The isolated recursive block-import control and final scoped run verify a recursive alias cannot invent a trait endpoint while the surrounding package import remains visible. |
+| R8-F1.16 | Nested conditional attributes can still supply a derived trait receiver before an inherent mutable borrow | fixed | `review8_dot_nested_conditional_derives_supply_earlier_receivers` verifies adverse and exact sites plus a string-literal control. Compiled nested Clone and Default probes verify dot and qualified consumers across all cache modes. |
+| R8-F2 | Outside Rust bindings survive candidate settlement and suppress false dangling and dependent depth | fixed | The resolver distinguishes `Outside`, `Limited`, and `Missing` in shared settlement. All 338 scoped tests passed, and independent compiler-backed CLI probes assert exact surviving routes and cache parity. |
+| R8-F2.1 | Bare, qualified and macro callback uses preserve outside alternatives through re-exports and package controls | fixed | `review8_outside_reexports_keep_calls_relations_fields_and_depth_limited_across_cache_modes` checks exact bare, qualified and macro usages before and after replacement. Compiler-backed CLI reports match in all cache modes. |
+| R8-F2.2 | Authored impl relations retain outside scope and cannot seed traversal to the old trait | fixed | The bridge fixture and compiled CLI oracle keep the exact authored `implements` clause with `outside_scope` and no downstream edge. |
+| R8-F2.3 | Standard prelude String and Vec preserve constructor and method uncertainty | fixed | `review8_outside_std_prelude_types_limit_qualified_and_written_receiver_uses` compares exact constructor, parameter, and constructor-local sites before and after removal. The compiled CLI oracle checks both types independently. |
+| R8-F2.4 | Core Option, Some and None keep value and pattern evidence under no_std | fixed | `review8_outside_core_prelude_variants_keep_calls_and_patterns_limited` checks exact bare and qualified variant uses and dot methods under `no_std`, retaining the bare `None` control. The compiler-backed probe checks the same use forms. |
+| R8-F2.5 | Conditional package imports and implicit prelude fallbacks stay limited while explicit package routes prove | fixed | `review8_outside_conditional_import_keeps_implicit_types_and_values_in_their_namespaces` keeps conditional String and drop limits and proves explicit package receiver and path controls. |
+| R8-F2.6 | Written and chained field receivers, literals and patterns keep the correct local proof and outside limit | clean | Exact field, chain, literal and pattern sites in the bridge fixture prove the local field before replacement. All four remain `outside_scope` afterward with no dangling evidence. |
+| R8-F2.7 | Current incoming and outgoing reports preserve package boundaries and prior Box and opaque-glob controls | clean | `review8_outside_refs_keep_replaced_routes_out_of_package_proofs` checks incoming, callers and outgoing package proof. Earlier qualified Box, opaque glob and field controls pass unchanged. |
+| R8-F2.8 | True missing, recovered source, local or package replacement, depth and cache remain distinct | fixed | Bridge and wildcard regressions assert depth-one-only replacement evidence and real cache hits. The existing damaged-source, true-miss and surviving local or package replacement tests all passed. |
+| R8-F2.9 | Value lookups through outside wildcards retain bare and qualified alternatives and suppress downstream edges | fixed | `review8_outside_value_wildcards_forward_unknown_and_partial_standard_exports` checks both bare and qualified min sites through `std::cmp::*` without a relay edge. The compiled fixture checks both revisions. |
+| R8-F2.10 | A standard-trait associated call can survive removal of an inherent method reached by the same qualified syntax | fixed | Qualified lookup checks definite package candidates first and uses standard impl and lexical extension evidence before treating fallthrough as missing. The qualified call regression verifies those decision points. |
+| R8-F2.10.1 | Ordinary, Self-qualified and macro-written paths share a standard impl fallback and do not seed relay | fixed | `review8_outside_qualified_associated_calls_keep_standard_and_scoped_extension_fallbacks` and a compiler-backed Iterator fixture preserve ordinary, Self-qualified and macro-written sites without dangling or relay. |
+| R8-F2.10.2 | A block-imported opaque extension can supply a surviving qualified associated call after removal | fixed | The qualified associated-call regression checks a function-scoped external import. Both revisions also compile against a separately built extension trait and the exact surviving site stays `outside_scope`. |
+| R8-F2.11 | An ordinary core prelude value can survive implicitly or via an explicit edition-prelude glob, even with the implicit prelude off | fixed | `review8_outside_core_prelude_value_survives_implicit_and_authored_globs` pins exact drop sites under implicit core and an explicit prelude wildcard with the implicit prelude off. Both independent compiled fixtures agree. |
+| R8-F2.12 | A partially modeled standard module still supplies opaque wildcard exports without hiding known pointer identities | fixed | The value-wildcard fixture and compiled `std::iter::*` oracle keep both once sites limited. The older Rc, Arc, and Box wildcard controls retain their precise field proofs. |
+| R8-F2.13 | A bare authored import of an outside crate can supply a subsequent extension import without breaking genuine import cycles | fixed | `review8_outside_bare_crate_imports_keep_scoped_trait_competition` and a separate compiled crate verify the owned limit and exact reference proof. The recursive package alias control passes in the combined scope. |
+| R8-F2.14 | Qualified calls retain derived associated functions and blanket standard conversions after inherent removal | fixed | `review8_outside_qualified_derived_default_and_blanket_conversions_survive_removal` distinguishes surviving Default and From targets from definite inherent controls. Both scratch revisions compiled. |
+| R8-F2.14.1 | Explicit underscore and glob imports keep the standard associated fallback available when the implicit prelude is disabled | fixed | `review8_outside_authored_traits_supply_qualified_fallback_without_implicit_prelude` checks explicit underscore and standard glob imports with no default prelude. |
+| R8-F2.15 | Current explicit outside paths stay excluded as unrelated while a surviving outside path blocks historical absence | clean | The bridge fixture omits the explicitly unrelated std call before and after replacement. The live std path control and independent pinned unrelated std::fs::read probe confirm there is no extra result. |
+| R8-F2.16 | A constructor-local receiver preserves outside or conditional evidence from its written qualifier and associated call | fixed | `review8_outside_constructor_locals_consider_the_gated_associated_binding` checks precise conditional evidence and a written package control. The standard prelude fixture exercises the surviving outside constructor local. |
+| R8-F2.17 | Historical outside receiver limits keep the removed member that each written type formerly named and omit a different proven member | fixed | The std prelude typed-receiver fixture asserts each old len target has only its own typed sites. The independent CLI oracle rejects cross-type rows and cache drift. |
+| R8-F2.18 | An authored block or module package alias still proves a true miss when its target disappears | fixed | `review8_outside_fallback_does_not_erase_a_missing_authored_package_alias` asserts exact dangling sites for missing module and block aliases while the bare extern import control still limits. |
+
+### Repair Progress
+
+- starting the work on 'R8-F1 Rust dot lookup' at 03:25:01
+        - Defect class. Dot lookup treats unchecked candidates earlier in Rust's receiver order as absent and can use the resulting claim for both live proof and historical absence.
+        - The sweep traced ordinary and macro `self` calls through the shared receiver probe, then through same-file/current settlement, historical absence, incoming refs, outgoing callees and the depth frontier. It also found that an authored impl with an inherited package trait default can compete before an owned value is borrowed. Qualified associated paths and fields use separate lookup; their exact results are controls.
+        - Independent rustc fixtures reproduced the false direct and distance-two results. An additional compiled removal reproduced the same false dangling and relay edge through a qualified associated call; R8-F2.10 tracks that outside-binding decision.
+        - A compiled derived-Clone fixture confirmed a separate earlier shared-borrow candidate for an owned mutable value. An already mutable reference remains an exact positive control (R8-F1.12).
+        - The qualified-call baseline also reproduced the false proof through `Self::count`, a macro argument, and a separately compiled opaque extension imported only inside the caller (R8-F2.10.1 and R8-F2.10.2).
+        - Authored trait defaults also reach calls through Rust impls written inside blocks. The sibling sweep included the block facts reader so an identically shaped impl remains visible to both present and historical dot lookup.
+        - An independent compiled check found that a gated immediate inherent `clone(&self)` can disappear, allowing derived `Clone` at the same receiver (R8-F1.14). The sibling needs the conditional proof rule as well as receiver order.
+        - The three initial public regressions failed against the starting resolver. Nextest subsequently verified all 313 selected Rust-resolution and refs cases, with none at or above 5.0 s. The combined run exercised every new public test and the earlier pointer, package trait, qualified-call and field controls.
+        - A single ranked dot-lookup decision now governs current and pinned-base proof. Authored trait impls carry recognized standard identities, open method surfaces do not depend on method spelling, and written built-in derives cover the earlier shared-borrow alternatives. The exact inherent fast path requires a definite declaration. The conservative proof keeps a name-only result when an authored standard trait may offer an unindexed default.
+        - The first broad pass exposed two older controls that needed refinement. Receiver ranks keep a same-rank blanket trait method from competing with the existing concrete trait member. Recursive block aliases that reach no endpoint no longer supply synthetic external extension evidence. Both tests passed in isolation and in the final scoped run.
+        - Independent Rust compiler probes accepted the two pinned Iterator revisions and the package-default, blanket/reference, block impl, derived shared receiver, gated inherent and named/underscore/glob external import fixtures. Their return types distinguish the compiler-selected methods.
+- work completed for 'R8-F1 Rust dot lookup' at 03:45:00
+
+- starting the work on 'R8-F2 Rust outside bindings' at 03:45:22
+        - Defect class. Lookup discards known or plausible outside bindings before deciding that a package target is unique or absent, allowing downstream settlement to report false dangling edges.
+        - Independently compiled reproductions cover direct and qualified re-exports, macro arguments, authored impls, std and core prelude types and values, partially modeled external globs, and qualified method fallbacks on package types.
+        - The source sweep followed lexical and module candidates, named and wildcard import endpoints, conditional namespace fallback, qualified path steps and pattern classification. The same candidates reach type annotations, constructor-local typing, fields, macro arguments, impl relations and ordinary calls. At the report boundary, only `Lookup::Missing` can be promoted by the pinned base to a dangling match. Refs consumes the same outcomes and follows only proven package targets.
+        - An empty package route remains missing. A written outside route and an available prelude name remain limited in their namespaces. For partial standard namespaces, unmodeled glob exports remain possible, while the recognized pointer identities and the bounded prelude namespaces retain their explicit lookup rules.
+        - A compiled fixture reproduced false dangling for both a derived `Value::default()` and a blanket `Value::from(value)` after the inherent methods were removed. The first focused run also confirmed that current references explicitly routed to `std` must stay excluded when the changed package declaration is still present. Candidate settlement will preserve the outside route without broadening the current unrelated-reference results.
+        - The new written-receiver regression caught both surviving `len` sites being shown for both removed member seeds. When current lookup stops outside the package, a different proven pinned target now excludes the query seed. A missing or unproven pinned target leaves the limit in place. This classification never upgrades an outside limit to a dangling edge.
+        - A separately compiled prelude-disabled fixture reproduced false dangling for both standard associated fallbacks when their traits were brought into a block as underscore imports. The same ranked import walk now retains the deliberate trait visibility.
+        - The scoped gate passed all 338 selected Rust-resolution, refs, and damaged-route tests with none at or above 5.0 s. The new resolver and CLI tests independently assert the expected sites and package controls. The two revisions of each compiled outside replacement produced the expected limited sites with the cache disabled, cold, and warm. The explicit unrelated standard-library path stayed excluded, and the missing authored alias, recursive-import, and bare-extern controls each kept their expected result.
+        - The resolver retains a definite outside path as an internal lookup outcome. For a live seed it excludes that unrelated path. For a removed seed historical lookup can omit an unrelated site, and can never turn a surviving outside route into absence. An opaque receiver or wildcard uses the existing `outside_scope` limit. A different proven pinned member can exclude a same-named receiver candidate without discarding uncertain sites.
+        - The implementation keeps outside identities opaque and reuses authored sources, route scope, and recognized prelude names. It adds no manifest fields, changes no stored data, and requires no OS-specific behavior.
+- work completed for 'R8-F2 Rust outside bindings' at 04:02:43
+
+- starting the work on 'R8-F1.16 nested conditional derive' at 04:02:48
+        - A reader that visits one conditional attribute level can miss a derived trait and allow a false method proof.
+        - The independent compiled regression failed before repair. The sibling sweep checked direct derives, single and nested conditional attributes, multiple attributes in one condition, and a string literal that merely spells a derive. The resolver uses the extracted derive names for both dot and qualified fallback.
+        - The token-group walker reuses the outer-attribute order and argument extraction. It visits each authored conditional attribute and identifies actual derive arguments, including when a preceding attribute holds a lookalike string. It does not evaluate build conditions.
+        - The focused Level 1 regression passed in 0.059 s. The final compiled CLI probes verified both the earlier Clone receiver and the surviving qualified Default call, across disabled, cold, and warm cache.
+- work completed for 'R8-F1.16 nested conditional derive' at 04:05:23
+
+### Completion Report
+
+- **complete** in 0:43:08. Parent findings `total = fixed + already fixed + blocked + unresolved + disputed` is `2 = 2 + 0 + 0 + 0 + 0`. The 37 child rows comprise 32 fixed instances and five clean controls. No finding or child remains open.
+- R8-F1 uses receiver order and written trait evidence for the recorded current and historical cases. Exact inherent controls keep their proof. An authored standard impl can limit the call when it supplies an unindexed default. Direct and conditional derives participate in the same lookup. Review 9 found that the exact fast path can also credit an inaccessible or inapplicable inherent candidate.
+- R8-F2 keeps known outside paths distinct from missing paths. Pinned lookup can omit unrelated sites and distinguish the removed member a receiver formerly used. The recorded outside routes keep their limits through refs, callers, callees, authored relations, and removal reports. True package misses retain dangling proof. Review 9 found that dot lookup still drops an explicit prelude glob that supplies a surviving conversion trait.
+- Corrected the reference and blast-radius guides, README, and developer skill notes to describe the supported evidence and coverage reasons.
+- Linux verification covered `tree-hugger` and `tree-hugger-cli`. The changes concern source-language lookup and had no notable cross-OS risk requiring local rig tests.
+        - `just build` and `just lint` passed for both packages. `just check-tier-coverage tree-hugger` found zero stranded tests. `git diff --check` passed.
+        - `just test` passed **6,919 Level 1 tests** with zero skipped and zero at or above 5.0 s. The longest took 1.858 s. The suite covers both findings and all added regressions. Scoped work passed 313 tests for R8-F1, 338 tests for R8-F2, and the nested-derive test in 0.059 s.
+        - `BISCUIT_TEST_REQUIRED_BACKENDS=tmux just test-l2` passed **37 entries**. The run unset GUI terminal connections and proved 12 headless tmux executions, including the styled blast-radius and refs views. Other selected entries passed their backend availability gates.
+        - Twenty independent compiler-backed CLI scenarios verified exact rows, limits, excluded targets, and historical depth with cache disabled, cold, and warm. They cover both nested-derive consumers, scoped external trait imports, bridge replacements, prelude routes, and an unrelated standard path.
+- Changed files for this iteration, measured against the opening worktree.
+        - Resolver and source facts
+                - `tree-hugger/lib/src/file/extract/attributes.rs`
+                - `tree-hugger/lib/src/package/references/resolver.rs`
+                - `tree-hugger/lib/src/package/references/rust.rs`
+                - `tree-hugger/lib/src/package/references/rust/facts.rs`
+                - `tree-hugger/lib/src/package/references/rust/lookup.rs`
+                - `tree-hugger/lib/src/package/references/rust/members.rs`
+                - `tree-hugger/lib/src/package/references/search.rs`
+        - Regression tests
+                - `tree-hugger/cli/tests/symbols/refs.rs`
+                - `tree-hugger/lib/tests/l1/resolution_rust_self_types.rs`
+        - Documentation and iteration records
+                - `.claude/skills/tree-hugger/cli-architecture.md`
+                - `tree-hugger/README.md`
+                - `tree-hugger/docs/blast-radius.md`
+                - `tree-hugger/docs/references/language-support.md`
+                - `tree-hugger/features/2026-11-26-blast-radius/log.md`
+                - `tree-hugger/features/2026-11-26-blast-radius/review-8.md`
+
+### 2026-11-28 review 9 correction
+
+The Review 8 completion summary generalized the immediate-method and
+outside-route results beyond the tested cases. Scratch crates accepted by
+`rustc --edition=2021 --crate-type=lib --emit=metadata` show sibling-module
+calls selecting derived Clone when a private inherent method exists. A
+specialized `Value<u8>::clone` is also inapplicable to `Value<u16>`. In both
+cases `hug blast-radius --json --depth 2 clone` credited the local method,
+and outgoing refs attached its package target. In a separate compiled
+comparison, both revisions of `value.into()` compiled with an authored
+core prelude glob. The removal report still marked the call dangling and
+followed its caller. The same results appeared disabled, cold, and warm.
+The recorded Review 8 cases remain verified. [Review 9](review-9.md)
+
+## Implementation of Review Findings #9
+
+> **started at:** 2026-11-28T04:22:15-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/home/build/wt/rusty-biscuit/feat-symbol-blast-radius/tree-hugger/features/2026-11-26-blast-radius/review-9.md'
+- this is iteration 9 of the review-to-implement cycle
+- the review frontmatter and body agree on four high findings. Its `implemented` key is set to `false`, verified with `md get`. No author ruling or blocked prerequisite is listed.
+- the spec requires unique member bindings under Rust lookup rules, surviving replacements to suppress dangling proof, and discovery of written paths in macro arguments. Each finding has authority in that contract.
+- the repairs change Rust source analysis and lookup decisions. No file-format or configuration loader changes are proposed.
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R9-F1 | Rust credits methods that are unavailable in the caller's scope | fixed | Shared method access checks passed all 157 focused Rust and refs tests. Compiler-backed reports independently preserve the allowed calls and exclude the false targets and relay. |
+| R9-F1.1 | Dot lookup excludes private sibling methods and preserves allowed module/visibility controls | fixed | `review9_scope_inherent_members_follow_the_callers_module_in_each_report` preserves the same-module and `pub(super)` calls and limits both sibling calls. Independent compiled live and removal probes agree. |
+| R9-F1.2 | Qualified lookup respects declaring and calling modules, including restricted visibility between inline modules | fixed | `review9_scope_qualified_restrictions_follow_inline_modules` checks allowed and denied inline sites. |
+| R9-F1.3 | Dot, qualified and macro calls require a visible trait identity; aliases and written trait paths still work | fixed | `review9_scope_trait_members_require_the_implemented_trait_identity` covers hidden and same-named distinct traits, explicit trait paths, aliases, underscore and forwarding. Rustc independently confirms valid routes and same-rank E0034. |
+| R9-F1.4 | Constructor return type and downstream field lookup require an eligible method; written receiver still works | fixed | `review9_scope_inaccessible_constructors_cannot_type_a_local_field` checks matching read spans, limited initializer-derived field, positive written field, and no relay. Compiled constructor probe checks both callers. |
+| R9-F1.5 | Incoming/callers and outgoing/callees withhold ineligible targets; macro remains usage | fixed | Two `review9_scope_refs_` tests cover default incoming, callers, callees and macro usage. Independent CLI checks require only `inner` in incoming/callers and no package target in either sibling callee. |
+| R9-F1.6 | Live and pinned eligibility suppress false traversal across cache modes; ordinary paths, fields and authored relations preserve evidence | fixed | The private live and pinned scenarios verify exact evidence and no relay independently with cache disabled, cold and warm. The library fixture asserts a warm occurrence hit. |
+| R9-F1.7 | Ordinary module paths, direct fields and authored trait relations preserve their bindings | clean | Module paths still call `visible`, fields use their declared owner, and authored relations resolve the impl clause path. Existing path, field and relation controls in the 157-test run passed. |
+| R9-F1.8 | Scope-sensitive inherited defaults, shadowed trait aliases and wrapper candidate ordering | fixed | `review9_scope_trait_defaults_compete_only_where_the_trait_is_visible`, the outer-alias regression, the concrete and blanket impl test, and the wrapper/reference candidate test all passed. |
+| R9-F1.9 | Scope stays specific to a logical crate placement when library and binary share a source | fixed | `review9_scope_repeated_file_mounts_keep_independent_impl_visibility` passed. The graph continues to limit ambiguous routes within a single crate. |
+| R9-F2 | Rust credits specialized impl members to other type arguments | fixed | 350 focused tests passed with no slow tests. Independent compiler probes cover exact, inapplicable and uncertain receivers, correct constructor returns and pinned lookup in all three cache modes. |
+| R9-F2.1 | Impl index and dot receivers distinguish written type and const arguments | fixed | Written type and const argument tests preserve exact dot and qualified matches and limit incompatible calls. Scoped argument aliases, wrappers, literals and fields retain their own written type. |
+| R9-F2.2 | Unproven impl bounds limit results; unconstrained blanket impl still works | fixed | Inline and where-bound tests limit unproven candidates. Existing and added unconstrained dot and qualified controls pass. |
+| R9-F2.3 | Qualified and Self forms retain arguments; matching qualifier proves and unsupported macro turbofish stays limited | fixed | The live and pinned fixture covers generic Self selectors, incompatible qualifiers, exact turbofish and the existing unsupported macro turbofish limit. |
+| R9-F2.4 | Constructor applicability controls downstream field typing and traversal | fixed | The constructor fixture checks the limited incompatible initializer and field, the exact matching constructor and typed field, and no false relay. |
+| R9-F2.5 | Incoming/outgoing refs, live depth and pinned removal agree across cache modes | fixed | Incoming, callers and outgoing CLI tests assert exact sites and IDs. Disabled, cold and warm reports separately assert expected live and pinned rows and the absence of a false relay. |
+| R9-F2.6 | Ordinary generic fields and authored relations still prove | clean | Ordinary generic fields follow a resolved nominal declaration. Authored relations continue resolving their written trait token. Both controls pass in the wider Rust run. |
+| R9-F2.7 | Constructor return typing distinguishes logical type identity when library and binary mount the same source | fixed | Library/binary shared-source fixture and independent compiled probe distinguish return and qualifier across logical crates despite their shared source ID. |
+| R9-F2.8 | Specialized package trait defaults compete only on applicable written instantiations | fixed | Compiler and public fixtures retain the default competition on u8 and the unique inherent call on u16 for the same written member name. |
+| R9-F2.9 | Specialization applies to standard impl competition and custom Deref fallthrough in current and pinned lookup | fixed | Standard impl and custom Deref tests cover live ordering and pinned field and method misses. The compiled Deref probe preserves the u8 alternative and true u16 dangling edge and relay. |
+| R9-F2.10 | Constructor-local typing takes its arguments from the written return type or the correct Self substitution | fixed | A written different return instantiation resolves the actual later method. Matching Self and written field controls supply the proper receiver. |
+| R9-F2.11 | Implicit Sized excludes a provably unsized instantiation while retaining the compatible sized call | fixed | Implicit Sized regression covers str, slice, sized and relaxed-bound calls. The compiled str probe confirms the exact inherent seed omits the alternate trait call. |
+| R9-F2.12 | File-local Self path evidence must carry applicability through stored occurrences, incoming reports and outgoing call targets | fixed | File-local index and CLI tests cover both qualified Self forms. Revision 65 refuses revision 64 and then reuses the corrected occurrence result. |
+| R9-F2.13 | Same-named distinct Rust declarations preserve exact target identity through live and pinned settlement, alias checks, and outgoing records | fixed | Rust resolver targets use exact record IDs through live and pinned comparisons and outgoing records. The same-spelled positive and negative controls pass. A public ambiguous removed seed without a pinned ID remains name-only. |
+| R9-F2.14 | Elided lifetime arguments keep type and const parameter positions aligned for applicability | fixed | `review9_applicability_keeps_sized_positions_when_lifetime_arguments_are_elided` checks sized and unsized calls with elided lifetime arguments. |
+| R9-F3 | Explicit Rust prelude globs hide surviving conversion methods | fixed | 177 focused checks and 15 independent compiler-backed probes passed. Outside trait visibility and authored edition membership now inform live and pinned dot and qualified decisions. |
+| R9-F3.1 | Block, module and forwarded prelude globs avert false dangling and depth | fixed | Block, module, and forwarded prelude probes independently require one limited direct site, no dangling, and no relay in all cache modes. |
+| R9-F3.2 | An earlier live owned conversion limits proof; exact borrowed inherent method still wins | fixed | Live public and compiled fixtures keep the owned call limited and the exact borrowed call resolved. |
+| R9-F3.3 | Ordinary and macro self forms retain call and usage kinds without false depth | fixed | Compiled ordinary and macro Self probes keep one call and one usage, both limited with no dangling flag, with no relay. |
+| R9-F3.4 | Named, underscore, convert glob and qualified forms retain their existing limits | clean | The authored-glob fixture and existing outside-trait tests retain named, underscore, convert-module glob, qualified, From and Default limits. |
+| R9-F3.5 | Refs directions, true missing control, depth and cache modes agree | fixed | CLI refs test retains the exact incoming caller and leaves the owned callee unannotated. Independent disabled, cold and warm probes also prove true misses and traversal. |
+| R9-F3.6 | Ordinary paths, constructors, impl paths and fields retain existing decisions | clean | Existing explicit drop, authored relation, typed-field, constructor, and outside qualified fixtures passed. Those routes receive the same modeled value or nominal type as before. |
+| R9-F3.7 | Rust 2021 authored preludes preserve TryInto alternatives in dot and qualified lookup | fixed | The fallible-conversion test and compiled Rust 2021 probe retain both dot and qualified limits and omit the relay. |
+| R9-F3.8 | Authored legacy prelude does not export TryInto; inherent control retains proof | fixed | Legacy prelude fixtures keep the live inherent control and recover both true dangling edges and relays after removal. The validator now distinguishes legacy and 2021 prelude exports. |
+| R9-F3.9 | Authored std prelude preserves ToOwned and ToString alternatives backed by derive or impl evidence | clean | Independent rustc-backed authored std probes keep the derived ToOwned and implemented ToString calls limited without dangling or traversal. |
+| R9-F3.10 | A qualified package trait candidate remains limited when an authored standard conversion can also satisfy the call | fixed | The distinct package and blanket trait test reproduces rustc E0034 and limits the qualified route. Explicit trait qualification retains proof. |
+| R9-F3.11 | Generic standard conversion impls can share a trait identity across different output arguments; dot and qualified preserve uncertainty | fixed | The current report limits both typed destination forms for dot and qualified calls when explicit and blanket Into impls coexist. Rustc accepts all four and selects different impls. |
+| R9-F3.12 | Explicit 2024 Future and IntoFuture exports preserve a real replacement; earlier authored preludes leave true dot and qualified misses | fixed | The 2024-only test and compiled legacy, 2021, and 2024 comparisons prove both true misses in earlier editions and omit the two surviving 2024 calls from the removed inherent seed. |
+| R9-F4 | Rust macro paths lose contextual identifiers | fixed | 370 focused checks, 12 compiler-backed macro probes, and the full Level 1 suite passed. The recorded macro fixtures check roles, spelling and terminal spans. Revision 66 invalidates stale stored occurrences. |
+| R9-F4.1 | Capture default, union and gen at the terminal span in macro paths as usage | fixed | Complete symbol index and public occurrence tests check exact spans and owners for default, union and gen. Compiled examples verify ordinary, direct macro and nested usages. |
+| R9-F4.2 | Macro path reader accepts contextual intermediate and raw spelling | fixed | Contextual and escaped intermediate paths resolve to the same package declaration. Compiled default, union and gen controls verify exact rows. |
+| R9-F4.3 | Same-file Self ownership and regular, raw, string controls | fixed | Same-file Self paths retain their owner. Ordinary, raw, string, attribute and macro definition controls check the allowed and excluded sites. |
+| R9-F4.4 | Incoming includes macro usages; callers and outgoing preserve call-only semantics | fixed | The scoped CLI test lists the ordinary and macro usage rows in default incoming refs, and keeps only the ordinary call in callers and callees. |
+| R9-F4.5 | Pinned true absence and surviving derive preserve depth and cache semantics; stale extractor revision is refused | fixed | Pinned tests require both true dangling spellings and relays, limited surviving derive, and actual warm hits. The stale-65 fixture is refused by revision 66 and then receives a verified warm hit. |
+| R9-F4.6 | Comments between macro path segments are trivia; contextual and ordinary paths keep their terminal evidence | fixed | Both the package result and legacy reader preserve authored paths with comments. The legacy qualifier uses the syntax separator when a comment itself contains double colons. |
+| R9-F4.7 | Bare contextual macro calls and values are usages; a contextual keyword introducing an item is excluded | fixed | Bare contextual calls and values, including a binary expression, produce usage evidence. Item syntax and nested macro names contribute no false package targets. |
+| R9-F4.8 | Full written macro qualifiers survive occurrence capture so an unrelated lexical name cannot block package lookup | fixed | Qualified paths survive in complete and legacy occurrence output. The same-named lexical control cannot hide the explicit path and the actually local bare use stays excluded. |
+| R9-F4.9 | CLI JSON and JSON Lines record fixtures carry the current extractor revision | fixed | Both golden tests passed in the full Level 1 run. Each fixture updates exactly 94 extractor provenance fields from revision 64 to 66. |
+
+### Repair Progress
+
+- a method candidate's nominal receiver type can conceal an inaccessible declaration or an out-of-scope trait.
+- method selection can discard written generic arguments and impl bounds before establishing applicability.
+- outside trait visibility can disappear from the evidence used for live precedence and pinned replacement decisions.
+- valid written contextual identifiers can use token kinds excluded by macro occurrence capture and path reconstruction.
+
+- starting the work on 'R9-F1 Rust method scope' at 04:23:01
+        - The scope sweep traced nominal candidates into dot receiver ranking, qualified path steps, macro Self and type paths, and constructor-local return typing. The package search and both refs directions consume these same lookups. Ordinary module names already apply Rust visibility. Fields and authored trait relations name their own declaration or clause.
+        - The impl index also feeds trait-default competition and custom Deref detection. Receiver calls must prove trait identity in the caller's module or block, including aliases, globs, and the enclosing trait impl. Custom Deref competition uses the implemented trait regardless of whether the call imports it.
+        - compiled independent Rust 2021 probes in scratch packages and reproduced inaccessible and specialized live targets, false conversion dangling and traversal, and missing contextual macro uses in the opening build. Each blast-radius result agreed across disabled, cold, and warm caches.
+        - the same baseline probes retained two useful controls. Clone replacement after removal already limits the call, and `raw` and raw-identifier macro uses already resolve.
+        - The regression run before the repair showed a false proven edge to both sibling clone callers, a false relay at distance two, and the wrong constructor field target. The scope checks now use each impl's declaring module and the identity of the actual trait. A receiver call inside an impl can also reach the trait written in that impl's header.
+        - The sweep found two additional consumers of scope identity. Package trait defaults can compete only where the trait is visible, and a concrete selected impl must still account for the same trait when a blanket impl could not be placed. Same-rank package and derived trait methods remain ambiguous. Separate mounts of the same file keep distinct module placements.
+        - The restricted inline call, private-constructor replacement, scope-dependent default, repeated file mounts, and named, anonymous, and forwarded trait routes compiled with `rustc --edition=2021 --crate-type=lib --emit=metadata`. The two intentionally ambiguous call positions produced Rust's E0034.
+        - A further regression reproduced both lost receiver calls when an inner item hid an outer trait alias in ordinary path lookup. Rust still searches traits in the enclosing scopes. Trait search now visits all those scopes while preserving ordinary path visibility and the precedence of named bindings over globs in each individual scope.
+        - Scoped Nextest verification passed 157 tests with none at or above five seconds. It includes the new visibility, trait, constructor, cache, and refs cases, the earlier field and authored-relation controls, and the isolated reruns of the concrete blanket and wrapper controls. The shared source mounted in library and binary crates also compiled independently. Duplicate mounts within one crate still use the graph's existing `ambiguous_module_route` limit.
+        - Verified that direct typed fields and authored impl relations still use their own declaration and written path. The constructor-return identity comparison still needs the full type evidence addressed by R9-F2, including distinct crate mounts of the same source. That comparison is separate from the constructor's method eligibility now verified here.
+- work completed for 'R9-F1 Rust method scope' at 04:40:21
+
+- starting the work on 'R9-F2 Rust impl applicability' at 04:40:58
+        - The nominal declaration index erased argument and bound evidence before deciding whether an impl could supply a method. The sibling sweep traced typed parameters, locals, fields, literals, pointer layers, `Self`, qualified paths and constructor return typing, then incoming/outgoing refs and live/pinned traversal. Inherited and standard trait competition, dereference candidates, and shared-source constructor return identity also use the changed evidence.
+        - The four initial regressions reproduced the errors before the repair. Written type and const arguments now reach the impl eligibility check in dot, qualified, Self, and constructor forms. Independent unrestricted arguments retain proof. Unproven bounds and inferred/unsupported arguments remain limited. Known unsized arguments exclude the implicit Sized impl when the declaration permits those arguments.
+        - Method defaults, indexed standard trait impls, and custom Deref use the same applicability evidence. Applicable constructor results use the written return instantiation or Self. Rust type identity follows each crate mount even when its source file and name span are shared.
+        - The file-local qualified-member pass no longer gives Scoped evidence to a specialized impl from a different generic Self context. Revision 65 refuses the stale revision-64 occurrence. Rust package targets retain the declaration ID through incoming, outgoing, alias, and pinned settlement. A public removed seed named without an exact ID stays limited when multiple base declarations have its spelling.
+        - `BISCUIT_TEST_NARROW='test(refs::) | test(resolution_rust) | test(entry_from_extractor_revision_sixty_four)' just test` passed 350 focused checks with none at or above five seconds. Independent compiled fixtures verified matching and mismatched Self and ordinary calls, limited or proven trait/default candidates, implicit Sized, and a true pinned Deref miss with a two-hop relay. Blast reports agreed with cache disabled, cold, and warm. The shared-source constructor probe preserved the binary's written receiver and withheld the library-returned call on the binary method.
+
+- work completed for 'R9-F2 Rust impl applicability' at 05:01:04
+
+- starting the work on 'R9-F3 authored Rust prelude traits' at 05:01:40
+        - The scope sweep traced conversion trait visibility from implicit and authored preludes, named and underscore imports, block imports, and forwarded module globs into dot and qualified member competition. Exact inherent receivers settle before outside competition. Ordinary value and type lookup, authored impl types, and direct fields use their own lookup paths. Live refs and pinned blast radius share the member decision.
+        - At the start of the repair, authored prelude module identities collapsed the legacy, 2021, and 2024 names. A compiler-backed control shows `core::prelude::v1::*` supplies `Into` but leaves a package's `try_into` call free to resolve because `TryInto` is absent.
+        - The first three public regressions reproduced false dot proof, false historical dangling and depth, and the false qualified `try_into` limit under a legacy prelude. The two qualified trait-competition tests also failed before their stopping condition changed. Rustc reports E0034 for the distinct package trait and blanket trait pair. It accepts both destination types for the same `Into` trait and selects different impls.
+        - Dot and qualified member lookup now share the known outside trait check. Exact inherent precedence and explicit package trait qualification remain positive controls. A visible blanket alternative keeps the qualified package impl limited, including when one standard trait identity admits distinct destination arguments.
+        - The authored edition marker preserves conversion and async trait exports through globs and re-exports. The legacy `TryInto` and older `IntoFuture` cases independently verify true misses for both dot and qualified calls. The 2024 `IntoFuture` replacement excludes both rows. Rustc checks confirm the edition boundaries for `FromIterator`, `TryFrom`, `TryInto`, `Future`, and `IntoFuture`.
+        - The canonical package invocation `BISCUIT_TEST_NARROW='test(review9_) | test(resolution_rust) | test(review8_outside)' just test` passed 177 tests with none at or above five seconds. It verifies live and pinned cache modes, the refs directions, and existing ordinary value, constructor, field, and authored impl controls. Fifteen independent compiled CLI probes passed their exact expectations in each cache mode, including the previously correct authored `ToOwned` and `ToString` alternatives.
+        - A command started workspace compilation from the repository root. That process group was stopped with signal 15 before any tests ran, and the focused command was rerun from the Tree Hugger package area. The final scoped run and `git diff --check` passed.
+- work completed for 'R9-F3 authored Rust prelude traits' at 05:11:47
+
+- starting the work on 'R9-F4 contextual Rust macro paths' at 05:12:15
+        - A written identifier or qualifier can lose its role when a macro token tree represents it with a contextual token kind, grammar trivia, or a legacy occurrence path with no qualifier.
+        - The sweep traced Rust's references query and capture gating into the public evidence and complete index, legacy reference extraction, file-local qualification and lookup, package macro forms, historical settlement, refs directions, and occurrence caching. The grammar uses anonymous default, union and gen tokens in macro trees, while raw and raw identifiers already use the identifier form.
+        - The six new focused tests failed on the opening build. They exposed missing named and nested contextual sites, rejected intermediate segments and comments, bare call and value loss, incorrect refs directions, and missing pinned depth. The ordinary qualified terminal also bound to a same-name lexical item before the package resolver could see the written path.
+        - The shared Rust macro token reader accepts contextual and ordinary path segments, skips comment trivia, and separates a bare name, a continuation of a qualified path, and a nested macro name. The occurrence span is the terminal token, and qualified evidence keeps the authored path through the file-local index, legacy reference projection, and package resolver.
+        - The comment test separately reproduced a false legacy qualifier when the comment itself included `::`. Reading the separator node preserves the exact full path and limits the qualifier to the actual syntax boundary.
+        - Exact tests cover ordinary, named and nested macro sites, raw spellings, same-file Self, comments on either side of a separator, and a same-name lexical item. Bare contextual calls and values keep their usage rows. String, attribute, macro definition, item-keyword, and nested macro-name controls contribute no incorrect binding to the seed. The existing macro turbofish remains limited.
+        - The final scoped `BISCUIT_TEST_NARROW='test(review9_) | test(resolution_rust) | test(refs::) | test(extractor_revision_sixty_) | test(symbols_occurrences::rust)' just test` run passed 370 tests with none at or above five seconds. Three request fixtures compiled independently with Rust 2021 and all 12 compiler-backed CLI probes passed in disabled, cold, and warm cache modes.
+        - Extractor revision 66 refuses the revision 65 occurrence snapshot and the stale-revision test proves a subsequent warm hit. The pinned regression independently checks both spellings, both relays and the surviving derive, then observes a warm occurrence cache hit.
+- work completed for 'R9-F4 contextual Rust macro paths' at 05:24:02
+
+### Completion Report
+
+- **Complete** in **1 h 4 min 42 s**.
+- Parent findings total **4** = **4 fixed** + **0 already fixed** + **0 blocked** + **0 unresolved** + **0 disputed**.
+- The 44 child rows contain **39 fixed** instances and **5 clean** controls. Open finding or child IDs **0**.
+- Verified repairs
+        - R9-F1 checks the impl's declaring module and the caller's visible trait identity before it can prove a method or use a constructor result.
+        - R9-F2 checks the recorded explicit type and const arguments, limits unproven bounds, and carries the exact declaration identity through live and pinned reports. Public removal requests with only an ambiguous name retain limited evidence. Omitted type and const defaults still need applicability checks.
+        - R9-F3 uses the authored prelude's edition and visible traits for the tested live and pinned fallback. The authored legacy cases retain dangling proof and depth. Implicit prelude lookup still assumes the latest edition.
+        - R9-F4 captures contextual Rust names and full written qualifiers in the recorded macro argument usages. Lookup can still mistake a name bound inside the argument for a package reference. Revision 66 refuses stale occurrence results. The JSON and JSON Lines goldens record the updated revision.
+- Final Linux verification
+        - `just test` in `tree-hugger/` passed **6,957 tests**, with **0 skipped** and **0 at or above 5 s**. The longest took 2.394 s. The run covers all four findings, both updated goldens, the prior Rust controls, and the stale-revision checks.
+        - `just lint` in `tree-hugger/` passed for `tree-hugger` and `tree-hugger-cli`.
+        - `just check-tier-coverage tree-hugger` at the repository root reported **0 stranded tests**.
+        - `env -u WEZTERM_UNIX_SOCKET -u KITTY_LISTEN_ON -u DISPLAY -u WAYLAND_DISPLAY -u TMUX BISCUIT_TEST_REQUIRED_BACKENDS=tmux just test-l2` passed **37 selected entries** and recorded **12 verified tmux executions**, including styled blast radius and refs. GUI backend entries passed their availability gates.
+        - **39 independent compiler-backed CLI comparisons** verified the exact expected rows, limits, exclusions and depth across disabled, cold and warm caches. The private-method probe independently checked both refs directions.
+        - `git diff --check` passed.
+- Changed files for this iteration, measured against the opening worktree
+        - source and queries
+                - `tree-hugger/lib/queries/rust/references.scm`
+                - `tree-hugger/lib/src/analysis/mod.rs`
+                - `tree-hugger/lib/src/analysis/occurrences.rs`
+                - `tree-hugger/lib/src/analysis/rust_macro.rs`
+                - `tree-hugger/lib/src/analysis/scope/rust.rs`
+                - `tree-hugger/lib/src/blast_radius/mod.rs`
+                - `tree-hugger/lib/src/file/mod.rs`
+                - `tree-hugger/lib/src/file/tree_file.rs`
+                - `tree-hugger/lib/src/package/references/c.rs`
+                - `tree-hugger/lib/src/package/references/ecma.rs`
+                - `tree-hugger/lib/src/package/references/go.rs`
+                - `tree-hugger/lib/src/package/references/java/namespaces.rs`
+                - `tree-hugger/lib/src/package/references/lua.rs`
+                - `tree-hugger/lib/src/package/references/mod.rs`
+                - `tree-hugger/lib/src/package/references/perl.rs`
+                - `tree-hugger/lib/src/package/references/python.rs`
+                - `tree-hugger/lib/src/package/references/resolver.rs`
+                - `tree-hugger/lib/src/package/references/rust.rs`
+                - `tree-hugger/lib/src/package/references/rust/facts.rs`
+                - `tree-hugger/lib/src/package/references/rust/generics.rs`
+                - `tree-hugger/lib/src/package/references/rust/lookup.rs`
+                - `tree-hugger/lib/src/package/references/rust/members.rs`
+                - `tree-hugger/lib/src/package/references/scala.rs`
+                - `tree-hugger/lib/src/package/references/search.rs`
+                - `tree-hugger/lib/src/package/references/shell.rs`
+                - `tree-hugger/lib/src/package/references/swift.rs`
+        - tests and golden fixtures
+                - `tree-hugger/cli/tests/fixtures/golden/symbols.json`
+                - `tree-hugger/cli/tests/fixtures/golden/symbols.jsonl`
+                - `tree-hugger/cli/tests/symbols/cache_upgrade.rs`
+                - `tree-hugger/cli/tests/symbols/refs.rs`
+                - `tree-hugger/lib/tests/l1/resolution_rust.rs`
+                - `tree-hugger/lib/tests/l1/resolution_rust_self_types.rs`
+                - `tree-hugger/lib/tests/l1/symbols_occurrences.rs`
+        - documentation, skills, and pipeline records
+                - `.claude/skills/tree-hugger/cli-architecture.md`
+                - `.claude/skills/tree-hugger/query-system.md`
+                - `.claude/skills/tree-hugger/testing.md`
+                - `tree-hugger/README.md`
+                - `tree-hugger/docs/blast-radius.md`
+                - `tree-hugger/docs/references/language-support.md`
+                - `tree-hugger/features/2026-11-26-blast-radius/log.md`
+                - `tree-hugger/features/2026-11-26-blast-radius/review-9.md`
+
+### 2026-11-28 review 10 correction
+
+The Review 9 completion report described argument applicability, prelude
+fallback, and macro evidence more broadly than the verified fixtures.
+The recorded 44 instances pass. Scratch crates checked with rustc and
+the shipped CLI exposed three boundaries to those claims.
+
+- An omitted type or const default still lets an impl match another
+  instantiation. In the compiled `Packet<32>` comparison,
+  `hug blast-radius --json --depth 2 decode` follows a false inherent
+  edge and `hug refs --callees` names the wrong method.
+- Authored preludes distinguish the legacy, 2021, and 2024 editions.
+  Implicit lookup still treats the 2018 crate as having `TryInto`
+  in scope. Removing the inherent method yields rustc E0599 in that
+  edition, while the CLI keeps the calls limited without a dangling
+  edge.
+- The recorded macro paths keep their terms and spans. A binding inside
+  `matches!(callback, Some(default) if default())` can still be mistaken
+  for a package function. Both revisions compile when that function is
+  deleted. The CLI incorrectly marks the pattern and guard dangling
+  and follows the relay.
+
+The report comparisons agreed with caching disabled, cold, and warm.
+[Review 10](review-10.md)
+
+## Implementation of Review Findings #10
+
+> **started at:** 2026-11-28T14:51:17-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/home/build/wt/rusty-biscuit/feat-symbol-blast-radius/tree-hugger/features/2026-11-26-blast-radius/review-10.md'
+- this is iteration 10 of the review-to-implement cycle
+
+- the review's three frontmatter findings match its body. It lists no blockers or human rulings. The recurrence entries are included in the required rows below.
+- verified the review's `implemented` flag is already `false` before repairs.
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R10-F1 | Rust impl lookup treats omitted generic defaults as unconstrained | fixed | Shared argument completion in the declaring module and captured side, from impl placement through all applicability consumers. 154 focused tests, seven Rust 2021 fixture compiles, and independent opening/repaired CLI results. |
+| R10-F1.1 | Impl placement and dot and qualified lookup distinguish known matching defaults from explicit nondefaults, including trailing defaults | fixed | `review10_defaults_specialize_const_impls_in_live_and_pinned_lookup` and `review10_defaults_resolve_trailing_arguments_in_the_declaration_scope` check exact defaulted, explicit, mismatched and trailing-default sites. |
+| R10-F1.2 | Local, wrapped, chained field, and literal receivers apply the same specialization rules | fixed | Same fixtures check typed locals, Box, chained fields, and explicit literals, including matching wrapper and field controls. |
+| R10-F1.3 | File-local and package ordinary and macro Self forms withhold the wrong target and preserve usage | fixed | `review10_defaults_refs_share_instantiation_proof_in_every_direction` checks the complete index and proven refs. The live and pinned fixture and independent CLI probe keep the macro's usage kind and check both Self forms. |
+| R10-F1.4 | Constructor applicability, Self and written default returns, and downstream fields hold their actual types | fixed | `review10_defaults_apply_to_constructors_and_their_written_return_types` checks wrong initializer and field limits, valid Self and written returns, and absence of a false relay. |
+| R10-F1.5 | Package and standard trait fallbacks exclude defaulted impls for different instantiations | fixed | `review10_defaults_filter_trait_competitors_for_other_instantiations` asserts both method forms with package trait defaults and standard AsRef. |
+| R10-F1.6 | Pinned true misses agree across default spellings; custom dereference only limits applicable receivers; depth follows true misses | fixed | Pinned default removal and `review10_defaults_filter_custom_deref_during_pinned_member_lookup` distinguish real direct misses, surviving dereference, and the depth-two relay. |
+| R10-F1.7 | Incoming, callers, callees, and disabled, cold, and warm results share the same proof | fixed | Exact incoming, callers, callees, independent disabled/cold/warm results and warm occurrence hits, revision 66 rejection, and JSON and JSON Lines goldens. |
+| R10-F1.8 | Written nominal field and authored trait relation controls retain proof | clean | The written type still proves its nominal field across instantiations, and `rust_generic_type_with_two_impls_of_one_trait_is_one_site_per_impl` and neighboring authored relation tests retain their exact implements sites. |
+| R10-F1.9 | Bare expression inference and unmodeled default expressions withhold proof when they affect selection | clean | `review10_defaults_leave_unmodeled_expressions_unknown` and the inferred literal in the live and pinned fixture. Rust compiler probe distinguishes bare expressions from an explicit partial argument list. |
+| R10-F1.10 | Changed generic defaults come from each captured side | fixed | `review10_defaults_come_from_each_side_of_a_pinned_comparison` changes the default to 32 and checks the surviving omitted form and dangling explicit 16 control. |
+| R10-F2 | Rust macro argument bindings can prove dependencies on unrelated declarations | fixed | One namespace-aware delimiter scope check serves file-local and package lookup. 56 focused tests and four Rust 2021 fixture compiles passed. Independent CLI controls confirmed the original live and pinned failures and the repaired results. |
+| R10-F2.1 | Contextual and ordinary patterns, lets, and closure parameters withhold package proof for binders and uses | fixed | `review10_macro_argument_bindings_limit_live_and_pinned_sites` checks contextual and raw guard, let, and closure sites. The qualified-head fixture checks ordinary build binding. |
+| R10-F2.2 | Nested module or import shadowing withholds an unanchored qualifier; an explicit crate path still proves | fixed | `review10_macro_qualified_heads_follow_their_argument_scope` and independent compiled CLI fixture retain explicit crate and unaffected qualifier proofs while limiting shadowed module and import routes. |
+| R10-F2.3 | Complete occurrence index withholds wrong record IDs and import spans | fixed | `review10_macro_argument_bindings_do_not_borrow_same_file_or_import_proof` and `--json-full` assert withheld record IDs and import spans and correct proven bare controls. |
+| R10-F2.4 | Incoming refs shows real macro usages; both call-only consumers exclude macro usage; ordinary matches and nested macro names remain correct | fixed | `review10_macro_argument_refs_keep_only_proven_sites_and_their_direction` asserts exact incoming and callers sites and empty callee rows. Ordinary match, nested macro name, and legacy qualifier controls passed. |
+| R10-F2.5 | Historical settlement, depth, and all cache modes exclude false edges and retain true explicit dangling | fixed | Disabled, cold and warm modes give independently expected exact rows and a warm hit. `review10_macro_pinned_removal_keeps_compiling_macro_locals_limited` and the independent CLI exclude false relays on two compiling sides. Explicit broken path still dangles and reaches depth two. |
+| R10-F2.6 | Guardless matches and authored renames leave pattern proof limited and preserve the scrutinee | fixed | Exact library rows include direct and braced imports. The independent alias fixture compiles and returns one name-only occurrence with unmodeled_scope_rule. |
+| R10-F2.7 | Extern-crate aliases and inner self, super, Self, and self-dot forms share the scope check | fixed | Compiler-backed qualifier fixture excludes or limits each altered root and retains the independent anchored route. |
+| R10-F2.8 | Nested macro declarations and unused templates do not prove the outer or unexpanded target | fixed | Occurrence and qualifier fixtures check the shadowed macro ID and explicit path inside an unused template. |
+| R10-F2.9 | Independent namespaces and unchanged eligible legacy, anchored, and bare uses | clean | Exact ordinary, qualified, caller-filter, and legacy controls demonstrate that a value-only binding cannot shadow a type qualifier or macro name. |
+| R10-F2.10 | Stored macro proof and both machine-readable provenance outputs use the new extractor revision | fixed | Revision-67 stale payload rejected, revision 68 reusable on warm lookup, JSON and JSON Lines goldens passed. |
+| R10-F3 | Rust reference lookup applies newer edition rules to older crates | fixed | Per-target Cargo edition controls implicit preludes and import and path roots in both snapshots. 328 focused checks, 18 compiler outcomes, and independent CLI and Cargo metadata controls passed. |
+| R10-F3.1 | Implicit TryInto boundary affects dot, qualified, macro, and depth across all four editions | fixed | `review10_edition_implicit_try_into_*` checks exact dot, qualified and macro usage, dangling, and relay across all four editions. Independent compiler and CLI probes agree. |
+| R10-F3.2 | Live Rust 2018 dot and qualified proof reach incoming, callers, callees, and depth | fixed | `review10_edition_refs_keeps_legacy_methods_in_both_directions` and independent CLI prove exact incoming, callers and callee target ID. The 2018 live comparison reaches the dot relay. |
+| R10-F3.3 | IntoFuture and ordinary standard trait lookups follow the appropriate edition boundary | fixed | `review10_edition_implicit_into_future_uses_the_2024_boundary` and `review10_edition_ordinary_trait_and_value_paths_use_their_prelude` assert the five named trait boundaries and exact replacement or dangling behavior. |
+| R10-F3.4 | Explicit preludes, size_of, and direct fields retain their independent behavior | fixed | `review10_edition_explicit_absolute_preludes_work_without_implicit_lookup` covers all three written editions. Prior authored globs, imports, relation and field controls passed, and size_of retains an outside binding in every edition. |
+| R10-F3.5 | Rust 2015 bare imports, leading roots, macro paths, and pinned depth use the crate root; relative paths and Rust 2018 controls hold | fixed | The legacy path fixture and independent CLI replay assert exact 2015 root, import, macro, explicit, pinned and relay evidence. The 2018 inline route and the ordinary relative path select their own declaration. |
+| R10-F3.6 | Configuration-only edition changes use their respective inventories, refs, and cache modes | fixed | Both package manifest edit directions use the correct side with unchanged caller bytes. Exact disabled, cold and warm results and warm hits passed, plus inherited and missing-pinned workspace probes and refs. |
+| R10-F3.7 | Block imports, module and block globs, and forwarding honor the edition-specific anchor | fixed | `review10_edition_legacy_paths_and_imports_bind_at_the_crate_root` asserts named block aliases, module and block glob imports, forwarding, ordinary calls and corresponding modern controls in both snapshots. |
+| R10-F3.8 | Cargo edition matrix covers default, explicit, inherited, unavailable, and malformed values through the existing manifest loader | fixed | 24 strict manifest cells, including explicit, default, inherited, missing and malformed inputs. Existing document tests reject duplicate keys and trailing text. CLI malformed edition fails before emitting output and reports its location. |
+| R10-F3.9 | Legacy root glob, braced root alias, and restricted visibility follow the same edition root | fixed | The public root and visibility fixture proves both permitted routes and excludes the unauthorized sibling. |
+| R10-F3.10 | Target overrides, auto-discovery, extern aliases, and shared source mounts retain their distinct identities | fixed | Two compiler-backed Cargo target tests verify exact package proof, the legacy auto-discovery default and opt-in, and ambiguous mixed-edition mounts. |
+| R10-F3.11 | Leading roots after unambiguous tokens survive both source projections and storage | fixed | The operator macro returns exact ::api::pick usage in the CLI and occurrence index. Revision 68 is rejected before a warm hit, and both revision-69 goldens pass. |
+| R10-F3.12 | Borrowed and wrapped conversion fallback and absolute authored preludes honor the actual scope | fixed | Focused public fixtures assert exact live and pinned &mut and Box conversion sites and the three explicit absolute prelude editions. |
+| R10-F3.13 | Future blanket fallback and qualified inherent precedence retain distinct valid routes | fixed | The focused Future fixture and independent Rust 2021 and 2024 probes give a real older miss and a surviving limited blanket replacement in the newer edition. |
+| R10-F3.14 | Inherited providers are captured through explicit or nearest workspace paths, bounded to each captured checkout | fixed | Public fixtures cover positive explicit and nearest providers, current and pinned missing values, and independent nested checkout rejection. A live provider cannot supply a missing historical edition. |
+
+- starting the work on 'R10-F1 Rust generic defaults' at 14:52:03
+        - An omitted type or const argument can be mistaken for an unrestricted parameter when its declaration supplies a default that constrains lookup.
+        - An omitted argument in an impl or receiver type must retain the declaration's default constraint. An omitted argument in an expression may be inferred, so its type is only proven when the written arguments and applicable lookup establish it.
+        - The sweep followed impl indexing and `type_of_text` through dot, qualified, and macro paths, typed parameters and locals, standard wrappers, field types, struct literals and patterns, `Self`, constructor selection and return substitution, inherited and standard traits, custom dereference during pinned misses, file-local occurrence binding, and both refs directions. Direct written fields and authored trait clauses use nominal identity and do not select an impl.
+        - The orchestrator independently compiled the const-default fixture with Rust 2021. The opening CLI report credited both `Self` sites and both cross-file nondefault forms to the inherent method and followed the false relay at depth two. The defaulted and explicit matching controls also appeared.
+        - All five opening library regressions reproduced on the pre-repair source. They showed false proof for explicit nondefault impls, receiver wrappers and fields, both `Self` forms, wrong constructor and downstream field proof, false trait competition, and discarded pinned misses.
+        - An independent compiler probe distinguished a partial explicit argument list (`Packet::<u8>` uses the trailing default) from a bare expression or struct literal (its omitted arguments can be inferred). The resolver now uses the type declaration's scope for supported defaults in both captured trees and keeps bare expression and unmodeled defaults limited when they affect proof.
+        - The file-local occurrence pass defers cross-impl `Self` proof for types with defaults. Package lookup recovers the applicable same-file use. The stored proof change advances extractor revision 66 to 67.
+        - Final focused nextest run passed 154 of 154 selected cases, including both export goldens, the rejected revision-66 payload and subsequent warm hit, exact CLI incoming/callers/callees, and the Rust authored trait relation controls. Each live and pinned fixture used its own cold database, then checked the warm result against the same independently expected proof. All seven new library fixture baselines compiled with Rust 2021.
+        - Two additional controls verify that bare inference and unmodeled default expressions stay limited, and that a pinned comparison uses the old declaration's defaults even when the live default changes.
+
+        - The orchestrator's repaired CLI probe returned exactly two proven matching calls and four limited nondefault sites, with no false relay.
+
+- work completed for 'R10-F1 Rust generic defaults' at 15:02:45
+
+- starting the work on 'R10-F2 Rust macro argument bindings' at 15:02:45
+        - A token occurrence can inherit a surrounding binding even when its own macro argument can introduce a closer binding.
+        - The orchestrator compiled the `matches!` fixture under Rust 2021 and reproduced the opening CLI proof for both binder and guard in the same file and across an import. The mixed owner also has an actual anchored use, and only that direct site should keep the owner's relay.
+        - The sweep traced contextual and ordinary token capture through the complete occurrence index, bound import and relation summaries, package path and receiver lookup, incoming refs, both call-only directions, live and pinned settlement, the depth frontier, and cached index hydration. Legacy references carry authored spellings and qualifiers only. Ordinary Rust patterns already use their parsed binding scope.
+        - The sibling sweep found two more forms to verify before repair. A guardless `matches!` pattern can introduce the same binding token, and the body of a nested module or impl can change what a relative `self`, `super`, or `Self` path denotes.
+        - In the orchestrator's pinned glob-import probe, both revisions compiled. The opening report nevertheless marked the same-file and cross-file caller sites dangling and followed both relays.
+        - The rebuilt CLI passed the three independent direct probes. The mixed caller keeps the anchored site and its relay, both aliased qualifier shadows are limited, and the two compiled pinned callers have no dangling proof or relays. A separate compiler-checked `use std::matches as m` fixture exposed the same problem in a guardless invocation through a renamed macro.
+        - Compiler-checked siblings also reproduced false proof after `extern crate self as api`, after a nested `macro_rules!` declaration, and in a guardless pattern passed through a direct `matches!` import rename. A value-only binding could not shadow a path qualifier or a macro name, so the scope check preserves those separate namespaces.
+        - The opening nextest run reproduced all three initial public-result regressions. A separate opening binary probe confirmed false depth-two edges, the guardless binder, and the nested module and impl targets. The class repair is shared by both lookup passes and records potential binding regions while each pass walks its existing syntax tree.
+        - File-local results now omit unproven IDs and import spans. The package resolver carries `unmodeled_scope_rule` into the live and pinned reports and retains usage evidence and the authored qualifier. Extractor revision 68 prevents revision-67 occurrences from entering either consumer.
+        - The focused fixtures distinguish a compiling pinned removal with only macro-local names from an intentionally broken explicit path. Rust 2021 compiled both sides of the former and the opening versions of the live scope and qualifier fixtures.
+        - A compiler-checked nested macro definition also reproduced an anchored package path being treated as a use before expansion. The resolver now limits tokens in that template, while the anchored path in the ordinary argument still proves its target. Package-graph extraction collects these scope facts only for syntax that will serve use sites.
+        - The final narrowed package recipe ran 56 Level 1 checks across both Tree Hugger packages, all passing with a longest test of 0.394 seconds. It covered the complete occurrence index, refs directions, both pinned controls, cache reuse, revision-67 rejection, legacy qualifier evidence, and both JSON goldens.
+
+- work completed for 'R10-F2 Rust macro argument bindings' at 15:19:15
+
+- starting the work on 'R10-F3 Rust edition rules' at 15:19:15
+        - Proof can borrow names, method alternatives, and path roots from the wrong Rust edition when the resolver lacks the edition of its own captured crate.
+        - The orchestrator independently compiled four conversion fixtures, including the surviving replacement in 2021 and 2024 and the genuine E0599 misses in 2015 and 2018. The opening CLI limited all four alike. A compiled path fixture also exposed missing 2015 import and leading-root proof and loss of the leading root in `pass!(true && ::api::pick() > 0)`.
+        - Separate `cargo metadata --no-deps --offline` probes verified that explicit targets can override a package's edition and that an explicit binary in a 2015 package suppresses same-kind auto-discovery by default. The equivalent 2021 fixture keeps the automatic binary with a different name. Both are crate-graph decisions that depend on the captured edition. [Cargo target reference](https://doc.rust-lang.org/cargo/reference/cargo-targets.html#the-edition-field)
+        - The sweep followed the strict Cargo manifest reader and per-side capture into each crate mount and the module graph. Edition decisions reach implicit standard and core names, standard-trait visibility, dot and qualified fallback, written paths and block import endpoints, re-exports and globs, legacy visibility restrictions, historical settlement, depth, and both refs directions. The file-local index records import bindings without resolving their endpoints, so crate configuration belongs in the package graph. Recognizing a leading root following a macro operator does change stored written evidence.
+        - Compiler probes confirmed the edition split for module and block imports. Rust 2015 accepts root-relative bare imports, a root glob and a braced root alias. Rust 2018 accepts lexical block-import aliases and interprets leading double colons through external crates. Cargo metadata also confirmed target-level edition overrides and legacy same-kind auto-discovery defaults when authored target tables exist. These additional graph decisions need regressions before repair.
+        - In the orchestrator's Rust 2018 live control, the compiler chose the inherent method for both receiver forms. The opening CLI proved only the qualified call and omitted the dot relay. Cargo metadata also confirmed that one source can be the root of a library and a binary with distinct editions, requiring edition-sensitive graph mount identity.
+        - The orchestrator confirmed an inherited 2021 to 2018 change with offline Cargo metadata while keeping the member's caller bytes intact. The opening report again limited the three removed-method sites and omitted the relay, so both captured workspace values need verification.
+        - The orchestrator replayed eight independent fixtures on the rebuilt CLI. Rust 2015 and 2018 had three real dangling conversion sites and their relay, while Rust 2021 and 2024 had three surviving limited sites. The 2015 root, anchored macro and operator macro sites resolved with exact authored spellings, the 2018 relative route chose the separate local API, the live 2018 dot relay returned, and the inherited workspace change gave the three expected misses and relay.
+        - The orchestrator's inverse workspace probe had a valid live Rust 2018 provider and no provider in the pinned tree. The report produced three name-only `unsupported_config` sites, no relay, and `member/Cargo.toml` at `/package/edition`, line 4, column 1. A separate compiled Future fixture retained the 2024 blanket IntoFuture route and reported true 2021 misses.
+        - Nine opening public-result regressions failed. The focused rerun also reproduced separate edition bypasses for borrowed and wrapped conversion receivers and for an absolute authored prelude under `no_implicit_prelude`. The edition now flows to both paths, every import endpoint and the lookup of implicit standard bindings. A definite inherent method wins qualified lookup, and a visible Future impl can supply the standard blanket IntoFuture replacement.
+        - The current and pinned captures resolve an explicit or nearest Cargo workspace within their own checkout. The manifest loader distinguishes an omitted edition, a strict edition string, and workspace inheritance. Located limits cover unavailable inherited values, and the existing strict document loader continues rejecting duplicate keys, invalid syntax, and trailing text. A sibling workspace provider and an independent nested checkout are exercised with native paths.
+        - Each enumerated root carries its effective edition. Exact result tests cover a library override, explicit binary overrides, Rust 2015 default auto-discovery among distinct target names, and the same source mounted as library and binary with different editions. The explicit Rust 2015 extern-crate alias recovers the package library identity. Review 11 records the remaining root-selection gaps.
+        - The shared macro reader preserves a leading root after an unambiguous operator, including `true && ::api::pick()`. The complete occurrence index and legacy projection use that path. Extractor revision 69 supersedes revision 68, with a stale-cache and two export golden checks.
+        - Independent compiler fixtures matched 18 expected outcomes across implicit and authored preludes and the 2015 and 2018 path rules. Cargo metadata checked default, overridden, and independently mounted target editions and the explicit workspace route. The compiler and Cargo rules are documented in the [Rust Reference on paths](https://doc.rust-lang.org/reference/paths.html#path-qualifiers), the [Rust standard prelude](https://doc.rust-lang.org/std/prelude/#prelude-contents), and the [Cargo workspace reference](https://doc.rust-lang.org/cargo/reference/workspaces.html).
+        - The final focused Level 1 run passed 328 checks across both Tree Hugger packages. It included the loader shape matrix, old and new Rust reference controls, exact CLI directions and cache modes, the revision-68 rejection, and both JSON goldens. The workspace path checks merit final Windows coverage.
+
+- work completed for 'R10-F3 Rust edition rules' at 15:40:25
+
+- the first combined Linux Level 1 run passed all 7,014 tests, with zero skipped and a longest test of 2.463 seconds.
+- the first lint pass reported two integration defects in the Cargo edition changes. The Cargo variant now boxes its manifest to keep package boundaries compact, and the target table uses borrowed slices while preserving the effective empty-target rule. Both packages passed the subsequent `just lint` run.
+- the first Windows library archive ran 4,060 functional tests with zero assertion failures. Five tests exceeded the five-second budget in the package run. A focused rerun selected exactly those tests with one worker on the 12-logical-processor rig.
+        - Named route around damaged sources took 7.228 seconds in the package run and 2.502 seconds alone.
+        - Invalid Go workspace resolution took 5.007 seconds in the package run and 1.668 seconds alone.
+        - The new Rust edition matrix took 6.093 seconds in the package run and 2.257 seconds alone. It was split into six independently scheduled edition pairs and a registration guard. Each pair still asserts disabled, cold, and warm behavior, exact sites and relays, and cache reuse.
+        - The existing C++ deferred-kind cache case took 5.028 seconds in the package run and 2.231 seconds alone.
+        - The existing stored-import witness matrix took 5.612 seconds in the package run and 2.795 seconds alone.
+- the seven split edition checks passed locally, with a longest time of 0.116 seconds in the focused run. The succeeding full Linux run passed all 7,020 tests, with zero skipped and zero at or above 5.0 seconds. Both packages passed lint after the test split.
+
+### Completion Report
+
+- **complete** in 1 hour, 10 minutes, 58 seconds. Implementation complete, ready for review.
+- Parent findings total **3 = 3 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed**. The 34 instance rows contain 31 repairs and 3 clean controls. Every row has verification evidence. Remaining finding IDs are none.
+- Verified repairs
+        - R10-F1 completes supported generic defaults in declaration scope and checks applicability through local, qualified, constructor, trait, and dereference lookup. Bare expressions remain limited when inference affects target selection.
+        - R10-F2 shares namespace-aware macro binding limits between file-local occurrences and package lookup. Proven bare and anchored usages and real dangling paths retain their sites and traversal.
+        - R10-F3 uses each captured Cargo and target edition for preludes, import and path roots, and method alternatives. Workspace inheritance stays within the captured checkout. A missing provider produces a located limit. Crate mounts that disagree on a binding remain ambiguous.
+- Verification
+        - `just test` in `tree-hugger/` passed 7,020 Linux Level 1 tests with zero skipped and zero at or above 5.0 seconds. The longest took 1.843 seconds. This includes the final six edition cases and their registration guard.
+        - `just lint` and `just build` in `tree-hugger/` passed for both packages. The only later source edit split tests, and lint was rerun.
+        - `just check-tier-coverage tree-hugger` reported zero stranded tests. `env -u WEZTERM_UNIX_SOCKET -u KITTY_LISTEN_ON -u DISPLAY -u WAYLAND_DISPLAY -u TMUX BISCUIT_TEST_REQUIRED_BACKENDS=tmux just test-l2` passed all 37 selected entries and recorded 12 actual tmux executions, including the styled blast-radius and refs views. GUI backend entries passed their availability gates.
+        - `just cross-check tree-hugger --os windows` passed 4,066 Level 1 tests with zero skipped and zero slow tests. The longest took 4.883 seconds. All six edition cases took 0.830 to 1.128 seconds in the package run. Four existing tests that were slow in the opening run passed alone and finished under five seconds in the final run. A sample during the final run recorded 95% CPU utilization and 27 runnable threads on 12 logical processors.
+        - `just cross-check tree-hugger-cli --os windows` passed all 2,928 selected Level 1 tests with zero slow tests. The archive also held 37 Level 2 entries outside the Level 1 filter. The longest Level 1 test took 3.716 seconds.
+        - The focused compiler and CLI probes verify independently expected live and pinned results, receiver and macro proof, both refs directions, the edition and workspace matrices, and extractor revisions 66 through 69. The final checks include both JSON export goldens.
+        - `git diff --check` passed, and `md get` verified the edited frontmatter keys.
+
+### Changed Files
+
+- Library implementation and extractor provenance
+        - `tree-hugger/lib/src/analysis/occurrences.rs`
+        - `tree-hugger/lib/src/analysis/rust_macro.rs`
+        - `tree-hugger/lib/src/file/extract/rust_impl.rs`
+        - `tree-hugger/lib/src/file/mod.rs`
+        - `tree-hugger/lib/src/package/manifest.rs`
+        - `tree-hugger/lib/src/package/references/config.rs`
+        - `tree-hugger/lib/src/package/references/inventory.rs`
+        - `tree-hugger/lib/src/package/references/rust.rs`
+        - `tree-hugger/lib/src/package/references/rust/crates.rs`
+        - `tree-hugger/lib/src/package/references/rust/facts.rs`
+        - `tree-hugger/lib/src/package/references/rust/generics.rs`
+        - `tree-hugger/lib/src/package/references/rust/lookup.rs`
+        - `tree-hugger/lib/src/package/references/rust/members.rs`
+- Library and CLI regression tests and export fixtures
+        - `tree-hugger/cli/tests/changed/blast_radius.rs`
+        - `tree-hugger/cli/tests/fixtures/golden/symbols.json`
+        - `tree-hugger/cli/tests/fixtures/golden/symbols.jsonl`
+        - `tree-hugger/cli/tests/symbols/cache_upgrade.rs`
+        - `tree-hugger/cli/tests/symbols/refs.rs`
+        - `tree-hugger/lib/tests/l1/manifest_loaders.rs`
+        - `tree-hugger/lib/tests/l1/resolution_rust.rs`
+        - `tree-hugger/lib/tests/l1/resolution_rust_self_types.rs`
+        - `tree-hugger/lib/tests/l1/symbols_occurrences.rs`
+- Current behavior documentation and repo skills
+        - `.claude/skills/tree-hugger/analysis-pipeline.md`
+        - `.claude/skills/tree-hugger/cli-architecture.md`
+        - `.claude/skills/tree-hugger/query-system.md`
+        - `.claude/skills/tree-hugger/testing.md`
+        - `tree-hugger/README.md`
+        - `tree-hugger/docs/blast-radius.md`
+        - `tree-hugger/docs/references/language-support.md`
+- Iteration records
+        - `tree-hugger/features/2026-11-26-blast-radius/log.md`
+        - `tree-hugger/features/2026-11-26-blast-radius/review-10.md`
+
+### 2026-11-28 review 11 correction
+
+The target-discovery summary omitted that the modern automatic binary
+in the verification fixture had a different name from the explicit
+binary. A same-kind, same-name target is suppressed even in a modern
+edition and when auto-discovery is explicitly enabled. Offline Cargo
+metadata selected only the explicit path in the new fixtures. The
+shipped CLI still resolved calls from both paths and followed both
+relays. The earlier edition and distinct-name cases still pass.
+[Review 11](review-11.md)
+
+## Implementation of Review Findings #11
+
+> **started at:** 2026-11-28T16:14:13-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/home/build/wt/rusty-biscuit/feat-symbol-blast-radius/tree-hugger/features/2026-11-26-blast-radius/review-11.md'
+- this is iteration 11 of the review-to-implement cycle
+- Review frontmatter and body agree on one high finding. R10-F3.10 is the recurrence source. No human ruling or prerequisite blocks R11-F1.
+- starting the work on 'R11-F1 — Rust dependency reports use crate roots that Cargo does not select' at 16:14:38
+        - The resolver treats conventional filenames as selected crate roots when the manifest overrides them or cannot select a unique root.
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R11-F1 | Rust dependency reports use crate roots that Cargo does not select | fixed | Reviewed each row and ran independent Cargo and CLI probes. Crate selection, alternative binding indexes, and snapshot settlement now use the selected routes. |
+| R11-F1.1 | Binary discovery. Explicit `probe` at `tools/app.rs`, with `src/bin/probe.rs` or `src/bin/probe/main.rs`. Also declare the package-name binary at the custom path while keeping `src/main.rs`. Prove the custom caller. Leave an unmounted conventional file limited. | fixed | `cargo_target_binaries` proves only the authored flat/directory replacement. `cargo_target_package_name_claims_main_and_an_unavailable_explicit_root_still_claims_its_name` checks `src/main.rs`. Offline Cargo metadata agreed. |
+| R11-F1.2 | Example discovery. Change the binary table to `[[example]]` and keep `examples/probe.rs` or `examples/probe/main.rs`. Use the explicit example root. | fixed | `cargo_target_examples` checks both conventional layouts, exact proof from the explicit example, and no unmounted relay. |
+| R11-F1.3 | Integration-test discovery. Use `[[test]]` and keep `tests/probe.rs` or `tests/probe/main.rs`. Use the explicit test root. | fixed | `cargo_target_integration_tests` checks both conventional layouts, exact proof from the explicit test, and no unmounted relay. |
+| R11-F1.4 | Benchmark discovery. Use `[[bench]]` and keep `benches/probe.rs` or `benches/probe/main.rs`. Use the explicit benchmark root. | fixed | `cargo_target_benchmarks` checks both conventional layouts, exact proof from the explicit bench, and no unmounted relay. |
+| R11-F1.5 | Edition defaults and explicit discovery flags. Repeat the four target kinds under 2015, with `extern crate demo;`. Try the omitted `auto*` flag and explicit true. In 2021 also set explicit false. The flag enables discovery of other targets. A same-kind name collision remains suppressed. | fixed | The four kind tests exercise omitted and explicit flags. Distinct-name controls and `review10_edition_targets_use_their_own_editions_and_legacy_auto_defaults` preserve allowed automatic targets. |
+| R11-F1.6 | Distinct name, distinct kind, and same-path controls. Rename the explicit target to `other`, or give the binary and explicit example the same name. In a separate edit give a differently named target the conventional file's path and an explicit edition. Repeat the same-path case for all four kinds. Preserve these results. Suppression stays within a target kind. | clean | Four kind tests verify a differently named explicit root and one normalized same-path root with the authored edition. Mixed editions on one source remain limited, and `cargo_target_claims_stay_within_the_target_kind` proves the valid cross-kind pair. |
+| R11-F1.7 | Library root control. Move `[lib].path` to `tools/app.rs`, leave `src/lib.rs`, and call the real library via its crate name. Also run with `autolib = false` and no explicit library. Preserve these results. | clean | `cargo_target_library_uses_only_its_selected_path` proves the custom library and verifies that `autolib = false` leaves the conventional library without a proven caller. |
+| R11-F1.8 | Explicit target missing from the capture. Move the explicit binary to `tools/fixtures/app.rs`, which the scanner omits, and keep `src/bin/probe.rs`. Apply the manifest's name claim before admitting discovered paths, even if the explicit source is excluded. | fixed | The package-name claim test uses `tools/fixtures/app.rs` and verifies the conventional caller has no proof even when the explicit root cannot be analyzed. |
+| R11-F1.9 | Competing conventional roots and path inference. Keep both flat and directory entry files for `probe` in each of the four kinds. Try automatic discovery and an explicit `name` without a `path`. For the package-name binary also compare `src/main.rs` with `src/bin/demo.rs`. Withhold proof when Cargo cannot select the root. A located configuration or ambiguous route limit is sufficient. | fixed | Four kind tests and the package-name test verify competing flat/directory roots and pathless declarations. A unique authored route still proves its calls. |
+| R11-F1.10 | Conventional file reused as a module. Mount `src/bin/probe.rs` with `#[path]` from the custom binary. Put `crate::pick()` in that module and declare `pick` in the custom root. Keep the file in the inventory and resolve it through its one authored module route. | fixed | `cargo_target_suppressed_root_can_be_an_authored_module` proves `crate::pick` through the one authored module route and asserts the exact site. |
+| R11-F1.11 | Build-script root and module placement. Start with a conventional `build.rs` loading a local helper. Try omitted, true, false, and `build = "tools/build.rs"`, keeping the old files and giving the custom script its own helper. Edit or remove the helper functions. Honor the disabled or explicit script before mounting a root. Preserve current and pinned helper proof through the selected script. | fixed | `cargo_build_selection_controls_live_and_pinned_module_placement` and independent CLI probes assert selected helper proof and dangling results for omitted, true, false, custom, and switched scripts. |
+| R11-F1.12 | Manifest validator and selected build root. Use the same build-script fixture with `build = 1`, `build = {}`, `build = ""`, or `build = []`. Reject invalid stable configuration with a location and limit unsupported arrays. None can supply a default root. | fixed | The build loader matrix tests booleans, paths, empty/wrong-typed values, mixed and wholly invalid arrays, and unsupported valid arrays. The CLI checks a located rejection and unsupported array, and the pinned test verifies no dangling proof. |
+| R11-F1.13 | Live package proof, both refs directions and traversal. Edit the original `pick` and compare incoming refs, `--callers`, and both owners' `--callees`. Run depth two with caching disabled, cold, and warm. Only the selected binary proves a package call and advances traversal. The unmounted caller can retain a limitation. | fixed | `cargo_target_override_controls_refs_directions_and_keeps_lexical_occurrences` asserts exact incoming/caller sites and outgoing IDs. `cargo_target_override_proves_only_selected_caller_and_relay_in_every_cache_mode` checks disabled, cold, and warm runs. Independent CLI probes repeated those assertions. |
+| R11-F1.14 | Pinned inventory and removal settlement. Remove `pick` with the custom target selected in both snapshots. Repeat when the override is added or removed along with `pick`, leaving the conventional caller bytes intact. Historical proof needs the caller in the pinned graph and an eligible current module route. Retain the genuine dangling call when its target placement exists in both. Limit the conventional call on the side where Cargo omitted it. | fixed | `cargo_target_dangling_calls_require_current_and_pinned_placement` checks all four root-selection pairs. Independent depth-two CLI probes confirm each true dangling route and exclude the false relays. |
+| R11-F1.15 | File-local occurrence and declaration projection. Inspect `demo::pick()` through `hug symbols --json-full` and compare with `hug refs --callees`. Keep file-local output and declaration eligibility independent of crate-target selection. | clean | The refs and complete-index test compares the lexical occurrence, its written path, and the declaration against both callee projections. Only the selected target gains a package ID. |
+| R11-F1.16 | Explicit empty target arrays under Rust 2015 disable discovery for each of the four kinds. | fixed | `cargo_target_legacy_empty_array_disables_discovery_for_each_kind` verifies all four omitted and explicit-empty forms. Offline Cargo metadata agreed. |
+| R11-F1.17 | Hidden flat files and directories do not become automatic crate roots. | fixed | `cargo_target_hidden_flat_and_directory_entries_are_never_inferred` verifies all four kinds and both shapes have no proven target. |
+| R11-F1.18 | Duplicate declared names do not select multiple roots. Pathless inference compares all conventional paths, even when another explicit declaration claims one of them. | fixed | `cargo_target_duplicate_authored_names_are_checked_after_path_inference` distinguishes selected duplicates from uninferable entries. The per-kind tests check pathless ambiguity even when another explicit target claims a path. |
+| R11-F1.19 | Member and macro alternatives from unmounted conventional sources cannot stop a proven lookup or historical dangling result. A file reached through an authored module still contributes its alternatives. | fixed | `cargo_target_suppressed_impl_and_macro_facts_cannot_limit_other_crates` checks both a dangling method and an unrelated macro result. The mounted control restores the expected limits, and authored module tests preserve possible placements. |
+| R11-F1.20 | Captured but unusable conventional candidates still compete for root selection. They supply no crate module facts. | fixed | `cargo_target_competing_unreadable_source_still_counts_for_inference` checks the ambiguous result, the inaccessible source, and the unique same-file proof after removal of the competitor. |
+| R11-F1.21 | Rust 2015 legacy path fallback for explicit library, binary, and benchmark targets keeps Cargo-selected roots. | fixed | `cargo_target_legacy_path_fallbacks_remain_selected` and offline Cargo confirm 2015's library, binary, and bench fallbacks and their modern controls. |
+| R11-F1.22 | Configuration limits apply to both captured manifests, reach the public report with a field location, and do not invalidate a file-local occurrence. | fixed | The CLI config test checks the manifest pointer, line, column, absent package target, and preserved lexical occurrence. The pinned-config removal test verifies the base's location and limit. |
+| R11-F1.23 | A conditional or opaque authored module route can still supply an alternative from a suppressed conventional file. Preserve limited proof when the route is uncertain. | clean | Compiler-checked `cfg_attr(path)` and `include!` controls preserve a surviving `Deref` replacement. The regression checks both uncertain routes and the true dangling control. |
+| R11-F1.24 | An ignored conventional source can compete for Cargo root selection in either snapshot. Its path must limit the selection without its bytes entering symbol analysis. | fixed | `cargo_target_ignored_competitors_count_without_becoming_sources_in_either_snapshot` and independent CLI probes verify current-only, pinned-only, both-side, and single-root controls. The ignored source yields no extra rows. |
+
+- Swept the manifest loader and boundary classification, configuration capture, current and pinned inventories, Rust root merging and module placement, member and macro alternatives, outgoing targets, incoming evidence, historical settlement, depth, and stored occurrence projections.
+- Offline Cargo 1.100 metadata independently confirmed name and path overrides, the scope of same-kind claims, omitted versus empty lists, dotfiles, duplicate names, ambiguous pathless targets with explicit path claimants, and stable build forms.
+        - Cargo accepts an authored build path outside the package. The resolver's existing package boundary applies, so an escaping build path supplies no proof.
+- Reproduced the review against the baseline CLI using a compiler-checked binary fixture. Incoming refs, callers, and both outgoing reports supplied a target ID; all cache modes followed both relays. Both directions of an override change produced a false historical edge.
+- The subagent's pre-repair probes also reproduced false proofs from duplicate names, hidden entries, empty 2015 lists, and an inaccessible competing candidate. They reproduced missing legacy roots and spurious blockers from unmounted member and macro facts.
+- Independently checked legacy Cargo 2015 inference against 2021 controls. Cargo selects an authored library name at `src/<name>.rs` when the normal library root is missing, and recognizes older binary and benchmark paths. A supported 2015 fallback can resolve a conventional conflict, so the repair preserves that selection.
+- Traced both refs directions to the package resolver and checked the file-local branch. A qualified cross-file occurrence has no local target ID. Package projection adds the ID only from a unique resolver result. Existing same-file lexical evidence remains independent of Cargo target selection.
+- Cargo normalizes declared target paths for the resulting targets. This repair follows the review's rule to compare normalized claims during discovery, including paths with redundant components.
+- An ambiguous target yields a route-specific limit. For example, a pathless example with competing filenames can coexist with an independently selected example. Cargo drops that unresolved table before checking duplicate example names. A binary with the same unresolved table cannot select that name.
+- Valid build arrays produce a located package-resolution limit. The shared config limit protects regular target mounts that might share source with an unsupported build target. Malformed stable values and invalid array elements yield located manifest errors.
+- A compiler-checked conditional module fixture has a surviving `Deref` replacement when a feature selects the suppressed file through `cfg_attr(path)`. This keeps the existing limited result and catches an overly broad removal of unmounted method facts.
+- Offline Cargo metadata rejects the ignored flat-directory name collision. The CLI reproduced extra proof with the ignored path present on the current side, the pinned side, or both. The path-only capture closes that selection gap within the same source-scope contract.
+- The focused nextest filter passed all 358 selected tests. The longest took 0.270 seconds. The test matrix guard caught and then verified the registration for the added TOML null document case.
+- Rebuilt CLI probes independently verified both refs directions, four pinned binary layouts, and exact depth-two reports under disabled, cold, and warm cache modes. Fourteen build-script probe cases verified live and pinned selection, including both directions of a configuration change. Four ignored-root probes verified the path-only capture and its positive control.
+- The bounded live capture reads directory-entry metadata from five conventional directories. The pinned capture reuses the existing Git entry list. Both retain the package and regular-source boundaries. The extra paths affect target selection only, so no occurrence cache revision is needed.
+- work completed for 'R11-F1 — Rust dependency reports use crate roots that Cargo does not select' at 16:34:17
+
+### Completion Report
+
+- **Complete** in 37 minutes, 2 seconds.
+- Parent findings total 1 = 1 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed.
+- Child rows total 24, with 20 fixed and 4 clean controls. No finding or child ID remains open.
+- Declared Cargo names and normalized paths decide target discovery within each kind. Ambiguous paths use the existing route limit, which preserves proof from an independent selected target. Build settings select the script before module placement. Live and pinned choices govern references and the next depth of traversal.
+- Linux verification
+        - `just test` in `tree-hugger/` passed all 7,057 Level 1 tests with zero skipped and zero at or above five seconds. The longest took 1.820 seconds. This includes all new Cargo root, manifest, refs, and cache cases.
+        - `just lint` in `tree-hugger/` passed for the library and CLI. `just check-tier-coverage tree-hugger` found zero stranded tests.
+        - `env -u WEZTERM_UNIX_SOCKET -u KITTY_LISTEN_ON -u DISPLAY -u WAYLAND_DISPLAY -u TMUX BISCUIT_TEST_REQUIRED_BACKENDS=tmux just test-l2` passed all 37 selected entries, with 12 verified headless tmux executions. The styled refs and blast-radius views passed. GUI backends used their availability gates.
+        - A final independent CLI run repeated the caller, callee, cache, depth, pinned target, build script, ignored path, and opaque module probes against the combined work.
+- Native Windows verification
+        - `just cross-check tree-hugger --os windows` ran 4,100 library tests with all assertions passing. Five initial timings between 5.102 and 6.126 seconds required isolation. The rig showed a processor queue of 20 for 12 logical CPUs near the end of the full run.
+        - The second library run used `just cross-check tree-hugger --os windows --test-threads=1` with the five named tests below. Nextest selected exactly five and executed them serially. Each cleared five seconds. The separate expected-test listing rejected the run-only thread option, so this rerun supplies timing evidence from the measured nextest results.
+        - `just cross-check tree-hugger-cli --os windows` passed all 2,931 selected Level 1 tests with zero at or above five seconds. The longest took 4.417 seconds. The initial local wrapper had stopped after the library run because it assigned a reserved zsh variable. The corrected invocation completed the CLI gate.
+- `git diff --check` and the final frontmatter readback passed.
+
+| Windows library test | Full suite | Isolated |
+| --- | ---: | ---: |
+| `resolution_damaged_alternatives::a_named_route_around_damage_and_a_competing_export_keep_their_results` | 6.126 s | 3.416 s |
+| `resolution_rust::cargo_target_benchmarks` | 5.619 s | 3.167 s |
+| `resolution_rust::cargo_target_integration_tests` | 5.417 s | 3.011 s |
+| `resolution_rust::cargo_target_examples` | 5.355 s | 2.996 s |
+| `resolution_rust::cargo_target_binaries` | 5.102 s | 2.965 s |
+
+### Changed Files
+
+- Manifest capture and Rust resolver
+        - `tree-hugger/lib/src/package/manifest.rs`
+        - `tree-hugger/lib/src/package/references/config.rs`
+        - `tree-hugger/lib/src/package/references/inventory.rs`
+        - `tree-hugger/lib/src/package/references/resolver.rs`
+        - `tree-hugger/lib/src/package/references/rust.rs`
+        - `tree-hugger/lib/src/package/references/rust/crates.rs`
+        - `tree-hugger/lib/src/package/references/search.rs`
+- Library and CLI tests
+        - `tree-hugger/lib/tests/l1/manifest_loaders.rs`
+        - `tree-hugger/lib/tests/l1/resolution_rust.rs`
+        - `tree-hugger/lib/tests/l1/tsconfig_loader.rs`
+        - `tree-hugger/cli/tests/changed/blast_radius.rs`
+        - `tree-hugger/cli/tests/symbols/refs.rs`
+- Current documentation and repo skill
+        - `tree-hugger/README.md`
+        - `tree-hugger/docs/blast-radius.md`
+        - `tree-hugger/docs/references/language-support.md`
+        - `.claude/skills/tree-hugger/cli-architecture.md`
+- Iteration records
+        - `tree-hugger/features/2026-11-26-blast-radius/log.md`
+        - `tree-hugger/features/2026-11-26-blast-radius/review-11.md`
+
+## Implementation of Review Findings #12
+
+> **started at:** 2026-11-28T17:02:05-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/home/build/wt/rusty-biscuit/feat-symbol-blast-radius/tree-hugger/features/2026-11-26-blast-radius/review-12.md'
+- this is iteration 12 of the review-to-implement cycle
+- The review lists two high findings, with no outstanding author ruling or prerequisite.
+- The prior cycle's 24 required checks passed the independent review. This cycle covers the additional authored placements and command help.
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R12-F1 | Rust package lookup must retain authored module placements until binding agreement is evaluated | fixed | The graph retains logical positions, compares their bindings, and indexes each concrete impl owner. Cut placements retain member uncertainty. All 18 repair rows and three clean controls passed focused public checks. |
+| R12-F1.1 | Live relative path under either root declaration order yields one limited site per competing declaration and no relay | fixed | `shared_module_relative_calls_are_limited_for_only_the_competing_targets` asserts each competing seed gets one exact site at depth one in both orders, with no relay and no site for the mounted unrelated seed. |
+| R12-F1.2 | Named imports, globs, and re-exports compare both placements and keep existing alias suggestion rules | fixed | `shared_module_named_imports_and_globs_are_limited` and `shared_module_reexport_alias_continues_to_require_proof` preserve named suggestions and the proof requirement for re-export aliases. The single-mount alias reaches its relay. |
+| R12-F1.3 | Macro arguments retain their written paths and usage roles without arbitrary package proof | fixed | `shared_module_macro_argument_keeps_its_written_usage` expects a limited `Usage super::pick` and no relay in either order. |
+| R12-F1.4 | Typed field and method uses and positive impl clauses keep their roles without arbitrary package proof. A same-file concrete receiver still binds | fixed | `shared_module_typed_uses_and_impl_roles_are_limited_without_losing_local_proof` asserts exact field read, method call and positive impl evidence. The local field read remains established. |
+| R12-F1.5 | Incoming refs, callers, and callees withhold package proof. The complete index keeps the written occurrence | fixed | `refs::shared_module_refs_keep_the_written_call_without_a_package_target` checks incoming and caller rows, outgoing target IDs, and complete-index occurrence identity and span in both orders. |
+| R12-F1.6 | Historical placement disagreement and a surviving current binding preclude dangling proof and traversal | fixed | `shared_module_pinned_ambiguity_never_proves_a_dangling_call` pins both authored placements, gates the left parent, and asserts one limited current site and no relay in either order. |
+| R12-F1.7 | Disabled, cold, and warm cache runs make the same independently checked package decision under both source orders | fixed | `blast_radius::shared_module_blast_radius_is_limited_with_disabled_cold_and_warm_caches` asserts the exact site, span, limit, distance, and false dangling marker before comparing full JSON in each cache state and module order. |
+| R12-F1.8 | Single mounts and agreeing crate-anchored paths resolve. Disagreeing cross-crate mounts remain limited | clean | `shared_module_anchored_paths_and_one_mount_resolve` checks both positive controls and their relays. `shared_module_cross_crate_relative_calls_stay_limited` checks the library/build-script contrast. |
+| R12-F1.9 | Both explicitly written module routes reach the same authored declaration under either source order | fixed | `shared_module_both_explicit_paths_resolve_to_the_authored_declaration` keeps the two exact paths attached to the single changed declaration. |
+| R12-F1.10 | Index shared inherent impl members for each parent type and retain both exact caller sites | fixed | `shared_module_impl_members_are_indexed_for_both_parent_types` proves dot and qualified calls for both owners from compiler-shaped pinned and live fixtures. |
+| R12-F1.11 | A surviving dereference alternative prevents a dangling method result under either source order | fixed | `shared_module_surviving_deref_rules_out_dangling_members` keeps the matching typed field and method limited in both orders, with no dangling marker or relay. |
+| R12-F1.12 | Distinguish an external module cycle from a repeated placement and keep traversal bounded | fixed | `shared_module_external_cycles_limit_the_repeated_branch` checks both directions of a recursive route and a resolved sibling call. Depth-first ancestry tracking distinguishes recursion from a second mount. |
+| R12-F1.13 | Nested module paths and type and enum variant identities remain distinct within one lookup | fixed | `shared_module_nested_routes_and_distinct_type_identities_are_preserved` and `shared_module_enum_variant_globs_do_not_collapse_distinct_mounts` verify scoped descendant paths, conflicting glob identities, and both explicit variant paths. |
+| R12-F1.14 | Agreeing mounts validate each route before choosing stable display evidence | fixed | `shared_module_agreement_checks_every_forwarding_route` selects the same route in both orders, proves through unrelated recovery, and limits the result through a damaged alternate forwarder. |
+| R12-F1.15 | Mixed known binding and absence excludes unrelated live seeds and preserves relevant historical evidence | fixed | `shared_module_mixed_definite_bindings_exclude_unrelated_targets` checks both distinctions in both orders. |
+| R12-F1.16 | Bound repeated placements and withhold proof from a partial expansion | fixed | `shared_module_expansion_budget_cannot_select_a_partial_graph` exceeds the per-crate placement allowance and asserts one limited authored call. Expanding every path would grow exponentially, while truncating silently would make evidence depend on order. |
+| R12-F1.17 | Outside replacement looks up pinned competing targets and excludes unrelated removals | fixed | `shared_module_historical_outside_binding_excludes_unrelated_removals` reports the two possible removed targets with `outside_scope` and excludes the unrelated removal in both orders. |
+| R12-F1.18 | Cargo target choices and historical source availability remain independent of authored module expansion | clean | Authored paths are expanded after `roots` selects targets from the captured inventory. The `resolution_rust` sweep exercises the explicit target, unavailable competitor, build-script and historical controls. |
+| R12-F1.19 | A cut authored placement can supply a default through an empty trait impl, so exhausting the modeled member candidates cannot prove a removed method dangling | fixed | `shared_module_cycle_keeps_unmodeled_trait_defaults_in_play` verifies exact dot and qualified sites, a binary caller of the affected library type, and no dangling marker or relay. Removing the cycle restores the expected dangling sites and relay. An independent CLI replay reports only the limited site at distance one. |
+| R12-F1.20 | Competing conventional module files can supply trait defaults through unmodeled impls | fixed | `shared_module_cut_paths_keep_unmodeled_trait_defaults_in_play` verifies exact limited dot and qualified sites. Removing the branch that contains the impl restores the two dangling sites. |
+| R12-F1.21 | A named `Deref` impl in a recursive module placement carries field uncertainty | clean | `shared_module_cycle_keeps_authored_deref_as_a_field_alternative` verifies a limited field read and excludes the unrelated same-named field initializer. Removing the cycle makes the read dangling. Cut placements already index authored `deref` names as unplaced members, and field lookup consults them before proving absence. |
+| R12-F2 | CLI command help describes outdated reference scope and evidence | fixed | The generated help describes package proof for refs, both call directions, all blast-radius tiers, and the historical dangling condition. Four focused CLI help tests and four existing controls passed. |
+| R12-F2.1 | Root listing and short refs help identify one declaration and package-level proof | fixed | `reference_command_help_introduces_package_proof` checks the root command listing and `hug refs -h` for one declaration, file-local references, and proven package references. |
+| R12-F2.2 | Long refs help and help subcommand describe incoming refs, callers, and outgoing package targets | fixed | `reference_command_help_explains_both_directions` checks `hug refs --help` and `hug help refs`. The existing cross-file caller and callee-target fixtures confirm the help matches actual reports. |
+| R12-F2.3 | Long blast-radius help names all three evidence tiers and the dangling marker | fixed | `reference_command_help_explains_blast_radius_evidence` checks all three tiers and both parts of the dangling condition. `resolved_dangling_and_deeper_dependents_are_listed_and_in_json` confirms the evidence and marker in the reports. |
+| R12-F2.4 | Accurate neighboring command summaries, changed selection, and canonical docs agree with the revised help | clean | `reference_command_help_scopes_blast_radius_to_the_package` checks the short summary. `declaration_help_explains_changed_selection` checks both selector descriptions for all four declaration commands. The current CLI guide's examples agree with the incoming, outgoing, and dangling report controls. |
+| R12-F2.5 | The direction options distinguish incoming callers from outgoing calls, including uncertain and external calls | clean | `reference_command_help_explains_both_directions` checks both direction flags and that the outgoing description includes uncertain and external calls. `callees_carry_the_package_declaration_they_resolve_to` checks both resolved and external calls. |
+
+### Progress
+
+- R12-F1 defect class. Resolution loses distinct authored placements of the same source before it compares the binding and replacement evidence available in each context.
+- R12-F2 defect class. Command help describes an earlier resolver scope and omits evidence the shipped commands emit.
+- starting the work on 'R12-F1 Rust shared module placements' at 17:02:40
+        - Reproduced 11 failures against the original resolver in the expanded 13-test focused run. The single-mount and anchored controls and the cross-crate ambiguity control passed.
+        - Traced placement identity through module paths, named and wildcard imports, macro arguments, field and method dispatch, positive impl clauses, member indexes, historical settlement, and the exact declaration IDs written into reports.
+        - Found two further identity consumers. A module or enum variant used to qualify a later path segment needs its logical module identity. A site with two exhaustive target bindings must preserve both candidates through search so an unrelated same-named declaration does not receive a suggestion.
+        - Kept the package result separate from file-local records and the occurrence cache. Agreeing placements select a deterministic route after validating every route and ancestor source. Known competing targets narrow suggestions without enabling traversal or dangling proof.
+        - Chose a per-crate allowance of 4,096 additional placements beyond the inventory's authored module count. If traversal exhausts that allowance, package lookup reports the existing ambiguity limit because the unvisited placements can supply additional contexts and impls.
+        - The repair uses the existing path normalization and reads the same files on every OS. Placement ancestry compares captured input IDs.
+        - `just test shared_module` passed all 20 focused Level 1 tests. `just test resolution_rust` passed all 240 Rust resolver Level 1 tests. Neither run recorded a slow test. `git diff --check` passed.
+- work completed for 'R12-F1 Rust shared module placements' at 17:16:18
+- starting the work on 'R12-F2 CLI help scope and evidence' at 17:16:35
+        - Reproduced the stale claims through the built CLI's root listing and both short and long refs help paths. Both long refs commands denied cross-file callers. Long blast-radius help omitted `resolved` and `dangling`.
+        - Traced the descriptions to the two Clap command variants. Verified the direction flags, the short blast-radius summary, and both changed-selection descriptions against the report implementation and the canonical examples. The existing declaration help test covers all four commands and can pin the file-selection description alongside the declaration-selection description.
+        - Updated the two command descriptions. The dangling explanation requires a proven base binding and a proven absence of a current binding. The canonical CLI guide already illustrates package evidence and distinguishes declaration selection from file selection.
+        - `just test reference_command_help` passed all four new Level 1 checks. Single-test runs passed for `declaration_help_explains_changed_selection`, `a_cross_file_call_is_listed_only_when_its_import_proves_it`, `callees_carry_the_package_declaration_they_resolve_to`, and `resolved_dangling_and_deeper_dependents_are_listed_and_in_json`. No run recorded a slow test.
+        - Ran the built CLI directly across seven review help invocations. Each emitted the expected scope or evidence and the obsolete file-only phrases were absent. `git diff --check` passed. The repair adds no platform-dependent behavior.
+- work completed for 'R12-F2 CLI help scope and evidence' at 17:20:17
+- starting the work on 'R12-F1.19 unmodeled member alternatives after a cycle cut' at 17:20:30
+        - Defect class. Member fallback can exhaust every modeled receiver and still miss a trait default supplied by an impl whose placement was cut. Dot and qualified lookup share that absence decision. Field lookup has its own dereference fallback, so it needs a separate control.
+        - Reproduced false dangling proofs before the repairs. The cycle regression also produced a false depth-two relay. The competing-file regression produced two false dangling sites.
+        - The graph records affected crates when a recursive placement or competing module file hides an authored trait impl. Dot and qualified lookup consult the caller and receiver crates when selection depends on trait fallback. Direct bindings keep their precedence. Explicit dereference alternatives use the existing named-member fallback.
+        - `just test shared_module` passed 23 Level 1 checks. The isolated field control passed, `just test resolution_rust` passed 243 checks, and none of these runs recorded slow tests. The independent CLI replay and `git diff --check` passed.
+- work completed for 'R12-F1.19 unmodeled member alternatives after a cycle cut' at 17:26:16
+- Reconciled both parent findings against their child rows and the combined source changes.
+        - Independently compiled both module orders in a three-parent Rust package. Disabled, cold, and warm CLI reports retained exactly the two competing targets. The unrelated declaration and relay were absent.
+        - Compared `refs` with the merge base, where its help matched its file-local implementation. The widened scope and all blast-radius evidence tiers are specified behavior. Replayed all seven help invocations against the repaired binary.
+
+### Completion Report
+
+- **Complete** in 27 minutes and 13 seconds. Implementation complete, ready for review.
+- Parent findings total 2 = 2 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed. The instance ledger has 26 rows, with 21 fixed and five clean. No finding or instance IDs remain open.
+- R12-F1 preserves the repeated module routes in the ledger's fixtures, checks agreement between their modeled placements, and indexes their distinct impl owners. The budget and cycle checks preserve the limits in the recorded cases. Independent CLI comparisons verified both declaration orders, all cache states, the exclusion of an unrelated declaration, and the trait-default limitation.
+- R12-F2 updates root and subcommand help for package references, caller and callee directions, all three blast-radius tiers, and the condition for dangling proof. The canonical CLI guide and adjacent selectors match the generated help.
+- Verification on Linux
+        - `just test shared_module` passed 23 tests and `just test resolution_rust` passed 243 tests for R12-F1. `just test reference_command_help` passed four tests for R12-F2. The focused runs recorded no slow tests.
+        - `just test` in `tree-hugger/` passed 7,084 Level 1 tests with zero failures, skips, or tests at or above five seconds. The longest test took 1.880 seconds. The run covers both findings.
+        - `just lint` and `just build` in `tree-hugger/` passed for the library and CLI. `just check-tier-coverage tree-hugger` reported zero stranded tests. `git diff --check` passed.
+        - `BISCUIT_TEST_REQUIRED_BACKENDS=tmux just test-l2` passed all 37 selected entries with zero slow tests. The run verified 12 actual tmux executions in background panes, including blast radius and refs. Kitty and WezTerm each recorded 12 availability skips.
+        - The changed behavior uses captured source IDs and existing path normalization and filesystem handling. No additional OS run was needed for this cycle.
+- Files changed in this iteration
+        - Rust resolution
+                - `tree-hugger/lib/src/package/references/resolver.rs`
+                - `tree-hugger/lib/src/package/references/rust.rs`
+                - `tree-hugger/lib/src/package/references/rust/crates.rs`
+                - `tree-hugger/lib/src/package/references/rust/lookup.rs`
+                - `tree-hugger/lib/src/package/references/rust/members.rs`
+                - `tree-hugger/lib/src/package/references/search.rs`
+        - CLI help and regression tests
+                - `tree-hugger/cli/src/main.rs`
+                - `tree-hugger/cli/tests/changed/blast_radius.rs`
+                - `tree-hugger/cli/tests/changed/parser.rs`
+                - `tree-hugger/cli/tests/symbols/refs.rs`
+                - `tree-hugger/lib/tests/l1/resolution_rust.rs`
+        - Documentation and iteration records
+                - `.claude/skills/tree-hugger/cli-architecture.md`
+                - `tree-hugger/README.md`
+                - `tree-hugger/docs/blast-radius.md`
+                - `tree-hugger/docs/references/language-support.md`
+                - `tree-hugger/features/2026-11-26-blast-radius/log.md`
+                - `tree-hugger/features/2026-11-26-blast-radius/review-12.md`
+
+### 2026-11-28 review 13 correction
+
+The completion report previously said the graph preserved every authored Rust
+module placement. The recorded repeated-mount cases pass. An inline module
+with `#[path = "wiring"]` still places its child under the conventional
+directory in Tree Hugger's package model. Offline Cargo checking selected the child
+under `wiring`, and the built `hug blast-radius` and `hug refs` reported the
+unchosen conventional child. Review 13 records the newly tested placement
+case. [Review 13](review-13.md)
+
+## Implementation of Review Findings #13
+
+> **started at:** 2026-11-28T17:39:45-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/home/build/wt/rusty-biscuit/feat-symbol-blast-radius/tree-hugger/features/2026-11-26-blast-radius/review-13.md'
+- this is iteration 13 of the review-to-implement cycle
+- the review lists two high parent findings and 17 required instances; neither has a human ruling or a blocker
+- the review's single implemented key was verified false before repairs
+- the input robustness matrix does not apply to these Rust source grammar and lookup changes; the package configuration loaders are outside the repair
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R13-F1 | Resolve authored Rust inline module directories in current and pinned packages | fixed | 14 focused tests and 98 Rust resolver tests passed. Current and pinned graphs use the authored directory and retain conditional alternatives for limitations. |
+| R13-F1.1 | Select the authored child from a crate root, regular module file, and nested inline parent with inner/mod.rs | fixed | `inline_path_selects_the_authored_directory_at_each_nesting_level` proves four layouts including nested `inner/mod.rs`, with zero stale-child dependents. |
+| R13-F1.2 | Honor child literal path relative to the redirected parent and keep the authored super lookup | fixed | `inline_path_anchors_a_child_literal_and_preserves_its_super_position` proves both the selected child and its exact `super::sentinel` site. The matching stale site supplies no proof. |
+| R13-F1.3 | Limit conditional or unsupported inline child routes inside and outside the module, retain definite inline declarations, and resolve raw path literals | fixed | `inline_path_limits_conditional_children_and_keeps_the_inline_namespace` limits inside, outside and descendant child calls while preserving `scope::own`. The syntax test proves raw literals. |
+| R13-F1.4 | Preserve conventional inline and external literal proof and both external conditional candidates | clean | `inline_path_and_external_controls_distinguish_fixed_and_conditional_routes` proves both definite controls and limits both external conditional candidates. |
+| R13-F1.5 | Direct paths, named aliases, globs, re-exports, and macro paths reach only the selected child with written evidence intact | fixed | `inline_path_proof_reaches_imports_macros_declared_receivers_and_trait_clauses` checks exact direct, named, glob, re-export, and macro sites and the valid relay. |
+| R13-F1.6 | Declared receiver fields and trait clauses reach only the selected child and follow valid depth | fixed | The same test asserts the selected field read, exact implements site, downstream uses, and zero stale field and trait rows. |
+| R13-F1.7 | Incoming refs and callers, and outgoing callees all use the selected child and exact sites | fixed | `inline_path_refs_bind_only_to_the_selected_source_in_both_directions` asserts both incoming projections, exact sites, zero stale proof, and the outgoing ID against the chosen declaration. |
+| R13-F1.8 | Pinned identity excludes stale removals and surviving replacements, and depth follows proven edges | fixed | `inline_path_pinned_lookup_excludes_stale_removals_and_surviving_replacements` proves both exclusions, then verifies two true dangling sites and their relay when the selected declaration is removed. |
+| R13-F1.9 | Disabled, cold, and warm cache select the authored child while the complete index stays file-local | fixed | The cache regression asserts uncached paths, tiers, spans, distances, and dangling flags before proving a stored analysis hit and cold/warm parity. The complete index retains the site and written qualifier with no target ID. |
+| R13-F1.10 | Inner inline literal and conditional paths select or limit nested children, including a path in both outer and inner attributes | fixed | The attribute syntax and conditional-path tests check inner literal and conditional attributes, with outer and inner precedence verified against Rust. |
+| R13-F1.11 | External source inner path affects directory ownership without replacing the mounted file | fixed | `inline_path_honors_external_source_directory_ownership` checks inner literal and conditional attributes on an external source. Rust compiler probes selected the corresponding paths. |
+| R13-F1.12 | Path attributes are read as syntax, preserving valid raw and escaped strings and avoiding substring matches inside unrelated cfg_attr metadata | fixed | The syntax regression covers comments, raw literals with multiple hashes, escaped strings, raw attribute names, and an unrelated feature named `path`. |
+| R13-F1.13 | An unresolved redirected branch cannot prove a missing member when it may supply a trait default | fixed | Both `inline_path_cut_branch_` tests reproduced dangling proof and then verified a limited dot and qualified site without traversal, including the already-mounted trait impl. |
+| R13-F1.14 | A conditional redirect into an already-mounted file or its descendants limits relative source-site proof and preserves independent definite callers | fixed | `inline_path_conditional_alternate_mount_limits_a_previously_definite_source_site` reproduced the false call and relay. Both potential parents now get limited sites, and the independent outside call remains proven. |
+| R13-F1.15 | Nested conditional directories stay within the graph's authored path expansion budget | fixed | `inline_path_alternative_directory_expansion_is_bounded` checks cumulative directory expansion and expects `ambiguous_module_route`. |
+| R13-F1.16 | A possible standard Deref can supply replacement evidence without obscuring a proven pinned inherent call when the route cannot survive | clean | `cargo_target_unmodeled_authored_routes_preserve_replacement_uncertainty` keeps the possible standard `Deref` alternative while a definite pinned inherent call still proves true dangling after the alternate route disappears. |
+| R13-F2 | Preserve inherited module availability through Rust member selection | pending | |
+| R13-F2.1 | Carry external, inline-ancestor, and cfg_attr gates to inherent candidates before precedence | pending | |
+| R13-F2.2 | Limit dot, qualified, self, Self, and library-to-binary calls where the winner can change | pending | |
+| R13-F2.3 | Limit constructor selection and its inferred field read while preserving the authored Self initializer | pending | |
+| R13-F2.4 | Apply the conditional decision to incoming refs/callers and outgoing target IDs | pending | |
+| R13-F2.5 | Preserve surviving fallback and prevent dangling and depth after an ambiguous pinned binding and current miss | pending | |
+| R13-F2.6 | Preserve directly gated impl and ungated module controls | pending | |
+| R13-F2.7 | Preserve authored trait-member receiver precedence, package and standard defaults, and Deref fallback | pending | |
+| R13-F2.8 | Retain one authored identity across complementary mounts and preserve any definite alternative | pending | |
+| R13-F2.9 | Inline and external module inner cfg gates affect implemented member availability | pending | |
+| R13-F2.10 | Configured enclosing functions, constants, and block expressions gate their globally visible impls | pending | |
+| R13-F2.11 | An inner cfg on a function body gates its globally visible impl | pending | |
+| R13-F2.12 | Same-file callers use the package availability check, and outgoing rows retain authored call sites without a target ID | pending | |
+
+- starting the work on 'R13-F1 Rust inline module paths' at 17:40:23
+        - Defect class. Conventional module directories override authored child routing, which makes all consumers of the published placement prove an unrelated file.
+        - The sibling sweep traced both outer and inner Rust attributes, crate roots and external mounts, inline descendants, named and glob imports, forwarding, macro paths, receivers and trait clauses, both refs directions, historical settlement, depth, and complete indexes. Package resolution builds its module graph from the captured current or pinned inventory; the complete index keeps only file-local evidence.
+        - Rust compiler probes selected the directory containing the source for a top-level inline path in an ordinary external file, the containing inline directory for nested paths, and the first literal when outer and inner inline paths both appear. An inner path in an external file leaves that file mounted and makes its own parent directory the base for conventional children.
+        - A redirected branch can load a source already mounted elsewhere. Checked both inherited trait defaults and each caller's authored position, including a nested file under a possible second placement.
+        - Pre-fix public regressions omitted the selected source in raw and external source attribute cases, and reported dangling callers with depth-two traversal when a possible redirect could supply a trait default. The alternate-mount regression also reproduced a false resolved relative call and relay underneath a file the compiler can mount twice.
+        - Literal redirects now select the child filesystem directory independently of the logical module position. Valid conditional literals enumerate captured candidate sources and descendants within the existing expansion allowance. Definite edges publish logical targets, and unknown redirects retain the existing limitation. Captured possible mounts supply only uncertainty for member and source-site lookup.
+        - The existing standard Deref control exposed excess uncertainty during development. The refined index retains a possible standard trait's identity so its method set cannot obscure an unrelated, definite inherent caller in the base. The same route still limits a current miss when it may supply a replacement.
+        - Rust compiler probes confirmed external source inner path selection and conditional literal precedence in both feature configurations. The CLI cache regression independently checks the uncached selected and stale paths, asserts a stored caller-analysis hit after the cold run, and checks equality against the cold and warm reports.
+- work completed for 'R13-F1 Rust inline module paths' at 17:57:54
+
+- starting the work on 'R13-F2 inherited Rust impl availability' at 17:58:40
+        - Defect class. Member selection drops the conditional availability of an enclosing scope before an impl competes with another viable binding.
+        - Rust compiler probes changed the winner with inner module attributes and gates on enclosing functions, constants, block expressions, and a function body's inner attributes. The baseline `hug refs --callees` gave the gated member's target ID for every shape. A separate same-file probe showed the target attached to dot, qualified, self, and Self call sites.

@@ -422,11 +422,14 @@ decisions_for_review:
     in `PackageInventory::capture_base`, closing item 2.
   - |-
     Phase 5 (Rust agent): a `#[cfg]` declaration without a same-named twin counts as the one target;
-    Direct paths outside the package, such as `std::`, `core::`, and `alloc::` paths, can return
-    `Missing`. The typed receiver reader also uses that result to unwrap some same-named external
-    types, which can incorrectly prove a member of the enclosed type. `pub(in path)` with an
+    Before the Review 8 repair, direct paths outside the package, such as `std::`, `core::`, and
+    `alloc::` paths, could return `Missing`. The named outside re-export cases now retain outside
+    evidence. Before the Review 7 repair, the typed receiver reader also used the missing result to
+    unwrap some same-named external types and could incorrectly prove a member of the enclosed
+    type. The `Range as Box` field now stays limited. `pub(in path)` with an
     unresolvable path counts as visible; field visibility is not
-    checked; `build.rs` is its own crate root; without `Cargo.toml` every Rust file is
+    checked; Tree Hugger always makes a conventional `build.rs` its own crate root,
+    even when Cargo disables it or selects a custom script; without `Cargo.toml` every Rust file is
     `module_not_in_tree`; an invalid manifest disables package-dependent Rust proof with a config limit.
     Review 5's repair still reads independently authored impl syntax under that limit. The plan named
     `TreeFile::extract_rust_import_metadata` for the keyword-glob fix; the query fix in `locals.scm`
@@ -1642,3 +1645,60 @@ initializer. `hug blast-radius --json --no-cache x area` credited an
 initializer's parameter field and call to the newly declared type even
 though the compiler resolves the initializer against the parameter.
 [Review 7](review-7.md)
+
+### 2026-11-28 review 8 correction
+
+The Phase 5 summary still described the earlier foreign-pointer unwrapping
+as current behavior. The Level 1 foreign-field and incoming refs fixtures
+show that `Range as Box` now retains its external identity, while an actual
+standard `Box` still gives field proof. At Review 8, the distinction between external and missing declarations
+was still incomplete in ordinary path and relation lookups. The compiled
+re-export replacement then produced dangling rows in
+`hug blast-radius --json --no-cache --depth 2` even though its new
+standard-library targets remained callable. [Review 8](review-8.md)
+
+### 2026-11-28 review 9 correction
+
+The Phase 5 summary still described the outside-path miss in present tense.
+The compiled bridge replacement used for Review 8 now gives
+`outside_scope` for its calls and authored trait relation, without any
+dangling or depth-two row, in disabled, cold, and warm CLI runs. At that
+review, explicit prelude globs still lost the conversion-trait alternative
+for dot calls in the compiled `value.into()` comparison. Review 9 also
+checked the documented macro-path support against the complete symbol
+index and the shipped CLI. Its opening build captured `Value::default()`
+in ordinary code, and captured only the raw spelling
+`Value::r#default()` in a macro argument. [Review 9](review-9.md)
+
+### 2026-11-28 review 10 correction
+
+The preceding entry used present tense for two observations from before
+the Review 9 repair. The public Level 1 tests now capture both macro
+spellings at their written sites and keep the surviving explicit-prelude
+conversion limited without a relay. The current complete-index and
+blast-radius assertions verify those results. An implicit Rust 2018
+prelude and a binding declared inside a macro argument are separate
+cases tracked in Review 10.
+[Macro fixture](../../lib/tests/l1/resolution_rust.rs#L579) ·
+[Authored prelude fixture](../../lib/tests/l1/resolution_rust_self_types.rs#L3676) ·
+[Review 10](review-10.md)
+
+### 2026-11-28 review 11 correction
+
+At Review 11, the resolver mounted the conventional `build.rs` whenever
+that file was present. Offline Cargo metadata confirmed that Cargo can
+disable it with `build = false` or select a different script by path. The
+CLI at that iteration still resolved the conventional script's helper in
+both cases and left the custom script's helper limited. [Review 11](review-11.md)
+
+### 2026-11-28 review 12 correction
+
+The earlier correction described unconditional `build.rs` selection in the
+present tense. That was the behavior observed in Review 11. The current
+resolver selects the conventional script when the setting is omitted or true,
+selects nothing when false, and uses the authored script for an in-scope path.
+The Level 1 build-selection test passed with exact live and pinned dependency
+assertions for all four settings and for changes between them. The shipped CLI's
+located build-configuration tests passed in the same run.
+[Build-selection test](../../lib/tests/l1/resolution_rust.rs#L1517) ·
+[CLI test](../../cli/tests/changed/blast_radius.rs#L1624)
