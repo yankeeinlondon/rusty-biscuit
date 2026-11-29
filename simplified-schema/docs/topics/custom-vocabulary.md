@@ -117,7 +117,7 @@ lowers `contract` to:
 
 | Payload key | Of | From | The library checks |
 | --- | --- | --- | --- |
-| `mapping: true` | `x-darkmatter-schema` | `mapping` | The declaration is written as a mapping, not a list or a reference. |
+| `mapping: true` | `x-darkmatter-schema` | `mapping` | The declaration is written as a mapping, not a list or a reference, and is read as a table of named declarations (its own `$extends` key is a name; its own `$constraints` and pattern keys are refused). |
 | `property: [{ "name", "declaration" }]` | `x-darkmatter-schema` | each `property(NAME, type-definition(...))` | Every inline mapping, or inline root-union arm, declares `name`, and its declaration satisfies `declaration`, itself a type-definition payload (`true` for a bare `type-definition`). Reference carriers and reference arms are skipped. |
 | `forms: ["literal", ...]` | `x-darkmatter-type-definition`, or a `declaration` | `forms(literal, ...)` | Every top-level alternative is a non-array atom with a listed type keyword; a `literal` or `enum` one denotes non-empty strings, and a named-type alternative passes. |
 | `declaredRequired: true` | `x-darkmatter-type-definition`, or a `declaration` | `declared-required` | The definition is `required`, with no alternative that admits null. |
@@ -141,6 +141,7 @@ schema views, and completion read them; a host may read them too.
 | `x-darkmatter-operands` | `operands(<verb>-short)` / `operands(<verb>-long)` | A host that knows the verb (Darkmatter's lifecycle) binds the operands through the verb's registration. |
 | `x-darkmatter-uncounted-keys` | `uncounted-keys` | Conversion reads it in place of the `allOf` conditions that enforce the key count; those conditions are standard and every validator enforces them. |
 | `x-darkmatter-type`, `x-darkmatter-options` | `alphanumeric(...)` | Conversion keeps a native number or boolean from becoming text; the type's `pattern` does the checking. |
+| `x-darkmatter-no-coerce` | `string(no-coerce)` | Conversion keeps a native number or boolean from becoming text; the `string` type does the checking. |
 | `x-darkmatter-generated` | `generated` | Marks a value the host supplies later; the property is left out of the static `required` list. |
 | `x-darkmatter-example` | `example(...)` | The resolved example objects, for documentation and editor hovers. |
 | `x-darkmatter-suggest` | `suggest(...)` | The interpreted suggestion candidates, in order. |

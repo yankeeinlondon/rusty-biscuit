@@ -102,6 +102,7 @@ pub mod category_detector;
 pub mod contract;
 pub mod enums;
 pub mod find_program;
+pub mod git_program;
 pub mod host_capability;
 pub mod install;
 pub mod inventory;
@@ -112,6 +113,7 @@ pub mod schema;
 pub mod test_runner;
 pub mod test_runner_spec;
 pub mod types;
+pub mod windows_shells;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_apps;
 

@@ -495,7 +495,7 @@ fn admits(
     fallback: Option<&Path>,
     context: &FileResolutionContext,
 ) -> bool {
-    if crate::pending::holds_pending_syntax(value) {
+    if crate::pending::holds_pending_syntax(value) || super::validate::file_checks_unverified() {
         return true;
     }
     let Ok(path) = resolve_file_reference_in_context(value, base_dir, fallback, context) else {
@@ -645,6 +645,11 @@ struct MatchKeyword {
 
 impl MatchKeyword {
     fn check(&self, value: &str) -> bool {
+        // Judging a glob locates the value's file; unverified, nothing is
+        // located (`admits` also checks, for its public caller).
+        if super::validate::file_checks_unverified() {
+            return true;
+        }
         match &self.judged_in {
             JudgedIn::Syntax => super::format::context_free_path(value)
                 .filter(|path| path.exists())
@@ -788,6 +793,11 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("fixes/x")).unwrap();
         std::fs::write(dir.path().join("fixes/x/spec.md"), "").unwrap();
         assert!(file_match_admits("fixes/x/spec.md", &[&patterns[..]], &origin));
+        // Unverified, nothing is located, so a file outside the globs is admitted.
+        let unverified = crate::validate::with_unverified_file_checks(|| {
+            file_match_admits("features/x/spec.md", &[&patterns[..]], &origin)
+        });
+        assert!(unverified);
     }
 
     fn strings(patterns: &[&str]) -> Vec<String> {
@@ -831,7 +841,7 @@ mod tests {
         }
         let mut names: Vec<String> = found
             .iter()
-            .map(|path| biscuit_file::to_portable_string(path.strip_prefix(root).unwrap()))
+            .map(|path| biscuit_file::to_forward_slash_string(path.strip_prefix(root).unwrap()))
             .collect();
         names.sort();
         names
@@ -1117,7 +1127,7 @@ mod tests {
         // A structural validator judges an existing absolute path by every group.
         let structural =
             crate::validate::build_structural_validator(&keyword_schema(keyword)).unwrap();
-        let absolute = |name: &str| biscuit_file::to_portable_string(&root.join(name));
+        let absolute = |name: &str| biscuit_file::to_forward_slash_string(&root.join(name));
         assert!(structural.is_valid(&serde_json::json!({ "spec": absolute("guide-intro.md") })));
         assert!(!structural.is_valid(&serde_json::json!({ "spec": absolute("notes.md") })));
         assert!(!structural.is_valid(&serde_json::json!({ "spec": absolute("guide.txt") })));

@@ -27,7 +27,7 @@ Every property value follows one of four shapes:
 | `{type} \| {type}`                         | `id: "string \| number"`                             |
 | `tuple([{type}, ...])`                     | `point: "tuple([number, number])"`                   |
 
-- **Whitespace** inside `(...)` and inside `{ ... }` is insignificant. Quote the whole scalar so YAML keeps it as a string when whitespace is present.
+- **Whitespace** between syntax tokens inside `(...)` and `{ ... }` is insignificant. Inside a bare `enum(...)` member or `suggest(...)` candidate, interior whitespace is part of the value. Quote the whole scalar when YAML would otherwise give its punctuation a special meaning.
 - **Multiple constraints** are separated by `;`.
 - **Optional by default** — properties are optional unless `required` appears in the constraint list. A missing key and an explicit `null` are the same value, so an optional property accepts both. `required` asks whether the key was **written**: a written `null` meets it and is then judged by the type, which rejects it unless the type admits `null` (`null`, `unknown`, or a union with such an arm). See [Null-Admitting Properties](#null-admitting-properties) and [Missing keys, `null`, and `required`](../validation.md#missing-keys-null-and-required). Add `not-empty` to refuse an empty written value (`""`, `[]`, `{}`); see [Empty Values](#empty-values-not-empty).
 - **Arrays** are written by appending `[]` to the type. Item constraints sit inside the parens that precede the brackets; constraints on the array itself sit in a second parens after the brackets.
@@ -48,7 +48,7 @@ For a practical introduction with worked examples, see
 
 | Type         | Accepts                                                                                                | Notes                                                                                                                                                                           |
 |--------------|--------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `string`     | Any YAML string scalar.                                                                                | Constraints: `min`, `max`, `not-empty`, `pattern`, `suggest`, `default`, `required`.                                                                                              |
+| `string`     | Any YAML string scalar.                                                                                | Constraints: `min`, `max`, `not-empty`, `no-coerce`, `pattern`, `suggest`, `default`, `required`.                                                                                 |
 | `date`       | ISO-8601 date `YYYY-MM-DD`.                                                                            | JSON Schema `format: date`.                                                                                                                                                     |
 | `datetime`   | An ISO 8601 datetime `YYYY-MM-DDThh:mm[:ss[.ms]]` (a space may replace `T`) with an **optional** offset (`Z` or `±HH:MM`); a value with an offset must be RFC 3339, seconds included. | JSON Schema `format: darkmatter-datetime` (the built-in `date-time` requires an offset). See [Custom Vocabulary](../custom-vocabulary.md). |
 | `time`       | A time of day `hh:mm`, `hh:mm:ss`, or `hh:mm:ss.ms` with an **optional** offset (`Z` or `±HH:MM`); with an offset, seconds are required (`14:30` is valid, `14:30Z` is not). | JSON Schema `format: darkmatter-time` (the built-in `time` requires an offset). See [Custom Vocabulary](../custom-vocabulary.md). |
@@ -136,20 +136,37 @@ The semantic parsers operate on YAML values, while DMLS and other diagnostic
 consumers additionally require exact source spans. The v1 source-aware grammar
 is deliberately capped at these authored presentations:
 
-- plain, single-quoted, and double-quoted scalars, where a plain scalar may
-  continue onto more-indented lines;
+- plain, single-quoted, and double-quoted scalars, on one line or continued
+  across several (a plain scalar onto more-indented lines);
 - literal (`|`, `|-`) and folded (`>`, `>-`) block scalars, the usual way to
   write a multi-line `function(...)` signature;
 - block and flow sequences, including a block sequence whose `-` sits at the
-  same column as its parent key;
+  same column as its parent key and a flow collection that closes on a later
+  line;
 - implicit scalar-key block and flow mappings;
 - explicit scalar-key block mapping pairs, including compact mapping items in
   block sequences; and
-- mapping-value anchors and scalar aliases used by the shipped schema corpus.
+- anchors, standard YAML tags, and aliases on mapping values and on block or
+  flow sequence items.
 
-Serializers often produce indentless lists, and editors may wrap plain values
-onto continuation lines. Each presentation has the same meaning as its
+Serializers often produce indentless lists, and editors may wrap values onto
+continuation lines. Each presentation has the same meaning as its
 conventionally indented or single-line equivalent.
+
+YAML comments can follow a value or appear inside a flow collection. For
+example, `label: string # Display label` declares a string. A hash within a
+quoted value or attached to plain scalar text is part of the value.
+
+For example, these type definitions describe a label and a result that accepts
+either a label or a number. The alias refers to the anchored string type.
+
+```yaml
+types:
+  Label: &label string
+  Result: [*label, !!str number]
+```
+
+A diagnostic in the aliased arm marks the `*label` token.
 
 **Indentless sequences.** Wherever the grammar accepts a sequence, its items
 may sit at the parent key's column. The list ends at the next line at that
@@ -204,6 +221,26 @@ The value ends at the first line that is not indented past its key (here
 `next`) or at a comment line. Folding never makes an invalid expression valid;
 `string(min(1);` continued onto `bogus(2))` still has an unknown constraint.
 
+**Quoted scalars and flow collections across lines.** A single- or
+double-quoted value may wrap onto later lines at any indentation, and a flow
+collection (`[ … ]`, `{ … }`) may close on a later line. YAML folds each line
+break inside them to one space and drops the continuation line's indentation,
+so both definitions below are `{ a: string, n: number }`:
+
+```yaml
+$schema:
+  p: '{ a: string,
+    n: number }'
+  q: "{ a: string, n: num\
+    ber }"
+```
+
+The quoting rules still apply: a blank line is a line break, `''` is one
+quote in a single-quoted value, and in a double-quoted value an escape such
+as `\u0061` decodes to its character and a `\` at the end of a line joins the
+two lines with nothing between them, as in `q` above. A flow item may wrap
+too (`[number, 'string(max(9);` continued onto `min(1))']`).
+
 **Ranges.** Source maps and `suggest(...)` candidate spans are byte ranges into
 the original file, with its line endings left as authored (LF or CRLF). A token
 on a continuation line is ranged on that line, without its indentation. A token
@@ -214,15 +251,13 @@ encoding the editor negotiated (UTF-8 or UTF-16), so a grammar error such as
 `bogus` above is underlined on its own line, not across the whole value.
 
 This is a SimplifiedSchema authoring grammar, not a promise to project every
-presentation accepted by a general YAML parser. Tags, quoted scalars
-continued across lines, complex keys, explicit
+presentation accepted by a general YAML parser. Tags, complex keys, explicit
 flow-mapping keys, directives, and other unlisted YAML presentations are
 outside the v1 source-map and DMLS contract; a schema file that uses one fails
 to load with `could not project SimplifiedSchema expression spans through YAML
 source`. Every non-comment line of a schema value must belong to a presentation
 the grammar recognizes, so an unrecognized one fails rather than being skipped.
-Frontmatter lookup is more tolerant and also follows tags and quoted
-continuations; that does not extend to schema documents. Authors should
+Frontmatter lookup also follows tags. Authors should
 prefer ordinary `key: value` mappings. Expanding this closed boundary requires
 a separately specified feature; discovering another valid-but-unlisted YAML
 spelling is not a production-readiness regression for these meta-types.
@@ -558,8 +593,17 @@ $schema:
 | `max(n)`       | Maximum length.                                                                                   | `maxLength`             |
 | `not-empty`    | Disallow empty / all-whitespace.                                                                  | `pattern: "\\S"`        |
 | `pattern(re)`  | ECMA-262 regex compiled with `jsonschema::PatternOptions::regex()` (ReDoS-safe, linear-time).     | `pattern`               |
+| `no-coerce`    | Accept only text as written: a native number or boolean is a type mismatch, never converted.      | `x-darkmatter-no-coerce: true` (annotation) |
 | `default(s)`   | Default string.                                                                                   | `default`               |
 | `required`     | Property is required.                                                                             | parent `required` entry |
+
+`no-coerce` is for a string whose meaning a converted number or boolean would
+fake, such as a file reference: with `source: string(no-coerce)`, `source: 42`
+and `source: true` are type errors, while `source: "42"` and `source: ./a.md`
+are accepted. Strict validation already refuses a non-string, so the
+constraint changes only [conversion](../conversion.md#conversion-rules). In a
+union, the other options keep their own conversions. It is valid only on
+`string`; `alphanumeric` never converts a number or boolean anyway.
 
 A value must satisfy every pattern. When an atom has more than one pattern-producing constraint (for example `not-empty` with a `pattern(...)`, or several `pattern(...)` constraints), each lowers to its own `allOf` entry instead of a single `pattern` keyword.
 
@@ -573,7 +617,7 @@ A value must satisfy every pattern. When an atom has more than one pattern-produ
 
 ```yaml
 $schema:
-    color: string(suggest(red, green, "blue gray"))
+    color: string(suggest(red, green, blue gray))
     port: number(integer; suggest(80, 443))
     ratio: number(min(0); max(1); suggest(0.25, 0.5, 1))
     tags: string(suggest(alpha, beta))[]
@@ -604,7 +648,11 @@ Each property declaration in a separate root-level schema-union arm is an indepe
 
 #### Argument Grammar
 
-Candidate arguments reuse the existing SimplifiedSchema argument delimiter, quoting, and escaping grammar — the feature introduces no new string literal syntax. The parser retains the exact source span and decoded text for every candidate.
+Commas separate candidates. A bare candidate such as `blue gray` preserves
+its interior whitespace and trims surrounding ASCII whitespace. Use single
+or double quotes to preserve whitespace at either edge or include commas,
+semicolons, or parentheses, as in `suggest(' padded ', "blue, gray")`.
+The parser retains the source span and decoded text for every candidate.
 
 #### String Interpretation
 
@@ -678,12 +726,15 @@ DMLS reads suggestions from the SimplifiedSchema representation via `suggestions
 
 ### Enumerations
 
-`enum` requires a positional comma list of members; other constraints follow after a `;`. Members with whitespace, commas, parentheses, or `;` must be single-quoted.
+`enum` takes comma-separated members, with other constraints after a `;`.
+Bare members preserve their interior whitespace and trim surrounding ASCII
+whitespace. Use single or double quotes to preserve whitespace at either
+edge or include commas, parentheses, or semicolons.
 
 ```yaml
 $schema:
     color:  enum(red,green,blue; required)
-    status: "enum(draft, published, archived; default(draft))"
+    status: "enum(draft, in review, published; default(draft))"
     spaced: "enum('a, b', 'c; d')"
 ```
 

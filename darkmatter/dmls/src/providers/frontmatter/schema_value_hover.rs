@@ -59,7 +59,7 @@ fn markdown(fact: &SchemaReferenceFact, repository_root: Option<&std::path::Path
                     SchemaError::NotASchemaDocument { path: rejected, .. } if rejected == path => {
                         text::not_a_schema_target(path, repository_root)
                     }
-                    SchemaError::UnsupportedJsonDialect { path: rejected, declared } if rejected == path => {
+                    SchemaError::UnsupportedJsonDialect { path: rejected, declared, .. } if rejected == path => {
                         text::unsupported_dialect_target(path, repository_root, declared)
                     }
                     other => text::unusable_schema_target(path, repository_root, &other.to_string()),
@@ -91,6 +91,9 @@ fn markdown(fact: &SchemaReferenceFact, repository_root: Option<&std::path::Path
         SelectionOutcome::Failed(SelectionFailure::Remote) => text::remote_schema_reference(&selection.reference),
         SelectionOutcome::Failed(SelectionFailure::Resolution(error)) => {
             text::unresolvable_schema_reference(&selection.reference, &error.to_string())
+        }
+        SelectionOutcome::Failed(SelectionFailure::Bundle(boundary)) => {
+            text::unresolvable_schema_reference(&selection.reference, &boundary.to_string())
         }
     })
 }

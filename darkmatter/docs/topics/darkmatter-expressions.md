@@ -162,6 +162,21 @@ body, or a callback such as `sort="i => i.name"`, the directive's bindings are
 locals (see [The `local` namespace](#the-local-namespace)). An undeclared,
 unreserved root that no enclosing scope binds is a document property.
 
+A frontmatter value can hold a `::map`/`::filter` region too, as a
+template a host composes as a body later (Claudine's inline `prompt:`).
+Frontmatter interpolation does not expand the region, so it has no item to
+bind: an expression in the region's body that reads the item binding is
+left as written for the body composition, with no advisory, while every
+other expression in the value is evaluated as usual:
+
+```yaml
+prompt: |
+  Hello {{ name }}.      # evaluated now
+  ::map items "i => i * 10"
+  - {{ i }}              # left as written: `i` is the collection's
+  ::end-map
+```
+
 ```mermaid
 flowchart TD
     R["root name, e.g. err in err.message"] --> N{"reserved namespace?<br/>fm ctx env current local"}
@@ -625,6 +640,7 @@ from:
 | a frontmatter property (`server`, `fm.server`) | the property's type in the effective schema |
 | a `load_data(file, as)` call with a literal `as` | the contract; a named import inside it (`Host@./types.yaml`) is unknown |
 | a `load_data` call with a computed `as` | unknown: never reported |
+| a `load_data` call with no `as` | an open object or `unknown[]` (rows of open objects for a literal CSV/TSV read): never reported |
 | a callback parameter (`h` in `map(hosts, h => …)`) or a `::map`/`::filter` item | the source's element type |
 | a function result, a literal object | the function's declared return type, the literal's shape |
 | a `local.*` binding | the binding's type |
@@ -1173,7 +1189,7 @@ recovered; everything else propagates:
 | a data source names a file that does not exist | a malformed file reference, or an `as` type that is not valid |
 | an ordinary local read fails (the file cannot be read) | an imported contract that is missing or invalid: the schema `as` imports is not the data source |
 | an allowed remote read fails in transport: an HTTP error status such as `500`, a refused connection, a body that is not valid UTF-8 | `dm.data.unsupported_format`, `dm.data.invalid_options`, `dm.data.not_a_container`, `dm.data.row_shape_conflict`, `dm.data.this_import_rejected` |
-| `dm.data.malformed`: the file cannot be parsed | parse errors, unknown functions, invalid callbacks, and calls the [call check](../inline/call-check.md) rejects |
+| `dm.data.malformed`: the file cannot be parsed, or its CSV/TSV header names cannot key rows | parse errors, unknown functions, invalid callbacks, and calls the [call check](../inline/call-check.md) rejects |
 | `dm.data.contract_mismatch`: the data does not fit `as` | policy refusals: a denied remote host (even when a cached copy exists), a redirect to a denied host, a warning made blocking by `--deny`, and schema slot refusals (approval required, denied, forbidden binding or function) |
 | | iteration and nested-composition limits, missing request context, unavailable host bindings |
 | | arithmetic failures, provider failures (such as `pr_list` with no remote), path-boundary refusals, glob failures, and a failure inside a nested composition such as `as_markdown` |
@@ -1183,6 +1199,12 @@ missing file or a remote transport failure counts. The decision is made from
 the kind of failure, never from the function's name or the message text, and a
 kind of failure that is not on the left is not recovered.
 
+A value that a call returns successfully but that does not fit the type its
+frontmatter property declares is judged later, by frontmatter validation, so
+`try` around the call never sees that failure. Give the call an `as` to make
+the shape a recoverable `dm.data.contract_mismatch`; see
+[Typing data with the destination schema](./loading-data.md#typing-data-with-the-destination-schema).
+
 A request that is invalid for the format it asks for fails the same way
 when the file is missing: an extension that names no readable format
 (`dm.data.unsupported_format`), options that cannot apply to the format
@@ -1191,6 +1213,27 @@ rows (`dm.data.row_shape_conflict`). So
 `try(load_data("optional.xyz", "string[]"), [])` is still an error. Name the
 format to make a missing file an ordinary miss; see
 [Loading Data](./loading-data.md#files-that-may-be-missing).
+
+### A read with no result yet is not a failure
+
+Some reads produce no result at all, rather than a failed one. A dry run does
+not send a request that needs network approval (`permissions.network: ask`),
+and it does not read a file that the root `initialize` creates at launch. A
+schema slot's gate can also refuse a read before the file is opened. None of
+these is a read failure, so no wrapper turns one into a value: `try` does not
+use its fallback, and `try_frontmatter` does not answer `{ ok: false }`. The
+construct that holds the expression is left unchecked and keeps its text.
+
+```md
+::block when="try_frontmatter('https://example.com/facts.md').ok"
+Use the facts.
+::end-block
+```
+
+With `network: ask`, a dry run reports this condition as not checked
+because it needs network approval, and it sends no request. With
+`network: deny` the read is refused, `ok` is `false`, and the block is left
+out, which is what a real run does.
 
 ### Falsy values are successes
 
@@ -1448,16 +1491,23 @@ file-form ones from `schemas/partials/function-examples/`. Do not edit the
 generated table directly; run `just darkmatter regen-expr-doc` from the
 repository root to refresh it after changing the catalog.
 
-The catalog's other `types:` entries are named helper types that signatures
-use: `agentic-cli`, `ip-address`, and `recent-commits`. A schema imports one as
-`Name@darkmatter:functions` (see
-[Reserved Darkmatter References](../../../simplified-schema/docs/topics/language/objects-and-named-types.md#reserved-darkmatter-references-namedarkmatterstem)).
-`ctx.recent_commits` is declared that way, so it and the return of
-`recent_commits(count)` are the one `recent-commits` type, a `string[]`:
+The catalog's other `types:` entries are named helper types that its
+signatures use: `agentic-cli`, `ip-address`, and `recent-commits`. They are
+local to the catalog. The catalog is a `kind: expression-schema` document, which
+is never an import library, so a schema cannot import them with
+`Name@darkmatter:functions`. A schema that needs the same shape declares it
+itself. `ctx.recent_commits` does that, and a test keeps its declaration equal
+to the catalog's, so the variable and the return of `recent_commits(count)` stay
+the same `string[]`:
 
 ```yaml
 # darkmatter/schemas/partials/context-variables.yaml
-recent_commits: "recent-commits(generated; required)@darkmatter:functions -> …"
+kind: schema
+types:
+    recent-commits: "string[] -> …"
+    context:
+        # …
+        recent_commits: "recent-commits(generated; required) -> …"
 ```
 
 <!-- BEGIN GENERATED FUNCTION TABLE -->
@@ -1551,7 +1601,7 @@ recent_commits: "recent-commits(generated; required)@darkmatter:functions -> …
 | Filesystem | `join(left, right)` | Joins two path strings with normalized separators and validates the result as a path; HTTP(S) arguments are rejected. Null passes through. | `join("sub", "note.md")` ⇒ `"sub/note.md"` |
 | Filesystem | `link(file)` | Creates a Markdown link to a local file, using its relative path as the link text and its absolute path as the destination. HTTP(S) URLs are rejected because they need a description; null passes through. | `link("fixture.md")` ⇒ `"[fixture.md](/path/to/fixture.md)"` (display only: result includes an absolute path, which is not portable) |
 | Filesystem | `link(target, desc)` | Creates a Markdown link to a local file or an HTTP(S) URL with the given description as its text; null passes through. | `link("fixture.md", "Fixture")` ⇒ `"[Fixture](/path/to/fixture.md)"` (display only: result includes an absolute destination path, which is not portable) |
-| Filesystem | `load_data(file, as, [options])` | Reads a YAML, JSON, JSON Lines, CSV, TSV, TOML, or JSON5 file and returns its data converted to the container type `as` describes, or fails naming where the data breaks that type. CSV and TSV rows become objects keyed by the header, or lists of cells, as `as`'s element type says. The optional `options` object chooses how the file is read: `format` (`yaml`, `json`, `jsonl`, `csv`, `tsv`, `toml`, `json5`, or the aliases `yml` and `ndjson`) overrides the extension; `delimiter`, one ASCII character other than a double quote, CR, or LF, separates CSV cells (default a comma; TSV accepts only a tab); `header: false` reads every CSV or TSV record as a row by position, which needs a list-row contract (default `true`). `delimiter` or `header` on a non-tabular format is an error. Null passes through without reading anything. | `load_data("fixture.yaml", "string[]")` ⇒ `["macOS", "Linux", "Windows"]`<br>`load_data("fixture.json", "{name: string, tags: string[]}")` ⇒ `{name: "Ada", tags: ["math", "engines"]}`<br>`load_data("fixture.jsonl", "{id: number, ok: boolean}[]")` ⇒ `[{id: 1, ok: true}, {id: 2, ok: false}]`<br>`load_data("fixture.csv", "{name: string, active: boolean, stars: number}[]")` ⇒ `[{name: "Ada", active: true, stars: 1000}, {name: "Grace", active: false, stars: 250}]`<br>`load_data("fixture.tsv", "tuple([string, number])[]")` ⇒ `[["web", 8080], ["db", 5432]]`<br>`load_data("fixture.toml", "{package: {name: string, version: string}}")` ⇒ `{package: {name: "demo", version: "1.0.0"}}`<br>`load_data("fixture.json5", "{hosts: string[]}")` ⇒ `{hosts: ["alpha", "beta"]}`<br>`load_data("fixture-headerless.csv", "tuple([string, number])[]", {header: false})` ⇒ `[["web", 8080], ["db", 5432]]`<br>`load_data("fixture-semicolon.txt", "{name: string, port: number}[]", {format: "csv", delimiter: ";"})` ⇒ `[{name: "web", port: 8080}, {name: "db", port: 5432}]`<br>`load_data("fixture-export", "{name: string, tags: string[]}", {format: "json"})` ⇒ `{name: "Ada", tags: ["math", "engines"]}`<br>`load_data(null, "string[]")` ⇒ `null` |
+| Filesystem | `load_data(file, [as], [options])` | Reads a YAML, JSON, JSON Lines, CSV, TSV, TOML, or JSON5 file and returns its data as a container: an array or object root is kept, a `null` root (an empty YAML file included) is `[]`, and any other scalar root is wrapped in a one-element array. With the optional `as` container type, the data is converted to it or the call fails naming where the data breaks it; omitted or `null`, the data is returned unconverted (CSV and TSV cells stay text) and the destination's schema judges it. CSV and TSV rows become objects or lists of cells: `as`'s element type chooses, else the `header` option does. Header-derived object keys are the header's names in camelCase. The optional `options` object chooses how the file is read: `format` (`yaml`, `json`, `jsonl`, `csv`, `tsv`, `toml`, `json5`, or the aliases `yml` and `ndjson`) overrides the extension; `delimiter`, one ASCII character other than a double quote, CR, or LF, separates CSV cells (default a comma; TSV accepts only a tab); `header` is `true` (the default: the first record names the columns), `false` (every record is a list of cells by position; an `as` must then have list rows), or a list of distinct, non-empty column names used verbatim as object keys with every record a row (an `as` must then have object rows). `delimiter` or `header` on a non-tabular format is an error. Null passes through without reading anything. | `load_data("fixture.yaml")` ⇒ `["macOS", "Linux", "Windows"]`<br>`load_data("fixture.yaml", "string[]")` ⇒ `["macOS", "Linux", "Windows"]`<br>`load_data("fixture.json", "{name: string, tags: string[]}")` ⇒ `{name: "Ada", tags: ["math", "engines"]}`<br>`load_data("fixture.jsonl", "{id: number, ok: boolean}[]")` ⇒ `[{id: 1, ok: true}, {id: 2, ok: false}]`<br>`load_data("fixture.csv", "{name: string, active: boolean, stars: number}[]")` ⇒ `[{name: "Ada", active: true, stars: 1000}, {name: "Grace", active: false, stars: 250}]`<br>`load_data("fixture.tsv", "tuple([string, number])[]")` ⇒ `[["web", 8080], ["db", 5432]]`<br>`load_data("fixture.toml", "{package: {name: string, version: string}}")` ⇒ `{package: {name: "demo", version: "1.0.0"}}`<br>`load_data("fixture.json5", "{hosts: string[]}")` ⇒ `{hosts: ["alpha", "beta"]}`<br>`load_data("fixture-headerless.csv", "tuple([string, number])[]", {header: false})` ⇒ `[["web", 8080], ["db", 5432]]`<br>`load_data("fixture-headerless.csv", null, {header: ["label", "port"]})` ⇒ `[{label: "web", port: "8080"}, {label: "db", port: "5432"}]`<br>`load_data("fixture-semicolon.txt", "{name: string, port: number}[]", {format: "csv", delimiter: ";"})` ⇒ `[{name: "web", port: 8080}, {name: "db", port: 5432}]`<br>`load_data("fixture-export", "{name: string, tags: string[]}", {format: "json"})` ⇒ `{name: "Ada", tags: ["math", "engines"]}`<br>`load_data(null, "string[]")` ⇒ `null` |
 | Filesystem | `markdown_body_empty(file)` | Returns true when the Markdown file's body holds only whitespace; null is false. | `markdown_body_empty("fixture.md")` ⇒ `false` |
 | Filesystem | `markdown_title(file)` | Returns the Markdown file's frontmatter `title`, else its first H1 heading, else null; null passes through. | `markdown_title("fixture.md")` ⇒ `"Fixture Title"` |
 | Filesystem | `parent_dir(file)` | Returns the directory segment immediately above the basename, or empty text when there is none; null passes through. | `parent_dir("sub/note.md")` ⇒ `"sub"` |
@@ -1751,17 +1801,24 @@ runs no function.
 | `markdown_body_empty(path)` | whether another file's body is empty | yes (body only) |
 | `validate_schema(path)` | a file against its declared `$schema` | yes (body only) |
 | `validate_schema(path, obj)` | the file's frontmatter with `obj` merged over it, validated in memory | yes (body only) |
-| `load_data(path, as, [options])` | a YAML, JSON, JSON Lines, CSV, TSV, TOML, or JSON5 file, converted to the type `as` | yes (body only) |
+| `load_data(path, [as], [options])` | a YAML, JSON, JSON Lines, CSV, TSV, TOML, or JSON5 file, converted to the type `as` when one is given | yes (body only) |
 | `absolute(path)` | the absolute path a reference names, existing or not | **no** |
 | `relative(path)` | a path relative to the base dir | **no** |
 | `has_command(cmd)` | whether a command is runnable on the host | **no** |
 | `find_files(pattern)` | every file a glob reference matches | **no** |
 
 `load_data(path, as)` reads structured data rather than a Markdown file. Its
-`as` argument is a quoted type definition (`"string[]"`), and the data must fit
-it. An optional third argument chooses how the file is read:
+optional `as` argument is a quoted type definition (`"string[]"`), and the data
+must fit it. Without `as` (`load_data(path)`, or `null` in its place), the
+data is returned as the file holds it, and when the result is stored in a
+frontmatter property, the property's declared type judges and converts it at
+frontmatter validation. An optional third argument chooses how the file is
+read:
 `load_data("rows.txt", "tuple([string, number])[]", {format: "csv", delimiter: ";", header: false})`.
-Formats, options, CSV rows, optional files, and failures are described in
+Every result is a container: a scalar root is wrapped in a one-element array,
+and a `null` root is `[]`. CSV and TSV header names become camelCase keys
+(`First Name` is `firstName`). Formats, options, CSV rows, optional files,
+destination typing, and failures are described in
 [Loading Data](./loading-data.md).
 
 `frontmatter(path, …)` and `markdown_title(path)` decode a stored

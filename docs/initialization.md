@@ -8,8 +8,10 @@ settings for unrelated repositories.
 
 Initialization runs these stages in order:
 
-1. Ensures Rust, Cargo, platform C build tools, native libraries, and the
-   repository's portable shell-utility baseline are available.
+1. Ensures Rust, Cargo, platform C build tools, native libraries, the
+   repository's portable shell-utility baseline, and the Rust
+   cross-compilation targets local recipes build for are available; see
+   [Rust Targets](#rust-targets).
 2. Ensures the CI/CD command-line tools applicable to the host are available.
 3. Ensures Cargo artifact maintenance and GitNexus are usable.
 4. Ensures `sniff`, reports whether the runtime is native, WSL 1, or WSL 2,
@@ -273,10 +275,10 @@ build artifacts (`cargo sweep`: uninstalled toolchains, then anything untouched
 for 14 days, then a 120 GB per-root cap only when the target filesystem has
 less than 100 GiB free). With a warm kache store,
 swept artifacts return as link-restores rather than recompiles, and a lean
-`target/` keeps kache's per-crate keying fast. Schedule it per host — launchd
-on macOS, `just install-windows-sweep` on Windows, and cron or a systemd timer
-on Linux. The Windows task uses an 80 GB cap and can be inspected with
-`just windows-sweep-status`. The decisions and sizing evidence live in
+`target/` keeps kache's per-crate keying fast. Run `just install-sweep` from
+a durable checkout to register the appropriate local scheduler. Use
+`just sweep-status` to see the projected savings and schedule. Both commands
+that run or preview a sweep accept an SSH destination or `all`. See
 `docs/kache-strategy.md`.
 
 Judge the cache with `kache stats` (hit rate, time saved), not `kache doctor`
@@ -392,6 +394,26 @@ example `cd claudine && just install`. The rule lives in
 Initialization also guarantees the shell utilities used by shared recipes,
 including `find`, `du`, `awk`, `jq`, `fd`, `rg`, and `fzf`, and installs
 `eza` plus `cargo-sweep` for repository and target-directory maintenance.
+
+## Rust Targets
+
+Some recipes compile for a target other than your host. Init adds each one to
+the toolchain pinned in `rust-toolchain.toml`, skipping any already installed:
+
+| Target | Needed by |
+|---|---|
+| `wasm32-wasip2` | the DMLS Zed extension: `just zed-wasm`, `just check-zed`, and `just install-dmls` in `darkmatter/` |
+
+Without it, `just install-dmls` warns that it could not rebuild the extension
+and installs the committed `extension.wasm` instead. To add a target by hand:
+
+```sh
+rustup target add wasm32-wasip2
+```
+
+The list is `init_rust_targets` in the root justfile. The targets are not in
+`rust-toolchain.toml`, because every toolchain install, including CI's, would
+then download them.
 
 ## Installed CI/CD Tools
 

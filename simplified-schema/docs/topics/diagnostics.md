@@ -145,6 +145,10 @@ hint: use a named-type import (`Name@file.yaml`) to reuse its types
 | --- | --- | --- |
 | `kind: schema` with only `types` | `NotASchemaDocument` (`TypesOnly`) | use a named-type import (`Name@file.yaml`) to reuse its types |
 | `kind: yaml-schema`, well formed or not, named as a `$schema` target, a root-union file arm, a `Name@file` import source, or an embedded `$schema` target | `NotASchemaDocument` (`SelectedByKind`): "it is a `yaml-schema`; it is selected by `kind`, not referenced" | move shared types into a `kind: schema` file and import them from there |
+| `kind: namespace-schema`, named as a `$schema` target or a `Name@file` import source | `NotASchemaDocument` (`NamespaceCatalog`) | move shared types into a `kind: schema` file and import them from there |
+| `kind: expression-schema` or `kind: mutation-schema` (a callable catalog), named as a `$schema` target or a `Name@file` import source | `NotASchemaDocument` (`CallableCatalog`) | move shared types into a `kind: schema` file and import them from there |
+| `kind: schema-trigger`, well formed or not, named as a `$schema` target or a `Name@file` import source | `NotASchemaDocument` (`TriggerEnvelope`): "it is a `schema-trigger`; trigger schemas activate by placement and match, never by reference" | reference the trigger's payload file instead |
+| a root-union schema, or one whose `$schema` is a whole-file reference, named as a `Name@file` import source | `NotASchemaDocument` (`RootUnionImport`, `ReferenceImport`): "`x.yaml` cannot supply named imports: …" | import the type from the file that declares it |
 | a YAML mapping with no `$schema` | `NotASchemaDocument` (`NoSchemaProperty`) | none |
 | YAML whose root is not a mapping | `NotASchemaDocument` (`NotAMapping`) | none |
 | `.json` whose root is not an object | `NotASchemaDocument` (`NotAMapping`) | declare `"$schema": "https://json-schema.org/draft/2020-12/schema"` |
@@ -176,11 +180,89 @@ structurally:
   `ConstraintConflict` also lists every participant with its
   `SchemaConstraintOrigin` (source, path, keyword, occurrence, and span), so
   a conflict reached through several imports points at each declaration.
+- **A reference that names a file and cannot be followed** (`Unresolved`,
+  `NoMatch`, `RemoteUnsupported`, `BundleBoundary`, `BareNameSiblingExists`,
+  `InvalidExample`, `TriggerSchemaReferenced`) carries an optional `site`,
+  read with `SchemaError::reference_site()`: the declaration that wrote the
+  reference (an import, an `example(...)` argument, a `$schema` file),
+  recorded where the resolver first read it. An imported library's
+  declaration keeps the library's file and path even after expansion copied
+  it into the importer, so a host reports the failure in the file that wrote
+  it. The site is `None` when no single declaration is known: two
+  declarations of one resolution wrote the same `example(...)` spelling, the
+  reference was not written in a schema (a selection called directly), or
+  the error is raised after resolution (`TriggerSchemaReferenced` from
+  `check_document_schema_not_trigger`, which sees only the paths read). A
+  host then reports the failure at the file, never by searching its text for
+  the reference.
+- **A file that was found but refused for the role a declaration named it
+  in** carries the same `site`, the declaration that named it:
+  `NotASchemaDocument` for a role reason (`NotSchemaReason::is_role()`:
+  `TypesOnly`, `SelectedByKind`, `NamespaceCatalog`, `CallableCatalog`,
+  `TriggerEnvelope`, `RootUnionImport`, `ReferenceImport`), `UnsupportedJsonDialect`, a
+  `ReferenceCycle` or `ReferenceDepthExceeded` at the `$schema` that closed
+  the loop or made the last hop, and `TriggerPayloadCycle` when a trigger
+  payload's refusal of a trigger file is reported as a cycle
+  (`triggers::assemble::refused_trigger_file` returns the site with the path,
+  and `trigger_schema_referenced(path, site)` keeps it for a document
+  `$schema`). Behind a delegating file (`$schema: ./alias.yaml` naming the
+  refused file), the site is the delegating file's `$schema`. A file refused
+  for its own content (`NoSchemaProperty`, `NotAMapping`,
+  `JsonMissingDialect`, `InvalidJsonSchema`, or a `SchemaDocument` parse
+  failure) has no site: the problem is in that file, and a host reports it
+  there.
+
+  ```rust
+  // A document `$schema: ./shared.yaml` naming a types-only library:
+  let SchemaError::NotASchemaDocument { reason: NotSchemaReason::TypesOnly, .. } = &error else { unreachable!() };
+  assert_eq!(error.reference_site().map(|site| &site.path), Some(&SchemaSourcePath::root()));
+  ```
+
+  ```rust
+  // `lib.yaml` declares `widget: { size: string(example(./absent.yaml)) }`
+  // and a document imports `widget@./lib.yaml`: the failure names lib.yaml.
+  if let Some(site) = error.reference_site() {
+      assert_eq!(site.source, SchemaSourceId::File(lib_yaml));
+      assert_eq!(site.path, SchemaSourcePath::root().property("widget").property("size"));
+  }
+  ```
 - **`NonDescendingCycle`** lists every `CycleReference` of each rejected
   cycle, with its site, its target, and the source that declares the target.
+  A loop of `...name` / `$extends` and alias hops is reported this way too,
+  each hop at the operand or alias that wrote it.
+- **Composition errors** point at the operand, the `...name` or `$extends`
+  item that failed (see
+  [Object Composition](language/objects-and-named-types.md#object-composition-name-and-extends)):
+  - `InvalidCompositionTarget { name, site, definition, reason }`: the
+    operand resolved to something that is not one declared object. `name` is
+    the operand as written, `site` the operand, `definition` the declaration
+    that decided it (through aliases, the type they reach), and `reason` a
+    `CompositionTargetKind`: `Primitive`, `OpaqueObject`, `Union`, `Array`
+    (a list or tuple), `Callable`, or `Template`.
+  - `CompositionReference { operand, site, source }`: the operand could not
+    be looked up because its file failed to resolve or load, or the chain of
+    composition and alias hops passed the 32-level limit. `source` keeps the
+    original cause (`NoMatch`, `SchemaDocument`, `ImportCycle`, …).
+  - An operand that names no type is the ordinary `UnknownNamedType`, at
+    the operand.
+  - `ComposedMember { site, source }`: lowering failed inside a member that
+    was copied in; `site` is the member's declaration, and `source` the
+    failure, whose property path names the receiving object.
+
+  ```text
+  $schema.order[...0]: `label` cannot be composed into an object: it is a primitive type, not an object
+  ```
 - **`ReferencedSchema`** wraps an error raised inside another schema file
   with that file's `path`, so per-property detail survives while the
-  diagnostic points at the file that authored it.
+  diagnostic points at the file that authored it. A reference written in a
+  file the schema imports a named type from (`Name@./lib.yaml`), and that
+  cannot be followed (a missing or refused file, an `example(...)` that
+  fails), is wrapped the same way, naming the imported file, so a host
+  reports it where it is written rather than in the importing document.
+
+  ```text
+  referenced schema `/repo/schemas/lib.yaml` is invalid: could not resolve $schema reference `./options.yaml`
+  ```
 
 A `SchemaSourceId` is one of three sources:
 
@@ -195,6 +277,20 @@ file's spans are filled in; a reference in the inline `$schema` has none,
 because the resolver received a YAML value, not text. The caller that holds
 the document projects its own range from the
 [source-aware parsers](#source-aware-parsing-and-located-failures).
+
+### Composition in the editor
+
+DMLS reports a composition failure as `dm.schema.invalid_type_definition`,
+like other named-type failures, ranged on the **whole failing operand**
+(`label@./types.yaml`, not just `label`), whether it is written after `...`
+or as a `$extends` value or list item. When the target's declaration is
+known, it is attached as related information; for a failure further down a
+chain, the diagnostic stays on the receiver's operand and relates the
+declaration that failed. Editing an imported target, including in an
+unsaved buffer, refreshes the receiving schema's diagnostics and property
+completions. Completion, hover, and go-to-definition on operands are
+described in the `use-dmls` skill and the
+[DMLS schema support](../../../darkmatter/docs/topics/schemas/dmls-schema-support.md) page.
 
 ### Where a schema came from
 
@@ -243,6 +339,23 @@ document kinds that the kind's definition cannot state: Darkmatter reports an
 invalid trigger `$path` glob or an undeclared category this way, located in
 the document like any other problem, after the document satisfies its
 definition.
+
+`hint` is what to do instead, when the schema proves it, kept apart from
+`message` so a surface can render it on its own line:
+
+| Code | `hint` |
+|---|---|
+| `dm.schema.removed_key` (`RemovedKey`) | the key's `removed(<replacement>)` advice; `path` is the owning object and `offending_property` the key |
+| `dm.schema.unknown_key` (`UnknownKey`) | `` did you mean `name`? `` when one declared key of the object is near the offending key; otherwise ``remove `zzz`, or use one of `name`, `tags` ``, naming the object's declared keys (removed keys and patterns left out) in declaration order, at most eight and then `…` |
+| `dm.schema.near_miss_key` (`NearMissKey`) | `` did you mean `prompt`? ``; advice on an opted-in open object, never a failure (see [`$advise-unknown-keys`](language/objects-and-named-types.md#advice-on-near-miss-keys-advise-unknown-keys)) |
+
+Every suggestion comes from one ranker, `validation::suggest`: lengths under
+three never match, case and `-`/`_` variants always do, otherwise one edit
+(two for keys of five characters or more), where an adjacent transposition
+counts as one edit. A closed object's tie goes to the first declared key; an
+open object's advice requires a unique closest key. The candidates are the
+declared keys of the object schemas the location reaches, through references
+and the union arms the value can select; a removed key is never one.
 
 `validate_strict` and `validate_soft` judge a `serde_json::Value`, which has
 no source text, so their problems carry no `line` or `column`. A caller that
@@ -304,7 +417,7 @@ the line of the top-level key it falls under, column 1.
 ## Source-Aware Parsing and Located Failures
 
 An editor or linter that underlines a schema error needs to know *where* the
-rejected text was written, not just what was wrong. Three passive functions
+rejected text was written, not just what was wrong. Four passive functions
 return that location along with the semantic error. None of them reads a
 file, resolves an import, or evaluates anything.
 
@@ -312,11 +425,12 @@ file, resolves an import, or evaluates anything.
 |---|---|---|---|
 | `parse_property_definition_with_source(property, &value, yaml_source, source_offset)` | one property definition | `SourceAware<PropertyDef>` | `LocatedDefinitionFailure` |
 | `parse_schema_declaration_with_source(&value, yaml_source, source_offset)` | one whole declaration, such as a frontmatter `$schema` value | `SourceAware<SchemaDeclaration>` | `LocatedDefinitionFailure` |
+| `parse_schema_table_with_source(&value, yaml_source, source_offset)` | a table of named declarations, such as a value typed `schema(mapping)`, read as a `types` table is | `SourceAware<SchemaDeclaration>` | `LocatedDefinitionFailure` |
 | `locate_standalone_definition_failure(source)` | a whole standalone schema file | — | `Option<LocatedDefinitionFailure>` |
 
 A successful `SourceAware<T>` holds the same `value` the source-free parser
 returns and a `source_map` of authored byte ranges. The source-free parsers
-(`parse_property_definition`, `parse_schema_declaration`, `parse_yaml_schema`)
+(`parse_property_definition`, `parse_schema_declaration`, `parse_schema_table`, `parse_yaml_schema`)
 still return `Result<_, SchemaError>` with the same variants and messages.
 
 A failure carries five fields:
@@ -343,7 +457,10 @@ assert_eq!(&source[failure.authored_span.unwrap()], "nope");
 
 - **`path`** is structural, never rebuilt from a message. Mapping keys are
   literal (`"a.b"` is one key), and sequence members, including root-union
-  arms, are zero-based `union_arm` indexes. A property call starts at that
+  arms, are zero-based `union_arm` indexes. A `...name` operand is a
+  `Spread(i)` segment, the `i`-th spread of its inline object, displayed
+  `[...i]` (`order[...0]`), and a `$extends` list item is a `union_arm`
+  under `$extends` (`$extends[1]`). A property call starts at that
   definition, a declaration call at the declaration, and the standalone
   helper at the envelope, so its paths begin with `types` or `$schema`.
 - **The node that introduced the violation is the one reported.** In
@@ -354,13 +471,15 @@ assert_eq!(&source[failure.authored_span.unwrap()], "nope");
   `source_offset` added once. A DMLS client converts them to its negotiated
   position encoding.
 - **`authored_span` is `None`** when the failure has no token (an empty union
-  `tags: []`, a wrong-type arm `tags: [string, 7]`, an aliased value), when
+  `tags: []`, a wrong-type arm `tags: [string, 7]`), when
   the presentation is outside the
   [source-aware boundary](language/types.md#source-aware-presentation-boundary) (such as a
-  quoted scalar continued across lines anywhere in the document), or when the
+  decorated mapping key on a separate line), or when the
   authored text does not decode to the parsed value. `value_span` is then the
   rejected value when that can still be located, and `None` otherwise. The
-  `error` is always returned; a missing location never hides it.
+  `error` is always returned; a missing location never hides it. A failure in
+  an aliased value points to the alias token, including when the value itself
+  is a sequence or mapping.
 - **A successful semantic parse whose source cannot be projected** returns
   the projection error at the root path with no ranges.
 
@@ -375,17 +494,27 @@ envelope or declaration-shape error, including an envelope its definition
 rejects, which `parse_standalone_schema_document` reports inside
 `SchemaError::SchemaDocument`.
 
-For partial input, where no document parses yet, two helpers read a plain
+For partial input, where no document parses yet, these helpers read a
 scalar the way YAML folds it:
 
+- `decode_scalar_node_prefix(source, start, parent_indent, cursor)` decodes
+  the part of the scalar node at `start` written before `cursor`, in every
+  presentation: plain, single- or double-quoted, literal (`|`), and folded
+  (`>`). A quoted scalar is read only up to the cursor, so one whose closing
+  quote has not been typed yet still decodes; for `event: 'base@` followed by
+  the line `  th`, the prefix at the end is `base@ th`. It returns `None`
+  for an alias, a collection, an empty value (whatever follows on later
+  lines is another node), and a cursor outside the scalar (past its closing
+  quote or its last line).
 - `decode_plain_scalar_node(source, start, parent_indent)` decodes the plain
   scalar whose node starts at `start`, after any same-line anchor or tag,
   and returns its decoded map and end offset. It returns `None` for a quoted
   or block scalar, a collection, an alias, a comment, an empty value, and an
   anchor whose scalar starts on a later line.
-- `locate_type_definition_cursor_in_scalar(source, &scalar, cursor)` and
-  `locate_schema_declaration_cursor_in_scalar(source, &scalar, cursor)` are
-  the cursor parsers over that decoded scalar. An anchor or tag never enters
+- `locate_type_definition_cursor_in_scalar(source, &scalar, cursor)`,
+  `locate_schema_declaration_cursor_in_scalar(source, &scalar, cursor)`, and
+  `locate_composition_operand_cursor_in_scalar(source, &scalar, cursor)` are
+  the cursor parsers over a scalar either helper decoded. An anchor or tag never enters
   the reported token. The cursor must sit inside the scalar, at its end, or
   after trailing spaces or tabs on its last line.
 
@@ -402,11 +531,13 @@ wraps it; see [above](#simplifiedschemaerror-wraps-schemaerror)):
 | `Grammar`               | A type-and-constraint string could not be parsed. Carries property name, message, and byte span.          |
 | `Unresolved`            | `$schema` reference is malformed or `FileReference` rejected it; carries the typed resolver error.        |
 | `NoMatch`               | `$schema` reference matched no file (a path, or a bare name no schema root holds); a text with `*`, `?`, or `[` adds the literal-glob hint. |
-| `NotASchemaDocument`    | A file a `$schema` names is not a schema definition ([hints](#when-a-file-is-not-a-schema-target)). Carries the `path` and a `NotSchemaReason`: `TypesOnly` (a `kind: schema` file with `types` and no `$schema`; hint: use a named-type import `Name@file.yaml`), `NoSchemaProperty` (a YAML mapping without `$schema`), `NotAMapping` (the root is not a mapping or, for `.json`, an object), `JsonMissingDialect` (a JSON object without a string `$schema`), or `SelectedByKind` (a `kind: yaml-schema` file, which is applied by `kind` and is never a `$schema` target or `Name@file` import source; hint: move shared types into a `kind: schema` file and import them from there). JSON reasons carry the hint to declare `"$schema": "https://json-schema.org/draft/2020-12/schema"`. |
-| `UnsupportedJsonDialect` | A referenced `.json` file declares a `$schema` dialect other than exactly `https://json-schema.org/draft/2020-12/schema` (an empty string or a trailing `#` included). Carries the `path` and the `declared` text. |
+| `NotASchemaDocument`    | A file a `$schema` names is not a schema definition ([hints](#when-a-file-is-not-a-schema-target)). Carries the `path` and a `NotSchemaReason`: `TypesOnly` (a `kind: schema` file with `types` and no `$schema`; hint: use a named-type import `Name@file.yaml`), `NoSchemaProperty` (a YAML mapping without `$schema`), `NotAMapping` (the root is not a mapping or, for `.json`, an object), `JsonMissingDialect` (a JSON object without a string `$schema`), `SelectedByKind` (a `kind: yaml-schema` file, which is applied by `kind` and is never a `$schema` target or `Name@file` import source; hint: move shared types into a `kind: schema` file and import them from there), `NamespaceCatalog` (a `kind: namespace-schema` file), `CallableCatalog` (a `kind: expression-schema` or `kind: mutation-schema` file, well formed or not), `TriggerEnvelope` (a `kind: schema-trigger` file), or, for a `Name@file` import source only, `RootUnionImport` / `ReferenceImport` (a schema with no named types of its own). JSON reasons carry the hint to declare `"$schema": "https://json-schema.org/draft/2020-12/schema"`. A role reason ([`is_role`](#where-a-definition-failure-points)) also carries the `site` of the declaration that named the file. |
+| `UnsupportedJsonDialect` | A referenced `.json` file declares a `$schema` dialect other than exactly `https://json-schema.org/draft/2020-12/schema` (an empty string or a trailing `#` included). Carries the `path`, the `declared` text, and the `site` of the declaration that named the file. |
 | `InvalidJsonSchema`     | A referenced `.json` file declares the Draft 2020-12 dialect but fails its meta-schema (checked offline). Distinct from a format rejection. Carries the `path` and the validator's message. |
 | `RemoteUnsupported`     | `http://` / `https://` `$schema` references are rejected in v1.                                           |
-| `SchemaDocument`        | A recognized standalone schema document (informal, `kind: schema`, or `kind: yaml-schema` envelope) fails its envelope definition ([details](#an-envelope-its-definition-rejects)) or has a payload the parser rejects, or a schema document's text is not a schema (not valid YAML or strict JSON, or an untagged `$schema` mapping with an unsupported top-level key, whose message adds the `.json` migration when `$schema` is a `json-schema.org` URI); carries the document `path`, and, for a rejected definition, the typed cause as `source` and its byte `span` in the supplied text ([details](#a-rejected-definition-in-a-schema-document)); an envelope rejection carries a `span` and no `source`. |
+| `BundleBoundary`        | A bundle scope refused a reference that is not a listed member reached by `./` or `../` (see [Selecting a schema file](./selecting-schema-files.md#resolving-inside-a-bundle)). |
+| `CallableCatalog`       | A callable catalog (`kind: expression-schema` or `kind: mutation-schema`) fails a host's check of its callables (a missing or disagreeing category, a callable mixed with an ordinary type, a duplicate or colliding name, an invalid overload). Carries the catalog `path`, the byte `span` of the failing declaration or field (`None` when only the file is known), and `related`: each other location a conflict involves (`CatalogRelated { message, file, span }`), such as the earlier declaration a duplicate name repeats. The library defines the representation; a host's catalog reader produces it. |
+| `SchemaDocument`        | A recognized standalone schema document (informal, `kind: schema`, `kind: yaml-schema`, or a callable catalog envelope) fails its envelope definition ([details](#an-envelope-its-definition-rejects)) or has a payload the parser rejects, or a schema document's text is not a schema (not valid YAML or strict JSON, or an untagged `$schema` mapping with an unsupported top-level key, whose message adds the `.json` migration when `$schema` is a `json-schema.org` URI); carries the document `path`, and, for a rejected definition, the typed cause as `source` and its byte `span` in the supplied text ([details](#a-rejected-definition-in-a-schema-document)); an envelope rejection carries a `span` and no `source`. |
 | `FrontmatterShape`      | `$schema` is present but is not a mapping, sequence, or string.                                           |
 | `Baseline`              | Baseline could not be loaded or is not a simple object schema.                                            |
 | `UnresolvedSlots`       | The schema is a [template](./language/slots.md): it holds `{{ … }}` slots and cannot be lowered, validated, or layered yet. Lists every slot (expression, spans, defining file); `pending` is the handle that resolves it when the call that met it can (`None` from lowering alone). |
@@ -416,14 +547,17 @@ wraps it; see [above](#simplifiedschemaerror-wraps-schemaerror)):
 | `ConflictingDefaults`   | One object location declares different defaults for one property: on two object arms of a union, or in raw JSON Schema. Carries the location's `pointer`, the `property`, and each `default` keyword's pointer (`declarations`). Raised when the schema is lowered or prepared, before any value, except for a key that no schema names and several patterns or catch-alls select with different defaults: that conflict depends on the key, so it is reported by validation, inside `ValidationFailure::Unprepared`, only when the key needs its default. See [Applying defaults](./validation.md#applying-defaults). |
 | `RecursiveDefault`      | Applying defaults would never end: a `$ref` chain returns to itself without describing a child value (`path` is `None`), or a default keeps creating another defaulted parent (`path` names where it repeats). `reference` is the reference, or the `default` keyword's pointer. |
 | `ImportCycle`           | A chain of named-type references (bare or `Name@file`) that never repeats a type is deeper than 32 levels. A type that refers back to itself is not this error. |
-| `NonDescendingCycle`    | Named types form a cycle that never passes through a child value (an alias cycle, a self-union, or a cycle through a `function(...)` signature). Carries every reference of each rejected cycle as a `CycleReference` with its site, target, and, in a schema file, its span. See [Recursive Named Types](language/objects-and-named-types.md#recursive-named-types). |
+| `NonDescendingCycle`    | Named types form a cycle that never passes through a child value (an alias cycle, a self-union, a cycle through a `function(...)` signature, or a loop of `...name` / `$extends` and alias hops). Carries every reference of each rejected cycle as a `CycleReference` with its site, target, and, in a schema file, its span. See [Recursive Named Types](language/objects-and-named-types.md#recursive-named-types). |
 | `UnresolvedReference`   | A local `$ref` names no definition in the schema it was written in, or a chain of references never reaches a schema. Carries the schema's label, the reference, and its JSON Pointer location. |
 | `UnsupportedMergeReference` | A schema joined at a merge (a baseline or a root-union arm; a trigger payload reports it inside `TriggerPayloadNotMergeable`) uses a reference form whose meaning would change at the merged root (`$id`, an anchor, a dynamic or external reference, or a local reference outside `#/$defs/…`). See [JSON Schema Baseline Restrictions](../../../darkmatter/docs/topics/schemas/definition.md#json-schema-baseline-restrictions). |
 | `UnknownNamedType`      | A named-type reference names a type its schema does not define. Carries the name, the schema searched (`SchemaSourceId`), and the reference site (`SchemaReferenceSite`). |
+| `InvalidCompositionTarget` | A `...name` or `$extends` operand resolved to a type that is not one object with a declared shape. Carries the operand as written, its site, the deciding `definition` site, and a `CompositionTargetKind`. See [Eligible targets and errors](language/objects-and-named-types.md#eligible-targets-and-errors). |
+| `CompositionReference`  | A composition operand could not be looked up: its file failed to resolve or load, or the composition chain passed 32 levels. Carries the operand, its site, and the original cause as `source`. |
+| `ComposedMember`        | Lowering failed inside a member copied in by composition. Carries the member's declaration site and the failure as `source`. |
 | `ConstraintConflict`    | Constraints merged onto a reused named type contradict each other (`Bounds`, `Scheme`, `Default`, or `Options` for a different `alphanumeric` option set). Carries every conflicting declaration as a `SchemaConstraintParticipant`: its `origin` (a `SchemaConstraintOrigin`) and the `constraint` value that took part. See [Merging use-site constraints](language/objects-and-named-types.md#merging-use-site-constraints). |
 | `UnionReference`        | A reference to a union-typed named type adds something it cannot take. Carries the name, the `SchemaUnionRejection` (`Constraint`, `ArrayArm`, or `ScalarDefault`), the reference site, and the union's definition site. See [Named Union References](language/unions.md#named-union-references). |
-| `ReferenceCycle`        | A `$schema` file-reference chain revisits a file it is already resolving; `chain` lists the files in visit order. |
-| `ReferenceDepthExceeded` | A chain of distinct `$schema` file references is deeper than `limit` (32) files. Not a cycle: no file repeats. |
+| `ReferenceCycle`        | A `$schema` file-reference chain revisits a file it is already resolving; `chain` lists the files in visit order, and `site` is the `$schema` declaration that closed the loop. |
+| `ReferenceDepthExceeded` | A chain of distinct `$schema` file references is deeper than `limit` (32) files. Not a cycle: no file repeats. `site` is the `$schema` declaration that made the last hop. |
 | `BareNameSiblingExists` | A bare schema name matched no schema root, but a file of that name sits beside the document; `suggestion` is the `./`-prefixed reference to use. See [Selecting a Schema File](./selecting-schema-files.md) for how a reference picks its file. |
 | `InvalidExample`        | An `example(...)` file is malformed or fails validation against the example envelope or inherited target shape. |
 | `BuildValidator`        | `jsonschema` could not build a validator from the produced schema.                                        |
@@ -443,7 +577,7 @@ the document's `kind` has no single usable definition. `cause` is a
 
 | Cause | Meaning |
 |---|---|
-| `Duplicate { files }` | Two or more definitions claim the kind; every file is named, sorted by path. |
+| `Duplicate { files }` | Two or more definitions claim the kind; every file is named, sorted by path (registered definitions, which are consulted only for a kind no shipped or local definition claims, sorted by host, then definition path). |
 | `Reserved { file, defect }` | The one definition claiming the kind failed; `defect` is its failure. |
 | `Unavailable { file, defect }` | No healthy definition claims the kind, and `file` failed before revealing what it claims. |
 | `RootUnreadable { root, defect }` | A folder searched for definitions could not be read. |

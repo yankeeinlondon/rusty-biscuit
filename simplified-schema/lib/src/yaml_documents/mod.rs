@@ -4,7 +4,9 @@
 //! A YAML document selects its schema by its top-level `kind` when a
 //! `kind: yaml-schema` definition claims it, and otherwise by a root
 //! `$schema`; a document with neither is not validated ([`select`]). The
-//! claims of one document context are its [`KindRegistry`]. The language's
+//! claims of one document context are its [`KindRegistry`]; registered
+//! hosts' definitions ([`RegisteredKinds`]) claim only kinds it leaves
+//! unclaimed ([`select_with_registered`]). The language's
 //! own kinds (`schema`, `schema-trigger`, `yaml-schema`) then get the checks
 //! their definitions cannot state ([`semantic`]).
 //!
@@ -21,18 +23,20 @@ use std::sync::Arc;
 
 use crate::SchemaError;
 
+pub mod declaration;
 pub mod load;
 mod marks;
 pub mod registry;
 pub mod select;
 pub mod semantic;
 
-pub use load::{LoadedYaml, first_tag_start, load_yaml_document, locating_problem, pointer_string};
+pub use declaration::{claim_segments, declaration_segments, reference_site, source_path_segments};
+pub use load::{DuplicateKey, LoadedYaml, duplicate_key, first_tag_start, load_yaml_document, locating_problem, pointer_string};
 pub use registry::{
-    Claim, DefinitionSource, Incomplete, KindDefinition, KindHost, KindRegistry, RegistryScope, ShippedDefinition,
-    prepare_shipped, prepare_shipped_definitions,
+    Claim, DefinitionSource, Incomplete, KindDefinition, KindHost, KindRegistry, RegisteredDefinition, RegisteredKinds,
+    RegisteredSource, RegistryScope, ShippedDefinition, prepare_shipped, prepare_shipped_definitions,
 };
-pub use select::{Selection, select};
+pub use select::{Selection, select, select_with_registered};
 pub use semantic::{CHECKED_KINDS, FILE_READING_KINDS};
 
 /// A whole YAML document admitted by the one YAML document loader, ready
@@ -116,6 +120,19 @@ impl LoadedYamlDocument {
     #[must_use]
     pub fn json(&self) -> &serde_json::Value {
         &self.loaded.json
+    }
+
+    /// Narrows each of `problems` (this document's validation against its
+    /// `kind`'s definition) that a `schema` carrier reported at the carrier
+    /// itself (`/$schema` or `/types`) for a declaration that does not parse,
+    /// to the failing declaration inside it: its path through union-arm
+    /// indices, and the parser's position of the rejected token. Every other
+    /// problem, and every kind without [`semantic`] checks, is left as is.
+    /// Passive.
+    pub fn locate_declaration_problems(&self, kind: &str, problems: &mut [crate::ValidationProblem]) {
+        if CHECKED_KINDS.contains(&kind) {
+            semantic::locate_carrier_problems(&self.text, problems);
+        }
     }
 
     /// Runs `kind`'s checks ([`semantic`]) over this document; `accepted` is

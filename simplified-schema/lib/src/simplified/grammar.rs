@@ -39,7 +39,10 @@
 //! reference        := identifier ( "(" item_constraints ")" )?
 //!                                 ( "[]" ( "(" arr_constraints ")" )? )?
 //!                     ( "@" fileref )?
-//! property_list    := property_def ( "," ws* property_def )* ","?
+//! property_list    := member ( "," ws* member )* ","?
+//! member           := property_def | spread
+//! spread           := "..." ws* operand                     (composition)
+//! operand          := identifier ( ws* "@" fileref )?       (no postfix)
 //! property_def     := ( identifier | pattern_key ) ws* ":" ws* type_expr_string
 //! pattern_key      := "<" pattern_body ">"                   (Feature C)
 //! ws               := <whitespace or line-break>
@@ -59,9 +62,12 @@
 //! arr_constraints  := constraint ( ";" constraint )*
 //! constraint       := IDENT
 //!                   | IDENT "(" arglist ")"
+//!                   | "suggest" "(" list_element ( "," list_element )* ")"
 //!                   | "category" "(" name ")"      (name: raw text up to `)`)
 //! arglist          := arg ( "," arg )*
 //! arg              := NUMBER | BARE_WORD | SQUOTED | DQUOTED
+//! list_element     := bare_text | SQUOTED | DQUOTED | slot
+//! bare_text        := <bare word characters and interior ASCII whitespace>
 //! slot             := "{{" expression "}}"
 //!                     (a complete `enum`/`suggest` element, the whole
 //!                      argument of `literal`, `default`, `min`, `max`,
@@ -118,7 +124,7 @@
 
 use std::{ops::Range, str::FromStr};
 
-use crate::expression::{SpannedExpr, SpannedExprKind, parse_spanned};
+use crate::expression::{SpannedExpr, SpannedExprKind, SpannedObjectEntry, parse_spanned};
 use crate::numeric::{
     NumberTextError, NumericAdmissionError, admit_number_spelling, format_number, json_number,
 };
@@ -127,7 +133,7 @@ use crate::errors::{GrammarRelated, SchemaError};
 use super::alphanumeric::AlphanumericOption;
 use super::narrowing;
 use super::types::{
-    CallExample, Constraint, ExampleOutcome, FunctionParameter, FunctionParameters, FunctionType,
+    CallExample, CompositionOperand, Constraint, ExampleOutcome, FunctionParameter, InlineSpread, ObjectComposition, FunctionParameters, FunctionType,
     DynamicElement, DynamicKind, DynamicList, NarrowsClause, NarrowsKind, PatternKey, PatternKeyDef, PropertyAtom,
     PropertyDef, SchemaShape, SimplifiedType, Slot, SuggestionCandidate, TupleElement, TupleType, TypeExpr,
     TemplateConstraintKind, narrows_target_problem,
@@ -174,6 +180,49 @@ pub fn parse_type_expr(property: &str, input: &str) -> Result<PropertyAtom, Sche
 pub fn parse_type_definition(property: &str, input: &str) -> Result<PropertyDef, SchemaError> {
     let mut parser = Parser::new(property, input);
     parser.parse_definition()
+}
+
+/// The written union options of a type expression, including options
+/// flattened from a parenthesized group.
+pub(super) fn definition_arm_spans(input: &str) -> Option<Vec<Range<usize>>> {
+    let mut parser = Parser::new("definition", input);
+    parser.parse_definition().ok()?;
+    Some(parser.arm_spans)
+}
+
+/// Parses the whole text of one `$extends` operand: a named object type
+/// written as `Name` or `Name@reference`, with nothing after it.
+///
+/// ## Errors
+///
+/// [`SchemaError::Grammar`] with the byte span of the offending text, as for
+/// an inline `...Name` spread, and for text after the operand.
+pub fn parse_extends_operand(property: &str, input: &str) -> Result<CompositionOperand, SchemaError> {
+    let mut parser = Parser::new(property, input);
+    let operand = parser.parse_composition_operand(OperandSite::Extends)?;
+    parser.lex.skip_ws();
+    let rest = parser.lex.pos;
+    if rest < input.len() {
+        let hint = if input.as_bytes()[rest] == b',' {
+            "; write several operands as a YAML sequence, `[a, b]`"
+        } else {
+            ""
+        };
+        return parser.err(
+            format!("unexpected text after the `$extends` operand{hint}"),
+            rest..input.trim_end().len().max(rest + 1),
+        );
+    }
+    Ok(operand)
+}
+
+/// Where a composition operand is written, which words its errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OperandSite {
+    /// `...Name` in an inline object body.
+    Spread,
+    /// A `$extends` value or sequence item.
+    Extends,
 }
 
 // ── Lexer ────────────────────────────────────────────────────────────────
@@ -292,17 +341,24 @@ impl<'a> Lexer<'a> {
     /// description arrow), where the `-` terminates the word.
     pub(super) fn read_word(&mut self) -> (String, Range<usize>) {
         let start = self.pos;
-        while let Some(b) = self.peek_byte() {
-            if matches!(b, b',' | b';' | b'(' | b')' | b'\'' | b'"') || b.is_ascii_whitespace() {
+        self.pos = self.bare_word_end(false);
+        (self.src[start..self.pos].to_string(), start..self.pos)
+    }
+
+    fn bare_word_end(&self, allow_whitespace: bool) -> usize {
+        let mut end = self.pos;
+        while let Some(&b) = self.bytes.get(end) {
+            if matches!(b, b',' | b';' | b'(' | b')' | b'\'' | b'"')
+                || (!allow_whitespace && b.is_ascii_whitespace())
+            {
                 break;
             }
-            if b == b'-' && self.bytes.get(self.pos + 1).copied() == Some(b'>') {
+            if b == b'-' && self.bytes.get(end + 1).copied() == Some(b'>') {
                 break;
             }
-            self.pos += 1;
+            end += 1;
         }
-        let lex = self.src[start..self.pos].to_string();
-        (lex, start..self.pos)
+        end
     }
 
     /// Read an identifier (`[a-z][a-z0-9-]*`). Used in the type-name and
@@ -403,6 +459,43 @@ pub(super) fn quoted_end(bytes: &[u8], start: usize, end: usize) -> Option<usize
         index += 1;
     }
     None
+}
+
+/// `text`, a declaration as authored (a YAML scalar's source, quotes
+/// included), with every `-> description` replaced by spaces, so byte
+/// offsets into the result are offsets into `text` and a search of it finds
+/// only what the declaration's types and constraints spell. A description
+/// outside any inline object runs to the end; inside one it ends where the
+/// parser ends it ([`inline_description_end`]). A `->` inside a quoted
+/// constraint argument is not told apart and hides the rest of the text,
+/// which only makes a search find less.
+#[must_use]
+pub fn without_descriptions(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut kept = bytes.to_vec();
+    let mut braces = 0usize;
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'{' => braces += 1,
+            b'}' => braces = braces.saturating_sub(1),
+            b'-' if bytes.get(index + 1) == Some(&b'>') => {
+                let end = if braces == 0 {
+                    bytes.len()
+                } else {
+                    inline_description_end(bytes, index + 2, bytes.len()).unwrap_or_else(|unbalanced| unbalanced)
+                };
+                // Every byte of the prose, multi-byte characters included,
+                // becomes an ASCII space, so the result stays UTF-8.
+                kept[index..end].fill(b' ');
+                index = end;
+                continue;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    String::from_utf8(kept).expect("only whole descriptions are replaced, by ASCII")
 }
 
 /// The index of the `,` or `}` ending an inline-object property description
@@ -538,6 +631,12 @@ enum LexMode {
     ArgList,
 }
 
+enum ArgumentList {
+    Words,
+    WholeArgumentSlot,
+    ListElements,
+}
+
 /// What a constraint list belongs to, which decides how its keywords read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ListOwner {
@@ -667,6 +766,21 @@ fn arms_to_def(mut arms: Vec<PropertyAtom>) -> PropertyDef {
     }
 }
 
+/// An inline object's shape: its written members and, when it has any
+/// spreads, their authored positions.
+fn inline_shape(
+    properties: indexmap::IndexMap<String, PropertyDef>,
+    pattern_keys: Vec<PatternKeyDef>,
+    spreads: Vec<InlineSpread>,
+) -> SchemaShape {
+    SchemaShape {
+        properties,
+        pattern_keys,
+        composition: (!spreads.is_empty()).then(|| Box::new(ObjectComposition::Inline(spreads))),
+        ..Default::default()
+    }
+}
+
 struct Parser<'a> {
     property: &'a str,
     src: &'a str,
@@ -678,8 +792,7 @@ struct Parser<'a> {
     /// Whether the last union read was one parenthesized group, which a
     /// following `?` applies to as a whole.
     single_group: bool,
-    /// The span of each option the last union read returned, in order; a
-    /// group's options share the group's span.
+    /// The spans of the options of the last union, in authored order.
     arm_spans: Vec<Range<usize>>,
     /// Where a template type read now would stand; a refused position stays
     /// in force for everything nested inside it.
@@ -881,6 +994,26 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Reads a single `enum` member or `suggest` candidate up to the next
+    /// delimiter. A token that is numeric on its own keeps its usual spelling
+    /// rules, but a number followed by more text is part of a bare string.
+    fn next_list_element(&mut self) -> Result<Token, SchemaError> {
+        let token = self.next_token(LexMode::ArgList)?;
+        if matches!(token.tok, Tok::Word(_) | Tok::Number(_)) {
+            let end = self.lex.bare_word_end(true);
+            let start = token.span.start;
+            let text = self.src[start..end].trim_ascii_end();
+            if start + text.len() > token.span.end {
+                self.lex.pos = start + text.len();
+                return Ok(Token {
+                    tok: Tok::Word(text.to_string()),
+                    span: start..self.lex.pos,
+                });
+            }
+        }
+        Ok(token)
+    }
+
     fn parse_definition(&mut self) -> Result<PropertyDef, SchemaError> {
         let mut arms = self.parse_union_arms()?;
         if let Some(description) = self.parse_top_level_description()? {
@@ -901,7 +1034,15 @@ impl<'a> Parser<'a> {
                 duplicate.span,
                 vec![GrammarRelated { message: FIRST_SUGGESTION.into(), span: duplicate.first_span, arm: None }],
             ),
-            UnionInvariant::DuplicateOverload { message, .. } => self.err(message, 0..self.src.len()),
+            UnionInvariant::DuplicateOverload { first, arm, message } => self.err_related(
+                message,
+                self.arm_spans[arm].clone(),
+                vec![GrammarRelated {
+                    message: FIRST_OVERLOAD.into(),
+                    span: self.arm_spans[first].clone(),
+                    arm: None,
+                }],
+            ),
             UnionInvariant::Narrows(problem) => self.narrows_err(problem),
         }
     }
@@ -930,11 +1071,14 @@ impl<'a> Parser<'a> {
                 }
                 Arm::Group(group) => {
                     arms.extend(group);
+                    arm_spans.append(&mut self.arm_spans);
                     true
                 }
             };
-            let end = start + self.src[start..self.lex.pos].trim_end().len();
-            arm_spans.resize(arms.len(), start..end);
+            if !grouped {
+                let end = start + self.src[start..self.lex.pos].trim_end().len();
+                arm_spans.push(start..end);
+            }
             self.lex.skip_ws();
             if self.lex.peek_byte() != Some(b'|') {
                 self.single_group = grouped && options == 1;
@@ -1726,11 +1870,20 @@ impl<'a> Parser<'a> {
                 ..Default::default()
             });
         }
+        let mut spreads: Vec<InlineSpread> = Vec::new();
         loop {
             self.lex.skip_ws();
             // A key is either a `<...>` pattern key or a literal identifier
-            // (unquoted, per Decision #8).
-            if self.lex.peek_byte() == Some(b'<') {
+            // (unquoted, per Decision #8); `...Name` composes another object.
+            if self.starts_with("...") {
+                self.lex.pos += 3;
+                let operand = self.parse_composition_operand(OperandSite::Spread)?;
+                spreads.push(InlineSpread {
+                    literals_before: properties.len(),
+                    patterns_before: pattern_keys.len(),
+                    operand,
+                });
+            } else if self.lex.peek_byte() == Some(b'<') {
                 let (key, _key_span) = self.read_inline_pattern_key()?;
                 self.lex.skip_ws();
                 self.expect_byte(b':', "expected `:` after inline object pattern key")?;
@@ -1767,20 +1920,12 @@ impl<'a> Parser<'a> {
                     // Trailing comma is legal: `{ foo: string, }`.
                     if self.lex.peek_byte() == Some(b'}') {
                         self.lex.pos += 1;
-                        return Ok(SchemaShape {
-                            properties,
-                            pattern_keys,
-                            ..Default::default()
-                        });
+                        return Ok(inline_shape(properties, pattern_keys, spreads));
                     }
                 }
                 Some(b'}') => {
                     self.lex.pos += 1;
-                    return Ok(SchemaShape {
-                        properties,
-                        pattern_keys,
-                        ..Default::default()
-                    });
+                    return Ok(inline_shape(properties, pattern_keys, spreads));
                 }
                 Some(other) => {
                     let span = self.lex.pos..self.lex.pos + 1;
@@ -1801,6 +1946,80 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+    }
+
+    /// Reads one composition operand at the cursor (after `...`, or a whole
+    /// `$extends` value): a type name, then optionally `@` and a file
+    /// reference read with the delimiters of the current nesting.
+    ///
+    /// The operand names an object whose members are copied, so it takes
+    /// none of a reference's postfixes: a constraint list, `[]`, a
+    /// description, or a template slot is an error here, as is a bare
+    /// built-in keyword (`string@this` names a local type called `string`).
+    fn parse_composition_operand(&mut self, site: OperandSite) -> Result<CompositionOperand, SchemaError> {
+        self.lex.skip_ws();
+        let start = self.lex.pos;
+        let what = match site {
+            OperandSite::Spread => "`...`",
+            OperandSite::Extends => "`$extends`",
+        };
+        if self.opens_slot() {
+            let end = slot_end(self.lex.bytes, start).unwrap_or(start + 2);
+            return self.err(
+                format!("{what} names an object type; a `{{{{ … }}}}` template cannot be composed"),
+                start..end,
+            );
+        }
+        let (name, name_span) = self.lex.read_ident();
+        if name.is_empty() {
+            let end = self.src[start..].chars().next().map_or(start, |c| start + c.len_utf8());
+            return self.err(format!("expected a named object type after {what}"), start..end);
+        }
+        let after_name = self.lex.pos;
+        self.lex.skip_ws();
+        let next = self.lex.pos;
+        if self.opens_slot() {
+            let end = slot_end(self.lex.bytes, next).unwrap_or(next + 2);
+            return self.err(SlotPosition::TypeName.refusal().expect("refused"), name_span.start..end);
+        }
+        if self.starts_with("->") {
+            return self.err(
+                "a composition operand takes no description; describe the receiving property instead",
+                next..next + 2,
+            );
+        }
+        let reference = match self.lex.peek_byte() {
+            Some(b'(' | b'[') => {
+                return self.err(
+                    "a composition operand takes no constraint list or `[]`; it names an object \
+                     whose members are copied, so write constraints on the receiving object",
+                    next..next + 1,
+                );
+            }
+            Some(b'@') => {
+                self.lex.pos += 1;
+                Some(self.read_fileref()?)
+            }
+            _ => {
+                self.lex.pos = after_name;
+                None
+            }
+        };
+        if reference.is_none() && SimplifiedType::is_keyword(&name) {
+            let message = match site {
+                OperandSite::Spread => format!(
+                    "`...{name}` names the built-in `{name}` type, which has no members to compose; \
+                     write `...{name}@this` to compose a local type named `{name}`"
+                ),
+                OperandSite::Extends => format!(
+                    "`$extends` is reserved for object composition and needs a named object type, \
+                     but `{name}` is the built-in `{name}` type; write `{name}@this` to compose a local \
+                     type named `{name}`, or use raw JSON Schema to declare a literal `$extends` property"
+                ),
+            };
+            return self.err(message, name_span);
+        }
+        Ok(CompositionOperand { name, reference })
     }
 
     /// Reads a single inline object property name: ASCII alphanumerics plus
@@ -2321,12 +2540,6 @@ impl<'a> Parser<'a> {
         owner: ListOwner,
         is_array_level: bool,
     ) -> Result<Vec<Constraint>, SchemaError> {
-        // Special-case enum: the first ident inside the list may be either
-        // the start of a positional members list or a constraint keyword
-        // followed by `(...)`. We always parse a sequence of `member` items
-        // separated by `,` until we either hit `;` (constraint separator), `)`
-        // (end of list), or a `(` immediately following an ident (constraint
-        // call).
         let mut constraints = Vec::new();
         // Peek to see if this is empty: `()`.
         self.lex.skip_ws();
@@ -2493,7 +2706,7 @@ impl<'a> Parser<'a> {
     /// the elements come back in authored order for [`members_constraint`].
     fn parse_enum_members(&mut self) -> Result<(Vec<DynamicElement>, Vec<Constraint>), SchemaError> {
         let mut members = Vec::new();
-        let mut tail = Vec::new();
+        let tail = Vec::new();
 
         loop {
             self.lex.skip_ws();
@@ -2514,67 +2727,8 @@ impl<'a> Parser<'a> {
                     _ => return Ok((members, tail)),
                 }
             }
-            // Look ahead: if the next token is an ident immediately followed
-            // by `(`, treat it as a constraint call (e.g. `default(draft)`).
-            // Otherwise it's a positional member.
-            let saved = self.lex.pos;
-            let tok = self.next_token(LexMode::ArgList)?;
-            // Determine whether this token is a constraint call.
-            let ident_name: Option<&str> = match &tok.tok {
-                Tok::Ident(s) => Some(s.as_str()),
-                _ => None,
-            };
-            let is_constraint_call = if let Some(name) = ident_name {
-                let lookahead_pos = self.lex.pos;
-                self.lex.skip_ws();
-                let next_byte = self.lex.peek_byte();
-                self.lex.pos = lookahead_pos;
-                next_byte == Some(b'(') || name == "required"
-            } else {
-                false
-            };
-
-            if is_constraint_call {
-                // Rewind and let the standard constraint parser handle it.
-                self.lex.pos = saved;
-                let constraint =
-                    self.parse_one_constraint(ListOwner::Type(SimplifiedType::Enum), false)?;
-                tail.push(constraint);
-                self.lex.skip_ws();
-                match self.lex.peek_byte() {
-                    Some(b';') => {
-                        self.lex.pos += 1;
-                        // After we've moved into "tail" mode, all subsequent
-                        // constraints are parsed normally.
-                        return Ok((
-                            members,
-                            self.parse_remaining_constraints(
-                                ListOwner::Type(SimplifiedType::Enum),
-                                tail,
-                            )?,
-                        ));
-                    }
-                    Some(b')') => return Ok((members, tail)),
-                    Some(other) => {
-                        let span = self.lex.pos..self.lex.pos + 1;
-                        return self.err(
-                            format!(
-                                "expected `;` or `)` after constraint, found `{}`",
-                                other as char
-                            ),
-                            span,
-                        );
-                    }
-                    None => {
-                        let span = self.lex.pos..self.lex.pos;
-                        return self.err("unterminated constraint list (missing `)`)", span);
-                    }
-                }
-            }
-
-            // Positional member
+            let tok = self.next_list_element()?;
             let member = match tok.tok {
-                Tok::Ident(s) => s,
                 Tok::Word(s) => {
                     if let Err(NumberTextError::Admission(reason)) = admit_number_spelling(&s) {
                         return self.err(format!("enum member `{s}` {reason}"), tok.span);
@@ -2782,6 +2936,7 @@ impl<'a> Parser<'a> {
             ("required", false) => Constraint::Required,
             ("eager", false) => Constraint::Eager,
             ("not-empty", false) => Constraint::NotEmpty,
+            ("no-coerce", false) => Constraint::NoCoerce,
             ("integer", false) => Constraint::Integer,
             ("unique", false) => Constraint::Unique,
             ("generated", false) => Constraint::Generated,
@@ -2875,7 +3030,7 @@ impl<'a> Parser<'a> {
                     }
                     return Ok(Constraint::Default(value));
                 }
-                let args = self.parse_arglist_with(Some(SLOT_WHOLE_ARGUMENT))?;
+                let args = self.parse_arglist_with(ArgumentList::WholeArgumentSlot)?;
                 self.expect(Tok::RParen)?;
                 if let Some(slot) = self.whole_argument_slot(&args)? {
                     if owner == ListOwner::Type(SimplifiedType::Null) && !is_array_level {
@@ -2910,7 +3065,7 @@ impl<'a> Parser<'a> {
             }
             ("min", true) => {
                 self.lex.pos += 1;
-                let args = self.parse_arglist_with(Some(SLOT_WHOLE_ARGUMENT))?;
+                let args = self.parse_arglist_with(ArgumentList::WholeArgumentSlot)?;
                 self.expect(Tok::RParen)?;
                 if let Some(slot) = self.whole_argument_slot(&args)? {
                     return Ok(Constraint::TemplateConstraint {
@@ -2938,7 +3093,7 @@ impl<'a> Parser<'a> {
             }
             ("max", true) => {
                 self.lex.pos += 1;
-                let args = self.parse_arglist_with(Some(SLOT_WHOLE_ARGUMENT))?;
+                let args = self.parse_arglist_with(ArgumentList::WholeArgumentSlot)?;
                 self.expect(Tok::RParen)?;
                 if let Some(slot) = self.whole_argument_slot(&args)? {
                     return Ok(Constraint::TemplateConstraint {
@@ -2966,7 +3121,7 @@ impl<'a> Parser<'a> {
             }
             ("pattern", true) => {
                 self.lex.pos += 1;
-                let args = self.parse_arglist_with(Some(SLOT_WHOLE_ARGUMENT))?;
+                let args = self.parse_arglist_with(ArgumentList::WholeArgumentSlot)?;
                 self.expect(Tok::RParen)?;
                 if let Some(slot) = self.whole_argument_slot(&args)? {
                     return Ok(Constraint::TemplateConstraint {
@@ -2985,7 +3140,7 @@ impl<'a> Parser<'a> {
             }
             ("suggest", true) => {
                 self.lex.pos += 1;
-                let args = self.parse_arglist_with(Some(SLOT_COMPLETE_ELEMENT))?;
+                let args = self.parse_arglist_with(ArgumentList::ListElements)?;
                 self.expect(Tok::RParen)?;
                 if args.is_empty() {
                     return self.err(
@@ -3253,13 +3408,15 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_arglist(&mut self) -> Result<Vec<Arg>, SchemaError> {
-        self.parse_arglist_with(None)
+        self.parse_arglist_with(ArgumentList::Words)
     }
 
-    /// Reads an argument list. With `slots`, an argument that opens with
-    /// `{{` is a slot ([`Arg::slot`]), and `slots` is the error for text
-    /// that follows it before the next `,` or `)`.
-    fn parse_arglist_with(&mut self, slots: Option<&'static str>) -> Result<Vec<Arg>, SchemaError> {
+    fn parse_arglist_with(&mut self, style: ArgumentList) -> Result<Vec<Arg>, SchemaError> {
+        let slot_message = match style {
+            ArgumentList::Words => None,
+            ArgumentList::WholeArgumentSlot => Some(SLOT_WHOLE_ARGUMENT),
+            ArgumentList::ListElements => Some(SLOT_COMPLETE_ELEMENT),
+        };
         let mut args = Vec::new();
         self.lex.skip_ws();
         if self.lex.peek_byte() == Some(b')') {
@@ -3267,7 +3424,7 @@ impl<'a> Parser<'a> {
         }
         loop {
             self.lex.skip_ws();
-            if let Some(message) = slots
+            if let Some(message) = slot_message
                 && let Some(slot) = self.read_element_slot(message)?
             {
                 args.push(Arg {
@@ -3283,7 +3440,10 @@ impl<'a> Parser<'a> {
                 }
                 return Ok(args);
             }
-            let tok = self.next_token(LexMode::ArgList)?;
+            let tok = match style {
+                ArgumentList::ListElements => self.next_list_element()?,
+                _ => self.next_token(LexMode::ArgList)?,
+            };
             let arg = match tok.tok {
                 Tok::Number(n) => Arg {
                     lex: self.src[tok.span.clone()].to_string(),
@@ -3634,15 +3794,17 @@ pub(crate) fn leading_slot_end(text: &str) -> Option<usize> {
 /// The message of a second `suggest` list in one property definition.
 const SECOND_SUGGESTION: &str = "a property definition may contain at most one `suggest` constraint";
 
+/// The label of the earlier declaration of a duplicate overload.
+pub(crate) const FIRST_OVERLOAD: &str = "the earlier overload is declared here";
+
 /// A violated invariant of one property definition's options, which the
 /// parser and template-type substitution both check
 /// ([`PropertyDef::check_union_invariants`]).
 pub(crate) enum UnionInvariant {
     /// A second `suggest` list.
     SecondSuggestion(SecondSuggestion),
-    /// Two `function` overloads with one binding contract; `arm` is the
-    /// later duplicate.
-    DuplicateOverload { arm: usize, message: String },
+    /// Two `function` overloads with one binding contract, in authored order.
+    DuplicateOverload { first: usize, arm: usize, message: String },
     /// A `narrows` clause the overloads cannot carry.
     Narrows(narrowing::NarrowsProblem),
 }
@@ -3653,8 +3815,8 @@ pub(crate) fn union_invariant_problem(arms: &[PropertyAtom]) -> Option<UnionInva
     if let Some(duplicate) = second_suggestion_span(arms) {
         return Some(UnionInvariant::SecondSuggestion(duplicate));
     }
-    if let Some((arm, message)) = super::signature::duplicate_overload_arm(arms, None) {
-        return Some(UnionInvariant::DuplicateOverload { arm, message });
+    if let Some((first, arm, message)) = super::signature::duplicate_overload(arms, None) {
+        return Some(UnionInvariant::DuplicateOverload { first, arm, message });
     }
     narrowing::overload_arms_problem(arms).map(UnionInvariant::Narrows)
 }
@@ -3702,7 +3864,13 @@ fn literal_to_json(expression: &SpannedExpr, src: &str) -> Result<serde_json::Va
             .map(Value::Array),
         SpannedExprKind::ObjectLiteral(entries) => entries
             .iter()
-            .map(|(key, value)| Ok((key.value.clone(), literal_to_json(value, src)?)))
+            .map(|entry| match entry {
+                SpannedObjectEntry::Field { key, value } => Ok((key.value.clone(), literal_to_json(value, src)?)),
+                SpannedObjectEntry::Spread { operand } => Err(format!(
+                    "`...{}` is not a literal; a spread is not allowed in a literal example",
+                    &src[operand.span.clone()]
+                )),
+            })
             .collect::<Result<serde_json::Map<_, _>, String>>()
             .map(Value::Object),
         _ => Err(format!("`{}` is not a literal", &src[expression.span.clone()])),
@@ -4099,6 +4267,23 @@ mod tests {
 
     fn parse(input: &str) -> PropertyAtom {
         parse_type_expr("test", input).expect("parse failed")
+    }
+
+    #[test]
+    fn without_descriptions_keeps_offsets_and_only_declaration_text() {
+        let cases = [
+            ("'string -> Read ./x.yaml.'", "'string"),
+            ("A@./x.yaml -> from ./y.yaml", "A@./x.yaml"),
+            ("{ a: string -> see ./x.yaml, b: B@./x.yaml }", "{ a: string                , b: B@./x.yaml }"),
+            ("{ a: string -> (see, ./x.yaml) }", "{ a: string                    }"),
+            ("string -> café ./x.yaml", "string"),
+            ("string(example(./x.yaml))", "string(example(./x.yaml))"),
+        ];
+        for (text, kept) in cases {
+            let masked = without_descriptions(text);
+            assert_eq!(masked.len(), text.len(), "{text}");
+            assert_eq!(masked.trim_end(), kept, "{text}");
+        }
     }
 
     fn parse_err(input: &str) -> SchemaError {
@@ -4612,14 +4797,12 @@ mod tests {
 
     #[test]
     fn parses_enum_members() {
-        let atom = parse("enum(red, green, blue)");
+        let atom = parse("enum(  red  wine \t, 12 year, 003  , blue)");
         assert_eq!(
             atom.constraints,
-            vec![Constraint::Members(vec![
-                "red".into(),
-                "green".into(),
-                "blue".into()
-            ])]
+            vec![Constraint::Members(
+                ["red  wine", "12 year", "3", "blue"].map(String::from).into()
+            )]
         );
     }
 
@@ -4638,11 +4821,48 @@ mod tests {
 
     #[test]
     fn parses_enum_with_quoted_members() {
-        let atom = parse("enum('a, b', 'c; d')");
+        let atom = parse(r#"enum( ' a, b ', "c; (d)")"#);
         assert_eq!(
             atom.constraints,
-            vec![Constraint::Members(vec!["a, b".into(), "c; d".into()])]
+            vec![Constraint::Members(vec![" a, b ".into(), "c; (d)".into()])]
         );
+    }
+
+    #[test]
+    fn suggestion_list_preserves_each_value_and_its_source_span() {
+        let source = r#"string(suggest(  GPL v3  , "Apache 2.0", OSI  Approved, ' padded '))"#;
+        let atom = parse(source);
+        let [Constraint::Suggest(candidates)] = atom.constraints.as_slice() else {
+            panic!("expected a suggestion list");
+        };
+        let actual: Vec<_> = candidates
+            .iter()
+            .map(|candidate| (candidate.decoded.as_str(), &source[candidate.span.clone()]))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                ("GPL v3", "GPL v3"),
+                ("Apache 2.0", r#""Apache 2.0""#),
+                ("OSI  Approved", "OSI  Approved"),
+                (" padded ", "' padded '"),
+            ]
+        );
+    }
+
+    #[test]
+    fn list_elements_still_require_delimiters_after_quotes_and_slots() {
+        for source in [
+            "string(suggest(first, , second))",
+            "string(suggest('first' second))",
+            "string(suggest({{ first }} second))",
+            "enum(first, , second)",
+            "enum('first' second)",
+            "enum({{ first }} second)",
+            "string(pattern(first second))",
+        ] {
+            assert!(matches!(parse_err(source), SchemaError::Grammar { .. }), "{source}");
+        }
     }
 
     #[test]

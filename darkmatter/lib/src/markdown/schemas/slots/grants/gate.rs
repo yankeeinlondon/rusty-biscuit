@@ -14,7 +14,9 @@
 //!    for this run allows it, whatever `permissions` says (so an approval
 //!    overrides a `!` exclusion);
 //! 4. a file `permissions.file-read` admits, or a URL the network
-//!    permission or `--allow host=HOST` allows, is allowed;
+//!    permission or `--allow host=HOST` allows, is allowed; any other URL
+//!    under a captured `network: deny` is refused
+//!    (`dm.schema.slot_network_denied`), and under `network: ask` goes on;
 //! 5. the approval handler, when there is one, is asked: allow for this run,
 //!    "always allow" (a file, saved to the user's `permissions.file-read`
 //!    and allowed for this run whether or not the save succeeds), or deny
@@ -158,8 +160,53 @@ impl SlotGrants {
                 SlotPermissions::Captured(policy) => policy.file_read(path, reading).is_preapproved().then_some(Ok(())),
                 SlotPermissions::Unconfigured | SlotPermissions::Invalid(_) => None,
             },
-            None => book.network_allows(&target.location).then_some(Ok(())),
+            None if book.network_allows(&target.location) => Some(Ok(())),
+            // A captured `network: deny` refuses outright; `ask` (and a
+            // session with no configuration) leaves the URL to approval.
+            None if matches!(self.permissions, SlotPermissions::Captured(_))
+                && matches!(book.network(), crate::config::network::NetworkPermission::Deny) =>
+            {
+                Some(Err(GateRefusal::NetworkDenied))
+            }
+            None => None,
         }
+    }
+
+    /// Whether a local `target`, compared as written, could be allowed
+    /// without asking: an allow for this run naming exactly its lexical path,
+    /// or a `permissions.file-read` allow matching it lexically with no
+    /// lexical exclusion. Never touches the filesystem and grants nothing;
+    /// see [`ReadGate::admits_lexically`]. A URL, a listing, and a glob are
+    /// left to [`Self::decide_without_asking`].
+    pub(crate) fn may_admit_lexically(&self, reading: &FileResolutionContext, target: &ReadTarget) -> bool {
+        let ReadLocation::Local(path) = &target.location else {
+            return true;
+        };
+        if target.kind == ReadKind::Listing {
+            return true;
+        }
+        let policy = match &self.permissions {
+            SlotPermissions::Invalid(_) => return false,
+            SlotPermissions::Captured(policy) => Some(policy),
+            SlotPermissions::Unconfigured => None,
+        };
+        let absolute = if path.is_absolute() { path.clone() } else { reading.cwd().join(path) };
+        let lexical = crate::config::permissions::lexically_normal(&absolute);
+        // The same name under its folder's canonical spelling (macOS `/var`
+        // is `/private/var`), where approvals are recorded. Only the folder
+        // is resolved, never the target itself.
+        let spellings: Vec<PathBuf> = match (lexical.parent(), lexical.file_name()) {
+            (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
+                let folder = canonical_target(parent).join(name);
+                if folder == lexical { vec![lexical] } else { vec![lexical, folder] }
+            }
+            _ => vec![lexical],
+        };
+        let book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
+        if spellings.iter().any(|spelling| book.decide(&ReadLocation::Local(spelling.clone())) == Some(GrantDecision::Allow)) {
+            return true;
+        }
+        policy.is_some_and(|policy| spellings.iter().any(|spelling| policy.may_allow_file_read_lexically(spelling, reading)))
     }
 
     /// Whether a file a listing returned may reach a slot reading from
@@ -371,7 +418,7 @@ pub(crate) fn save_file_approval(
         Err(error) => {
             let mut warning = ComposeWarning::new(
                 NOT_SAVED_STAGE,
-                format!("always allowing `{}`: {error}", biscuit_file::to_portable_string(path)),
+                format!("always allowing `{}`: {error}", biscuit_file::to_forward_slash_string(path)),
             );
             warning.code = Some(CONFIG_NOT_SAVED_CODE.to_string());
             warning.path.clone_from(&error.file);

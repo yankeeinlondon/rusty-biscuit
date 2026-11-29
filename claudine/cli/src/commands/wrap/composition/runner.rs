@@ -93,10 +93,6 @@ pub(super) struct CompositionRunCtx<'a> {
 /// Execute a single composition iteration: harness-plan parse, pre-flight
 /// shell approval, env/prompt output, and the harness loop.
 ///
-/// Live runs only — `--dry-run` returns at the seam in
-/// [`super::pipeline::execute_composition_request_inner_with_guard`], before the
-/// lifecycle runtime this body depends on is constructed.
-///
 /// This is the promoted form of the former inline `run_body` closure. `guard` and
 /// `perf_collector` are passed separately because they are mutable and vary per
 /// call; everything else is bundled in `ctx`.
@@ -326,10 +322,6 @@ pub(super) fn run_composition_body(
         }
     }
 
-    // No dry-run seam here. `--dry-run` returns from
-    // `pipeline::execute_composition_request_inner_with_guard` before the
-    // lifecycle runtime is even constructed, so this body — and every lifecycle
-    // event it can reach — is live-run-only.
 
     // Plan is validated; the harness loop re-parses from the materialized
     // frontmatter, so the live path no longer needs this copy.
@@ -469,6 +461,8 @@ pub(super) fn run_composition_body(
         // in place rather than constructing a second capture.
         epoch_context: Some(request.prepared.compose_context.clone()),
         document_epoch: request.prepared.document_epoch.clone(),
+        stabilized_source: None,
+        pass_preparation: None,
     };
 
     let mut harness_base_args = args_before_prompt.clone();
@@ -566,6 +560,8 @@ pub(super) fn run_composition_body(
         // coordinator to re-prepare. `initialize`-route proxies are surfaced
         // earlier (see `provider_run_handoff`) and never reach this path.
         handoff: surfaced_handoff,
+        stabilized_source: prompt_state.stabilized_source.take(),
+        pass_preparation: prompt_state.pass_preparation.take(),
     };
     // `--perf` is an explicit opt-in and overrides `--silent`/`--quiet`.
     // The perf report is always emitted to stderr when requested.

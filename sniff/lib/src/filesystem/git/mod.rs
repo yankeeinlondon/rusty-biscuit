@@ -17,6 +17,7 @@ pub mod remote_observation;
 pub mod remote_refresh;
 pub mod remote_resolver;
 pub mod status;
+pub mod status_report;
 pub mod tracked_state;
 #[cfg(test)]
 mod tracked_state_tests;
@@ -56,6 +57,7 @@ pub use committed_tree::{
 pub use eol_reader::{EolConversion, EolReader};
 pub use git_path::GitPath;
 pub use status::detect_merge_conflicts;
+pub use status_report::{GitStatusOptions, PreparedGitStatus};
 pub use types::{
     BehindStatus, BranchInfo, ChangedBase, CommitInfo, ConventionalCommit, FileAction, FileChange,
     FileStatus, GitConfig, GitHostingProvider, GitHostingProviderMetadata, GitInfo, GitRepo,

@@ -496,7 +496,7 @@ pub fn function_call_at<'a>(
         } => vec![condition, then_branch, else_branch],
         SpannedExprKind::ArrayLiteral(items) => items.iter().collect(),
         SpannedExprKind::ObjectLiteral(entries) => {
-            entries.iter().map(|(_, value)| value).collect()
+            entries.iter().map(|entry| entry.value()).collect()
         }
         SpannedExprKind::FunctionCall { args, .. } => args.iter().collect(),
         SpannedExprKind::CallbackCall { args, .. } => args.iter().map(|arg| arg.expression()).collect(),
@@ -553,7 +553,7 @@ pub fn expression_at(expr: &SpannedExpr, offset: usize) -> Option<&SpannedExpr> 
         } => vec![condition, then_branch, else_branch],
         SpannedExprKind::ArrayLiteral(items) => items.iter().collect(),
         SpannedExprKind::ObjectLiteral(entries) => {
-            entries.iter().map(|(_, value)| value).collect()
+            entries.iter().map(|entry| entry.value()).collect()
         }
         SpannedExprKind::FunctionCall { args, .. } => args.iter().collect(),
         SpannedExprKind::CallbackCall { args, .. } => args.iter().map(|arg| arg.expression()).collect(),
@@ -1048,10 +1048,10 @@ fn local_detail(site: &TypeScope<'_>, name: &str) -> String {
 }
 
 /// The hover block for a host global or one of its members (`seq`,
-/// `seq.index`), from the host catalogs in the document's schema roots
-/// ([`darkmatter::markdown::schemas::catalog::host_catalogs`]). `None` when no
-/// catalog declares the root or the member. Only the declared shape is shown;
-/// which events may read the global is the host's.
+/// `seq.index`), from the host catalogs of the document's selected host view
+/// (a registered host's catalog, built from its namespace files). `None`
+/// when no catalog declares the root or the member. Only the declared shape
+/// is shown; which events may read the global is the host's.
 pub fn host_global_hover(name: &str, catalogs: &[GlobalCatalog]) -> Option<String> {
     let (root, member) = match name.split_once('.') {
         Some((root, member)) => (root, Some(member)),
@@ -1741,7 +1741,7 @@ pub(crate) fn children(expr: &SpannedExpr) -> Vec<&SpannedExpr> {
         } => vec![condition, then_branch, else_branch],
         SpannedExprKind::ArrayLiteral(items) => items.iter().collect(),
         SpannedExprKind::ObjectLiteral(entries) => {
-            entries.iter().map(|(_, value)| value).collect()
+            entries.iter().map(|entry| entry.value()).collect()
         }
         SpannedExprKind::FunctionCall { args, .. } => args.iter().collect(),
         SpannedExprKind::CallbackCall { args, .. } => args.iter().map(|arg| arg.expression()).collect(),
