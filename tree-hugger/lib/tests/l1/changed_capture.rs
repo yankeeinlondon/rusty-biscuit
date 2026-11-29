@@ -94,6 +94,13 @@ impl Repo {
         index.write().unwrap();
     }
 
+    fn remove_index_entry(&self, path: &Path) {
+        let repo = git2::Repository::open(self.path()).unwrap();
+        let mut index = repo.index().unwrap();
+        index.remove_path(path).unwrap();
+        index.write().unwrap();
+    }
+
     fn blob(&self, contents: &[u8]) -> git2::Oid {
         git2::Repository::open(self.path()).unwrap().blob(contents).unwrap()
     }
@@ -359,14 +366,18 @@ fn capture_honors_explicit_aliases_only_inside_the_checkout() {
 fn capture_keeps_non_utf8_names_byte_exact() {
     use std::os::unix::ffi::OsStrExt;
     let repo = Repo::committed(&[("src/lib.rs", "")]);
-    let name = std::ffi::OsStr::from_bytes(b"src/caf\xe9.rs");
-    std::fs::write(repo.path().join(name), "fn x() {}\n").unwrap();
-    repo.stage_entry(b"src/caf\xe9.rs", 0o100644, repo.blob(b"fn x() {}\n"));
+    let name = b"src/caf\xe9.rs";
+    // APFS rejects this name in the worktree, but both Git trees can be built through the index.
+    repo.stage_entry(name, 0o100644, repo.blob(b"fn x() {}\n"));
+    let base = repo.commit_index();
+    repo.remove_index_entry(Path::new(std::ffi::OsStr::from_bytes(name)));
     repo.commit_index();
-    std::fs::remove_file(repo.path().join(name)).unwrap();
-    let sources = repo.capture(&repo.selection());
+    let checkout =
+        ChangedCheckout::preflight(repo.path(), ChangedBase::Reference(base.to_string()), StatusPolicy::Symbols)
+            .unwrap();
+    let sources = capture_changed_sources(&checkout, &repo.selection()).unwrap();
     assert_eq!(sources.len(), 1);
-    assert_eq!(sources[0].git_path.as_bytes(), b"src/caf\xe9.rs");
+    assert_eq!(sources[0].git_path.as_bytes(), name);
     assert!(matches!(&sources[0].base, BaseSide::Blob { bytes, .. } if bytes == b"fn x() {}\n"));
 }
 
@@ -377,11 +388,7 @@ fn capture_reports_a_name_this_host_cannot_spell() {
     let repo = Repo::committed(&[("src/lib.rs", "")]);
     repo.stage_entry(b"src/a:b.rs", 0o100644, repo.blob(b"fn x() {}\n"));
     let base = repo.commit_index();
-    let git = git2::Repository::open(repo.path()).unwrap();
-    let mut index = git.index().unwrap();
-    index.remove_path(Path::new("src/a:b.rs")).unwrap();
-    index.write().unwrap();
-    drop(git);
+    repo.remove_index_entry(Path::new("src/a:b.rs"));
     repo.commit_index();
     let checkout =
         ChangedCheckout::preflight(repo.path(), ChangedBase::Reference(base.to_string()), StatusPolicy::Symbols)

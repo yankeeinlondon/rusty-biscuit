@@ -94,15 +94,16 @@ fn the_comparison_capability_is_appended_and_needs_only_declarations() {
 #[test]
 fn historical_bytes_are_never_looked_up_and_key_records_as_a_read_at_that_path() {
     let dir = TempDir::new().expect("temp");
-    let path = tree_hugger::file_identity(&dir.path().join("lib.rs"));
+    let path = dir.path().join("lib.rs");
     let source = "/// Adds.\npub fn add(a: i32) -> i32 { a + 1 }\n";
     std::fs::write(&path, source).expect("write");
+    let identity = tree_hugger::file_identity(&path);
     let query = SymbolQuery::new();
 
     let read = SourceFile::read(&path).expect("read").query(&query).expect("read query");
-    let historical = SourceFile::from_historical_bytes(path.clone(), source.as_bytes().to_vec(), None, |_| false)
+    let historical = SourceFile::from_historical_bytes(identity.clone(), source.as_bytes().to_vec(), None, |_| false)
         .expect("historical");
-    assert_eq!(historical.path(), path.as_path());
+    assert_eq!(historical.path(), identity.as_path());
     assert_eq!(historical.hash(), SourceFile::read(&path).expect("read").hash());
     assert_eq!(historical.forced_language(), None);
     let historical = historical.query(&query).expect("historical query");

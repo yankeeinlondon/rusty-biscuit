@@ -1092,8 +1092,13 @@ fn check_deferred_kind_entries_never_claim_complete_coverage_and_warm_hits_do_no
         assert_eq!(served["index"]["symbols"], json!([]), "{label}: the name filter keeps nothing");
         let entry = read_entry(&only_entry(&dir));
         assert_eq!(entry["covered_kinds"], json!(sorted_kinds), "{label}: the analysis covers the deferred kinds only");
-        let stored: Vec<Value> =
-            entry["records"].as_array().expect("records").iter().map(|record| stored_record_id(language, &path, record)).collect();
+        let identity = tree_hugger::file_identity(&path);
+        let stored: Vec<Value> = entry["records"]
+            .as_array()
+            .expect("records")
+            .iter()
+            .map(|record| stored_record_id(language, &identity, record))
+            .collect();
         assert_eq!(stored, record_ids(&uncached(&path, &deferred)), "{label}: every deferred-kind record is stored");
         stored_records += stored.len();
 
