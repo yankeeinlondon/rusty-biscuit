@@ -19,10 +19,10 @@ use std::sync::Arc;
 use cap_primitives::fs::{FollowSymlinks, Metadata, OpenOptions};
 use sniff::filesystem::git::{IndexLeaf, PinnedObjects, WorktreeCapabilities};
 
-use super::snapshot::analysis_input;
+use super::snapshot::{Retain, retention};
 use super::{CaptureHooks, Leaf, LeafKind, parallel_chunks};
 use crate::report::{Digest, DiagnosticCode};
-use crate::side::MAX_ANALYZED_FILE_BYTES;
+use crate::side::{DocumentHeader, MAX_ANALYZED_FILE_BYTES};
 
 /// What the pinned HEAD and index say about one inventory path.
 #[derive(Debug, Clone, Default)]
@@ -50,6 +50,16 @@ impl Expect {
     }
 }
 
+/// What a worktree read keeps for later analysis.
+#[derive(Debug, Clone)]
+pub(super) enum Kept {
+    /// Nothing: unchanged content readable from Git, or beyond the bound.
+    Nothing,
+    Bytes(Arc<[u8]>),
+    /// Markdown keeps its header only, at any size.
+    Header(DocumentHeader),
+}
+
 /// The captured state of one inventory path.
 #[derive(Debug, Clone)]
 pub(super) enum DiskResult {
@@ -60,8 +70,7 @@ pub(super) enum DiskResult {
         leaf: Leaf,
         digest: Digest,
         size: u64,
-        /// Kept for later analysis reads, when within the bound.
-        bytes: Option<Arc<[u8]>>,
+        kept: Kept,
     },
     /// A directory at a gitlink path: the caller reads its checkout HEAD.
     GitlinkDir,
@@ -403,13 +412,19 @@ fn read_one(
     let oid = reader.blob_id(&bytes);
     let size = bytes.len() as u64;
     let digest = Digest::of_bytes(&bytes);
-    let keep = size <= MAX_ANALYZED_FILE_BYTES
-        && (!worktree.known.contains(&oid) || analysis_input(&item.path, true));
+    // Content unknown to Git cannot be read back later, so it is kept
+    // whether or not this path is an analysis input.
+    let changed = !worktree.known.contains(&oid);
+    let kept = match retention(&item.path, changed, true) {
+        Retain::Header => Kept::Header(DocumentHeader::of_vec(bytes)),
+        Retain::Full if size <= MAX_ANALYZED_FILE_BYTES => Kept::Bytes(Arc::from(bytes)),
+        Retain::Full | Retain::No => Kept::Nothing,
+    };
     DiskResult::Leaf {
         leaf: Leaf { kind, oid },
         digest,
         size,
-        bytes: keep.then(|| Arc::from(bytes)),
+        kept,
     }
 }
 

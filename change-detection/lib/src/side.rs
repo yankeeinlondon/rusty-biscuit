@@ -19,6 +19,14 @@ pub(crate) const MAX_ANALYZED_FILE_BYTES: u64 = 8 * 1024 * 1024;
 /// Markdown frontmatter beyond this many bytes is not parsed.
 pub(crate) const MAX_FRONTMATTER_BYTES: usize = 1024 * 1024;
 
+/// Bytes beyond [`MAX_FRONTMATTER_BYTES`] scanned for the two fence lines.
+pub(crate) const FENCE_SLACK: usize = 4 * 1024;
+
+/// The leading bytes of a Markdown document that capture keeps and the
+/// documentation reader sees. The body past this point never affects a
+/// report, whatever the document's size.
+pub(crate) const MAX_DOCUMENT_HEADER_BYTES: usize = MAX_FRONTMATTER_BYTES + FENCE_SLACK;
+
 /// At most this many relationship records are emitted per origin endpoint,
 /// after deterministic ordering.
 pub(crate) const MAX_RELATIONSHIPS_PER_ORIGIN: usize = 10_000;
@@ -32,6 +40,37 @@ pub(crate) enum ReadOutcome {
     Absent,
     /// The leaf exists but is larger than the requested bound.
     TooLarge,
+}
+
+/// The first [`MAX_DOCUMENT_HEADER_BYTES`] of a Markdown blob.
+#[derive(Debug, Clone)]
+pub(crate) struct DocumentHeader {
+    pub bytes: Arc<[u8]>,
+    /// `bytes` is the whole document, so a missing closing fence is the end
+    /// of the file rather than the cut.
+    pub complete: bool,
+}
+
+impl DocumentHeader {
+    pub(crate) fn of(bytes: &Arc<[u8]>) -> Self {
+        if bytes.len() <= MAX_DOCUMENT_HEADER_BYTES {
+            Self { bytes: bytes.clone(), complete: true }
+        } else {
+            Self { bytes: Arc::from(&bytes[..MAX_DOCUMENT_HEADER_BYTES]), complete: false }
+        }
+    }
+
+    pub(crate) fn of_vec(mut bytes: Vec<u8>) -> Self {
+        let complete = bytes.len() <= MAX_DOCUMENT_HEADER_BYTES;
+        bytes.truncate(MAX_DOCUMENT_HEADER_BYTES);
+        Self { bytes: Arc::from(bytes), complete }
+    }
+}
+
+/// Whether `path` is a Markdown document. Capture retention, changed-row
+/// dispatch, and documentation matching must agree on this.
+pub(crate) fn is_markdown_path(path: &[u8]) -> bool {
+    path.len() > 3 && path[path.len() - 3..].eq_ignore_ascii_case(b".md")
 }
 
 /// A read that failed for a reason the report must disclose. `code` is one
@@ -55,7 +94,15 @@ pub(crate) trait Snapshot: Send + Sync {
     fn entries(&self) -> &BTreeMap<Vec<u8>, Entry>;
 
     /// The bytes at `path`, if at most `limit` bytes long.
+    ///
+    /// A worktree side may capture a Markdown path's header only; full
+    /// reads of such a path report [`ReadOutcome::TooLarge`]. Markdown is
+    /// read through [`Snapshot::read_header`].
     fn read(&self, path: &[u8], limit: u64) -> Result<ReadOutcome, ReadError>;
+
+    /// The header of the blob or symlink text at `path`, of any size;
+    /// `None` when the side has no bytes there.
+    fn read_header(&self, path: &[u8]) -> Result<Option<DocumentHeader>, ReadError>;
 
     /// Paths that exist on this side but whose capture failed. They are not
     /// in [`Snapshot::entries`], and [`Snapshot::read`] returns the failure,
@@ -129,6 +176,10 @@ impl Snapshot for MemorySnapshot {
             Some(bytes) => Ok(ReadOutcome::Bytes(bytes.clone())),
             None => Ok(ReadOutcome::Absent),
         }
+    }
+
+    fn read_header(&self, path: &[u8]) -> Result<Option<DocumentHeader>, ReadError> {
+        Ok(self.bytes.get(path).map(DocumentHeader::of))
     }
 }
 

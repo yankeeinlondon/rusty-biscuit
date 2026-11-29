@@ -13,13 +13,10 @@ use serde::Deserialize;
 use sniff::filesystem::docs::{BlastRadiusParse, parse_blast_radius_detailed};
 
 use crate::report::{DiagnosticCode, Span};
-use crate::side::MAX_FRONTMATTER_BYTES;
+use crate::side::{MAX_DOCUMENT_HEADER_BYTES, MAX_FRONTMATTER_BYTES};
 
 pub(super) const BLAST_RADIUS: &str = "blast_radius";
 pub(super) const KIND: &str = "kind";
-
-/// Bytes beyond [`MAX_FRONTMATTER_BYTES`] scanned for the two fence lines.
-const FENCE_SLACK: usize = 4 * 1024;
 
 /// Elements past this many in one `blast_radius` are located at the field
 /// rather than individually: each lookup is a lexical scan of the payload.
@@ -86,13 +83,15 @@ impl Declarations {
     }
 }
 
-/// Read the frontmatter of a document whose raw bytes are `bytes`.
-/// `repo_root` is passed through to Sniff's path normalization.
-pub(super) fn read_document(bytes: &[u8], repo_root: &std::path::Path) -> DocFacts {
+/// Read the frontmatter of a document whose leading bytes are `bytes`;
+/// `complete` says they are the whole document, so the end of `bytes` is
+/// the end of the file rather than a cut. `repo_root` is passed through to
+/// Sniff's path normalization.
+pub(super) fn read_document(bytes: &[u8], complete: bool, repo_root: &std::path::Path) -> DocFacts {
     #[cfg(feature = "test-fixtures")]
     crate::testing::record(crate::testing::Parser::Documentation, bytes);
-    let window_len = bytes.len().min(MAX_FRONTMATTER_BYTES + FENCE_SLACK);
-    let truncated = window_len < bytes.len();
+    let window_len = bytes.len().min(MAX_DOCUMENT_HEADER_BYTES);
+    let truncated = !complete || window_len < bytes.len();
     let (text, invalid_utf8) = match std::str::from_utf8(&bytes[..window_len]) {
         Ok(text) => (text, false),
         Err(error) => {

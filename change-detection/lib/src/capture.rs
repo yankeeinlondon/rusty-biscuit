@@ -30,9 +30,9 @@ use sniff::filesystem::git::{
 pub(crate) use self::identity::bind_path_interpretation;
 use self::rows::{Row, StagingFacts, build_rows};
 use self::snapshot::{
-    DigestTable, GitSnapshot, ObjectCache, Source, analysis_input, digest_objects, entry_of, object_code,
+    DigestTable, GitSnapshot, ObjectCache, Retain, Source, digest_objects, entry_of, object_code, retention,
 };
-use self::worktree::{DiskResult, Expect, Worktree};
+use self::worktree::{DiskResult, Expect, Kept, Worktree};
 use crate::AnalysisRequest;
 use crate::report::{
     Analysis, CapturedSide, Comparison, ComparisonMode, Diagnostic, DiagnosticCode, Digest, Entry,
@@ -544,19 +544,20 @@ impl Run<'_> {
                     leaf,
                     digest,
                     size,
-                    bytes,
+                    kept,
                 } => {
                     table.entry(leaf.oid.clone()).or_insert((digest, size));
-                    let source = match bytes {
-                        Some(bytes) => {
+                    let source = match kept {
+                        Kept::Bytes(bytes) => {
                             cache.retain(&leaf.oid, bytes.clone());
                             Source::Bytes(bytes)
                         }
-                        None if known.contains(&leaf.oid) => Source::Object {
+                        Kept::Header(header) => Source::Header(header),
+                        Kept::Nothing if known.contains(&leaf.oid) => Source::Object {
                             id: leaf.oid.clone(),
                             size,
                         },
-                        None => Source::TooLarge,
+                        Kept::Nothing => Source::TooLarge,
                     };
                     snapshot_sources.insert(path.clone(), source);
                     new.insert(path, leaf);
@@ -605,19 +606,19 @@ impl Run<'_> {
         let excluded: BTreeSet<Vec<u8>> = failed_paths.keys().cloned().collect();
         let rows = build_rows(old, &new, Some(&staging), &excluded);
 
-        let mut wanted: BTreeMap<String, bool> = BTreeMap::new();
+        let mut wanted: BTreeMap<String, Retain> = BTreeMap::new();
         want_leaves(&mut wanted, old, &rows, false);
         for row in &rows {
             if let Some(leaf) = row.staging.as_ref().and_then(|facts| facts.staged_leaf.as_ref())
                 && leaf.kind != LeafKind::Gitlink
             {
-                wanted.entry(leaf.oid.clone()).or_insert(false);
+                wanted.entry(leaf.oid.clone()).or_insert(Retain::No);
             }
         }
         // Skip-worktree leaves stand in for disk content and need digests.
         for leaf in new.values() {
             if leaf.kind != LeafKind::Gitlink {
-                wanted.entry(leaf.oid.clone()).or_insert(false);
+                wanted.entry(leaf.oid.clone()).or_insert(Retain::No);
             }
         }
         let failures = digest_objects(objects, &wanted, table, cache);
@@ -798,18 +799,17 @@ fn commit_side_id(side: &CapturedSide) -> Digest {
     }
 }
 
-/// Record every non-gitlink blob of `leaves` in `wanted`, flagging for
-/// retention those later analysis will read: changed rows' leaves and data,
-/// manifest, and Markdown files.
-fn want_leaves(wanted: &mut BTreeMap<String, bool>, leaves: &BTreeMap<Vec<u8>, Leaf>, rows: &[Row], include_rust: bool) {
+/// Record every non-gitlink blob of `leaves` in `wanted` with the strongest
+/// [`retention`] any of its paths needs.
+fn want_leaves(wanted: &mut BTreeMap<String, Retain>, leaves: &BTreeMap<Vec<u8>, Leaf>, rows: &[Row], include_rust: bool) {
     let changed: BTreeSet<&Vec<u8>> = rows.iter().flat_map(Row::paths).collect();
     for (path, leaf) in leaves {
         if leaf.kind == LeafKind::Gitlink {
             continue;
         }
-        let retain = changed.contains(path) || analysis_input(path, include_rust);
-        let slot = wanted.entry(leaf.oid.clone()).or_insert(false);
-        *slot |= retain;
+        let retain = retention(path, changed.contains(path), include_rust);
+        let slot = wanted.entry(leaf.oid.clone()).or_insert(Retain::No);
+        *slot = (*slot).max(retain);
     }
 }
 

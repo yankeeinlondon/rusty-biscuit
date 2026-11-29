@@ -2,7 +2,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use crate::report::{FileAnalysis, GitOid, Position, Severity};
-use crate::side::{MAX_FRONTMATTER_BYTES, MAX_RELATIONSHIPS_PER_ORIGIN, MemorySnapshot, ReadError};
+use crate::side::{
+    DocumentHeader, MAX_ANALYZED_FILE_BYTES, MAX_DOCUMENT_HEADER_BYTES, MAX_FRONTMATTER_BYTES, MAX_RELATIONSHIPS_PER_ORIGIN,
+    MemorySnapshot, ReadError, ReadOutcome,
+};
 
 const DOC: &str = "docs/guide.md";
 
@@ -558,14 +561,10 @@ fn documentation_strict_yaml_rejects_tags_keys_and_extra_documents() {
 }
 
 #[test]
-fn documentation_oversized_frontmatter_and_file_are_limits() {
+fn documentation_oversized_frontmatter_is_a_located_limit() {
     let big_frontmatter = format!("---\ntitle: {}\nblast_radius: [src/lib.rs]\n---\n", "x".repeat(MAX_FRONTMATTER_BYTES));
     let unclosed_big = format!("---\ntitle: {}\n", "x".repeat(MAX_FRONTMATTER_BYTES + 8 * 1024));
-    let big_file = format!(
-        "---\nblast_radius: [src/lib.rs]\n---\n{}",
-        "x".repeat(MAX_ANALYZED_FILE_BYTES as usize)
-    );
-    for doc in [&big_frontmatter, &unclosed_big, &big_file] {
+    for doc in [&big_frontmatter, &unclosed_big] {
         let (old, new, files) = unchanged_doc(doc);
 
         let outcome = run(&old, &new, &files);
@@ -580,13 +579,29 @@ fn documentation_oversized_frontmatter_and_file_are_limits() {
 
 #[test]
 fn documentation_large_body_after_small_frontmatter_is_read() {
-    let doc = format!("---\nblast_radius: [src/lib.rs]\n---\n{}", "x".repeat(2 * MAX_FRONTMATTER_BYTES));
-    let (old, new, files) = unchanged_doc(&doc);
+    for body in [2 * MAX_FRONTMATTER_BYTES, MAX_ANALYZED_FILE_BYTES as usize + 1] {
+        let doc = format!("---\nblast_radius: [src/lib.rs]\n---\n{}", "x".repeat(body));
+        let (old, new, files) = unchanged_doc(&doc);
 
-    let outcome = run(&old, &new, &files);
+        let outcome = run(&old, &new, &files);
 
-    assert_eq!(outcome.relationships.len(), 2);
-    assert!(outcome.findings.limits.is_empty());
+        assert_eq!(outcome.relationships.len(), 2, "body of {body} bytes");
+        assert!(outcome.findings.limits.is_empty(), "body of {body} bytes");
+    }
+}
+
+/// A header cut inside an unclosed fence is a size limit, while the same
+/// bytes as a complete document are a document without frontmatter.
+#[test]
+fn documentation_header_cut_differs_from_end_of_file() {
+    let unclosed = format!("---\ntitle: {}", "x".repeat(MAX_DOCUMENT_HEADER_BYTES - 11));
+    assert_eq!(unclosed.len(), MAX_DOCUMENT_HEADER_BYTES);
+
+    let cut = frontmatter::read_document(unclosed.as_bytes(), false, Path::new(""));
+    let whole = frontmatter::read_document(unclosed.as_bytes(), true, Path::new(""));
+
+    assert!(matches!(cut, frontmatter::DocFacts::FrontmatterTooLarge { .. }), "{cut:?}");
+    assert!(matches!(whole, frontmatter::DocFacts::Read(_)), "{whole:?}");
 }
 
 #[test]
@@ -671,6 +686,11 @@ impl Snapshot for Counting<'_> {
     fn read(&self, path: &[u8], limit: u64) -> Result<ReadOutcome, ReadError> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         self.inner.read(path, limit)
+    }
+
+    fn read_header(&self, path: &[u8]) -> Result<Option<DocumentHeader>, ReadError> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.inner.read_header(path)
     }
 }
 

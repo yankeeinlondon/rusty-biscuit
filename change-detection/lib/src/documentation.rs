@@ -25,7 +25,7 @@ use crate::report::{
     Analysis, Diagnostic, DiagnosticCode, Digest, Endpoint, EndpointType, Entry, Evidence, FileChange,
     FileKind, GitPath, Limit, LimitCode, Origin, Relationship, Side, SideOrBoth, Span,
 };
-use crate::side::{Findings, MAX_ANALYZED_FILE_BYTES, ReadOutcome, Snapshot};
+use crate::side::{Findings, Snapshot, is_markdown_path};
 
 use frontmatter::{BLAST_RADIUS, DocFacts, Declarations, KIND, KindFact};
 
@@ -58,7 +58,7 @@ pub(crate) fn match_documents(
             let Entry::Blob { digest, .. } = entry else {
                 continue;
             };
-            if !is_markdown(path) {
+            if !is_markdown_path(path) {
                 continue;
             }
             let facts = match cache.get(digest) {
@@ -97,10 +97,6 @@ pub(crate) fn match_documents(
 /// slash-separated relative entries are omitted so their comparison identity
 /// stays identical across locations and hosts.
 pub(crate) type PathInterpretations = BTreeSet<(Side, String, Option<String>)>;
-
-fn is_markdown(path: &[u8]) -> bool {
-    path.len() > 3 && path[path.len() - 3..].eq_ignore_ascii_case(b".md")
-}
 
 /// One Markdown blob at one path on one side.
 struct Document<'a> {
@@ -180,20 +176,13 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    /// Read and interpret one document, or record why it could not be read.
+    /// Read and interpret one document's header, or record why it could not
+    /// be read. Only the header is read, so the body's size never matters.
     /// Read failures are not cached: they may be specific to the side.
     fn read(&self, snapshot: &dyn Snapshot, path: &[u8], findings: &mut Findings) -> Option<DocFacts> {
-        match snapshot.read(path, MAX_ANALYZED_FILE_BYTES) {
-            Ok(ReadOutcome::Bytes(bytes)) => Some(frontmatter::read_document(&bytes, self.repo_root)),
-            Ok(ReadOutcome::TooLarge) => {
-                findings.limit(
-                    Limit::new(LimitCode::AnalysisLimitReached, Analysis::Documentation)
-                        .side(snapshot.side())
-                        .path(GitPath::from(path)),
-                );
-                None
-            }
-            Ok(ReadOutcome::Absent) => None,
+        match snapshot.read_header(path) {
+            Ok(Some(header)) => Some(frontmatter::read_document(&header.bytes, header.complete, self.repo_root)),
+            Ok(None) => None,
             Err(error) => {
                 findings.read_failed(error, snapshot.side(), path);
                 None

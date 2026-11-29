@@ -8,15 +8,44 @@ use sniff::filesystem::git::{ObjectError, PinnedObjects};
 
 use super::{Leaf, LeafKind, parallel_chunks};
 use crate::report::{Digest, DiagnosticCode, Entry, GitOid, Side};
-use crate::side::{MAX_ANALYZED_FILE_BYTES, ReadError, ReadOutcome, Snapshot};
+use crate::side::{DocumentHeader, MAX_ANALYZED_FILE_BYTES, ReadError, ReadOutcome, Snapshot, is_markdown_path};
 
 /// BLAKE3 digest and byte size per Git blob id.
 pub(super) type DigestTable = HashMap<String, (Digest, u64)>;
 
+/// How much of a blob capture keeps for later analysis. Ordered so that the
+/// strongest need of any path sharing a blob id wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Retain {
+    No,
+    /// Markdown: only the documentation reader reads it, through its header.
+    Header,
+    Full,
+}
+
+/// How much of `path` later analysis reads: the header of Markdown, the
+/// whole of changed files and data, manifest, and (for a worktree) Rust
+/// inputs, and nothing otherwise.
+pub(super) fn retention(path: &[u8], changed: bool, include_rust: bool) -> Retain {
+    if is_markdown_path(path) {
+        Retain::Header
+    } else if changed || analysis_input(path, include_rust) {
+        Retain::Full
+    } else {
+        Retain::No
+    }
+}
+
+/// Blob bytes kept by the shared cache.
+enum Cached {
+    Full(Arc<[u8]>),
+    Header(DocumentHeader),
+}
+
 /// Blob bytes shared by both sides, keyed by Git blob id.
 pub(super) struct ObjectCache {
     objects: Option<PinnedObjects>,
-    bytes: Mutex<HashMap<String, Arc<[u8]>>>,
+    bytes: Mutex<HashMap<String, Cached>>,
 }
 
 impl ObjectCache {
@@ -28,10 +57,15 @@ impl ObjectCache {
     }
 
     pub(super) fn retain(&self, id: &str, bytes: Arc<[u8]>) {
-        self.lock().insert(id.to_owned(), bytes);
+        self.lock().insert(id.to_owned(), Cached::Full(bytes));
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<[u8]>>> {
+    /// Keep `header` unless the whole blob is already kept.
+    fn retain_header(&self, id: &str, header: DocumentHeader) {
+        self.lock().entry(id.to_owned()).or_insert(Cached::Header(header));
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Cached>> {
         self.bytes.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -39,9 +73,27 @@ impl ObjectCache {
         if size > limit {
             return Ok(ReadOutcome::TooLarge);
         }
-        if let Some(bytes) = self.lock().get(id) {
+        if let Some(Cached::Full(bytes)) = self.lock().get(id) {
             return Ok(ReadOutcome::Bytes(bytes.clone()));
         }
+        let bytes = self.load(id, size)?;
+        self.retain(id, bytes.clone());
+        Ok(ReadOutcome::Bytes(bytes))
+    }
+
+    fn read_header(&self, id: &str, size: u64) -> Result<DocumentHeader, ReadError> {
+        match self.lock().get(id) {
+            Some(Cached::Full(bytes)) => return Ok(DocumentHeader::of(bytes)),
+            Some(Cached::Header(header)) => return Ok(header.clone()),
+            None => {}
+        }
+        let header = DocumentHeader::of(&self.load(id, size)?);
+        self.retain_header(id, header.clone());
+        Ok(header)
+    }
+
+    /// Decode the pinned blob `id`, whose recorded size is `size`.
+    fn load(&self, id: &str, size: u64) -> Result<Arc<[u8]>, ReadError> {
         let Some(objects) = &self.objects else {
             return Err(ReadError {
                 code: DiagnosticCode::CaptureFailed,
@@ -61,8 +113,7 @@ impl ObjectCache {
                 code: DiagnosticCode::ObjectUnreadable,
             });
         }
-        self.retain(id, bytes.clone());
-        Ok(ReadOutcome::Bytes(bytes))
+        Ok(bytes)
     }
 }
 
@@ -74,16 +125,17 @@ pub(super) fn object_code(error: &ObjectError) -> DiagnosticCode {
 }
 
 /// Read every blob in `wanted` once (in parallel), recording its digest and
-/// size, and keep the bytes of those flagged for retention that are within
-/// the analysis bound. Ids already in `table` are skipped. Returns the ids
+/// size, and keep what its [`Retain`] asks for: the whole blob within the
+/// analysis bound, otherwise its header when one is wanted. Ids already in
+/// `table` are skipped. Returns the ids
 /// that could not be read, with their diagnostic codes, in id order.
 pub(super) fn digest_objects(
     objects: &PinnedObjects,
-    wanted: &BTreeMap<String, bool>,
+    wanted: &BTreeMap<String, Retain>,
     table: &mut DigestTable,
     cache: &ObjectCache,
 ) -> Vec<(String, DiagnosticCode)> {
-    let todo: Vec<(&String, bool)> = wanted
+    let todo: Vec<(&String, Retain)> = wanted
         .iter()
         .filter(|(id, _)| !table.contains_key(id.as_str()))
         .map(|(id, retain)| (id, *retain))
@@ -96,8 +148,12 @@ pub(super) fn digest_objects(
                 Ok(bytes) => {
                     let digest = Digest::of_bytes(&bytes);
                     let size = bytes.len() as u64;
-                    if *retain && size <= MAX_ANALYZED_FILE_BYTES {
-                        cache.retain(id, Arc::from(bytes));
+                    match retain {
+                        Retain::Full if size <= MAX_ANALYZED_FILE_BYTES => cache.retain(id, Arc::from(bytes)),
+                        // An oversized blob also named by a Markdown path
+                        // still serves that path's header.
+                        Retain::Full | Retain::Header => cache.retain_header(id, DocumentHeader::of_vec(bytes)),
+                        Retain::No => {}
                     }
                     ((*id).clone(), Ok((digest, size)))
                 }
@@ -143,6 +199,8 @@ pub(super) enum Source {
     Object { id: String, size: u64 },
     /// Bytes captured from disk.
     Bytes(Arc<[u8]>),
+    /// The header of Markdown captured from disk; the body is not kept.
+    Header(DocumentHeader),
     /// Captured bytes too large to keep for detailed analysis.
     TooLarge,
     /// A gitlink: it has no bytes on this side.
@@ -198,7 +256,22 @@ impl Snapshot for GitSnapshot {
             Some(Source::Object { id, size }) => self.cache.read(id, *size, limit),
             Some(Source::Bytes(bytes)) if bytes.len() as u64 > limit => Ok(ReadOutcome::TooLarge),
             Some(Source::Bytes(bytes)) => Ok(ReadOutcome::Bytes(bytes.clone())),
-            Some(Source::TooLarge) => Ok(ReadOutcome::TooLarge),
+            Some(Source::Header(_) | Source::TooLarge) => Ok(ReadOutcome::TooLarge),
+        }
+    }
+
+    fn read_header(&self, path: &[u8]) -> Result<Option<DocumentHeader>, ReadError> {
+        if let Some(code) = self.failed.get(path) {
+            return Err(ReadError { code: *code });
+        }
+        match self.sources.get(path) {
+            None | Some(Source::Gitlink) => Ok(None),
+            Some(Source::Object { id, size }) => self.cache.read_header(id, *size).map(Some),
+            Some(Source::Bytes(bytes)) => Ok(Some(DocumentHeader::of(bytes))),
+            Some(Source::Header(header)) => Ok(Some(header.clone())),
+            // Worktree capture keeps a header for every Markdown path, so
+            // only non-Markdown content lands here.
+            Some(Source::TooLarge) => Err(ReadError { code: DiagnosticCode::CaptureFailed }),
         }
     }
 
@@ -209,10 +282,11 @@ impl Snapshot for GitSnapshot {
     }
 }
 
-/// Whether later analysis reads this path on every side, not only when it
-/// changed: Cargo manifests and lockfiles, other TOML/JSON/YAML data,
-/// Markdown, and (for a worktree) Rust sources used for module lookup.
-pub(super) fn analysis_input(path: &[u8], include_rust: bool) -> bool {
+/// Whether later analysis reads the whole of this path on every side, not
+/// only when it changed: Cargo manifests and lockfiles, other TOML/JSON/YAML
+/// data, and (for a worktree) Rust sources used for module lookup. Markdown
+/// is read through its header (see [`retention`]).
+fn analysis_input(path: &[u8], include_rust: bool) -> bool {
     let name = path.rsplit(|byte| *byte == b'/').next().unwrap_or(path);
     let ends_with = |suffix: &[u8]| {
         name.len() >= suffix.len() && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
@@ -222,6 +296,5 @@ pub(super) fn analysis_input(path: &[u8], include_rust: bool) -> bool {
         || ends_with(b".json")
         || ends_with(b".yaml")
         || ends_with(b".yml")
-        || ends_with(b".md")
         || (include_rust && ends_with(b".rs"))
 }

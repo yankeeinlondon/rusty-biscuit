@@ -184,7 +184,7 @@ fn assemble(request: &AnalysisRequest, captured: capture::Captured) -> Report {
     use std::collections::BTreeSet;
 
     use report::{Analysis, FileAnalysis, Limit, LimitCode, Outcome, Owners, Side};
-    use side::{MAX_ANALYZED_FILE_BYTES, MAX_RELATIONSHIPS_PER_ORIGIN, ReadOutcome, Snapshot};
+    use side::{MAX_ANALYZED_FILE_BYTES, MAX_RELATIONSHIPS_PER_ORIGIN, ReadOutcome, Snapshot, is_markdown_path};
 
     let capture::Captured {
         outcome,
@@ -234,14 +234,23 @@ fn assemble(request: &AnalysisRequest, captured: capture::Captured) -> Report {
             continue;
         }
 
-        // The analyzable bytes of each side: a blob within the size bound.
+        // The analyzable bytes of each side: a blob within the size bound,
+        // or a Markdown document's header, which is all its analyzer reads.
         let mut bytes: [Option<std::sync::Arc<[u8]>>; 2] = [None, None];
         let mut unreadable = false;
         for side in [Side::Old, Side::New] {
             let (Some(path), Some(report::Entry::Blob { .. })) = (file.path(side), file.entry(side)) else {
                 continue;
             };
-            match sides[side_index(side)].read(path.as_bytes(), MAX_ANALYZED_FILE_BYTES) {
+            let snapshot = sides[side_index(side)];
+            let read = if is_markdown_path(path.as_bytes()) {
+                snapshot
+                    .read_header(path.as_bytes())
+                    .map(|header| header.map_or(ReadOutcome::Absent, |header| ReadOutcome::Bytes(header.bytes)))
+            } else {
+                snapshot.read(path.as_bytes(), MAX_ANALYZED_FILE_BYTES)
+            };
+            match read {
                 Ok(ReadOutcome::Bytes(data)) => bytes[side_index(side)] = Some(data),
                 Ok(ReadOutcome::Absent) => {}
                 Ok(ReadOutcome::TooLarge) => {
@@ -496,7 +505,7 @@ fn classify_path(name: &[u8]) -> PathDomain {
         PathDomain::Rust
     } else if let Some(format) = config::format_for(name) {
         PathDomain::Config(format)
-    } else if is_markdown(name) {
+    } else if side::is_markdown_path(name) {
         PathDomain::Markdown
     } else if is_other_source_language(name) {
         PathDomain::UnsupportedLanguage
@@ -511,10 +520,6 @@ fn is_cargo_lock(name: &[u8]) -> bool {
 
 fn has_suffix_ignore_case(name: &[u8], suffix: &[u8]) -> bool {
     name.len() >= suffix.len() && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-}
-
-fn is_markdown(name: &[u8]) -> bool {
-    name.len() > 3 && has_suffix_ignore_case(name, b".md")
 }
 
 /// Source files of languages this analyzer recognizes but does not analyze
