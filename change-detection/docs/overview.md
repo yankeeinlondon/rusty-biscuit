@@ -183,7 +183,8 @@ will meet most often:
   `unsupported_language` or `unsupported_format`.
 - **Size bounds.** A file larger than 8 MiB on a side, Markdown frontmatter
   larger than 1 MiB, or more than 10,000 effects from one origin produces
-  `analysis_limit_reached`.
+  `analysis_limit_reached`. A Markdown body of any length is never read, so
+  it cannot hide the document's `blast_radius` declarations.
 
 [Limits and diagnostics](report.md#limits-and-diagnostics) and
 [Rust analysis limits](report.md#rust-analysis-limits) list every code.

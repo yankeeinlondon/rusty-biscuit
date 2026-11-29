@@ -104,6 +104,12 @@ Every module except `report` is private; the public surface is `lib.rs` plus
   the declaring manifest directory and that side's regular file paths. The
   impact join applies the changed-path and internal-prompt filters, sharing the
   prompt predicate with supplied fact binding.
+- **Markdown is header-only.** Capture keeps, and `Snapshot::read_header`
+  returns, at most `MAX_DOCUMENT_HEADER_BYTES` of a Markdown path with a
+  `complete` flag (end of file versus the cut); the body is hashed for
+  identity and dropped. `side::is_markdown_path` is the one predicate that
+  capture retention, changed-row dispatch, and documentation matching share.
+  No other analyzer may read a Markdown path in full.
 - **Size bounds** live in `side.rs` (8 MiB per file per side, 1 MiB
   frontmatter, 10,000 relationships per origin) and surface as
   `analysis_limit_reached`.

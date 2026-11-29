@@ -55,7 +55,7 @@ an empty one is `[]`.
 | Key | Meaning |
 |---|---|
 | `schema_version` | Always `1` for this schema. |
-| `analyzer_version` | Currently `4`. Increases whenever what the analyzer reports changes. Compare reports only when both numbers match. |
+| `analyzer_version` | Currently `5`. Increases whenever what the analyzer reports changes. Compare reports only when both numbers match. |
 | `outcome` | `completed`, `partial`, or `failed` (see [Outcomes](#outcomes)). |
 | `comparison` | What was compared and the identities of both captured sides. |
 | `files` | One row per changed path. |
@@ -579,6 +579,11 @@ A **limit** says what was not established: `code`, `analysis` (`capture`,
 the `side`, `path`, `origin`, or `location` it applies to.
 `analysis_limit_reached` means a size bound was hit: 8 MiB per file per side,
 1 MiB of Markdown frontmatter, or 10,000 relationships from one origin.
+A Markdown document is read only up to the end of its frontmatter (at most
+1 MiB plus 4 KiB for the fence lines), so a long body never hides its
+`blast_radius` declarations or makes the file row `file_level`; only the
+frontmatter itself can exceed the bound, and that limit is located at the
+document's first line.
 
 A **diagnostic** says what was wrong with an input: `code`, `severity`,
 `operation`, and where (`side`, `path`, `location`, `field`, `index`). It
@@ -594,7 +599,7 @@ the same inputs produce byte-identical JSON.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 4,
+  "analyzer_version": 5,
   "outcome": "completed",
   "comparison": {
     "mode": "commits",
@@ -627,7 +632,7 @@ result.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 4,
+  "analyzer_version": 5,
   "outcome": "failed",
   "comparison": {
     "mode": "commits",
@@ -657,7 +662,7 @@ is still reported.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 4,
+  "analyzer_version": 5,
   "outcome": "partial",
   "comparison": {
     "mode": "worktree",
@@ -704,7 +709,7 @@ untracked, and `lib/src/lib.rs` was edited and staged, then restored on disk.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 4,
+  "analyzer_version": 5,
   "outcome": "completed",
   "comparison": {
     "mode": "worktree",
@@ -774,7 +779,7 @@ explains why `app` may have been affected.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 4,
+  "analyzer_version": 5,
   "outcome": "completed",
   "comparison": {
     "mode": "commits",
