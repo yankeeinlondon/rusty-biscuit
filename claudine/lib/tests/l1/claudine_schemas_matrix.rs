@@ -264,7 +264,7 @@ const COLUMNS: &[Column] = &[
     Column {
         name: "trigger_condition_operand",
         file: "composition.yaml",
-        pointer: "/match/all/1/group/6/start",
+        pointer: "/match/all/2/group/6/start",
         probes: ("start: hi", "start: null"),
         selection: true,
         outcomes: [Error; 8],

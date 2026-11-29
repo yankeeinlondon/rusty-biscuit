@@ -88,13 +88,7 @@ fn authored_property(prefix: &str, owner: &[String], key: Option<&str>) -> Strin
 /// An authored property such as `sequence[1].group` as JSON Pointer
 /// segments.
 pub(super) fn property_pointer(property: &str) -> Vec<String> {
-    property_segments(property)
-        .into_iter()
-        .map(|segment| match segment {
-            YamlPathSegment::Key(key) => key,
-            YamlPathSegment::Index(index) => index.to_string(),
-        })
-        .collect()
+    super::positions::segments(&property_segments(property))
 }
 
 /// The tasks `verdict` belongs to: every occurrence of the innermost task
@@ -115,7 +109,7 @@ pub(super) fn key_owners(tasks: &[CheckedTask], verdict: &KeyVerdict) -> Vec<usi
             return None;
         }
         let direct_match = if let Some(pointer) = &task.site.row_pointer {
-            verdict.owner.starts_with(pointer)
+            verdict.owner.starts_with(&super::positions::segments(pointer))
         } else {
             encloses(property)
         };
@@ -154,25 +148,25 @@ impl Check {
         {
             let report = contract.validate_data(source.value, &simplified_schema::PositionMap::new());
             let mut problems = keyed_problems(report.problems, report.key_advice);
-            self.locate_schema_keys(file, true, source.orders, &mut problems);
+            self.locate_schema_keys(file, &mut problems);
             return verdicts(file, problems, None);
         }
         let report = if let Some(markdown) = observed.as_ref().and_then(|source| source.markdown)
             .or_else(|| root.filter(|_| !composition::is_yaml_source(file)).map(|root| &root.markdown))
         {
-            let positions = self.position_map(file, true, markdown.frontmatter().mapping_orders());
+            let positions = self.position_map(file);
             schemas.validate_with_source_positions(markdown, &positions).ok()
         } else if SourceFormat::for_path(file) == SourceFormat::Yaml {
             use darkmatter::markdown::schemas::YamlOutcome;
             use simplified_schema::yaml_documents::LoadedYamlDocument;
             let parsed = observed.as_ref().and_then(|source| {
-                Some((source.text, source.yaml?, source.orders))
+                Some((source.text, source.yaml?))
             }).or_else(|| {
                 let root = root?;
-                Some((root.original_text.as_str(), self.root_yaml.as_ref()?, root.markdown.frontmatter().mapping_orders()))
+                Some((root.original_text.as_str(), self.root_yaml.as_ref()?))
             });
-            let validation = parsed.and_then(|(text, yaml, orders)| {
-                let positions = self.position_map(file, false, orders);
+            let validation = parsed.and_then(|(text, yaml)| {
+                let positions = self.position_map(file);
                 let document = LoadedYamlDocument::admit_parsed(text, file, yaml.as_ref().clone(), positions).ok()?;
                 schemas.validate_loaded_yaml_document(&document).ok()
             });
@@ -201,7 +195,7 @@ impl Check {
         };
         let Some(schema) = registered_kind(kind, file, context) else { return Vec::new() };
         let mut problems = data_key_problems(&schema, &instance);
-        self.locate_schema_keys(file, source.markdown.is_some(), source.orders, &mut problems);
+        self.locate_schema_keys(file, &mut problems);
         verdicts(file, problems, None)
     }
 
@@ -221,6 +215,7 @@ impl Check {
                 registered_kind("sequence", file, source_context.file_resolution_context())
             }) else { continue };
             let Some(prefix) = &task.site.row_pointer else { continue };
+            let prefix = super::positions::segments(prefix);
             let pointer = JsonPointer::from_segments(prefix.clone()).as_pointer_string();
             let Some(authored) = source.value.pointer(&pointer) else { continue };
             let instance = serde_json::json!({"kind": "sequence", "sequence": [&task.item]});
@@ -240,7 +235,7 @@ impl Check {
                 problem.path = problem.instance_path.as_pointer_string();
                 true
             });
-            self.locate_schema_keys(file, source.markdown.is_some(), source.orders, &mut problems);
+            self.locate_schema_keys(file, &mut problems);
             rows.extend(verdicts(file, problems, Some((&task.site.identity, property, prefix.len()))));
         }
         rows

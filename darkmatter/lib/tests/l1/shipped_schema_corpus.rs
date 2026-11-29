@@ -228,6 +228,24 @@ const EXCEPTIONS: &[Exception] = &[
     ),
     exception(
         "claudine/registration",
+        "task-document.yaml",
+        Class::Trigger,
+        "selects the task contract for Markdown frontmatter",
+    ),
+    exception(
+        "claudine/registration",
+        "group-document.yaml",
+        Class::Trigger,
+        "selects the group contract for Markdown frontmatter",
+    ),
+    exception(
+        "claudine/registration",
+        "group-catalog-document.yaml",
+        Class::Trigger,
+        "selects the group catalog contract for Markdown frontmatter",
+    ),
+    exception(
+        "claudine/registration",
         "group.yaml",
         Class::GlobalCatalog,
         "Claudine's `group` host namespace, read only by its registered catalog",

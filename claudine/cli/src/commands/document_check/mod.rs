@@ -193,7 +193,7 @@ struct PromptTask<'a> {
     /// will see them.
     with_evaluated: Map<String, Value>,
     /// The task's authored object, which may come from a selected data row.
-    with_source: Option<(&'a Path, &'a str)>,
+    with_source: Option<(&'a Path, Vec<YamlPathSegment>)>,
     /// The `with:` keys known only at the task's turn.
     with_late: Vec<String>,
     /// The task's step-level `agent:` as written, which it reads as data.
@@ -970,6 +970,13 @@ impl Check {
         trail: Trail,
         document: Option<&std::path::Path>,
     ) -> Option<FindingId> {
+        self.push_error_context(subject, error, trail, document, None)
+    }
+
+    fn push_error_context(
+        &mut self, subject: SubjectId, error: &(dyn std::error::Error + 'static), trail: Trail,
+        document: Option<&Path>, task: Option<&composition::CheckedTask>,
+    ) -> Option<FindingId> {
         use darkmatter::markdown::compose::report_diagnostics::{
             COMPOSE_FAILURE_CODE, error_diagnostics, with_document_fallback,
         };
@@ -978,7 +985,7 @@ impl Check {
         if let Some(composition) = error.downcast_ref::<CompositionError>()
             && !std::ptr::eq(composition.presented(), composition)
         {
-            return self.push_error_in(subject, composition.presented(), trail, document);
+            return self.push_error_context(subject, composition.presented(), trail, document, task);
         }
         if let Some(CompositionError::RemovedGrammar { site: Some(site), removed, .. }) = error.downcast_ref::<CompositionError>() {
             let root_pass = self.root_positions.recording == Some(subject) || self.root_positions.probing == Some(subject);
@@ -1074,7 +1081,7 @@ impl Check {
                 if let Some(CompositionError::SequenceSourceShape { actual_type, .. }) = composition {
                     diagnostic.actual_type = Some((*actual_type).to_string());
                 }
-                match composition.and_then(|composition| self.error_source(composition)) {
+                match composition.and_then(|composition| self.task_error_source(composition, task)) {
                     Some(source) => diagnostic.with_source(source),
                     None => diagnostic,
                 }
@@ -1107,16 +1114,38 @@ impl Check {
     /// at its own reported position, else that file. `None` when the error
     /// names no file.
     fn error_source(&self, error: &CompositionError) -> Option<DiagnosticSource> {
+        self.task_error_source(error, None)
+    }
+
+    fn task_error_source(&self, error: &CompositionError, task: Option<&composition::CheckedTask>) -> Option<DiagnosticSource> {
+        let locate = |file: &Path, property: &str, value| {
+            if let Some(task) = task.filter(|task| task.site.row.is_some()) {
+                for (base_file, base) in [task.site.authored(), (task.site.file.as_path(), task.site.property.as_str())] {
+                    if file == base_file && let Some(tail) = property.strip_prefix(base)
+                        && (tail.is_empty() || tail.starts_with('.'))
+                    {
+                        return self.locate_task_field(task, tasks::property_segments(tail), value);
+                    }
+                }
+            }
+            self.locate_in(file, property, None, value)
+        };
         if let Some(site) = error.sequence_site() {
             let file = site.file.clone()?;
             if let Some((line, column)) = site.position {
                 return Some(DiagnosticSource::at(Some(file), line, column));
             }
+            if matches!(error, CompositionError::SequenceOffsetNotAList { .. } | CompositionError::SequenceOffsetMissing { .. })
+                && let Some(offset) = &site.property
+            {
+                let path: Vec<_> = offset.split('.').map(|key| YamlPathSegment::Key(key.into())).collect();
+                return Some(self.locate_path(&file, &path, true));
+            }
             return Some(match &site.property {
                 Some(property) => {
-                    let located = self.locate_in(&file, property, None, true);
+                    let located = locate(&file, property, true);
                     if located.line.is_none() && matches!(error, CompositionError::SequenceSourceShape { .. }) {
-                        self.locate_in(&file, property, None, false)
+                        locate(&file, property, false)
                     } else {
                         located
                     }
@@ -1128,15 +1157,15 @@ impl Check {
             CompositionError::LifecycleStackInvalidShape { source_path, property, .. }
             | CompositionError::LoopInvalid { source_path, property, .. }
             | CompositionError::TaskWhenInvalid { source_path, property, .. } => {
-                return Some(self.locate_in(source_path, property, None, true));
+                return Some(locate(source_path, property, true));
             }
             CompositionError::LifecycleWithNotMapping { source_path, property, path, .. } => {
                 let property = if property.is_empty() { path.clone() } else { format!("{property}.{path}") };
-                return Some(self.locate_in(source_path, &property, None, true));
+                return Some(locate(source_path, &property, true));
             }
             CompositionError::WhenMisplaced { source_path, property, .. }
             | CompositionError::SequenceDeclarationMisplaced { source_path, property, .. } => {
-                return Some(self.locate_in(source_path, property, None, false));
+                return Some(locate(source_path, property, false));
             }
             // At the `$schema` the document wrote, when it wrote one.
             CompositionError::SchemaLoad { source_path, .. } => {

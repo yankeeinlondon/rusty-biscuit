@@ -1284,3 +1284,43 @@ fn direct_yaml_uses_one_observation_for_its_root_and_positions() {
     let opens = fs::read_to_string(log).unwrap();
     assert_eq!(opens.lines().filter(|path| std::path::Path::new(path).ends_with("seq.yaml")).count(), 1, "{opens}");
 }
+
+#[rstest::rstest]
+#[case("steps.yaml", "batch[0]: [{name: leg, prompt: ./ok.md, candidate: ./missing.md}]", 1, 52)]
+#[case("steps", "batch[0]:\n  - name: leg\n    prompt: ./ok.md\n    candidate: ./missing.md", 4, 16)]
+#[case("steps.json5", "{'batch[0]': [{name: 'leg', prompt: './ok.md', candidate: './missing.md'}]}", 1, 59)]
+fn selected_reference_locates_its_operand(
+    #[case] file: &str, #[case] data: &str, #[case] line: u64, #[case] column: u64,
+) {
+    let root = root_reference(&format!("./{file} -> batch[0]::map(candidate, prompt)"));
+    let fixture = fixture("selected-operand", &[("root.md", &root), ("ok.md", "---\nagent: goose\n---\nOkay."), (file, data)]);
+    let errors = |document: &str| {
+        let (_, report) = check_json(&fixture, document);
+        rows(&report).into_iter().filter(|row| row.severity == "error").collect::<Vec<_>>()
+    };
+    let before = errors("root.md");
+    assert_eq!(before.len(), 1, "{before:?}");
+    assert_eq!(before[0].at, at(file, line, column));
+    fs::write(fixture.cwd().join(file), data.replace("./missing.md", "./ok.md")).unwrap();
+    assert!(errors("root.md").is_empty());
+}
+
+#[rstest::rstest]
+#[case("[invalid]", "42", &[2, 3])]
+#[case("valid", "42", &[3])]
+#[case("[invalid]", "./ok.md", &[2])]
+#[case("42", "./ok.md", &[2])]
+#[case("valid", "./ok.md", &[])]
+fn direct_formal_yaml_reports_each_independent_refusal(
+    #[case] description: &str, #[case] prompt: &str, #[case] expected_lines: &[u64],
+) {
+    let root = format!("kind: sequence\ndescription: {description}\nsequence: [{{name: leg, prompt: {prompt}}}]\n");
+    let fixture = fixture("formal-refusals", &[("root.yaml", &root), ("ok.md", "---\nagent: goose\n---\nOkay.")]);
+    let (status, report) = check_json(&fixture, "root.yaml");
+    let errors: Vec<_> = rows(&report).into_iter().filter(|row| row.severity == "error").collect();
+    assert_eq!(errors.len(), expected_lines.len(), "{errors:?}");
+    for (error, &line) in errors.iter().zip(expected_lines) {
+        assert_eq!(error.at, at("root.yaml", line, if line == 2 { 14 } else { 32 }), "{error:?}");
+    }
+    assert_eq!(status, Some(if expected_lines.is_empty() { 0 } else { 2 }));
+}

@@ -1210,6 +1210,13 @@ script tells findings apart by `code`, never by message text. Every failure
 the check meets, even a root document that cannot be read or an invalid
 configuration, is a finding in this one report.
 
+For a selected list such as `./steps.yaml -> rows::map(candidate, prompt)`,
+a missing prompt points to the `candidate` value that supplied the path.
+Block and inline YAML use the coordinates of the authored token when available.
+A direct `kind: sequence` YAML file with `prompt: 42` reports one task error.
+Fixing the prompt clears that error even if the document has a separate
+invalid field.
+
 | Situation | Exit | Output |
 |---|---|---|
 | No finding, or only `info` findings | `0` | report and previews (or one JSON report) |

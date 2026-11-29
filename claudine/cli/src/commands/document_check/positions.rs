@@ -1,6 +1,6 @@
 //! Authored positions for one report pass. Whole-document and selected-row
 //! key verdicts share a schema projection. Other diagnostics retain their
-//! exact lexical YAML paths and JSON value positions.
+//! exact lexical or projected YAML tokens and JSON value positions.
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
@@ -24,7 +24,7 @@ pub(super) struct Locations(RefCell<HashMap<PathBuf, Option<SourceLocations>>>);
 impl Locations {
     pub(super) fn observed(&self, file: &Path, source: &CheckedSource<'_>) {
         self.0.borrow_mut().entry(file.to_path_buf()).or_default().get_or_insert_with(|| {
-            let mut positions = SourceLocations::new(source.text);
+            let mut positions = SourceLocations::new(source.text, source.markdown.is_some(), Some(source.orders));
             positions.json_lines = source.json_lines.cloned();
             positions.yaml = source.yaml.cloned();
             positions
@@ -34,6 +34,8 @@ impl Locations {
 
 struct SourceLocations {
     text: Arc<str>,
+    markdown: bool,
+    orders: Option<Arc<MappingOrders>>,
     coordinates: OnceCell<SourcePositions<Arc<str>>>,
     json: OnceCell<Option<JsonLocations>>,
     json_lines: Option<Arc<[JsonLineRecord]>>,
@@ -49,9 +51,9 @@ struct LexicalYaml {
 }
 
 impl SourceLocations {
-    fn new(text: &str) -> Self {
+    fn new(text: &str, markdown: bool, orders: Option<&MappingOrders>) -> Self {
         Self {
-            text: Arc::from(text), coordinates: OnceCell::new(), json: OnceCell::new(),
+            text: Arc::from(text), markdown, orders: orders.cloned().map(Arc::new), coordinates: OnceCell::new(), json: OnceCell::new(),
             json_lines: None, schema: OnceCell::new(), yaml: None, lexical: OnceCell::new(),
         }
     }
@@ -76,12 +78,13 @@ impl SourceLocations {
         }).as_ref()
     }
 
-    fn schema(&self, file: &Path, markdown: bool, orders: &MappingOrders) -> PositionMap {
+    fn schema(&self, file: &Path) -> PositionMap {
         self.schema.get_or_init(|| {
             #[cfg(feature = "test-fixtures")]
             claudine::composition::source_open_log::record_position_preparation(file);
             let _ = file;
-            let (text, span, fallback_line) = if markdown {
+            let Some(orders) = &self.orders else { return PositionMap::new() };
+            let (text, span, fallback_line) = if self.markdown {
                 let Ok(Some(block)) = biscuit_file::frontmatter::extract_frontmatter_block(&self.text) else {
                     return PositionMap::new();
                 };
@@ -92,7 +95,7 @@ impl SourceLocations {
                 let len = text.len();
                 (text, 0..len, 1)
             };
-            PositionMap::deferred_projection(text, span, Arc::new(orders.clone()), Some(fallback_line))
+            PositionMap::deferred_projection(text, span, Arc::clone(orders), Some(fallback_line))
         }).clone()
     }
 
@@ -107,9 +110,15 @@ impl SourceLocations {
         }
 
         let lexical = self.lexical.get_or_init(|| {
-            let (start, yaml) = diagnostic_yaml(file, &self.text);
+            let span = if self.markdown {
+                biscuit_file::frontmatter::extract_frontmatter_block(&self.text).ok().flatten()
+                    .map_or(0..0, |block| block.yaml_span)
+            } else {
+                0..self.text.len()
+            };
+            let yaml = &self.text[span.clone()];
             LexicalYaml {
-                span: start..start + yaml.len(),
+                span,
                 index: YamlLocations::new(Arc::from(yaml)),
                 parsed: OnceCell::new(),
             }
@@ -118,8 +127,19 @@ impl SourceLocations {
             lexical.index.value_offset(path).or_else(|| lexical.first_child_key(&self.text[lexical.span.clone()], self.yaml.as_deref(), path))
         } else {
             lexical.index.key_offset(path)
-        }?;
-        self.coordinates(lexical.span.start + offset)
+        };
+        if let Some(offset) = offset {
+            return self.coordinates(lexical.span.start + offset);
+        }
+        let map = self.schema(file);
+        let (path, key) = match (value, path.split_last()) {
+            (true, _) => (path, None),
+            (false, Some((YamlPathSegment::Key(key), parent))) => (parent, Some(key.as_str())),
+            _ => return None,
+        };
+        let offset = map.exact_offset(&segments(path), key)?;
+        let bom = if self.markdown { 0 } else { usize::from(self.text.starts_with('\u{feff}')) * '\u{feff}'.len_utf8() };
+        self.coordinates(offset + bom)
     }
 }
 
@@ -152,28 +172,28 @@ impl Check {
         let mut locations = self.locations.0.borrow_mut();
         locations.entry(file.to_path_buf()).or_insert_with(|| {
             if let Some(root) = self.root.as_ref().filter(|root| root.resolved_path == file) {
-                let mut source = SourceLocations::new(&root.original_text);
+                let mut source = SourceLocations::new(&root.original_text, !composition::is_yaml_source(file), Some(root.markdown.frontmatter().mapping_orders()));
                 source.yaml = self.root_yaml.clone();
                 return Some(source);
             }
             if let Some(prompt) = self.loaded.get(file) {
-                return Some(SourceLocations::new(&prompt.original_text));
+                return Some(SourceLocations::new(&prompt.original_text, true, Some(prompt.markdown.frontmatter().mapping_orders())));
             }
-            composition::read_local_text(file).ok().map(|text| SourceLocations::new(&text))
+            composition::read_local_text(file).ok().map(|text| SourceLocations::new(&text, !composition::is_yaml_source(file), None))
         }).as_ref().map(lookup)
     }
 
-    pub(super) fn position_map(&self, file: &Path, markdown: bool, orders: &MappingOrders) -> PositionMap {
-        self.with_locations(file, |source| source.schema(file, markdown, orders)).unwrap_or_default()
+    pub(super) fn position_map(&self, file: &Path) -> PositionMap {
+        self.with_locations(file, |source| source.schema(file)).unwrap_or_default()
     }
 
-    pub(super) fn locate_schema_keys(&self, file: &Path, markdown: bool, orders: &MappingOrders, problems: &mut [ValidationProblem]) {
+    pub(super) fn locate_schema_keys(&self, file: &Path, problems: &mut [ValidationProblem]) {
         if problems.is_empty() {
             return;
         }
         let format = SourceFormat::for_path(file);
         if format == SourceFormat::Yaml {
-            self.position_map(file, markdown, orders).locate_projected(problems);
+            self.position_map(file).locate_projected(problems);
             return;
         }
         self.with_locations(file, |source| {
@@ -214,23 +234,12 @@ impl Check {
 }
 
 fn pointer(path: &[YamlPathSegment]) -> String {
-    let segments = path.iter().map(|segment| match segment {
-        YamlPathSegment::Key(key) => key.clone(),
-        YamlPathSegment::Index(index) => index.to_string(),
-    }).collect();
-    simplified_schema::JsonPointer::from_segments(segments).as_pointer_string()
+    simplified_schema::JsonPointer::from_segments(segments(path)).as_pointer_string()
 }
 
-/// The lexical fallback accepts a whole YAML file or the conventional
-/// frontmatter slice. Its offsets are into the original source.
-fn diagnostic_yaml<'a>(file: &Path, text: &'a str) -> (usize, &'a str) {
-    if composition::is_yaml_source(file) {
-        return (0, text);
-    }
-    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let Some(rest) = body.strip_prefix("---\n").or_else(|| body.strip_prefix("---\r\n")) else {
-        return (0, "");
-    };
-    let end = rest.find("\n---").map_or(rest.len(), |index| index + 1);
-    (text.len() - rest.len(), &rest[..end])
+pub(super) fn segments(path: &[YamlPathSegment]) -> Vec<String> {
+    path.iter().map(|segment| match segment {
+        YamlPathSegment::Key(key) => key.clone(),
+        YamlPathSegment::Index(index) => index.to_string(),
+    }).collect()
 }

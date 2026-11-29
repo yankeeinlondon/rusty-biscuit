@@ -329,7 +329,7 @@ impl Check {
             } else {
                 format!("write `{key}` as its schema declares it; the run refuses it before it launches")
             };
-            self.push_launch_error(task, refusal, located.as_deref().map(|property| (property, key.as_str())), &hint);
+            self.push_launch_error(task, refusal, located.as_deref().map(|property| (Some(property), key.as_str())), &hint);
         }
         launch.refusals.iter().map(|(key, _)| key.clone()).collect()
     }
@@ -347,7 +347,7 @@ impl Check {
             let alone = Map::from_iter([(key.to_string(), value.clone())]);
             if let Err(error) = crate::commands::wrap::runaway_guard::frontmatter_guard_layer(&alone) {
                 let hint = format!("fix `{key}`: every rule needs a pattern, a known agent in its `scope`, and a regex that compiles");
-                self.push_launch_error(task, &error, Some((key, key)), &hint);
+                self.push_launch_error(task, &error, Some((None, key)), &hint);
             }
         }
     }
@@ -372,15 +372,14 @@ impl Check {
             .collect();
         let checks = claudine::harness::check_harness_durations(&known, &task.prompt.resolved_path);
         for (key, error) in &checks.refusals {
-            self.push_launch_error(task, error, Some((key, key)), TIMEOUT_HINT);
+            self.push_launch_error(task, error, Some((Some(key), key)), TIMEOUT_HINT);
         }
         checks
     }
 
-    /// A launch refusal of `task`'s prompt, located at `(property, key)`
-    /// when the prompt writes it: the value at `property`
-    /// (`exit_expressions[1]`), else at its top-level `key`.
-    fn push_launch_error<E>(&mut self, task: &PromptTask<'_>, error: &E, at: Option<(&str, &str)>, hint: &str)
+    /// A refusal identifying an individual value can locate that value. A
+    /// reader rejecting a whole setting identifies only its authored key.
+    fn push_launch_error<E>(&mut self, task: &PromptTask<'_>, error: &E, at: Option<(Option<&str>, &str)>, hint: &str)
     where
         E: claudine::diagnostics::Diagnostic + std::fmt::Display,
     {
@@ -391,17 +390,19 @@ impl Check {
         let message = message.strip_prefix(&format!("{}: ", path.display())).map_or(message.clone(), str::to_string);
         let source = match at {
             Some((_, key)) if self.setters.contains_key(key) => DiagnosticSource::file_only(None),
-            Some((_, key)) if task.with_evaluated.contains_key(key) => match task.with_source {
+            Some((field, key)) if task.with_evaluated.contains_key(key) => match &task.with_source {
                 Some((file, property)) => {
-                    let with = if property.is_empty() { "with".to_string() } else { format!("{property}.with") };
-                    let location = self.locate_in(file, &with, Some(key), true);
-                    if location.line.is_some() { location } else { self.locate_in(file, &with, Some(key), false) }
+                    let mut with = property.clone();
+                    with.push(YamlPathSegment::Key(key.to_string()));
+                    let location = self.locate_path(file, &with, field.is_some());
+                    if location.line.is_some() { location } else { self.locate_path(file, &with, false) }
                 }
                 _ => DiagnosticSource::file_only(Some(task.task_path.clone())),
             },
             // A value written empty (`timeout:`) has no span of its own:
             // its key is where it is written.
-            Some((property, key)) => [(property, true), (key, true), (key, false)]
+            Some((None, key)) => self.locate_in(path, key, None, false),
+            Some((Some(property), key)) => [(property, true), (key, true), (key, false)]
                 .into_iter()
                 .map(|(property, value)| self.locate_in(path, property, None, value))
                 .find(|source| source.line.is_some())

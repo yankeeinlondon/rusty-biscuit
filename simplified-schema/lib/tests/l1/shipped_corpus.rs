@@ -170,6 +170,14 @@ fn claudine_bundle_and_its_triggers_resolve_from_supplied_sources() {
         },
         EmbeddedDocument { path: "claudine/document.yaml", text: include_str!("../../../../claudine/registration/document.yaml") },
         EmbeddedDocument {
+            path: "claudine/group-catalog-document.yaml",
+            text: include_str!("../../../../claudine/registration/group-catalog-document.yaml"),
+        },
+        EmbeddedDocument {
+            path: "claudine/group-document.yaml",
+            text: include_str!("../../../../claudine/registration/group-document.yaml"),
+        },
+        EmbeddedDocument {
             path: "claudine/inline-composition.yaml",
             text: include_str!("../../../../claudine/registration/inline-composition.yaml"),
         },
@@ -184,6 +192,10 @@ fn claudine_bundle_and_its_triggers_resolve_from_supplied_sources() {
             text: include_str!("../../../../claudine/registration/sequence-document.yaml"),
         },
         EmbeddedDocument { path: "claudine/shared.yaml", text: include_str!("../../../../claudine/registration/shared.yaml") },
+        EmbeddedDocument {
+            path: "claudine/task-document.yaml",
+            text: include_str!("../../../../claudine/registration/task-document.yaml"),
+        },
     ];
     // Claudine's documents name Darkmatter's shipped partials through the
     // reserved namespace, so the host's shipped sources come too.
@@ -249,7 +261,7 @@ fn claudine_bundle_and_its_triggers_resolve_from_supplied_sources() {
                 .unwrap_or_else(|error| panic!("the types of {}: {error}", document.path));
         }
     }
-    assert_eq!(triggers, 3, "composition.yaml, inline-composition.yaml, and sequence-document.yaml are triggers");
+    assert_eq!(triggers, 6, "three composition triggers and three Markdown role triggers");
 }
 
 #[test]

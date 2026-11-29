@@ -106,8 +106,9 @@ the file kinds a registration may carry:
 
 | Kind | Claudine's files | What they do in the editor |
 |---|---|---|
-| `schema-trigger` | `composition.yaml`, `inline-composition.yaml`, `sequence-document.yaml` | select a Claudine document by their `match:` (a lifecycle event, `prompt`, `agent`, `model`, `sequence`, …) and type its frontmatter |
-| `yaml-schema` | `formal-sequence-file.yaml` | judges a whole YAML file with `kind: sequence` |
+| `schema-trigger` | `composition.yaml`, `inline-composition.yaml`, `sequence-document.yaml` | select a composition or sequence document by its frontmatter |
+| `schema-trigger` | `task-document.yaml`, `group-document.yaml`, `group-catalog-document.yaml` | select Markdown frontmatter that declares `kind: task`, `kind: group`, or `kind: group-catalog` |
+| `yaml-schema` | `formal-sequence-file.yaml`, `task-file.yaml`, `group-file.yaml`, `group-catalog-file.yaml` | define the sequence, task, group, and group catalog contracts |
 | `namespace-schema` | `seq.yaml`, `loop.yaml`, `group.yaml` | declare the `seq`, `loop`, and `group` globals for completion, hover, and expression checks |
 | `schema` (types only) | `action.yaml`, `document.yaml`, `shared.yaml`, … | the types the files above import |
 

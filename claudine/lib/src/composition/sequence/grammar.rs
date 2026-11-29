@@ -71,6 +71,17 @@ pub enum SourceOperator {
 }
 
 impl SourceOperator {
+    /// The authored operand supplying an effective row field. A template's
+    /// generated name has no single source field.
+    pub fn source_field<'a>(&'a self, field: &'a str) -> Option<&'a str> {
+        match self {
+            Self::Map { from, to } if field == to => Some(from),
+            Self::Name { from } if field == "name" => Some(from),
+            Self::Template { .. } if field == "name" => None,
+            _ => Some(field),
+        }
+    }
+
     /// The operator name as authored, for error messages.
     pub fn verb(&self) -> &'static str {
         match self {

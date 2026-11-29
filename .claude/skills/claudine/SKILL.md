@@ -2021,4 +2021,4 @@ Cross-provider summaries, per-provider hooks research, ACP support, and the
 schema-enforced topic fleets are indexed in
 [research-index.md](research-index.md).
 
-Sequence key diagnostics share per-source positions in `cli/src/commands/document_check/positions.rs`. Formal and selected reports use the same YAML projection and JSON-family index. Fallback YAML diagnostics use the lexical block locator and the source snapshot.
+Sequence key diagnostics share per-source positions in `cli/src/commands/document_check/positions.rs`. Formal and selected reports use the same YAML projection and JSON-family index. Fallback YAML diagnostics use the lexical block locator and the same projection for exact flow tokens. Preserve the admitted YAML or Markdown frame. Selected field lookups use the typed row path and the operator operand. Direct formal YAML strict violations pass through owner and child reconciliation before publication.

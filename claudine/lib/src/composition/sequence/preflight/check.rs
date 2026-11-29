@@ -21,6 +21,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use biscuit_file::yaml::YamlPathSegment;
 use darkmatter::findings::Diagnostic;
 use darkmatter::findings::reference::{DocumentConstruct, ListingMemo};
 use darkmatter::markdown::compose::ComposeContext;
@@ -132,7 +133,7 @@ pub struct TaskSite {
     pub row: Option<(PathBuf, String)>,
     /// The selected or nested data row's decoded pointer segments. An
     /// offset segment is a literal mapping key even when it uses brackets.
-    pub row_pointer: Option<Vec<String>>,
+    pub row_pointer: Option<Vec<YamlPathSegment>>,
 }
 
 impl TaskSite {
@@ -448,17 +449,20 @@ impl CheckState {
         self.documents.entry(path.to_path_buf()).or_insert_with(|| Arc::clone(document));
     }
 
-    fn enclosing_data_row(&self, seed: &SiteSeed<'_>) -> Option<((PathBuf, String), Vec<String>)> {
-        let parent = &self.tasks[*self.open.last()?].site;
+    fn enclosing_data_row(&self, seed: &SiteSeed<'_>) -> Option<((PathBuf, String), Vec<YamlPathSegment>)> {
+        let task = &self.tasks[*self.open.last()?];
+        let parent = &task.site;
         let (path, property) = parent.row.as_ref()?;
         let suffix = seed.property.strip_prefix(&parent.property)?.strip_prefix('.')?;
         if parent.file != seed.file {
             return None;
         }
         let mut pointer = parent.row_pointer.clone()?;
+        let source_field = |field: &str| YamlPathSegment::Key(task.data_operator.as_ref()
+            .and_then(|operator| operator.source_field(field)).unwrap_or(field).to_owned());
         match seed.slot {
-            Slot::SequenceChild(index) => pointer.extend(["sequence".into(), index.to_string()]),
-            Slot::Leg(index) => pointer.extend(["group".into(), "tasks".into(), index.to_string()]),
+            Slot::SequenceChild(index) => pointer.extend([source_field("sequence"), YamlPathSegment::Index(index)]),
+            Slot::Leg(index) => pointer.extend([source_field("group"), YamlPathSegment::Key("tasks".into()), YamlPathSegment::Index(index)]),
             Slot::Root(_) => return None,
         }
         Some(((path.clone(), format!("{property}.{suffix}")), pointer))
@@ -476,11 +480,11 @@ impl CheckState {
             let mut pointer = match seed.data_source {
                 Some(SequenceSource::DataFile { list, operator, .. }) => {
                     data_operator = operator.clone();
-                    if list.is_empty() { Vec::new() } else { list.split('.').map(str::to_owned).collect() }
+                    if list.is_empty() { Vec::new() } else { list.split('.').map(|key| YamlPathSegment::Key(key.into())).collect() }
                 }
                 _ => Vec::new(),
             };
-            pointer.push(index.to_string());
+            pointer.push(YamlPathSegment::Index(index));
             (Some(row), Some(pointer))
         } else {
             self.enclosing_data_row(&seed).map_or((None, None), |(row, pointer)| (Some(row), Some(pointer)))

@@ -150,6 +150,13 @@ fn authored_shape(problem: &ValidationProblem) -> bool {
             if arms.iter().all(|arm| arm.iter().any(|rule| matches!(rule, ScalarRejection::Type(_)))))
 }
 
+fn same_authored_problem(held: &ValidationProblem, problem: &ValidationProblem) -> bool {
+    [held, problem].iter().all(|p| p.default.is_none() && p.caller_file.is_none())
+        && held.code == problem.code && held.path == problem.path && held.evidence == problem.evidence
+        && held.property == problem.property && held.schema_path == problem.schema_path
+        && held.offending_properties == problem.offending_properties
+}
+
 fn loop_cap_property(path: &[String]) -> bool {
     matches!(path, [.., owner, cap] if owner == "loop" && cap == "max")
 }
@@ -212,10 +219,10 @@ fn authored_parser_owner<'a>(file: &'a Path, property: &str, task: Option<&'a Ta
         for (address_file, address) in [(authored_file, authored_property), (&task.file, &task.property)] {
             if file == address_file && let Some(suffix) = property.strip_prefix(address) {
                 if suffix.is_empty() {
-                    return (authored_file, pointer.clone());
+                    return (authored_file, super::positions::segments(pointer));
                 }
                 if let Some(suffix) = suffix.strip_prefix('.') {
-                    let mut owner = pointer.clone();
+                    let mut owner = super::positions::segments(pointer);
                     owner.extend(property_pointer(suffix));
                     return (authored_file, owner);
                 }
@@ -223,6 +230,25 @@ fn authored_parser_owner<'a>(file: &'a Path, property: &str, task: Option<&'a Ta
         }
     }
     (file, property_pointer(property))
+}
+
+/// Path to the supplier of an effective field below a task. Offset keys
+/// and operator operands are literal segments, including any brackets.
+fn task_field_path(task: &CheckedTask, mut fields: Vec<YamlPathSegment>) -> Vec<YamlPathSegment> {
+    let Some(pointer) = &task.site.row_pointer else {
+        let mut path = property_segments(&task.site.property);
+        path.append(&mut fields);
+        return path;
+    };
+    let mut path = pointer.clone();
+    if let Some(YamlPathSegment::Key(field)) = fields.first_mut()
+        && let Some(operator) = &task.data_operator
+    {
+        let Some(source) = operator.source_field(field) else { return path };
+        *field = source.to_owned();
+    }
+    path.append(&mut fields);
+    path
 }
 
 /// Whether `property` names an item of a `sequence` list (where `agent` and
@@ -445,6 +471,11 @@ impl Check {
         self.push_key_rows(root_subject, &Trail::default(), &root_keys, false);
 
         let mut blocker = None;
+        let (strict_root, other_failures): (Vec<_>, _) = std::mem::take(&mut check.root_failures)
+            .into_iter().partition(|failure| matches!(&failure.error,
+                CompositionError::SchemaValidation { source_path, violations, .. }
+                    if source_path == &root.resolved_path && !violations.is_empty()));
+        check.root_failures = other_failures;
         for failure in &check.root_failures {
             // For an unread list, the source failure follows the independent
             // root checks. That source failure alone blocks the task walk.
@@ -463,13 +494,27 @@ impl Check {
         // its probe reports.
         let positions = check.tasks.iter().any(|task| task.site.frames.is_empty());
         let child_grammar = child_grammar(&check, &root, &task_keys);
+        let mut root_violations = Vec::new();
         for owner in check.owner_failures.iter().filter(|owner| owner.task.is_none()).filter(|owner| !supplied_only(owner)) {
             if positions && owner.document == root.resolved_path && self.root_verdict_awaits_launch(&root) {
                 self.root_verdict_deferred = true;
                 continue;
             }
-            if let Some(id) = self.push_owner_failure(root_subject, owner, Trail::default(), &child_grammar) {
+            if owner.document == root.resolved_path
+                && let CompositionError::SchemaValidation { violations, .. } = &owner.failure.error
+            {
+                root_violations.extend(violations);
+            }
+            if let Some(id) = self.push_owner_failure(root_subject, owner, Trail::default(), &child_grammar, &[]) {
                 self.owner_blocks.push((None, id, owner.document.clone()));
+            }
+        }
+        // Strict admission can reject a value that ordinary owner preparation
+        // coerces. Only its independent verdicts need a row of their own.
+        for failure in strict_root {
+            let owner = OwnerFailure { task: None, document: root.resolved_path.clone(), failure };
+            if let Some(id) = self.push_owner_failure(root_subject, &owner, Trail::default(), &child_grammar, &root_violations) {
+                self.owner_blocks.push((None, id, owner.document));
             }
         }
         // A prompt task whose owner is missing an input waits for it, as the
@@ -593,7 +638,7 @@ impl Check {
         failure: &CheckFailure,
         trail: Trail,
         source: Option<DiagnosticSource>,
-        task: Option<&TaskSite>,
+        task: Option<&CheckedTask>,
     ) -> Option<FindingId> {
         let parser_key = match &failure.error {
             CompositionError::RemovedGrammar { source_path, removed, site: Some(site), .. } => {
@@ -610,11 +655,11 @@ impl Check {
             && (owner.is_empty() || owner.ends_with('.'))
         {
             let owner = owner.strip_suffix('.').unwrap_or(owner);
-            let (file, owner) = authored_parser_owner(file, owner, task);
+            let (file, owner) = authored_parser_owner(file, owner, task.map(|task| &task.site));
             let owner = simplified_schema::validation::JsonPointer::from_segments(owner).as_pointer_string();
             if self.key_is_covered(&AuthoredKey {
                 file: file.to_path_buf(), owner: owner.clone(), key: key.clone(), code: code.diagnostic_code(),
-            }, task) {
+            }, task.map(|task| &task.site)) {
                 return self.keyed.get(&(file.to_path_buf(), key.clone()))?.iter()
                     .find(|row| row.subject == subject && row.path == owner)
                     .map(|row| row.id);
@@ -627,7 +672,7 @@ impl Check {
                     && !problem.offending_properties.is_empty()
                     && problem.offending_properties.iter().all(|key| self.key_is_covered(&AuthoredKey {
                         file: source_path.clone(), owner: problem.path.clone(), key: key.clone(), code: problem.code.diagnostic_code(),
-                    }, task))
+                    }, task.map(|task| &task.site)))
             })
         {
             return None;
@@ -653,7 +698,7 @@ impl Check {
                 };
                 Some(self.sink.push(subject, finding))
             }
-            None => self.push_error(subject, &failure.error, trail),
+            None => self.push_error_context(subject, &failure.error, trail, None, task),
         };
         if let Some(id) = id {
             let authored = match &failure.error {
@@ -679,6 +724,22 @@ impl Check {
             path.push(YamlPathSegment::Key(key.to_string()));
         }
         self.locate_path(file, &path, value)
+    }
+
+    pub(super) fn locate_task_field(&self, task: &CheckedTask, fields: Vec<YamlPathSegment>, value: bool) -> DiagnosticSource {
+        self.locate_path(task.site.authored().0, &task_field_path(task, fields), value)
+    }
+
+    fn task_anchor(&self, task: &CheckedTask) -> DiagnosticSource {
+        let file = task.site.authored().0;
+        let mut path = task_field_path(task, Vec::new());
+        if task.item.get("name").is_some() {
+            path.push(YamlPathSegment::Key("name".into()));
+            let name = self.locate_path(file, &path, false);
+            if name.line.is_some() { return name; }
+            path.pop();
+        }
+        self.locate_path(file, &path, true)
     }
 
     /// The findings of one task the walk reached.
@@ -712,7 +773,7 @@ impl Check {
         for owner in check.owner_failures.iter().filter(|owner| owner.task.as_ref().is_some_and(|own| own.as_str() == identity)) {
             let Some(&subject) = self.task_subjects.get(identity) else { continue };
             let trail = site_trail(&task.site);
-            if let Some(id) = self.push_owner_failure(subject, owner, trail, child_grammar) {
+            if let Some(id) = self.push_owner_failure(subject, owner, trail, child_grammar, &[]) {
                 self.owner_blocks.push((Some(identity.to_string()), id, owner.document.clone()));
             }
         }
@@ -724,6 +785,7 @@ impl Check {
     /// available.
     fn push_owner_failure(
         &mut self, subject: SubjectId, owner: &OwnerFailure, trail: Trail, child_grammar: &ChildGrammar<'_>,
+        reported: &[&ValidationProblem],
     ) -> Option<FindingId> {
         let CompositionError::SchemaValidation { source_path, problems, violations, .. } = &owner.failure.error else {
             return self.push_failure(subject, &owner.failure, trail, None, None);
@@ -747,6 +809,7 @@ impl Check {
         };
         let mut represented = None;
         let remaining: Vec<_> = violations.iter().filter(|problem| {
+            if reported.iter().any(|old| same_authored_problem(old, problem)) { return false; }
             if let Some(id) = held(problem) {
                 represented.get_or_insert(id);
                 return false;
@@ -797,8 +860,12 @@ impl Check {
         let source = match first.filter(|pointer| pointer.starts_with('/')) {
             Some(first) => {
                 let property = super::launch::pointer_property(first);
-                let value = self.locate_in(source_path, &property, None, true);
-                if value.line.is_some() { value } else { self.locate_in(source_path, &property, None, false) }
+                // A list's minimum length belongs to the list declaration
+                // even when its first item starts on the following line.
+                let at_value = !remaining.iter().any(|problem| &problem.path == first
+                    && matches!(problem.evidence, Some(ValidationEvidence::MinimumItems(_))));
+                let source = self.locate_in(source_path, &property, None, at_value);
+                if source.line.is_some() { source } else { self.locate_in(source_path, &property, None, !at_value) }
             }
             None => DiagnosticSource::file_only(Some(source_path.clone())),
         };
@@ -837,11 +904,7 @@ impl Check {
             _ => return false,
         };
         let covered_here = |problem: &ValidationProblem| {
-            problem.default.is_none() && problem.caller_file.is_none() && covered.problems.iter().any(|held| {
-                held.code == problem.code && held.path == problem.path && held.evidence == problem.evidence
-                    && held.property == problem.property && held.schema_path == problem.schema_path
-                    && held.offending_properties == problem.offending_properties
-            })
+            covered.problems.iter().any(|held| same_authored_problem(held, problem))
         };
         let remaining: Vec<_> = violations.iter().filter(|problem| !covered_here(problem)).collect();
         if remaining.len() == violations.len() {
@@ -870,7 +933,7 @@ impl Check {
         let site = &task.site;
         // A data row selected by another file is located where it was
         // written; it resolves from the file that selected it.
-        let (authored_file, authored_property) = site.authored();
+        let (authored_file, _) = site.authored();
         let container = matches!(task.executable, Some(ExecutableField::Group | ExecutableField::Sequence));
         if !container {
             self.tasks += 1;
@@ -930,9 +993,10 @@ impl Check {
                             _ => format!("remove `{key}:` if the sequence does not read `seq.{key}`"),
                         },
                     )
-                    .with_source(self.locate_in(
-                        authored_file, template_property.as_deref().unwrap_or(authored_property), Some(key), false,
-                    ))
+                    .with_source(match &template_property {
+                        Some(property) => self.locate_in(authored_file, property, Some(key), false),
+                        None => self.locate_task_field(task, vec![YamlPathSegment::Key(key.to_string())], false),
+                    })
                     .with_trail(Trail::new(key_trail));
                     self.sink.push(subject, finding);
                 }
@@ -949,7 +1013,7 @@ impl Check {
                     format!("this task names more than one executable: {}", keys.join(", ")),
                     "keep exactly one executable per task, and move the others into their own tasks",
                 )
-                .with_source(self.locate_in(authored_file, authored_property, None, true))
+                .with_source(self.locate_task_field(task, Vec::new(), true))
                 .with_trail(trail.clone()),
             );
             self.not_checked(subject, "provider", "more than one executable", None);
@@ -968,7 +1032,7 @@ impl Check {
                     .and_then(|details| details.base.as_deref())
                     == Some(to_forward_slash_string(&site.file).as_str());
                 let source = written_here.then(|| {
-                    task.executable.map(|field| self.locate_in(authored_file, authored_property, Some(field.key()), true))
+                    task.executable.map(|field| self.locate_task_field(task, vec![YamlPathSegment::Key(field.key().into())], true))
                 }).flatten();
                 // …and its trail ends at the executable's property.
                 let failure_trail = match (&failure.finding, task.executable) {
@@ -981,7 +1045,7 @@ impl Check {
                     }
                     _ => trail.clone(),
                 };
-                if let Some(id) = self.push_failure(subject, failure, failure_trail, source, Some(site)) {
+                if let Some(id) = self.push_failure(subject, failure, failure_trail, source, Some(task)) {
                     blocker.get_or_insert(id);
                     if matches!(&failure.error, CompositionError::SequenceSourceShape { list_only: true, .. }) {
                         list_blocker = Some(id);
@@ -1008,7 +1072,7 @@ impl Check {
 
         let step_agent = step.get("agent");
         match (task.executable, &task.prompt) {
-            (None, _) => self.check_body_task(task, subject, trail, &step, rows),
+            (None, _) => self.check_body_task(task, subject, trail, rows),
             (_, Some(prompt)) => {
                 let Some(document) = self.load_document(subject, prompt, &trail) else { return };
                 // An input its sequence is missing reaches the task as that
@@ -1027,7 +1091,10 @@ impl Check {
                     prompt: &document,
                     mode: task.prompt_mode.expect("an explicit prompt has a graph-backed mode"),
                     with_evaluated: task.with_evaluated.clone(),
-                    with_source: Some(referenced_prompt.map_or_else(|| site.authored(), |path| (path, ""))),
+                    with_source: Some(match referenced_prompt {
+                        Some(path) => (path, vec![YamlPathSegment::Key("with".into())]),
+                        None => (authored_file, task_field_path(task, vec![YamlPathSegment::Key("with".into())])),
+                    }),
                     with_late: task.with_late.clone(),
                     step_agent,
                     referenced_prompt,
@@ -1076,7 +1143,6 @@ impl Check {
         task: &CheckedTask,
         subject: SubjectId,
         trail: Trail,
-        step: &Map<String, Value>,
         rows: &mut Vec<MissingRow>,
     ) {
         let site = &task.site;
@@ -1125,12 +1191,7 @@ impl Check {
             } else {
                 "and its body is empty"
             };
-            let (authored_file, authored_property) = site.authored();
-            let source = if step.contains_key("name") {
-                self.locate_in(authored_file, authored_property, Some("name"), false)
-            } else {
-                self.locate_in(authored_file, authored_property, None, true)
-            };
+            let source = self.task_anchor(task);
             let blocker = self.sink.push(
                 subject,
                 Diagnostic::actionable(
@@ -1339,11 +1400,8 @@ impl Check {
         self.covered_body_owner = covered;
         for step in probed {
             if several {
-                let (file, property) = step.site.authored();
-                let source = match self.locate_in(file, property, Some("name"), false) {
-                    located if located.line.is_some() => located,
-                    _ => self.locate_in(file, property, None, true),
-                };
+                let (_, property) = step.site.authored();
+                let source = self.task_anchor(step);
                 self.root_positions.position = Some(darkmatter::findings::DiagnosticRelated {
                     message: format!("met composing {} for step `{}` ({property})", self.root_label(), step.site.name),
                     source,

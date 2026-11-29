@@ -482,14 +482,10 @@ fn embedded_payloads_apply_without_disk_schemas() {
     };
     let sources: Vec<String> =
         claudine_profile().triggers().iter().map(|trigger| trigger.trigger.source.to_string()).collect();
-    assert_eq!(
-        sources,
-        [
-            "embedded:claudine/schemas/composition.yaml",
-            "embedded:claudine/schemas/inline-composition.yaml",
-            "embedded:claudine/schemas/sequence-document.yaml"
-        ]
-    );
+    let expected: Vec<_> = CLAUDINE_TRIGGER_FILES.iter()
+        .map(|name| format!("embedded:{CLAUDINE_SCHEMA_BUNDLE_NAME}/schemas/{name}"))
+        .collect();
+    assert_eq!(sources, expected);
     assert!(
         schemas.trigger_registry().expect("registry").triggers.is_empty(),
         "no schema-root trigger exists; the registered layer is the only trigger source"
