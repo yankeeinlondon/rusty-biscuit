@@ -393,6 +393,11 @@ is reported at (the node at its instance path, or the offending key of an
 unknown-key problem), for a caller that underlines text rather than printing
 a line and column. It is `None` when the map holds no authored tree.
 
+Use `PositionMap::exact_offset(&segments, None)` when an edit must target
+the value at that exact path. For the key token in `{prompt: example}`, pass
+the containing mapping’s segments and `Some("prompt")`. An absent key or a
+descendant supplied by a YAML alias returns `None`.
+
 A caller that may never need a position can hold the text instead of a built
 map. `PositionMap::deferred(Arc<str>)` keeps the text exactly as given (CRLF
 lines and a byte-order mark included) and builds the same map

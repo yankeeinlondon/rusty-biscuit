@@ -281,7 +281,16 @@ impl PositionMap {
         let PositionSource::Located { root, .. } = self.source() else {
             return None;
         };
-        locate_range_in(root, problem.instance_path.segments(), problem_target(problem))
+        locate_range_in(root, problem.instance_path.segments(), problem_target(problem), false)
+    }
+
+    /// Byte offset of an explicitly authored value, or of `key` within the
+    /// mapping at `segments`. Missing and alias-expanded descendants have no
+    /// token of their own.
+    pub fn exact_offset(&self, segments: &[String], key: Option<&str>) -> Option<usize> {
+        let PositionSource::Located { root, .. } = self.source() else { return None };
+        let target = key.map_or(PositionTarget::Value, PositionTarget::Key);
+        locate_range_in(root, segments, target, true).map(|span| span.start)
     }
 
     /// Locates every problem of a settled report; does nothing when
@@ -307,18 +316,18 @@ fn problem_target(problem: &ValidationProblem) -> PositionTarget<'_> {
 
 /// The authored start selected for `target` at `segments` below `root`.
 fn locate_in(root: &SchemaValueNode, segments: &[String], target: PositionTarget<'_>) -> Option<usize> {
-    locate_range_in(root, segments, target).map(|range| range.start)
+    locate_range_in(root, segments, target, false).map(|range| range.start)
 }
 
 /// The authored byte range selected for `target` at `segments` below `root`:
 /// the node's whole span, or the key's for [`PositionTarget::Key`]. A path
 /// that leaves the authored tree yields the deepest authored non-root node.
-fn locate_range_in(root: &SchemaValueNode, segments: &[String], target: PositionTarget<'_>) -> Option<Range<usize>> {
+fn locate_range_in(root: &SchemaValueNode, segments: &[String], target: PositionTarget<'_>, exact: bool) -> Option<Range<usize>> {
     let mut node = root;
     let mut deepest_non_root = None;
     for segment in segments {
         let child = match &node.kind {
-            SchemaValueKind::Scalar => return Some(node.span.clone()),
+            SchemaValueKind::Scalar => return (!exact).then(|| node.span.clone()),
             SchemaValueKind::Mapping(entries) => entries
                 .iter()
                 .find(|entry| {
@@ -333,7 +342,7 @@ fn locate_range_in(root: &SchemaValueNode, segments: &[String], target: Position
         match child {
             Some(child) => {
                 node = child;
-                deepest_non_root = Some(child.span.clone());
+                if !exact { deepest_non_root = Some(child.span.clone()); }
             }
             None => return deepest_non_root,
         }
@@ -347,7 +356,7 @@ fn locate_range_in(root: &SchemaValueNode, segments: &[String], target: Position
             })
             .map(|entry| entry.key_span.clone())
             .or(deepest_non_root),
-        (PositionTarget::Key(_), SchemaValueKind::Scalar) => Some(node.span.clone()),
+        (PositionTarget::Key(_), SchemaValueKind::Scalar) => (!exact).then(|| node.span.clone()),
         (PositionTarget::Key(_), SchemaValueKind::Sequence(_)) => deepest_non_root,
         (PositionTarget::Value | PositionTarget::Mapping, _) => Some(node.span.clone()),
     }
@@ -538,6 +547,18 @@ mod tests {
     }
 
     #[test]
+    fn exact_lookup_requires_an_authored_token() {
+        let yaml = "original: &value {prompt: wrong}\ncopy: *value\n";
+        let map = build_position_map(yaml);
+        assert_eq!(map.exact_offset(&segments("/original"), Some("prompt")), yaml.find("prompt"));
+        assert_eq!(map.exact_offset(&segments("/original/prompt"), None), yaml.find("wrong"));
+        assert_eq!(map.exact_offset(&segments("/copy"), None), yaml.find("*value"));
+        assert_eq!(map.exact_offset(&segments("/copy/prompt"), None), None);
+        assert_eq!(map.exact_offset(&segments("/original"), Some("absent")), None);
+        assert_eq!(map.exact_offset(&segments("/original/prompt/absent"), None), None);
+    }
+
+    #[test]
     fn keys_and_values_have_distinct_starts_in_flow_collections() {
         let map = build_position_map("title: x\nm: {a: 1, b: x}\ns: [1, two, 3]\n");
         assert_eq!(at(&map, "/m", PositionTarget::Key("b")), Some((2, 11)));
@@ -642,7 +663,7 @@ mod tests {
         let PositionSource::Located { root, .. } = map.source() else {
             panic!("{yaml:?} must be located");
         };
-        &yaml[locate_range_in(root, &segments(pointer), PositionTarget::Value).expect("located")]
+        &yaml[locate_range_in(root, &segments(pointer), PositionTarget::Value, false).expect("located")]
     }
 
     #[test]
@@ -711,7 +732,7 @@ mod tests {
         let PositionSource::Located { root, .. } = map.source() else {
             panic!("a list root must be located");
         };
-        let range = locate_range_in(root, &segments("/0"), PositionTarget::Value).unwrap();
+        let range = locate_range_in(root, &segments("/0"), PositionTarget::Value, false).unwrap();
         assert_eq!(range.start, 2);
         assert!(yaml[range].starts_with("macOS"));
         assert_eq!(at(&map, "/1", PositionTarget::Value), Some((2, 3)));
