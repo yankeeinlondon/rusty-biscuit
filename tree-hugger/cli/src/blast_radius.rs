@@ -374,7 +374,7 @@ fn write_json(out: &mut dyn Write, report: &BlastRadiusReport, errors: &[ReportE
     let envelope = Envelope {
         report_schema_version: BLAST_REPORT_SCHEMA_VERSION,
         schema_version: SchemaVersion::CURRENT,
-        root_dir: biscuit_file::to_portable_string(&report.root),
+        root_dir: biscuit_file::to_forward_slash_string(&report.root),
         base: BaseMeta::new(&report.base),
         scope: ScopeMeta::new(&report.scope, &report.root),
         coverage: CoverageMeta::new(&report.coverage, &report.root),
@@ -399,7 +399,7 @@ struct JsonLine<'a> {
 }
 
 fn write_jsonl(out: &mut dyn Write, report: &BlastRadiusReport) -> io::Result<()> {
-    let root_dir = biscuit_file::to_portable_string(&report.root);
+    let root_dir = biscuit_file::to_forward_slash_string(&report.root);
     let coverage = CoverageMeta::new(&report.coverage, &report.root);
     for entry in &report.entries {
         let line = JsonLine {
