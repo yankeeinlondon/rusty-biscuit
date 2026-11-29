@@ -1,4 +1,4 @@
-//! Rust facts read from one parsed file and nothing else (`CapturedRustAnalysis`).
+//! Rust facts read from one parsed file and nothing else.
 //!
 //! [`TreeFile::captured_rust_analysis`] serves callers that analyze bytes
 //! captured from somewhere other than the live checkout (a Git blob, an index
@@ -10,11 +10,14 @@ use std::collections::HashMap;
 
 use tree_sitter::Node;
 
+use crate::analysis::name_identity::{is_rust_conditional_attribute, rust_identifier_key};
 use crate::error::TreeHuggerError;
-use crate::file::extract::attributes::rust_attribute;
+use crate::file::extract::attributes::{SyntacticAttribute, rust_attribute};
 use crate::file::extract::find_child_by_kind;
+use crate::file::extract::flags::is_cfg_test;
 use crate::file::extract::range_for_node;
 use crate::file::extract::text_span_from_code_range;
+use crate::file::parents::IndexedParent as _;
 use crate::file::query::{Capability, SymbolQuery};
 use crate::file::tree_file::TreeFile;
 use crate::shared::{FileSymbolIndex, ProgrammingLanguage, SymbolId, TextSpan};
@@ -48,6 +51,9 @@ pub struct CapturedRustAnalysis {
     pub syntax_errors: Vec<TextSpan>,
     /// Every body-less `mod name;`, in source order.
     pub module_declarations: Vec<RustModuleDeclaration>,
+    /// Inner `#![cfg(…)]` and `#![cfg_attr(…)]` attributes and the regions
+    /// they govern, in source order.
+    pub conditional_inner_attributes: Vec<RustConditionalInnerAttribute>,
     /// Every outer attribute (`#[...]`), in source order.
     pub attribute_spans: Vec<TextSpan>,
     /// Every outer doc comment (`///`, `/** */`), in source order. Records
@@ -84,6 +90,13 @@ pub struct RustImplBlock {
     pub trait_impl: bool,
 }
 
+/// A conditional inner attribute and the syntactic region it governs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RustConditionalInnerAttribute {
+    pub attribute: TextSpan,
+    pub scope: TextSpan,
+}
+
 /// One out-of-line module declaration (`mod name;`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RustModuleDeclaration {
@@ -95,9 +108,10 @@ pub struct RustModuleDeclaration {
     pub inline_ancestry: Vec<RustInlineModule>,
     /// The declaration's own `#[path]`.
     pub path: RustPathAttribute,
-    /// A `cfg` or `cfg_attr` attribute sits on the declaration or on an
-    /// enclosing inline module.
+    /// A `cfg` or `cfg_attr` attribute guards this declaration.
     pub conditional: bool,
+    /// A literal `cfg(test)` predicate guards this declaration.
+    pub test_only: bool,
 }
 
 /// One inline module enclosing a [`RustModuleDeclaration`].
@@ -131,6 +145,23 @@ pub struct RustMacroInvocation {
 }
 
 impl TreeFile {
+    /// The out-of-line Rust modules written in this parsed tree, with their
+    /// inline ancestry, path attributes and conditional gates. Recovered
+    /// declarations remain visible after a syntax error.
+    ///
+    /// This projection reads only module syntax. Call
+    /// [`captured_rust_analysis`](Self::captured_rust_analysis) on the same
+    /// tree for declaration and reference facts.
+    ///
+    /// ## Errors
+    ///
+    /// Returns [`TreeHuggerError::UnsupportedLanguage`] for a file that is
+    /// not Rust.
+    pub fn captured_rust_module_declarations(&self) -> Result<Vec<RustModuleDeclaration>, TreeHuggerError> {
+        self.require_captured_rust()?;
+        Ok(walk_syntax(self.root_node(), self.source(), None))
+    }
+
     /// The Rust facts this file's text establishes, from this one parsed
     /// tree, without reading the filesystem.
     ///
@@ -143,18 +174,26 @@ impl TreeFile {
     /// Returns [`TreeHuggerError::UnsupportedLanguage`] for a file that is
     /// not Rust, and any error of the analysis passes.
     pub fn captured_rust_analysis(&self) -> Result<CapturedRustAnalysis, TreeHuggerError> {
+        self.require_captured_rust()?;
+        self.with_parent_index(|| self.captured_rust_analysis_indexed())
+    }
+
+    fn require_captured_rust(&self) -> Result<(), TreeHuggerError> {
         if self.language != ProgrammingLanguage::Rust {
             return Err(TreeHuggerError::UnsupportedLanguage { path: self.file.clone() });
         }
-        let query = SymbolQuery::new().capabilities(CAPTURED_CAPABILITIES);
-        let result = crate::analysis::run_query(self, &query)?;
+        Ok(())
+    }
+
+    fn captured_rust_analysis_indexed(&self) -> Result<CapturedRustAnalysis, TreeHuggerError> {
+        let result = crate::analysis::run_query(self, &SymbolQuery::new().capabilities(CAPTURED_CAPABILITIES))?;
         let syntax_errors = self
             .syntax_diagnostics()
             .iter()
             .map(|diagnostic| text_span_from_code_range(&diagnostic.range))
             .collect();
         let mut syntax = SyntaxFacts::default();
-        syntax.walk(self.root_node(), self.source());
+        let module_declarations = walk_syntax(self.root_node(), self.source(), Some(&mut syntax));
         let declaration_spans = declaration_spans(self.root_node(), &result.index);
         Ok(CapturedRustAnalysis {
             declaration_spans,
@@ -163,7 +202,8 @@ impl TreeFile {
             index: result.index,
             completed_capabilities: result.completed_capabilities,
             syntax_errors,
-            module_declarations: syntax.modules,
+            module_declarations,
+            conditional_inner_attributes: syntax.conditional_inner_attributes,
             attribute_spans: syntax.attributes,
             doc_comment_spans: syntax.doc_comments,
             macro_invocations: syntax.macros,
@@ -173,7 +213,7 @@ impl TreeFile {
 
 #[derive(Default)]
 struct SyntaxFacts {
-    modules: Vec<RustModuleDeclaration>,
+    conditional_inner_attributes: Vec<RustConditionalInnerAttribute>,
     attributes: Vec<TextSpan>,
     doc_comments: Vec<TextSpan>,
     comments: Vec<TextSpan>,
@@ -181,32 +221,64 @@ struct SyntaxFacts {
     macros: Vec<RustMacroInvocation>,
 }
 
-impl SyntaxFacts {
-    /// One preorder pass over the tree. A macro invocation's token tree is
-    /// not descended into: its contents are tokens, not items.
-    fn walk(&mut self, root: Node<'_>, source: &str) {
-        let mut stack = vec![root];
-        while let Some(node) = stack.pop() {
-            match node.kind() {
-                "attribute_item" => self.attributes.push(span_of(node)),
-                "line_comment" | "block_comment" => {
-                    if is_outer_doc_comment(source.get(node.byte_range()).unwrap_or_default()) {
-                        self.doc_comments.push(span_of(node));
-                    } else {
-                        self.comments.push(span_of(node));
+/// One preorder pass over named syntax. A macro invocation's token tree
+/// cannot establish a literal Rust item.
+fn walk_syntax(
+    root: Node<'_>,
+    source: &str,
+    mut full: Option<&mut SyntaxFacts>,
+) -> Vec<RustModuleDeclaration> {
+    let mut stack = vec![root];
+    let mut modules = Vec::new();
+    let mut inner_gates = HashMap::<usize, Gates>::new();
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "inner_attribute_item" => {
+                if let Some(host) = node.indexed_parent()
+                    && let Some(attribute) = find_child_by_kind(node, "attribute")
+                {
+                    let mut gate = Gates::default();
+                    gate.observe(&rust_attribute(attribute, source));
+                    if gate.conditional {
+                        inner_gates.entry(host.id()).or_default().merge(gate);
+                        if let Some(facts) = full.as_deref_mut() {
+                            facts.conditional_inner_attributes.push(RustConditionalInnerAttribute {
+                                attribute: span_of(node),
+                                scope: span_of(host),
+                            });
+                        }
                     }
-                    continue;
                 }
-                "macro_invocation" => {
+            }
+            "mod_item" if node.child_by_field_name("body").is_none() => modules.push(node),
+            "line_comment" | "block_comment" => {
+                if let Some(facts) = full.as_deref_mut() {
+                    if is_outer_doc_comment(source.get(node.byte_range()).unwrap_or_default()) {
+                        facts.doc_comments.push(span_of(node));
+                    } else {
+                        facts.comments.push(span_of(node));
+                    }
+                }
+                continue;
+            }
+            "macro_invocation" => {
+                if let Some(facts) = full.as_deref_mut() {
                     let name = node
                         .child_by_field_name("macro")
                         .and_then(|path| source.get(path.byte_range()))
                         .map(|name| name.split_whitespace().collect::<String>())
                         .unwrap_or_default();
-                    self.macros.push(RustMacroInvocation { name, span: span_of(node) });
-                    continue;
+                    facts.macros.push(RustMacroInvocation { name, span: span_of(node) });
                 }
-                "impl_item" => {
+                continue;
+            }
+            "attribute_item" => {
+                if let Some(facts) = full.as_deref_mut() {
+                    facts.attributes.push(span_of(node));
+                }
+            }
+            "impl_item" => {
+                if let Some(facts) = full.as_deref_mut() {
                     let span = span_of(node);
                     let header = match node.child_by_field_name("body") {
                         Some(body) => TextSpan {
@@ -217,20 +289,17 @@ impl SyntaxFacts {
                         None => span.clone(),
                     };
                     let trait_impl = node.child_by_field_name("trait").is_some();
-                    self.impls.push(RustImplBlock { span, header, trait_impl });
+                    facts.impls.push(RustImplBlock { span, header, trait_impl });
                 }
-                "mod_item" if node.child_by_field_name("body").is_none() => {
-                    if let Some(declaration) = module_declaration(node, source) {
-                        self.modules.push(declaration);
-                    }
-                }
-                _ => {}
             }
-            let mut cursor = node.walk();
-            let children: Vec<Node<'_>> = node.children(&mut cursor).collect();
-            stack.extend(children.into_iter().rev());
+            _ => {}
         }
+        let first_child = stack.len();
+        let mut cursor = node.walk();
+        stack.extend(node.named_children(&mut cursor));
+        stack[first_child..].reverse();
     }
+    modules.into_iter().filter_map(|node| module_declaration(node, source, &inner_gates)).collect()
 }
 
 /// Item nodes whose name the definition query captures: the node a
@@ -285,24 +354,27 @@ fn span_of(node: Node<'_>) -> TextSpan {
     text_span_from_code_range(&range_for_node(node))
 }
 
-fn module_declaration(node: Node<'_>, source: &str) -> Option<RustModuleDeclaration> {
+fn module_declaration(node: Node<'_>, source: &str, inner_gates: &HashMap<usize, Gates>) -> Option<RustModuleDeclaration> {
     let name = source.get(node.child_by_field_name("name")?.byte_range())?.to_string();
     let own = ModuleAttributes::of(node, source);
-    let mut conditional = own.conditional;
+    let mut gates = own.gates;
     let mut inline_ancestry = Vec::new();
-    let mut current = node.parent();
+    let mut current = node.indexed_parent();
     while let Some(ancestor) = current {
+        if let Some(gate) = inner_gates.get(&ancestor.id()) {
+            gates.merge(*gate);
+        }
+        let attributes = ModuleAttributes::of(ancestor, source);
+        gates.merge(attributes.gates);
         if ancestor.kind() == "mod_item"
             && let Some(ancestor_name) = ancestor.child_by_field_name("name")
         {
-            let attributes = ModuleAttributes::of(ancestor, source);
-            conditional |= attributes.conditional;
             inline_ancestry.push(RustInlineModule {
                 name: source.get(ancestor_name.byte_range()).unwrap_or_default().to_string(),
                 path: attributes.path,
             });
         }
-        current = ancestor.parent();
+        current = ancestor.indexed_parent();
     }
     inline_ancestry.reverse();
     Some(RustModuleDeclaration {
@@ -310,43 +382,57 @@ fn module_declaration(node: Node<'_>, source: &str) -> Option<RustModuleDeclarat
         span: span_of(node),
         inline_ancestry,
         path: own.path,
-        conditional,
+        conditional: gates.conditional,
+        test_only: gates.test_only,
     })
 }
 
-/// The outer attributes of one `mod_item` that decide where and whether it
-/// is compiled.
+#[derive(Clone, Copy, Default)]
+struct Gates {
+    conditional: bool,
+    test_only: bool,
+}
+
+impl Gates {
+    fn observe(&mut self, attribute: &SyntacticAttribute) {
+        self.conditional |= is_rust_conditional_attribute(&attribute.name);
+        self.test_only |= is_cfg_test(attribute);
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.conditional |= other.conditional;
+        self.test_only |= other.test_only;
+    }
+}
+
+/// The outer attributes that decide where and whether a module is compiled.
 struct ModuleAttributes {
     path: RustPathAttribute,
-    conditional: bool,
+    gates: Gates,
 }
 
 impl ModuleAttributes {
     fn of(item: Node<'_>, source: &str) -> Self {
         let mut path = RustPathAttribute::Absent;
-        let mut conditional = false;
+        let mut gates = Gates::default();
         let mut prev = item.prev_sibling();
         while let Some(sibling) = prev {
             match sibling.kind() {
                 "attribute_item" => {
                     if let Some(attribute) = find_child_by_kind(sibling, "attribute") {
                         let written = rust_attribute(attribute, source);
-                        match written.name.as_str() {
+                        gates.observe(&written);
+                        match rust_identifier_key(&written.name).as_ref() {
                             "path" => {
                                 path = match (&path, literal_path(attribute, source)) {
                                     (RustPathAttribute::Absent, Some(value)) => RustPathAttribute::Literal(value),
                                     _ => RustPathAttribute::Unsupported,
                                 };
                             }
-                            "cfg" => conditional = true,
-                            "cfg_attr" => {
-                                conditional = true;
-                                let names_path = written.arguments.iter().flatten().skip(1).any(|argument| {
-                                    argument == "path" || argument.starts_with("path=") || argument.starts_with("path(")
-                                });
-                                if names_path {
-                                    path = RustPathAttribute::Unsupported;
-                                }
+                            "cfg_attr" if attribute.child_by_field_name("arguments")
+                                .is_some_and(|args| cfg_attr_changes_path(args, source)) =>
+                            {
+                                path = RustPathAttribute::Unsupported;
                             }
                             _ => {}
                         }
@@ -357,8 +443,38 @@ impl ModuleAttributes {
             }
             prev = sibling.prev_sibling();
         }
-        Self { path, conditional }
+        Self { path, gates }
     }
+}
+
+/// Only attribute arguments can change the path. A predicate, string literal,
+/// or argument to another attribute can contain the same tokens.
+fn cfg_attr_changes_path(args: Node<'_>, source: &str) -> bool {
+    let mut pending = vec![args];
+    while let Some(args) = pending.pop() {
+        let mut cursor = args.walk();
+        let mut children = args.children(&mut cursor)
+            .filter(|child| !child.is_extra())
+            .skip_while(|child| child.kind() != ",")
+            .skip(1)
+            .peekable();
+        let mut starts_attribute = true;
+        while let Some(token) = children.next() {
+            if starts_attribute {
+                match rust_identifier_key(source.get(token.byte_range()).unwrap_or_default()).as_ref() {
+                    "path" if children.peek().is_none_or(|next| next.kind() != "::") => return true,
+                    "cfg_attr" => {
+                        if let Some(nested) = children.peek().filter(|node| node.kind() == "token_tree") {
+                            pending.push(*nested);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            starts_attribute = token.kind() == ",";
+        }
+    }
+    false
 }
 
 /// The content of `#[path = "..."]`'s value when it is a plain or raw string

@@ -26,9 +26,10 @@ pub use builtins::is_builtin;
 pub use dead_code::{find_dead_code_after, is_terminal_statement};
 pub use error::TreeHuggerError;
 pub use analysis::counters::{WorkCounters, work_counters};
+pub use analysis::name_identity::{is_rust_conditional_attribute, is_rust_test_attribute, rust_identifier_key};
 pub use file::EXTRACTOR_REVISION;
 pub use file::captured::{
-    CapturedRustAnalysis, RustImplBlock, RustInlineModule, RustMacroInvocation, RustModuleDeclaration,
+    CapturedRustAnalysis, RustConditionalInnerAttribute, RustImplBlock, RustInlineModule, RustMacroInvocation, RustModuleDeclaration,
     RustPathAttribute,
 };
 

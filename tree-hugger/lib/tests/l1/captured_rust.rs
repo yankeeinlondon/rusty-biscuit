@@ -1,13 +1,12 @@
-//! `SourceFile::from_identified_source` and `TreeFile::captured_rust_analysis`
-//! analyze text the caller holds, under a logical identity that need not
-//! exist, and extract the same facts the file-reading API does.
+//! Captured Rust projections read text the caller holds under a logical
+//! identity that need not exist.
 
 use std::path::PathBuf;
 
 use tempfile::TempDir;
 use tree_hugger::{
     Capability, CapturedRustAnalysis, ProgrammingLanguage, RustPathAttribute, SourceFile, SymbolQuery,
-    SymbolRecord,
+    SymbolRecord, TreeHuggerError, WorkCounters, work_counters,
 };
 
 const SOURCE: &str = r#"//! Crate docs.
@@ -115,6 +114,48 @@ fn captured_identity_matches_file_read_facts() {
 }
 
 #[test]
+fn captured_raw_identifier_attributes_preserve_written_names_and_roles() {
+    let source = r#"
+#[r#test]
+fn r#check() {}
+#[r#tokio /* path */ :: r#test]
+async fn task() {}
+#[r#cfg(/* gate */ r#test,)]
+mod outer {
+    mod outside;
+    fn gated() {}
+}
+mod inner {
+    #![r#cfg(r#test)]
+    mod inside;
+    fn nested() {}
+}
+#[r#cfg(any(r#test, unix))]
+mod conditional;
+#[r#cfg(r#test = "value")]
+fn keyed() {}
+#[r#testing]
+fn plain() {}
+"#;
+    let actual = captured(PathBuf::from("captured.rs"), source);
+    let flags = |name| {
+        let record = actual.index.symbols.iter().find(|record| record.identity.name == name)
+            .unwrap_or_else(|| panic!("missing declaration {name}"));
+        (record.visibility.is_test, record.attributes.first().map(|attribute| attribute.name.as_str()))
+    };
+    assert_eq!(flags("r#check"), (true, Some("r#test")));
+    assert_eq!(flags("task"), (true, Some("r#tokio::r#test")));
+    assert_eq!(flags("gated"), (true, None));
+    assert_eq!(flags("nested"), (true, None));
+    assert_eq!(flags("keyed"), (false, Some("r#cfg")));
+    assert_eq!(flags("plain"), (false, Some("r#testing")));
+    let routes: Vec<_> = actual.module_declarations.iter()
+        .map(|route| (route.name.as_str(), route.conditional, route.test_only))
+        .collect();
+    assert_eq!(routes, [("outside", true, true), ("inside", true, true), ("conditional", true, false)]);
+}
+
+#[test]
 fn captured_module_declarations_carry_ancestry_and_paths() {
     let analysis = captured(PathBuf::from("captured.rs"), SOURCE);
     let modules: Vec<_> = analysis
@@ -138,6 +179,67 @@ fn captured_module_declarations_carry_ancestry_and_paths() {
             ("plain", vec![], RustPathAttribute::Absent, false),
         ]
     );
+}
+
+#[test]
+fn captured_rust_module_gates_include_inner_scopes_and_nested_path_overrides() {
+    let source = r#"#![cfg(unix)]
+mod outer {
+    #![cfg(/* why */ test)]
+    mod test_only;
+}
+#[cfg_attr(unix, cfg_attr(test, path = "alternative.rs"))]
+mod dynamic;
+#[r#cfg_attr(unix, r#cfg_attr(test, r#path = "alternative.rs"))]
+mod raw_dynamic;
+#[cfg_attr(any(), path::tool, cfg_attr(test, doc = "path"))]
+#[r#path = "literal.rs"]
+mod literal;
+"#;
+    let file = SourceFile::from_identified_source(PathBuf::from("captured.rs"), ProgrammingLanguage::Rust, source.into())
+        .parse().expect("parse");
+    let placement = file.captured_rust_module_declarations().expect("module syntax");
+    let analysis = file.captured_rust_analysis().expect("captured analysis");
+    assert_eq!(placement, analysis.module_declarations);
+    let modules: Vec<_> = placement.iter()
+        .map(|module| (module.name.as_str(), module.conditional, module.test_only, &module.path)).collect();
+    assert_eq!(modules, [
+        ("test_only", true, true, &RustPathAttribute::Absent),
+        ("dynamic", true, false, &RustPathAttribute::Unsupported),
+        ("raw_dynamic", true, false, &RustPathAttribute::Unsupported),
+        ("literal", true, false, &RustPathAttribute::Literal("literal.rs".to_owned())),
+    ]);
+    let slice = |span: &tree_hugger::TextSpan| &source[span.start_byte as usize..span.end_byte as usize];
+    let gates: Vec<_> = analysis.conditional_inner_attributes.iter()
+        .map(|gate| (slice(&gate.attribute), slice(&gate.scope))).collect();
+    assert_eq!(gates, [
+        ("#![cfg(unix)]", source),
+        ("#![cfg(/* why */ test)]", "{\n    #![cfg(/* why */ test)]\n    mod test_only;\n}"),
+    ]);
+}
+
+#[test]
+fn captured_rust_module_projection_keeps_recovered_items_outside_macro_tokens() {
+    let source = "render! { mod hidden; }\nmod valid;\nfn broken( {\n";
+    let file = SourceFile::from_identified_source(PathBuf::from("captured.rs"), ProgrammingLanguage::Rust, source.into())
+        .parse().expect("parse");
+    let before = work_counters();
+    let modules = file.captured_rust_module_declarations().expect("module syntax");
+    assert_eq!(work_counters().since(before), WorkCounters::default());
+    let [module] = &modules[..] else { panic!("{modules:#?}") };
+    assert_eq!(module.name, "valid");
+    assert_eq!(&source[module.span.start_byte as usize..module.span.end_byte as usize], "mod valid;");
+    assert!(module.inline_ancestry.is_empty());
+    assert_eq!(module.path, RustPathAttribute::Absent);
+    assert!(!module.conditional && !module.test_only);
+    let detailed = file.captured_rust_analysis().expect("captured analysis");
+    let work = work_counters().since(before);
+    assert_eq!(work.parser_constructions, 0);
+    assert_eq!(work.definition_captures, 1);
+    assert_eq!(work.reference_captures, 1);
+    assert_eq!(work.reexport_extractions, 1);
+    assert!(!detailed.syntax_errors.is_empty());
+    assert_eq!(detailed.module_declarations, modules);
 }
 
 #[test]
@@ -168,10 +270,14 @@ fn captured_analysis_reports_syntax_locations_attributes_and_macros() {
 
 #[test]
 fn captured_analysis_rejects_other_languages() {
-    let file = SourceFile::from_identified_source(PathBuf::from("x.py"), ProgrammingLanguage::Python, "x = 1\n".into())
+    let identity = PathBuf::from("x.py");
+    let file = SourceFile::from_identified_source(identity.clone(), ProgrammingLanguage::Python, "x = 1\n".into())
         .parse()
         .expect("parse");
-    assert!(file.captured_rust_analysis().is_err());
+    assert!(matches!(file.captured_rust_analysis(),
+        Err(TreeHuggerError::UnsupportedLanguage { path }) if path == identity));
+    assert!(matches!(file.captured_rust_module_declarations(),
+        Err(TreeHuggerError::UnsupportedLanguage { path }) if path == identity));
 }
 
 #[test]

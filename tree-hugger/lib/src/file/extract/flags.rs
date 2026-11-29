@@ -9,6 +9,7 @@ use super::attributes::{SyntacticAttribute, rust_attribute};
 use super::*;
 use crate::file::parents::IndexedParent as _;
 use crate::analysis::counters::count_shared_context_steps;
+use crate::analysis::name_identity::{is_rust_test_attribute, rust_identifier_key};
 
 /// Whether a declaration carries its language's deprecation marker: one of
 /// its `attributes` (from [`declaration_attributes`](super::attributes::declaration_attributes),
@@ -64,7 +65,7 @@ pub(crate) fn has_test_attribute(attributes: &[SyntacticAttribute], language: Pr
     match language {
         ProgrammingLanguage::Rust => attributes
             .iter()
-            .any(|attribute| attribute.name == "test" || attribute.name.ends_with("::test")),
+            .any(|attribute| is_rust_test_attribute(&attribute.name)),
         ProgrammingLanguage::Java => attributes
             .iter()
             .any(|attribute| attribute.name == "Test" || attribute.name.ends_with(".Test")),
@@ -128,14 +129,14 @@ fn has_inner_cfg_test(host: Node<'_>, source: &str) -> bool {
     found
 }
 
-/// `cfg(test)`: the one argument is the bare `test` predicate (comments
-/// inside the parentheses are not tokens, so `cfg(/* why */ test)` counts).
-fn is_cfg_test(attribute: &SyntacticAttribute) -> bool {
-    attribute.name == "cfg"
+/// `cfg(test)`: the one argument is the `test` identifier. Raw spellings
+/// and intervening comments have the same meaning as ordinary spellings.
+pub(crate) fn is_cfg_test(attribute: &SyntacticAttribute) -> bool {
+    rust_identifier_key(&attribute.name) == "cfg"
         && attribute
             .arguments
             .as_deref()
-            .is_some_and(|arguments| arguments == ["test"])
+            .is_some_and(|arguments| matches!(arguments, [test] if rust_identifier_key(test) == "test"))
 }
 
 /// Whether every declaration of the file at `path` is test-only code by its

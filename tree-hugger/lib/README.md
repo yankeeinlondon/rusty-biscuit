@@ -11,6 +11,11 @@ the engine behind the [`hug` CLI](../cli/README.md).
   needs, and a persistent cache answers repeat queries without parsing.
 - **References** resolved through lexical scopes in Rust, TypeScript and
   JavaScript, each with a confidence.
+- **Re-exports** with evidence and syntax limits for forwarding across
+  modules. [Re-export guide](../docs/reexports.md)
+- **Captured Rust analysis** of staged or historical source. A parsed tree
+  can provide module imports and their gates or a full symbol analysis.
+  [Library guide](../docs/library.md#analyzing-text-that-is-not-on-disk)
 - **Diagnostics**, ignore comments and oversized-file ("god file") analysis.
 
 ## Install

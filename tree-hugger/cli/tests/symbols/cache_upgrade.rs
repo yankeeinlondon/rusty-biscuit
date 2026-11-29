@@ -2325,6 +2325,28 @@ fn entry_from_extractor_revision_fifty_four_is_not_served_after_conditional_list
     });
 }
 
+#[test]
+fn entry_from_extractor_revision_fifty_five_is_not_served_after_rust_reexport_path_repair() {
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "55",
+        key: OldKey::Computed,
+        file: "forward.rs",
+        language: "rust",
+        source: "pub use ::rooted;\npub use dep /* note */ ::Item;\nfn sentinel() {}\n".to_string(),
+        sentinel: "sentinel",
+        probe: |out| {
+            let entries = out["indexes"][0]["reexports"]["entries"].as_array().expect("entries");
+            Value::from(entries.iter().map(|entry| entry["source"].clone()).collect::<Vec<_>>())
+        },
+        repaired: serde_json::json!(["::", "dep"]),
+        stale: serde_json::json!([null, "dep/*note*/"]),
+        revert: |snapshot| {
+            snapshot["reexports"]["entries"][0]["source"] = Value::Null;
+            snapshot["reexports"]["entries"][1]["source"] = Value::from("dep/*note*/");
+        },
+    });
+}
+
 /// An earlier revision that wrote another schema, and what its entries
 /// lacked.
 struct SchemaBump {

@@ -2,11 +2,12 @@
 //! and the macro bodies that may generate either.
 //!
 //! Only module-level items are read. A `use` inside a function or block body
-//! is not part of any module interface, and `pub(self)` is private, so
+//! is not part of any module interface, and `pub(self)` / `pub(in self)` are private, so
 //! neither is reported.
 
 use tree_sitter::Node;
 
+use crate::analysis::name_identity::is_rust_conditional_attribute;
 use crate::analysis::reexports::common::{damaged_nodes, entry, finish, limit};
 use crate::file::extract::text_span_for_node;
 use crate::file::tree_file::TreeFile;
@@ -128,15 +129,18 @@ impl Walker<'_> {
             "scoped_identifier" => {
                 let Some(name_node) = node.child_by_field_name("name").filter(|name| !name.is_missing()) else { return };
                 let name = self.text(name_node).to_owned();
-                let source = join(prefix, self.path_before(node, name_node).as_deref());
+                let source = join(prefix, self.path_before(node).as_deref());
                 let mut found = self.named(node, &name, &name, source, site);
                 found.import_span = self.import_span(Some(name_node));
                 self.entries.push(found);
             }
             "use_as_clause" => self.use_as_clause(node, prefix, site),
             "use_wildcard" => {
-                let path_node = node.named_child(0);
-                let written = path_node.and_then(|path| self.stripped(path));
+                let mut cursor = node.walk();
+                let path_node = node.named_children(&mut cursor).find(|child| !child.is_extra());
+                let written = path_node.and_then(|path| self.stripped(path)).or_else(|| {
+                    node.children(&mut cursor).any(|child| child.kind() == "::").then(|| "::".to_owned())
+                });
                 let mut found = self.base(ReexportForm::Wildcard, node, site);
                 found.source = join(prefix, written.as_deref());
                 found.import_span = match path_node {
@@ -146,8 +150,9 @@ impl Walker<'_> {
                 self.entries.push(found);
             }
             "scoped_use_list" => {
-                let written = node.child_by_field_name("path").and_then(|path| self.stripped(path));
-                let joined = join(prefix, written.as_deref());
+                let written = node.child_by_field_name("path")
+                    .and_then(|path| self.stripped(path)).unwrap_or_else(|| "::".to_owned());
+                let joined = join(prefix, Some(&written));
                 if let Some(list) = node.child_by_field_name("list") {
                     self.use_tree(list, joined.as_deref(), site);
                 }
@@ -183,7 +188,7 @@ impl Walker<'_> {
         let (original, source) = match path.kind() {
             "scoped_identifier" => {
                 let Some(name_node) = path.child_by_field_name("name").filter(|name| !name.is_missing()) else { return };
-                let before = self.path_before(path, name_node);
+                let before = self.path_before(path);
                 (self.text(name_node).to_owned(), join(prefix, before.as_deref()))
             }
             _ => (self.text(path).to_owned(), prefix.map(str::to_owned)),
@@ -198,6 +203,7 @@ impl Walker<'_> {
     fn self_leaf(&mut self, span_node: Node<'_>, alias: Option<Node<'_>>, prefix: Option<&str>, site: &Site<'_>) {
         let Some(path) = prefix else { return };
         let (parent, last) = match path.rsplit_once("::") {
+            Some(("", last)) => (Some("::".to_owned()), last),
             Some((parent, last)) => (Some(parent.to_owned()), last),
             None => (None, path),
         };
@@ -292,22 +298,25 @@ impl Walker<'_> {
     }
 
     /// The written visibility of `declaration`. `None` means do not report:
-    /// private, or `pub(self)`. `Some(None)` is plain `pub`.
+    /// private, including an explicit restriction to `self`.
     fn visibility(&self, declaration: Node<'_>) -> Option<Option<String>> {
         let mut cursor = declaration.walk();
         let modifier = declaration.children(&mut cursor).find(|child| child.kind() == "visibility_modifier")?;
         let mut restriction = String::new();
         let mut inner = modifier.walk();
         for part in modifier.children(&mut inner) {
+            if part.is_extra() {
+                continue;
+            }
             match part.kind() {
                 "pub" | "(" | ")" => {}
                 "in" => restriction.push_str("in "),
-                _ => restriction.push_str(&strip_space(self.text(part))),
+                _ => restriction.push_str(&self.stripped(part).unwrap_or_default()),
             }
         }
         match restriction.as_str() {
             "" => Some(None),
-            "self" => None,
+            "self" | "in self" => None,
             _ => Some(Some(restriction)),
         }
     }
@@ -330,21 +339,26 @@ impl Walker<'_> {
         attribute_item
             .children(&mut cursor)
             .find(|child| child.kind() == "attribute")
-            .and_then(|attribute| attribute.named_child(0))
-            .is_some_and(|name| matches!(self.text(name), "cfg" | "cfg_attr"))
+            .and_then(|attribute| {
+                let mut cursor = attribute.walk();
+                attribute.named_children(&mut cursor).find(|child| !child.is_extra())
+            })
+            .is_some_and(|name| is_rust_conditional_attribute(self.text(name)))
     }
 
-    /// The written path of `scoped` before its name, without whitespace or
-    /// the trailing `::`; `None` when nothing precedes the name (`::name`).
-    fn path_before(&self, scoped: Node<'_>, name: Node<'_>) -> Option<String> {
-        let before = self.source.get(scoped.start_byte()..name.start_byte())?;
-        let path = strip_space(before);
-        let path = path.strip_suffix("::").unwrap_or(&path);
-        (!path.is_empty()).then(|| path.to_owned())
+    /// A missing path node in a scoped identifier means an absolute path
+    /// with one segment, as in `::name`.
+    fn path_before(&self, scoped: Node<'_>) -> Option<String> {
+        match scoped.child_by_field_name("path") {
+            Some(path) => self.stripped(path),
+            None => Some("::".to_owned()),
+        }
     }
 
     fn stripped(&self, node: Node<'_>) -> Option<String> {
-        let text = strip_space(self.text(node));
+        let mut leaves = Vec::new();
+        collect_leaves(node, &mut leaves);
+        let text: String = leaves.into_iter().map(|leaf| self.text(leaf)).collect();
         (!text.is_empty()).then_some(text)
     }
 
@@ -392,13 +406,10 @@ struct Site<'a> {
     conditional: bool,
 }
 
-fn strip_space(text: &str) -> String {
-    text.chars().filter(|c| !c.is_whitespace()).collect()
-}
-
 /// `prefix::tail`, either part possibly absent.
 fn join(prefix: Option<&str>, tail: Option<&str>) -> Option<String> {
     match (prefix, tail) {
+        (Some("::"), Some(tail)) => Some(format!("::{tail}")),
         (Some(prefix), Some(tail)) => Some(format!("{prefix}::{tail}")),
         (Some(only), None) | (None, Some(only)) => Some(only.to_owned()),
         (None, None) => None,
@@ -412,6 +423,10 @@ fn last_name_node(path: Node<'_>) -> Node<'_> {
 }
 
 fn collect_leaves<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>) {
+    // Error nodes are also extra. Coverage needs their forwarding tokens.
+    if matches!(node.kind(), "line_comment" | "block_comment") {
+        return;
+    }
     if node.child_count() == 0 {
         out.push(node);
         return;
