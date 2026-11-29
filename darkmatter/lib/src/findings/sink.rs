@@ -165,6 +165,16 @@ impl FindingSink {
         self.entries.get(id.0).map(|entry| &entry.diagnostic)
     }
 
+    /// Link a proven source to an existing finding, including one whose
+    /// corresponding finding has yet to be visited.
+    pub fn add_related(&mut self, id: FindingId, related: DiagnosticRelated) {
+        if let Some(entry) = self.entries.get_mut(id.0)
+            && !entry.diagnostic.related.contains(&related)
+        {
+            entry.diagnostic.related.push(related);
+        }
+    }
+
     /// Whether any finding is an error.
     pub fn has_errors(&self) -> bool {
         self.entries.iter().any(|entry| entry.diagnostic.severity == Severity::Error)

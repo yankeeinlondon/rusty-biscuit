@@ -620,6 +620,10 @@ and the `has_alias` call. `title` composed, because it reads nothing deferred.
 | `SchemaTemplate` | a `$schema` slot whose read would need approval; the schema's checks are not run | `ReadNeedsApproval` |
 | `SchemaCheck` | a schema problem with a value the host declared written at launch; that value is judged when it is known | `WrittenAtLaunch` |
 
+A transclusion deferred for network approval also records the
+`prologue` or `epilogue` key for a frontmatter section. The section
+adds no text to the preview until the host can read it.
+
 The effectful functions are those that start the login shell (`has_alias`,
 `can_execute`, …), send packets (`ping`, `ping_under`), or query a
 provider's API (`pr`, `cicd`, …). A pure function such as `upper` still
@@ -641,6 +645,32 @@ know is still a failure: a boolean `sort=` key is
 `dm.collection.callback_failed`, dry run or not. The session is shared by every clone of the
 options, so a transcluded document, a schema slot, and a callback report
 into the same list.
+
+### Did this evaluation defer?
+
+The session's list is the report: it holds each deferral once, however
+many times it was recorded. Two frontmatter values, two sequence tasks, or
+two `with:` bindings holding the same `{{ file_exists('gen/facts.md') }}`
+record equal deferrals, and the list grows only for the first. So a host
+that needs to know whether one evaluation deferred opens a recording scope
+around it and reads the scope, never the list's length:
+
+```rust
+use darkmatter::markdown::compose::passive::PassiveSession;
+
+let session = PassiveSession::new();
+let recording = session.recording_scope();
+// evaluate one value with options holding `session`
+let deferred = recording.deferred();
+drop(recording);
+```
+
+A scope keeps every deferral recorded through the session while it is
+open, repeated ones included, from any handle that shares the session
+(a `forking_declarations` fork, a transcluded child), and scopes nest. Each
+deferral still reaches the session's list once. Open a scope around one
+evaluation at a time: two unrelated evaluations running at once on one
+session would share it.
 
 ### Values a host declares absent
 
@@ -720,7 +750,10 @@ the fields of a literal `merge_frontmatter` object
 frontmatter. It is `None` when the keys are known only when the event runs.
 Two writes to the same destination keep both effects
 (`InitializerChange::combine`): `ensure_file` and then `append_line` on one
-file, literal or templated, behaves as the append alone.
+file, literal or templated, behaves as the append alone. An ensure paired
+with a frontmatter rewrite retains both effects as `CreatesOrRewrites`.
+The host can use `appended_body(path)` to check whether an existing
+document's cached body may gain more text.
 
 `CreatedFile::target(source, context, mutation_root)` resolves a literal
 operand exactly as the effect will, and gives `None` for a template and for
@@ -749,7 +782,7 @@ what it finds as a verdict:
 | Question | Answers | Asked by |
 |---|---|---|
 | `initializer_changes(path)` | a file that may not exist yet, or an existing one an append or frontmatter rewrite targets (`ChangedAtLaunch`) | `::file`/`::code`, `prologue`/`epilogue`, `::toc-linking` (`Transclusion`), the pre-flight walk and reference graph (not walked), `load_data` (`Interpolation`), `frontmatter`/`try_frontmatter`/`markdown_title`/`markdown_body_empty`/`validate_schema` and the schema files and named-type imports `validate_schema` reads |
-| `created_file(path)` / `created_among(candidates)` | a missing file the run may create; an existing file always exists | `file_exists` (`BlockCondition`), every missing-file reader, `::toc-linking` target selection, reference validation |
+| `created_file(path)` / `created_among(candidates)` | a missing file the run may create; an existing file always exists | `file_exists` (`BlockCondition`), every missing-file reader, `::toc-linking` target selection (composition, the reference graph, and the pre-flight walk), reference validation |
 | `changes_listing(folders, matches)` | a file absent now that the listing would select, or an unresolved write below one of the folders | `find_files`, `::file-links` (glob and `--dir`) (`Transclusion`) |
 
 A `::toc-linking` chain is walked in order: an alternative that is missing
@@ -763,6 +796,28 @@ A declared file is matched by the entry it names, not by its spelling:
 volume that opens another case's spelling, `GEN/Notes.md` are the same
 file. A pattern is matched by text. A file no declaration reaches is read
 as it is, and every other missing file is still refused.
+
+A host can load a document before a lifecycle action rewrites its
+frontmatter. For example, `set_frontmatter: [doc.md, prologue, ./intro.md]`
+can run before the host composes the document it already loaded. The
+host names the rewritten fields so composition can defer reads of those
+fields on the cached copy:
+
+```rust
+session.declare_rewritten_field(&document, Some("prologue"),
+    DeferralReason::WrittenAtLaunch { name: "prologue".into() });
+// `None` instead of `Some(key)`: every field may change (a `merge_frontmatter`
+// of a value whose keys are known only when it runs).
+```
+
+A host with an unresolved destination can declare the same field with
+`declare_unresolved_rewrite(pattern, key, reason)`. Composition, preflight,
+and reference analysis treat a rewritten `prologue` or `epilogue` as a
+`Transclusion` deferral, including a section absent from the cached
+document. The readers still inspect unaffected fields and documents.
+A host that reads a field by name itself asks `rewritten_field(document, key)`.
+`rewrites_unknown_keys(document)` tells a host when a document-wide
+check needs to wait because the declaration cannot name the affected keys.
 
 ### What a dry run still refuses
 
@@ -802,6 +857,12 @@ When Darkmatter is used through an external orchestrator (such as Claudine), the
 ::toc-linking "&missing.md | false"     suppressed; no error
 ::toc-linking &missing.md               fails pre-flight with the class `no-match`
 ```
+
+In a dry run, a target the run's initializer may create or change first is
+not resolved here: a `::toc-linking` chain whose selection may differ at
+launch is skipped, as composition leaves it unchecked (see
+[Files a host declares created](#files-a-host-declares-created)), while a miss no
+declared write reaches still fails.
 
 The library returns that failure as a typed error, whose block ends in a
 `failure: no-match` row. `md compose` finds the same target in its earlier

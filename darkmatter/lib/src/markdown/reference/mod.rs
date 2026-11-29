@@ -367,8 +367,12 @@ impl Markdown {
 
         // Frontmatter prologue/epilogue: an omitted field or `[]` lists
         // nothing, any other non-string shape is an error.
-        let fm_refs = parse_frontmatter_refs(admitted.frontmatter().as_map(), admitted.frontmatter_error_context())
-            .map_err(map_reference_parse_error)?;
+        let fm_refs = crate::markdown::compose::transclusion::parse_frontmatter_refs_observing(
+            admitted.frontmatter().as_map(),
+            admitted.frontmatter_error_context(),
+            &source,
+            options.passive_session(),
+        ).map_err(map_reference_parse_error)?;
         for (index, prologue) in fm_refs.prologue.iter().enumerate() {
             let resolved_target = if frontmatter_value_is_inline(prologue) {
                 None

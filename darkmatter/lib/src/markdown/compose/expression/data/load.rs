@@ -136,7 +136,7 @@ pub(crate) fn load_data_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Res
                 }
                 return Err(file_reference_error(FUNCTION, raw, ctx, FileRefFailure::NotFound, None));
             };
-            // A file the run's initializer appends to holds other rows by then.
+            // A file the run's initializer changes holds other rows by then.
             if let Some(reason) = ctx.passive.as_ref().and_then(|session| session.initializer_changes(&path)) {
                 return Err(ExpressionError::Unavailable(Box::new(reason)));
             }

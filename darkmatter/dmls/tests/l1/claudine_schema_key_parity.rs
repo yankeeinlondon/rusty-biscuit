@@ -91,3 +91,89 @@ fn utf16_lf_publishes_the_runtime_findings() {
 fn utf16_crlf_publishes_the_runtime_findings() {
     assert_parity("utf-16", "\r\n");
 }
+
+fn assert_referenced_role_parity(
+    yaml: &str,
+    expected: &[(&str, u64, u64, &str)],
+) {
+    let workspace = LspWorkspace::new();
+    let fixture = Fixture::new(workspace.path());
+    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    session.initialize(crate::claudine_schema_discovery::initialize_params(&fixture.repo()));
+    let markdown = format!("---\n{yaml}---\nDocumentation.\n");
+    for (file, text, extra_line) in [("role.md", markdown.as_str(), 1), ("role.yaml", yaml, 0)] {
+        let uri = uri_of(&fixture.document(file, text));
+        if extra_line == 1 {
+            open(&session, &uri, text);
+        } else {
+            crate::yaml_document_session::open(&session, &uri, text);
+        }
+        let diagnostics = session.wait_for_diagnostics(&uri);
+        let schema: Vec<_> = diagnostics.iter()
+            .filter(|row| row["code"].as_str().is_some_and(|code| code.starts_with("dm.schema.")))
+            .collect();
+        assert_eq!(schema.len(), expected.len(), "{file}: {schema:#?}");
+        for &(code, line, column, message) in expected {
+            assert!(schema.iter().any(|row| {
+                row["code"] == code && row["message"].as_str().is_some_and(|found| found.contains(message))
+                    && row["range"]["start"] == json!({"line": line + extra_line, "character": column})
+            }), "{file}: {code} at {line}:{column} with {message:?} in {schema:#?}");
+        }
+    }
+    session.shutdown();
+}
+
+#[test]
+fn referenced_markdown_task_and_yaml_use_the_same_closed_role() {
+    assert_referenced_role_parity(
+        "kind: task\nname: leg\nprompt: ./x.md\nwhem: 'true'\nwth: {}\n",
+        &[("dm.schema.unknown_key", 3, 0, "'whem', 'wth'")],
+    );
+}
+
+#[test]
+fn a_task_containers_schema_does_not_declare_task_file_keys() {
+    assert_referenced_role_parity(
+        "kind: task\nname: child\n$schema:\n  wth: object\nsequence: [{name: ask, prompt: ./x.md}]\nwth: {}\n",
+        &[("dm.schema.unknown_key", 5, 0, "wth")],
+    );
+}
+
+#[test]
+fn a_group_schema_cannot_declare_closed_group_keys() {
+    assert_referenced_role_parity(
+        "kind: group\nmax_paralel: 2\n$schema: {max_paralel: number}\ntasks: [{name: leg, prompt: ./x.md}]\n",
+        &[("dm.schema.unknown_key", 1, 0, "'max_paralel', '$schema'")],
+    );
+}
+
+#[test]
+fn a_catalog_root_keeps_its_open_data() {
+    assert_referenced_role_parity(
+        "kind: group-catalog\nowner: docs\n$schema: {owner: number}\ngroups: [{name: picked, tasks: [{name: leg, prompt: ./x.md}]}]\n",
+        &[],
+    );
+}
+
+#[test]
+fn referenced_markdown_group_and_yaml_publish_group_and_leg_keys() {
+    assert_referenced_role_parity(
+        "kind: group\nmax_paralel: 2\ntasks:\n  - name: leg\n    prompt: ./x.md\n    whem: 'true'\n    wth: {}\n",
+        &[
+            ("dm.schema.unknown_key", 1, 0, "max_paralel"),
+            ("dm.schema.unknown_key", 5, 4, "'whem', 'wth'"),
+        ],
+    );
+}
+
+#[test]
+fn referenced_markdown_catalog_and_yaml_publish_keys_from_each_entry() {
+    assert_referenced_role_parity(
+        "kind: group-catalog\ngroups:\n  - name: unused\n    execution: null\n    tasks: [{name: other, prompt: ./x.md}]\n  - name: picked\n    max_paralel: 2\n    tasks: [{name: leg, prompt: ./x.md, whem: 'true', wth: {}}]\n",
+        &[
+            ("dm.schema.removed_key", 3, 4, "execution"),
+            ("dm.schema.unknown_key", 6, 4, "max_paralel"),
+            ("dm.schema.unknown_key", 7, 40, "'whem', 'wth'"),
+        ],
+    );
+}

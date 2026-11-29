@@ -740,7 +740,7 @@ fn toc_linking_and_file_links_failures_take_their_own_codes() {
             TOC_LINKING_INVALID_FILTER_CODE,
         ),
         (
-            TocLinkingError::Unresolved { path: "a.md".into(), line: 3, failure: None, glob_hint: None, document: doc(), authored: None }
+            TocLinkingError::Unresolved { targets: vec!["a.md".into()], line: 3, failure: None, glob_hint: None, document: doc(), authored: None }
                 .into(),
             REFERENCE_FAILURE_CODE,
         ),

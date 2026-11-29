@@ -381,9 +381,11 @@ impl Markdown {
         };
 
         let frontmatter_refs = if operations.contains(&ComposeOperation::FrontmatterTransclusion) {
-            Some(transclusion::parse_frontmatter_refs(
+            Some(transclusion::parse_frontmatter_refs_observing(
                 self.frontmatter().as_map(),
                 self.frontmatter_error_context(),
+                &options.source,
+                options.passive_session(),
             )?)
         } else {
             None

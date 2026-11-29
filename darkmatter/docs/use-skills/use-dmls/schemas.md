@@ -24,7 +24,10 @@ built-in baseline           always: types title, style, content_policy, lifecycl
 
 A later layer replaces an earlier layer's definition of a top-level key as a
 whole. So a key that the document's `$schema` redeclares is completed and
-validated from the document's definition alone.
+validated from the document's definition alone. A registered host's standalone
+data kinds use their own schema for the complete mapping. For example, DMLS
+checks the keys of a Claudine `kind: task` against the task schema. Its
+authored `$schema` can describe a nested sequence's inputs.
 
 ## Schema roots: where schema files live
 
@@ -246,13 +249,14 @@ $schema:
   block-form property's whole value (not on a pattern key, a `$` key, a
   `types` entry, or inside an inline `{ … }`).
 - **Near-miss advice** is a warning, `dm.schema.near_miss_key`, at a key
-  one edit from exactly one declared key (`promt` beside `prompt`); the
-  value stays valid. It applies to the object that declares
-  `$advise-unknown-keys`, not to objects that extend it.
-- **An unknown key** on a closed object ends its message with
-  ``did you mean `name`?`` when one declared key is near it, and
-  otherwise ``remove `zzz`, or use one of `name`, `tags` `` (at most
-  eight declared keys, then `…`).
+  close to one available field. For example, `promt` can suggest `prompt`
+  in the example object when the author has yet to write `prompt`. The
+  value stays valid. Each object opts in with its own
+  `$advise-unknown-keys`.
+- **An unknown key** on a closed object can get ``did you mean `name`?``
+  when the authored object can take that spelling. A removal hint can
+  also list up to eight available keys. A Claudine shell task with
+  `wth:` gets a removal hint because its options exclude `with:`.
 
 ## Schema triggers
 

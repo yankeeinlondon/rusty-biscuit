@@ -49,7 +49,9 @@ All three are covered below, and the [coverage matrix](#coverage-matrix) gives t
 
 ## How DMLS Assembles the Effective Schema
 
-Before any schema intelligence can fire, DMLS must decide *which* schema applies. It reproduces the compose precedence described in [Authoring Schemas](./authoring-schemas.md#schema-layering) — nothing schema-related is editor-specific:
+Before any schema intelligence can fire, DMLS must decide *which* schema applies. A registered host can designate a standalone data kind for Markdown frontmatter. The host registers a YAML definition for the kind and a trigger whose sole match condition requires that literal `kind:`. The trigger payload also declares the literal. DMLS uses the kind definition for the full mapping, including any `$schema` field. For example, in a registered Claudine `kind: task` document, `$schema` can check a nested sequence's inputs at runtime. The editor uses the task kind's closed schema for the file's keys.
+
+Other Markdown documents use the compose precedence described in [Authoring Schemas](./authoring-schemas.md#schema-layering).
 
 ```mermaid
 flowchart TD
@@ -459,7 +461,7 @@ Diagnostics are **push-based** (`textDocument/publishDiagnostics`): DMLS compute
 | `dm.schema.missing_required`                                   | a required key is absent — **strict mode only**                                                       |
 | `dm.schema.unknown_key`                                        | a key the schema does not declare is present                                                          |
 | `dm.schema.removed_key`                                        | a key declared `removed(<replacement>)` is present; the message carries the replacement                |
-| `dm.schema.near_miss_key`                                      | **warning**: an undeclared key on an object that opts in with `$advise-unknown-keys` is near one declared key |
+| `dm.schema.near_miss_key`                                      | **warning**: an undeclared key on an opted-in object is near one declared key, with advice for the authored placement |
 | `dm.schema.invalid_file_reference`                             | a `file(...)`-typed value failed to parse or resolve (a well-formed reference to a file that does not exist is not reported in the editor; `md` still rejects a missing `file(eager)` target) |
 | `dm.schema.invalid_suggestion`                                 | a `suggest(...)` candidate is invalid metadata for its target schema                                  |
 | `dm.schema.missing_simplified_envelope`                        | reserved: a referenced bare property map lacking an envelope; the loader now rejects such a file instead |

@@ -58,9 +58,11 @@ pub enum TocLinkingError {
     /// failure; `None` when that failure was not a file-reference failure.
     /// `glob_hint` is that target's literal-glob hint
     /// ([`ResolutionFailure::glob_hint`](biscuit_file::ResolutionFailure::glob_hint)).
-    #[error("{}", crate::markdown::errors::with_hint_line(format!("Could not resolve '{}'{}", .path, at_line(*.line)), *.glob_hint))]
+    #[error("{}", crate::markdown::errors::with_hint_line(format!("Could not resolve '{}'{}", .targets.join(", "), at_line(*.line)), *.glob_hint))]
     Unresolved {
-        path: String,
+        /// The chain's alternatives as written, in order; the first is the
+        /// reference a reference check reports missing.
+        targets: Vec<String>,
         line: usize,
         failure: Option<biscuit_file::ResolutionFailure>,
         glob_hint: Option<&'static str>,
@@ -90,6 +92,15 @@ impl TocLinkingError {
     pub fn resolution_failure(&self) -> Option<biscuit_file::ResolutionFailure> {
         match self {
             Self::Unresolved { failure, .. } => *failure,
+            _ => None,
+        }
+    }
+
+    /// The chain's alternatives as written, when no target resolved
+    /// ([`Self::Unresolved`]); `None` for every other failure.
+    pub fn unresolved_targets(&self) -> Option<&[String]> {
+        match self {
+            Self::Unresolved { targets, .. } => Some(targets),
             _ => None,
         }
     }
@@ -179,8 +190,8 @@ impl TocLinkingError {
             Self::ParseDirective { message, .. } => format!("invalid `::toc-linking` directive: {message}"),
             Self::InvalidCleanupService { service, .. } => format!("invalid `::toc-linking` cleanup service '{service}'"),
             Self::InvalidLevel { level, .. } => format!("invalid `::toc-linking` heading level '{level}'"),
-            Self::Unresolved { path, glob_hint, .. } => crate::markdown::errors::with_hint_line(
-                format!("`::toc-linking` could not resolve '{path}'"),
+            Self::Unresolved { targets, glob_hint, .. } => crate::markdown::errors::with_hint_line(
+                format!("`::toc-linking` could not resolve '{}'", targets.join(", ")),
                 *glob_hint,
             ),
             Self::InvalidGlob { pattern, message, .. } => {
@@ -255,11 +266,11 @@ impl biscuit_terminal::errors::BlockError for TocLinkingError {
                     .with_line_breaks(LineBreaks::Hard))
                 .hint("Heading levels must be integers between <cyan>1</cyan> and <cyan>6</cyan>."),
 
-            TocLinkingError::Unresolved { path, line, failure, glob_hint, .. } => StatusBlock::new(StatusState::Error)
+            TocLinkingError::Unresolved { targets, line, failure, glob_hint, .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("TocLinkingError", "file reference failure"))
                 .body(Prose::new(
                     [
-                        Some(format!("<dim>Path:</dim> <cyan>{path}</cyan>")),
+                        Some(format!("<dim>Path:</dim> <cyan>{}</cyan>", targets.join(", "))),
                         line_row(*line),
                         failure.map(|failure| {
                             format!(

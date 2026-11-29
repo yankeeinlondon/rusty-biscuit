@@ -1196,7 +1196,7 @@ fn validate_cross_doc_fragment(
         return;
     }
 
-    // A dry run's file the run's initializer appends to has other headings
+    // A dry run's file the run's initializer changes has other headings
     // by then: the fragment is not judged now.
     if graph_options.compose.passive_session().is_some_and(|session| session.initializer_changes(target_path).is_some()) {
         return;

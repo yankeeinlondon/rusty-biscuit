@@ -24,6 +24,9 @@
 //! The session is shared by every clone of the request's options, so a
 //! transcluded child, a schema slot, a callback, and a nested `as_markdown`
 //! composition all see the same deferred values and report into one list.
+//! That list holds each deferral once, for the report; whether one
+//! evaluation deferred is read from a [`DeferralScope`] opened around it
+//! ([`PassiveSession::recording_scope`]), never from the list's growth.
 //!
 //! A session also holds the dry run's [`PassiveObservations`]: one in-memory
 //! `load_data` memo and one remote-fetch runtime per fetch policy, which
@@ -104,10 +107,11 @@ pub enum DeferralReason {
         /// The created file, as the action wrote it (`generated/notes.md`).
         path: String,
     },
-    /// The file exists, but the run appends to it before this composition
-    /// reads it (a root `initialize` `append_line` or `append_jsonl`),
-    /// declared with [`PassiveSession::declare_initializer_write`]: what it
-    /// holds now is not what the run will read.
+    /// The file exists, but the run changes its contents before this
+    /// composition reads it (an `append_line`, `append_jsonl`, or
+    /// frontmatter verb), declared with
+    /// [`PassiveSession::declare_initializer_write`]: what it holds now is
+    /// not what the run will read.
     ChangedAtLaunch {
         /// The changed file, as the action wrote it (`log.jsonl`).
         path: String,
@@ -148,7 +152,7 @@ impl DeferralReason {
                 format!("reads `{path}`, which the run creates before this point, so it is known only at launch")
             }
             Self::ChangedAtLaunch { path } => {
-                format!("reads `{path}`, which the run appends to before this point, so its content is known only at launch")
+                format!("reads `{path}`, whose contents the run changes before this point, so its content is known only at launch")
             }
             Self::DependsOn { name } => format!("reads `{name}`, which is not known until the document runs"),
         }
@@ -162,6 +166,8 @@ impl DeferralReason {
 pub enum DeferredConstruct {
     /// A top-level frontmatter value.
     FrontmatterValue,
+    /// An unread part of the document body appended at launch.
+    AppendedBody,
     /// A `{{ … }}` span in the body or in frontmatter text.
     Interpolation,
     /// A body `::shell` directive line.
@@ -197,7 +203,7 @@ pub struct Deferral {
     /// The authored text of the construct (a `{{ … }}` span, a command line,
     /// a condition, a collection region), as written.
     pub authored: String,
-    /// The top-level frontmatter key, for a frontmatter value.
+    /// The top-level frontmatter key for a frontmatter value or section read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     /// The one-based line in the document, when the surface knows it.
@@ -218,6 +224,67 @@ struct State {
     written: BTreeMap<String, DeferralReason>,
     deferrals: Vec<Deferral>,
     seen: HashSet<Deferral>,
+    /// The open [`DeferralScope`]s.
+    scopes: Vec<OpenScope>,
+    next_scope: u64,
+}
+
+#[derive(Debug)]
+struct OpenScope {
+    id: u64,
+    deferrals: Vec<Deferral>,
+}
+
+/// The deferrals one evaluation records, from
+/// [`PassiveSession::recording_scope`] until the scope drops.
+///
+/// The session's own list ([`PassiveSession::deferrals`]) holds each
+/// deferral once, for the report, so it cannot say whether a given
+/// evaluation deferred: a second evaluation of the same text records a
+/// deferral equal to the first one's, and the list does not grow. A scope
+/// keeps every deferral recorded while it is open, duplicates included,
+/// through any handle sharing the session (a
+/// [`PassiveSession::forking_declarations`] fork, or a composition's
+/// transclusion workers), and each is still recorded once in the session's
+/// list. A host opens one around one evaluation at a time: two unrelated
+/// evaluations running at once on one session would share it.
+#[derive(Debug)]
+#[must_use = "a scope records only while it is held"]
+pub struct DeferralScope {
+    inner: Arc<Mutex<State>>,
+    id: u64,
+}
+
+impl DeferralScope {
+    /// The deferrals recorded in this scope so far, in the order recorded.
+    #[must_use]
+    pub fn deferrals(&self) -> Vec<Deferral> {
+        self.with(|scope| scope.deferrals.clone()).unwrap_or_default()
+    }
+
+    /// Whether anything recorded in this scope so far was deferred.
+    #[must_use]
+    pub fn deferred(&self) -> bool {
+        self.with(|scope| !scope.deferrals.is_empty()).unwrap_or(false)
+    }
+
+    /// The first deferral recorded in this scope, when there is one.
+    #[must_use]
+    pub fn first(&self) -> Option<Deferral> {
+        self.with(|scope| scope.deferrals.first().cloned()).flatten()
+    }
+
+    fn with<T>(&self, read: impl FnOnce(&OpenScope) -> T) -> Option<T> {
+        let state = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.scopes.iter().find(|scope| scope.id == self.id).map(read)
+    }
+}
+
+impl Drop for DeferralScope {
+    fn drop(&mut self) {
+        let mut state = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.scopes.retain(|scope| scope.id != self.id);
+    }
 }
 
 /// The invocation-local record of a dry run, shared by every clone of the
@@ -342,23 +409,23 @@ impl PassiveSession {
         &self.observations
     }
 
-    /// Every deferral recorded so far, in the order recorded, each once.
+    /// Every deferral recorded so far, in the order recorded, each once:
+    /// the report's list. Whether one evaluation deferred is its
+    /// [`Self::recording_scope`]'s to say, never this list's growth.
     #[must_use]
     pub fn deferrals(&self) -> Vec<Deferral> {
         self.lock().deferrals.clone()
     }
 
-    /// How many deferrals have been recorded; a mark for
-    /// [`Self::deferrals_since`].
-    #[must_use]
-    pub fn mark(&self) -> usize {
-        self.lock().deferrals.len()
-    }
-
-    /// The deferrals recorded after `mark`.
-    #[must_use]
-    pub fn deferrals_since(&self, mark: usize) -> Vec<Deferral> {
-        self.lock().deferrals.iter().skip(mark).cloned().collect()
+    /// Opens a record of the deferrals the evaluation about to run makes;
+    /// see [`DeferralScope`]. Scopes nest: a deferral is kept by every open
+    /// scope.
+    pub fn recording_scope(&self) -> DeferralScope {
+        let mut state = self.lock();
+        let id = state.next_scope;
+        state.next_scope += 1;
+        state.scopes.push(OpenScope { id, deferrals: Vec::new() });
+        DeferralScope { inner: Arc::clone(&self.inner), id }
     }
 
     /// Whether two handles share one session.
@@ -487,7 +554,7 @@ impl PassiveSession {
         {
             return Some(held.reason.clone());
         }
-        created.pattern_matching(path, false)
+        created.pattern_matching(path, false, InitializerChange::creates)
     }
 
     /// The first of `candidates` (a reference's probed locations, in
@@ -510,28 +577,26 @@ impl PassiveSession {
     /// (transclusion, data, frontmatter, schema, graph) asks.
     #[must_use]
     pub fn initializer_changes(&self, path: &std::path::Path) -> Option<DeferralReason> {
-        {
-            let created = self.created.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if created.is_empty() {
-                return None;
-            }
-            if std::fs::symlink_metadata(path).is_ok() {
-                if let Some(identity) = created::CreatedIdentity::of(path)
-                    && let Some(held) = created
-                        .files
-                        .iter()
-                        .find(|held| held.identity == identity && held.change.changes_existing())
-                {
-                    let path = match &held.reason {
-                        DeferralReason::CreatedAtLaunch { path } | DeferralReason::ChangedAtLaunch { path } => path.clone(),
-                        _ => path.display().to_string(),
-                    };
-                    return Some(DeferralReason::ChangedAtLaunch { path });
-                }
-                return created.pattern_matching(path, true);
-            }
+        let created = self.created.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if created.is_empty() {
+            return None;
         }
+        if std::fs::symlink_metadata(path).is_ok() {
+            return created.existing_write(path, InitializerChange::changes_existing);
+        }
+        drop(created);
         self.created_file(path)
+    }
+
+    /// Why appended content in an already read Markdown body is known
+    /// only at launch. A frontmatter rewrite leaves the body alone.
+    #[must_use]
+    pub fn appended_body(&self, path: &std::path::Path) -> Option<DeferralReason> {
+        let created = self.created.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if created.is_empty() || std::fs::symlink_metadata(path).is_err() {
+            return None;
+        }
+        created.existing_write(path, |change| change == InitializerChange::CreatesOrAppends)
     }
 
     /// The first of `candidates` whose content the run's initializer
@@ -568,6 +633,61 @@ impl PassiveSession {
             .map(|(_, _, reason)| reason.clone())
     }
 
+    /// Declares that the run rewrites the frontmatter value `key` (any
+    /// value, for `None`) of the existing document at `document` before
+    /// a host rereads its loaded copy. The file declaration says its
+    /// content changes. This declaration identifies the keys that may be
+    /// added, removed, or replaced, including section fields such as
+    /// `prologue` and `epilogue`. Shared like the file declarations.
+    pub fn declare_rewritten_field(&self, document: &std::path::Path, key: Option<&str>, reason: DeferralReason) {
+        let Some(identity) = created::CreatedIdentity::of(document) else { return };
+        let mut created = self.created.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        created.fields.push((created::FieldDestination::File(identity), key.map(str::to_string), reason));
+    }
+
+    /// Declares rewritten frontmatter for a destination whose resolution
+    /// depends on a skipped effect. Only files matching the pattern are
+    /// affected.
+    pub fn declare_unresolved_rewrite(&self, pattern: WritePattern, key: Option<&str>, reason: DeferralReason) {
+        let mut created = self.created.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        created.fields.push((created::FieldDestination::Pattern(pattern), key.map(str::to_string), reason));
+    }
+
+    /// Why the frontmatter value `key` of the document at `document` is
+    /// known only at launch, when it is declared rewritten
+    /// ([`Self::declare_rewritten_field`]).
+    #[must_use]
+    pub fn rewritten_field(&self, document: &std::path::Path, key: &str) -> Option<DeferralReason> {
+        let created = self.created.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        created.rewrites_at(document)
+            .find(|(_, field, _)| field.as_deref().is_none_or(|field| field == key))
+            .map(|(_, _, reason)| reason.clone())
+    }
+
+    /// Whether a rewrite can change keys that are only known at launch.
+    #[must_use]
+    pub fn rewrites_unknown_keys(&self, document: &std::path::Path) -> bool {
+        let created = self.created.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        created.rewrites_at(document).any(|(_, field, _)| field.is_none())
+    }
+
+    /// The named rewrites of this document. A host can declare these
+    /// values unavailable in a pass reading the document at launch.
+    #[must_use]
+    pub fn named_rewrites(&self, document: &std::path::Path) -> Vec<(String, DeferralReason)> {
+        let created = self.created.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        created.rewrites_at(document).filter_map(|(_, field, reason)| Some((field.clone()?, reason.clone()))).collect()
+    }
+
+    /// Why the `prologue`/`epilogue` entry `text`, under `key` in the
+    /// frontmatter of the document at `document`, names no target: the
+    /// field is declared rewritten there ([`Self::rewritten_field`]), or
+    /// the value is not known ([`Self::deferred_reference`]).
+    #[must_use]
+    pub fn deferred_section(&self, document: Option<&std::path::Path>, key: &str, text: &str) -> Option<DeferralReason> {
+        document.and_then(|document| self.rewritten_field(document, key)).or_else(|| self.deferred_reference(text))
+    }
+
     /// Why a `{{ … }}` span `text` holds was left as written, when one was:
     /// the reason of the first such span recorded. A directive line holding
     /// one names no target until the value is known.
@@ -588,9 +708,13 @@ impl PassiveSession {
         self.deferred_value(text).or_else(|| self.deferred_span_in(text))
     }
 
-    /// Records `deferral`, once.
+    /// Records `deferral`: in the session's list once, and in every open
+    /// [`DeferralScope`] each time.
     pub fn record(&self, deferral: Deferral) {
         let mut state = self.lock();
+        for scope in &mut state.scopes {
+            scope.deferrals.push(deferral.clone());
+        }
         if state.seen.insert(deferral.clone()) {
             state.deferrals.push(deferral);
         }
@@ -637,11 +761,29 @@ mod created {
         pub(super) reason: DeferralReason,
     }
 
+    #[derive(Debug, Clone)]
+    pub(super) enum FieldDestination {
+        File(CreatedIdentity),
+        Pattern(WritePattern),
+    }
+
+    impl FieldDestination {
+        pub(super) fn matches(&self, path: &Path, identity: &mut Option<Option<CreatedIdentity>>) -> bool {
+            match self {
+                Self::File(target) => identity.get_or_insert_with(|| CreatedIdentity::of(path)).as_ref() == Some(target),
+                Self::Pattern(pattern) => pattern.matches(path),
+            }
+        }
+    }
+
     /// Everything the run's initializer is declared to write.
     #[derive(Debug, Default, Clone)]
     pub(super) struct Initialized {
         pub(super) files: Vec<Declared>,
         pub(super) patterns: Vec<(WritePattern, InitializerChange, DeferralReason)>,
+        /// Frontmatter keys rewritten in a document whose frontmatter the
+        /// host has already read (`None`: any key).
+        pub(super) fields: Vec<(FieldDestination, Option<String>, DeferralReason)>,
     }
 
     impl Initialized {
@@ -649,15 +791,34 @@ mod created {
             self.files.is_empty() && self.patterns.is_empty()
         }
 
-        /// The reason of the first unresolved destination `path` matches:
-        /// for an existing file (`exists`), only one that changes an
-        /// existing file's content; for an absent one, only one that may
-        /// create it.
-        pub(super) fn pattern_matching(&self, path: &Path, exists: bool) -> Option<DeferralReason> {
+        pub(super) fn rewrites_at<'a>(
+            &'a self, path: &'a Path,
+        ) -> impl Iterator<Item = &'a (FieldDestination, Option<String>, DeferralReason)> {
+            let mut identity = None;
+            self.fields.iter().filter(move |(target, _, _)| target.matches(path, &mut identity))
+        }
+
+        pub(super) fn existing_write(&self, path: &Path, affects: impl Fn(InitializerChange) -> bool) -> Option<DeferralReason> {
+            if let Some(identity) = CreatedIdentity::of(path)
+                && let Some(held) = self.files.iter().find(|held| held.identity == identity && affects(held.change))
+            {
+                let path = match &held.reason {
+                    DeferralReason::CreatedAtLaunch { path } | DeferralReason::ChangedAtLaunch { path } => path.clone(),
+                    _ => path.display().to_string(),
+                };
+                return Some(DeferralReason::ChangedAtLaunch { path });
+            }
+            self.pattern_matching(path, true, affects)
+        }
+
+        /// The first matching destination whose effect passes `affects`.
+        /// A declaration of a creation also describes a change to the
+        /// destination when the queried file already exists.
+        pub(super) fn pattern_matching(&self, path: &Path, exists: bool, affects: impl Fn(InitializerChange) -> bool) -> Option<DeferralReason> {
             let path = lexically_absolute(path)?;
             self.patterns
                 .iter()
-                .find(|(pattern, change, _)| if exists { change.changes_existing() } else { change.creates() } && pattern.matches(&path))
+                .find(|(pattern, change, _)| affects(*change) && pattern.matches(&path))
                 .map(|(_, _, reason)| match (exists, reason) {
                     (true, DeferralReason::CreatedAtLaunch { path }) => DeferralReason::ChangedAtLaunch { path: path.clone() },
                     _ => reason.clone(),
@@ -757,6 +918,9 @@ pub enum InitializerChange {
     /// rewrite an existing file and refuse an absent one, so only an
     /// existing file's content changes, never whether a file exists.
     ChangesExisting,
+    /// An ensure and a frontmatter rewrite share the destination. Their
+    /// combined effect changes the file's content without appending.
+    CreatesOrRewrites,
 }
 
 impl InitializerChange {
@@ -772,14 +936,14 @@ impl InitializerChange {
         self != Self::CreatesIfAbsent
     }
 
-    /// The effect of two writes to one destination: every file either may
-    /// create, and every existing file either may change.
+    /// The combined effect of two writes, retaining whether either appends.
     #[must_use]
     pub fn combine(self, other: Self) -> Self {
-        match (self.creates() || other.creates(), self.changes_existing() || other.changes_existing()) {
-            (true, false) => Self::CreatesIfAbsent,
-            (false, _) => Self::ChangesExisting,
-            (true, true) => Self::CreatesOrAppends,
+        match (self, other) {
+            (Self::CreatesOrAppends, _) | (_, Self::CreatesOrAppends) => Self::CreatesOrAppends,
+            (Self::CreatesIfAbsent, Self::CreatesIfAbsent) => Self::CreatesIfAbsent,
+            (Self::ChangesExisting, Self::ChangesExisting) => Self::ChangesExisting,
+            _ => Self::CreatesOrRewrites,
         }
     }
 }
@@ -1033,6 +1197,35 @@ mod tests {
         );
         assert_eq!(unavailable_read(Some(&shared), "title", Some(&serde_json::json!("x"))), None);
         assert_eq!(unavailable_read(None, "branch", Some(&serde_json::json!("$(git branch)"))), None);
+    }
+
+    #[test]
+    fn each_evaluation_s_scope_holds_its_own_deferral_though_the_list_holds_it_once() {
+        let session = PassiveSession::new();
+        let deferral = Deferral {
+            construct: DeferredConstruct::Interpolation,
+            reason: DeferralReason::Command { command: "git branch".into() },
+            authored: "{{ branch }}".into(),
+            key: None,
+            line: None,
+        };
+        let fork = session.forking_declarations();
+
+        let first = session.recording_scope();
+        session.record(deferral.clone());
+        assert_eq!(first.deferrals(), vec![deferral.clone()]);
+        drop(first);
+        let second = fork.recording_scope();
+        let nested = session.recording_scope();
+        fork.record(deferral.clone());
+        assert!(nested.deferred(), "a scope opened on the session sees a fork's record");
+        drop(nested);
+        assert_eq!(second.first(), Some(deferral.clone()), "a repeated deferral reaches the second scope");
+        drop(second);
+        let unrelated = session.recording_scope();
+
+        assert!(!unrelated.deferred());
+        assert_eq!(session.deferrals(), vec![deferral], "the report's list holds it once");
     }
 
     #[test]

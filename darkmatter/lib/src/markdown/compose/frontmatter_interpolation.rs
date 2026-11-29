@@ -1212,13 +1212,15 @@ fn interpolate_frontmatter_impl(
             before_eval,
         };
         let session = evaluator.passive_session();
-        let mark = session.map(crate::markdown::compose::passive::PassiveSession::mark);
+        // The key's own record: another key holding the same text records an
+        // equal deferral, which the session's list keeps only once.
+        let recording = session.map(crate::markdown::compose::passive::PassiveSession::recording_scope);
         let outcome = rewrite_value(original, evaluator, policy, &mut scope)
             .map_err(|e| key_scoped_failure(key, e));
         // A value that read a deferred value is deferred in turn, so every
         // read of it is unavailable too.
-        if let (Some(session), Some(mark), Ok((Value::String(text), _, _))) = (session, mark, &outcome)
-            && let Some(first) = session.deferrals_since(mark).into_iter().next()
+        if let (Some(session), Some(recording), Ok((Value::String(text), _, _))) = (session, &recording, &outcome)
+            && let Some(first) = recording.first()
         {
             session.defer_value(key, text, first.reason, None);
         }

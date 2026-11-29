@@ -2570,6 +2570,7 @@ fn caller_projection_failure(
                 origin: origin.clone(),
                 candidate,
             }),
+            evidence: None,
             default: None,
         }),
     }
@@ -3439,6 +3440,7 @@ mod tests {
                 offending_properties: Vec::new(),
                 file_reference: None,
                 caller_file: None,
+                evidence: None,
                 default: None,
             };
             deferral.defers_problem(&problem, &[], &frontmatter, &data)

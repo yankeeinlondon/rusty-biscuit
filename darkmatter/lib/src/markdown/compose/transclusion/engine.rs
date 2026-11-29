@@ -431,6 +431,15 @@ pub(crate) enum SectionSlot {
     Epilogue(usize),
 }
 
+impl SectionSlot {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Prologue(_) => "prologue",
+            Self::Epilogue(_) => "epilogue",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum ApplyTarget {
     Replace(std::ops::Range<usize>),
@@ -926,7 +935,7 @@ impl<'a> TransclusionEngine<'a> {
                     Err(err) => return Err(in_scope(at_directive(err).into())),
                 }
             };
-            // A file the run's initializer appends to holds other bytes by
+            // A file the run's initializer changes holds other bytes by
             // then: left as written, unread, and not checked.
             if let transclusion::ResolvedTarget::File { path, .. } = &resolved
                 && let Some(session) = options.passive_session()
@@ -1103,6 +1112,7 @@ impl<'a> TransclusionEngine<'a> {
         // A dry run's value it could not produce (a missing input, a command
         // it did not run) names no target: the slot contributes nothing and
         // the session records why.
+        let key = slot.key();
         if let Some((session, reason)) = options
             .passive_session()
             .and_then(|session| Some((session, session.deferred_reference(reference)?)))
@@ -1112,10 +1122,7 @@ impl<'a> TransclusionEngine<'a> {
                 construct: DeferredConstruct::Transclusion,
                 reason,
                 authored: reference.to_string(),
-                key: Some(match slot {
-                    SectionSlot::Prologue(_) => "prologue".to_string(),
-                    SectionSlot::Epilogue(_) => "epilogue".to_string(),
-                }),
+                key: Some(key.to_string()),
                 line: inclusion().as_ref().and_then(transclusion::InclusionSite::authored).map(crate::markdown::types::AuthoredSpan::line),
             });
             let mut report = ComposeReport::new();
@@ -1161,10 +1168,7 @@ impl<'a> TransclusionEngine<'a> {
                         construct: crate::markdown::compose::passive::DeferredConstruct::Transclusion,
                         reason,
                         authored: reference.to_string(),
-                        key: Some(match slot {
-                            SectionSlot::Prologue(_) => "prologue".to_string(),
-                            SectionSlot::Epilogue(_) => "epilogue".to_string(),
-                        }),
+                        key: Some(key.to_string()),
                         line: inclusion().as_ref().and_then(transclusion::InclusionSite::authored).map(crate::markdown::types::AuthoredSpan::line),
                     });
                 }
@@ -1189,7 +1193,7 @@ impl<'a> TransclusionEngine<'a> {
             }
             Err(err) => return Err(at_value(err).into()),
         };
-        // A file the run's initializer appends to contributes nothing here
+        // A file the run's initializer changes contributes nothing here
         // and is not checked.
         if let transclusion::ResolvedTarget::File { path, .. } = &resolved
             && let Some(session) = options.passive_session()
@@ -1199,10 +1203,7 @@ impl<'a> TransclusionEngine<'a> {
                 construct: crate::markdown::compose::passive::DeferredConstruct::Transclusion,
                 reason,
                 authored: reference.to_string(),
-                key: Some(match slot {
-                    SectionSlot::Prologue(_) => "prologue".to_string(),
-                    SectionSlot::Epilogue(_) => "epilogue".to_string(),
-                }),
+                key: Some(key.to_string()),
                 line: inclusion().as_ref().and_then(transclusion::InclusionSite::authored).map(crate::markdown::types::AuthoredSpan::line),
             });
             let mut report = ComposeReport::new();
@@ -1329,15 +1330,15 @@ impl<'a> TransclusionEngine<'a> {
         if !remote_fetch.needs_approval(url) {
             return None;
         }
-        let written = match target {
-            ApplyTarget::Replace(span) => self.markdown.content().get(span.clone()).map(str::to_string),
-            _ => None,
+        let (written, key) = match target {
+            ApplyTarget::Replace(span) => (self.markdown.content().get(span.clone()).map(str::to_string), None),
+            ApplyTarget::Section(slot) => (None, Some(slot.key().to_string())),
         };
         session.record(Deferral {
             construct: DeferredConstruct::Transclusion,
             reason: DeferralReason::NetworkNeedsApproval { url: url.to_string() },
             authored: written.as_deref().map_or_else(|| url.to_string(), |text| text.trim_end().to_string()),
-            key: None,
+            key,
             line: inclusion.and_then(transclusion::InclusionSite::authored).map(crate::markdown::types::AuthoredSpan::line),
         });
         let mut report = ComposeReport::new();
@@ -2411,7 +2412,7 @@ pub(crate) fn created_before_read(
 }
 
 /// In a dry run, whether the resolved inclusion `path` holds other bytes
-/// when the run reads it: the run's initializer appends to it first
+/// when the run reads it: the run's initializer changes its contents first
 /// ([`PassiveSession::initializer_changes`](crate::markdown::compose::passive::PassiveSession::initializer_changes)).
 pub(crate) fn changed_before_read(options: &crate::markdown::compose::ComposeRequest, path: &std::path::Path) -> bool {
     options.passive_session().is_some_and(|session| session.initializer_changes(path).is_some())

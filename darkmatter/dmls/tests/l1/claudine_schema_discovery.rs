@@ -32,10 +32,12 @@ use serde_json::{Value, json};
 
 /// Claudine's registration members, copied byte for byte into the fixture;
 /// `globals.lifecycle.json` is the bundle's lifecycle artifact.
-const BUNDLE: [(&str, &str); 14] = [
+const BUNDLE: [(&str, &str); 20] = [
     ("action.yaml", include_str!("../../../../claudine/registration/action.yaml")),
     ("composition.yaml", include_str!("../../../../claudine/registration/composition.yaml")),
     ("document.yaml", include_str!("../../../../claudine/registration/document.yaml")),
+    ("group-catalog-document.yaml", include_str!("../../../../claudine/registration/group-catalog-document.yaml")),
+    ("group-document.yaml", include_str!("../../../../claudine/registration/group-document.yaml")),
     ("inline-composition.yaml", include_str!("../../../../claudine/registration/inline-composition.yaml")),
     ("lifecycle-events.yaml", include_str!("../../../../claudine/registration/lifecycle-events.yaml")),
     ("linking.yaml", include_str!("../../../../claudine/registration/linking.yaml")),
@@ -46,6 +48,10 @@ const BUNDLE: [(&str, &str); 14] = [
     ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
     ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
     ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
+    ("task-document.yaml", include_str!("../../../../claudine/registration/task-document.yaml")),
+    ("task-file.yaml", include_str!("../../../../claudine/registration/task-file.yaml")),
+    ("group-file.yaml", include_str!("../../../../claudine/registration/group-file.yaml")),
+    ("group-catalog-file.yaml", include_str!("../../../../claudine/registration/group-catalog-file.yaml")),
     ("globals.lifecycle.json", include_str!("../../../../claudine/lib/generated/globals.lifecycle.json")),
 ];
 

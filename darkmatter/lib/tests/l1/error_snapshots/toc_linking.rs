@@ -77,7 +77,7 @@ fn invalid_level_shows_range() {
 #[test]
 fn unresolved_target_names_its_failure_and_hints_at_fallback_chain() {
     let err = TocLinkingError::Unresolved {
-        path: "./missing.md".into(),
+        targets: vec!["./missing.md".into()],
         line: 6,
         failure: Some(biscuit_file::ResolutionFailure::NoMatch),
         glob_hint: None,
@@ -138,7 +138,7 @@ fn an_unknown_line_shows_no_line_row() {
             TocLinkingError::InvalidCleanupService { service: "bogus".into(), line, document: None, authored: None },
             TocLinkingError::InvalidLevel { level: "9".into(), line, document: None, authored: None },
             TocLinkingError::Unresolved {
-                path: "./missing.md".into(),
+                targets: vec!["./missing.md".into()],
                 line,
                 failure: None,
                 glob_hint: None,

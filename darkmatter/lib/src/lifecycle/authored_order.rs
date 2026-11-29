@@ -58,6 +58,13 @@ impl AuthoredOrder {
         self.child(&index.to_string())
     }
 
+    /// The cursor at the enclosing node, when the current node is below the root.
+    #[must_use]
+    pub fn parent(&self) -> Option<Self> {
+        let (parent, _) = self.pointer.rsplit_once('/')?;
+        Some(Self { source: self.source.clone(), pointer: parent.to_string() })
+    }
+
     /// The JSON Pointer of the current node.
     #[must_use]
     pub fn pointer(&self) -> &str {

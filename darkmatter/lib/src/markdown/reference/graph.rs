@@ -25,7 +25,7 @@ use crate::markdown::compose::toc_linking;
 use biscuit_terminal::errors::SourceContext;
 
 use crate::markdown::compose::transclusion::{
-    DirectiveKind, InclusionSite, TransclusionRuntime, frontmatter_value_is_inline, parse_frontmatter_refs,
+    DirectiveKind, InclusionSite, TransclusionRuntime, frontmatter_value_is_inline, parse_frontmatter_refs_observing,
 };
 use crate::markdown::compose::{
     ComposeOperation, ComposeSource, ComposeWarning, EffectiveStateBuilder, ResolvingLookup,
@@ -89,7 +89,7 @@ impl ReferenceAnalysisRuntime {
         options: &ReferenceGraphOptions,
         site: Option<InclusionSite>,
     ) -> MarkdownResult<Option<Markdown>> {
-        // A dry run's file the run's initializer appends to holds other
+        // A dry run's file the run's initializer changes holds other
         // references by then; composition leaves what reads it unchecked.
         if options.compose.passive_session().is_some_and(|session| session.initializer_changes(path).is_some()) {
             return Ok(None);
@@ -1120,13 +1120,18 @@ fn build_node(
     // composition reads them. An omitted field or `[]` lists nothing.
     let fm_refs = parsed_inclusions(
         options,
-        parse_frontmatter_refs(prepared_document.frontmatter().as_map(), md.frontmatter_error_context())
-            .map_err(MarkdownError::from),
+        parse_frontmatter_refs_observing(
+            prepared_document.frontmatter().as_map(),
+            md.frontmatter_error_context(),
+            source,
+            options.compose.passive_session(),
+        ).map_err(MarkdownError::from),
     )?;
     // A dry run's value it could not produce names no target, as composition
     // leaves it unread.
-    let deferred_reference =
-        |value: &str| options.compose.passive_session().is_some_and(|session| session.deferred_reference(value).is_some());
+    let deferred_reference = |value: &str| {
+        options.compose.passive_session().is_some_and(|session| session.deferred_reference(value).is_some())
+    };
     let value_location = |key: &str, idx: usize, expected: &str| {
         let in_list = md.frontmatter().as_map().get(key).is_some_and(serde_json::Value::is_array);
         let index = in_list.then_some(idx);

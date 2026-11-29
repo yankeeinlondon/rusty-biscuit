@@ -230,7 +230,10 @@ for deferral in session.deferrals() {
 - An inclusion whose target reads such a value names no file yet: a
   `::file`/`::code` line holding a span left as written stays as written,
   and a `prologue`/`epilogue` value that is deferred or holds one adds
-  nothing. Each is a `Transclusion` deferral, never a parse failure or a
+  nothing. A host can also declare a section rewritten with
+  `session.declare_rewritten_field(&document, Some("prologue"), reason)`,
+  including when a lifecycle action may add it. Each is a `Transclusion`
+  deferral, never a parse failure or a
   missing file. A caller can declare a value it has not got with
   `session.defer_absent("topic", reason)` before composing, and the same
   holds for what reads it. A value the run will replace before this
@@ -244,6 +247,12 @@ for deferral in session.deferrals() {
   whose read needs approval is deferred (`SchemaTemplate`) and its checks are
   not run. An allowed remote read is fetched without being stored.
 - A blacklisted command and a denied remote read are still refused.
+- `session.deferrals()` holds each deferral once, for a report. To learn
+  whether one evaluation deferred (a second value holding the same
+  expression records an equal deferral, which the list does not repeat),
+  open `let recording = session.recording_scope();` around it and ask
+  `recording.deferred()` (or `deferrals()`, `first()`); never compare the
+  list's length before and after.
 
 ### Collecting findings
 

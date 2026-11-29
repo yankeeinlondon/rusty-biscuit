@@ -10,7 +10,7 @@ use crate::common;
 
 use biscuit_test_harness::wezterm::WezTermHarness;
 use biscuit_test_harness::{CapturedFrame, shell_path};
-use common::level2::{SHARED_HARNESS, md_shim_word, run_with_sentinel_env, wezterm_decision};
+use common::level2::{SHARED_HARNESS, TTY_COLOR_ENV, md_shim_word, run_with_sentinel_env, wezterm_decision};
 use serial_test::serial;
 use std::fs;
 use std::path::PathBuf;
@@ -56,7 +56,7 @@ fn run_md_schema_validate(file_name: &str, file_body: &str) -> Option<(CapturedF
     run_with_sentinel_env(harness, "clear", &[]);
 
     let cmd = format!("{} schema validate {}", md_shim_word(), shell_path(&file_path));
-    let frame = run_with_sentinel_env(harness, &cmd, &[]);
+    let frame = run_with_sentinel_env(harness, &cmd, TTY_COLOR_ENV);
     // Keep tempdir alive past capture by returning canonical path to caller.
     drop(dir);
     Some((frame, canonical))

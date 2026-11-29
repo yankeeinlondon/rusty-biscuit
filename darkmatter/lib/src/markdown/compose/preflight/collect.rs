@@ -1003,7 +1003,7 @@ fn collect_document(
                 directive.line,
                 scan_ctx.clone(),
             ) {
-                // A file the run's initializer appends to is not walked;
+                // A file the run's initializer changes is not walked;
                 // composition leaves it unchecked.
                 Ok(transclusion::ResolvedTarget::File { path, .. }) if transclusion::changed_before_read(options, &path) => continue,
                 Ok(transclusion::ResolvedTarget::File { path, resolved, .. }) => {
@@ -1038,7 +1038,7 @@ fn collect_document(
             directive.line,
             scan_ctx.clone(),
         ) {
-            // A file the run's initializer appends to is not walked;
+            // A file the run's initializer changes is not walked;
             // composition leaves it unchecked.
             Ok(transclusion::ResolvedTarget::File { path, .. }) if transclusion::changed_before_read(options, &path) => continue,
             Ok(r) => r,
@@ -1152,9 +1152,10 @@ fn collect_document(
     // ── `::toc-linking` targets (resolved, never read) ─────────────
     // The chain's selection rule is composition's: the first existing
     // alternative wins, a trailing `false` suppresses, and otherwise the
-    // first alternative's failure class is the error.
+    // first alternative's failure class is the error. In a dry run, a chain
+    // whose selection the run's initializer may change is selected only by
+    // the run, as in composition and the reference graph.
     if options.is_enabled(ComposeOperation::TocLinking) {
-        // Each failure names this document, as the compose pass does.
         // Each failure names this document, and the line it was written on,
         // as the compose pass does.
         let in_document = |error: crate::markdown::compose::TocLinkingError| {
@@ -1163,6 +1164,18 @@ fn collect_document(
         for directive in crate::markdown::compose::toc_linking::parse_directives_in(prepared.content(), Some(&body_data))
             .map_err(in_document)?
         {
+            if let Some(session) = options.passive_session()
+                && crate::markdown::compose::toc_linking::changed_at_launch(
+                    &directive,
+                    &options.source,
+                    &transclusion_opts,
+                    prepared.source_context_for_errors(),
+                    session,
+                )
+                .is_some()
+            {
+                continue;
+            }
             if let Some((raw_target, path)) = crate::markdown::compose::toc_linking::resolve_target_chain(
                 &directive,
                 &options.source,
@@ -1191,8 +1204,12 @@ fn collect_document(
         }
     }
 
-    let refs =
-        transclusion::parse_frontmatter_refs(prepared.frontmatter().as_map(), markdown.frontmatter_error_context())?;
+    let refs = transclusion::parse_frontmatter_refs_observing(
+        prepared.frontmatter().as_map(),
+        markdown.frontmatter_error_context(),
+        &options.source,
+        options.passive_session(),
+    )?;
     // Refcount bumps, not subtree deep-clones (Finding 16): each entry is the
     // same `Arc` already held by the corresponding edge.
     let mut children: Vec<std::sync::Arc<super::PreflightGraphNode>> =

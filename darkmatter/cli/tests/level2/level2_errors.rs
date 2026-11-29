@@ -8,7 +8,7 @@ use crate::common;
 use biscuit_test_harness::shared::SharedHarness;
 use biscuit_test_harness::wezterm::WezTermHarness;
 use biscuit_test_harness::{CapturedFrame, shell_path};
-use common::level2::{md_shim_word, run_with_sentinel_env};
+use common::level2::{TTY_COLOR_ENV, md_shim_word, run_with_sentinel_env};
 use serial_test::serial;
 use std::fs;
 use tempfile::tempdir;
@@ -17,7 +17,7 @@ use test_toolkit::{Backend, Level, LevelDecision, decide_harness};
 static SHARED_HARNESS: SharedHarness<WezTermHarness> = SharedHarness::new();
 
 fn run_with_sentinel(harness: &mut WezTermHarness, cmd: &str) -> CapturedFrame {
-    run_with_sentinel_env(harness, cmd, &[("DARKMATTER_NO_BASELINE_SCHEMA", "1")])
+    run_with_sentinel_env(harness, &format!("DARKMATTER_NO_BASELINE_SCHEMA=1 {cmd}"), TTY_COLOR_ENV)
 }
 
 /// Acquires the shared harness, spawning a pane on first use. Returns `None`

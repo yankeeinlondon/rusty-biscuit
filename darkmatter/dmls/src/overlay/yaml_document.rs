@@ -293,6 +293,7 @@ fn bundle(validation: &YamlValidation) -> SchemaBundle {
         advisories: effective.advisories().to_vec(),
         effective: (**effective).clone(),
         frontmatter_json: document,
+        standalone_kind: validation.route != Route::RootSchema,
         extension_shapes: Vec::new(),
         extension_dependencies: Vec::new(),
         extension_definitions: Vec::new(),

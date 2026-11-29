@@ -33,14 +33,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use simplified_schema::yaml_documents::{
-    DefinitionSource, FILE_READING_KINDS, KindHost, KindRegistry, LoadedYaml, LoadedYamlDocument, RegisteredSource,
+    DefinitionSource, FILE_READING_KINDS, KindDefinition, KindHost, KindRegistry, LoadedYaml, LoadedYamlDocument, RegisteredSource,
     RegistryScope, Selection, select_with_registered,
 };
 use simplified_schema::triggers::assemble;
 use simplified_schema::{SchemaError, ValidationProblem};
 
 use super::embedded::SHIPPED_SOURCES;
-use super::{DarkmatterSchemas, EffectiveSchema, ValidationReport};
+use super::{DarkmatterSchemas, EffectiveSchema, ValidationReport, base_dir_for};
 
 /// The diagnostic code of a [`SchemaError::CallableCatalog`] failure, as
 /// `md schema validate` and the editor report it.
@@ -137,6 +137,66 @@ impl YamlValidation {
 }
 
 impl DarkmatterSchemas {
+    /// Selects the standalone kind for a Markdown frontmatter mapping that
+    /// the chosen host explicitly registers as a data document.
+    ///
+    /// The host must claim the kind as a YAML definition and match it with
+    /// a trigger whose sole condition is that required literal `kind` and
+    /// whose payload declares the same literal. General-purpose Markdown
+    /// triggers continue to layer normally.
+    fn registered_frontmatter_kind(
+        &self,
+        source: &crate::markdown::Markdown,
+    ) -> Option<Arc<KindDefinition>> {
+        use crate::config::registration::HostSelection;
+        use simplified_schema::triggers::MatchExpr;
+
+        let kind = source.frontmatter().as_map().get("kind")?.as_str()?;
+        let selected = self.registered_selection_for(source);
+        let HostSelection::Registered(profile) = selected.selection else {
+            return None;
+        };
+        let applies = selected.matched.iter().any(|&index| {
+            let trigger = &profile.triggers()[index];
+            let [MatchExpr::All(conditions)] = trigger.trigger.envelope.conditions.0.as_slice() else {
+                return false;
+            };
+            let [MatchExpr::Property { name, atom }] = conditions.as_slice() else {
+                return false;
+            };
+            name == "kind" && atom.is_required() && !atom.is_array
+                && atom.literal_value().and_then(serde_json::Value::as_str) == Some(kind)
+                && trigger.payload.json_schema.pointer("/properties/kind/const").and_then(serde_json::Value::as_str) == Some(kind)
+        });
+        if !applies {
+            return None;
+        }
+        let mut definitions = profile.yaml_kinds().iter()
+            .map(|registered| registered.definition())
+            .filter(|definition| definition.kinds().iter().any(|claimed| claimed == kind));
+        let (Some(definition), None) = (definitions.next(), definitions.next()) else {
+            return None;
+        };
+        Some(Arc::clone(definition))
+    }
+
+    /// Prepares the standalone contract selected by
+    /// [`Self::registered_frontmatter_kind`].
+    ///
+    /// ## Errors
+    ///
+    /// Propagates errors constructing the selected kind's validators.
+    pub fn prepare_registered_frontmatter_kind(
+        &self,
+        source: &crate::markdown::Markdown,
+    ) -> Result<Option<EffectiveSchema>, SchemaError> {
+        self.registered_frontmatter_kind(source).map(|definition| EffectiveSchema::for_yaml_document(
+            definition.resolved().clone(),
+            base_dir_for(source, &self.file_resolution_context),
+            self,
+        )).transpose()
+    }
+
     /// This instance selecting YAML document kinds from `registry` instead
     /// of building a registry for each call (DMLS supplies its cached one).
     /// The registry must have been built for this instance's context.

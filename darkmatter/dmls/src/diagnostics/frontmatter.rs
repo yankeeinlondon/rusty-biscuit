@@ -108,11 +108,14 @@ fn diagnostics_under(ctx: &DocumentContext, host: Option<&LifecycleHost>) -> Vec
                 // problems and the expression pass, which reads it to decide
                 // whether a union as a whole rejects a malformed-expression value.
                 let report = crate::validation_timing::part(|| {
-                    bundle.effective.validate_with_options(
-                        &bundle.frontmatter_json,
-                        &PositionMap::new(),
-                        &ValidationOptions::default(),
-                    )
+                    let positions = PositionMap::new();
+                    if bundle.standalone_kind {
+                        bundle.effective.validate_data(&bundle.frontmatter_json, &positions)
+                    } else {
+                        bundle.effective.validate_with_options(
+                            &bundle.frontmatter_json, &positions, &ValidationOptions::default(),
+                        )
+                    }
                 });
                 // Likewise one expression-value set per publication: it decodes
                 // every Expression-typed value, and both passes read it.

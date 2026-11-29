@@ -11,6 +11,7 @@ workspace, completion, hover, and diagnostic work.
 - [Features](#features)
 - [Schema slots](#schema-slots)
 - [Whole YAML documents](#whole-yaml-documents)
+- [Registered Markdown data kinds](#registered-markdown-data-kinds)
 - [Undeclared properties and unknown functions](#undeclared-properties-and-unknown-functions)
 - [Call diagnostics](#call-diagnostics)
 - [Rollout chronology](#rollout-chronology)
@@ -1267,3 +1268,11 @@ sources are always errors: the editor has no request policy, so the overlay
 never waives one and never produces a recovery warning. Not provided: member completion on `person.<field>` of a
 local. Diagnostics carry `span` and `iteration_path` (static findings have
 none).
+## Registered Markdown data kinds
+
+`DarkmatterSchemas::prepare_registered_frontmatter_kind` selects the host's
+YAML kind contract when the host also provides a trigger with a sole
+required literal match on that kind and the same literal in its payload.
+`overlay/schema.rs::assemble` then supplies the complete frontmatter mapping
+to `EffectiveSchema::validate_data`, including `$schema`. Other Markdown
+documents continue through the baseline, trigger, and document layers.

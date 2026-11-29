@@ -1737,6 +1737,20 @@ impl DarkmatterSchemas {
         self.validate_prepared(source, None, bound_operands::FlagOrigin::Input).map(|(report, _)| report)
     }
 
+    /// Validates a Markdown document using the caller's shared authored
+    /// position map. The map can defer construction until a problem needs
+    /// a coordinate.
+    ///
+    /// ## Errors
+    ///
+    /// See [`Self::validate`].
+    pub fn validate_with_source_positions(
+        &self, source: &Markdown, positions: &PositionMap,
+    ) -> Result<ValidationReport, SchemaError> {
+        self.validate_located(source, None, bound_operands::FlagOrigin::Input, ProblemPositions::Built(positions))
+            .map(|(report, _)| report)
+    }
+
     /// [`Self::validate`] (or [`Self::validate_for_phase`] at `phase`) of a
     /// document whose frontmatter composition already completed, whose
     /// lifecycle `no_error` flags count as written only where `authored`
@@ -1812,8 +1826,14 @@ impl DarkmatterSchemas {
         phase: Option<SchemaPhase>,
         origin: bound_operands::FlagOrigin<'_>,
     ) -> Result<(ValidationReport, PreparationSummary), SchemaError> {
+        self.validate_located(source, phase, origin, ProblemPositions::deferred(source))
+    }
+
+    fn validate_located(
+        &self, source: &Markdown, phase: Option<SchemaPhase>, origin: bound_operands::FlagOrigin<'_>,
+        positions: ProblemPositions<'_>,
+    ) -> Result<(ValidationReport, PreparationSummary), SchemaError> {
         let frontmatter_value = frontmatter_as_json(source);
-        let positions = ProblemPositions::deferred(source);
         let effective = self.effective_for(source)?;
         let summary = PreparationSummary {
             layers: effective.as_ref().map(|effective| effective.layers.clone()).unwrap_or_default(),
@@ -2410,7 +2430,7 @@ impl EffectiveSchema {
     /// Validates `instance` as data: softly, on a converted copy, with no
     /// template deferred, so a whole-value or nested `{{ … }}` / `$(…)`
     /// string is judged as the text it is. `positions` locates problems.
-    pub(crate) fn validate_data(&self, instance: &Value, positions: &PositionMap) -> ValidationReport {
+    pub fn validate_data(&self, instance: &Value, positions: &PositionMap) -> ValidationReport {
         let _validate = timings::stage(ValidationStage::Validate);
         let templates = simplified_schema::coerce::NestedTemplates::default();
         let positions = ProblemPositions::Built(positions);
@@ -2756,7 +2776,7 @@ impl EffectiveSchema {
         };
         let mut problems = self.validators.collect_problems(&self.json_schema, instance, anchors);
         simplified_schema::coerce::annotate_problems(self.conversion(), &self.json_schema, instance, templates, &mut problems);
-        simplified_schema::prepared::describe_problems(&self.json_schema, instance, &mut problems);
+        simplified_schema::prepared::describe_problems_with_authored(&self.json_schema, instance, authored, &mut problems);
         // After the enrichment: a binder's problem names its call, and the
         // description found at its place would be an arbitrary arm's.
         if let Some(bound) = &bound {
@@ -3134,6 +3154,7 @@ fn default_problem(error: &SchemaError) -> ValidationProblem {
         offending_properties: Vec::new(),
         file_reference: None,
         caller_file: None,
+        evidence: Some(simplified_schema::ValidationEvidence::DefaultPreparationFailed),
         default: None,
     }
 }

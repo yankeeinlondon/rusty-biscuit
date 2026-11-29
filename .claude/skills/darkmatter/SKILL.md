@@ -203,7 +203,9 @@ fenced `---`…`---` file is two documents and fails to load.
 Schema key findings: a `ValidationProblem` may carry `hint` (a removed
 key's replacement or an unknown key's did-you-mean); `ValidationReport::key_advice`
 holds `dm.schema.near_miss_key` advice, located like problems and never part
-of the verdict. Compose reports it as a warning
+of the verdict. `EffectiveSchema` supplies Simplified Schema the authored
+object for spelling advice and the effective value for validation.
+Compose reports advice as a warning
 (`ComposeWarning::schema_key_advice`, subject `WarningSubject::SchemaKey`,
 record from `report_diagnostics::key_advice_diagnostic`); DMLS chains it
 after `problems` in `diagnostics/frontmatter.rs` and appends the hint to the
@@ -530,7 +532,7 @@ in the engine and pre-flight collect, `reference/validate.rs`,
 frontmatter readers and `load_data`; an existing file always exists), and
 `changes_listing` for `find_files` and `::file-links`
 (`file_links::changes_at_launch`); `::toc-linking` asks
-`toc_linking::changed_at_launch` (engine and graph); a hit is checked in the engine,
+`toc_linking::changed_at_launch` (engine, graph, and pre-flight collect); a hit is checked in the engine,
 `transclusion::changed_before_read` (pre-flight collect), the graph's
 `load_inclusion`, `load_markdown`, `load_data`, and `validate_schema`'s
 `observed.read`/`searched` schema files. Deferrals record
@@ -554,7 +556,18 @@ and a `prologue`/`epilogue` value that is deferred or holds one
 the transclusion phase (`parse_directives_deferring`, `prepare_frontmatter_reference`)
 records a `DeferredConstruct::Transclusion` deferral and leaves it unread,
 and the reference graph and the pre-flight walk (`preflight/collect.rs`)
-skip it, never a parse or missing-file failure.
+skip it, never a parse or missing-file failure. All three ask
+`PassiveSession::deferred_section(document, key, text)`, which also defers
+a `prologue`/`epilogue` the host declared rewritten in that document's own
+frontmatter (`declare_rewritten_field(document, Some(key) | None, reason)`,
+`rewritten_field`; matched by file identity, kept beside the file
+declarations so `sharing_observations` shares it): a host that loaded the
+document before its `initialize` rewrote it (Claudine's compose dry run).
+Test: `lifecycle_created_files.rs::a_section_rewritten_in_the_document_itself_names_no_target`.
+Every section read deferral carries the section's key, including a remote
+read pending network approval (`transclusion/engine.rs::defer_unapproved_fetch`).
+This lets a host keep prompt emptiness unproven when the section contributes
+no text to the passive composition. Tests: `lib/tests/l1/network_approval.rs`.
 
 The reference report is `reference/validate.rs::ValidationReportView`
 (`reference/report.rs`), a `CommandOutput` adapter that keeps the data form
@@ -692,3 +705,5 @@ allowlist.
 
 Do not run workspace-wide Cargo gates for a Darkmatter-only change; when a
 public type or behavior changes, find consumers (Claudine) with Sniff/GitNexus.
+
+A host with one retained source can use `DarkmatterSchemas::validate_with_source_positions` for Markdown frontmatter or `validate_loaded_yaml_document` after admitting an existing YAML parse.

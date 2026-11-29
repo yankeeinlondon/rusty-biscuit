@@ -10,7 +10,7 @@ use crate::common;
 use biscuit_test_harness::{TerminalHarness, shell_path};
 use biscuit_test_harness::tmux::TmuxHarness;
 use biscuit_test_harness::wezterm::WezTermHarness;
-use common::level2::{SHARED_HARNESS, md_shim_word, run_with_sentinel};
+use common::level2::{SHARED_HARNESS, TTY_COLOR_ENV, md_shim_word, run_with_sentinel, run_with_sentinel_env};
 use std::fs;
 use std::time::{Duration, Instant};
 use tempfile::{TempDir, tempdir};
@@ -188,13 +188,13 @@ impl ReportPane {
         assert_eq!(harness.pane_cols().expect("read pane width"), cols);
         let mut pane = Self { harness, fixture, runs: 0 };
         let directory = shell_path(pane.fixture.path());
-        pane.run(&format!("cd {directory}"));
+        // Every fixture exercises a pane whose caller has opted out of color.
+        pane.run(&format!("cd {directory} && unset FORCE_COLOR CLICOLOR_FORCE && export NO_COLOR=1"));
         pane
     }
 
-    /// Runs `arguments` through the built `md` and returns the rows it drew.
     fn md(&mut self, arguments: &str) -> Vec<ScreenRow> {
-        self.run(&format!("{} {arguments}", md_shim_word()))
+        self.run(&format!("NO_COLOR='' {} {arguments}", md_shim_word()))
     }
 
     /// The rows strictly between printed markers. The typed command never
@@ -428,6 +428,21 @@ fn level2_compose_refusal_stacks_at_the_width_of_stderrs_pane() {
     let rows = pane.md("compose docs/root.md > composed.md");
 
     assert_stacked_report(&rows, COLUMNS);
+    let deliverable = fs::read(pane.fixture.path().join("composed.md")).expect("read redirected stdout");
+    assert!(deliverable.is_empty(), "a refused document writes no deliverable");
+}
+
+#[test]
+fn level2_no_color_request_keeps_the_reference_report_plain() {
+    require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
+    let mut pane = ReportPane::new(120);
+
+    let rows = pane.run(&format!("{} validate refs docs/root.md", md_shim_word()));
+
+    let reason = row_with(&rows, "`./gone.md`").text();
+    assert!(reason.contains("file not found in hyperlink") && reason.contains("root.md:3:1"), "{reason}");
+    row_with(&rows, "Checked 4 references across 2 documents: 1 ok, 3 broken");
+    assert!(rows.iter().flat_map(|row| &row.cells).all(|(_, style)| *style == CellStyle::default()), "{}", shown(&rows));
 }
 
 /// A location is one clickable link to the file holding the problem.
@@ -439,7 +454,7 @@ fn level2_location_reaches_the_terminal_as_a_hyperlink() {
     let harness = guard.as_mut().expect("WezTerm harness present");
 
     run_with_sentinel(harness, &format!("cd {}; clear", shell_path(fixture.path())));
-    let frame = run_with_sentinel(harness, &format!("{} validate refs docs/root.md", md_shim_word()));
+    let frame = run_with_sentinel_env(harness, &format!("{} validate refs docs/root.md", md_shim_word()), TTY_COLOR_ENV);
 
     let root_row = frame
         .raw

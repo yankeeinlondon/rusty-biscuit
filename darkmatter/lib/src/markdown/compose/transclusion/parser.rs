@@ -5,7 +5,9 @@ use super::types::{
     TransclusionError,
 };
 use crate::markdown::FrontmatterMap;
+use crate::markdown::compose::ComposeSource;
 use crate::markdown::compose::body_origin::DataRanges;
+use crate::markdown::compose::passive::{Deferral, DeferredConstruct, PassiveSession};
 use crate::markdown::compose::parse_utils::{
     Cursor, authored_directive, find_code_regions, is_in_code_region, structural_view,
 };
@@ -163,6 +165,35 @@ pub fn parse_frontmatter_refs(
     let epilogue = parse_reference_field(frontmatter.get("epilogue"), "epilogue", &ctx)?;
 
     Ok(FrontmatterRefs { prologue, epilogue })
+}
+
+/// Reads section slots at the point when the document composes. A declared
+/// rewrite can add, remove, or replace the entire field, so its cached
+/// value gives no targets or shape verdict.
+pub(crate) fn parse_frontmatter_refs_observing(
+    frontmatter: &FrontmatterMap,
+    ctx: SourceContext,
+    source: &ComposeSource,
+    session: Option<&PassiveSession>,
+) -> Result<FrontmatterRefs, TransclusionError> {
+    let (ComposeSource::File(path), Some(session)) = (source, session) else {
+        return parse_frontmatter_refs(frontmatter, ctx);
+    };
+    let read = |key: &str| {
+        let value = frontmatter.get(key);
+        if let Some(reason) = session.rewritten_field(path, key) {
+            session.record(Deferral {
+                construct: DeferredConstruct::Transclusion,
+                reason,
+                authored: value.and_then(Value::as_str).unwrap_or_default().to_string(),
+                key: Some(key.to_string()),
+                line: crate::markdown::compose::shell_expansion::types::frontmatter_key_line(&ctx, key),
+            });
+            return Ok(Vec::new());
+        }
+        parse_reference_field(value, key, &ctx)
+    };
+    Ok(FrontmatterRefs { prologue: read("prologue")?, epilogue: read("epilogue")? })
 }
 
 fn parse_reference_field(
