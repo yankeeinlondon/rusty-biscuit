@@ -2,15 +2,18 @@
 //! literal module tree under each target root.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::rc::Rc;
+
+use tree_hugger::{RustPathAttribute, rust_identifier_key};
 
 use super::Edition;
 use super::manifest::{Build, PackageDecl, TargetDecl, TargetDecls};
 use super::paths::{child, file_name, join, parent};
 use super::shape::{Doc, Got};
-use crate::report::{Analysis, Entry, GitPath, Limit, LimitCode, Side, TargetKind};
-use crate::side::{Findings, MAX_ANALYZED_FILE_BYTES, ModuleDecl, ReadOutcome, Snapshot, TargetModule};
+use crate::report::{Analysis, Entry, GitPath, Limit, LimitCode, Side, TargetKind, TestTarget};
+use crate::side::{Findings, MAX_ANALYZED_FILE_BYTES, ModuleDecl, ReadOutcome, Snapshot, TargetUncertainty};
 
-/// One target root. Ambiguous declarations yield one candidate per root.
+/// One established target identity and its captured root.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Target {
     pub kind: TargetKind,
@@ -22,6 +25,10 @@ pub(super) struct Target {
 pub(super) struct PackageTargets {
     pub targets: Vec<Target>,
     pub build_script: Option<Vec<u8>>,
+    /// Captured roots whose target identity could not be established.
+    pub uncertain_roots: BTreeSet<Vec<u8>>,
+    /// Suppressed targets can also hide test identities in their modules.
+    pub uncertain_targets: TargetUncertainty,
 }
 
 /// Where each kind's conventional roots live.
@@ -77,214 +84,313 @@ impl Discovery<'_> {
             findings.limit(doc.limit(LimitCode::TargetUnknown, at));
         };
         let lib_name = self.package_name.map(|name| name.replace('-', "_"));
-        let mut targets = Vec::new();
+        let mut result = PackageTargets::default();
 
         for kind in [TargetKind::Lib, TargetKind::Bin, TargetKind::Example, TargetKind::Test, TargetKind::Bench] {
-            if decls.kind_invalid(kind) {
+            let explicit = decls.of_kind(kind);
+            let auto = match package.auto.for_kind(kind) {
+                Got::Valid(flag) => Some(*flag),
+                Got::Invalid => None,
+                Got::Absent if kind == TargetKind::Lib || explicit.is_empty() => Some(true),
+                Got::Absent => match self.edition {
+                    Edition::E2015 => Some(false),
+                    Edition::E2018 | Edition::E2021 | Edition::E2024 => Some(true),
+                    Edition::Unknown => None,
+                },
+            };
+            let mut unread_declarations = decls.kind_invalid(kind);
+            if unread_declarations {
+                result.uncertain_targets.kinds.insert(kind);
+            }
+            if unread_declarations || auto.is_none() {
                 unknown(findings, None);
             }
-            let explicit = decls.of_kind(kind);
-            let mut declared: Vec<Target> = Vec::new();
-            for decl in &explicit {
-                self.explicit(kind, decl, lib_name.as_deref(), &mut declared, findings);
-            }
-            let auto = match package.auto.for_kind(kind) {
-                Got::Valid(flag) => *flag,
-                Got::Invalid => true,
-                // Edition 2015 turns discovery off for a kind with explicit
-                // declarations; later editions keep it on.
-                Got::Absent => !(self.edition == Edition::E2015 && !explicit.is_empty() && kind != TargetKind::Lib),
-            };
-            if auto {
-                let discovered: Vec<Target> = match kind {
-                    TargetKind::Lib => match (&decls.lib, self.exists("src/lib.rs"), &lib_name) {
-                        (Got::Valid(_), _, _) => Vec::new(),
-                        (_, Some(root), Some(name)) => vec![Target { kind, name: name.clone(), root }],
-                        _ => Vec::new(),
-                    },
-                    TargetKind::Bin => {
-                        let mut found = self.conventional(convention(kind));
-                        if let (Some(root), Some(name)) = (self.exists("src/main.rs"), self.package_name) {
-                            found.push((name.to_owned(), root));
-                        }
-                        found.into_iter().map(|(name, root)| Target { kind, name, root }).collect()
-                    }
-                    _ => self
-                        .conventional(convention(kind))
-                        .into_iter()
-                        .map(|(name, root)| Target { kind, name, root })
-                        .collect(),
+
+            let mut names = BTreeMap::<String, usize>::new();
+            let explicit: Vec<_> = explicit.into_iter().map(|decl| {
+                let name = match (&decl.name, kind) {
+                    (Got::Valid(text), _) => Some(text.value.clone()),
+                    (Got::Absent, TargetKind::Lib) => lib_name.clone(),
+                    _ => None,
                 };
-                for target in discovered {
-                    let overridden = declared
-                        .iter()
-                        .any(|explicit| explicit.name == target.name || explicit.root == target.root);
-                    if !overridden {
-                        targets.push(target);
+                if let Some(name) = &name {
+                    *names.entry(name.clone()).or_default() += 1;
+                }
+                let roots = self.explicit_roots(kind, decl, name.as_deref());
+                (decl, name, roots)
+            }).collect();
+
+            let mut declared = Vec::new();
+            let mut unresolved_names = BTreeSet::new();
+            let mut unresolved_roots = BTreeSet::new();
+            for (decl, name, roots) in explicit {
+                if let (Some(name), [root]) = (&name, roots.as_slice())
+                    && names[name] == 1 && self.files.contains(root)
+                {
+                    declared.push(Target { kind, name: name.clone(), root: root.clone() });
+                } else {
+                    unknown(findings, decl.at.as_ref());
+                    unread_declarations |= name.is_none() && roots.is_empty();
+                    if name.is_none() {
+                        result.uncertain_targets.kinds.insert(kind);
                     }
+                    unresolved_names.extend(name);
+                    unresolved_roots.extend(roots);
                 }
             }
-            targets.extend(declared);
-        }
-        targets.sort();
-        targets.dedup();
+            result.uncertain_targets.names.extend(
+                unresolved_names.iter().cloned().map(|name| TestTarget { kind, name }),
+            );
+            result.uncertain_roots.extend(unresolved_roots.iter().filter(|root| self.files.contains(*root)).cloned());
 
-        let build_script = match &package.build {
+            if auto == Some(false) {
+                result.targets.extend(declared);
+                continue;
+            }
+
+            let package_default = match kind {
+                TargetKind::Lib => Some(("src/lib.rs", lib_name.as_deref())),
+                TargetKind::Bin => Some(("src/main.rs", self.package_name)),
+                _ => None,
+            };
+            let mut conventional = if kind == TargetKind::Lib { Vec::new() } else { self.conventional(convention(kind)) };
+            if let Some((relative, name)) = package_default
+                && let Some(root) = self.exists(relative)
+            {
+                if kind == TargetKind::Lib && decls.lib.is_present() {
+                    if declared.is_empty() {
+                        result.uncertain_roots.insert(root);
+                    }
+                } else if let Some(name) = name {
+                    conventional.push((name.to_owned(), root));
+                } else {
+                    unknown(findings, None);
+                    result.uncertain_roots.insert(root);
+                    result.uncertain_targets.kinds.insert(kind);
+                }
+            }
+
+            let mut discovered = BTreeMap::<String, Vec<Vec<u8>>>::new();
+            for (name, root) in conventional {
+                if declared.iter().any(|target| target.name == name || target.root == root) {
+                    continue;
+                }
+                if auto.is_none() || unread_declarations || unresolved_names.contains(&name) || unresolved_roots.contains(&root) {
+                    result.uncertain_roots.insert(root);
+                    result.uncertain_targets.names.insert(TestTarget { kind, name });
+                } else {
+                    discovered.entry(name).or_default().push(root);
+                }
+            }
+            for (name, mut roots) in discovered {
+                if roots.len() == 1 {
+                    let root = roots.pop().expect("the sole conventional root");
+                    result.targets.push(Target { kind, name, root });
+                } else {
+                    // Cargo requires a unique target name within each kind.
+                    unknown(findings, None);
+                    result.uncertain_roots.extend(roots);
+                    result.uncertain_targets.names.insert(TestTarget { kind, name });
+                }
+            }
+            result.targets.extend(declared);
+        }
+        result.targets.sort();
+
+        result.build_script = match &package.build {
             Got::Valid(Build::Path(text)) => join(self.dir, &text.value),
             Got::Valid(Build::Enabled) => Some(child(self.dir, b"build.rs")),
             Got::Absent => self.exists("build.rs"),
             Got::Valid(Build::Disabled) | Got::Invalid => None,
         };
-        PackageTargets { targets, build_script }
+        result
     }
 
-    fn explicit(&self, kind: TargetKind, decl: &TargetDecl, lib_name: Option<&str>, out: &mut Vec<Target>, findings: &mut Findings) {
-        let doc = self.doc;
-        let unknown = |findings: &mut Findings| findings.limit(doc.limit(LimitCode::TargetUnknown, decl.at.as_ref()));
-        let name = match (&decl.name, kind) {
-            (Got::Valid(text), _) => text.value.clone(),
-            (Got::Absent, TargetKind::Lib) => match lib_name {
-                Some(name) => name.to_owned(),
-                None => return unknown(findings),
-            },
-            _ => return unknown(findings),
-        };
-        let roots: Vec<Vec<u8>> = match &decl.path {
-            Got::Valid(text) => match join(self.dir, &text.value) {
-                Some(root) if self.files.contains(&root) => vec![root],
-                _ => Vec::new(),
-            },
+    /// Known paths still reserve a root when the target name is unreadable.
+    /// A written path also reserves its name when its root is outside capture.
+    fn explicit_roots(&self, kind: TargetKind, decl: &TargetDecl, name: Option<&str>) -> Vec<Vec<u8>> {
+        match &decl.path {
+            Got::Valid(text) => join(self.dir, &text.value).into_iter().collect(),
             Got::Invalid => Vec::new(),
+            Got::Absent if kind == TargetKind::Lib => self.exists("src/lib.rs").into_iter().collect(),
             Got::Absent => {
-                let mut candidates = match kind {
-                    TargetKind::Lib => vec!["src/lib.rs".to_owned()],
-                    _ => vec![
-                        format!("{}/{name}.rs", convention(kind)),
-                        format!("{}/{name}/main.rs", convention(kind)),
-                    ],
-                };
-                if kind == TargetKind::Bin && self.package_name == Some(name.as_str()) {
+                let Some(name) = name else { return Vec::new() };
+                let mut candidates = vec![
+                    format!("{}/{name}.rs", convention(kind)),
+                    format!("{}/{name}/main.rs", convention(kind)),
+                ];
+                if kind == TargetKind::Bin && self.package_name == Some(name) {
                     candidates.push("src/main.rs".to_owned());
                 }
                 candidates.iter().filter_map(|candidate| self.exists(candidate)).collect()
             }
-        };
-        if roots.is_empty() {
-            return unknown(findings);
         }
-        out.extend(roots.into_iter().map(|root| Target {
-            kind,
-            name: name.clone(),
-            root,
-        }));
     }
 }
 
-/// Every file reached from a package's target roots through literal
-/// out-of-line module declarations.
+/// Every file reached from one captured Rust root.
 #[derive(Debug, Default)]
 pub(super) struct ModuleMap {
-    pub files: BTreeMap<Vec<u8>, BTreeSet<TargetModule>>,
-    /// Targets with a module whose file could not be established; a file
-    /// not found in `files` may belong to them at an unknown path.
-    pub unknown: BTreeSet<(TargetKind, String)>,
+    pub files: BTreeMap<Vec<u8>, BTreeSet<ModuleRoute>>,
+    /// A branch of this root's module tree could not be established.
+    pub incomplete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct ModuleRoute {
+    pub module_path: Vec<String>,
+    pub conditional: bool,
+    pub test_only: bool,
+}
+
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+struct Visit {
+    file: Vec<u8>,
+    route: ModuleRoute,
+    mod_rs: bool,
+    ancestry: Rc<BTreeSet<Vec<u8>>>,
 }
 
 pub(super) fn walk(
     side: Side,
     snapshot: &dyn Snapshot,
-    targets: &[Target],
+    root: &[u8],
+    failed: &BTreeSet<&[u8]>,
     declarations: &dyn Fn(&[u8]) -> Option<Vec<ModuleDecl>>,
     findings: &mut Findings,
 ) -> ModuleMap {
-    let exists = |path: &[u8]| matches!(snapshot.entries().get(path), Some(Entry::Blob { .. }));
+    let exists = |path: &[u8]| {
+        if failed.contains(path) {
+            return Err(());
+        }
+        Ok(matches!(snapshot.entries().get(path), Some(Entry::Blob { .. })))
+    };
     let limit = |code: LimitCode, path: &[u8]| {
         Limit::new(code, Analysis::Cargo).side(side).path(GitPath::from(path))
     };
     let mut map = ModuleMap::default();
-    for target in targets {
-        let mut unknown = false;
-        let mut visited: BTreeSet<(Vec<u8>, Vec<String>)> = BTreeSet::new();
-        let mut queue: VecDeque<(Vec<u8>, Vec<String>, bool)> = VecDeque::from([(target.root.clone(), Vec::new(), true)]);
-        while let Some((file, module_path, mod_rs)) = queue.pop_front() {
-            if !visited.insert((file.clone(), module_path.clone())) {
-                continue;
-            }
-            map.files.entry(file.clone()).or_default().insert(TargetModule {
-                kind: target.kind,
-                name: target.name.clone(),
-                module_path: Some(module_path.clone()),
-            });
-            let bytes = match snapshot.read(&file, MAX_ANALYZED_FILE_BYTES) {
-                Ok(ReadOutcome::Bytes(bytes)) => bytes,
-                Ok(ReadOutcome::TooLarge) => {
-                    findings.limit(limit(LimitCode::AnalysisLimitReached, &file));
-                    unknown = true;
-                    continue;
-                }
-                Ok(ReadOutcome::Absent) => {
-                    unknown = true;
-                    continue;
-                }
-                Err(error) => {
-                    findings.read_failed(error, side, &file);
-                    unknown = true;
-                    continue;
-                }
-            };
-            let Some(decls) = declarations(&bytes) else {
-                unknown = true;
-                continue;
-            };
-            let here = parent(&file).to_vec();
-            let own_dir = if mod_rs {
-                here.clone()
-            } else {
-                let name = file_name(&file);
-                child(&here, name.strip_suffix(b".rs").unwrap_or(name))
-            };
-            for decl in decls {
-                let name = decl.name.strip_prefix("r#").unwrap_or(&decl.name);
-                let mut nested = own_dir.clone();
-                for ancestor in &decl.inline_ancestry {
-                    nested = child(&nested, ancestor.strip_prefix("r#").unwrap_or(ancestor).as_bytes());
-                }
-                let mut child_path = module_path.clone();
-                child_path.extend(decl.inline_ancestry.iter().cloned());
-                child_path.push(name.to_owned());
-                if decl.unsupported_path_attribute {
-                    findings.limit(limit(LimitCode::ModulePathUnknown, &file));
-                    unknown = true;
-                    continue;
-                }
-                if let Some(attribute) = &decl.path_attribute {
-                    // Outside inline blocks a `#[path]` is relative to the
-                    // declaring file's directory; the loaded file then owns
-                    // its directory like a `mod.rs`.
-                    let base = if decl.inline_ancestry.is_empty() { &here } else { &nested };
-                    match join(base, attribute) {
-                        Some(found) if exists(&found) => queue.push_back((found, child_path, true)),
-                        _ => unknown = true,
-                    }
-                    continue;
-                }
-                let flat = child(&nested, format!("{name}.rs").as_bytes());
-                let directory = child(&child(&nested, name.as_bytes()), b"mod.rs");
-                match (exists(&flat), exists(&directory)) {
-                    (true, true) => {
-                        findings.limit(limit(LimitCode::ModulePathUnknown, &file));
-                        unknown = true;
-                    }
-                    (true, false) => queue.push_back((flat, child_path, false)),
-                    (false, true) => queue.push_back((directory, child_path, true)),
-                    // A missing module file is a compile error, not a file to place.
-                    (false, false) => {}
-                }
-            }
+    let mut visited = BTreeSet::new();
+    let mut queue = VecDeque::from([Visit {
+        file: root.to_vec(),
+        route: ModuleRoute { module_path: Vec::new(), conditional: false, test_only: false },
+        mod_rs: true,
+        ancestry: Rc::new(BTreeSet::from([root.to_vec()])),
+    }]);
+    while let Some(visit) = queue.pop_front() {
+        // Conditional alternatives can share a file and module name
+        // while contributing different roles or child resolutions.
+        if !visited.insert(visit.clone()) {
+            continue;
         }
-        if unknown {
-            map.unknown.insert((target.kind, target.name.clone()));
+        let Visit { file, route, mod_rs, ancestry } = visit;
+        map.files.entry(file.clone()).or_default().insert(route.clone());
+        let bytes = match snapshot.read(&file, MAX_ANALYZED_FILE_BYTES) {
+            Ok(ReadOutcome::Bytes(bytes)) => bytes,
+            Ok(ReadOutcome::TooLarge) => {
+                findings.limit(limit(LimitCode::AnalysisLimitReached, &file));
+                map.incomplete = true;
+                continue;
+            }
+            Ok(ReadOutcome::Absent) => {
+                findings.limit(limit(LimitCode::ModulePathUnknown, &file));
+                map.incomplete = true;
+                continue;
+            }
+            Err(error) => {
+                findings.read_failed(error, side, &file);
+                map.incomplete = true;
+                continue;
+            }
+        };
+        let Some(decls) = declarations(&bytes) else {
+            findings.limit(limit(LimitCode::ModulePathUnknown, &file));
+            map.incomplete = true;
+            continue;
+        };
+        for decl in decls {
+            let name = rust_identifier_key(&decl.name);
+            match resolve_module(&file, mod_rs, &decl, &name, &exists) {
+                Ok(None) => {}
+                Ok(Some((next_file, next_mod_rs))) if !ancestry.contains(&next_file) => {
+                    let mut next_ancestry = ancestry.as_ref().clone();
+                    next_ancestry.insert(next_file.clone());
+                    let mut module_path = route.module_path.clone();
+                    module_path.extend(decl.inline_ancestry.iter().map(|ancestor| rust_identifier_key(&ancestor.name).into_owned()));
+                    module_path.push(name.into_owned());
+                    queue.push_back(Visit {
+                        file: next_file,
+                        route: ModuleRoute {
+                            module_path,
+                            conditional: route.conditional || decl.conditional,
+                            test_only: route.test_only || decl.test_only,
+                        },
+                        mod_rs: next_mod_rs,
+                        ancestry: Rc::new(next_ancestry),
+                    });
+                }
+                // A repeated file cuts only its own branch. A sibling route
+                // can still use the same captured file.
+                _ => {
+                    findings.limit(limit(LimitCode::ModulePathUnknown, &file));
+                    map.incomplete = true;
+                }
+            }
         }
     }
     map
+}
+
+/// A flat conventional file defers its own name until the first conventional
+/// inline ancestor or a conventional child. A literal override applies to the
+/// directory before that deferred component and consumes it.
+fn resolve_module(
+    file: &[u8],
+    mod_rs: bool,
+    decl: &ModuleDecl,
+    name: &str,
+    exists: &impl Fn(&[u8]) -> Result<bool, ()>,
+) -> Result<Option<(Vec<u8>, bool)>, ()> {
+    let mut directory = parent(file).to_vec();
+    let filename = file_name(file);
+    let mut relative = (!mod_rs).then(|| filename.strip_suffix(b".rs").unwrap_or(filename));
+    for ancestor in &decl.inline_ancestry {
+        match &ancestor.path {
+            RustPathAttribute::Literal(path) => {
+                directory = join(&directory, path).ok_or(())?;
+                relative = None;
+            }
+            RustPathAttribute::Absent => {
+                if let Some(component) = relative.take() {
+                    directory = child(&directory, component);
+                }
+                let name = rust_identifier_key(&ancestor.name);
+                directory = child(&directory, name.as_bytes());
+            }
+            RustPathAttribute::Unsupported => return Err(()),
+        }
+    }
+    match &decl.path {
+        RustPathAttribute::Literal(path) => {
+            // An explicitly loaded file takes its parent directory as its
+            // base even when its name is not mod.rs.
+            let path = join(&directory, path).ok_or(())?;
+            if exists(&path)? { Ok(Some((path, true))) } else { Err(()) }
+        }
+        RustPathAttribute::Absent => {
+            if let Some(component) = relative {
+                directory = child(&directory, component);
+            }
+            let flat = child(&directory, format!("{name}.rs").as_bytes());
+            let nested = child(&child(&directory, name.as_bytes()), b"mod.rs");
+            match (exists(&flat)?, exists(&nested)?) {
+                (true, true) => Err(()),
+                (true, false) => Ok(Some((flat, false))),
+                (false, true) => Ok(Some((nested, true))),
+                // A missing conventional module is a compile error, so
+                // there is no captured file to place.
+                (false, false) => Ok(None),
+            }
+        }
+        RustPathAttribute::Unsupported => Err(()),
+    }
 }

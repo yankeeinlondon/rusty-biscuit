@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::locator::sanitize;
-use super::shape::{Doc, Got, lock_version, table_list};
+use super::shape::{Doc, Got, at_of, lock_version, table_list};
 use crate::config::{Mapping, ParseCache, Parsed};
 use crate::report::{
     Analysis, ConfigFormat, DependencyChange, DiagnosticCode, GitPath, Limit, LimitCode, LockChangeKind,
@@ -64,11 +64,6 @@ pub(super) fn compare_lockfile(
     cache: &ParseCache,
     findings: &mut Findings,
 ) -> Vec<DependencyChange> {
-    if let (Some((_, a)), Some((_, b))) = (old, new)
-        && a == b
-    {
-        return Vec::new();
-    }
     let read = |side: Side, input: Option<(&GitPath, &[u8])>, findings: &mut Findings| -> Option<(Rows, Unreadable)> {
         match input {
             None => Some((Rows::new(), Unreadable::default())),
@@ -80,6 +75,11 @@ pub(super) fn compare_lockfile(
     let (Some((mut old_rows, old_unreadable)), Some((mut new_rows, new_unreadable))) = (old_rows, new_rows) else {
         return Vec::new();
     };
+    if let (Some((_, a)), Some((_, b))) = (old, new)
+        && a == b
+    {
+        return Vec::new();
+    }
     let shared: Vec<Row> = old_rows.keys().filter(|row| new_rows.contains_key(*row)).cloned().collect();
     for row in shared {
         old_rows.remove(&row);
@@ -223,10 +223,11 @@ fn read_rows(
             Some(_) => field.clone(),
             None => vec!["root".to_owned()],
         };
-        let invalid = |findings: &mut Findings, name: &str| {
+        let diagnose_field = |findings: &mut Findings, code: DiagnosticCode, name: &str| {
             let mut field = element_field.clone();
             field.push(name.to_owned());
-            let mut diagnostic = doc.diagnostic(DiagnosticCode::InvalidElement, &field, at);
+            let location = record.get(name).and_then(at_of).or(at);
+            let mut diagnostic = doc.diagnostic(code, &field, location);
             if let Some(index) = index {
                 diagnostic = diagnostic.index(index);
             }
@@ -234,7 +235,7 @@ fn read_rows(
         };
         let text = |name: &str| record.get(name).map(|member| member.value.as_str().filter(|text| !text.is_empty()));
         let mut unreadable_record = |findings: &mut Findings, bad: &str| {
-            invalid(findings, bad);
+            diagnose_field(findings, DiagnosticCode::InvalidElement, bad);
             match text("name") {
                 Some(Some(name)) => {
                     unreadable.names.insert(name.to_owned());
@@ -272,13 +273,7 @@ fn read_rows(
             continue;
         }
         let described = describe(&row, |findings: &mut Findings| {
-            let mut field = element_field.clone();
-            field.push("source".to_owned());
-            let mut diagnostic = doc.diagnostic(DiagnosticCode::LocatorOmitted, &field, at);
-            if let Some(index) = index {
-                diagnostic = diagnostic.index(index);
-            }
-            findings.diagnostic(diagnostic);
+            diagnose_field(findings, DiagnosticCode::LocatorOmitted, "source");
         }, findings);
         rows.insert(row, described);
     }

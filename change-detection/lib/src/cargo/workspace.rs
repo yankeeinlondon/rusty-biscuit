@@ -4,18 +4,20 @@
 //! A package's workspace is the one its `package.workspace` names, or else
 //! the nearest enclosing workspace root that does not exclude it. That root
 //! must claim it: as its root package, through a `members` entry, or as an
-//! in-root path dependency of another member. `exclude` entries are path
-//! prefixes, and a literal `members` prefix overrides them, as in Cargo.
+//! eligible in-root path dependency of another member. `exclude` entries
+//! are path prefixes, and a literal `members` prefix overrides them, as in
+//! Cargo.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 
 use glob::{MatchOptions, Pattern};
 
-use super::manifest::{DepDecl, WorkspaceDecl};
+use super::deps::internal_path_target;
+use super::manifest::WorkspaceDecl;
 use super::paths::{ancestors, is_within, join, manifest_in, utf8};
 use super::shape::{Doc, Got};
-use super::{ManifestRecord, Shape};
+use super::{ManifestRecord, Shape, edition_of};
 use crate::report::{DiagnosticCode, LimitCode, Membership, Side};
 use crate::side::Findings;
 
@@ -101,11 +103,19 @@ pub(super) fn assign(
         let mut queue: VecDeque<Vec<u8>> = joined.iter().cloned().collect();
         while let Some(member) = queue.pop_front() {
             let Some(record) = manifests.get(&member) else { continue };
-            for decl in record.loaded().map_or(&[][..], |loaded| loaded.decl.deps.as_slice()) {
-                let Some(dir) = declared_path(&record.dir, decl, root.record.dir.as_slice(), root.decl) else {
+            let Some(loaded) = record.loaded() else { continue };
+            let Some(package) = loaded.decl.package.valid() else { continue };
+            let edition = edition_of(&package.edition, root.decl);
+            for decl in loaded.decl.deps.iter().filter(|decl| decl.eligible(edition)) {
+                let Some((dir, target_pkg)) = internal_path_target(
+                    &record.dir,
+                    decl,
+                    root.decl.map(|ws| (root.record.dir.as_slice(), ws)),
+                    manifests,
+                ) else {
                     continue;
                 };
-                let target = manifest_in(&dir);
+                let target = target_pkg.manifest.as_bytes().to_vec();
                 if is_within(&root.record.dir, &dir) && designated(&target) && joined.insert(target.clone()) {
                     queue.push_back(target);
                 }
@@ -357,23 +367,6 @@ fn designate(
         }
     }
     excluded_by.map_or(Designation::Standalone, Designation::Excluded)
-}
-
-/// The directory a dependency declaration's `path` names: relative to the
-/// declaring manifest, or to the workspace root for an inherited one.
-pub(super) fn declared_path(
-    declaring_dir: &[u8],
-    decl: &DepDecl,
-    root_dir: &[u8],
-    workspace: Option<&WorkspaceDecl>,
-) -> Option<Vec<u8>> {
-    let spec = decl.spec.as_ref()?;
-    if spec.workspace == Got::Valid(true) {
-        let inherited = workspace?.deps.iter().find(|candidate| candidate.alias == decl.alias)?;
-        let path = inherited.spec.as_ref()?.path.valid()?;
-        return join(root_dir, &path.value);
-    }
-    join(declaring_dir, &spec.path.valid()?.value)
 }
 
 /// Two members of one workspace with the same package name cannot both be

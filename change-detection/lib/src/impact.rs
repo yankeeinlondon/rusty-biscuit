@@ -121,8 +121,8 @@ pub(crate) fn reverse_dependents(
 }
 
 /// `candidate` effects from declared `[package.metadata.ci.tests]
-/// source-inputs`: a changed path on `side` that a package declares as a
-/// source input. A declaration alone never establishes which test reads it.
+/// source-inputs` admitted by Cargo analysis on `side`. Only changed paths
+/// outside the internal prompts can produce effects.
 pub(crate) fn declared_source_inputs(
     side: Side,
     declared: &[(Package, GitPath)],
@@ -130,7 +130,7 @@ pub(crate) fn declared_source_inputs(
 ) -> Vec<Relationship> {
     declared
         .iter()
-        .filter(|(_, path)| changed_paths.contains(path))
+        .filter(|(_, path)| changed_paths.contains(path) && !is_internal_prompt(path.as_bytes()))
         .map(|(package, path)| Relationship {
             origin: Origin::Candidate,
             side,
@@ -144,6 +144,25 @@ pub(crate) fn declared_source_inputs(
             }),
         })
         .collect()
+}
+
+/// Keep the first distinct relationships for each `from` endpoint in report
+/// order and report each endpoint that had excess records.
+pub(crate) fn cap_per_origin(relationships: &mut Vec<Relationship>, findings: &mut Findings, analysis: Analysis) {
+    relationships.sort();
+    relationships.dedup();
+    if relationships.len() <= MAX_RELATIONSHIPS_PER_ORIGIN {
+        return;
+    }
+    let mut kept: BTreeMap<Endpoint, usize> = BTreeMap::new();
+    relationships.retain(|relationship| {
+        let count = kept.entry(relationship.from.clone()).or_default();
+        *count += 1;
+        if *count == MAX_RELATIONSHIPS_PER_ORIGIN + 1 {
+            findings.limit(Limit::new(LimitCode::AnalysisLimitReached, analysis).origin(relationship.from.clone()));
+        }
+        *count <= MAX_RELATIONSHIPS_PER_ORIGIN
+    });
 }
 
 /// What one captured side looks like to the test-input binder.

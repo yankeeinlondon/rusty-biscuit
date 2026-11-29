@@ -284,6 +284,18 @@ fn assert_completed(report: &Report) {
     assert!(report.comparison.comparison_id.is_some());
 }
 
+fn assert_source_input_rejections(report: &Report, rejected: &[(SideOrBoth, u32, u32)]) {
+    assert_eq!(report.outcome, Outcome::Completed, "{:#?}", report.diagnostics);
+    assert!(report.comparison.comparison_id.is_some());
+    let observed: Vec<_> = report.diagnostics.iter().map(|d| {
+        assert_eq!(d.path.as_ref().and_then(GitPath::as_utf8), Some("app/Cargo.toml"));
+        assert_eq!(d.code, DiagnosticCode::InvalidElement);
+        assert_eq!(d.field.as_deref().unwrap(), ["package", "metadata", "ci", "tests", "source-inputs"]);
+        (d.side.unwrap(), d.index.unwrap(), d.location.unwrap().start.line)
+    }).collect();
+    assert_eq!(observed, rejected);
+}
+
 fn json_bytes(report: &Report) -> Vec<u8> {
     serde_json::to_vec(report).expect("report serializes")
 }
@@ -487,6 +499,30 @@ fn capture_commits_treats_symlinks_and_gitlinks_as_entry_data() {
     let moved = row(&report, b"vendor/b");
     assert_eq!((moved.kind, moved.rename_evidence), (FileKind::Renamed, Some(RenameEvidence::IdenticalPointer)));
     assert_eq!(moved.old_path, Some(GitPath::from("vendor/a")));
+}
+
+#[test]
+fn capture_source_inputs_require_regular_leaves_and_use_planner_suffixes() {
+    let repo = Repo::new();
+    let script = "tools/script.KT";
+    let manifest = "[package]\nname = 'app'\n[package.metadata.ci.tests]\nsource-inputs = [\n  'tools/link.rs',\n  'tools/sub.rs',\n  'tools/script.KT',\n]\n".as_bytes();
+    import(&repo, &[
+        &[("100644", b"app/Cargo.toml", manifest), ("100644", script.as_bytes(), b"fun old() {}\n")],
+        &[
+            ("100644", b"app/Cargo.toml", manifest),
+            ("120000", b"tools/link.rs", b"../outside/never-opened.rs"),
+            ("160000", b"tools/sub.rs", POINTER_A.as_bytes()),
+            ("100644", script.as_bytes(), b"fun new() {}\n"),
+        ],
+    ]);
+    let report = analyze(&repo, commits("main~1", "main"));
+    assert_source_input_rejections(&report, &[(SideOrBoth::Old, 0, 5), (SideOrBoth::Old, 1, 6), (SideOrBoth::New, 0, 5), (SideOrBoth::New, 1, 6)]);
+    assert_eq!(row(&report, b"tools/link.rs").new_entry, Some(symlink(b"../outside/never-opened.rs")));
+    assert_eq!(row(&report, b"tools/sub.rs").new_entry, Some(gitlink(POINTER_A)));
+    let candidates: Vec<_> = report.relationships.iter().filter(|r| r.origin == Origin::Candidate)
+        .map(|r| (r.side, r.from.path.as_ref().and_then(GitPath::as_utf8).unwrap(), r.to.package.as_deref().unwrap()))
+        .collect();
+    assert_eq!(candidates, [(Side::Old, script, "app"), (Side::New, script, "app")]);
 }
 
 #[test]
@@ -908,7 +944,8 @@ fn capture_worktree_staging_only_paths_trigger_no_effects_and_keep_doc_limits() 
     // metadata, but neither triggers any effect and the absent addition keeps
     // its `blast_radius_unresolved` limit.
     let worktree = analyze(&repo, Comparison::Worktree);
-    assert_completed(&worktree);
+    let absent_on_both = [(SideOrBoth::Old, 1, 10), (SideOrBoth::New, 1, 10)];
+    assert_source_input_rejections(&worktree, &absent_on_both);
     assert_eq!(worktree.files.len(), 2, "{:#?}", worktree.files);
     let lib_row = row(&worktree, b"core/src/lib.rs");
     let added_row = row(&worktree, b"core/src/added.rs");
@@ -957,7 +994,7 @@ fn capture_worktree_staging_only_paths_trigger_no_effects_and_keep_doc_limits() 
         sides: vec![make_side_facts(&old_id, &[], vec![]), make_side_facts(&new_id, &[], vec![])],
     });
     let with_empty = change_detection::analyze(&req_empty);
-    assert_completed(&with_empty);
+    assert_source_input_rejections(&with_empty, &absent_on_both);
     assert!(with_empty.relationships.is_empty(), "{:#?}", with_empty.relationships);
     assert!(
         !with_empty.limits.iter().any(|l| l.code == LimitCode::TestInputFactsIncomplete),
@@ -981,7 +1018,7 @@ fn capture_worktree_staging_only_paths_trigger_no_effects_and_keep_doc_limits() 
         ],
     });
     let with_covered = change_detection::analyze(&req_covered);
-    assert_completed(&with_covered);
+    assert_source_input_rejections(&with_covered, &absent_on_both);
     assert!(with_covered.relationships.is_empty(), "{:#?}", with_covered.relationships);
     assert!(
         !with_covered.limits.iter().any(|l| l.code == LimitCode::TestInputFactsIncomplete),
@@ -992,7 +1029,7 @@ fn capture_worktree_staging_only_paths_trigger_no_effects_and_keep_doc_limits() 
     // Positive control: staged comparison sees both changes and reports every
     // expected effect on the sides where each path exists.
     let staged = analyze(&repo, Comparison::Staged);
-    assert_completed(&staged);
+    assert_source_input_rejections(&staged, &[(SideOrBoth::Old, 1, 10)]);
     assert_eq!(row(&staged, b"core/src/lib.rs").kind, FileKind::Modified);
     assert_eq!(row(&staged, b"core/src/added.rs").kind, FileKind::Added);
     let doc_effects: Vec<(Side, &str)> = staged

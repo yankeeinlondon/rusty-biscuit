@@ -84,7 +84,13 @@ flowchart TD
      `Cargo.lock` rows.
    - **Rust source** parses both versions of a `.rs` file (with
      [Tree Hugger](../../tree-hugger/README.md)), pairs declarations, and
-     reports what changed in each and which tests changed.
+     reports what changed in each and which tests changed. The first Rust
+     comparison walks captured Cargo targets and build scripts for literal
+     module paths and their gates. For example, an unchanged integration
+     test can establish a placement for a changed file in another package.
+     The walk reads module syntax. Declaration and reference extraction
+     runs for the changed-file comparison, reusing any corresponding syntax
+     tree already read by the walk.
    - **Documentation** reads every Markdown document's `blast_radius`
      frontmatter and matches it against the changed paths.
 
@@ -146,11 +152,11 @@ its `origin`, and the strength of the evidence differs by origin:
 
 | Origin | The link exists because | Strength |
 |---|---|---|
-| `file_local` | A reference inside one Rust file resolves to a changed declaration in that file. | Established, within that file |
+| `file_local` | A reference or re-export inside one Rust file resolves to a changed declaration in that file. | Established, within that file |
 | `cargo_declared` | A captured `Cargo.toml` declares a path dependency on the changed package (directly or through `via`). | Declared by the build graph |
 | `documentation_declared` | A document's `blast_radius` names the changed file. | Declared by the document's author |
 | `test_input` | Test-input facts supplied for that exact side say a test reads the changed file. | Declared by the facts' producer |
-| `candidate` | Anything weaker, such as two declarations that merely share a name. | A lead to check, not a fact |
+| `candidate` | A written re-export changed, or other advisory evidence suggests a possible effect. | A lead to check |
 
 Effects are found **per side**. An effect present only on the old side
 means the change removed the connection (a dependency was dropped), and it

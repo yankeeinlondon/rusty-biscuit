@@ -4,7 +4,7 @@
 
 use change_detection::report::{
     Analysis, DeclarationChangeKind, Declaration, DependencyChange, DiagnosticCode, EndpointType, FacetFlags, FileAnalysis,
-    LimitCode, LineRange, LockChangeKind, LockSourceClass, ManifestChangeKind, Membership, Origin, Owner, Relationship,
+    LimitCode, LineRange, LockChangeKind, LockSourceClass, ManifestChangeKind, Membership, Origin, Outcome, Owner, Relationship,
     Report, Role, Side, SideOrBoth, SourceClass, TargetKind, TestChangeKind, TestTarget, Tristate, UnassignedRegion,
 };
 use change_detection::{AnalysisRequest, Comparison, SideTestInputFacts, TestInputFacts, TestInputReference, TestReader};
@@ -259,6 +259,88 @@ fn analysis_unreachable_test_has_unknown_target_and_module_path() {
     assert!(has_limit(&report, LimitCode::TargetUnknown, "src/orphan.rs"), "{json}");
     assert!(has_limit(&report, LimitCode::ModulePathUnknown, "src/orphan.rs"), "{json}");
     assert!(!has_limit(&report, LimitCode::TargetUnknown, "src/outer/inner.rs"), "{json}");
+}
+
+#[test]
+fn analysis_self_circular_module_path_finishes_and_preserves_independent_results() {
+    let base_common = "#[test]\nfn check() {\n    assert_eq!(1, 1);\n}\n";
+    let self_cycle_common = "#[path = \"common.rs\"]\nmod common;\n\n#[test]\nfn check() {\n    assert_eq!(1, 2);\n}\n";
+    let (repo, comparison) = history(
+        &[
+            ("Cargo.toml", DEMO_MANIFEST),
+            ("src/lib.rs", "mod common;\npub fn indep() -> u32 { 1 }\n"),
+            ("src/common.rs", base_common),
+        ],
+        &[
+            ("src/lib.rs", Some("mod common;\npub fn indep() -> u32 { 2 }\n")),
+            ("src/common.rs", Some(self_cycle_common)),
+        ],
+    );
+    let (report, json) = analyzed(&repo, comparison);
+    assert_eq!(report.outcome, Outcome::Completed, "{json}");
+    assert!(
+        report.limits.iter().any(|limit| {
+            limit.code == LimitCode::ModulePathUnknown
+                && limit.analysis == Analysis::Cargo
+                && limit.side == Some(SideOrBoth::New)
+                && utf8(&limit.path) == Some("src/common.rs")
+        }),
+        "expected new-side module_path_unknown limit on src/common.rs:\n{json}"
+    );
+    assert!(
+        !report.limits.iter().any(|limit| {
+            limit.code == LimitCode::ModulePathUnknown && limit.side == Some(SideOrBoth::Old)
+        }),
+        "acyclic old side must not carry module_path_unknown:\n{json}"
+    );
+    assert_eq!(declaration(&report, "src/lib.rs", "indep").change, DeclarationChangeKind::Modified, "{json}");
+    let test = report.test_changes.iter().find(|test| test.name == "check").expect(&json);
+    assert_eq!(test.change, TestChangeKind::Modified, "{json}");
+    assert_eq!(test.module_path, Some(vec!["common".to_owned()]), "{json}");
+}
+
+#[test]
+fn analysis_multifile_circular_module_path_finishes_on_both_sides() {
+    let (repo, comparison) = history(
+        &[
+            ("Cargo.toml", DEMO_MANIFEST),
+            ("src/lib.rs", "mod common;\n"),
+            ("src/common.rs", "#[path = \"support.rs\"]\nmod support;\n#[test]\nfn check() { 1; }\n"),
+            ("src/support.rs", "#[path = \"common.rs\"]\nmod common;\n"),
+        ],
+        &[("src/common.rs", Some("#[path = \"support.rs\"]\nmod support;\n#[test]\nfn check() { 2; }\n"))],
+    );
+    let (report, json) = analyzed(&repo, comparison);
+    assert_eq!(report.outcome, Outcome::Completed, "{json}");
+    for side in [SideOrBoth::Old, SideOrBoth::New] {
+        assert!(
+            report.limits.iter().any(|limit| {
+                limit.code == LimitCode::ModulePathUnknown
+                    && limit.analysis == Analysis::Cargo
+                    && limit.side == Some(side)
+                    && utf8(&limit.path) == Some("src/support.rs")
+            }),
+            "expected {side:?} module_path_unknown limit on src/support.rs:\n{json}"
+        );
+    }
+    let test = report.test_changes.iter().find(|test| test.name == "check").expect(&json);
+    assert_eq!(test.module_path, Some(vec!["common".to_owned()]), "{json}");
+}
+
+#[test]
+fn analysis_sibling_module_reuse_keeps_both_module_identities() {
+    let (repo, comparison) = history(
+        &[
+            ("Cargo.toml", DEMO_MANIFEST),
+            ("src/lib.rs", "#[path = \"common.rs\"]\nmod first;\n#[path = \"common.rs\"]\nmod second;\n"),
+            ("src/common.rs", "#[test]\nfn check() { 1; }\n"),
+        ],
+        &[("src/common.rs", Some("#[test]\nfn check() { 2; }\n"))],
+    );
+    let (report, json) = analyzed(&repo, comparison);
+    let paths: Vec<Option<Vec<String>>> = report.test_changes.iter().map(|test| test.module_path.clone()).collect();
+    assert_eq!(paths, vec![Some(vec!["first".to_owned()]), Some(vec!["second".to_owned()])], "{json}");
+    assert!(!report.limits.iter().any(|limit| limit.code == LimitCode::ModulePathUnknown), "{json}");
 }
 
 #[test]
@@ -581,6 +663,58 @@ fn analysis_lock_version_pairs_duplicates_and_sanitized_sources() {
 
 // ---------------------------------------------------------------------------
 // Test-input facts
+
+#[test]
+fn analysis_source_input_effects_share_the_relationship_bound_after_deduplication() {
+    let repo = Repo::new();
+    let path = "engine/src/lib.rs";
+    repo.write("app/Cargo.toml", "[package]\nname = 'app'\n[package.metadata.ci.tests]\nsource-inputs = ['engine/src/lib.rs']\n");
+    repo.write("app/src/lib.rs", "#[test]\nfn reads_input() {}\n");
+    repo.write(path, "pub fn engine() {}\n");
+    repo.write("docs/input.md", "---\nblast_radius:\n  - engine/src/lib.rs\n---\n# Engine\n");
+    repo.git(&["add", "-A"]);
+    let staged = repo.analyze(Comparison::Staged);
+    let origins: Vec<_> = staged.relationships.iter().map(|rel| rel.origin).collect();
+    assert_eq!(origins, [Origin::DocumentationDeclared, Origin::Candidate]);
+    let inventory_id = staged.comparison.head.as_ref().unwrap().inventory_id.as_ref().unwrap();
+    let covered_paths: Vec<_> = staged.files.iter().filter_map(|row| row.new_path.as_ref())
+        .map(|path| path.as_bytes().to_vec()).collect();
+    let facts = |indices: std::ops::Range<usize>| SideTestInputFacts {
+        inventory_id: inventory_id.0.clone(),
+        rule: "ci-test-inputs-v1".to_owned(),
+        producer: "fixture".to_owned(),
+        covered_paths: covered_paths.clone(),
+        references: indices.rev().map(|i| TestInputReference {
+            changed_path: path.as_bytes().to_vec(),
+            reader_path: b"app/src/lib.rs".to_vec(),
+            line: 2,
+            package: "app".to_owned(),
+            reader: TestReader::Test { target: "app".to_owned(), name: format!("reads_input_{i:05}") },
+            transclusion: Vec::new(),
+        }).collect(),
+    };
+    let mut request = AnalysisRequest::new(&repo.root, Comparison::Staged);
+    for (reader_count, keep_candidate) in [(9_998, true), (9_999, false), (10_001, false)] {
+        request.test_input_facts = Some(TestInputFacts { sides: vec![facts(4_999..reader_count), facts(0..5_000)] });
+        let report = change_detection::analyze(&request);
+        assert_eq!(report.outcome, Outcome::Completed);
+        assert!(report.diagnostics.is_empty());
+        assert_eq!(report.relationships.len(), 10_000);
+        assert!(report.relationships.iter().all(|rel| utf8(&rel.from.path) == Some(path)));
+        assert_eq!(report.relationships[0].origin, Origin::DocumentationDeclared);
+        let readers: Vec<_> = report.relationships.iter().filter(|rel| rel.origin == Origin::TestInput)
+            .map(|rel| rel.to.name.as_deref().unwrap()).collect();
+        let expected: Vec<_> = (0..reader_count.min(9_999)).map(|i| format!("app::reads_input_{i:05}")).collect();
+        assert!(readers == expected, "kept exactly the first, sorted unique reader records");
+        assert_eq!(report.relationships.iter().any(|rel| rel.origin == Origin::Candidate), keep_candidate);
+        let limits: Vec<_> = report.limits.iter().filter(|limit| limit.code == LimitCode::AnalysisLimitReached).collect();
+        assert_eq!(limits.len(), usize::from(!keep_candidate));
+        if let [limit] = limits.as_slice() {
+            assert_eq!(limit.analysis, Analysis::Impact);
+            assert_eq!(limit.origin, Some(change_detection::report::Endpoint::path(path.into())));
+        }
+    }
+}
 
 #[test]
 fn analysis_test_input_facts_exact_stale_partial_and_missing() {

@@ -20,11 +20,12 @@ use std::sync::Arc;
 
 use sniff::filesystem::docs::BlastRadiusIssue;
 
+use crate::impact::cap_per_origin;
 use crate::report::{
     Analysis, Diagnostic, DiagnosticCode, Digest, Endpoint, EndpointType, Entry, Evidence, FileChange,
     FileKind, GitPath, Limit, LimitCode, Origin, Relationship, Side, SideOrBoth, Span,
 };
-use crate::side::{Findings, MAX_ANALYZED_FILE_BYTES, MAX_RELATIONSHIPS_PER_ORIGIN, ReadOutcome, Snapshot};
+use crate::side::{Findings, MAX_ANALYZED_FILE_BYTES, ReadOutcome, Snapshot};
 
 use frontmatter::{BLAST_RADIUS, DocFacts, Declarations, KIND, KindFact};
 
@@ -84,7 +85,8 @@ pub(crate) fn match_documents(
         }
     }
     findings.extend(merge_sides(local));
-    (cap_per_origin(relationships, findings), interpreted)
+    cap_per_origin(&mut relationships, findings, Analysis::Documentation);
+    (relationships, interpreted)
 }
 
 /// `(side, raw, interpreted_target)` for every `blast_radius` string read on
@@ -387,27 +389,4 @@ fn merge_sides(findings: Findings) -> Findings {
         limits: merge(findings.limits, |limit| &mut limit.side),
         diagnostics: merge(findings.diagnostics, |diagnostic| &mut diagnostic.side),
     }
-}
-
-/// Keep at most [`MAX_RELATIONSHIPS_PER_ORIGIN`] relationships per origin
-/// (`from`) endpoint after sorting, recording a limit where any were cut.
-fn cap_per_origin(mut relationships: Vec<Relationship>, findings: &mut Findings) -> Vec<Relationship> {
-    relationships.sort();
-    relationships.dedup();
-    let mut kept: BTreeMap<Endpoint, usize> = BTreeMap::new();
-    let mut cut: BTreeSet<Endpoint> = BTreeSet::new();
-    relationships.retain(|relationship| {
-        let count = kept.entry(relationship.from.clone()).or_default();
-        *count += 1;
-        if *count > MAX_RELATIONSHIPS_PER_ORIGIN {
-            cut.insert(relationship.from.clone());
-            false
-        } else {
-            true
-        }
-    });
-    for origin in cut {
-        findings.limit(Limit::new(LimitCode::AnalysisLimitReached, Analysis::Documentation).origin(origin));
-    }
-    relationships
 }

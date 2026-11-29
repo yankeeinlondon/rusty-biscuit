@@ -149,6 +149,75 @@ fn invalid_case(files: &[(&str, &str)], path: &str, edit: &str, code: &str, line
 
 const MANIFEST: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[package.metadata]\nnote = \"SENTINEL-MANIFEST\"\n";
 
+#[test]
+fn loaders_module_placement_reports_gated_helper_and_shared_build_test() {
+    let manifest = "[package]\nname = 'app'\nedition = '2024'\n[[test]]\nname = 'build_probe'\npath = 'build.rs'\n";
+    let old = "fn helper() { 1; }\n#[test]\nfn check() { 1; }\n";
+    let new = old.replace("{ 1;", "{ 2;");
+    let fixture = Fixture::new(&[
+        ("Cargo.toml", manifest),
+        ("src/lib.rs", "#[cfg(test)]\nmod support;\n"),
+        ("src/support.rs", old),
+        ("build.rs", old),
+    ]);
+    fixture.write("src/support.rs", &new);
+    fixture.write("build.rs", &new);
+    let (report, plain) = fixture.run();
+    let declarations = report["declarations"].as_array().unwrap();
+    let helper = declarations.iter().find(|declaration| {
+        declaration["new_path"]["utf8"] == "src/support.rs" && declaration["name"] == "helper"
+    }).expect("helper in external module");
+    assert_eq!(helper["roles"], serde_json::json!(["test"]));
+    let tests = report["test_changes"].as_array().unwrap();
+    assert_eq!(tests.len(), 2, "{report:#}");
+    let build_test = tests.iter().find(|test| test["new_path"]["utf8"] == "build.rs").expect("build probe");
+    assert_eq!(build_test["targets"], serde_json::json!([{"kind":"test","name":"build_probe"}]));
+    assert_eq!(build_test["module_path"], serde_json::json!([]));
+    let stdout = text(&plain.stdout);
+    assert!(stdout.contains("conditional_compilation in source, both sides: src/support.rs"), "{stdout}");
+    assert!(stdout.contains("build_script in source, both sides: build.rs"), "{stdout}");
+    assert!(!stdout.contains("target_unknown"), "{stdout}");
+    assert!(!stdout.contains("module_path_unknown"), "{stdout}");
+}
+
+#[test]
+fn loaders_cargo_source_input_reports_eligible_candidate_and_locates_rejected_element() {
+    let app = "[package]\nname = 'app'\n[package.metadata.ci.tests]\nsource-inputs = [\n  'engine/src/lib.rs',\n]\n";
+    let fixture = Fixture::new(&[
+        ("Cargo.toml", "[workspace]\nmembers = ['app', 'engine']\n"),
+        ("app/Cargo.toml", app),
+        ("engine/Cargo.toml", "[package]\nname = 'engine'\n"),
+        ("app/src/lib.rs", "pub fn app() {}\n"),
+        ("engine/src/lib.rs", "pub fn engine() {}\n"),
+    ]);
+    fixture.write("app/Cargo.toml", &app.replace(
+        "  'engine/src/lib.rs',\n",
+        "  'engine/src/lib.rs',\n  'app/src/lib.rs',\n",
+    ));
+    fixture.write("app/src/lib.rs", "pub fn app() { 1; }\n");
+    fixture.write("engine/src/lib.rs", "pub fn engine() { 1; }\n");
+    let (report, plain) = fixture.run();
+    let diagnostics = report["diagnostics"].as_array().expect("diagnostics");
+    assert_eq!(diagnostics.len(), 1, "{report:#}");
+    let invalid = &diagnostics[0];
+    assert_eq!(invalid["code"], "invalid_element");
+    assert_eq!(invalid["path"]["utf8"], "app/Cargo.toml");
+    assert_eq!(invalid["field"], serde_json::json!(["package", "metadata", "ci", "tests", "source-inputs"]));
+    assert_eq!(invalid["index"], 1);
+    assert_eq!(invalid["location"]["start"]["line"], 6);
+    assert_eq!(invalid["location"]["start"]["column"], 3);
+    let candidates: Vec<_> = report["relationships"].as_array().unwrap().iter()
+        .filter(|rel| rel["origin"] == "candidate")
+        .map(|rel| (rel["side"].as_str().unwrap(), rel["from"]["path"]["utf8"].as_str().unwrap(), rel["to"]["package"].as_str().unwrap()))
+        .collect();
+    assert_eq!(candidates, [("old", "engine/src/lib.rs", "app"), ("new", "engine/src/lib.rs", "app")]);
+    let stderr = text(&plain.stderr);
+    assert!(stderr.contains("[invalid_element], new side: app/Cargo.toml:6:3"), "{stderr}");
+    let stdout = text(&plain.stdout);
+    assert!(stdout.contains("path engine/src/lib.rs -> package app"), "{stdout}");
+    assert!(!stdout.contains("path app/src/lib.rs -> package app"), "{stdout}");
+}
+
 fn control() -> Vec<(&'static str, &'static str)> {
     vec![
         ("Cargo.toml", MANIFEST),
@@ -307,4 +376,175 @@ pkg = { workspace = true }
     let expected_loc = format!("Cargo.toml:5:{column}");
     assert_eq!(stderr.matches(&expected_loc).count(), 1, "{stderr}");
     assert!(!stderr.contains("Cargo.toml:6:"), "must not clamp member offset to root EOF: {stderr}");
+}
+
+/// A multiline edition-2024 inherited `default_features = false` reports the
+/// authored field and value span (line 7) in both JSON and `--plain` stderr,
+/// never the `[dependencies.pkg]` header on line 5 (R5-F4.7).
+#[test]
+fn loaders_cargo_multiline_inherited_default_features_locates_value_in_json_and_plain() {
+    let root = "\
+[workspace]
+members = [\"member\"]
+[workspace.dependencies]
+pkg = { git = \"https://example.com/repo.git\" }
+";
+    let base_member = "\
+[package]
+name = \"member\"
+version = \"0.1.0\"
+edition = \"2024\"
+[dependencies.pkg]
+workspace = true
+";
+    let bad_member = format!("{base_member}default_features = false\n");
+    let fixture = Fixture::new(&[
+        ("Cargo.toml", root),
+        ("member/Cargo.toml", base_member),
+        ("member/src/lib.rs", "pub fn m() {}\n"),
+    ]);
+    fixture.write("member/Cargo.toml", &bad_member);
+
+    let (report, plain) = fixture.run();
+    let invalid: Vec<&serde_json::Value> = report["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .filter(|d| d["code"] == "invalid_field")
+        .collect();
+    assert_eq!(invalid.len(), 1, "{report:#}");
+    assert_eq!(invalid[0]["side"], "new");
+    assert_eq!(invalid[0]["path"]["utf8"], "member/Cargo.toml");
+    assert_eq!(
+        invalid[0]["field"],
+        serde_json::json!(["dependencies", "pkg", "default_features"])
+    );
+    assert_eq!(invalid[0]["location"]["start"]["line"], 7);
+    assert_eq!(invalid[0]["location"]["start"]["column"], 20);
+
+    let stderr = text(&plain.stderr);
+    assert!(stderr.contains("member/Cargo.toml:7:20"), "{stderr}");
+    assert!(!stderr.contains("member/Cargo.toml:5:"), "must not point at table header: {stderr}");
+}
+
+#[test]
+fn loaders_lock_diagnostic_locator_points_to_the_value_in_json_and_plain() {
+    let lock = "version = 4\n\n[[package]]\nname = \"regex\"\nversion = \"1.0.0\"\nsource = \"registry+https://example.invalid/index\"\n";
+    let fixture = Fixture::new(&[("Cargo.lock", lock)]);
+    fixture.write("Cargo.lock", &lock.replace("https://example.invalid/index", "SENTINEL-INVALID-LOCATOR"));
+
+    let (report, plain) = fixture.run();
+    let diagnostics = report["diagnostics"].as_array().expect("diagnostics");
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("expected one diagnostic: {report:#}");
+    };
+    assert_eq!(diagnostic["code"], "locator_omitted");
+    assert_eq!(diagnostic["side"], "new");
+    assert_eq!(diagnostic["path"]["utf8"], "Cargo.lock");
+    assert_eq!(diagnostic["field"], serde_json::json!(["package", "source"]));
+    assert_eq!(diagnostic["index"], 0);
+    assert_eq!(diagnostic["location"]["start"]["line"], 6);
+    assert_eq!(diagnostic["location"]["start"]["column"], 10);
+
+    let stderr = text(&plain.stderr);
+    assert!(stderr.contains("[locator_omitted]"), "{stderr}");
+    assert!(stderr.contains("Cargo.lock:6:10"), "{stderr}");
+    assert!(!stderr.contains("Cargo.lock:3:1"), "{stderr}");
+}
+
+#[test]
+fn loaders_cargo_target_discovery_reports_rejected_candidate_in_json_and_plain() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\nautotests = true\n\n[[test]]\nname = \"explicit\"\npath = \"custom/check.rs\"\n";
+    let fixture = Fixture::new(&[
+        ("Cargo.toml", manifest),
+        ("tests/probe.rs", "fn maybe() {}\n"),
+        ("custom/check.rs", "fn checked() {}\n"),
+    ]);
+    fixture.write("Cargo.toml", &manifest.replace("autotests = true", "autotests = \"SENTINEL-TARGET-FLAG\""));
+    fixture.write("tests/probe.rs", "#[test]\nfn maybe() {}\n");
+    fixture.write("custom/check.rs", "#[test]\nfn checked() {}\n");
+
+    let (report, plain) = fixture.run();
+    let tests = report["test_changes"].as_array().expect("test changes");
+    assert_eq!(tests.len(), 2, "{report:#}");
+    let conventional = tests.iter().find(|test| test["name"] == "maybe").expect("conventional test candidate");
+    assert_eq!(conventional["targets"], serde_json::json!([]), "{report:#}");
+    assert!(conventional["module_path"].is_null(), "{report:#}");
+    let explicit = tests.iter().find(|test| test["name"] == "checked").expect("explicit test candidate");
+    assert_eq!(explicit["targets"], serde_json::json!([{ "kind": "test", "name": "explicit" }]), "{report:#}");
+    assert_eq!(explicit["module_path"], serde_json::json!([]), "{report:#}");
+    assert!(report["limits"].as_array().expect("limits").iter().any(|limit| {
+        limit["code"] == "target_unknown" && limit["side"] == "new" && limit["path"]["utf8"] == "tests/probe.rs"
+    }), "{report:#}");
+    assert!(report["diagnostics"].as_array().expect("diagnostics").iter().any(|diagnostic| {
+        diagnostic["code"] == "invalid_field"
+            && diagnostic["side"] == "new"
+            && diagnostic["field"] == serde_json::json!(["package", "autotests"])
+            && diagnostic["location"]["start"]["line"] == 5
+    }), "{report:#}");
+    let stdout = text(&plain.stdout);
+    let stderr = text(&plain.stderr);
+    assert!(stdout.contains("target_unknown") && stdout.contains("tests/probe.rs"), "{stdout}");
+    assert!(stderr.contains("Cargo.toml:5:13"), "{stderr}");
+}
+
+#[test]
+fn test_identities_serialize_each_target_side_and_summarize_both_changes() {
+    let path = "custom/check.rs";
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[[test]]\nname = \"before\"\npath = \"custom/check.rs\"\n";
+    let fixture = Fixture::new(&[("Cargo.toml", manifest), (path, "#[test]\nfn checks() { 1; }\n")]);
+    fixture.write("Cargo.toml", &manifest.replace("\"before\"", "\"after\""));
+    fixture.write(path, "#[test]\nfn checks() { 2; }\n");
+
+    let (report, plain) = fixture.run();
+    assert_eq!(report["test_changes"], serde_json::json!([
+        {
+            "new_path": {"utf8": path}, "change": "added", "package": "app",
+            "targets": [{"kind": "test", "name": "after"}], "module_path": [], "name": "checks"
+        },
+        {
+            "old_path": {"utf8": path}, "change": "removed", "package": "app",
+            "targets": [{"kind": "test", "name": "before"}], "module_path": [], "name": "checks"
+        }
+    ]), "{report:#}");
+    let stdout = text(&plain.stdout);
+    assert!(stdout.contains("1 declaration") && stdout.contains("2 test changes"), "{stdout}");
+}
+
+#[test]
+fn test_identities_context_only_rename_counts_test_changes_without_declaration_edits() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let from = "tests/probe.rs";
+    let to = "tests/smoke.rs";
+    let fixture = Fixture::new(&[("Cargo.toml", manifest), (from, "#[test]\nfn checks() {}\n")]);
+    std::fs::rename(fixture.work.join(from), fixture.work.join(to)).expect("rename integration test");
+
+    let (report, plain) = fixture.run();
+    assert_eq!(report["declarations"].as_array().expect("declarations").len(), 1, "{report:#}");
+    assert_eq!(report["declarations"][0]["change"], "unchanged", "{report:#}");
+    assert_eq!(report["test_changes"].as_array().expect("test changes").len(), 2, "{report:#}");
+    assert_eq!(report["test_changes"][0]["targets"], serde_json::json!([{"kind": "test", "name": "smoke"}]), "{report:#}");
+    assert_eq!(report["test_changes"][1]["targets"], serde_json::json!([{"kind": "test", "name": "probe"}]), "{report:#}");
+    assert!(report["relationships"].as_array().expect("effects").is_empty(), "{report:#}");
+    let stdout = text(&plain.stdout);
+    assert!(stdout.contains("2 test changes") && !stdout.contains("1 declaration"), "{stdout}");
+}
+
+#[test]
+fn reexport_alias_edit_reaches_json_and_plain_effects() {
+    let fixture = Fixture::new(&[("lib.rs", "pub use dependency::run as before;\n")]);
+    fixture.write("lib.rs", "pub use dependency::run as after;\n");
+    let (report, plain) = fixture.run();
+    let effects: Vec<_> = report["relationships"].as_array().unwrap().iter()
+        .filter(|effect| effect["evidence"]["reexport"] == true).collect();
+    assert_eq!(effects.len(), 2, "{report:#}");
+    for (effect, side, name) in [(effects[0], "old", "before"), (effects[1], "new", "after")] {
+        assert_eq!(effect["side"], side);
+        assert_eq!(effect["from"]["name"], "dependency::run");
+        assert_eq!(effect["to"]["name"], name);
+        assert_eq!(effect["evidence"]["confidence"], "unresolved");
+        assert_eq!(effect["evidence"]["occurrence"]["start"]["line"], 1);
+    }
+    let plain = text(&plain.stdout);
+    assert!(plain.contains("Effects") && plain.contains("pub use before") && plain.contains("pub use after"), "{plain}");
 }

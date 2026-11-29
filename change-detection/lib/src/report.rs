@@ -18,7 +18,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 
 /// Bumped for any change to what the analyzer reports, even when the wire
 /// schema stays compatible.
-pub const ANALYZER_VERSION: u32 = 1;
+pub const ANALYZER_VERSION: u32 = 4;
 
 /// How every digest in [`Comparison`] is computed (see `report.md`).
 pub const IDENTITY_GENERATION: u32 = 1;
@@ -816,7 +816,8 @@ pub enum TestChangeKind {
     Modified,
 }
 
-/// A candidate test identity from source.
+/// A candidate test change from source. Paths identify the sides that
+/// establish this record's placement.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TestChange {

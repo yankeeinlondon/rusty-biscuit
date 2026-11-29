@@ -283,7 +283,7 @@
         "staging": { "$ref": "#/$defs/staging" },
         "owners": { "$ref": "#/$defs/owners" },
         "analysis": {
-          "description": "Which detailed analysis ran for the row. `file_level` means only the row itself; the reason is in `limits`.",
+          "description": "Which detailed analysis ran for the row. For a rename across domains, each side is analyzed in its own domain and the new side's detailed analyzer takes precedence when both succeed; `file_level` means only the row itself, with the reason in `limits`.",
           "enum": ["rust", "toml", "json", "yaml", "markdown_frontmatter", "file_level"]
         },
         "unassigned_ranges": {
@@ -477,7 +477,7 @@
       }
     },
     "test_change": {
-      "description": "A candidate test identity from source. Compiled names can differ (macros, features, target conditions).",
+      "description": "A candidate test identity from source. An added or removed identity has the path for that side. A modified record has the paths that support its identity.",
       "type": "object",
       "additionalProperties": false,
       "required": ["change", "name", "targets", "module_path"],
@@ -487,7 +487,7 @@
         "change": { "enum": ["added", "removed", "modified"] },
         "package": { "type": "string" },
         "targets": {
-          "description": "Every known target that may compile the test. Empty when no target is established.",
+          "description": "Known targets with this change, module path, and side attribution. Empty when no target is established.",
           "type": "array",
           "items": { "$ref": "#/$defs/test_target" }
         },

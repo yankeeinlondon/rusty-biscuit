@@ -16,15 +16,22 @@ mod facts;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use tree_hugger::{ProgrammingLanguage, SourceFile, TreeFile};
+
 use crate::report::{
-    Analysis, Declaration, GitPath, Limit, LimitCode, Relationship, Side, TestChange, UnassignedRange,
+    Analysis, Declaration, Digest, Entry, FileChange, FileKind, GitPath, Limit, LimitCode,
+    Relationship, Side, TestChange, UnassignedRange,
 };
 use crate::side::{Findings, MAX_ANALYZED_FILE_BYTES, ModuleDecl, RustFileContext};
 
 use facts::FileFacts;
+
+/// A neutral file identity keeps captured facts independent of Git paths.
+const NEUTRAL_IDENTITY: &str = "captured.rs";
 
 /// One side of a changed Rust file: its bytes and what side-local Cargo
 /// facts say about it.
@@ -46,45 +53,95 @@ pub(crate) struct RustFileComparison {
     /// Lines of changed text outside every declaration, and recovered
     /// syntax.
     pub unassigned_ranges: Vec<UnassignedRange>,
-    /// `file_local` and `candidate` effects of the changed declarations.
+    /// `file_local` and `candidate` effects of changed declarations and
+    /// written forwarding edits.
     pub relationships: Vec<Relationship>,
     /// `false` when the file gets file-level reporting only (a side is not
     /// UTF-8, too large, or could not be analyzed); the reason is a limit.
     pub analyzed: bool,
 }
 
-/// Parsed Rust facts by content digest, shared by every reader of one
-/// report: Cargo module discovery on both sides and declaration comparison.
-/// Entries hold content facts only; target and module context stays with
-/// the caller.
+/// One parse per distinct captured Rust text. A placement-only entry keeps
+/// its literal modules and releases its tree. A digest listed for detailed
+/// comparison keeps the tree even if placement first finds those same
+/// bytes at another path or on another side.
 #[derive(Debug, Default)]
 pub(crate) struct RustCache {
-    entries: Mutex<HashMap<[u8; 32], Arc<Option<FileFacts>>>>,
+    changed: HashSet<Digest>,
+    entries: Mutex<HashMap<Digest, ParsedRust>>,
+}
+
+#[derive(Debug)]
+struct ParsedRust {
+    tree: Option<TreeFile>,
+    modules: Option<Vec<ModuleDecl>>,
+    facts: Option<Arc<Option<FileFacts>>>,
 }
 
 impl RustCache {
-    pub(crate) fn new() -> Self {
-        Self::default()
+    pub(crate) fn for_comparison(files: &[FileChange]) -> Self {
+        let changed = files
+            .iter()
+            .filter(|file| file.kind != FileKind::UnchangedOnDisk)
+            .flat_map(|file| {
+                [Side::Old, Side::New].into_iter().filter_map(|side| {
+                    let (Some(path), Some(Entry::Blob { digest, .. })) = (file.path(side), file.entry(side)) else {
+                        return None;
+                    };
+                    matches!(crate::classify_path(path.as_bytes()), crate::PathDomain::Rust).then(|| digest.clone())
+                })
+            })
+            .collect();
+        Self { changed, entries: Mutex::default() }
     }
 
-    /// The facts of `text`, parsed on first request; `None` when Tree Hugger
-    /// could not analyze it.
+    /// Detailed facts for declaration comparison, using any tree already
+    /// parsed by the placement reader.
     fn facts(&self, text: &str) -> Arc<Option<FileFacts>> {
-        let digest = biscuit_hash::blake3_hash_bytes(text.as_bytes());
+        let digest = Digest::of_bytes(text.as_bytes());
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        entries
-            .entry(digest)
-            .or_insert_with(|| Arc::new(FileFacts::analyze(text)))
+        let entry = entries.entry(digest).or_insert_with(|| ParsedRust::parse(text));
+        entry.facts
+            .get_or_insert_with(|| Arc::new(entry.tree.as_ref().and_then(FileFacts::analyze)))
             .clone()
     }
 
     /// Literal out-of-line module declarations in one Rust file's bytes, or
-    /// `None` when the bytes are not UTF-8 or cannot be analyzed at all. A
-    /// file with syntax errors still yields the declarations the parser
-    /// recovered.
+    /// `None` when the bytes are not UTF-8 or cannot be parsed at all. A file
+    /// with syntax errors still yields recovered declarations.
     pub(crate) fn module_declarations(&self, bytes: &[u8]) -> Option<Vec<ModuleDecl>> {
         let text = std::str::from_utf8(bytes).ok()?;
-        self.facts(text).as_ref().as_ref().map(|facts| facts.modules.clone())
+        let digest = Digest::of_bytes(bytes);
+        let retain_tree = self.changed.contains(&digest);
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = entries.entry(digest).or_insert_with(|| ParsedRust::parse(text));
+        if entry.modules.is_none() {
+            let modules = entry.tree.as_ref()?.captured_rust_module_declarations().ok()?;
+            entry.modules = Some(modules.into_iter().map(|module| ModuleDecl {
+                name: module.name,
+                inline_ancestry: module.inline_ancestry,
+                path: module.path,
+                conditional: module.conditional,
+                test_only: module.test_only,
+            }).collect());
+            if !retain_tree {
+                entry.tree = None;
+            }
+        }
+        entry.modules.clone()
+    }
+}
+
+impl ParsedRust {
+    fn parse(text: &str) -> Self {
+        #[cfg(feature = "test-fixtures")]
+        crate::testing::record(crate::testing::Parser::Rust, text.as_bytes());
+        let tree = SourceFile::from_identified_source(
+            PathBuf::from(NEUTRAL_IDENTITY),
+            ProgrammingLanguage::Rust,
+            text.to_owned(),
+        ).parse().ok();
+        Self { tree, modules: None, facts: None }
     }
 }
 

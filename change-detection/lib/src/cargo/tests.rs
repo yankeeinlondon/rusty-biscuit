@@ -1,7 +1,7 @@
 use super::*;
 use crate::report::{
     DeclaredField as F, DependencyFacts, DependencyScope, DependencyTable, DiagnosticCode as D, LimitCode as L,
-    FeatureSelection, LockChangeKind, SourceClass, Tristate,
+    FeatureSelection, LockChangeKind, SourceClass, TargetKind, Tristate,
 };
 use crate::side::{MemorySnapshot, TargetModule};
 
@@ -84,6 +84,8 @@ impl Fixture {
 /// depend on the Tree Hugger extraction: `[path=P] [unsupported] [in=A::B]
 /// mod NAME;`. A file containing `unparseable` yields `None`.
 fn fake_modules(bytes: &[u8]) -> Option<Vec<ModuleDecl>> {
+    use tree_hugger::{RustInlineModule, RustPathAttribute};
+
     let text = std::str::from_utf8(bytes).ok()?;
     if text.contains("unparseable") {
         return None;
@@ -98,17 +100,19 @@ fn fake_modules(bytes: &[u8]) -> Option<Vec<ModuleDecl>> {
         let mut decl = ModuleDecl {
             name: name.to_owned(),
             inline_ancestry: Vec::new(),
-            path_attribute: None,
-            unsupported_path_attribute: false,
+            path: RustPathAttribute::Absent,
             conditional: false,
+            test_only: false,
         };
         for option in &tokens[..tokens.len() - 2] {
             if let Some(path) = option.strip_prefix("path=") {
-                decl.path_attribute = Some(path.to_owned());
+                decl.path = RustPathAttribute::Literal(path.to_owned());
             } else if let Some(ancestry) = option.strip_prefix("in=") {
-                decl.inline_ancestry = ancestry.split("::").map(str::to_owned).collect();
+                decl.inline_ancestry = ancestry.split("::").map(|name| RustInlineModule {
+                    name: name.to_owned(), path: RustPathAttribute::Absent,
+                }).collect();
             } else if *option == "unsupported" {
-                decl.unsupported_path_attribute = true;
+                decl.path = RustPathAttribute::Unsupported;
             }
         }
         out.push(decl);
@@ -537,6 +541,7 @@ fn cargo_source_inputs_shapes() {
         ),
         ("b/Cargo.toml", "[package]\nname = \"b\"\n[package.metadata]\nci = \"nope\"\n"),
         ("c/Cargo.toml", "[package]\nname = \"c\"\n[package.metadata.ci.tests]\nsource-inputs = []\n"),
+        ("scripts/x.py", "print(1)\n"),
     ]);
     let inputs = fx.cargo.source_inputs();
     assert_eq!(inputs.len(), 1);
@@ -591,9 +596,9 @@ fn cargo_module_walk_from_target_roots() {
 
     let (common, _) = fx.context("tests/common/mod.rs");
     assert_eq!(targets(&common), vec![(TargetKind::Test, "it", Some(vec!["common"]))]);
-    assert!(common.test_context);
+    assert!(common.targets.iter().all(TargetModule::is_test));
     let (build, _) = fx.context("build.rs");
-    assert!(build.build_script && build.targets.is_empty());
+    assert!(!build.build_scripts.is_empty() && build.targets.is_empty());
 
     // `amb` has two candidate files, so a file the walk did not reach may
     // belong to the library at an unknown module path.
@@ -619,6 +624,7 @@ fn cargo_unknown_module_paths_and_unreachable_files() {
     kinds.sort();
     assert_eq!(kinds, vec![(TargetKind::Lib, None), (TargetKind::Bin, None)]);
     assert!(findings.limits.iter().any(|limit| limit.code == L::ModulePathUnknown && limit.path == Some(GitPath::from("src/lib.rs"))));
+    assert!(findings.limits.iter().any(|limit| limit.code == L::ModulePathUnknown && limit.path == Some(GitPath::from("src/main.rs"))));
 
     let fx = fixture(&[("Cargo.toml", "[package]\nname = \"p\"\n"), ("src/lib.rs", ""), ("src/dead.rs", "")]);
     let (dead, findings) = fx.context("src/dead.rs");
@@ -626,6 +632,65 @@ fn cargo_unknown_module_paths_and_unreachable_files() {
     assert!(findings.limits.iter().any(|limit| limit.code == L::TargetUnknown));
     let (outside, _) = fx.context("elsewhere.rs");
     assert_eq!(outside.package.as_deref(), Some("p"), "the deepest package still owns it");
+}
+
+#[test]
+fn cargo_circular_module_paths_cut_the_cycle_and_keep_sibling_reuse() {
+    // Direct self-cycle: `src/common.rs` aliases itself.
+    let self_cycle = fixture(&[
+        ("Cargo.toml", "[package]\nname = \"p\"\n"),
+        ("src/lib.rs", "mod common;\n"),
+        ("src/common.rs", "path=common.rs mod common;\n"),
+        ("src/orphan.rs", ""),
+    ]);
+    let (common, findings) = self_cycle.context("src/common.rs");
+    assert_eq!(targets(&common), vec![(TargetKind::Lib, "p", Some(vec!["common"]))]);
+    assert!(
+        findings
+            .limits
+            .iter()
+            .any(|limit| limit.code == L::ModulePathUnknown && limit.path == Some(GitPath::from("src/common.rs")))
+    );
+    let (orphan, findings) = self_cycle.context("src/orphan.rs");
+    assert_eq!(targets(&orphan), vec![(TargetKind::Lib, "p", None)]);
+    assert!(
+        findings
+            .limits
+            .iter()
+            .any(|limit| limit.code == L::ModulePathUnknown && limit.path == Some(GitPath::from("src/orphan.rs")))
+    );
+
+    // Multi-file cycle: `src/common.rs` <-> `src/support.rs`.
+    let mutual = fixture(&[
+        ("Cargo.toml", "[package]\nname = \"p\"\n"),
+        ("src/lib.rs", "mod common;\n"),
+        ("src/common.rs", "path=support.rs mod support;\n"),
+        ("src/support.rs", "path=common.rs mod common;\n"),
+    ]);
+    let (support, findings) = mutual.context("src/support.rs");
+    assert_eq!(targets(&support), vec![(TargetKind::Lib, "p", Some(vec!["common", "support"]))]);
+    assert!(
+        findings
+            .limits
+            .iter()
+            .any(|limit| limit.code == L::ModulePathUnknown && limit.path == Some(GitPath::from("src/support.rs")))
+    );
+
+    // Legitimate reuse: two sibling module names backed by the same file with no cycle.
+    let reuse = fixture(&[
+        ("Cargo.toml", "[package]\nname = \"p\"\n"),
+        ("src/lib.rs", "path=common.rs mod first;\npath=common.rs mod second;\n"),
+        ("src/common.rs", ""),
+    ]);
+    let (reused, findings) = reuse.context("src/common.rs");
+    assert_eq!(
+        targets(&reused),
+        vec![
+            (TargetKind::Lib, "p", Some(vec!["first"])),
+            (TargetKind::Lib, "p", Some(vec!["second"])),
+        ]
+    );
+    assert!(findings.limits.is_empty(), "sibling reuse has no limit: {:?}", findings.limits);
 }
 
 #[test]
@@ -654,21 +719,18 @@ fn cargo_explicit_targets_and_autodiscovery_flags() {
         vec![
             (TargetKind::Lib, "renamed", "src/lib.rs".to_owned()),
             (TargetKind::Bin, "auto", "src/bin/auto.rs".to_owned()),
-            (TargetKind::Bin, "both", "src/bin/both.rs".to_owned()),
-            (TargetKind::Bin, "both", "src/bin/both/main.rs".to_owned()),
             (TargetKind::Bin, "tool2", "tools/t.rs".to_owned()),
-            (TargetKind::Test, "t", "tests/t.rs".to_owned()),
-            (TargetKind::Bench, "b", "benches/b.rs".to_owned()),
         ],
-        "autoexamples off; invalid autotests keeps discovery; a nameless bench leaves the discovered one"
+        "only independently established explicit and conventional targets survive"
     );
-    assert_eq!(fx.limits(L::TargetUnknown).len(), 3, "missing test, nameless bench, invalid example");
+    assert_eq!(fx.limits(L::TargetUnknown).len(), 5, "two kind-level limits and three unresolved explicit declarations");
     assert_eq!(fx.diagnostics(D::InvalidElement).len(), 1, "required-features element");
     // `autotests` and `example`; an absent bench name is not a shape error.
     assert_eq!(fx.diagnostics(D::InvalidField).len(), 2);
 
-    let (both, _) = fx.context("src/bin/both/main.rs");
-    assert_eq!(targets(&both), vec![(TargetKind::Bin, "both", Some(vec![]))]);
+    let (both, findings) = fx.context("src/bin/both/main.rs");
+    assert!(targets(&both).is_empty());
+    assert!(findings.limits.iter().any(|limit| limit.code == L::TargetUnknown));
 }
 
 #[test]

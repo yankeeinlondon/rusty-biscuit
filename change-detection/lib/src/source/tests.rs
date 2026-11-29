@@ -4,16 +4,18 @@ use crate::report::{
     TestChangeKind, TestTarget,
     UnassignedRegion,
 };
-use crate::side::TargetModule;
+use crate::side::{BuildScriptModule, PlacementPackage, TargetModule};
 
 const PATH: &str = "src/lib.rs";
 
 fn lib_context() -> RustFileContext {
     RustFileContext {
         package: Some("demo".into()),
-        targets: vec![TargetModule { kind: TargetKind::Lib, name: "demo".into(), module_path: Some(vec![]) }],
-        test_context: false,
-        build_script: false,
+        targets: vec![TargetModule {
+            package: PlacementPackage { name: Some("demo".into()), ..PlacementPackage::default() },
+            kind: TargetKind::Lib, name: "demo".into(), module_path: Some(vec![]), conditional: false, test_only: false,
+        }],
+        ..RustFileContext::default()
     }
 }
 
@@ -45,7 +47,7 @@ fn compare_with(old: Option<&[u8]>, new: Option<&[u8]>, context: &RustFileContex
 }
 
 fn compare(old: &str, new: &str) -> Run {
-    compare_with(Some(old.as_bytes()), Some(new.as_bytes()), &lib_context(), &RustCache::new())
+    compare_with(Some(old.as_bytes()), Some(new.as_bytes()), &lib_context(), &RustCache::default())
 }
 
 fn flags(body: Option<bool>, signature: bool, visibility: bool, attributes: bool, documentation: bool) -> FacetFlags {
@@ -155,7 +157,7 @@ fn source_added_and_removed_declarations() {
 
 #[test]
 fn source_added_file_lists_every_declaration_as_added() {
-    let run = compare_with(None, Some(b"use std::fmt;\nfn a() {}\n"), &lib_context(), &RustCache::new());
+    let run = compare_with(None, Some(b"use std::fmt;\nfn a() {}\n"), &lib_context(), &RustCache::default());
     assert_eq!(run.decl("a").change, DeclarationChangeKind::Added);
     assert_eq!(
         run.comparison.unassigned_ranges,
@@ -269,13 +271,19 @@ fn source_test_identities_with_unknown_module_path_or_target() {
     let mut context = RustFileContext {
         package: Some("demo".into()),
         targets: vec![
-            TargetModule { kind: TargetKind::Test, name: "it".into(), module_path: None },
-            TargetModule { kind: TargetKind::Lib, name: "demo".into(), module_path: Some(vec!["shared".into()]) },
+            TargetModule {
+                package: PlacementPackage { name: Some("demo".into()), ..PlacementPackage::default() },
+                kind: TargetKind::Test, name: "it".into(), module_path: None, conditional: false, test_only: false,
+            },
+            TargetModule {
+                package: PlacementPackage { name: Some("demo".into()), ..PlacementPackage::default() },
+                kind: TargetKind::Lib, name: "demo".into(), module_path: Some(vec!["shared".into()]),
+                conditional: false, test_only: false,
+            },
         ],
-        test_context: false,
-        build_script: false,
+        ..RustFileContext::default()
     };
-    let run = compare_with(Some(old.as_bytes()), Some(new.as_bytes()), &context, &RustCache::new());
+    let run = compare_with(Some(old.as_bytes()), Some(new.as_bytes()), &context, &RustCache::default());
     let records: Vec<_> =
         run.comparison.test_changes.iter().map(|test| (test.module_path.clone(), test.targets.len())).collect();
     assert_eq!(records.len(), 2, "one record per module path");
@@ -285,7 +293,7 @@ fn source_test_identities_with_unknown_module_path_or_target() {
 
     context.targets.clear();
     context.package = None;
-    let run = compare_with(Some(old.as_bytes()), Some(new.as_bytes()), &context, &RustCache::new());
+    let run = compare_with(Some(old.as_bytes()), Some(new.as_bytes()), &context, &RustCache::default());
     let test = &run.comparison.test_changes[0];
     assert!(test.targets.is_empty() && test.module_path.is_none() && test.package.is_none());
     assert!(run.has_limit(LimitCode::TargetUnknown) && run.has_limit(LimitCode::ModulePathUnknown));
@@ -293,8 +301,9 @@ fn source_test_identities_with_unknown_module_path_or_target() {
 
 #[test]
 fn source_test_context_marks_every_declaration_test() {
-    let context = RustFileContext { test_context: true, ..lib_context() };
-    let run = compare_with(Some(b"fn helper() {}\n"), Some(b"fn helper() { 1; }\n"), &context, &RustCache::new());
+    let mut context = lib_context();
+    context.targets[0].test_only = true;
+    let run = compare_with(Some(b"fn helper() {}\n"), Some(b"fn helper() { 1; }\n"), &context, &RustCache::default());
     assert_eq!(run.decl("helper").roles, vec![Role::Test]);
     assert!(run.comparison.test_changes.is_empty(), "a helper is not a test");
 }
@@ -351,8 +360,11 @@ fn source_macro_trait_cfg_generated_and_runtime_limits() {
 
 #[test]
 fn source_build_script_and_cross_file_limits() {
-    let context = RustFileContext { build_script: true, ..lib_context() };
-    let run = compare_with(Some(b"pub fn a() {}\n"), Some(b"pub fn a() { 1; }\n"), &context, &RustCache::new());
+    let context = RustFileContext {
+        build_scripts: [BuildScriptModule { root: true, conditional: false, test_only: false }].into(),
+        ..lib_context()
+    };
+    let run = compare_with(Some(b"pub fn a() {}\n"), Some(b"pub fn a() { 1; }\n"), &context, &RustCache::default());
     let codes: Vec<_> = run.limits.iter().map(|limit| (limit.code, limit.side)).collect();
     assert!(codes.contains(&(LimitCode::BuildScript, Some(SideOrBoth::Both))));
     assert!(codes.contains(&(LimitCode::CrossFileReference, Some(SideOrBoth::Both))));
@@ -360,7 +372,7 @@ fn source_build_script_and_cross_file_limits() {
 
 #[test]
 fn source_invalid_utf8_side_is_file_level_only() {
-    let run = compare_with(Some(b"fn a() {}\n"), Some(b"fn a() { \xff }\n"), &lib_context(), &RustCache::new());
+    let run = compare_with(Some(b"fn a() {}\n"), Some(b"fn a() { \xff }\n"), &lib_context(), &RustCache::default());
     assert!(!run.comparison.analyzed);
     assert!(run.comparison.declarations.is_empty());
     assert_eq!(run.limits.len(), 1);
@@ -389,24 +401,27 @@ mod relocated {
 }
 mod inline_body {}
 "#;
-    let cache = RustCache::new();
+    let cache = RustCache::default();
     let modules = cache.module_declarations(source.as_bytes()).expect("parsed");
-    let decl = |name: &str, ancestry: &[&str], path: Option<&str>, unsupported: bool, conditional: bool| ModuleDecl {
+    use tree_hugger::{RustInlineModule, RustPathAttribute};
+    let decl = |name: &str, ancestry: &[(&str, RustPathAttribute)], path: RustPathAttribute, conditional: bool| ModuleDecl {
         name: name.into(),
-        inline_ancestry: ancestry.iter().map(|a| a.to_string()).collect(),
-        path_attribute: path.map(String::from),
-        unsupported_path_attribute: unsupported,
+        inline_ancestry: ancestry.iter().map(|(name, path)| RustInlineModule {
+            name: (*name).to_owned(), path: path.clone(),
+        }).collect(),
+        path,
         conditional,
+        test_only: false,
     };
     assert_eq!(
         modules,
         vec![
-            decl("plain", &[], None, false, false),
-            decl("moved", &[], Some("other.rs"), false, false),
-            decl("gated", &[], None, false, true),
-            decl("conditional_path", &[], None, true, true),
-            decl("leaf", &["outer", "inner"], None, false, false),
-            decl("child", &["relocated"], None, true, false),
+            decl("plain", &[], RustPathAttribute::Absent, false),
+            decl("moved", &[], RustPathAttribute::Literal("other.rs".into()), false),
+            decl("gated", &[], RustPathAttribute::Absent, true),
+            decl("conditional_path", &[], RustPathAttribute::Unsupported, true),
+            decl("leaf", &[("outer", RustPathAttribute::Absent), ("inner", RustPathAttribute::Absent)], RustPathAttribute::Absent, false),
+            decl("child", &[("relocated", RustPathAttribute::Literal("dir".into()))], RustPathAttribute::Absent, false),
         ]
     );
     assert_eq!(cache.module_declarations(b"mod a;\xff"), None);
@@ -429,5 +444,5 @@ fn source_report_records_never_carry_source_text() {
     ))
     .expect("serialize");
     assert!(!json.contains(sentinel), "{json}");
-    assert!(!json.contains(facts::NEUTRAL_IDENTITY), "the neutral identity never reaches the report");
+    assert!(!json.contains(NEUTRAL_IDENTITY), "the neutral identity never reaches the report");
 }

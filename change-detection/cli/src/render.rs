@@ -256,13 +256,21 @@ fn limit_item(limit: &Limit) -> String {
 }
 
 fn effect_item(relationship: &Relationship) -> String {
+    let reexport = relationship.evidence.as_ref().filter(|evidence| evidence.reexport == Some(true));
+    let to = match reexport.and(relationship.to.kind.as_deref()) {
+        Some(kind) => endpoint_with_kind(&relationship.to, &text_value(kind)),
+        None => endpoint(&relationship.to),
+    };
     let mut item = format!(
         "{} -> {} ({}, {})",
         endpoint(&relationship.from),
-        endpoint(&relationship.to),
+        to,
         wire(&relationship.origin),
         side(relationship.side),
     );
+    if let Some(confidence) = reexport.and_then(|evidence| evidence.confidence) {
+        item.push_str(&format!(" [re-export, {}]", wire(&confidence)));
+    }
     if !relationship.via.is_empty() {
         let via: Vec<String> = relationship.via.iter().map(endpoint).collect();
         item.push_str(&format!(" via {}", via.join(", ")));
@@ -271,7 +279,10 @@ fn effect_item(relationship: &Relationship) -> String {
 }
 
 fn endpoint(endpoint: &Endpoint) -> String {
-    let kind = wire(&endpoint.kind_of);
+    endpoint_with_kind(endpoint, &wire(&endpoint.kind_of))
+}
+
+fn endpoint_with_kind(endpoint: &Endpoint, kind: &str) -> String {
     let name = endpoint
         .package
         .as_deref()
@@ -286,7 +297,7 @@ fn endpoint(endpoint: &Endpoint) -> String {
         (Some(name), Some(path)) => format!("{kind} {name} ({path})"),
         (Some(name), None) => format!("{kind} {name}"),
         (None, Some(path)) => format!("{kind} {path}"),
-        (None, None) => kind,
+        (None, None) => kind.to_owned(),
     }
 }
 

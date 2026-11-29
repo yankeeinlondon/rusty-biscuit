@@ -12,7 +12,7 @@ use change_detection::report::{
     Analysis, ChangedField, ConfigChangeKind, DependencyChange, Diagnostic, DiagnosticCode, FeatureSelection, FileAnalysis, GitPath, LimitCode, LockChangeKind,
     ManifestChangeKind, ManifestDependencyChange, Membership, Origin, Report, Side, SideOrBoth, TargetKind, Tristate, ValueType,
 };
-use change_detection::Comparison;
+use change_detection::{AnalysisRequest, Comparison, SideTestInputFacts, TestInputFacts, TestInputReference, TestReader};
 
 use crate::common::{Repo, assert_schema_valid};
 
@@ -695,11 +695,11 @@ fn diags_of(report: &Report, code: DiagnosticCode) -> Vec<DiagTuple> {
         .collect()
 }
 
-/// Inherited source conflicts, locator omissions, and workspace-definition
-/// diagnostics use the workspace manifest's actual field path and span.
+/// Source conflict reached through inheritance reports the workspace
+/// definition's actual field and span on the appropriate side in both
+/// directions (R4-F3.1).
 #[test]
-fn cargo_inherited_source_conflicts_and_omissions_use_workspace_field_and_span() {
-    // R4-F3.1: Source conflict reached through inheritance (both directions).
+fn cargo_inherited_source_conflict_uses_workspace_field_and_span_both_sides() {
     let conflict_root = INHERIT_BASE_ROOT.replace(
         "pkg = { git = \"https://example.com/repo.git\" }",
         "pkg = { path = \"member\", git = \"https://example.com/repo.git\" }",
@@ -724,9 +724,12 @@ fn cargo_inherited_source_conflicts_and_omissions_use_workspace_field_and_span()
             Some((5, 16)),
         )]
     );
+}
 
-    // R4-F3.2: Source omission for inherited Git dependency collapses to one
-    // diagnostic on the workspace definition's actual field and value span.
+/// Source omission for an inherited Git dependency collapses to one diagnostic
+/// on the workspace definition's actual field and value span (R4-F3.2).
+#[test]
+fn cargo_inherited_git_locator_omission_uses_workspace_field_and_span() {
     let bad_git_root = INHERIT_BASE_ROOT.replace(
         "git = \"https://example.com/repo.git\"",
         "git = \"invalid-locator\"",
@@ -746,9 +749,12 @@ fn cargo_inherited_source_conflicts_and_omissions_use_workspace_field_and_span()
             assert_eq!(m.new.as_ref().and_then(|f| f.locator.as_deref()), None);
         }
     }
+}
 
-    // R4-F3.3: Source omission for inherited registry-index collapses to one
-    // diagnostic on the workspace definition's actual field and value span.
+/// Source omission for an inherited registry-index collapses to one diagnostic
+/// on the workspace definition's actual field and value span (R4-F3.3).
+#[test]
+fn cargo_inherited_registry_index_locator_omission_uses_workspace_field_and_span() {
     let bad_index_root = INHERIT_BASE_ROOT.replace(
         "git = \"https://example.com/repo.git\"",
         "version = \"1\", registry-index = \"invalid-locator\"",
@@ -763,9 +769,12 @@ fn cargo_inherited_source_conflicts_and_omissions_use_workspace_field_and_span()
             Some((5, 41)),
         )]
     );
+}
 
-    // R4-F3.4: Workspace definition forbidden `optional = true` emits separate
-    // `["workspace", "dependencies", ...]` segments.
+/// Workspace definition forbidden `optional = true` emits separate
+/// `["workspace", "dependencies", ...]` segments (R4-F3.4).
+#[test]
+fn cargo_workspace_definition_forbidden_optional_uses_separate_segments() {
     let optional_root = INHERIT_BASE_ROOT.replace(
         "git = \"https://example.com/repo.git\"",
         "git = \"https://example.com/repo.git\", optional = true",
@@ -777,7 +786,7 @@ fn cargo_inherited_source_conflicts_and_omissions_use_workspace_field_and_span()
             Some(SideOrBoth::New),
             Some("Cargo.toml".to_owned()),
             Some(vec!["workspace".into(), "dependencies".into(), "pkg".into(), "optional".into()]),
-            Some((5, 1)),
+            Some((5, 58)),
         )]
     );
 }
@@ -790,12 +799,17 @@ fn cargo_direct_dependency_tables_use_declaring_manifest_and_actual_locator_key(
         "{INHERIT_PADDED_MEMBER}\
          bad_git = {{ git = \"invalid-locator\" }}\n\
          bad_idx = {{ version = \"1\", registry-index = \"invalid-locator\" }}\n\
+         n = {{ path = \".\", git = \"https://example.com/r.git\" }}\n\
          [dev-dependencies]\n\
          d = {{ path = \".\", git = \"https://example.com/r.git\" }}\n\
          [build-dependencies]\n\
          b = {{ path = \".\", git = \"https://example.com/r.git\" }}\n\
          [target.'cfg(unix)'.dependencies]\n\
-         t = {{ path = \".\", git = \"https://example.com/r.git\" }}\n"
+         t = {{ path = \".\", git = \"https://example.com/r.git\" }}\n\
+         [target.'cfg(unix)'.dev-dependencies]\n\
+         td = {{ path = \".\", git = \"https://example.com/r.git\" }}\n\
+         [target.'cfg(unix)'.build-dependencies]\n\
+         tb = {{ path = \".\", git = \"https://example.com/r.git\" }}\n"
     );
     let direct_report = analyze_workspace_pair(INHERIT_BASE_ROOT, INHERIT_BASE_ROOT, INHERIT_PADDED_MEMBER, &direct_member);
     assert_eq!(
@@ -821,30 +835,47 @@ fn cargo_direct_dependency_tables_use_declaring_manifest_and_actual_locator_key(
             (
                 Some(SideOrBoth::New),
                 Some("member/Cargo.toml".to_owned()),
+                Some(vec!["dependencies".into(), "n".into(), "path".into()]),
+                Some((19, 14)),
+            ),
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
                 Some(vec!["dev-dependencies".into(), "d".into(), "path".into()]),
-                Some((20, 14)),
+                Some((21, 14)),
             ),
             (
                 Some(SideOrBoth::New),
                 Some("member/Cargo.toml".to_owned()),
                 Some(vec!["build-dependencies".into(), "b".into(), "path".into()]),
-                Some((22, 14)),
+                Some((23, 14)),
             ),
             (
                 Some(SideOrBoth::New),
                 Some("member/Cargo.toml".to_owned()),
                 Some(vec!["target".into(), "cfg(unix)".into(), "dependencies".into(), "t".into(), "path".into()]),
-                Some((24, 14)),
+                Some((25, 14)),
+            ),
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
+                Some(vec!["target".into(), "cfg(unix)".into(), "dev-dependencies".into(), "td".into(), "path".into()]),
+                Some((27, 15)),
+            ),
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
+                Some(vec!["target".into(), "cfg(unix)".into(), "build-dependencies".into(), "tb".into(), "path".into()]),
+                Some((29, 15)),
             ),
         ]
     );
 }
 
-/// Shape controls (`git = 123`, `git = ""`, absent definition, valid Git
-/// control), inherited path limits, and rejected member overrides keep their
-/// attribution to the manifest that produced them.
+/// Shape validation controls (`git = 123`, `git = ""`) keep the workspace
+/// definition's field and span (R4-F3.6).
 #[test]
-fn cargo_inherited_controls_limits_and_member_overrides_keep_their_attribution() {
+fn cargo_inherited_shape_controls_keep_workspace_field_and_span() {
     let bad_type_root = INHERIT_BASE_ROOT.replace("git = \"https://example.com/repo.git\"", "git = 123");
     let bad_type = analyze_workspace_pair(INHERIT_BASE_ROOT, &bad_type_root, INHERIT_PADDED_MEMBER, INHERIT_PADDED_MEMBER);
     assert_eq!(
@@ -867,6 +898,12 @@ fn cargo_inherited_controls_limits_and_member_overrides_keep_their_attribution()
             Some((5, 15)),
         )]
     );
+}
+
+/// Valid Git inheritance control and absent workspace definition keep their
+/// attribution (R4-F3.6).
+#[test]
+fn cargo_inherited_valid_and_missing_definition_controls_keep_attribution() {
     let valid_member = format!("{INHERIT_PADDED_MEMBER}# valid control edit\n");
     let valid_control = analyze_workspace_pair(INHERIT_BASE_ROOT, INHERIT_BASE_ROOT, INHERIT_PADDED_MEMBER, &valid_member);
     assert!(valid_control.diagnostics.is_empty(), "{:#?}", valid_control.diagnostics);
@@ -882,7 +919,12 @@ fn cargo_inherited_controls_limits_and_member_overrides_keep_their_attribution()
         "{:#?}",
         missing_def.limits
     );
+}
 
+/// Inherited external and unresolved path limits keep the proper root and
+/// member declaration spans (R4-F3.7).
+#[test]
+fn cargo_inherited_path_limits_keep_root_and_member_spans() {
     let external_root = INHERIT_BASE_ROOT.replace("git = \"https://example.com/repo.git\"", "path = \"../outside\"");
     let external = analyze_workspace_pair(INHERIT_BASE_ROOT, &external_root, INHERIT_PADDED_MEMBER, INHERIT_PADDED_MEMBER);
     let ext_locs: Vec<_> = external
@@ -893,6 +935,21 @@ fn cargo_inherited_controls_limits_and_member_overrides_keep_their_attribution()
         .collect();
     assert_eq!(ext_locs, vec![(Some("Cargo.toml"), Some(5)), (Some("member/Cargo.toml"), Some(16))]);
 
+    let unresolved_root = INHERIT_BASE_ROOT.replace("git = \"https://example.com/repo.git\"", "path = \"no_such_member\"");
+    let unresolved = analyze_workspace_pair(INHERIT_BASE_ROOT, &unresolved_root, INHERIT_PADDED_MEMBER, INHERIT_PADDED_MEMBER);
+    let unresolved_locs: Vec<_> = unresolved
+        .limits
+        .iter()
+        .filter(|l| l.code == LimitCode::UnresolvedPathDependency)
+        .map(|l| (l.path.as_ref().and_then(GitPath::as_utf8), l.location.map(|s| s.start.line)))
+        .collect();
+    assert_eq!(unresolved_locs, vec![(Some("Cargo.toml"), Some(5)), (Some("member/Cargo.toml"), Some(16))]);
+}
+
+/// Rejected member override beside `workspace = true` points to the member
+/// declaration (R4-F3.7).
+#[test]
+fn cargo_inherited_member_override_keeps_member_attribution() {
     let override_member = INHERIT_PADDED_MEMBER.replace(
         "pkg = { workspace = true }",
         "pkg = { workspace = true, version = \"1\" }",
@@ -904,7 +961,450 @@ fn cargo_inherited_controls_limits_and_member_overrides_keep_their_attribution()
             Some(SideOrBoth::New),
             Some("member/Cargo.toml".to_owned()),
             Some(vec!["dependencies".into(), "pkg".into(), "version".into()]),
-            Some((16, 1)),
+            Some((16, 37)),
+        )]
+    );
+}
+
+/// Multiline edition-2024 `default_features` / `default-features` semantic
+/// diagnostics emit the authored key spelling and the value's span on both
+/// sides, across direct, inherited, and target-conditioned tables (R5-F4.1–.3).
+#[test]
+fn cargo_multiline_inherited_default_features_uses_authored_key_and_value_span() {
+    let base_member = "\
+[package]
+name = \"member\"
+version = \"0.1.0\"
+edition = \"2024\"
+[dependencies.pkg]
+workspace = true
+";
+    let bad_member = format!("{base_member}default_features = false\n");
+    let forward = analyze_workspace_pair(INHERIT_BASE_ROOT, INHERIT_BASE_ROOT, base_member, &bad_member);
+    assert_eq!(
+        diags_of(&forward, DiagnosticCode::InvalidField),
+        vec![(
+            Some(SideOrBoth::New),
+            Some("member/Cargo.toml".to_owned()),
+            Some(vec!["dependencies".into(), "pkg".into(), "default_features".into()]),
+            Some((7, 20)),
+        )]
+    );
+    let reversed = analyze_workspace_pair(INHERIT_BASE_ROOT, INHERIT_BASE_ROOT, &bad_member, base_member);
+    assert_eq!(
+        diags_of(&reversed, DiagnosticCode::InvalidField),
+        vec![(
+            Some(SideOrBoth::Old),
+            Some("member/Cargo.toml".to_owned()),
+            Some(vec!["dependencies".into(), "pkg".into(), "default_features".into()]),
+            Some((7, 20)),
+        )]
+    );
+
+    // Target-conditioned inherited `default_features = false`, direct
+    // `default_features = false`, inherited `default-features = false`, both
+    // spellings together, and wrong-type `"false"`.
+    let combined_member = "\
+[package]
+name = \"member\"
+version = \"0.1.0\"
+edition = \"2024\"
+[target.'cfg(unix)'.dependencies.pkg]
+workspace = true
+default_features = false
+[dependencies.direct]
+version = \"1\"
+default_features = false
+[dependencies.hyphen]
+workspace = true
+default-features = false
+[dependencies.both]
+workspace = true
+default-features = false
+default_features = false
+[dependencies.wrong]
+workspace = true
+default_features = \"false\"
+";
+    let root_with_defs = "\
+[workspace]
+members = [\"member\"]
+[workspace.dependencies]
+pkg = { git = \"https://example.com/repo.git\" }
+hyphen = { git = \"https://example.com/repo.git\" }
+both = { git = \"https://example.com/repo.git\" }
+wrong = { git = \"https://example.com/repo.git\" }
+";
+    let report = analyze_workspace_pair(root_with_defs, root_with_defs, base_member, combined_member);
+    assert_eq!(
+        diags_of(&report, DiagnosticCode::InvalidField),
+        vec![
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
+                Some(vec!["target".into(), "cfg(unix)".into(), "dependencies".into(), "pkg".into(), "default_features".into()]),
+                Some((7, 20)),
+            ),
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
+                Some(vec!["dependencies".into(), "direct".into(), "default_features".into()]),
+                Some((10, 20)),
+            ),
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
+                Some(vec!["dependencies".into(), "hyphen".into(), "default-features".into()]),
+                Some((13, 20)),
+            ),
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
+                Some(vec!["dependencies".into(), "both".into(), "default-features".into()]),
+                Some((16, 20)),
+            ),
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
+                Some(vec!["dependencies".into(), "wrong".into(), "default_features".into()]),
+                Some((20, 20)),
+            ),
+        ]
+    );
+    assert_eq!(
+        diags_of(&report, DiagnosticCode::DuplicateKey),
+        vec![(
+            Some(SideOrBoth::New),
+            Some("member/Cargo.toml".to_owned()),
+            Some(vec!["dependencies".into(), "both".into(), "default_features".into()]),
+            Some((17, 20)),
+        )]
+    );
+
+    // Edition-2021 control: `default_features = false` produces no error.
+    let e2021_base = base_member.replace("2024", "2021");
+    let e2021_member = bad_member.replace("2024", "2021");
+    let e2021 = analyze_workspace_pair(INHERIT_BASE_ROOT, INHERIT_BASE_ROOT, &e2021_base, &e2021_member);
+    assert!(e2021.diagnostics.is_empty(), "{:#?}", e2021.diagnostics);
+}
+
+const DEFAULT_FEATURES_WORKSPACE: &str = "[workspace]\nmembers = [\"member\"]\n\n";
+const DEFAULT_FEATURES_DEFINITION: &str = "[workspace.dependencies.pkg]\nversion = \"1\"\n";
+const DEFAULT_FEATURES_PACKAGE: &str = "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n";
+const DEFAULT_FEATURES_MEMBER: &str = "[dependencies.pkg]\nworkspace = true\n";
+
+fn default_feature_changes(report: &Report) -> Vec<(&str, &str, Option<Tristate>, Option<Tristate>)> {
+    report.dependency_changes.iter().map(|change| {
+        let DependencyChange::Manifest(change) = change else { panic!("expected a manifest dependency") };
+        (
+            change.new_manifest.as_ref().or(change.old_manifest.as_ref())
+                .and_then(GitPath::as_utf8).expect("fixture manifest"),
+            change.alias.as_str(),
+            change.old.as_ref().map(|facts| facts.default_features),
+            change.new.as_ref().map(|facts| facts.default_features),
+        )
+    }).collect()
+}
+
+fn member_default_diagnostic(side: SideOrBoth) -> DiagTuple {
+    (
+        Some(side),
+        Some("member/Cargo.toml".into()),
+        Some(key(&["dependencies", "pkg", "default_features"])),
+        Some((8, 20)),
+    )
+}
+
+fn definition_default_diagnostic(side: SideOrBoth, spelling: &str, line: u32) -> DiagTuple {
+    (
+        Some(side),
+        Some("Cargo.toml".into()),
+        Some(key(&["workspace", "dependencies", "pkg", spelling])),
+        Some((line, 20)),
+    )
+}
+
+#[test]
+fn cargo_multiline_member_legacy_default_features_keeps_value_location_for_each_definition_shape() {
+    let definition = format!("{DEFAULT_FEATURES_WORKSPACE}{DEFAULT_FEATURES_DEFINITION}");
+    let malformed = format!("{definition}default-features = 1\n");
+    let member = format!("{DEFAULT_FEATURES_PACKAGE}{DEFAULT_FEATURES_MEMBER}default_features = true\n");
+    for (root, supply, malformed) in [
+        (definition.as_str(), true, false),
+        (DEFAULT_FEATURES_WORKSPACE, false, false),
+        (malformed.as_str(), true, true),
+    ] {
+        let report = analyze_workspace_pair(root, root, DEFAULT_FEATURES_PACKAGE, &member);
+        let mut expected = Vec::new();
+        if malformed {
+            expected.push(definition_default_diagnostic(SideOrBoth::Old, "default-features", 6));
+            expected.push(definition_default_diagnostic(SideOrBoth::New, "default-features", 6));
+        }
+        expected.push(member_default_diagnostic(SideOrBoth::New));
+        assert_eq!(diags_of(&report, DiagnosticCode::InvalidField), expected);
+        assert_eq!(
+            default_feature_changes(&report),
+            [("member/Cargo.toml", "pkg", None, Some(Tristate::Unestablished))]
+        );
+        assert_eq!(report.limits.iter().any(|limit| {
+            limit.code == LimitCode::UnresolvedInheritance
+                && limit.side == Some(SideOrBoth::New)
+                && limit.path.as_ref().and_then(GitPath::as_utf8) == Some("member/Cargo.toml")
+        }), !supply);
+    }
+}
+
+#[test]
+fn cargo_multiline_member_legacy_default_features_keeps_diagnostic_beside_rejected_selectors() {
+    let root = format!("{DEFAULT_FEATURES_WORKSPACE}{DEFAULT_FEATURES_DEFINITION}");
+    for (selector, inheritance_unknown) in [("false", false), ("123", true)] {
+        let member = format!("{DEFAULT_FEATURES_PACKAGE}[dependencies.pkg]\nworkspace = {selector}\ndefault_features = true\n");
+        let report = analyze_workspace_pair(&root, &root, DEFAULT_FEATURES_PACKAGE, &member);
+        assert_eq!(
+            diags_of(&report, DiagnosticCode::InvalidField),
+            [
+                (
+                    Some(SideOrBoth::New),
+                    Some("member/Cargo.toml".into()),
+                    Some(key(&["dependencies", "pkg", "workspace"])),
+                    Some((7, 13)),
+                ),
+                member_default_diagnostic(SideOrBoth::New),
+            ]
+        );
+        assert_eq!(
+            default_feature_changes(&report),
+            [("member/Cargo.toml", "pkg", None, Some(Tristate::Unestablished))]
+        );
+        assert_eq!(
+            report.limits.iter().any(|limit| limit.code == LimitCode::UnresolvedInheritance),
+            inheritance_unknown
+        );
+    }
+}
+
+#[test]
+fn cargo_multiline_workspace_legacy_default_features_uses_consumer_edition_and_declaring_span() {
+    let canonical = format!("{DEFAULT_FEATURES_WORKSPACE}{DEFAULT_FEATURES_DEFINITION}default-features = false\n");
+    let legacy = canonical.replace("default-features", "default_features");
+    let member = format!("{DEFAULT_FEATURES_PACKAGE}{DEFAULT_FEATURES_MEMBER}default-features = true\n");
+    for (old, new, side, before, after) in [
+        (&canonical, &legacy, SideOrBoth::New, Tristate::True, Tristate::Unestablished),
+        (&legacy, &canonical, SideOrBoth::Old, Tristate::Unestablished, Tristate::True),
+    ] {
+        let report = analyze_workspace_pair(old, new, &member, &member);
+        assert_eq!(
+            diags_of(&report, DiagnosticCode::InvalidField),
+            [definition_default_diagnostic(side, "default_features", 6)]
+        );
+        assert_eq!(default_feature_changes(&report), [("member/Cargo.toml", "pkg", Some(before), Some(after))]);
+    }
+}
+
+#[test]
+fn cargo_multiline_workspace_legacy_default_features_does_not_use_root_package_edition() {
+    let root_package = "[package]\nname = \"root\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n";
+    let definition = format!("{root_package}{DEFAULT_FEATURES_WORKSPACE}{DEFAULT_FEATURES_DEFINITION}");
+    let canonical = format!("{definition}default-features = true\n");
+    let legacy = format!("{definition}default_features = false\n");
+    let member = format!("{DEFAULT_FEATURES_PACKAGE}{DEFAULT_FEATURES_MEMBER}").replace("2024", "2021");
+    let root_change = ("Cargo.toml", "pkg", Some(Tristate::True), Some(Tristate::False));
+    let inherited_change = ("member/Cargo.toml", "pkg", Some(Tristate::True), Some(Tristate::False));
+    let inherited = analyze_workspace_pair(&canonical, &legacy, &member, &member);
+    assert!(inherited.diagnostics.is_empty(), "{:#?}", inherited.diagnostics);
+    assert_eq!(default_feature_changes(&inherited), [root_change, inherited_change]);
+    let unused = analyze_workspace_pair(&canonical, &legacy, DEFAULT_FEATURES_PACKAGE, DEFAULT_FEATURES_PACKAGE);
+    assert!(unused.diagnostics.is_empty(), "{:#?}", unused.diagnostics);
+    assert_eq!(default_feature_changes(&unused), [root_change]);
+}
+
+#[test]
+fn cargo_multiline_legacy_default_features_is_unestablished_in_an_unrecognized_edition() {
+    let root = format!(
+        "{DEFAULT_FEATURES_WORKSPACE}{DEFAULT_FEATURES_DEFINITION}default_features = false\n\
+        [workspace.dependencies.member_only]\nversion = \"1\"\n"
+    );
+    let older = format!(
+        "{DEFAULT_FEATURES_PACKAGE}{DEFAULT_FEATURES_MEMBER}\
+        [dependencies.direct]\nversion = \"1\"\ndefault_features = false\n\
+        [dependencies.member_only]\nworkspace = true\ndefault_features = true\n"
+    ).replace("2024", "2021");
+    let wrong_type = (
+        Some(SideOrBoth::New),
+        Some("member/Cargo.toml".into()),
+        Some(key(&["package", "edition"])),
+        Some((4, 11)),
+    );
+    for (edition, expected) in [("\"2099\"", vec![]), ("2099", vec![wrong_type])] {
+        let unknown = older.replace("\"2021\"", edition);
+        let report = analyze_workspace_pair(&root, &root, &older, &unknown);
+        assert_eq!(diags_of(&report, DiagnosticCode::InvalidField), expected);
+        assert_eq!(default_feature_changes(&report), [
+            ("member/Cargo.toml", "direct", Some(Tristate::False), Some(Tristate::Unestablished)),
+            ("member/Cargo.toml", "member_only", Some(Tristate::True), Some(Tristate::Unestablished)),
+            ("member/Cargo.toml", "pkg", Some(Tristate::False), Some(Tristate::Unestablished)),
+        ]);
+    }
+}
+
+#[test]
+fn cargo_multiline_workspace_legacy_default_features_keeps_value_diagnostic_beside_rejected_definition_selector() {
+    let definition = format!("{DEFAULT_FEATURES_WORKSPACE}{DEFAULT_FEATURES_DEFINITION}");
+    let old = format!("{definition}default-features = false\n");
+    let new = format!("{definition}workspace = 123\ndefault_features = false\n");
+    let member = format!("{DEFAULT_FEATURES_PACKAGE}{DEFAULT_FEATURES_MEMBER}");
+    let report = analyze_workspace_pair(&old, &new, &member, &member);
+    assert_eq!(
+        diags_of(&report, DiagnosticCode::InvalidField),
+        [
+            (
+                Some(SideOrBoth::New),
+                Some("Cargo.toml".into()),
+                Some(key(&["workspace", "dependencies", "pkg", "workspace"])),
+                Some((6, 13)),
+            ),
+            definition_default_diagnostic(SideOrBoth::New, "default_features", 7),
+        ]
+    );
+    assert_eq!(default_feature_changes(&report), [
+        ("Cargo.toml", "pkg", Some(Tristate::False), Some(Tristate::Unestablished)),
+        ("member/Cargo.toml", "pkg", Some(Tristate::False), Some(Tristate::Unestablished)),
+    ]);
+    assert!(report.limits.iter().any(|limit| {
+        limit.code == LimitCode::UnresolvedInheritance
+            && limit.side == Some(SideOrBoth::New)
+            && limit.path.as_ref().and_then(GitPath::as_utf8) == Some("member/Cargo.toml")
+    }));
+}
+
+/// Expanded multiline semantic dependency checks (`version` override beside
+/// `workspace = true`, direct `workspace = false`, and workspace definition
+/// `optional = true`) locate each named value's span (R5-F4.4).
+#[test]
+fn cargo_multiline_semantic_dependency_fields_use_value_spans() {
+    let base_root = "\
+[workspace]
+members = [\"member\"]
+[workspace.dependencies.pkg]
+git = \"https://example.com/repo.git\"
+";
+    let bad_root = format!("{base_root}optional = true\n");
+    let base_member = "\
+[package]
+name = \"member\"
+version = \"0.1.0\"
+edition = \"2024\"
+[dependencies.pkg]
+workspace = true
+";
+    let bad_member = "\
+[package]
+name = \"member\"
+version = \"0.1.0\"
+edition = \"2024\"
+[dependencies.pkg]
+workspace = true
+version = \"1\"
+[dependencies.direct]
+path = \".\"
+workspace = false
+";
+    let report = analyze_workspace_pair(base_root, &bad_root, base_member, bad_member);
+    assert_eq!(
+        diags_of(&report, DiagnosticCode::InvalidField),
+        vec![
+            (
+                Some(SideOrBoth::New),
+                Some("Cargo.toml".to_owned()),
+                Some(vec!["workspace".into(), "dependencies".into(), "pkg".into(), "optional".into()]),
+                Some((5, 12)),
+            ),
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
+                Some(vec!["dependencies".into(), "pkg".into(), "version".into()]),
+                Some((7, 11)),
+            ),
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
+                Some(vec!["dependencies".into(), "direct".into(), "workspace".into()]),
+                Some((10, 13)),
+            ),
+        ]
+    );
+}
+
+/// Edition-2024 legacy underscore dependency tables emit one diagnostic per
+/// table at the table header, while child source conflicts and locator
+/// omissions keep their own field and value spans (R5-F4.5, R5-F4.6).
+#[test]
+fn cargo_edition_2024_legacy_dependency_table_diagnoses_table_once() {
+    let base_member = "\
+[package]
+name = \"member\"
+version = \"0.1.0\"
+edition = \"2024\"
+";
+    let legacy_member = "\
+[package]
+name = \"member\"
+version = \"0.1.0\"
+edition = \"2024\"
+[dev_dependencies]
+a = \"1\"
+b = \"2\"
+[build_dependencies]
+bad = { version = \"1\", registry-index = \"invalid\" }
+[target.'cfg(unix)'.dev_dependencies]
+c = { path = \".\", git = \"https://example.com/r.git\" }
+[target.'cfg(unix)'.build_dependencies]
+d = \"1\"
+e = \"2\"
+";
+    let report = analyze_workspace_pair(INHERIT_BASE_ROOT, INHERIT_BASE_ROOT, base_member, legacy_member);
+    assert_eq!(
+        diags_of(&report, DiagnosticCode::InvalidField),
+        vec![
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
+                Some(vec!["dev_dependencies".into()]),
+                Some((5, 2)),
+            ),
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
+                Some(vec!["build_dependencies".into()]),
+                Some((8, 2)),
+            ),
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
+                Some(vec!["target".into(), "cfg(unix)".into(), "dev_dependencies".into()]),
+                Some((10, 21)),
+            ),
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
+                Some(vec!["target".into(), "cfg(unix)".into(), "dev_dependencies".into(), "c".into(), "path".into()]),
+                Some((11, 14)),
+            ),
+            (
+                Some(SideOrBoth::New),
+                Some("member/Cargo.toml".to_owned()),
+                Some(vec!["target".into(), "cfg(unix)".into(), "build_dependencies".into()]),
+                Some((12, 21)),
+            ),
+        ]
+    );
+    assert_eq!(
+        diags_of(&report, DiagnosticCode::LocatorOmitted),
+        vec![(
+            Some(SideOrBoth::New),
+            Some("member/Cargo.toml".to_owned()),
+            Some(vec!["build_dependencies".into(), "bad".into(), "registry-index".into()]),
+            Some((9, 41)),
         )]
     );
 }
@@ -1149,7 +1649,7 @@ fn cargo_exception_spelling_is_validated_before_defaults() {
         .filter(|diagnostic| diagnostic.code == DiagnosticCode::InvalidField && diagnostic.location.is_some())
         .filter_map(|diagnostic| diagnostic.field.clone())
         .collect();
-    assert_eq!(fields, vec![key(&["dev_dependencies", "x"]), key(&["dependencies", "y", "default_features"])], "{}", cell.json);
+    assert_eq!(fields, vec![key(&["dev_dependencies"]), key(&["dependencies", "y", "default_features"])], "{}", cell.json);
     assert_eq!(manifest_record(&cell, "engine/Cargo.toml", "y").new.as_ref().expect("facts").default_features, Tristate::Unestablished);
 
     let both = "\n[dev-dependencies]\nx = \"1\"\n\n[dev_dependencies]\nz = \"1\"\n";
@@ -1428,6 +1928,204 @@ fn cargo_rejected_booleans_and_source_inputs_keep_their_state() {
     }
 }
 
+const SOURCE_INPUT_FIELD: [&str; 5] = ["package", "metadata", "ci", "tests", "source-inputs"];
+const SOURCE_INPUT_DECLARATION: &str = "source-inputs = [\"engine/src/lib.rs\"]";
+
+fn source_input_candidates(report: &Report) -> Vec<(Side, &str, &str)> {
+    report.relationships.iter().filter(|rel| {
+        rel.origin == Origin::Candidate
+            && rel.evidence.as_ref().and_then(|evidence| evidence.field.as_deref()) == Some("source-inputs")
+    }).map(|rel| (rel.side, utf8(&rel.from.path).unwrap(), rel.to.package.as_deref().unwrap())).collect()
+}
+
+fn source_input_diagnostics(report: &Report) -> Vec<(SideOrBoth, DiagnosticCode, Option<u32>, u32, u32)> {
+    report.diagnostics.iter().filter(|d| d.field.as_deref().is_some_and(|field| field == SOURCE_INPUT_FIELD)).map(|d| {
+        assert_eq!(d.operation, Analysis::Cargo);
+        assert_eq!(utf8(&d.path), Some("app/Cargo.toml"));
+        let start = d.location.expect("located source-inputs diagnostic").start;
+        (d.side.unwrap(), d.code, d.index, start.line, start.column)
+    }).collect()
+}
+
+fn source_input_line() -> u32 {
+    u32::try_from(APP.lines().position(|line| line == SOURCE_INPUT_DECLARATION).unwrap() + 1).unwrap()
+}
+
+#[test]
+fn cargo_source_inputs_validate_each_path_and_keep_the_first_valid_entry() {
+    let bench = cargo_bench();
+    let control = bench.cell(&[("engine/src/lib.rs", Some("pub fn engine() { 1; }\n"))]);
+    let expected = [(Side::Old, "engine/src/lib.rs", "app"), (Side::New, "engine/src/lib.rs", "app")];
+    assert_eq!(source_input_candidates(&control.report), expected, "{}", control.json);
+    assert!(source_input_diagnostics(&control.report).is_empty(), "{}", control.json);
+
+    let app = APP.replace(SOURCE_INPUT_DECLARATION, r#"source-inputs = [
+  "engine/src/lib.rs",
+  "app/src/lib.rs",
+  "docs/input.md",
+  "./engine/src/lib.rs",
+  "engine/../engine/src/lib.rs",
+  "engine//src/lib.rs",
+  "engine\\src\\lib.rs",
+  "engine/src/lib.rs/",
+  "engine/src/SENTINEL.rs",
+  "engine/src/lib.rs",
+  "tools/.rs",
+  "tools/SCRIPT.SH",
+  "application/tool.py",
+]"#);
+    let cell = bench.cell(&[
+        ("app/Cargo.toml", Some(&app)),
+        ("app/src/lib.rs", Some("pub fn app() { 2; }\n")),
+        ("docs/input.md", Some("# Test input\n")),
+        ("tools/.rs", Some("hidden without an extension\n")),
+        ("tools/SCRIPT.SH", Some("exit 0\n")),
+        ("application/tool.py", Some("pass\n")),
+    ]);
+    let mut expected = expected.to_vec();
+    expected.extend([(Side::New, "application/tool.py", "app"), (Side::New, "tools/SCRIPT.SH", "app")]);
+    expected.sort();
+    let mut actual = source_input_candidates(&cell.report);
+    actual.sort();
+    assert_eq!(actual, expected, "source-input candidates");
+    assert_eq!(source_input_diagnostics(&cell.report), (1..=10).map(|index| {
+        (SideOrBoth::New, DiagnosticCode::InvalidElement, Some(index), source_input_line() + index + 1, 3)
+    }).collect::<Vec<_>>());
+}
+
+#[test]
+fn cargo_source_inputs_shape_controls_keep_independent_candidates() {
+    let bench = cargo_bench();
+    for (declaration, expected, diagnostic) in [
+        ("", false, None),
+        ("source-inputs = []", false, None),
+        ("source-inputs = 1", false, Some((DiagnosticCode::InvalidField, None, 17))),
+        ("source-inputs = [1]", false, Some((DiagnosticCode::InvalidElement, Some(0), 18))),
+        ("source-inputs = [\"\"]", false, Some((DiagnosticCode::InvalidElement, Some(0), 18))),
+        ("source-inputs = [\"engine/src/lib.rs\", 1]", true, Some((DiagnosticCode::InvalidElement, Some(1), 39))),
+        (SOURCE_INPUT_DECLARATION, true, None),
+    ] {
+        let app = APP.replace(SOURCE_INPUT_DECLARATION, declaration);
+        let cell = bench.cell(&[("app/Cargo.toml", Some(&app)), ("engine/src/lib.rs", Some("pub fn engine() { 1; }\n"))]);
+        let mut candidates = vec![(Side::Old, "engine/src/lib.rs", "app")];
+        if expected {
+            candidates.push((Side::New, "engine/src/lib.rs", "app"));
+        }
+        assert_eq!(source_input_candidates(&cell.report), candidates, "{declaration}");
+        assert_eq!(source_input_diagnostics(&cell.report), diagnostic.into_iter().map(|(code, index, column)| {
+            (SideOrBoth::New, code, index, source_input_line(), column)
+        }).collect::<Vec<_>>(), "{declaration}");
+    }
+}
+
+#[test]
+fn cargo_source_inputs_use_the_inventory_on_the_declaring_side() {
+    let bench = cargo_bench();
+    let cell = bench.cell(&[("engine/src/lib.rs", None)]);
+    assert_eq!(source_input_candidates(&cell.report), [(Side::Old, "engine/src/lib.rs", "app")]);
+    assert_eq!(source_input_diagnostics(&cell.report), [(
+        SideOrBoth::New, DiagnosticCode::InvalidElement, Some(0), source_input_line(), 18,
+    )]);
+}
+
+#[test]
+fn cargo_source_inputs_diagnostics_do_not_need_a_valid_package_name() {
+    let bench = cargo_bench();
+    let app = APP.replacen("name = \"app\"", "name = 1", 1).replace(
+        SOURCE_INPUT_DECLARATION,
+        "source-inputs = [\n  \"engine/src/lib.rs\",\n  \"app/src/lib.rs\",\n]",
+    );
+    let cell = bench.cell(&[("app/Cargo.toml", Some(&app)), ("engine/src/lib.rs", Some("pub fn engine() { 1; }\n"))]);
+    assert_eq!(source_input_candidates(&cell.report), [(Side::Old, "engine/src/lib.rs", "app")]);
+    assert_eq!(source_input_diagnostics(&cell.report), [(
+        SideOrBoth::New, DiagnosticCode::InvalidElement, Some(1), source_input_line() + 2, 3,
+    )]);
+}
+
+#[test]
+fn cargo_source_inputs_prompt_exclusion_applies_to_declarations_and_supplied_facts() {
+    let app = APP.replace(SOURCE_INPUT_DECLARATION, r#"source-inputs = [
+  "engine/src/lib.rs",
+  "docs/input.md",
+  "prompts/template.rs",
+  "darkmatter/prompts/template.rs",
+  "claudine/prompts/template.rs",
+]"#);
+    let bench = cargo_bench_with(ROOT, &app, LOCK);
+    let prompts = ["prompts/template.rs", "darkmatter/prompts/template.rs", "claudine/prompts/template.rs"];
+    for path in prompts {
+        bench.repo.write(path, "fn template() {}\n");
+    }
+    bench.repo.write("docs/input.md", "# Reader input\n");
+    bench.repo.commit_all("existing inputs");
+    let cell = bench.cell(&[
+        (prompts[0], Some("fn template() { 1; }\n")),
+        (prompts[1], Some("fn template() { 1; }\n")),
+        (prompts[2], Some("fn template() { 1; }\n")),
+        ("docs/input.md", Some("# Reader input changed\n")),
+        ("engine/src/lib.rs", Some("pub fn engine() { 1; }\n")),
+    ]);
+    let candidates = [(Side::Old, "engine/src/lib.rs", "app"), (Side::New, "engine/src/lib.rs", "app")];
+    assert_eq!(source_input_candidates(&cell.report), candidates);
+    assert_eq!(source_input_diagnostics(&cell.report), [
+        (SideOrBoth::Old, DiagnosticCode::InvalidElement, Some(1), source_input_line() + 2, 3),
+        (SideOrBoth::New, DiagnosticCode::InvalidElement, Some(1), source_input_line() + 2, 3),
+    ]);
+
+    let mut request = AnalysisRequest::new(&bench.repo.root, Comparison::Worktree);
+    let make_facts = |capture: &change_detection::report::CapturedSide, cover_prompts| {
+        let mut covered_paths = ["docs/input.md", "engine/src/lib.rs", SIDE_FILE].map(|path| path.as_bytes().to_vec()).to_vec();
+        if cover_prompts {
+            covered_paths.extend(prompts.map(|path| path.as_bytes().to_vec()));
+        }
+        let references = ["docs/input.md"].into_iter().chain(prompts).map(|path| TestInputReference {
+            changed_path: path.as_bytes().to_vec(),
+            reader_path: b"app/tests/it.rs".to_vec(),
+            line: 2,
+            package: "app".to_owned(),
+            reader: TestReader::Test { target: "it".to_owned(), name: "it".to_owned() },
+            transclusion: Vec::new(),
+        }).collect();
+        SideTestInputFacts {
+            inventory_id: capture.inventory_id.as_ref().unwrap().0.clone(),
+            rule: "ci-test-inputs-v1".to_owned(),
+            producer: "fixture".to_owned(),
+            covered_paths,
+            references,
+        }
+    };
+    request.test_input_facts = Some(TestInputFacts {
+        sides: vec![
+            make_facts(cell.report.comparison.base.as_ref().unwrap(), false),
+            make_facts(cell.report.comparison.head.as_ref().unwrap(), true),
+        ],
+    });
+    let with_facts = change_detection::analyze(&request);
+    assert_eq!(source_input_candidates(&with_facts), candidates);
+    let readers: Vec<_> = with_facts.relationships.iter().filter(|rel| rel.origin == Origin::TestInput)
+        .map(|rel| (rel.side, utf8(&rel.from.path).unwrap(), utf8(&rel.to.path).unwrap())).collect();
+    assert_eq!(readers, [(Side::Old, "docs/input.md", "app/tests/it.rs"), (Side::New, "docs/input.md", "app/tests/it.rs")]);
+    assert!(!with_facts.limits.iter().any(|limit| limit.code == LimitCode::TestInputFactsIncomplete));
+}
+
+#[test]
+fn cargo_source_inputs_cannot_be_outside_a_root_package() {
+    let bench = Bench::new(&[
+        ("Cargo.toml", "[package]\nname = 'root'\n[package.metadata.ci.tests]\nsource-inputs = ['src/lib.rs', 'other/tool.py']\n"),
+        ("src/lib.rs", "pub fn root() {}\n"),
+        ("other/tool.py", "pass\n"),
+    ]);
+    let cell = bench.cell(&[("src/lib.rs", Some("pub fn root() { 1; }\n")), ("other/tool.py", Some("print(1)\n"))]);
+    assert!(source_input_candidates(&cell.report).is_empty());
+    let rejected: Vec<_> = cell.diagnostics("Cargo.toml").iter().map(|d| {
+        assert_eq!(d.code, DiagnosticCode::InvalidElement);
+        assert_eq!(d.field.as_deref().unwrap(), SOURCE_INPUT_FIELD);
+        assert_eq!(d.location.unwrap().start.line, 4);
+        (d.side.unwrap(), d.index.unwrap())
+    }).collect();
+    assert_eq!(rejected, [(SideOrBoth::Old, 0), (SideOrBoth::Old, 1), (SideOrBoth::New, 0), (SideOrBoth::New, 1)]);
+}
+
 /// The `lock_resolution_unestablished` limits on `side`, as whether each
 /// is located.
 fn lock_limits(cell: &Cell, side: SideOrBoth) -> Vec<bool> {
@@ -1529,6 +2227,143 @@ fn lock_unreadable_record_withholds_only_its_name() {
     let cell = cargo_bench().cell(&[("Cargo.lock", Some(&malformed))]);
     assert_eq!(sorted_lock_rows(&cell), vec![("regex".to_owned(), LockChangeKind::Added)], "{}", cell.json);
     assert_eq!(lock_limits(&cell, SideOrBoth::New), vec![true], "one limit, at the record: {}", cell.json);
+}
+
+const LOCK_DIAGNOSTIC_ROW: &str =
+    "name = \"regex\"\nversion = \"1.0.0\"\nsource = \"registry+https://example.invalid/index\"\n";
+const LOCK_PACKAGE_HEADER: &str = "version = 4\n\n[[package]]\n";
+const LOCK_LEGACY_HEADER: &str = "[root]\n";
+
+fn assert_lock_diagnostic(
+    cell: &Cell,
+    code: DiagnosticCode,
+    side: SideOrBoth,
+    field: &[&str],
+    index: Option<u32>,
+    position: (u32, u32),
+) {
+    let diagnostics = cell.diagnostics("Cargo.lock");
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("expected one lockfile diagnostic: {}", cell.json);
+    };
+    assert_eq!(diagnostic.code, code, "{}", cell.json);
+    assert_eq!(diagnostic.operation, Analysis::Cargo, "{}", cell.json);
+    assert_eq!(diagnostic.side, Some(side), "{}", cell.json);
+    assert_eq!(diagnostic.field, Some(key(field)), "{}", cell.json);
+    assert_eq!(diagnostic.index, index, "{}", cell.json);
+    let start = diagnostic.location.expect("located diagnostic").start;
+    assert_eq!((start.line, start.column), position, "{}", cell.json);
+}
+
+fn lock_diagnostic_record_values(header: &str, table: &str, index: Option<u32>, row_line: u32) {
+    let control = format!("{header}{LOCK_DIAGNOSTIC_ROW}");
+    let bench = Bench::new(&[("Cargo.lock", &control)]);
+    let bumped = control.replace("\"1.0.0\"", "\"1.1.0\"");
+    let cell = bench.cell(&[("Cargo.lock", Some(&bumped))]);
+    assert_eq!(sorted_lock_rows(&cell), [("regex".to_owned(), LockChangeKind::VersionChanged)], "{}", cell.json);
+    assert!(cell.diagnostics("Cargo.lock").is_empty(), "{}", cell.json);
+    assert!(!lock_limit(&cell, SideOrBoth::New), "{}", cell.json);
+
+    for (field, valid, position) in [
+        ("name", "name = \"regex\"\n", (row_line + 1, 8)),
+        ("version", "version = \"1.0.0\"\n", (row_line + 2, 11)),
+        ("source", "source = \"registry+https://example.invalid/index\"\n", (row_line + 3, 10)),
+    ] {
+        for value in ["\"\"", "123"] {
+            let edited = control.replace(valid, &format!("{field} = {value}\n"));
+            let cell = bench.cell(&[("Cargo.lock", Some(&edited))]);
+            assert_lock_diagnostic(&cell, DiagnosticCode::InvalidElement, SideOrBoth::New, &[table, field], index, position);
+            assert_eq!(lock_limits(&cell, SideOrBoth::New), [true], "{}", cell.json);
+            assert!(sorted_lock_rows(&cell).is_empty(), "{}", cell.json);
+        }
+
+        let omitted = control.replace(valid, "");
+        let cell = bench.cell(&[("Cargo.lock", Some(&omitted))]);
+        if field == "source" {
+            assert!(cell.diagnostics("Cargo.lock").is_empty(), "{}", cell.json);
+            assert!(!lock_limit(&cell, SideOrBoth::New), "{}", cell.json);
+            assert_eq!(
+                sorted_lock_rows(&cell),
+                [("regex".to_owned(), LockChangeKind::Added), ("regex".to_owned(), LockChangeKind::Removed)],
+                "{}",
+                cell.json,
+            );
+            assert!(cell.report.dependency_changes.iter().any(|change| matches!(
+                change,
+                DependencyChange::Lock(row) if row.change == LockChangeKind::Added
+                    && row.source_class == change_detection::report::LockSourceClass::Local
+                    && row.locator.is_none()
+            )), "{}", cell.json);
+        } else {
+            assert_lock_diagnostic(&cell, DiagnosticCode::InvalidElement, SideOrBoth::New, &[table, field], index, (row_line, 1));
+            assert_eq!(lock_limits(&cell, SideOrBoth::New), [true], "{}", cell.json);
+            assert!(sorted_lock_rows(&cell).is_empty(), "{}", cell.json);
+        }
+    }
+}
+
+#[test]
+fn lock_diagnostic_package_values_use_written_spans() {
+    lock_diagnostic_record_values(LOCK_PACKAGE_HEADER, "package", Some(0), 3);
+}
+
+#[test]
+fn lock_diagnostic_legacy_values_use_written_spans() {
+    lock_diagnostic_record_values(LOCK_LEGACY_HEADER, "root", None, 1);
+}
+
+fn lock_diagnostic_record_locator(header: &str, table: &str, index: Option<u32>, position: (u32, u32)) {
+    let control = format!("{header}{LOCK_DIAGNOSTIC_ROW}");
+    let bad = control.replace("https://example.invalid/index", "SENTINEL-INVALID-LOCATOR");
+    for (before, after, side, kind) in [
+        (&control, &bad, SideOrBoth::New, LockChangeKind::Added),
+        (&bad, &control, SideOrBoth::Old, LockChangeKind::Removed),
+    ] {
+        let cell = Bench::new(&[("Cargo.lock", before)]).cell(&[("Cargo.lock", Some(after))]);
+        assert_lock_diagnostic(&cell, DiagnosticCode::LocatorOmitted, side, &[table, "source"], index, position);
+        assert!(!lock_limit(&cell, side), "{}", cell.json);
+        assert_eq!(
+            sorted_lock_rows(&cell),
+            [("regex".to_owned(), LockChangeKind::Added), ("regex".to_owned(), LockChangeKind::Removed)],
+            "{}",
+            cell.json,
+        );
+        assert!(cell.report.dependency_changes.iter().any(|change| matches!(
+            change,
+            DependencyChange::Lock(row) if row.change == kind
+                && row.source_class == change_detection::report::LockSourceClass::Registry
+                && row.locator.is_none()
+        )), "{}", cell.json);
+    }
+}
+
+#[test]
+fn lock_diagnostic_package_locator_uses_written_span_on_both_sides() {
+    lock_diagnostic_record_locator(LOCK_PACKAGE_HEADER, "package", Some(0), (6, 10));
+}
+
+#[test]
+fn lock_diagnostic_legacy_locator_uses_written_span_on_both_sides() {
+    lock_diagnostic_record_locator(LOCK_LEGACY_HEADER, "root", None, (4, 10));
+}
+
+#[test]
+fn lock_diagnostic_whole_fields_and_rows_keep_scope_and_location() {
+    let control = format!("{LOCK_PACKAGE_HEADER}{LOCK_DIAGNOSTIC_ROW}");
+    let duplicate = format!("{control}\n[[package]]\n{LOCK_DIAGNOSTIC_ROW}");
+    let bench = Bench::new(&[("Cargo.lock", &control)]);
+    for (input, code, field, index, position, limit) in [
+        ("version = \"four\"\n", DiagnosticCode::InvalidField, "version", None, (1, 11), true),
+        ("version = 4\npackage = 1\n", DiagnosticCode::InvalidField, "package", None, (2, 11), true),
+        ("version = 4\npackage = [\n  1,\n]\n", DiagnosticCode::InvalidElement, "package", Some(0), (3, 3), true),
+        ("root = 1\n", DiagnosticCode::InvalidField, "root", None, (1, 8), true),
+        (&duplicate, DiagnosticCode::DuplicatePackage, "package", Some(1), (8, 1), false),
+    ] {
+        let cell = bench.cell(&[("Cargo.lock", Some(input))]);
+        assert_lock_diagnostic(&cell, code, SideOrBoth::New, &[field], index, position);
+        assert_eq!(lock_limit(&cell, SideOrBoth::New), limit, "{}", cell.json);
+        assert!(sorted_lock_rows(&cell).is_empty(), "{}", cell.json);
+    }
 }
 
 // ---------------------------------------------------------------------------

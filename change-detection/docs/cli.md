@@ -146,6 +146,11 @@ removed the connection. The limits say that references leaving the file,
 calls through traits, and tests reading files were not analyzed, so the list
 of effects is a lower bound, not a complete answer.
 
+Rust forwarding effects show the written visibility form and the exported
+name. A label such as `[re-export, scoped]` gives the confidence of the
+same-file binding. An `unresolved` label keeps the written forward visible
+when the analysis cannot establish the binding.
+
 In worktree and staged modes each file says how it reached the comparison:
 
 ```sh

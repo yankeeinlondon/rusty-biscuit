@@ -55,7 +55,7 @@ an empty one is `[]`.
 | Key | Meaning |
 |---|---|
 | `schema_version` | Always `1` for this schema. |
-| `analyzer_version` | Starts at `1`. Increases whenever what the analyzer reports changes, even if the JSON shape does not. Compare reports only when both numbers match. |
+| `analyzer_version` | Currently `4`. Increases whenever what the analyzer reports changes. Compare reports only when both numbers match. |
 | `outcome` | `completed`, `partial`, or `failed` (see [Outcomes](#outcomes)). |
 | `comparison` | What was compared and the identities of both captured sides. |
 | `files` | One row per changed path. |
@@ -105,11 +105,12 @@ can be interpreted differently across locations or operating systems:
   such an entry names a repository file only when it lies under the analyzed
   checkout's root, so moving the checkout or analyzing a bare clone changes its
   meaning.
-- **Native relative spellings** (entries containing `\` or starting with a
-  Windows drive prefix such as `C:src/lib.rs`): documentation matching uses
-  native `Path` parsing, so Windows splits `src\lib.rs` into `src/lib.rs` and
-  rejects `C:src/lib.rs` as invalid, whereas Unix treats `\` and `C:` as
-  ordinary filename characters.
+- **Native relative spellings** (entries containing `\`, starting with a
+  Windows drive prefix such as `C:src/lib.rs`, or normalizing to one such as
+  `./C:src/lib.rs`): documentation matching uses native `Path` parsing, so
+  Windows splits `src\lib.rs` into `src/lib.rs` and rejects `C:src/lib.rs` and
+  `./C:src/lib.rs` as invalid, whereas Unix treats `\` and `C:` as ordinary
+  filename characters.
 
 Whenever a document on either side contains any rooted, backslash-bearing, or
 drive-prefixed entry, `comparison_id` also binds each such entry and the
@@ -213,6 +214,12 @@ Its `area` is a display grouping derived from the manifest directory
 no area, so the field is omitted.
 `analysis` names the detailed analysis that ran (`rust`, `toml`, `json`,
 `yaml`, `markdown_frontmatter`) or `file_level` with the reason in `limits`.
+Each side of a renamed file is classified by its own path: sides in the same
+domain compare together, while a move that enters, leaves, or crosses domains
+analyzes each supported side in its own domain (and records a side-scoped
+limit for any unsupported side). When both sides succeed in different detailed
+analyzers, `analysis` names the new side's analyzer; otherwise it names
+whichever side ran a detailed analysis.
 `unassigned_ranges` lists the lines of changed text that belongs to no
 extracted declaration, or to source the parser could only recover. Changed
 text is located within each changed line block, so an unchanged declaration
@@ -259,8 +266,10 @@ file's configuration comparison.
 
 For a changed Rust file, every declaration on either side appears once.
 Declarations pair across sides only by the same file pair, the same chain of
-containing declarations, the same kind, and the same in-file name. Duplicate
-names stay unpaired with an `ambiguous_declaration_match` limit.
+containing declarations, the same kind, and the same in-file name. Matching
+treats `r#helper` and `helper` as the same Rust identifier. The declaration
+record retains its written spelling. Duplicate names stay unpaired with an
+`ambiguous_declaration_match` limit.
 
 A declaration's span is its whole item, from its outer attributes and
 documentation (which stay attached across ordinary comments between them
@@ -284,9 +293,18 @@ equal: joining an attribute's arguments wrapped over two lines onto one
 line, re-indenting a header, or editing a
 comment between the attributes and the item sets only
 `other_text_changed`. `possible_interface_change` marks a visible
-header edit; it is not a compiler judgment. `roles` is `production`, `test`,
-or both. `changed_ranges` gives the changed line ranges inside the
-declaration.
+header edit; it is not a compiler judgment. `changed_ranges` gives the
+changed line ranges inside the declaration.
+
+`roles` combines what each compared side establishes. A declaration
+marked as a test in its own source has the test role. Other declarations
+inherit roles from their file's placements. For example, an ordinary
+helper reached through `#[cfg(test)] mod support;` has the test role.
+If an unconditional production module also reaches that file, the helper
+has both the production and test roles. Integration test, benchmark, and
+example targets contribute the test role. A Cargo build script can contribute
+the production role to its root and to files reached through literal modules.
+Those roles combine with the roles of ordinary targets that share the source.
 
 ### Rust analysis limits
 
@@ -301,11 +319,12 @@ limits or `candidate` relationships rather than established facts:
 | `unresolved_reference` | No supported binding and no in-file candidate. |
 | `trait_dispatch` | A call through a trait may run any implementation: a changed trait or trait member, a reference Tree Hugger limited for indirect dispatch, or a changed trait `impl` header (located at the header). |
 | `macro_expansion` | A macro invocation or definition changed; its expansion is not analyzed. |
-| `conditional_compilation` | A `cfg` attribute changed or guards a changed declaration. |
-| `build_script` | A `build.rs` changed. |
+| `conditional_compilation` | A `cfg` or `cfg_attr` guards changed source, including a file reached through a conditional module import. When the limit comes from an inner attribute in the file itself, it points to that attribute. |
+| `build_script` | A Cargo build-script source file changed. Any known ordinary target that shares the source retains its identity. |
 | `generated_code` | Code generated at build time, or included with `include!`. |
 | `runtime_input` | A path or value read at run time. |
-| `module_path_unknown` / `target_unknown` | The test's module path or Cargo target could not be established from literal `mod` declarations, `#[path]`, and target roots. |
+| `module_path_unknown` | Literal `mod` and `#[path]` declarations could not establish a module path, including paths that introduce a cycle. |
+| `target_unknown` | The Cargo target could not be established from captured declarations and roots. Rejected discovery settings and conflicting roots can leave an identity unknown on just one side. |
 | `invalid_utf8_source` | A `.rs` file that is not UTF-8 gets file-level reporting only. |
 
 Only a reference that Tree Hugger marks `Scoped` with an in-file target becomes
@@ -342,8 +361,29 @@ on one side and `"unestablished"` on the other is a `features` change. A
 rejected `version`, `package`, or git `branch`/`tag`/`rev` is reported as if
 absent (no `requirement`, the alias as `package`), but it is still a
 `requirement`, `package`, or `source` change against a side where that field
-is absent or valid. Two `"unestablished"` values compare equal; the
-diagnostics on each side still show what was rejected.
+is absent or valid in the declaration that supplies the effective value.
+An unusable effective source, rejected `package` name or `workspace`
+selector, or mismatched target package prevents an internal path link and
+the automatic workspace membership it would establish. Two
+`"unestablished"` values compare equal. Diagnostics show what each side rejected.
+
+With `workspace = true`, the workspace definition supplies the package
+name, version requirement, and source, including Git references. For
+example, adding `path = "other"` beside `workspace = true` leaves the
+inherited local path and its reverse effect intact. A diagnostic can
+still point to the authored member value, and the configuration diff
+shows the key. The ignored key adds no effective dependency change.
+
+The report checks package-authored `default_features` spelling for edition
+2024, even when workspace inheritance cannot be resolved. For example,
+`pkg = { workspace = true, default_features = true }` gets a diagnostic
+at the member's authored value even when `pkg` has no workspace definition.
+When a workspace definition uses that spelling, its consumer's edition
+determines the effective default. For an edition-2024 consumer, the report
+locates the diagnostic at the workspace value. The consumer's state is
+`"unestablished"` even when the member writes a valid override. The
+same state applies when the consumer's edition is unknown and either
+declaration uses the legacy spelling.
 
 A declaration is `added` only when the old side proves it was missing, and
 `removed` only when the new side does. A side proves that only for a region
@@ -355,6 +395,7 @@ would hold is reported neither as added nor as removed:
 | Unreadable on one side | Declarations it hides |
 |---|---|
 | a dependency table that is not a table (`dependencies = 123`, `dev-dependencies = []`, `build_dependencies = ""`) | that table's, in that target expression |
+| a legacy `dev_dependencies` or `build_dependencies` table written without the canonical spelling, in edition 2024 or when its edition is unestablished | that table's, in that target expression |
 | `target.'cfg(unix)' = 1` | every table under that target expression |
 | `target = 1` | every target-conditioned table |
 | `workspace.dependencies = 1` or `workspace = 1` | every `[workspace.dependencies]` definition |
@@ -372,6 +413,13 @@ declarations), and a deleted manifest. A single declaration Cargo would
 reject inside a readable table (`serde = 123`) keeps its identity and is
 `modified`, with unestablished facts.
 
+For example, changing `[dev-dependencies]` to `[dev_dependencies]` in an
+edition-2024 package records a diagnostic at the new table and keeps the
+old-side reverse dependency effects. The new table cannot establish path
+links or automatic workspace membership. Editions 2015, 2018, and 2021
+accept both spellings. When both are written, the canonical spelling supplies
+the facts and the report diagnoses the two spellings together.
+
 Locators have userinfo, query, and fragment removed. A `file:` URL or a
 locator that cannot be parsed is omitted, with a `locator_omitted`
 diagnostic. A local path is shown only when it resolves inside the
@@ -382,12 +430,17 @@ A `lock` record describes a `Cargo.lock` package row: `added`, `removed`, or
 and source). A lock change never claims which target or feature uses it.
 A package record without `source` is a local (path) package.
 
+Diagnostics for written fields in `[[package]]` and legacy `[root]` records
+point to the value. For example, a `locator_omitted` diagnostic points to
+the rejected `source` value with the locator text omitted from the report.
+Missing fields and duplicate package records point to the record header.
+
 A package record Cargo would reject (a missing, empty, or non-string `name`
 or `version`; an empty or non-string `source`; an element of `package` that
-is not a table) is never read as an absent row. It gets a located diagnostic
-and a `lock_resolution_unestablished` limit on its side, at the record, and
-its side can no longer prove that a row of that name is missing (of any name,
-when the record's own name is unreadable). So:
+is not a table) gets a diagnostic and a `lock_resolution_unestablished`
+limit at the affected record or list. That side can no longer prove that
+a row of the rejected record's name is missing. If the name is unreadable,
+that uncertainty extends to every name.
 
 - an `added` row needs the old side to rule its name out,
 - a `removed` row needs the new side to rule its name out,
@@ -403,9 +456,73 @@ limit.
 
 ## Test changes
 
-A test change is a **candidate** identity from source: `package`, every
-known `targets` entry, `module_path` (or `null` when unknown), and `name`.
-The names a compiled test binary actually lists can differ.
+A test change describes a **candidate** from a Rust file selected for
+analysis. Its identity uses the manifest and package name of the Cargo target,
+target kind and name, module path, and test declaration name. The record
+gives `package`, `targets`, `module_path` (or `null` when unknown), and
+`name`. A compiled test binary can list different names.
+
+Candidate module segments and test names omit the Rust raw identifier prefix
+and use Rust's Unicode normalization.
+For example, `mod r#async` supplies the segment `async`, and editing
+`fn r#probe()` to `fn probe()` keeps the test identity. The spelling edit
+still appears in the changed declaration.
+
+When both sides establish different identities, the report uses an
+`added` record with `new_path` and a `removed` record with `old_path`.
+For example, renaming `tests/probe.rs` to `tests/smoke.rs` can remove the
+`probe` target identity and add `smoke` even when the declaration's text
+stays identical. Moving a file with a stable explicit target name or a
+stable module alias leaves its identity unchanged.
+
+A declaration edit with a stable identity gets a `modified` record
+with both paths. When package, target, or module information is incomplete,
+`modified` records can carry just the paths that support their identities.
+The report includes the relevant limits, including when unchanged text
+and incomplete context leave an identity change unestablished. An empty
+`targets` array means no target was established for that record. A record
+groups targets only when they share the same consuming package, change,
+module path, and side attribution.
+
+Cargo targets come from that side's captured manifest and files. For
+example, a valid `autotests = true` can discover `tests/probe.rs` as
+the test target `probe`. A rejected value such as `autotests = "false"`
+leaves that automatic identity unknown and emits a diagnostic. A valid
+explicit test target can still have a known name and module path.
+
+A package can compile a file owned by another package. For example,
+`app/tests/check.rs` can include `engine/src/support.rs` with
+`#[path = "../../engine/src/support.rs"] mod support;`. When both Cargo
+targets reach the file, the report can list a test placement in both
+packages. The file's `owners` still identifies `engine`. The consuming
+package also supplies the test identity for a shared source file with no
+Cargo owner.
+
+A literal `#[path]` on an inline module sets its directory.
+For example, `#[path = "custom"] mod checks { mod support; }` in
+`src/lib.rs` can reach `src/custom/support.rs` with module path
+`["checks", "support"]`. Conditional path overrides that cannot be
+established leave a `module_path_unknown` limit. Any independently
+established route still contributes its identity and roles.
+
+Omitting an auto flag uses Cargo's defaults. For example, writing
+`[[test]]` disables automatic test discovery in edition 2015. Starting
+with edition 2018, automatic discovery remains enabled. If the edition
+is unknown, discovery that depends on this difference is also unknown.
+An empty target list supplies no explicit entries.
+
+An unreadable target list can leave automatic targets of that kind
+unknown. A rejected explicit entry with a known name or path affects the
+conventional targets it would override. For example, a rejected `path`
+on an explicit test named `probe` leaves the conventional `probe`
+identity unknown while a separately discovered `solo` remains visible.
+A path to a file missing from the capture still reserves the explicit name.
+If discovery finds two eligible roots for the same name and kind, the
+report leaves that identity unknown. Distinct named targets may share a root.
+For example, an explicit test with `path = "build.rs"` has its named target
+and an empty root module path alongside the `build_script` limit. Conditional
+imports that share a file, target and module path contribute one candidate
+identity, even when their gates have different roles.
 
 ## Relationships
 
@@ -416,14 +533,41 @@ broken by byte-sorted package identity. Cycles are walked once.
 
 | `origin` | Established by |
 |---|---|
-| `file_local` | A `Scoped` reference inside one Rust file. |
+| `file_local` | A `Scoped` reference inside one Rust file, including a forwarding alias whose source declaration changed. |
 | `cargo_declared` | A path dependency declared in a captured manifest, traversed in reverse. `conditional` records a target expression, optional status, or table. |
 | `documentation_declared` | A document's `blast_radius` names the changed path on that side. `evidence` gives the field, index, whether the document still exists on the new side, and its `kind` if written. |
 | `test_input` | Matching test-input facts (rule `ci-test-inputs-v1`) supplied for that exact side. |
-| `candidate` | Anything weaker: a name-only reference, a declared cross-package `source-inputs` entry, an unresolved target. |
+| `candidate` | An advisory link from a forwarding edit, a name-only reference, an eligible cross-package `source-inputs` declaration, or an unresolved target. |
 
 Relationships on the old side stay in the report: a dependency removed by the
 change still explains why its former consumer may be affected.
+
+Rust forwarding effects carry `evidence.reexport: true`. For example, changing
+`pub use engine::run as start;` to `pub use engine::run as launch;`
+records the old `start` and new `launch` forwards. The source endpoint
+identifies the written import target and statement location. The destination
+identifies the exported name in its module and the written visibility form.
+`evidence.occurrence` locates the affected leaf of the import. A grouped import
+retains individual leaves, so changing one alias does not select its siblings.
+
+A changed declaration can also have a `file_local` effect on an unchanged
+re-export when its path binds within the same file. If the target cannot be
+established, the written forward has `unresolved` confidence and a located
+`unresolved_reference` limit. A glob is one written forward with unresolved
+membership. A cfg-dependent forward has a `conditional_compilation` limit.
+
+The report keeps up to 10,000 distinct relationships per `from` endpoint,
+in report order. If combined effects exceed that bound, an
+`analysis_limit_reached` impact limit names the affected endpoint.
+
+Use `[package.metadata.ci.tests].source-inputs` to declare a cross-package
+source input. For example, `app/Cargo.toml` can list `engine/src/lib.rs`.
+The path must use normalized repository-relative spelling and name a regular
+source file outside the declaring package on that side. Each rejected element
+gets a diagnostic at its position in the manifest. A repeat leaves the first
+eligible entry in effect. A deleted source file remains eligible on the old
+side. Internal prompt paths are excluded from both declared and supplied
+test-input effects. [Test-input rules](../../docs/cicd/test-inputs.md#another-packages-source-source-inputs)
 
 The standalone `change` command supplies no test-input facts, so its
 reports always carry a `test_input_facts_missing` limit.
@@ -450,7 +594,7 @@ the same inputs produce byte-identical JSON.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 1,
+  "analyzer_version": 4,
   "outcome": "completed",
   "comparison": {
     "mode": "commits",
@@ -483,7 +627,7 @@ result.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 1,
+  "analyzer_version": 4,
   "outcome": "failed",
   "comparison": {
     "mode": "commits",
@@ -513,7 +657,7 @@ is still reported.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 1,
+  "analyzer_version": 4,
   "outcome": "partial",
   "comparison": {
     "mode": "worktree",
@@ -560,7 +704,7 @@ untracked, and `lib/src/lib.rs` was edited and staged, then restored on disk.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 1,
+  "analyzer_version": 4,
   "outcome": "completed",
   "comparison": {
     "mode": "worktree",
@@ -630,7 +774,7 @@ explains why `app` may have been affected.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 1,
+  "analyzer_version": 4,
   "outcome": "completed",
   "comparison": {
     "mode": "commits",

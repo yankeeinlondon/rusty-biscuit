@@ -278,26 +278,30 @@ fn load(format: ConfigFormat, bytes: &[u8]) -> Parsed {
 // ---------------------------------------------------------------------------
 // Comparison
 
+/// Result of comparing one configuration file's side(s) within one format.
+pub(crate) struct ConfigComparison {
+    pub changes: Vec<ConfigChange>,
+    /// `true` when every compared side parsed validly in `format`.
+    pub analyzed: bool,
+}
+
 /// Compare one changed file's two sides. Each side is `(path, bytes)`; the
 /// file's side is implied by its argument position.
 ///
 /// A malformed side gets located `config` diagnostics and one
 /// `structured_comparison_unavailable` limit, and no changes are returned
 /// for the file. Equal values with different bytes yield one `bytes_only`
-/// record with key `[]`. A side that exists only on one end is reported as
-/// the root key `[]` being added or removed.
+/// record with key `[]`; identical bytes parse once through `cache` so
+/// malformed renames and mode changes still report their diagnostics, and
+/// valid identical bytes yield no changes. A side that exists only on one
+/// end is reported as the root key `[]` being added or removed.
 pub(crate) fn compare_file(
     old: Option<(&GitPath, &[u8])>,
     new: Option<(&GitPath, &[u8])>,
     format: ConfigFormat,
     cache: &ParseCache,
     findings: &mut Findings,
-) -> Vec<ConfigChange> {
-    if let (Some((_, old_bytes)), Some((_, new_bytes))) = (old, new)
-        && old_bytes == new_bytes
-    {
-        return Vec::new();
-    }
+) -> ConfigComparison {
     let old_parsed = old.map(|(path, bytes)| (path, cache.parse(format, bytes)));
     let new_parsed = new.map(|(path, bytes)| (path, cache.parse(format, bytes)));
 
@@ -314,14 +318,29 @@ pub(crate) fn compare_file(
         [] => {}
         [(_, old_path), (_, new_path)] if old_path == new_path => {
             findings.limit(unavailable(SideOrBoth::Both, old_path));
-            return Vec::new();
+            return ConfigComparison {
+                changes: Vec::new(),
+                analyzed: false,
+            };
         }
         sides => {
             for (side, path) in sides {
                 findings.limit(unavailable((*side).into(), path));
             }
-            return Vec::new();
+            return ConfigComparison {
+                changes: Vec::new(),
+                analyzed: false,
+            };
         }
+    }
+
+    if let (Some((_, old_bytes)), Some((_, new_bytes))) = (old, new)
+        && old_bytes == new_bytes
+    {
+        return ConfigComparison {
+            changes: Vec::new(),
+            analyzed: true,
+        };
     }
 
     let document = |parsed: &Option<(&GitPath, Rc<Parsed>)>| -> Option<Rc<Parsed>> {
@@ -343,8 +362,13 @@ pub(crate) fn compare_file(
         new_location: None,
     };
 
-    match (old_doc, new_doc) {
-        (None, None) => Vec::new(),
+    let changes = match (old_doc, new_doc) {
+        (None, None) => {
+            return ConfigComparison {
+                changes: Vec::new(),
+                analyzed: false,
+            };
+        }
         (None, Some(new_doc)) => vec![ConfigChange {
             new_type: Some(new_doc.root.value_type()),
             ..record(Vec::new(), ConfigChangeKind::Added)
@@ -359,29 +383,34 @@ pub(crate) fn compare_file(
             let root_new = Located { value: &new_doc.root, key_span: None };
             diff(Some(root_old), Some(root_new), &mut Vec::new(), &mut deltas);
             if deltas.is_empty() {
-                return vec![record(Vec::new(), ConfigChangeKind::BytesOnly)];
-            }
-            deltas
-                .into_iter()
-                .map(|delta| {
-                    let change = match (&delta.old, &delta.new) {
-                        (None, _) => ConfigChangeKind::Added,
-                        (_, None) => ConfigChangeKind::Removed,
-                        (Some(a), Some(b)) if a.value.value_type() == b.value.value_type() => {
-                            ConfigChangeKind::ValueChanged
+                vec![record(Vec::new(), ConfigChangeKind::BytesOnly)]
+            } else {
+                deltas
+                    .into_iter()
+                    .map(|delta| {
+                        let change = match (&delta.old, &delta.new) {
+                            (None, _) => ConfigChangeKind::Added,
+                            (_, None) => ConfigChangeKind::Removed,
+                            (Some(a), Some(b)) if a.value.value_type() == b.value.value_type() => {
+                                ConfigChangeKind::ValueChanged
+                            }
+                            _ => ConfigChangeKind::TypeChanged,
+                        };
+                        ConfigChange {
+                            old_type: delta.old.as_ref().map(|located| located.value.value_type()),
+                            new_type: delta.new.as_ref().map(|located| located.value.value_type()),
+                            old_location: delta.old.as_ref().and_then(|located| locate(old_doc, &delta.key, located)),
+                            new_location: delta.new.as_ref().and_then(|located| locate(new_doc, &delta.key, located)),
+                            ..record(delta.key, change)
                         }
-                        _ => ConfigChangeKind::TypeChanged,
-                    };
-                    ConfigChange {
-                        old_type: delta.old.as_ref().map(|located| located.value.value_type()),
-                        new_type: delta.new.as_ref().map(|located| located.value.value_type()),
-                        old_location: delta.old.as_ref().and_then(|located| locate(old_doc, &delta.key, located)),
-                        new_location: delta.new.as_ref().and_then(|located| locate(new_doc, &delta.key, located)),
-                        ..record(delta.key, change)
-                    }
-                })
-                .collect()
+                    })
+                    .collect()
+            }
         }
+    };
+    ConfigComparison {
+        changes,
+        analyzed: true,
     }
 }
 

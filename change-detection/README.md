@@ -11,9 +11,16 @@ It understands the things a Rust monorepo is made of:
 - **Configuration**: TOML, JSON, and YAML are compared as values, so a
   reordered table is not a change and a changed key is named exactly.
 - **Cargo**: which package owns each file, dependency declarations,
-  `Cargo.lock` rows, and the packages that depend on a changed one.
+  `Cargo.lock` rows, and which packages depend on a changed one through
+  direct or inherited paths.
+  Rejected dependency tables produce analysis limits while usable tables
+  still contribute facts. Manifest and lockfile diagnostics locate authored values
+  when their spans are available. Valid cross-package `source-inputs`
+  declarations identify possible test inputs on each side.
 - **Rust source**: which declarations changed, and how (body, signature,
-  visibility, attributes, documentation), and which tests changed.
+  visibility, attributes, documentation), which re-exports may be affected,
+  and which tests changed. Test identities and source roles use side-specific
+  Cargo targets and Rust module placements.
 - **Documentation**: documents that declare, in their `blast_radius`
   frontmatter, the files whose change should prompt a review of them.
 

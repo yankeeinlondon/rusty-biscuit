@@ -208,3 +208,43 @@ fn plain_worktree_staging_only_rows_summarize_accurately_with_no_effects() {
     assert!(text.contains("blast_radius_unresolved in documentation, both sides: docs/guide.md"), "{text}");
     assert!(text.contains("No possible effects were found."), "{text}");
 }
+
+#[test]
+fn plain_staged_rust_rename_reports_removed_test_and_new_side_limit() {
+    let dir = repository();
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(work.join("src")).expect("src dir");
+    std::fs::create_dir_all(work.join("tests")).expect("tests dir");
+    std::fs::write(work.join("Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n")
+        .expect("write manifest");
+    std::fs::write(work.join("src/lib.rs"), "pub fn ok() {}\n").expect("write lib");
+    std::fs::write(
+        work.join("tests/probe.rs"),
+        "fn helper() -> u32 { 1 }\n\n#[test]\nfn checks() {\n    assert_eq!(helper(), 1);\n}\n",
+    )
+    .expect("write test");
+    let git = |args: &[&str]| {
+        let mut command = Command::new("git");
+        hermetic(&mut command, &work);
+        let output = command
+            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .expect("spawn git");
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    };
+    git(&["add", "-A"]);
+    git(&["commit", "--quiet", "--no-verify", "-m", "add rust test"]);
+
+    std::fs::rename(work.join("tests/probe.rs"), work.join("tests/probe.rs.disabled")).expect("rename");
+    git(&["add", "-A"]);
+
+    let output = run(&mut change(&work, &["repo", "--staged", "--plain"]));
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("renamed tests/probe.rs -> tests/probe.rs.disabled"), "{text}");
+    assert!(text.contains("2 declarations") && text.contains("1 test change"), "{text}");
+    assert!(text.contains("unsupported_format in config, new side: tests/probe.rs.disabled"), "{text}");
+    assert!(!text.contains("unsupported_format in config, old side: tests/probe.rs"), "{text}");
+}

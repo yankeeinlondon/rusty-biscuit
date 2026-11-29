@@ -155,17 +155,26 @@ pub(super) fn read_document(bytes: &[u8], repo_root: &std::path::Path) -> DocFac
     }
 }
 
+fn has_drive_prefix(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
 /// Whether Sniff's native `Path` normalization of `raw` can differ across
 /// checkout roots or operating systems.
 ///
+/// Checking both `raw` and Sniff's normalized `Path` catches spellings such as
+/// `./C:src/lib.rs` whose leading `.` removal exposes a Windows drive prefix.
 /// Portable slash-separated relative paths (such as `src/lib.rs` or
 /// `./src/./lib.rs`) return `false`, keeping their comparison identity
 /// identical on every host and checkout location.
-fn is_context_sensitive_path(raw: &str) -> bool {
-    let bytes = raw.as_bytes();
-    let has_drive_prefix = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+fn is_context_sensitive_path(raw: &str, normalized: &std::path::Path) -> bool {
     let path = std::path::Path::new(raw);
-    path.is_absolute() || path.has_root() || raw.contains('\\') || has_drive_prefix
+    path.is_absolute()
+        || path.has_root()
+        || raw.contains('\\')
+        || has_drive_prefix(raw)
+        || normalized.to_str().is_some_and(has_drive_prefix)
 }
 
 fn opens_with_fence(text: &str) -> bool {
@@ -357,7 +366,7 @@ impl Payload<'_> {
                     let Some(Value::String(raw)) = items.get(entry.index) else {
                         return None;
                     };
-                    is_context_sensitive_path(raw)
+                    is_context_sensitive_path(raw, &entry.path)
                         .then(|| (raw.clone(), super::relative_target(&entry.path)))
                 })
                 .collect(),

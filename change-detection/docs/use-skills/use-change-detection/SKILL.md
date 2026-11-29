@@ -42,11 +42,21 @@ source inside rusty-biscuit, load the repo's `change-detection` skill.
    carries `test_input_facts_missing`.
 5. **Weigh effects by origin.** `cargo_declared` (a path dependency) and
    `documentation_declared` (a `blast_radius` entry) are declared links;
-   `file_local` is established within one Rust file; `candidate` is only a
-   lead. Effects are per side: an old-side-only effect means the change
-   removed the link.
+   `file_local` is established within one Rust file, including a resolved
+   re-export of a changed declaration. `candidate` includes forwarding edits
+   and unresolved source targets. Effects are per side: an old-side-only effect means the change
+   removed the link. A `source-inputs` declaration can produce a candidate
+   for a changed source file outside the declaring package. See the report's
+   [relationship rules](report.md#relationships).
 6. **Values never appear.** Config changes name the key, type, and location,
    never the value; no source text or parser message is ever included.
+7. **Read Rust roles and placement limits together.** A helper can have
+   both roles when its source is loaded in production and test contexts.
+   A known test target can share source with a build script and appear
+   alongside a `build_script` limit. A test placement names its consuming
+   Cargo package. Its file owner can be a different package. Test names
+   and module paths omit Rust's raw identifier prefix. See
+   [declarations](report.md#declarations) and [test changes](report.md#test-changes).
 
 ## CLI in 30 seconds
 

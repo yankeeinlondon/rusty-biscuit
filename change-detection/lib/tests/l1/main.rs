@@ -6,11 +6,16 @@
 mod analysis;
 mod analyze;
 mod capture;
+mod cargo_identity;
 mod common;
 mod declaration_spans;
 mod declaration_text;
 mod manifest_regions;
 mod parse_sharing;
+mod rename_routing;
+mod reexports;
 mod robustness;
 mod root_interpretation;
+mod target_discovery;
+mod test_identities;
 mod test_layout;

@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use crate::report::{FileAnalysis, GitOid, Position, Severity};
-use crate::side::{MAX_FRONTMATTER_BYTES, MemorySnapshot, ReadError};
+use crate::side::{MAX_FRONTMATTER_BYTES, MAX_RELATIONSHIPS_PER_ORIGIN, MemorySnapshot, ReadError};
 
 const DOC: &str = "docs/guide.md";
 
@@ -394,7 +394,9 @@ fn documentation_records_how_each_side_interpreted_rooted_entries() {
 
 #[test]
 fn documentation_records_native_interpretation_for_backslash_and_drive_prefix_entries() {
-    let (old, new, files) = unchanged_doc("---\nblast_radius:\n  - 'src\\lib.rs'\n  - 'C:src/lib.rs'\n---\n");
+    let (old, new, files) = unchanged_doc(
+        "---\nblast_radius:\n  - 'src\\lib.rs'\n  - 'C:src/lib.rs'\n  - './C:src/lib.rs'\n---\n",
+    );
     let expected_backslash = if cfg!(windows) { Some("src/lib.rs") } else { Some("src\\lib.rs") };
     let expected_drive = if cfg!(windows) { None } else { Some("C:src/lib.rs") };
     let expected = PathInterpretations::from([
@@ -402,6 +404,8 @@ fn documentation_records_native_interpretation_for_backslash_and_drive_prefix_en
         (Side::New, "src\\lib.rs".to_owned(), expected_backslash.map(str::to_owned)),
         (Side::Old, "C:src/lib.rs".to_owned(), expected_drive.map(str::to_owned)),
         (Side::New, "C:src/lib.rs".to_owned(), expected_drive.map(str::to_owned)),
+        (Side::Old, "./C:src/lib.rs".to_owned(), expected_drive.map(str::to_owned)),
+        (Side::New, "./C:src/lib.rs".to_owned(), expected_drive.map(str::to_owned)),
     ]);
 
     assert_eq!(run(&old, &new, &files).interpreted, expected);
@@ -711,11 +715,12 @@ fn documentation_relationships_are_capped_per_origin() {
     relationships.push(relationship(Side::Old, "src/other.rs", "docs/x.md".to_owned()));
     let mut findings = Findings::default();
 
-    let kept = cap_per_origin(relationships, &mut findings);
+    cap_per_origin(&mut relationships, &mut findings, Analysis::Documentation);
 
-    assert_eq!(kept.len(), MAX_RELATIONSHIPS_PER_ORIGIN + 1);
-    assert!(!kept.iter().any(|r| r.to.path == Some(GitPath::from("docs/10000.md"))));
+    assert_eq!(relationships.len(), MAX_RELATIONSHIPS_PER_ORIGIN + 1);
+    assert!(!relationships.iter().any(|r| r.to.path == Some(GitPath::from("docs/10000.md"))));
     assert_eq!(findings.limits.len(), 1);
     assert_eq!(findings.limits[0].code, LimitCode::AnalysisLimitReached);
+    assert_eq!(findings.limits[0].analysis, Analysis::Documentation);
     assert_eq!(findings.limits[0].origin, Some(Endpoint::path(GitPath::from("src/lib.rs"))));
 }

@@ -21,21 +21,24 @@ mod workspace;
 #[cfg(test)]
 mod tests;
 
-use std::cell::RefCell;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use crate::config::{ParseCache, Parsed};
 use crate::report::{
-    Analysis, ChangedField, Conditional, ConfigFormat, DependencyChange, Entry, GitPath, Limit, LimitCode,
-    ManifestChangeKind, ManifestDependencyChange, Membership, Owner, Side, TargetKind,
+    Analysis, ChangedField, Conditional, ConfigFormat, DependencyChange, DiagnosticCode, Entry, GitPath,
+    Limit, LimitCode, ManifestChangeKind, ManifestDependencyChange, Membership, Owner, Side,
 };
-use crate::side::{Findings, MAX_ANALYZED_FILE_BYTES, ModuleDecl, ReadOutcome, RustFileContext, Snapshot};
+use crate::side::{
+    BuildScriptModule, Findings, MAX_ANALYZED_FILE_BYTES, ModuleDecl, PackageTargetEvidence, PlacementPackage,
+    ReadOutcome, RustFileContext, Snapshot, TargetModule,
+};
 use deps::{Inheritance, Resolved, Resolver};
-use manifest::{Declarations, Inheritable, Unread};
+use manifest::{Declarations, Inheritable, Unread, WorkspaceDecl};
 use paths::{ancestors, file_name, manifest_in, parent, utf8};
 use shape::{Doc, Got, Text};
-use targets::{Discovery, ModuleMap, PackageTargets};
+use targets::{Discovery, PackageTargets};
 
 /// A package on one side: its name and the manifest declaring it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -74,6 +77,10 @@ impl Edition {
             "2024" => Self::E2024,
             _ => Self::Unknown,
         }
+    }
+
+    fn accepts_legacy_dependency_tables(self) -> bool {
+        matches!(self, Self::E2015 | Self::E2018 | Self::E2021)
     }
 }
 
@@ -159,8 +166,15 @@ pub(crate) struct CargoSide {
     /// Regions, by declaring manifest, whose declarations are unknown.
     unread: Vec<(GitPath, Unread)>,
     source_inputs: Vec<(PackageId, GitPath)>,
-    /// Module trees per package manifest, walked on first use.
-    modules: RefCell<BTreeMap<Vec<u8>, Rc<ModuleMap>>>,
+    /// Placements may cross manifest directories, so index the side once.
+    modules: OnceCell<ModuleIndex>,
+}
+
+struct ModuleIndex {
+    targets: BTreeMap<Vec<u8>, Vec<TargetModule>>,
+    build_scripts: BTreeMap<Vec<u8>, BTreeSet<BuildScriptModule>>,
+    uncertain_roots: BTreeSet<Vec<u8>>,
+    packages: Rc<BTreeMap<GitPath, PackageTargetEvidence>>,
 }
 
 impl CargoSide {
@@ -206,10 +220,20 @@ impl CargoSide {
             unread.extend(loaded.decl.unread.iter().map(|region| (record.git_path.clone(), region.clone())));
             let doc = record.doc(side);
             let root = root_of(path);
+            let inheritance = root.and_then(|root| {
+                let decl = root.loaded()?.decl.workspace.valid()?;
+                Some(Inheritance { root, decl })
+            });
             let edition = match loaded.decl.package.valid() {
                 Some(package) => {
                     check_inherited_version(doc, &package.version, root, findings);
-                    edition_of(doc, &package.edition, root, findings)
+                    let workspace = inheritance.as_ref().map(|inheritance| inheritance.decl);
+                    if let Inheritable::Inherit(at) = &package.edition
+                        && workspace.and_then(|workspace| workspace.package_edition.valid()).is_none()
+                    {
+                        findings.limit(doc.limit(LimitCode::UnresolvedInheritance, at.as_ref()));
+                    }
+                    edition_of(&package.edition, workspace)
                 }
                 None => Edition::Unknown,
             };
@@ -223,10 +247,6 @@ impl CargoSide {
                 };
                 targets.insert(path.clone(), discovery.discover(package, &loaded.decl.targets, findings));
             }
-            let inheritance = root.and_then(|root| {
-                let decl = root.loaded()?.decl.workspace.valid()?;
-                Some(Inheritance { root, decl })
-            });
             let resolver = Resolver {
                 doc,
                 record,
@@ -234,8 +254,24 @@ impl CargoSide {
                 inheritance,
                 edition,
             };
+            if !edition.accepts_legacy_dependency_tables() {
+                for legacy in &loaded.decl.legacy_tables {
+                    if edition == Edition::E2024 {
+                        findings.diagnostic(doc.diagnostic(DiagnosticCode::InvalidField, &legacy.field, legacy.at.as_ref()));
+                    }
+                    if let Some(region) = &legacy.region {
+                        findings.limit(doc.limit(LimitCode::StructuredComparisonUnavailable, legacy.at.as_ref()));
+                        unread.push((record.git_path.clone(), region.clone()));
+                    }
+                }
+            }
             for decl in &loaded.decl.deps {
-                resolved.push(resolver.resolve(decl, findings));
+                // Keep authored-field diagnostics even when the surrounding
+                // table cannot establish dependency facts.
+                let facts = resolver.resolve(decl, findings);
+                if decl.eligible(edition) {
+                    resolved.push(facts);
+                }
             }
             let definitions = Resolver {
                 inheritance: None,
@@ -246,9 +282,10 @@ impl CargoSide {
                     resolved.push(definitions.resolve(decl, findings));
                 }
             }
-            if let (Some(id), Some(list)) = (record.package_id(), loaded.decl.source_inputs.valid()) {
-                for (_, text) in &list.items {
-                    source_inputs.push((id.clone(), GitPath::from(text.value.as_str())));
+            if let Some(list) = loaded.decl.source_inputs.valid() {
+                let paths = manifest::source_input_paths(doc, findings, &record.dir, &files, list);
+                if let Some(id) = record.package_id() {
+                    source_inputs.extend(paths.into_iter().map(|path| (id.clone(), path)));
                 }
             }
         }
@@ -261,7 +298,7 @@ impl CargoSide {
             resolved,
             unread,
             source_inputs,
-            modules: RefCell::new(BTreeMap::new()),
+            modules: OnceCell::new(),
         }
     }
 
@@ -302,10 +339,8 @@ impl CargoSide {
         }
     }
 
-    /// Package, target and module facts for one Rust file, resolved from
-    /// target roots through literal module declarations read through the
-    /// report's `rust` cache, so the walk and declaration comparison share
-    /// one parse per distinct content.
+    /// All captured placements of this file, plus its separate owning
+    /// package for the fallback candidate when no ordinary target is known.
     pub(crate) fn rust_context(
         &self,
         snapshot: &dyn Snapshot,
@@ -323,60 +358,117 @@ impl CargoSide {
         declarations: &dyn Fn(&[u8]) -> Option<Vec<ModuleDecl>>,
         findings: &mut Findings,
     ) -> RustFileContext {
-        let Some(record) = self.manifest_for(path).filter(|record| record.shape() == Shape::Package) else {
-            return RustFileContext::default();
+        let modules = self.modules.get_or_init(|| self.module_index(snapshot, declarations, findings));
+        let owner = self.manifest_for(path).filter(|record| matches!(record.shape(), Shape::Package | Shape::Unknown));
+        let mut context = RustFileContext {
+            package: owner.and_then(ManifestRecord::package_name).map(|name| name.value.clone()),
+            package_manifest: owner.map(|record| record.git_path.clone()),
+            targets: modules.targets.get(path).cloned().unwrap_or_default(),
+            packages: Rc::clone(&modules.packages),
+            build_scripts: modules.build_scripts.get(path).cloned().unwrap_or_default(),
         };
-        let package = record.package_name().map(|name| name.value.clone());
-        let Some(package_targets) = self.targets.get(&record.path) else {
-            return RustFileContext {
-                package,
-                ..RustFileContext::default()
-            };
-        };
-        if package_targets.build_script.as_deref() == Some(path) {
-            return RustFileContext {
-                package,
-                build_script: true,
-                ..RustFileContext::default()
-            };
-        }
-        let modules = self.modules.borrow().get(&record.path).cloned();
-        let modules = match modules {
-            Some(modules) => modules,
-            None => {
-                let walked = Rc::new(targets::walk(self.side, snapshot, &package_targets.targets, declarations, findings));
-                self.modules.borrow_mut().insert(record.path.clone(), walked.clone());
-                walked
-            }
-        };
-        let mut found: Vec<_> = modules.files.get(path).map_or_else(Vec::new, |set| set.iter().cloned().collect());
-        if found.is_empty() {
-            found = modules
-                .unknown
-                .iter()
-                .map(|(kind, name)| crate::side::TargetModule {
-                    kind: *kind,
-                    name: name.clone(),
+        if context.targets.is_empty() && context.build_scripts.is_empty()
+            && let Some(owner) = context.package_manifest.as_ref().and_then(|manifest| context.packages.get(manifest))
+        {
+            let package = context.owner();
+            context.targets.extend(owner.incomplete_walks.iter().map(|target| {
+                TargetModule {
+                    package: package.clone(),
+                    kind: target.kind,
+                    name: target.name.clone(),
                     module_path: None,
-                })
-                .collect();
+                    conditional: false,
+                    test_only: false,
+                }
+            }));
         }
         let limit = |code| Limit::new(code, Analysis::Cargo).side(self.side).path(GitPath::from(path));
-        if found.is_empty() {
+        if (context.targets.is_empty() && context.build_scripts.is_empty()
+                && owner.is_some_and(|record| record.shape() == Shape::Package))
+            || modules.uncertain_roots.contains(path)
+        {
             findings.limit(limit(LimitCode::TargetUnknown));
-        } else if found.iter().any(|target| target.module_path.is_none()) {
+        }
+        if context.targets.iter().any(|target| target.module_path.is_none()) {
             findings.limit(limit(LimitCode::ModulePathUnknown));
         }
-        let test_context = !found.is_empty()
-            && found
-                .iter()
-                .all(|target| matches!(target.kind, TargetKind::Test | TargetKind::Bench | TargetKind::Example));
-        RustFileContext {
-            package,
-            targets: found,
-            test_context,
-            build_script: false,
+        context
+    }
+
+    fn module_index(
+        &self,
+        snapshot: &dyn Snapshot,
+        declarations: &dyn Fn(&[u8]) -> Option<Vec<ModuleDecl>>,
+        findings: &mut Findings,
+    ) -> ModuleIndex {
+        // The same root can belong to multiple ordinary targets and also a
+        // build script. Its literal child paths and gates are the same.
+        let roots: BTreeSet<&[u8]> = self.targets.values().flat_map(|package| {
+            let build_script = package.build_script.as_deref()
+                .filter(|path| matches!(snapshot.entries().get(*path), Some(Entry::Blob { .. })));
+            package.targets.iter().map(|target| target.root.as_slice()).chain(build_script)
+        }).collect();
+        let failed = snapshot.failed().into_iter().collect();
+        let walks: BTreeMap<_, _> = roots.into_iter().map(|root| {
+            (root, targets::walk(self.side, snapshot, root, &failed, declarations, findings))
+        }).collect();
+
+        let mut targets = BTreeMap::<Vec<u8>, Vec<TargetModule>>::new();
+        let mut build_scripts = BTreeMap::<Vec<u8>, BTreeSet<BuildScriptModule>>::new();
+        let mut uncertain_roots = BTreeSet::new();
+        let mut packages = BTreeMap::new();
+        for record in self.manifests.values() {
+            let package = PlacementPackage {
+                manifest: Some(record.git_path.clone()),
+                name: record.package_name().map(|name| name.value.clone()),
+            };
+            let mut evidence = PackageTargetEvidence {
+                name: package.name.clone(),
+                uncertainty: None,
+                incomplete_walks: BTreeSet::new(),
+            };
+            if let Some(declared) = self.targets.get(&record.path) {
+                uncertain_roots.extend(declared.uncertain_roots.iter().cloned());
+                for target in &declared.targets {
+                    let walk = &walks[target.root.as_slice()];
+                    if walk.incomplete {
+                        evidence.incomplete_walks.insert(crate::report::TestTarget {
+                            kind: target.kind, name: target.name.clone(),
+                        });
+                    }
+                    for (file, routes) in &walk.files {
+                        targets.entry(file.clone()).or_default().extend(routes.iter().map(|route| TargetModule {
+                            package: package.clone(),
+                            kind: target.kind,
+                            name: target.name.clone(),
+                            module_path: Some(route.module_path.clone()),
+                            conditional: route.conditional,
+                            test_only: route.test_only,
+                        }));
+                    }
+                }
+                if let Some(walk) = declared.build_script.as_deref().and_then(|root| walks.get(root)) {
+                    for (file, routes) in &walk.files {
+                        build_scripts.entry(file.clone()).or_default().extend(routes.iter().map(|route| {
+                            BuildScriptModule {
+                                root: route.module_path.is_empty(),
+                                conditional: route.conditional,
+                                test_only: route.test_only,
+                            }
+                        }));
+                    }
+                }
+                evidence.uncertainty = Some(declared.uncertain_targets.clone());
+            }
+            if matches!(record.shape(), Shape::Package | Shape::Unknown) {
+                packages.insert(record.git_path.clone(), evidence);
+            }
         }
+        for placements in targets.values_mut() {
+            placements.sort_unstable();
+            placements.dedup();
+        }
+        ModuleIndex { targets, build_scripts, uncertain_roots, packages: Rc::new(packages) }
     }
 
     /// Resolved internal path-dependency edges on this side, sorted.
@@ -399,8 +491,8 @@ impl CargoSide {
         edges
     }
 
-    /// Declared `[package.metadata.ci.tests].source-inputs` entries, as
-    /// written (repository-relative).
+    /// Eligible repository-relative `[package.metadata.ci.tests].source-inputs`
+    /// declarations on this side.
     pub(crate) fn source_inputs(&self) -> Vec<(PackageId, GitPath)> {
         self.source_inputs.clone()
     }
@@ -489,18 +581,14 @@ fn workspace_package_field<'a>(root: Option<&'a ManifestRecord>, pick: impl Fn(&
     pick(root?.loaded()?.decl.workspace.valid()?).valid()
 }
 
-fn edition_of(doc: Doc<'_>, edition: &Inheritable, root: Option<&ManifestRecord>, findings: &mut Findings) -> Edition {
+fn edition_of(edition: &Inheritable, workspace: Option<&WorkspaceDecl>) -> Edition {
     match edition {
         // Cargo's default when no edition is written.
         Inheritable::Absent => Edition::E2015,
         Inheritable::Literal(text) => Edition::parse(&text.value),
-        Inheritable::Inherit(at) => match workspace_package_field(root, |workspace| &workspace.package_edition) {
-            Some(text) => Edition::parse(&text.value),
-            None => {
-                findings.limit(doc.limit(LimitCode::UnresolvedInheritance, at.as_ref()));
-                Edition::Unknown
-            }
-        },
+        Inheritable::Inherit(_) => workspace
+            .and_then(|workspace| workspace.package_edition.valid())
+            .map_or(Edition::Unknown, |text| Edition::parse(&text.value)),
         Inheritable::Invalid => Edition::Unknown,
     }
 }

@@ -7,11 +7,13 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+use super::paths::{is_within, join};
 use super::shape::{
     self, DependencyShape, Doc, Got, List, Text, at_of, boolean, field, string, string_list, table, table_list,
 };
+use super::Edition;
 use crate::config::{Mapping, Member};
-use crate::report::{DeclaredField, DependencyScope, DependencyTable, DiagnosticCode, LimitCode, TargetKind};
+use crate::report::{DeclaredField, DependencyScope, DependencyTable, DiagnosticCode, GitPath, LimitCode, TargetKind};
 use crate::side::Findings;
 
 #[derive(Debug, Clone)]
@@ -25,8 +27,21 @@ pub(super) struct Declarations {
     /// declaration missing from `deps` (or `workspace.deps`) is proven absent
     /// only outside every one of them.
     pub unread: Vec<Unread>,
+    /// Valid dependency tables written with legacy underscore spellings
+    /// (`dev_dependencies`, `build_dependencies`), diagnosed in edition 2024.
+    pub legacy_tables: Vec<LegacyTable>,
     pub targets: TargetDecls,
     pub source_inputs: Got<List<Text>>,
+}
+
+/// A dependency table written with Cargo's legacy underscore spelling.
+#[derive(Debug, Clone)]
+pub(super) struct LegacyTable {
+    pub field: Vec<String>,
+    pub at: Option<Range<usize>>,
+    /// The canonical dependency region affected when the legacy spelling is
+    /// the only spelling written.
+    pub region: Option<Unread>,
 }
 
 /// A region of one manifest whose dependency declarations could not be read,
@@ -162,6 +177,12 @@ pub(super) struct DepDecl {
     pub spec: Option<DepSpec>,
 }
 
+impl DepDecl {
+    pub(super) fn eligible(&self, edition: Edition) -> bool {
+        !self.underscore_table || edition.accepts_legacy_dependency_tables()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct DepSpec {
     pub version: Got<Text>,
@@ -173,11 +194,14 @@ pub(super) struct DepSpec {
     pub registry_index: Got<Text>,
     pub package: Got<Text>,
     pub optional: Got<bool>,
+    pub optional_at: Option<Range<usize>>,
     pub default_features: Got<bool>,
+    pub default_features_at: Option<Range<usize>>,
     /// `default_features` was the spelling written.
     pub underscore_default_features: bool,
     pub features: Got<List<Text>>,
     pub workspace: Got<bool>,
+    pub workspace_at: Option<Range<usize>>,
     pub declared: BTreeSet<DeclaredField>,
 }
 
@@ -256,9 +280,10 @@ pub(super) fn read(doc: Doc<'_>, findings: &mut Findings, root: &Mapping) -> Dec
         Got::Valid(workspace) => Got::Valid(read_workspace(doc, findings, workspace, &mut unread)),
     };
     let mut deps = Vec::new();
+    let mut legacy_tables = Vec::new();
     let mut source_inputs = Got::Absent;
     if package.is_present() {
-        let mut out = (&mut deps, &mut unread);
+        let mut out = (&mut deps, &mut unread, &mut legacy_tables);
         dependency_tables(doc, findings, root, &[], DependencyScope::Package, None, &mut out);
         let targets = table(doc, findings, &key("target"), root.get("target"));
         let region = Unread {
@@ -303,6 +328,7 @@ pub(super) fn read(doc: Doc<'_>, findings: &mut Findings, root: &Mapping) -> Dec
         workspace,
         deps,
         unread,
+        legacy_tables,
         targets,
         source_inputs,
     }
@@ -412,7 +438,7 @@ fn dependency_tables(
     base: &[String],
     scope: DependencyScope,
     target: Option<String>,
-    (out, unread): &mut (&mut Vec<DepDecl>, &mut Vec<Unread>),
+    (out, unread, legacy_tables): &mut (&mut Vec<DepDecl>, &mut Vec<Unread>, &mut Vec<LegacyTable>),
 ) {
     for (kind, hyphen, underscore) in TABLES {
         let written = owner.get(hyphen);
@@ -426,12 +452,21 @@ fn dependency_tables(
             (None, None) => continue,
         };
         let table_field = field(base, name);
-        let got = table(doc, findings, &table_field, Some(member));
         let region = Unread {
             scope: Some(scope),
             table: Some(kind),
             targets: Targets::Only(target.clone()),
         };
+        if let Some((legacy_name, legacy_member)) = alternate
+            && legacy_member.value.as_mapping().is_some()
+        {
+            legacy_tables.push(LegacyTable {
+                field: field(base, legacy_name),
+                at: legacy_member.key_span.clone().or_else(|| legacy_member.value.span.clone()),
+                region: underscore_table.then(|| region.clone()),
+            });
+        }
+        let got = table(doc, findings, &table_field, Some(member));
         unread_if_invalid(doc, findings, &got, Some(member), region, unread);
         if let Got::Valid(table) = got {
             for (alias, member) in table {
@@ -466,10 +501,13 @@ fn read_dependency(
             registry_index: Got::Absent,
             package: Got::Absent,
             optional: Got::Absent,
+            optional_at: None,
             default_features: Got::Absent,
+            default_features_at: None,
             underscore_default_features: false,
             features: Got::Absent,
             workspace: Got::Absent,
+            workspace_at: None,
             declared: BTreeSet::from([DeclaredField::Version]),
         },
         DependencyShape::Table(spec) => read_spec(doc, findings, name, spec),
@@ -516,10 +554,13 @@ fn read_spec(doc: Doc<'_>, findings: &mut Findings, name: &[String], spec: &Mapp
         registry_index: text(findings, "registry-index"),
         package: text(findings, "package"),
         optional: boolean(doc, findings, &field(name, "optional"), spec.get("optional")),
+        optional_at: spec.get("optional").and_then(at_of).cloned(),
         default_features: boolean(doc, findings, &field(name, default_name), default_member),
+        default_features_at: default_member.and_then(at_of).cloned(),
         underscore_default_features: hyphen.is_none() && underscore.is_some(),
         features: string_list(doc, findings, &field(name, "features"), spec.get("features")),
         workspace: boolean(doc, findings, &field(name, "workspace"), spec.get("workspace")),
+        workspace_at: spec.get("workspace").and_then(at_of).cloned(),
         declared: BTreeSet::new(),
     };
     let mut declared = BTreeSet::new();
@@ -575,6 +616,8 @@ fn read_target(doc: Doc<'_>, findings: &mut Findings, base: &[String], target: &
     }
 }
 
+const SOURCE_INPUTS: &str = "source-inputs";
+
 fn read_source_inputs(doc: Doc<'_>, findings: &mut Findings, package: &Mapping) -> Got<List<Text>> {
     let mut base = key("package");
     let mut current = package;
@@ -586,5 +629,39 @@ fn read_source_inputs(doc: Doc<'_>, findings: &mut Findings, package: &Mapping) 
             Got::Invalid => return Got::Invalid,
         }
     }
-    string_list(doc, findings, &field(&base, "source-inputs"), current.get("source-inputs"))
+    string_list(doc, findings, &field(&base, SOURCE_INPUTS), current.get(SOURCE_INPUTS))
+}
+
+/// Source suffixes under `ci-test-inputs-v1`, as listed in the planner's tables.
+const SOURCE_SUFFIXES: &[&str] = &[
+    "bash", "c", "cc", "cjs", "cpp", "cs", "css", "fish", "go", "h", "hpp", "html", "java",
+    "js", "jsx", "kt", "lua", "mjs", "nu", "php", "pl", "proto", "ps1", "py", "rb", "rs",
+    "scala", "scm", "scss", "sh", "sql", "svelte", "swift", "ts", "tsx", "vue", "zsh",
+];
+
+/// Keep the eligible declarations even when another list element is invalid.
+pub(super) fn source_input_paths(
+    doc: Doc<'_>,
+    findings: &mut Findings,
+    dir: &[u8],
+    files: &BTreeSet<Vec<u8>>,
+    list: &List<Text>,
+) -> Vec<GitPath> {
+    let field = ["package", "metadata", "ci", "tests", SOURCE_INPUTS].map(str::to_owned);
+    let mut seen = BTreeSet::new();
+    let mut accepted = Vec::new();
+    for (index, text) in &list.items {
+        let path = text.value.as_bytes();
+        let portable = !text.value.contains('\\') && join(b"", &text.value).as_deref() == Some(path);
+        let basename = text.value.rsplit_once('/').map_or(text.value.as_str(), |(_, name)| name);
+        let source = basename.rsplit_once('.').is_some_and(|(stem, suffix)| {
+            !stem.is_empty() && SOURCE_SUFFIXES.contains(&suffix.to_lowercase().as_str())
+        });
+        if portable && source && !is_within(dir, path) && files.contains(path) && seen.insert(path) {
+            accepted.push(GitPath::from(path));
+        } else {
+            findings.diagnostic(doc.diagnostic(DiagnosticCode::InvalidElement, &field, text.at.as_ref()).index(*index));
+        }
+    }
+    accepted
 }

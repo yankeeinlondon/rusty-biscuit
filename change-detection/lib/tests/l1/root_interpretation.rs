@@ -361,7 +361,7 @@ fn expected_comparison_id(
     let mut identity = serde_json::json!({
         "generation": 1,
         "mode": mode,
-        "analyzer_version": 1,
+        "analyzer_version": 4,
         "base": run.base_inventory_id,
         "head": run.head_inventory_id,
         "options": run.options_digest,
@@ -379,108 +379,159 @@ fn expected_comparison_id(
     Digest::of_json(&identity)
 }
 
-#[test]
-fn root_interpretation_native_backslash_binds_platform_outcome_in_all_modes() {
-    for mode in [Mode::Committed, Mode::Staged, Mode::Worktree] {
-        let copies = Copies::new(mode, &[Entry::Relative(r"src\lib.rs")], &[Entry::Relative(r"src\lib.rs")]);
-        let original = copies.original();
-        let relocated = copies.relocated();
-        assert_eq!(original, relocated, "{mode:?}: same host stays identical across checkouts");
-        if mode == Mode::Committed {
-            assert_eq!(copies.bare(), original, "bare committed copy matches on the same host");
-        }
-
-        let unix_id = expected_comparison_id(
-            mode,
-            &original,
-            Some(&[
-                (Side::Old, r"src\lib.rs", Some(r"src\lib.rs")),
-                (Side::New, r"src\lib.rs", Some(r"src\lib.rs")),
-            ]),
-        );
-        let windows_id = expected_comparison_id(
-            mode,
-            &original,
-            Some(&[
-                (Side::Old, r"src\lib.rs", Some("src/lib.rs")),
-                (Side::New, r"src\lib.rs", Some("src/lib.rs")),
-            ]),
-        );
-        let unbound_id = expected_comparison_id(mode, &original, None);
-        assert_ne!(unix_id, windows_id, "Unix and Windows interpretations must not share a comparison_id");
-        assert_ne!(unix_id, unbound_id);
-        assert_ne!(windows_id, unbound_id);
-
-        if cfg!(windows) {
-            assert_eq!(original.effects, vec![Side::Old, Side::New]);
-            assert!(original.invalid.is_empty());
-            assert!(original.unresolved.is_empty());
-            assert_eq!(original.id, windows_id);
-        } else {
-            assert!(original.effects.is_empty());
-            assert!(original.invalid.is_empty());
-            assert_eq!(original.unresolved, vec![Some(SideOrBoth::Both)]);
-            assert_eq!(original.id, unix_id);
-        }
+fn assert_native_backslash(mode: Mode) {
+    let copies = Copies::new(mode, &[Entry::Relative(r"src\lib.rs")], &[Entry::Relative(r"src\lib.rs")]);
+    let original = copies.original();
+    let relocated = copies.relocated();
+    assert_eq!(original, relocated, "{mode:?}: same host stays identical across checkouts");
+    if mode == Mode::Committed {
+        assert_eq!(copies.bare(), original, "bare committed copy matches on the same host");
     }
-}
 
-#[test]
-fn root_interpretation_drive_prefix_binds_platform_outcome_in_all_modes() {
-    for mode in [Mode::Committed, Mode::Staged, Mode::Worktree] {
-        let copies = Copies::new(mode, &[Entry::Relative("C:src/lib.rs")], &[Entry::Relative("C:src/lib.rs")]);
-        let original = copies.original();
-        let relocated = copies.relocated();
-        assert_eq!(original, relocated, "{mode:?}: same host stays identical across checkouts");
-        if mode == Mode::Committed {
-            assert_eq!(copies.bare(), original, "bare committed copy matches on the same host");
-        }
+    let unix_id = expected_comparison_id(
+        mode,
+        &original,
+        Some(&[
+            (Side::Old, r"src\lib.rs", Some(r"src\lib.rs")),
+            (Side::New, r"src\lib.rs", Some(r"src\lib.rs")),
+        ]),
+    );
+    let windows_id = expected_comparison_id(
+        mode,
+        &original,
+        Some(&[
+            (Side::Old, r"src\lib.rs", Some("src/lib.rs")),
+            (Side::New, r"src\lib.rs", Some("src/lib.rs")),
+        ]),
+    );
+    let unbound_id = expected_comparison_id(mode, &original, None);
+    assert_ne!(unix_id, windows_id, "Unix and Windows interpretations must not share a comparison_id");
+    assert_ne!(unix_id, unbound_id);
+    assert_ne!(windows_id, unbound_id);
 
-        let unix_id = expected_comparison_id(
-            mode,
-            &original,
-            Some(&[
-                (Side::Old, "C:src/lib.rs", Some("C:src/lib.rs")),
-                (Side::New, "C:src/lib.rs", Some("C:src/lib.rs")),
-            ]),
-        );
-        let windows_id = expected_comparison_id(
-            mode,
-            &original,
-            Some(&[(Side::Old, "C:src/lib.rs", None), (Side::New, "C:src/lib.rs", None)]),
-        );
-        let unbound_id = expected_comparison_id(mode, &original, None);
-        assert_ne!(unix_id, windows_id, "Unix unresolved and Windows invalid-entry must not share an ID");
-        assert_ne!(unix_id, unbound_id);
-        assert_ne!(windows_id, unbound_id);
-
-        if cfg!(windows) {
-            assert!(original.effects.is_empty());
-            assert_eq!(original.invalid, vec![Some(SideOrBoth::Both)]);
-            assert!(original.unresolved.is_empty());
-            assert_eq!(original.id, windows_id);
-        } else {
-            assert!(original.effects.is_empty());
-            assert!(original.invalid.is_empty());
-            assert_eq!(original.unresolved, vec![Some(SideOrBoth::Both)]);
-            assert_eq!(original.id, unix_id);
-        }
-    }
-}
-
-#[test]
-fn root_interpretation_portable_relative_control_keeps_unbound_cross_host_identity() {
-    for mode in [Mode::Committed, Mode::Staged, Mode::Worktree] {
-        let copies = Copies::new(mode, &[Entry::Relative("./src/./lib.rs")], &[Entry::Relative("./src/./lib.rs")]);
-        let original = copies.original();
-        let unbound_id = expected_comparison_id(mode, &original, None);
+    if cfg!(windows) {
         assert_eq!(original.effects, vec![Side::Old, Side::New]);
         assert!(original.invalid.is_empty());
         assert!(original.unresolved.is_empty());
-        assert_eq!(original.id, unbound_id, "{mode:?}: portable relative paths omit path_interpretation");
-        assert_eq!(copies.relocated(), original);
-        if mode == Mode::Committed {
-            assert_eq!(copies.bare(), original);
-        }
+        assert_eq!(original.id, windows_id);
+    } else {
+        assert!(original.effects.is_empty());
+        assert!(original.invalid.is_empty());
+        assert_eq!(original.unresolved, vec![Some(SideOrBoth::Both)]);
+        assert_eq!(original.id, unix_id);
     }
+}
+
+fn assert_drive_prefix(raw: &'static str, mode: Mode) {
+    let copies = Copies::new(mode, &[Entry::Relative(raw)], &[Entry::Relative(raw)]);
+    let original = copies.original();
+    let relocated = copies.relocated();
+    assert_eq!(original, relocated, "{raw} {mode:?}: same host stays identical across checkouts");
+    if mode == Mode::Committed {
+        assert_eq!(copies.bare(), original, "{raw}: bare committed copy matches on the same host");
+    }
+
+    let unix_id = expected_comparison_id(
+        mode,
+        &original,
+        Some(&[
+            (Side::Old, raw, Some("C:src/lib.rs")),
+            (Side::New, raw, Some("C:src/lib.rs")),
+        ]),
+    );
+    let windows_id = expected_comparison_id(
+        mode,
+        &original,
+        Some(&[(Side::Old, raw, None), (Side::New, raw, None)]),
+    );
+    let unbound_id = expected_comparison_id(mode, &original, None);
+    assert_ne!(unix_id, windows_id, "{raw}: Unix unresolved and Windows invalid-entry must not share an ID");
+    assert_ne!(unix_id, unbound_id);
+    assert_ne!(windows_id, unbound_id);
+
+    if cfg!(windows) {
+        assert!(original.effects.is_empty());
+        assert_eq!(original.invalid, vec![Some(SideOrBoth::Both)]);
+        assert!(original.unresolved.is_empty());
+        assert_eq!(original.id, windows_id);
+    } else {
+        assert!(original.effects.is_empty());
+        assert!(original.invalid.is_empty());
+        assert_eq!(original.unresolved, vec![Some(SideOrBoth::Both)]);
+        assert_eq!(original.id, unix_id);
+    }
+}
+
+fn assert_portable_relative_control(mode: Mode) {
+    let copies = Copies::new(mode, &[Entry::Relative("./src/./lib.rs")], &[Entry::Relative("./src/./lib.rs")]);
+    let original = copies.original();
+    let unbound_id = expected_comparison_id(mode, &original, None);
+    assert_eq!(original.effects, vec![Side::Old, Side::New]);
+    assert!(original.invalid.is_empty());
+    assert!(original.unresolved.is_empty());
+    assert_eq!(original.id, unbound_id, "{mode:?}: portable relative paths omit path_interpretation");
+    assert_eq!(copies.relocated(), original);
+    if mode == Mode::Committed {
+        assert_eq!(copies.bare(), original);
+    }
+}
+
+#[test]
+fn root_interpretation_native_backslash_binds_platform_outcome_committed() {
+    assert_native_backslash(Mode::Committed);
+}
+
+#[test]
+fn root_interpretation_native_backslash_binds_platform_outcome_staged() {
+    assert_native_backslash(Mode::Staged);
+}
+
+#[test]
+fn root_interpretation_native_backslash_binds_platform_outcome_worktree() {
+    assert_native_backslash(Mode::Worktree);
+}
+
+#[test]
+fn root_interpretation_drive_prefix_binds_platform_outcome_committed() {
+    assert_drive_prefix("C:src/lib.rs", Mode::Committed);
+}
+
+#[test]
+fn root_interpretation_drive_prefix_binds_platform_outcome_staged() {
+    assert_drive_prefix("C:src/lib.rs", Mode::Staged);
+}
+
+#[test]
+fn root_interpretation_drive_prefix_binds_platform_outcome_worktree() {
+    assert_drive_prefix("C:src/lib.rs", Mode::Worktree);
+}
+
+#[test]
+fn root_interpretation_dot_drive_prefix_binds_platform_outcome_committed() {
+    assert_drive_prefix("./C:src/lib.rs", Mode::Committed);
+}
+
+#[test]
+fn root_interpretation_dot_drive_prefix_binds_platform_outcome_staged() {
+    assert_drive_prefix("./C:src/lib.rs", Mode::Staged);
+}
+
+#[test]
+fn root_interpretation_dot_drive_prefix_binds_platform_outcome_worktree() {
+    assert_drive_prefix("./C:src/lib.rs", Mode::Worktree);
+}
+
+#[test]
+fn root_interpretation_portable_relative_control_keeps_unbound_cross_host_identity_committed() {
+    assert_portable_relative_control(Mode::Committed);
+}
+
+#[test]
+fn root_interpretation_portable_relative_control_keeps_unbound_cross_host_identity_staged() {
+    assert_portable_relative_control(Mode::Staged);
+}
+
+#[test]
+fn root_interpretation_portable_relative_control_keeps_unbound_cross_host_identity_worktree() {
+    assert_portable_relative_control(Mode::Worktree);
 }

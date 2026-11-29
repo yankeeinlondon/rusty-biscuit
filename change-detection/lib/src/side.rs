@@ -5,10 +5,13 @@
 //! source file is always read from the side being analyzed (never from the
 //! live checkout) and each distinct object is read at most once per report.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::report::{Analysis, Diagnostic, DiagnosticCode, Entry, GitPath, Limit, Side, TargetKind};
+use tree_hugger::{RustInlineModule, RustPathAttribute};
+
+use crate::report::{Analysis, Diagnostic, DiagnosticCode, Entry, GitPath, Limit, Side, TargetKind, TestTarget};
 
 /// Detailed analysis reads at most this many bytes of one file on one side.
 pub(crate) const MAX_ANALYZED_FILE_BYTES: u64 = 8 * 1024 * 1024;
@@ -164,45 +167,107 @@ impl Findings {
 /// One literal out-of-line module declaration (`mod name;`) found in a Rust
 /// file, produced by `source::RustCache::module_declarations` and consumed
 /// by Cargo target/module resolution.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ModuleDecl {
-    /// The declared module name.
     pub name: String,
-    /// Names of the inline `mod name { ... }` blocks enclosing the
-    /// declaration, outermost first.
-    pub inline_ancestry: Vec<String>,
-    /// The literal `#[path = "..."]` value, when written.
-    pub path_attribute: Option<String>,
-    /// A `#[path]` (or another attribute affecting the location) that is not
-    /// a single string literal: the module location cannot be established.
-    pub unsupported_path_attribute: bool,
+    /// Inline ancestors in order from the file to this declaration.
+    pub inline_ancestry: Vec<RustInlineModule>,
+    pub path: RustPathAttribute,
     /// The declaration is behind a `cfg`/`cfg_attr` attribute.
     pub conditional: bool,
+    /// A literal `cfg(test)` predicate guards the declaration.
+    pub test_only: bool,
 }
 
 /// What side-local Cargo facts say about one Rust source file on one side.
-/// Produced by `cargo` and consumed by `source` to assign roles and test
-/// identities.
+/// Source analysis uses them for roles, test identities, and limits.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RustFileContext {
-    /// The owning package name, when ownership is established.
+    /// Owner used for the unknown-target candidate when no route is established.
     pub package: Option<String>,
+    pub package_manifest: Option<GitPath>,
     /// Every target that may compile this file, each with the module path of
     /// the file inside that target (`None` when unknown).
     pub targets: Vec<TargetModule>,
-    /// The file is compiled only as test code (an integration test, bench,
-    /// or example target, or a `#[cfg(test)]` module of a library).
-    pub test_context: bool,
-    /// The file is a Cargo build script.
-    pub build_script: bool,
+    /// Target evidence keyed by consuming manifest, shared across one side.
+    pub packages: Rc<BTreeMap<GitPath, PackageTargetEvidence>>,
+    pub build_scripts: BTreeSet<BuildScriptModule>,
 }
 
-/// One target reaching a source file and the file's module path in it.
+impl RustFileContext {
+    pub(crate) fn owner(&self) -> PlacementPackage {
+        PlacementPackage { manifest: self.package_manifest.clone(), name: self.package.clone() }
+    }
+
+    pub(crate) fn conditional_route(&self) -> bool {
+        self.targets.iter().any(|target| target.conditional)
+            || self.build_scripts.iter().any(|route| route.conditional)
+    }
+
+    /// A file used as a root and as a module cannot establish a universal
+    /// crate-root reference by its text alone.
+    pub(crate) fn is_crate_root(&self) -> bool {
+        (!self.targets.is_empty() || !self.build_scripts.is_empty())
+            && self.targets.iter().all(|target| target.module_path.as_ref().is_some_and(Vec::is_empty))
+            && self.build_scripts.iter().all(|route| route.root)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct PlacementPackage {
+    /// The manifest distinguishes same-named packages.
+    pub manifest: Option<GitPath>,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PackageTargetEvidence {
+    pub name: Option<String>,
+    /// `None` if the manifest cannot establish targets of any kind.
+    pub uncertainty: Option<TargetUncertainty>,
+    /// Known targets whose module walks are incomplete. These can supply a
+    /// fallback identity for otherwise unplaced files owned by this package.
+    pub incomplete_walks: BTreeSet<TestTarget>,
+}
+
+/// A build-script placement contributes roles and limits, without producing
+/// an ordinary test target.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct BuildScriptModule {
+    pub root: bool,
+    pub conditional: bool,
+    pub test_only: bool,
+}
+
+/// Incomplete discovery or placement can hide a target by name or leave an
+/// entire target kind uncertain when the name itself could not be read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TargetUncertainty {
+    pub kinds: BTreeSet<TargetKind>,
+    pub names: BTreeSet<TestTarget>,
+}
+
+/// One route from a target to a source file and its module path.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct TargetModule {
+    pub package: PlacementPackage,
     pub kind: TargetKind,
     pub name: String,
     /// Module path from the target root (`[]` for the root itself), or
     /// `None` when the literal declarations cannot establish it.
     pub module_path: Option<Vec<String>>,
+    /// A module import on this placement's route is conditional.
+    pub conditional: bool,
+    /// A literal `cfg(test)` predicate gates this placement's route.
+    pub test_only: bool,
+}
+
+impl TargetModule {
+    pub(crate) fn is_test(&self) -> bool {
+        self.test_only || matches!(self.kind, TargetKind::Test | TargetKind::Bench | TargetKind::Example)
+    }
+
+    pub(crate) fn identity(&self) -> (&PlacementPackage, TargetKind, &str, Option<&[String]>) {
+        (&self.package, self.kind, &self.name, self.module_path.as_deref())
+    }
 }

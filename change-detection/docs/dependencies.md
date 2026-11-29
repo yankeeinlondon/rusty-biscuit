@@ -11,7 +11,7 @@ crates brought a new crate into the workspace graph.
 | Crate | Why |
 | --- | --- |
 | `sniff` (path) | Repository discovery, pinned commit trees, the pinned index, untracked-file enumeration, worktree settings, package-area derivation, and `blast_radius` interpretation (`parse_blast_radius_detailed`), so a document's declarations mean the same here as in `sniff blast-radius` |
-| `tree-hugger` (path) | Rust declarations, occurrences, attributes, doc comments, macro invocations, and literal `mod` declarations from captured bytes (`SourceFile::from_identified_source`, `captured_rust_analysis`), never from a file on disk |
+| `tree-hugger` (path) | Literal Rust `mod` declarations for placements and detailed declarations, occurrences, attributes, doc comments, and macro invocations for changed files. Both projections use trees parsed from captured bytes. |
 | `biscuit-file` (path; `toml`, `yaml`, `url`; default features off) | The spanned TOML parser, strict single-document YAML, frontmatter extraction, JSON/YAML value locators, and `url` for sanitizing Cargo source locators. No PDF backend |
 | `biscuit-hash` (path; `blake3`, `json`; default features off) | BLAKE3 entry digests and key-order-insensitive canonical-JSON identities (identity generation 1) |
 | `gix` `=0.90.0` (`sha1`, `dirwalk`, `excludes`, `parallel`; default features off) | Object reads, the index, and the ignore-aware directory walk. Pinned with `sniff`, whose handles it shares; `parallel` makes a repository handle `Send + Sync` |

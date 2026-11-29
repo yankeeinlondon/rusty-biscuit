@@ -1,17 +1,21 @@
 //! Declaration pairing, facet comparison, changed-line assignment, test
-//! identities, file-local effects and Rust analysis limits (Rule 11).
+//! identities, file-local effects and Rust analysis limits (Rules 10–11).
 
+mod reexports;
+
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use similar::{Algorithm, DiffTag, TextDiff};
+use tree_hugger::rust_identifier_key;
 
 use crate::report::{
-    Analysis, Confidence, Container, Declaration, DeclarationChangeKind, Endpoint, EndpointType, Evidence, FacetFlags,
-    GitPath, Limit, LimitCode, Origin, Position, Relationship, Role, Side, SideOrBoth, Span, TargetKind, TestChange,
+    Analysis, Confidence, Declaration, DeclarationChangeKind, Endpoint, EndpointType, Evidence, FacetFlags,
+    GitPath, Limit, LimitCode, Origin, Position, Relationship, Role, Side, SideOrBoth, Span, TestChange,
     TestChangeKind, TestTarget, UnassignedRange, UnassignedRegion,
 };
-use crate::side::{Findings, MAX_RELATIONSHIPS_PER_ORIGIN, RustFileContext};
+use crate::side::{Findings, MAX_RELATIONSHIPS_PER_ORIGIN, PlacementPackage, RustFileContext, TargetModule};
 
 use super::facts::{Decl, FileFacts};
 use super::{RustFileComparison, RustSide};
@@ -126,23 +130,21 @@ impl<'a> SideView<'a> {
 
     fn roles(&self, decl: &Decl) -> BTreeSet<Role> {
         let mut roles = BTreeSet::new();
-        if decl.source_test || self.context.test_context {
-            roles.insert(Role::Test);
-            return roles;
+        if decl.source_test {
+            return BTreeSet::from([Role::Test]);
         }
         let targets = &self.context.targets;
-        if targets.is_empty() || targets.iter().any(|target| !is_test_target(target.kind)) {
-            roles.insert(Role::Production);
+        for target in targets {
+            roles.insert(if target.is_test() { Role::Test } else { Role::Production });
         }
-        if targets.iter().any(|target| is_test_target(target.kind)) {
-            roles.insert(Role::Test);
+        for route in &self.context.build_scripts {
+            roles.insert(if route.test_only { Role::Test } else { Role::Production });
+        }
+        if roles.is_empty() {
+            roles.insert(Role::Production);
         }
         roles
     }
-}
-
-fn is_test_target(kind: TargetKind) -> bool {
-    matches!(kind, TargetKind::Test | TargetKind::Bench)
 }
 
 /// Whitespace runs outside string and character literals collapsed to one
@@ -265,17 +267,26 @@ pub(super) fn compare(old: Option<SideView<'_>>, new: Option<SideView<'_>>, find
     // Changed declaration indices per side (0 = old, 1 = new).
     let mut changed: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
     let mut tests = BTreeSet::new();
+    let placements_changed = old.as_ref().zip(new.as_ref()).is_some_and(|(old, new)| {
+        old.context.package != new.context.package
+            || old.context.package_manifest != new.context.package_manifest
+            || !target_identities(&old.context.targets).eq(target_identities(&new.context.targets))
+    });
     for pair in &pairs {
         let declaration = describe(pair, &views, hunks);
-        if declaration.change != DeclarationChangeKind::Unchanged {
+        let text_changed = declaration.change != DeclarationChangeKind::Unchanged;
+        if text_changed {
             changed[0].extend(pair.old);
             changed[1].extend(pair.new);
-            test_changes(pair, &views, declaration.change, &mut tests, &mut limits);
+        }
+        if text_changed || placements_changed {
+            test_changes(pair, &views, text_changed, &mut tests, &mut limits);
         }
         out.declarations.push(declaration);
     }
     out.test_changes = tests.into_iter().collect();
 
+    reexports::compare(&views, &changed, &changes.bytes, &mut out.relationships, &mut limits);
     for (slot, view) in views.into_iter().enumerate() {
         let Some(view) = view else { continue };
         let side_hunks: Vec<(u32, u32)> = hunks.iter().filter(|h| h.0 == view.side).map(|h| (h.1, h.2)).collect();
@@ -412,17 +423,28 @@ fn changed_inside(old: &str, new: &str) -> [Vec<Range<usize>>; 2] {
     out
 }
 
-type PairKey<'a> = (&'a [Container], &'a str, &'a str);
+type PairKey<'a> = (Vec<(&'a str, Cow<'a, str>)>, &'a str, Cow<'a, str>);
 
-/// Pair declarations by unique (containment chain, kind, in-file name). A
-/// key that is not unique on both sides leaves its declarations unpaired
-/// with an `ambiguous_declaration_match` limit.
+/// A Rust path retains its scope boundaries when each identifier is
+/// normalized for identity.
+fn qualified_name_key(written: &str) -> Cow<'_, str> {
+    if written.is_ascii() && !written.contains("r#") {
+        return Cow::Borrowed(written);
+    }
+    Cow::Owned(written.split("::").map(rust_identifier_key).collect::<Vec<_>>().join("::"))
+}
+
+/// Pair declarations by unique (containment chain, kind, in-file name),
+/// independent of identifier spelling. An ambiguous match gets a limit.
 fn pair_declarations(old: Option<&SideView<'_>>, new: Option<&SideView<'_>>, limits: &mut Vec<Limit>) -> Vec<Pair> {
     let mut groups: BTreeMap<PairKey<'_>, [Vec<usize>; 2]> = BTreeMap::new();
     for (slot, view) in [old, new].into_iter().enumerate() {
         let Some(view) = view else { continue };
         for (index, decl) in view.facts.decls.iter().enumerate() {
-            let key = (decl.containment.as_slice(), decl.kind.as_str(), decl.name.as_str());
+            let containment = decl.containment.iter().map(|container| {
+                (container.kind.as_str(), rust_identifier_key(&container.name))
+            }).collect();
+            let key = (containment, decl.kind.as_str(), qualified_name_key(&decl.name));
             groups.entry(key).or_default()[slot].push(index);
         }
     }
@@ -640,68 +662,137 @@ fn merge(mut ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
     merged
 }
 
-/// Candidate test identities for a changed pairing that is a test on either
-/// side.
-fn test_changes(
-    pair: &Pair,
-    views: &[Option<&SideView<'_>>; 2],
-    change: DeclarationChangeKind,
-    tests: &mut BTreeSet<TestChange>,
-    limits: &mut Vec<Limit>,
-) {
-    let old = pair.old.zip(views[0]).map(|(index, view)| (view, &view.facts.decls[index]));
-    let new = pair.new.zip(views[1]).map(|(index, view)| (view, &view.facts.decls[index]));
-    let old_test = old.filter(|(_, decl)| decl.test_function);
-    let new_test = new.filter(|(_, decl)| decl.test_function);
-    let kind = match (old_test.is_some(), new_test.is_some()) {
-        (true, true) if change == DeclarationChangeKind::Modified => TestChangeKind::Modified,
-        (true, false) => TestChangeKind::Removed,
-        (false, true) => TestChangeKind::Added,
-        _ => return,
-    };
-    let paths = (old.map(|(view, _)| view.path.clone()), new.map(|(view, _)| view.path.clone()));
-    for (view, decl) in old_test.into_iter().chain(new_test) {
-        let inline: Vec<String> = decl
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct TestPlacement {
+    package: PlacementPackage,
+    target: Option<TestTarget>,
+    module_path: Option<Vec<String>>,
+}
+
+/// Cargo sorts routes by their placement identity first, so alternative
+/// gates for the same target and module stay next to each other.
+fn target_identities(targets: &[TargetModule]) -> impl Iterator<Item = (&PlacementPackage, crate::report::TargetKind, &str, Option<&[String]>)> {
+    targets.chunk_by(|left, right| left.identity() == right.identity()).map(|group| group[0].identity())
+}
+
+struct TestSide<'a, 'view> {
+    view: &'view SideView<'a>,
+    name: Cow<'view, str>,
+    placements: BTreeSet<TestPlacement>,
+}
+
+impl<'a, 'view> TestSide<'a, 'view> {
+    fn new(view: &'view SideView<'a>, decl: &'view Decl, limits: &mut Vec<Limit>) -> Self {
+        let inline: Vec<_> = decl
             .containment
             .iter()
             .filter(|container| container.kind == "module")
-            .map(|container| container.name.clone())
+            .map(|container| rust_identifier_key(&container.name))
             .collect();
-        let mut groups: BTreeMap<Option<Vec<String>>, Vec<TestTarget>> = BTreeMap::new();
-        for target in &view.context.targets {
-            groups
-                .entry(target.module_path.clone())
-                .or_default()
-                .push(TestTarget { kind: target.kind, name: target.name.clone() });
+        let test_name = rust_identifier_key(&decl.simple_name);
+        let mut placements: BTreeSet<_> = target_identities(&view.context.targets)
+            .map(|(package, kind, name, path)| TestPlacement {
+                package: package.clone(),
+                target: Some(TestTarget { kind, name: name.to_owned() }),
+                module_path: path.map(|path| path.iter().cloned().chain(inline.iter().map(|name| name.as_ref().to_owned())).collect()),
+            })
+            .collect();
+        if placements.is_empty() {
+            placements.insert(TestPlacement { package: view.context.owner(), target: None, module_path: None });
         }
-        let origin = Endpoint {
-            path: Some(view.path.clone()),
-            package: view.context.package.clone(),
-            name: Some(decl.simple_name.clone()),
-            ..Endpoint::new(EndpointType::Test)
-        };
-        if groups.is_empty() {
-            limits.push(view.limit(LimitCode::TargetUnknown).origin(origin.clone()));
-            groups.insert(None, Vec::new());
-        }
-        for (module_path, targets) in groups {
-            if module_path.is_none() {
-                limits.push(view.limit(LimitCode::ModulePathUnknown).origin(origin.clone()));
+        for placement in placements.iter().filter(|placement| placement.module_path.is_none()) {
+            let origin = Endpoint {
+                path: Some(view.path.clone()),
+                package: placement.package.name.clone(),
+                name: Some(test_name.as_ref().to_owned()),
+                ..Endpoint::new(EndpointType::Test)
+            };
+            if placement.target.is_none() {
+                limits.push(view.limit(LimitCode::TargetUnknown).origin(origin.clone()));
             }
-            tests.insert(TestChange {
-                old_path: if kind == TestChangeKind::Added { None } else { paths.0.clone() },
-                new_path: if kind == TestChangeKind::Removed { None } else { paths.1.clone() },
-                change: kind,
-                package: view.context.package.clone(),
-                targets,
-                module_path: module_path.map(|mut path| {
-                    path.extend(inline.iter().cloned());
-                    path
-                }),
-                name: decl.simple_name.clone(),
-            });
+            limits.push(view.limit(LimitCode::ModulePathUnknown).origin(origin));
+        }
+        Self { view, name: test_name, placements }
+    }
+
+    fn may_have(&self, placement: &TestPlacement) -> bool {
+        let Some(manifest) = placement.package.manifest.as_ref() else { return true };
+        let context = self.view.context;
+        let Some(evidence) = context.packages.get(manifest) else { return false };
+        if different_known(&placement.package.name, &evidence.name) {
+            return false;
+        }
+        let Some(uncertainty) = &evidence.uncertainty else { return true };
+        let Some(target) = &placement.target else {
+            return !different_known(&placement.package.manifest, &context.package_manifest)
+                || self.placements.iter().any(|other| other.package.manifest.as_ref() == Some(manifest));
+        };
+        uncertainty.kinds.contains(&target.kind)
+            || uncertainty.names.contains(target)
+            || evidence.incomplete_walks.contains(target)
+            || self.placements.iter().any(|other| {
+                other.package.manifest.as_ref() == Some(manifest)
+                    && other.target.as_ref() == Some(target)
+                    && (placement.module_path.is_none() || other.module_path.is_none() || placement.module_path == other.module_path)
+            })
+    }
+}
+
+/// Compare placements before grouping targets by module for the report. A
+/// declaration can retain one placement while gaining or losing another.
+fn test_changes(
+    pair: &Pair,
+    views: &[Option<&SideView<'_>>; 2],
+    text_changed: bool,
+    tests: &mut BTreeSet<TestChange>,
+    limits: &mut Vec<Limit>,
+) {
+    let [old, new] = std::array::from_fn(|slot| {
+        let (index, view) = [pair.old, pair.new][slot].zip(views[slot])?;
+        let decl = &view.facts.decls[index];
+        decl.test_function.then(|| TestSide::new(view, decl, limits))
+    });
+    let mut grouped: BTreeMap<(_, TestChange), Vec<TestTarget>> = BTreeMap::new();
+    for (side, opposite, one_sided) in [
+        (&old, &new, TestChangeKind::Removed),
+        (&new, &old, TestChangeKind::Added),
+    ] {
+        let Some(side) = side else { continue };
+        for placement in &side.placements {
+            let paired = opposite.as_ref().is_some_and(|other| other.placements.contains(placement));
+            let (change, both_paths) = if paired {
+                if !text_changed || side.view.side == Side::New {
+                    continue;
+                }
+                (TestChangeKind::Modified, true)
+            } else if opposite.as_ref().is_none_or(|other| !other.may_have(placement)) {
+                (one_sided, false)
+            } else if text_changed {
+                // The edited declaration is known, but the other side
+                // cannot confirm or rule out this placement.
+                (TestChangeKind::Modified, false)
+            } else {
+                continue;
+            };
+            let record = TestChange {
+                old_path: old.as_ref().filter(|_| both_paths || side.view.side == Side::Old)
+                    .map(|old| old.view.path.clone()),
+                new_path: new.as_ref().filter(|_| both_paths || side.view.side == Side::New)
+                    .map(|new| new.view.path.clone()),
+                change,
+                package: placement.package.name.clone(),
+                targets: Vec::new(),
+                module_path: placement.module_path.clone(),
+                name: side.name.as_ref().to_owned(),
+            };
+            grouped.entry((&placement.package, record)).or_default().extend(placement.target.iter().cloned());
         }
     }
+    tests.extend(grouped.into_iter().map(|((_, record), targets)| TestChange { targets, ..record }));
+}
+
+fn different_known<T: Eq>(old: &Option<T>, new: &Option<T>) -> bool {
+    old.as_ref().zip(new.as_ref()).is_some_and(|(old, new)| old != new)
 }
 
 /// Limits that concern the whole side of the file.
@@ -713,8 +804,18 @@ fn side_limits(
     limits: &mut Vec<Limit>,
 ) {
     let facts = view.facts;
-    if view.context.build_script {
+    if !view.context.build_scripts.is_empty() {
         limits.push(view.limit(LimitCode::BuildScript));
+    }
+    if view.context.conditional_route() {
+        limits.push(view.limit(LimitCode::ConditionalCompilation));
+    }
+    for gate in &facts.conditional_inner_attributes {
+        if changed_text.iter().any(|change| {
+            change.range.start < gate.scope.end && gate.scope.start < change.range.end
+        }) {
+            limits.push(view.limit(LimitCode::ConditionalCompilation).location(view.span(&gate.attribute)));
+        }
     }
     // A trait `impl` whose header changed (trait, self type, generics,
     // bounds) changes which implementation a call through the trait runs.
@@ -726,7 +827,7 @@ fn side_limits(
     let changed_decls = || changed.iter().map(|&index| &facts.decls[index]);
     // Visible items, and private ones a child module file can name, may be
     // used from other files, which a one-file analysis does not read.
-    if changed_decls().any(|decl| decl.visible || !facts.modules.is_empty()) {
+    if changed_decls().any(|decl| decl.visible || facts.has_out_of_line_modules) {
         limits.push(view.limit(LimitCode::CrossFileReference));
     }
     for invocation in &facts.macros {
@@ -773,6 +874,7 @@ fn effects(view: &SideView<'_>, decl: &Decl, relationships: &mut Vec<Relationshi
     let mut seen = HashSet::new();
     let mut found = Vec::new();
     let (mut name_only, mut unresolved) = (false, false);
+    let name = rust_identifier_key(&decl.simple_name);
     for occurrence in &facts.occurrences {
         let targets_decl = occurrence.target.as_deref() == Some(decl.id.as_str());
         let origin = match occurrence.confidence {
@@ -781,7 +883,7 @@ fn effects(view: &SideView<'_>, decl: &Decl, relationships: &mut Vec<Relationshi
                 name_only = true;
                 Origin::Candidate
             }
-            Confidence::Unresolved if occurrence.target.is_none() && occurrence.target_name == decl.simple_name => {
+            Confidence::Unresolved if occurrence.target.is_none() && rust_identifier_key(&occurrence.target_name) == name => {
                 unresolved = true;
                 continue;
             }

@@ -129,28 +129,29 @@ pub mod testing {
 
     pub use crate::capture::CaptureHooks;
 
-    /// The content parser behind one [`analyze_recording_parses`] entry.
+    /// The content operation behind one [`analyze_recording_parses`] entry.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
     pub enum Parser {
-        /// Tree Hugger extraction of Rust source.
+        /// Tree Hugger syntax parse of Rust source.
         Rust,
+        /// Tree Hugger detailed extraction from a parsed Rust tree.
+        RustAnalysis,
         /// A TOML, JSON or YAML loader (configuration and Cargo files).
         Config,
         /// A Markdown document's frontmatter.
         Documentation,
     }
 
-    /// Every content parse of one analysis, in order, with the exact bytes
-    /// parsed.
+    /// Every content parse and detailed Rust extraction, in order, with
+    /// the exact input bytes.
     pub type ParseLog = Vec<(Parser, Vec<u8>)>;
 
     thread_local! {
         static PARSES: RefCell<Option<ParseLog>> = const { RefCell::new(None) };
     }
 
-    /// Log one parse of `bytes` when [`analyze_recording_parses`] is
-    /// running on this thread. Called by each extractor itself, so a reader
-    /// that bypasses its cache is still counted.
+    /// Log work on `bytes` when [`analyze_recording_parses`] is running
+    /// on this thread. Record at the operation so an uncached call counts.
     pub(crate) fn record(parser: Parser, bytes: &[u8]) {
         PARSES.with_borrow_mut(|log| {
             if let Some(log) = log {
@@ -183,7 +184,7 @@ fn assemble(request: &AnalysisRequest, captured: capture::Captured) -> Report {
     use std::collections::BTreeSet;
 
     use report::{Analysis, FileAnalysis, Limit, LimitCode, Outcome, Owners, Side};
-    use side::{MAX_ANALYZED_FILE_BYTES, ReadOutcome, Snapshot};
+    use side::{MAX_ANALYZED_FILE_BYTES, MAX_RELATIONSHIPS_PER_ORIGIN, ReadOutcome, Snapshot};
 
     let capture::Captured {
         outcome,
@@ -210,7 +211,7 @@ fn assemble(request: &AnalysisRequest, captured: capture::Captured) -> Report {
     let read_failures_before = count_read_failures(&findings);
 
     let parse_cache = config::ParseCache::new();
-    let rust_cache = source::RustCache::new();
+    let rust_cache = source::RustCache::for_comparison(&files);
     let cargo_sides = [
         cargo::CargoSide::read(sides[0], &parse_cache, &mut findings),
         cargo::CargoSide::read(sides[1], &parse_cache, &mut findings),
@@ -265,66 +266,77 @@ fn assemble(request: &AnalysisRequest, captured: capture::Captured) -> Report {
             Some((path_of(side)?, bytes[side_index(side)].clone()?))
         };
         let (old_input, new_input) = (side_input(Side::Old), side_input(Side::New));
-        let name = file.any_path().map(|path| path.as_bytes().to_vec()).unwrap_or_default();
-
-        if name.ends_with(b".rs") {
-            let contexts = [
-                old_input.as_ref().map(|(path, _)| cargo_sides[0].rust_context(sides[0], path.as_bytes(), &rust_cache, &mut findings)),
-                new_input.as_ref().map(|(path, _)| cargo_sides[1].rust_context(sides[1], path.as_bytes(), &rust_cache, &mut findings)),
-            ];
-            let result = source::compare_rust_file(
-                rust_side(Side::Old, &old_input, contexts[0].as_ref()),
-                rust_side(Side::New, &new_input, contexts[1].as_ref()),
-                &rust_cache,
+        let old_domain = old_input.as_ref().map(|(path, _)| classify_path(path.as_bytes()));
+        let new_domain = new_input.as_ref().map(|(path, _)| classify_path(path.as_bytes()));
+        let mut run_domain = |domain: PathDomain, old: &SideInput, new: &SideInput| -> Option<FileAnalysis> {
+            match domain {
+                PathDomain::Rust => {
+                    let contexts = [
+                        old.as_ref().map(|(path, _)| cargo_sides[0].rust_context(sides[0], path.as_bytes(), &rust_cache, &mut findings)),
+                        new.as_ref().map(|(path, _)| cargo_sides[1].rust_context(sides[1], path.as_bytes(), &rust_cache, &mut findings)),
+                    ];
+                    let result = source::compare_rust_file(
+                        rust_side(Side::Old, old, contexts[0].as_ref()),
+                        rust_side(Side::New, new, contexts[1].as_ref()),
+                        &rust_cache,
+                        &mut findings,
+                    );
+                    if result.analyzed && !result.unassigned_ranges.is_empty() {
+                        file.unassigned_ranges.get_or_insert_with(Vec::new).extend(result.unassigned_ranges);
+                    }
+                    report.declarations.extend(result.declarations);
+                    report.test_changes.extend(result.test_changes);
+                    report.relationships.extend(result.relationships);
+                    result.analyzed.then_some(FileAnalysis::Rust)
+                }
+                PathDomain::Config(format) => {
+                    let compared = config::compare_file(as_input(old), as_input(new), format, &parse_cache, &mut findings);
+                    report.config_changes.extend(compared.changes);
+                    compared.analyzed.then_some(match format {
+                        report::ConfigFormat::Toml => FileAnalysis::Toml,
+                        report::ConfigFormat::Json => FileAnalysis::Json,
+                        report::ConfigFormat::Yaml => FileAnalysis::Yaml,
+                    })
+                }
+                PathDomain::Markdown => Some(FileAnalysis::MarkdownFrontmatter),
+                PathDomain::UnsupportedLanguage | PathDomain::UnsupportedFormat => {
+                    let (code, analysis) = match domain {
+                        PathDomain::UnsupportedLanguage => (LimitCode::UnsupportedLanguage, Analysis::Source),
+                        _ => (LimitCode::UnsupportedFormat, Analysis::Config),
+                    };
+                    for (side, input) in [(Side::Old, old), (Side::New, new)] {
+                        if let Some((path, _)) = input {
+                            findings.limit(Limit::new(code, analysis).side(side).path(path.clone()));
+                        }
+                    }
+                    None
+                }
+            }
+        };
+        let (old_analysis, new_analysis) = match (old_domain, new_domain) {
+            (Some(old_d), Some(new_d)) if old_d == new_d => {
+                let analysis = run_domain(old_d, &old_input, &new_input);
+                (analysis, analysis)
+            }
+            _ => (
+                old_domain.and_then(|domain| run_domain(domain, &old_input, &None)),
+                new_domain.and_then(|domain| run_domain(domain, &None, &new_input)),
+            ),
+        };
+        // When both sides succeed in different detailed analyzers, the new
+        // side's analyzer labels the row; otherwise keep whichever succeeded.
+        if let Some(analysis) = new_analysis.or(old_analysis) {
+            file.analysis = analysis;
+        }
+        let lock_old = old_input.as_ref().filter(|(path, _)| is_cargo_lock(path.as_bytes()));
+        let lock_new = new_input.as_ref().filter(|(path, _)| is_cargo_lock(path.as_bytes()));
+        if lock_old.is_some() || lock_new.is_some() {
+            report.dependency_changes.extend(cargo::compare_lockfile(
+                lock_old.map(|(path, data)| (path, &data[..])),
+                lock_new.map(|(path, data)| (path, &data[..])),
+                &parse_cache,
                 &mut findings,
-            );
-            if result.analyzed {
-                file.analysis = FileAnalysis::Rust;
-                if !result.unassigned_ranges.is_empty() {
-                    file.unassigned_ranges = Some(result.unassigned_ranges);
-                }
-            }
-            report.declarations.extend(result.declarations);
-            report.test_changes.extend(result.test_changes);
-            report.relationships.extend(result.relationships);
-        } else if let Some(format) = config::format_for(&name) {
-            let changes = config::compare_file(as_input(&old_input), as_input(&new_input), format, &parse_cache, &mut findings);
-            let malformed = findings.limits.iter().any(|limit| {
-                // Cargo's limit of the same code covers one unreadable region of
-                // a manifest whose TOML still compared.
-                limit.code == LimitCode::StructuredComparisonUnavailable
-                    && limit.analysis == Analysis::Config
-                    && limit.path.as_ref().is_some_and(|path| Some(path) == file.old_path.as_ref() || Some(path) == file.new_path.as_ref())
-            });
-            if !malformed {
-                file.analysis = match format {
-                    report::ConfigFormat::Toml => FileAnalysis::Toml,
-                    report::ConfigFormat::Json => FileAnalysis::Json,
-                    report::ConfigFormat::Yaml => FileAnalysis::Yaml,
-                };
-            }
-            report.config_changes.extend(changes);
-            if name.rsplit(|byte| *byte == b'/').next() == Some(b"Cargo.lock".as_slice()) {
-                report.dependency_changes.extend(cargo::compare_lockfile(
-                    as_input(&old_input),
-                    as_input(&new_input),
-                    &parse_cache,
-                    &mut findings,
-                ));
-            }
-        } else if is_markdown(&name) {
-            file.analysis = FileAnalysis::MarkdownFrontmatter;
-        } else {
-            let code = if is_other_source_language(&name) {
-                (LimitCode::UnsupportedLanguage, Analysis::Source)
-            } else {
-                (LimitCode::UnsupportedFormat, Analysis::Config)
-            };
-            for side in [Side::Old, Side::New] {
-                if let Some(path) = file.path(side).filter(|_| bytes[side_index(side)].is_some()) {
-                    findings.limit(Limit::new(code.0, code.1).side(side).path(path.clone()));
-                }
-            }
+            ));
         }
     }
 
@@ -403,6 +415,9 @@ fn assemble(request: &AnalysisRequest, captured: capture::Captured) -> Report {
         fact_sides,
         &mut findings,
     ));
+    if report.relationships.len() > MAX_RELATIONSHIPS_PER_ORIGIN {
+        impact::cap_per_origin(&mut report.relationships, &mut findings, Analysis::Impact);
+    }
 
     // A required read that failed during analysis makes the report partial:
     // its results are usable but do not describe the whole comparison.
@@ -467,12 +482,39 @@ fn count_read_failures(findings: &side::Findings) -> usize {
         .count()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathDomain {
+    Rust,
+    Config(report::ConfigFormat),
+    Markdown,
+    UnsupportedLanguage,
+    UnsupportedFormat,
+}
+
+fn classify_path(name: &[u8]) -> PathDomain {
+    if name.ends_with(b".rs") {
+        PathDomain::Rust
+    } else if let Some(format) = config::format_for(name) {
+        PathDomain::Config(format)
+    } else if is_markdown(name) {
+        PathDomain::Markdown
+    } else if is_other_source_language(name) {
+        PathDomain::UnsupportedLanguage
+    } else {
+        PathDomain::UnsupportedFormat
+    }
+}
+
+fn is_cargo_lock(name: &[u8]) -> bool {
+    name.rsplit(|byte| *byte == b'/').next() == Some(b"Cargo.lock".as_slice())
+}
+
 fn has_suffix_ignore_case(name: &[u8], suffix: &[u8]) -> bool {
     name.len() >= suffix.len() && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
 fn is_markdown(name: &[u8]) -> bool {
-    has_suffix_ignore_case(name, b".md")
+    name.len() > 3 && has_suffix_ignore_case(name, b".md")
 }
 
 /// Source files of languages this analyzer recognizes but does not analyze

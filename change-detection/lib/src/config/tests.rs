@@ -7,14 +7,14 @@ fn compare(format: ConfigFormat, old: Option<&str>, new: Option<&str>) -> (Vec<C
     let path = GitPath::from("conf/file");
     let cache = ParseCache::new();
     let mut findings = Findings::default();
-    let changes = compare_file(
+    let compared = compare_file(
         old.map(|text| (&path, text.as_bytes())),
         new.map(|text| (&path, text.as_bytes())),
         format,
         &cache,
         &mut findings,
     );
-    (changes, findings)
+    (compared.changes, findings)
 }
 
 fn keyed(changes: &[ConfigChange]) -> Vec<(Vec<&str>, K)> {
@@ -266,8 +266,9 @@ fn config_both_sides_malformed_share_one_limit() {
 fn config_non_utf8_side_is_malformed_without_location() {
     let path = GitPath::from("x.json");
     let mut findings = Findings::default();
-    let changes = compare_file(Some((&path, b"{}")), Some((&path, b"{\"\xff\":1}")), ConfigFormat::Json, &ParseCache::new(), &mut findings);
-    assert!(changes.is_empty());
+    let compared = compare_file(Some((&path, b"{}")), Some((&path, b"{\"\xff\":1}")), ConfigFormat::Json, &ParseCache::new(), &mut findings);
+    assert!(compared.changes.is_empty());
+    assert!(!compared.analyzed);
     assert_eq!(codes(&findings), vec![D::MalformedDocument]);
     assert!(findings.diagnostics[0].location.is_none());
 }

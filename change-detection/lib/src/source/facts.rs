@@ -3,27 +3,25 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::PathBuf;
 
 use tree_hugger::{
-    CapturedRustAnalysis, Confidence as TreeConfidence, LimitReason, ProgrammingLanguage, RustPathAttribute,
-    SourceFile, SymbolKindV2, SymbolRecord, SymbolScope, TextSpan, VisibilityLevel,
+    CapturedRustAnalysis, Confidence as TreeConfidence, LimitReason, ReexportForm,
+    ReexportLimitReason, SymbolKindV2, SymbolRecord, SymbolScope, TextSpan, TreeFile,
+    VisibilityLevel, is_rust_conditional_attribute, is_rust_test_attribute, rust_identifier_key,
 };
 
 use crate::report::{Confidence, Container};
-use crate::side::ModuleDecl;
-
-/// The identity every captured Rust text is analyzed under, so facts depend
-/// on content alone.
-pub(super) const NEUTRAL_IDENTITY: &str = "captured.rs";
 
 #[derive(Debug)]
 pub(super) struct FileFacts {
     pub decls: Vec<Decl>,
     pub occurrences: Vec<Occ>,
+    pub reexports: Vec<Reexport>,
+    pub reexport_macro_limits: Vec<Range<usize>>,
     pub syntax_errors: Vec<Range<usize>>,
     pub macros: Vec<MacroUse>,
-    pub modules: Vec<ModuleDecl>,
+    pub has_out_of_line_modules: bool,
+    pub conditional_inner_attributes: Vec<ConditionalInnerAttribute>,
     /// Owner IDs whose reference coverage Tree Hugger limited because of
     /// indirect (trait) dispatch.
     pub dispatch_limited: HashSet<String>,
@@ -40,6 +38,12 @@ pub(super) struct FileFacts {
 pub(super) struct ImplHeader {
     pub span: Range<usize>,
     pub trait_impl: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct ConditionalInnerAttribute {
+    pub attribute: Range<usize>,
+    pub scope: Range<usize>,
 }
 
 /// One declaration record, located in the file's text.
@@ -87,6 +91,19 @@ pub(super) struct Occ {
 }
 
 #[derive(Debug)]
+pub(super) struct Reexport {
+    pub form: ReexportForm,
+    pub source: String,
+    pub exported: String,
+    pub scope: Option<String>,
+    pub visibility: String,
+    pub conditional: bool,
+    pub attributes: Vec<Range<usize>>,
+    pub leaf: Range<usize>,
+    pub statement: Range<usize>,
+}
+
+#[derive(Debug)]
 pub(super) struct MacroUse {
     /// `include!` (or a path ending in `::include`): code the analysis
     /// cannot see.
@@ -95,21 +112,12 @@ pub(super) struct MacroUse {
 }
 
 impl FileFacts {
-    /// Analyze `text` under the neutral identity; `None` when Tree Hugger
-    /// cannot.
-    pub(super) fn analyze(text: &str) -> Option<Self> {
+    /// Project detailed facts from an already parsed tree.
+    pub(super) fn analyze(tree: &TreeFile) -> Option<Self> {
         #[cfg(feature = "test-fixtures")]
-        crate::testing::record(crate::testing::Parser::Rust, text.as_bytes());
-        let analysis = SourceFile::from_identified_source(
-            PathBuf::from(NEUTRAL_IDENTITY),
-            ProgrammingLanguage::Rust,
-            text.to_string(),
-        )
-        .parse()
-        .ok()?
-        .captured_rust_analysis()
-        .ok()?;
-        Some(Self::project(&analysis, text))
+        crate::testing::record(crate::testing::Parser::RustAnalysis, tree.source().as_bytes());
+        let analysis = tree.captured_rust_analysis().ok()?;
+        Some(Self::project(&analysis, tree.source()))
     }
 
     fn project(analysis: &CapturedRustAnalysis, text: &str) -> Self {
@@ -124,7 +132,7 @@ impl FileFacts {
 
         // Parameters and function-local bindings are part of their
         // function's signature or body, not declarations of their own.
-        let decls = records
+        let decls: Vec<_> = records
             .iter()
             .filter(|record| record.kind != SymbolKindV2::Parameter && record.scope != SymbolScope::Local)
             .map(|record| {
@@ -132,6 +140,11 @@ impl FileFacts {
                 project_record(record, range(declaration), &by_id, &leading, text)
             })
             .collect();
+        let conditional_inner_attributes: Vec<_> = analysis.conditional_inner_attributes.iter().map(|gate| {
+            ConditionalInnerAttribute { attribute: range(&gate.attribute), scope: range(&gate.scope) }
+        }).collect();
+        let (reexports, reexport_macro_limits) =
+            project_reexports(analysis, &leading, &decls, &conditional_inner_attributes, text);
         let occurrences = analysis
             .index
             .occurrences
@@ -169,36 +182,19 @@ impl FileFacts {
             .macro_invocations
             .iter()
             .map(|invocation| MacroUse {
-                include: invocation.name == "include" || invocation.name.ends_with("::include"),
+                include: invocation.name.rsplit("::").next().is_some_and(|name| rust_identifier_key(name) == "include"),
                 span: range(&invocation.span),
-            })
-            .collect();
-        let modules = analysis
-            .module_declarations
-            .iter()
-            .map(|module| {
-                let ancestor_path = module.inline_ancestry.iter().any(|ancestor| ancestor.path != RustPathAttribute::Absent);
-                ModuleDecl {
-                    name: module.name.clone(),
-                    inline_ancestry: module.inline_ancestry.iter().map(|ancestor| ancestor.name.clone()).collect(),
-                    path_attribute: match &module.path {
-                        RustPathAttribute::Literal(value) => Some(value.clone()),
-                        _ => None,
-                    },
-                    // A `#[path]` on an enclosing inline module moves the
-                    // directory this one resolves in, which a literal
-                    // module walk does not model.
-                    unsupported_path_attribute: module.path == RustPathAttribute::Unsupported || ancestor_path,
-                    conditional: module.conditional,
-                }
             })
             .collect();
         Self {
             decls,
             occurrences,
+            reexports,
+            reexport_macro_limits,
             syntax_errors: analysis.syntax_errors.iter().map(range).collect(),
             macros,
-            modules,
+            has_out_of_line_modules: !analysis.module_declarations.is_empty(),
+            conditional_inner_attributes,
             dispatch_limited,
             macro_limited,
             impl_headers: analysis
@@ -222,6 +218,15 @@ struct Leading<'a> {
 }
 
 impl Leading<'_> {
+    fn attached<'a>(&'a self, mut start: usize, text: &'a str) -> impl Iterator<Item = &'a Range<usize>> + 'a {
+        let end = self.spans.partition_point(|span| span.end <= start);
+        self.spans[..end].iter().rev().take_while(move |candidate| {
+            let attached = self.is_blank(candidate.end..start, text);
+            start = candidate.start;
+            attached
+        })
+    }
+
     /// `gap` holds only whitespace and ordinary comments.
     fn is_blank(&self, gap: Range<usize>, text: &str) -> bool {
         let mut at = gap.start;
@@ -239,6 +244,70 @@ impl Leading<'_> {
     }
 }
 
+fn project_reexports(
+    analysis: &CapturedRustAnalysis,
+    leading: &Leading<'_>,
+    decls: &[Decl],
+    inner_gates: &[ConditionalInnerAttribute],
+    text: &str,
+) -> (Vec<Reexport>, Vec<Range<usize>>) {
+    let Some(report) = &analysis.index.reexports else { return (Vec::new(), Vec::new()) };
+    let mut damaged: Vec<_> = report.coverage.limits.iter()
+        .filter(|limit| limit.reason == ReexportLimitReason::ParseError)
+        .map(|limit| range(&limit.span))
+        .collect();
+    damaged.sort_unstable_by_key(|span| span.start);
+    let macro_limits = report.coverage.limits.iter()
+        .filter(|limit| limit.reason == ReexportLimitReason::UnexpandedMacro)
+        .map(|limit| range(&limit.span))
+        .collect();
+    let gated_modules: Vec<_> = decls.iter().filter(|decl| decl.kind == "module" && decl.cfg).collect();
+    let reexports = report.entries.iter().filter_map(|entry| {
+        let statement = range(&entry.statement_span);
+        if damaged.iter().take_while(|span| span.start <= statement.end).any(|span| span.end >= statement.start) {
+            return None;
+        }
+        let (member, keyword) = match entry.form {
+            ReexportForm::Named => (entry.original_name.as_deref(), "use"),
+            ReexportForm::Wildcard => (Some("*"), "use"),
+            ReexportForm::Namespace => (None, "extern crate"),
+            ReexportForm::Module | ReexportForm::ValueCopy => return None,
+        };
+        let source = match (entry.source.as_deref(), member) {
+            (Some("::"), Some(member)) => format!("::{member}"),
+            (Some(path), Some(member)) => format!("{path}::{member}"),
+            (Some(path), None) | (None, Some(path)) => path.to_owned(),
+            (None, None) => return None,
+        };
+        let restriction = entry.restriction.as_ref().map_or_else(String::new, |value| format!("({value})"));
+        let mut attributes: Vec<_> = leading.attached(statement.start, text).cloned().collect();
+        if entry.conditional {
+            attributes.extend(gated_modules.iter()
+                .filter(|module| encloses(&module.declaration, &statement))
+                .flat_map(|module| module.attributes.iter().cloned()));
+            attributes.extend(inner_gates.iter().filter(|gate| encloses(&gate.scope, &statement))
+                .map(|gate| gate.attribute.clone()));
+        }
+        attributes.sort_unstable_by_key(|span| span.start);
+        Some(Reexport {
+            form: entry.form,
+            source,
+            exported: entry.exported_name.clone().unwrap_or_else(|| "*".to_owned()),
+            scope: entry.scope.clone(),
+            visibility: format!("pub{restriction} {keyword}"),
+            conditional: entry.conditional,
+            attributes,
+            leaf: range(&entry.span),
+            statement,
+        })
+    }).collect();
+    (reexports, macro_limits)
+}
+
+fn encloses(outer: &Range<usize>, inner: &Range<usize>) -> bool {
+    outer.start <= inner.start && inner.end <= outer.end
+}
+
 fn project_record(
     record: &SymbolRecord,
     declaration: Range<usize>,
@@ -254,12 +323,7 @@ fn project_record(
     let mut start = declaration.start;
     let mut attributes = Vec::new();
     let mut doc: Option<Range<usize>> = None;
-    let mut next = leading.spans.partition_point(|span| span.end <= start);
-    while next > 0 {
-        let candidate = &leading.spans[next - 1];
-        if !leading.is_blank(candidate.end..start, text) {
-            break;
-        }
+    for candidate in leading.attached(start, text) {
         if leading.doc_comments.binary_search_by_key(&candidate.start, |span| span.start).is_ok() {
             doc = Some(match doc {
                 Some(doc) => candidate.start..doc.end,
@@ -269,7 +333,6 @@ fn project_record(
             attributes.push(candidate.clone());
         }
         start = candidate.start;
-        next -= 1;
     }
     attributes.reverse();
     let end = declaration.end;
@@ -324,8 +387,8 @@ fn project_record(
         test_function: record
             .attributes
             .iter()
-            .any(|attribute| attribute.name == "test" || attribute.name.ends_with("::test")),
-        cfg: record.attributes.iter().any(|attribute| attribute.name == "cfg" || attribute.name == "cfg_attr"),
+            .any(|attribute| is_rust_test_attribute(&attribute.name)),
+        cfg: record.attributes.iter().any(|attribute| is_rust_conditional_attribute(&attribute.name)),
     }
 }
 

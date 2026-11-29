@@ -62,6 +62,25 @@ fn limit_origins(report: &Report, code: LimitCode) -> Vec<String> {
 const CONSTANT: &str = "const F: u8 = 1;\npub fn read() -> u8 { F }\n";
 
 #[test]
+fn raw_identifier_unresolved_reference_limit_keeps_written_origin() {
+    let old = "fn r#known() { 1; }\nfn unrelated() { 1; }\nfn caller(x: &Missing) { x.known(); }\n";
+    let new = old.replace("{ 1; }", "{ 2; }");
+    let (report, json) = analyzed(old, &new);
+    assert_eq!(limit_origins(&report, LimitCode::UnresolvedReference), ["r#known"], "{json}");
+    assert!(report.relationships.is_empty(), "{json}");
+}
+
+#[test]
+fn raw_identifier_include_macro_preserves_generated_code_limit() {
+    let old = "r#include!(\"one.rs\");\nr#include_other!(\"one.rs\");\n";
+    let new = old.replace("one.rs", "two.rs");
+    let (report, json) = analyzed(old, &new);
+    let generated: Vec<_> = report.limits.iter().filter(|limit| limit.code == LimitCode::GeneratedCode)
+        .map(|limit| limit.location.map(|span| span.start.line)).collect();
+    assert_eq!(generated, [Some(1)], "{json}");
+}
+
+#[test]
 fn declaration_constant_initializer_type_and_visibility_edits_modify_it() {
     for (edit, signature, visibility) in [("const F: u8 = 2;", true, false), ("const F: u16 = 1;", true, false), ("pub const F: u8 = 1;", false, true)] {
         let (report, json) = analyzed(CONSTANT, &CONSTANT.replace("const F: u8 = 1;", edit));
