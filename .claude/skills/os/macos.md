@@ -107,6 +107,16 @@ before `main`, so in-process timing never sees it, and `sample` shows it as
   --help`), or compare the same test's later spawns.
 - In a full run, the tests that spawn the binary first pay it together.
 - It is not fixture state: a fresh `TMPDIR` or `HOME` does not trigger it.
+- It grows with the binary. The 430 MB debug `claudine` took 4.4 s at its
+  first `--version` (then 0.01 s) on bolt, so every `claudine-cli` test that
+  spawned it first took 5.2-5.9 s, alone or in a run, and read as a slow test
+  (2026-11-30). An archive extraction makes new files too, so CI pays it.
+- The fix for a large binary is a macOS-only nextest setup script that runs
+  it once before the tests (`claudine-first-exec` in `.config/nextest.toml`).
+  Setup scripts get no `NEXTEST_BIN_EXE_*`, and `relative-to = "target"`
+  misses a `--target <triple>` build (CI's), so the script finds the binary
+  in the build output directory that `NEXTEST_DYLD_FALLBACK_LIBRARY_PATH`
+  lists first (remapped to the extracted archive).
 
 Measured 2026-11-11. On this host `/usr/bin/git` is also Xcode's `xcrun`
 launcher: about 12 ms a call against 5 ms for
@@ -306,6 +316,16 @@ no longer watches files, so its user docs no longer describe fseventsd.
 
 ## Host conditions that look like repo failures
 
+- **`just cross-check … --os macos` fails with `line N: just: command not
+  found` after the archive builds (seen 2026-11-30 on `bolt`).** The remote
+  run is `bash -lc`, and `bolt`'s bash login profile puts `~/.cargo/bin` on
+  `PATH` but not `/opt/homebrew/bin`, where `just` lives. The clone is already
+  checked out at the tested revision, so run the same tests there directly:
+  `ssh -o BatchMode=yes bolt 'export PATH=/opt/homebrew/bin:$HOME/.cargo/bin:$PATH; cd ~/coding/<local host>--<worktree>/rusty-biscuit && cargo nextest run -p <pkg> --features … <filters>'`.
+  On the same host, every `CliProcessFixture` spawn of `claudine context` or
+  `claudine compose --dry-run` takes about 5 s, alone or in parallel
+  (`context_command::*` too), while the same command outside the fixture
+  takes 1 s. The cause is not diagnosed yet.
 - **A GUI backend over SSH has no window server.** A process started over
   SSH (a push or `just test-l2` on `BUILD_MACOS`) runs in launchd's
   `Background` session (`launchctl managername`); only the desktop login's
