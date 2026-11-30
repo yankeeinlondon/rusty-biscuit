@@ -1,7 +1,7 @@
 ---
 kind: feature
 created: 2026-11-26
-status: finalized-spec
+status: planned
 area: claudine
 needs-rulings: false
 reviewed: true
