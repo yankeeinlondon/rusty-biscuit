@@ -894,3 +894,34 @@ Every median is far under the 10 ms bar, so no correction was needed.
   re-pinned: `docs/providers/catalog.json`, `provider/kilo/data.rs`, and
   `provider/pi/data.rs`. The other twelve are unchanged. Earlier catalog
   regenerations updated this file the same way.
+- `just lint` first failed on `clippy::type_complexity` for one test-case
+  table in `default_model/tests.rs`. A named `RedirectCase` alias fixed it,
+  and the module's 41 tests were rerun and passed.
+
+### Gates
+
+| Gate | Result |
+| --- | --- |
+| `just test` (claudine) | Pass: 15,785 run, 15,785 passed, 16 skipped; none at or above 5 s |
+| `just lint` | Pass |
+| `just check-tier-coverage claudine` | Pass: 0 stranded |
+| `just cross-check claudine --os windows` | Pass: 7,515 passed, 6 skipped, on the first attempt |
+
+The first `just test` run stopped on the byte-baseline test above, with 82
+tests not run. It was rerun in full after the re-pin.
+
+The `just test` run covered all of claudine's dependents:
+`claudine-cli` (5,484 tests), `claudine-contract` (48), and `claudine-gen`
+(254). No package outside the area depends on `claudine`.
+
+No pre-existing failures were found, and no tests were skipped beyond the
+suite's standing skips.
+
+### Docs
+
+No `docs/` page was changed. The reader is not yet consulted by any command,
+so no user-visible behavior changed in this phase. The provider-default
+topic page and the `use-claudine` text belong with Phase 5 and Phase 6,
+where the lookup becomes observable. `.claude/skills/claudine/module-map.md`
+records the new module and states that it is not yet wired into model
+selection.
