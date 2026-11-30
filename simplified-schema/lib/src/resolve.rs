@@ -4578,7 +4578,7 @@ fn apply_import_postfix(
             property: site.path.to_string(),
             message: format!(
                 "constraint `{}` before `[]` is not valid on the named type `{name}@{reference}`; \
-                 only a named union accepts `required`, `generated`, or `eager` there, and \
+                 only a named union accepts `required`, `generated`, `isolated`, or `eager` there, and \
                  constraints after `[]` apply to the list",
                 first.keyword()
             ),
@@ -4778,8 +4778,8 @@ impl UnionTarget {
 /// Applies a use-site postfix to a union target, producing one atom whose
 /// type is the ordered, flattened [`TypeExpr::Union`].
 ///
-/// - Without `[]` only `required`, `generated`, and `eager` apply; they and
-///   the description belong to the property as a whole.
+/// - Without `[]` only `required`, `generated`, `isolated`, and `eager`
+///   apply; they and the description belong to the property as a whole.
 /// - Markers and a description inherited from a postfixed alias are kept;
 ///   with `[]` its markers move to the container, which is the property.
 /// - With `[]` the list after `[]` was parsed at the array level and belongs
@@ -4936,7 +4936,7 @@ fn apply_union_postfix(
 fn is_union_marker(constraint: &Constraint) -> bool {
     matches!(
         constraint,
-        Constraint::Required | Constraint::Generated | Constraint::Eager
+        Constraint::Required | Constraint::Generated | Constraint::Isolated | Constraint::Eager
     )
 }
 
@@ -5090,6 +5090,7 @@ fn is_flag(constraint: &Constraint) -> bool {
             | Constraint::Eager
             | Constraint::Required
             | Constraint::Generated
+            | Constraint::Isolated
     )
 }
 

@@ -73,6 +73,7 @@ Inline objects support the same postfix constraints as primitive atoms.
 
 - A **single inline object** with a postfix constraint — `{ host: string }(required)` — applies the constraint to the containing property. `required` hoists to the parent `required` array; `default(...)` sets a default on the object property.
 - An **inline object array** with constraints after `[]` — `{ name: string }[](min(1); required)` — applies those constraints to the array property itself (`minItems`, parent `required`). Constraints on nested properties remain inside the inline object fragment and become JSON Schema constraints on each `items` object.
+- `isolated` after an inline object — `{ host: string }(isolated)` — marks the containing property [`isolated`](types.md#universal-constraints), exactly as it does after a primitive: the property's top-level schema gets `x-darkmatter-isolated: true`, above the optional `null` wrapper, and nothing about validation changes. The block form `$constraints: { isolated: true }` (see [YAML Mapping vs. Inline Object](#yaml-mapping-vs-inline-object)) means the same.
 - A trailing comma after the last property is allowed: `{ foo: string, }` is identical to `{ foo: string }`.
 
 ### Nesting Depth
@@ -111,8 +112,18 @@ $schema:
   [`$constraints` block](#object-arity-constraints-min-keys--max-keys),
   quoted [pattern keys](#pattern--dictionary-keys), and a
   [`$extends` directive](#object-composition-name-and-extends).
-  `required: true` or `generated: true` in its `$constraints` block applies
-  to the property, as the `(required)` postfix does on a string.
+  `required: true`, `generated: true`, or `isolated: true` in its
+  `$constraints` block applies to the property, as the `(required)` postfix
+  does on a string. Export writes these back into the block:
+
+  ```yaml
+  $schema:
+      # the same property as `guard: "{ enabled: boolean }(isolated)"`
+      guard:
+          enabled: boolean
+          $constraints:
+              isolated: true
+  ```
 - **Every key is a property.** A key named `type` declares a property called
   `type`; there is no long-form `type:` descriptor.
 - **The nesting cap counts mappings too.** Each nested mapping is one level
@@ -175,7 +186,7 @@ Grammar: `type_ref := ident ('(' constraints ')')? ('[]' ('(' constraints ')')?)
 - `@this` (or no `@` at all) — the current schema (self-target), including inline top-level documents.
 - `@darkmatter:<stem>` — a type from one of the schema partials Darkmatter ships, wherever the importing schema lives (see [Reserved Darkmatter References](#reserved-darkmatter-references-namedarkmatterstem)).
 
-A constraint list before `[]` (`Name(c)[]`) parses, but only a union-typed named type accepts one, and only its property markers; on any other named type it is a schema error, so write the list's constraints after `[]`. Adding `[]` to a named type that is already an array is an error. A reference to a **union-typed** named type accepts `[]` with list constraints, the `required`, `generated`, and `eager` markers (before or after `[]`), and a description, in all three forms (bare, `@this`, and `Name@file`); any other constraint on it is an error. See [Named Union References](unions.md#named-union-references).
+A constraint list before `[]` (`Name(c)[]`) parses, but only a union-typed named type accepts one, and only its property markers; on any other named type it is a schema error, so write the list's constraints after `[]`. Adding `[]` to a named type that is already an array is an error. A reference to a **union-typed** named type accepts `[]` with list constraints, the `required`, `generated`, `isolated`, and `eager` markers (before or after `[]`), and a description, in all three forms (bare, `@this`, and `Name@file`); any other constraint on it is an error. See [Named Union References](unions.md#named-union-references).
 
 The file reference is read as written up to the next `->`, `,`, or `}`, whichever comes first. No other punctuation in it has meaning, so `Name@./a(b.yaml` names the file `./a(b.yaml`, and `Name@./a{b.yaml -> the shared shape` names `./a{b.yaml` and describes it. Inside a YAML flow sequence, quote an arm whose filename contains `[` or `{`, because YAML ends a plain flow scalar there: `['Name@./a{b.yaml', string]`.
 
@@ -183,10 +194,11 @@ Rules:
 
 - The right side resolves as a `biscuit_file::FileReference` whose `cwd` is the schema file's directory, in the request's file-resolution context when one is supplied — the same resolution as root-union file refs and `$schema`.
 - The target must be a SimplifiedSchema file whose payload is a mapping with a matching named type. Importing from a raw JSON Schema file, from a root-union schema file, from a file whose whole payload is a reference to another file, or from a missing file is a schema error. A name the target does not define is `SchemaError::UnknownNamedType`, naming the type, the schema searched, and the property that holds the reference.
-- **Every constraint of the definition survives the reference**, including `required` and `generated`. An inherited `required` keeps its scope: on `people: person[]` it makes `people` required, and inside one arm of a property-level union it is hoisted to the property like any arm's `required`. Requiring a field *inside* an object type does not require the property that holds the object.
+- **Every constraint of the definition survives the reference**, including `required`, `generated`, and `isolated`. An inherited `required` keeps its scope: on `people: person[]` it makes `people` required, and inside one arm of a property-level union it is hoisted to the property like any arm's `required`. Requiring a field *inside* an object type does not require the property that holds the object.
 - Expansion is **eager, bounded, and cycle-checked**. A named type may refer back to itself, directly or through other named types in the same or other files, as long as every cycle passes through a child value; see [Recursive Named Types](#recursive-named-types). A type that does not recurse is either copied into each use or, when it is structured and used from two or more places, stored once and referenced (see [Shared Named Types](#shared-named-types)); either way it accepts and rejects the same values. A chain of non-repeating references deeper than 32 is rejected (`SchemaError::ImportCycle`) — the same protection as the inline-object nesting cap.
 - Each import of another file is a **dependency edge** recorded on the resolved schema (`ResolvedSchema.imports`) so the schema cache and DMLS index can invalidate when an imported file changes. A local reference adds no edge.
 - An inherited `example(...)` reference resolves from the file that declared it, not from the importing schema.
+- `isolated` at a use site marks the property that holds the reference, never the named type, so other uses of the same type are unaffected: `style(isolated)@./style.yaml` and `steps(required; isolated)@./sequence.yaml` lower to `x-darkmatter-isolated: true` beside the property's copy or `$ref`, and `steps` stays required. On a list of a named type write it after `[]`: `policy[](min(1); isolated)@./policy.yaml`.
 - `to_json_schema` rejects any unresolved import that reaches conversion, exactly as it rejects unresolved root-union file arms — imports are always expanded by the resolver first.
 
 #### Shared Tables and Independent Imports
@@ -330,7 +342,7 @@ $schema:
 | Repeated lower bound | The larger (stricter) wins | `min(3)` + `min(5)` → `min(5)` |
 | Repeated upper bound | The smaller (stricter) wins | `max(80)` + `max(50)` → `max(50)` |
 | Contradictory bounds | `SchemaError::ConstraintConflict` | `min(10)` + `max(5)` |
-| Flags (`not-empty`, `integer`, `unique`, `eager`, `required`, `generated`) | Idempotent | `required` twice = `required` |
+| Flags (`not-empty`, `integer`, `unique`, `eager`, `required`, `generated`, `isolated`) | Idempotent | `required` twice = `required` |
 | Repeated `pattern(…)` | Every pattern applies | `pattern(^a)` + `pattern(z$)` accepts `az`, rejects `ab` and `bz` |
 | Repeated `match(…)` | Groups intersect | `file(match('*.md'))` + `match('guide*')` offers `guide-intro.md`, not `notes.md` or `guide.txt` |
 | Repeated `scheme(…)` | Intersection; empty is a `ConstraintConflict` | `scheme(http, https)` + `scheme(https)` → `https` |
@@ -930,10 +942,10 @@ What else a block may hold depends on where it sits:
 
 | Block on | Accepted keys | Anything else |
 |---|---|---|
-| an object-typed property | `min-keys`, `max-keys`, `uncounted-keys`, `required`, `not-empty`, `generated`, `closed` (a no-op: the object is already closed) | schema error ("`$constraints` key `…` is not valid on an inline object") |
+| an object-typed property | `min-keys`, `max-keys`, `uncounted-keys`, `required`, `not-empty`, `generated`, `isolated`, `closed` (a no-op: the object is already closed) | schema error ("`$constraints` key `…` is not valid on an inline object") |
 | the root schema, or one arm of a root union | `min-keys`, `max-keys`, `uncounted-keys`, [`closed`](#closed-roots-closed) | schema error ("… is not valid on the root object") |
 
-On a property's object, `required: true`, `not-empty: true`, and `generated: true` mean exactly the same as the postfix spelling: they apply to the property, so this `author` is required:
+On a property's object, `required: true`, `not-empty: true`, `generated: true`, and `isolated: true` mean exactly the same as the postfix spelling: they apply to the property, so this `author` is required:
 
 ```yaml
 $schema:

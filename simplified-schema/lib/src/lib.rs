@@ -124,7 +124,7 @@ pub use schema::{SchemaSource, repository_scope_catalog};
 #[cfg(feature = "work-counters")]
 pub use simplified::alias_search_work;
 pub use simplified::{
-    Alternative, AlphanumericOption, AlphanumericOptions, AsciiCharSet, CompositionOperand, Constraint, DRAFT_2020_12, DecodedScalar,
+    Alternative, AlphanumericOption, AlphanumericOptions, AsciiCharSet, CompositionOperand, Constraint, DARKMATTER_ISOLATED_KEYWORD, DRAFT_2020_12, DecodedScalar,
     Extends, InlineSpread, KeyDeclarations, ObjectComposition,
     DynamicElement, DynamicKind, DynamicList, Slot, TemplateConstraintKind,
     DefKey, DefNamespace, Definition, DefinitionOuter, DefinitionTable, LocatedDefinitionFailure, LocatedRelated,

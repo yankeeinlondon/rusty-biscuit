@@ -29,7 +29,7 @@ pub use alphanumeric::{AlphanumericOption, AlphanumericOptions, AsciiCharSet};
 pub use subtype::{
     is_definition_subtype, is_definition_subtype_with_definitions, is_string_like, is_subtype, is_subtype_with_definitions,
 };
-pub use convert::{DARKMATTER_DEFERRED_KEYWORD, DARKMATTER_OPERANDS_KEYWORD, DARKMATTER_UNCOUNTED_KEYWORD, DRAFT_2020_12, declaration_options_payload, to_json_schema, to_json_schema_with_definitions};
+pub use convert::{DARKMATTER_DEFERRED_KEYWORD, DARKMATTER_ISOLATED_KEYWORD, DARKMATTER_OPERANDS_KEYWORD, DARKMATTER_UNCOUNTED_KEYWORD, DRAFT_2020_12, declaration_options_payload, to_json_schema, to_json_schema_with_definitions};
 pub use definitions::{
     DefKey, DefNamespace, Definition, DefinitionOuter, DefinitionTable, definition_pointer,
 };
@@ -817,6 +817,10 @@ fn parse_dollar_constraint(context: &str, key: &str, v: &YamlValue) -> Result<Co
             constraints_flag(context, key, v)?;
             Constraint::Generated
         }
+        "isolated" => {
+            constraints_flag(context, key, v)?;
+            Constraint::Isolated
+        }
         "integer" => {
             constraints_flag(context, key, v)?;
             Constraint::Integer
@@ -1068,13 +1072,14 @@ fn parse_mapping_atom(
         }));
     }
     let mut shape = parse_schema_shape(context, value, nested_object_depth + 1, path, MappingMode::Object)?;
-    // A block `required` / `generated` on a property's object means the same
-    // as the postfix on that property, so it moves onto the atom where every
-    // presence consumer (`is_required`, phase projection, lowering) reads it.
+    // A block `required` / `generated` / `isolated` on a property's object
+    // means the same as the postfix on that property, so it moves onto the
+    // atom where every property-level consumer (`is_required`, phase
+    // projection, lowering) reads it.
     let (presence, block): (Vec<_>, Vec<_>) = shape
         .constraints
         .into_iter()
-        .partition(|c| matches!(c, Constraint::Required | Constraint::Generated));
+        .partition(|c| matches!(c, Constraint::Required | Constraint::Generated | Constraint::Isolated));
     shape.constraints = block;
     let mut atom = PropertyAtom::bare_inline_object(shape);
     atom.constraints = presence;

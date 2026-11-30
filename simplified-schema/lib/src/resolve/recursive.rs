@@ -80,6 +80,7 @@ fn is_use_site_marker(constraint: &Constraint) -> bool {
         constraint,
         Constraint::Required
             | Constraint::Generated
+            | Constraint::Isolated
             | Constraint::Eager
             | Constraint::Default(_)
             | Constraint::Suggest(_)
@@ -94,7 +95,7 @@ fn is_use_site_marker(constraint: &Constraint) -> bool {
 fn is_arm_property_marker(constraint: &Constraint) -> bool {
     matches!(
         constraint,
-        Constraint::Required | Constraint::Generated | Constraint::Default(_)
+        Constraint::Required | Constraint::Generated | Constraint::Isolated | Constraint::Default(_)
     )
 }
 
@@ -979,7 +980,7 @@ fn apply_reference_postfix(
                 property: site.path.to_string(),
                 message: format!(
                     "constraint `{}` before `[]` is not valid on the named type `{name}@{authored}`; \
-                     only a named union accepts `required`, `generated`, or `eager` there, and \
+                     only a named union accepts `required`, `generated`, `isolated`, or `eager` there, and \
                      constraints after `[]` apply to the list",
                     first.keyword()
                 ),

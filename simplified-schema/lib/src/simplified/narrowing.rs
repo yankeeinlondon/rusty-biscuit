@@ -171,6 +171,7 @@ pub fn has_ordinary_constraints(atom: &PropertyAtom) -> bool {
             Constraint::Required
                 | Constraint::Default(_)
                 | Constraint::Generated
+                | Constraint::Isolated
                 | Constraint::Eager
                 | Constraint::Suggest(_)
                 | Constraint::Example(_)
@@ -196,6 +197,7 @@ pub fn type_identity(mut atom: PropertyAtom) -> PropertyAtom {
             Constraint::Required
                 | Constraint::Default(_)
                 | Constraint::Generated
+                | Constraint::Isolated
                 | Constraint::Eager
                 | Constraint::Suggest(_)
                 | Constraint::Example(_)

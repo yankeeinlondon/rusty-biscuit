@@ -326,6 +326,7 @@ fn write_object_constraints(constraints: &[Constraint]) -> Result<Mapping, Simpl
             Constraint::NotEmpty => ("not-empty", true.into()),
             Constraint::Unique => ("unique", true.into()),
             Constraint::Generated => ("generated", true.into()),
+            Constraint::Isolated => ("isolated", true.into()),
             Constraint::Integer => ("integer", true.into()),
             Constraint::Closed => ("closed", true.into()),
             other => {
@@ -374,7 +375,7 @@ fn write_atom(atom: &PropertyAtom) -> Result<YamlValue, SimplifiedSchemaError> {
                 && atom
                     .constraints
                     .iter()
-                    .all(|c| matches!(c, Constraint::Required | Constraint::Generated)) =>
+                    .all(|c| matches!(c, Constraint::Required | Constraint::Generated | Constraint::Isolated)) =>
         {
             if atom.constraints.is_empty() {
                 return write_shape(shape).map(YamlValue::Mapping);

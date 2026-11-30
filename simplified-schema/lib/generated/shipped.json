@@ -2,7 +2,7 @@
 "header": {
   "wire_version": 1,
   "owner": "simplified-schema",
-  "preparation_revision": 5,
+  "preparation_revision": 6,
   "sources": [
     {
       "identity": "simplified-schema/schemas/expression-schema.yaml",

@@ -100,8 +100,8 @@
   "dependencies": [
     {
       "owner": "simplified-schema",
-      "preparation_revision": 5,
-      "digest": "c1cf4069a7a150ca"
+      "preparation_revision": 6,
+      "digest": "edeac0547772a9e7"
     }
   ],
   "configuration": [

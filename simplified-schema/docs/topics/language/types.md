@@ -278,8 +278,8 @@ definitions:
     - [number, { nested: boolean }]
 ```
 
-Only the universal `required`, `eager`, `default(...)`, and `generated`
-constraints, [`not-empty`](#empty-values-not-empty), and each meta-type's own
+Only the universal `required`, `eager`, `default(...)`, `generated`, and
+`isolated` constraints, [`not-empty`](#empty-values-not-empty), and each meta-type's own
 [declaration options](schema-types.md#narrowing-a-declaration), apply to these
 nominal types. The options judge one declaration, so they are rejected on the
 array forms (`schema[](mapping)` is a schema error).
@@ -321,6 +321,48 @@ Every type accepts:
   A schema file that declares a [`categories:` list](schema-documents.md#categories) only allows
   the names it lists.
 - `generated` — marks a property whose value the **host tool supplies at compose time** (for example the `ctx.*` context values in the Darkmatter base schema). It emits the `x-darkmatter-generated: true` annotation and suppresses the property's static `required` entry, so an authored document validates before the host fills the value in; the typed (non-null) arm is preserved. `datetime(generated; required)` therefore reads "required once generated", not "must be authored".
+- `isolated` — marks a property that belongs to the document that declares it,
+  for a host that passes a parent document's values down to the documents it
+  calls. **Planned:** Darkmatter transclusion and Claudine sequences will
+  leave an isolated property out of what they pass down, so each child keeps
+  its own value or none. Simplified Schema only records the mark: `isolated` never changes what validates, and,
+  unlike `generated`, it never removes the property from `required`. It emits
+  `x-darkmatter-isolated: true` on the property's top-level schema, which is
+  the one place a reader needs to look:
+
+  ```yaml
+  $schema:
+      summary: string(isolated) -> Human-readable summary
+      kind: literal(sequence; required; isolated)
+  ```
+
+  ```json
+  {
+    "properties": {
+      "summary": {
+        "anyOf": [{ "type": "null" }, { "type": "string" }],
+        "description": "Human-readable summary",
+        "x-darkmatter-isolated": true
+      },
+      "kind": { "const": "sequence", "x-darkmatter-isolated": true }
+    },
+    "required": ["kind"]
+  }
+  ```
+
+  The mark is lifted above an optional property's `null` wrapper (as shown
+  for `summary`) and above a property union's alternatives, so it is never
+  found only inside an `anyOf` arm. It is written the same way on every form
+  of property: a primitive or meta-type (`"$schema": schema(isolated)`), a
+  list (`string[](isolated)`; on a named type write it after `[]`, as in
+  `policy[](min(1); isolated)@./policy.yaml`), an object
+  (`{ … }(isolated)` or [`$constraints: { isolated: true }`](objects-and-named-types.md#yaml-mapping-vs-inline-object)),
+  a named or imported reference (`steps(required; isolated)@./sequence.yaml`),
+  and a [property union](unions.md#isolated-on-a-union), where marking one
+  alternative marks the whole property. Writing it both on a named type and
+  where the type is used is the same as writing it once. A root
+  `$constraints` refuses it, because the root object is not a property. It is
+  not a matching condition, so a trigger `match:` refuses it too.
 
 - `deferred` — a value here that is a `{{ … }}` template is **supplied later**,
   when whatever consumes it renders the template, so schema validation accepts
@@ -848,7 +890,7 @@ Validation checks **parseability only**:
 
 #### JSON Schema Emission and Constraints
 
-Emits `{ "type": "string", "format": "darkmatter-expression" }`, backed by a pure parse check. Constraint applicability, optional-nullability, and the `$()` / `{{ }}` pending-value deferral rules mirror `yaml` / `json` exactly: it permits the universal `required`, `default(...)`, and `generated` constraints plus array constraints when suffixed with `[]`; string constraints and `suggest(...)` are rejected. A `default(...)` value must itself parse as an expression, or the schema fails to load.
+Emits `{ "type": "string", "format": "darkmatter-expression" }`, backed by a pure parse check. Constraint applicability, optional-nullability, and the `$()` / `{{ }}` pending-value deferral rules mirror `yaml` / `json` exactly: it permits the universal `required`, `default(...)`, `generated`, and `isolated` constraints plus array constraints when suffixed with `[]`; string constraints and `suggest(...)` are rejected. A `default(...)` value must itself parse as an expression, or the schema fails to load.
 
 #### Coercion
 
@@ -960,7 +1002,7 @@ the `;`, as with `enum` members.
   form, so `alphanumeric(block-leading-dash)` serializes as `alphanumeric`.
 - **Constraints.** After the `;`: `min(n)` and `max(n)` (characters),
   `not-empty`, `pattern(re)`, `suggest(...)`, `default(...)`, `example(...)`,
-  and the universal `required`, `generated`, and `eager`. Every pattern
+  and the universal `required`, `generated`, `isolated`, and `eager`. Every pattern
   applies: the option pattern, each `pattern(...)`, and `not-empty`.
 - **Defaults and suggestions must be valid values.** A `default(...)` or
   `suggest(...)` value that the type rejects fails the schema load, without
@@ -1034,8 +1076,8 @@ $schema:
   for every host. `ls | wc -l; echo done` is valid; `"   "` is not.
 - **Passive.** Validation never runs, approves, or reads anything.
 - **Constraints, coercion, and pending values mirror `expression`.**
-  `required`, `default(...)`, `generated`, `eager`, `example(...)`, and array
-  constraints after `[]` are allowed; string constraints and `suggest(...)`
+  `required`, `default(...)`, `generated`, `isolated`, `eager`, `example(...)`,
+  and array constraints after `[]` are allowed; string constraints and `suggest(...)`
   are rejected. Native booleans and numbers coerce to their text
   (`shell: true` → `"true"`); mappings and sequences are type mismatches. A
   `default(...)` is converted to text the same way and must contain a

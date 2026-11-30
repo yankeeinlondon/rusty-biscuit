@@ -327,6 +327,7 @@ fn is_reference_annotation(constraint: &Constraint) -> bool {
         constraint,
         Constraint::Required
             | Constraint::Generated
+            | Constraint::Isolated
             | Constraint::Eager
             | Constraint::Default(_)
             | Constraint::Example(_)
@@ -879,6 +880,14 @@ fn union_property_to_schema(
         || arms.iter().any(PropertyAtom::is_generated),
         PropertyAtom::is_generated,
     );
+    // `isolated` is property metadata too: one arm marking it marks the
+    // property, and the arms' copies are stripped so annotating one arm or
+    // every arm lowers identically. Unlike `generated` it leaves `required`
+    // alone.
+    let any_isolated = container.map_or_else(
+        || arms.iter().any(PropertyAtom::is_isolated),
+        PropertyAtom::is_isolated,
+    );
 
     // The optional-`file` empty-string arm is allowed only when the union
     // itself is optional.
@@ -905,6 +914,9 @@ fn union_property_to_schema(
     if any_generated {
         union_schema.insert("x-darkmatter-generated".into(), Value::Bool(true));
     }
+    if any_isolated {
+        union_schema.insert(DARKMATTER_ISOLATED_KEYWORD.into(), Value::Bool(true));
+    }
 
     let schema = Value::Object(union_schema);
     // `generated` suppresses the static `required` entry so authored documents
@@ -917,7 +929,8 @@ fn union_property_to_schema(
 }
 
 /// Builds one fragment per union arm and hoists the arms' `default` values,
-/// which must agree, off them.
+/// which must agree, off them. An arm's `x-darkmatter-isolated` is dropped:
+/// the property union carries it (see [`union_property_to_schema`]).
 ///
 /// Each arm uses the bare fragment builder, so an optional `null` wrapper is
 /// applied once by the caller, never per arm.
@@ -934,6 +947,9 @@ fn union_arm_fragments(
         let (mut arm_value, _arm_required) =
             atom_fragment_without_null_wrap(name, atom, allow_optional_empty_file, defs)?;
         // `atom_fragment_without_null_wrap` always returns a `Value::Object`.
+        if let Value::Object(map) = &mut arm_value {
+            map.shift_remove(DARKMATTER_ISOLATED_KEYWORD);
+        }
         if let Value::Object(map) = &mut arm_value
             && let Some(arm_default) = map.shift_remove("default")
         {
@@ -1013,12 +1029,14 @@ fn atom_to_schema(
     let mut default_val: Option<Value> = None;
     let mut description_val: Option<Value> = None;
     let mut generated_val: Option<Value> = None;
+    let mut isolated_val: Option<Value> = None;
     let mut example_val: Option<Value> = None;
     let mut category_val: Option<Value> = None;
     if let Value::Object(map) = &mut fragment {
         default_val = map.shift_remove("default");
         description_val = map.shift_remove("description");
         generated_val = map.shift_remove("x-darkmatter-generated");
+        isolated_val = map.shift_remove(DARKMATTER_ISOLATED_KEYWORD);
         example_val = map.shift_remove("x-darkmatter-example");
         category_val = map.shift_remove(DARKMATTER_CATEGORY_KEYWORD);
     }
@@ -1054,6 +1072,9 @@ fn atom_to_schema(
         }
         if let Some(g) = generated_val {
             map.insert("x-darkmatter-generated".into(), g);
+        }
+        if let Some(isolated) = isolated_val {
+            map.insert(DARKMATTER_ISOLATED_KEYWORD.into(), isolated);
         }
         if let Some(e) = example_val {
             map.insert("x-darkmatter-example".into(), e);
@@ -1105,6 +1126,7 @@ fn atom_fragment_without_null_wrap(
     // `x-darkmatter-generated: true` annotation, never as a typed fragment key.
     let required = atom.is_required();
     let generated = atom.is_generated();
+    let isolated = atom.is_isolated();
     let mut default_val: Option<Value> = None;
     // `example(...)` is documentation, not validation: the raw authored
     // reference strings are hoisted onto the `x-darkmatter-example` annotation
@@ -1137,15 +1159,15 @@ fn atom_fragment_without_null_wrap(
         }
     }
 
-    // `category(...)`, `operands(...)`, and `deferred` are annotations, not
-    // constraints any type builder checks.
+    // `category(...)`, `operands(...)`, `deferred`, and `isolated` are
+    // annotations, not constraints any type builder checks.
     let value_constraints: Vec<Constraint> = atom
         .constraints
         .iter()
         .filter(|constraint| {
             !matches!(
                 constraint,
-                Constraint::Category(_) | Constraint::Operands(_) | Constraint::Deferred
+                Constraint::Category(_) | Constraint::Operands(_) | Constraint::Deferred | Constraint::Isolated
             )
         })
         .cloned()
@@ -1257,8 +1279,9 @@ fn atom_fragment_without_null_wrap(
     // Attach default + description on the fragment. For single atoms these
     // are moved to the optional wrapper by `atom_to_schema`; for union arms
     // `default` is hoisted and `description` stays arm-local. The
-    // `x-darkmatter-generated` annotation rides along the same path so it
-    // lands on the property's schema object regardless of wrapping.
+    // `x-darkmatter-generated` and `x-darkmatter-isolated` annotations ride
+    // along the same path so they land on the property's schema object
+    // regardless of wrapping.
     if let Value::Object(map) = &mut fragment {
         if let Some(d) = default_val {
             map.insert("default".into(), d);
@@ -1268,6 +1291,9 @@ fn atom_fragment_without_null_wrap(
         }
         if generated {
             map.insert("x-darkmatter-generated".into(), Value::Bool(true));
+        }
+        if isolated {
+            map.insert(DARKMATTER_ISOLATED_KEYWORD.into(), Value::Bool(true));
         }
         if !examples.is_empty() {
             map.insert(
@@ -1308,6 +1334,12 @@ pub const DARKMATTER_OPERANDS_KEYWORD: &str = "x-darkmatter-operands";
 /// node, never on an optional property's `null` wrapper, so the coercion
 /// translator sees it on the shape it marks.
 pub const DARKMATTER_DEFERRED_KEYWORD: &str = "x-darkmatter-deferred";
+
+/// The annotation `isolated` lowers to (see [`Constraint::Isolated`]). It
+/// always sits on the property's top-level schema object, never inside an
+/// optional `null` wrapper's arm or a property union's arm, so a reader
+/// checks one key per property.
+pub const DARKMATTER_ISOLATED_KEYWORD: &str = "x-darkmatter-isolated";
 
 fn mark_deferred(fragment: &mut Value) {
     if let Value::Object(map) = fragment {
@@ -1366,6 +1398,7 @@ pub(super) fn suggestion_target_schema(
         map.shift_remove("x-darkmatter-suggest");
         map.shift_remove("x-darkmatter-example");
         map.shift_remove("x-darkmatter-generated");
+        map.shift_remove(DARKMATTER_ISOLATED_KEYWORD);
         map.shift_remove("default");
         map.shift_remove("description");
     }
@@ -1425,8 +1458,8 @@ fn inline_object_fragment(
 /// Where a `$constraints` block sits, which decides the keys it may hold.
 #[derive(Clone, Copy)]
 enum ObjectScope {
-    /// The block of an object-typed property. Its `required` / `generated`
-    /// were moved onto the property's atom by the parser.
+    /// The block of an object-typed property. Its `required` / `generated` /
+    /// `isolated` were moved onto the property's atom by the parser.
     Inline,
     /// The root shape (or a root-union arm), which has no enclosing property.
     Root,
@@ -1967,6 +2000,7 @@ fn apply_array_constraints(
             Constraint::Required
             | Constraint::Default(_)
             | Constraint::Generated
+            | Constraint::Isolated
             | Constraint::Example(_)
             | Constraint::Category(_)
             | Constraint::Operands(_)

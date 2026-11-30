@@ -184,6 +184,24 @@ let json_schema = schema.to_json_schema()?;                 // Arc<serde_json::V
 | Strings a schema claims for a property | `claimed_values(&resolved, "kind")` → `Vec<String>` / `ClaimProblem` |
 | Locate a resolver failure in a whole YAML file (carrier `$schema`/`types` restored, union arms followed as sequence indices, the spelled name picks the section, never a `-> description` that mentions it) | `yaml_documents::{reference_site, declaration_segments}` (a file-reference failure's declaration is `SchemaError::reference_site()`, recorded at first read: `ImportEngine::resolve_namespace`, `ExampleRehome`, and `resolve/example_sites.rs::ExampleSites` for examples judged after lowering; `None` when two declarations wrote the spelling; a selected file refused for its role gets the naming declaration through `SchemaError::refused_at` in `resolve_reference_in_context` and `resolve_namespace`, never for a content refusal, and keeps it through `triggers::assemble::refused_trigger_file`); a declaration's text with its descriptions blanked, offsets kept: `simplified::grammar::without_descriptions`; a grammar failure under any document's carrier: `locate_carrier_definition_failure(text, "$schema")`; a validation problem a `schema` carrier reported at itself: `LoadedYamlDocument::locate_declaration_problems` |
 
+**Property markers.** `generated` and `isolated` are property-level
+metadata, never value constraints: the lowering drops them from
+`value_constraints` (`convert.rs::atom_fragment_without_null_wrap`), writes
+their annotation on the property's top-level schema, lifts it above the
+optional `null` wrapper (`atom_to_schema`) and onto the property union
+(`union_property_to_schema`), and, for `isolated`, strips the arm copies in
+`union_arm_fragments` so one marked arm and every marked arm lower the same.
+Only `generated` suppresses static `required`; `isolated`
+(`DARKMATTER_ISOLATED_KEYWORD`, `x-darkmatter-isolated`) is refused in a root
+`$constraints` and by trigger `match:` (`is_match_safe_constraint`), and is
+ignored by type identity (`narrowing.rs`). A new marker is wired in the same
+places: grammar keyword and semantic-type list, block `$constraints`
+partition (`simplified/mod.rs::parse_mapping_atom`), `resolve.rs`
+(`is_union_marker`, `is_flag`), `resolve/recursive.rs` (`is_use_site_marker`,
+`is_arm_property_marker`), `validate.rs::NON_ASSERTING_KEYWORDS`,
+`serialize.rs`, and `schema/export.rs`, plus Darkmatter's
+`call_binding/translate.rs` and the `about.rs` catalogs.
+
 **Key declarations.** A block-form property `removed(<replacement>)` lives
 in the boxed `SchemaShape::key_declarations` (`KeyDeclarations`, read
 through `shape.removed()` and `shape.advise_unknown_keys()`; boxed so the

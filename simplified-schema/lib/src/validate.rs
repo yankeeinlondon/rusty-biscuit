@@ -2105,6 +2105,7 @@ const NON_ASSERTING_KEYWORDS: &[&str] = &[
     "x-darkmatter-eager",
     "x-darkmatter-example",
     "x-darkmatter-generated",
+    crate::simplified::DARKMATTER_ISOLATED_KEYWORD,
     "x-darkmatter-suggest",
     "x-darkmatter-category",
     "x-darkmatter-operands",
@@ -2811,6 +2812,25 @@ mod tests {
                 "name": { "type": "string" }
             }
         })
+    }
+
+    /// Property metadata beside a narrowed union's `$ref` or `anyOf` asserts
+    /// nothing, so the selected arm is used as is; a real assertion beside it
+    /// still applies (the control).
+    #[test]
+    fn property_metadata_beside_a_union_adds_no_all_of() {
+        let arm = json!({ "type": "string" });
+        for beside in [
+            json!({ "$ref": "#/$defs/steps", "description": "d", "x-darkmatter-isolated": true }),
+            json!({ "anyOf": [{ "type": "null" }, arm.clone()], "x-darkmatter-isolated": true, "x-darkmatter-generated": true }),
+        ] {
+            assert_eq!(arm_with_assertions_beside(&arm, &[&beside]), arm, "{beside}");
+        }
+        let asserting = json!({ "$ref": "#/$defs/steps", "x-darkmatter-isolated": true, "minLength": 1 });
+        assert_eq!(
+            arm_with_assertions_beside(&arm, &[&asserting]),
+            json!({ "allOf": [arm, { "x-darkmatter-isolated": true, "minLength": 1 }] })
+        );
     }
 
     #[test]

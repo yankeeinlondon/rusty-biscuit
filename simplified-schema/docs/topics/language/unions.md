@@ -44,6 +44,38 @@ $schema:
 
 Arm-level constraints stay arm-local. Arm descriptions (`-> ...`) annotate that arm in the generated JSON Schema.
 
+#### `isolated` on a Union
+
+[`isolated`](types.md#universal-constraints) is property-level too. Marking
+any one arm marks the whole property, and the mark is written once, on the
+property's schema, never on an arm. Marking one arm and marking every arm
+therefore produce the same JSON Schema:
+
+```yaml
+$schema:
+    prologue:                    # the convention: mark the first arm
+      - string(isolated)
+      - string[]
+    epilogue:                    # the same schema as `prologue`
+      - string(isolated)
+      - string[](isolated)
+```
+
+```json
+{
+  "anyOf": [
+    { "type": "null" },
+    { "type": "string" },
+    { "type": "array", "items": { "type": "string" } }
+  ],
+  "x-darkmatter-isolated": true
+}
+```
+
+A named union takes it at the use site (`U(isolated)`, `U[](isolated)`) or on
+any arm of its definition, with the same result. `isolated` never makes the
+property required or optional; `required` on an arm keeps its usual meaning.
+
 A property-level union may mix a `literal` arm with any other atom — something `enum` cannot do, because `enum` members are homogeneous strings:
 
 ```yaml
@@ -398,11 +430,11 @@ The bare (`step[]`), `@this` (`step[]@this`), and cross-file
 | Use site | Meaning |
 |---|---|
 | `U` | The union, inlined: its arms become the property's arms. |
-| `U(required)`, `U(generated)`, `U(eager)`, or a combination | The union, with the marker applied to the property as a whole, exactly as on a [property-level union](#property-level-unions). `eager` does not imply `required`. |
+| `U(required)`, `U(generated)`, `U(isolated)`, `U(eager)`, or a combination | The union, with the marker applied to the property as a whole, exactly as on a [property-level union](#property-level-unions). `eager` does not imply `required`. |
 | `U -> text` | The union, described as a whole. Each arm keeps its own description. |
 | `U[]` | A list whose every item is one of `U`'s arms. Each item is judged on its own and may match a different arm. |
-| `U[](min(n); max(n); unique; required; generated; eager)` | That list, with the constraints applied to the list itself. `default(...)` and `example(...)` are accepted after `[]` as on [any other array](types.md#array-constraints). |
-| `U(required)[]`, `U(generated)[]`, `U(eager)[]`, or with a list after `[]` too | Exactly the same list as the marker written after `[]`: `step(eager)[]` and `step[](eager)` are one schema. The markers belong to the property, so their side of `[]` does not matter. |
+| `U[](min(n); max(n); unique; required; generated; isolated; eager)` | That list, with the constraints applied to the list itself. `default(...)` and `example(...)` are accepted after `[]` as on [any other array](types.md#array-constraints). |
+| `U(required)[]`, `U(generated)[]`, `U(isolated)[]`, `U(eager)[]`, or with a list after `[]` too | Exactly the same list as the marker written after `[]`: `step(eager)[]` and `step[](eager)` are one schema. The markers belong to the property, so their side of `[]` does not matter. |
 
 Anything else is rejected with `SchemaError::UnionReference`, rather than being
 copied into every arm. The error names the property, the union, what was

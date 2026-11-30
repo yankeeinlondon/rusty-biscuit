@@ -1067,6 +1067,16 @@ impl PropertyAtom {
                 .is_some_and(|arms| arms.iter().any(PropertyAtom::is_generated))
     }
 
+    /// Whether this atom marks its containing property as isolated. Like
+    /// [`PropertyAtom::is_required`], a union type's arms count.
+    pub(crate) fn is_isolated(&self) -> bool {
+        self.property_constraints()
+            .any(|constraint| matches!(constraint, Constraint::Isolated))
+            || self
+                .union_arms()
+                .is_some_and(|arms| arms.iter().any(PropertyAtom::is_isolated))
+    }
+
     /// Whether this atom supplies a default for its containing property.
     /// Like [`PropertyAtom::is_required`], a union type's arms count.
     pub(crate) fn has_default(&self) -> bool {
@@ -1295,6 +1305,15 @@ pub enum Constraint {
     /// host-supplied values. Orthogonal to `Required`, which controls
     /// type/nullability.
     Generated,
+
+    /// The property belongs to the document that declares it, for a host
+    /// that passes a parent document's values down to a child to leave out.
+    /// Metadata only; it never changes what validates or whether the
+    /// property is `required`, and it is refused in a root `$constraints`. Lowers to
+    /// `x-darkmatter-isolated: true` on the property's top-level schema,
+    /// hoisted above an optional `null` wrapper and above a property union's
+    /// arms.
+    Isolated,
 
     /// A value here that is a `{{ … }}` template (as the host's pending
     /// classification decides) is supplied later, when the template is rendered, so
@@ -1610,6 +1629,7 @@ impl Constraint {
             Constraint::Required => "required",
             Constraint::Default(_) => "default",
             Constraint::Generated => "generated",
+            Constraint::Isolated => "isolated",
             Constraint::Deferred => "deferred",
             Constraint::Min(_) => "min",
             Constraint::Max(_) => "max",
@@ -1921,6 +1941,7 @@ mod tests {
     #[test]
     fn generated_keyword_is_canonical() {
         assert_eq!(Constraint::Generated.keyword(), "generated");
+        assert_eq!(Constraint::Isolated.keyword(), "isolated");
     }
 
     #[test]
