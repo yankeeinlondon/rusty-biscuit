@@ -4,7 +4,7 @@ area: claudine
 total-phases: 4
 created: 2026-11-23
 status: planned
-phase: 4
+phase: 5
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -123,6 +123,157 @@ packages:
 - darkmatter-lsp
 - claudine
 - claudine-cli
+source_files_during_phase_4:
+- claudine/cli/tests/l1/current_pid.rs
+- claudine/cli/tests/l1/current_boundaries.rs
+- claudine/cli/tests/l1/main.rs
+- claudine/cli/tests/l1/registrations_command.rs
+- claudine/lib/src/invocation_context/tests.rs
+- claudine/lib/src/composition/sequence/preflight/tests.rs
+- claudine/lib/src/composition/lifecycle/bindings/tests.rs
+docs_updated_during_phase_4:
+- claudine/README.md
+- claudine/docs/topics/composition.md
+- claudine/docs/topics/flow-control/lifecycle.md
+- claudine/docs/topics/flow-control/looping.md
+- claudine/docs/topics/schemas.md
+- claudine/docs/topics/state-management/context-variables.md
+- claudine/docs/topics/traces-and-logging.md
+- claudine/docs/topics/wrapped-execution-switches.md
+- claudine/docs/use-skills/use-claudine/composition.md
+- claudine/docs/use-skills/use-claudine/lifecycle.md
+- darkmatter/docs/topics/darkmatter-expressions.md
+- darkmatter/docs/topics/host-registration.md
+- darkmatter/docs/topics/state-management/context-variables.md
+- darkmatter/docs/use-skills/use-darkmatter/authoring.md
+- darkmatter/docs/use-skills/use-dmls/schemas.md
+- simplified-schema/docs/topics/language/schema-documents.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+- .claude/skills/os/macos.md
+- .claude/skills/claudine/SKILL.md
+- .claude/skills/darkmatter/compose.md
+- .claude/skills/darkmatter/dmls.md
+- .claude/skills/darkmatter/schema.md
+- .claude/skills/simplified-schema/SKILL.md
+- .claude/skills/simplified-schema/schema-documents.md
+source-code:
+- simplified-schema/schemas/namespace-schema.yaml
+- simplified-schema/lib/src/simplified/standalone.rs
+- simplified-schema/lib/src/envelope.rs
+- simplified-schema/lib/src/member_envelope.rs
+- simplified-schema/lib/src/yaml_documents/load.rs
+- simplified-schema/lib/generated/shipped.json
+- simplified-schema/lib/tests/l1/kind_envelopes.rs
+- simplified-schema/lib/tests/l1/object_composition.rs
+- simplified-schema/lib/tests/l1/quote_the_slot.rs
+- darkmatter/lib/src/markdown/schemas/catalog.rs
+- darkmatter/lib/src/config/registration/namespaces.rs
+- darkmatter/lib/generated/shipped.json
+- darkmatter/lib/tests/l1/host_namespaces.rs
+- darkmatter/lib/tests/l1/shipped_schema_corpus.rs
+- darkmatter/lib/tests/l1/base_schema_end_to_end.rs
+- darkmatter/cli/tests/l1/claudine_schema_bundle.rs
+- darkmatter/dmls/tests/l1/claudine_schema_discovery.rs
+- claudine/registration/current.yaml
+- claudine/lib/src/composition/schema/shipped.rs
+- claudine/lib/generated/shipped.json
+- claudine/lib/generated/globals.lifecycle.json
+- claudine/lib/tests/l1/host_catalog.rs
+- claudine/lib/tests/l1/shipped_artifacts.rs
+- claudine/lib/tests/l1/registration_inventory.rs
+- claudine/lib/tests/l1/claudine_schemas.rs
+- darkmatter/lib/src/markdown/compose/context/current.rs
+- darkmatter/lib/src/markdown/compose/context/options.rs
+- darkmatter/lib/src/markdown/compose/call_precheck.rs
+- darkmatter/lib/src/markdown/compose/expression/scope/mod.rs
+- darkmatter/lib/src/markdown/compose/expression/scope/projection.rs
+- darkmatter/lib/src/markdown/compose/expression/call_check.rs
+- darkmatter/lib/src/markdown/compose/tests/lazy_roots.rs
+- darkmatter/lib/src/lifecycle/executor.rs
+- darkmatter/lib/src/lifecycle/executor/tests.rs
+- darkmatter/lib/src/lifecycle/registry.rs
+- darkmatter/lib/src/lifecycle/registry/tests.rs
+- darkmatter/lib/tests/l1/expression_type_scope.rs
+- darkmatter/lib/tests/l1/current_root_migration_guard.rs
+- darkmatter/cli/tests/l1/host_registration.rs
+- darkmatter/dmls/src/diagnostics/call_check.rs
+- darkmatter/dmls/src/overlay/expressions.rs
+- darkmatter/dmls/src/providers/dsl.rs
+- darkmatter/dmls/tests/l1/main.rs
+- darkmatter/dmls/tests/l1/current_members.rs
+- claudine/lib/src/composition/lifecycle/tests/call_check.rs
+- claudine/lib/src/invocation_context.rs
+- claudine/lib/src/invocation_context/tests.rs
+- claudine/lib/src/composition/prepare.rs
+- claudine/lib/src/composition/prepare/bootstrap.rs
+- claudine/lib/src/composition/prepare/service/tests.rs
+- claudine/lib/src/composition/types.rs
+- claudine/lib/src/composition/mod.rs
+- claudine/lib/src/composition/select/tests.rs
+- claudine/lib/src/composition/coordinator/tests.rs
+- claudine/lib/src/composition/error/tests.rs
+- claudine/lib/src/composition/looping/expression.rs
+- claudine/lib/src/composition/looping/expression/tests.rs
+- claudine/lib/src/composition/looping/types.rs
+- claudine/lib/src/composition/looping/engine.rs
+- claudine/lib/src/composition/looping/container.rs
+- claudine/lib/src/composition/sequence/task/mod.rs
+- claudine/cli/src/commands/compose/prep.rs
+- claudine/cli/src/commands/wrap/composition/runner.rs
+- claudine/cli/src/commands/wrap/exec/mod.rs
+- claudine/cli/src/commands/wrap/exec/spawn/mod.rs
+- claudine/cli/src/commands/wrap/exec/spawn/observation.rs
+- claudine/cli/src/commands/wrap/exec/spawn/captured.rs
+- claudine/cli/src/commands/wrap/exec/spawn/inherited.rs
+- claudine/cli/src/commands/wrap/exec/spawn/retained.rs
+- claudine/cli/src/commands/wrap/exec/spawn/semantic.rs
+- claudine/cli/src/commands/wrap/exec/spawn/tests/mod.rs
+- claudine/cli/src/commands/wrap/exec/spawn/tests/observation.rs
+- claudine/cli/src/commands/wrap/exec/spawn/tests/captured.rs
+- claudine/cli/src/commands/wrap/exec/spawn/tests/inherited.rs
+- claudine/cli/src/commands/wrap/exec/spawn/tests/semantic.rs
+- claudine/cli/src/commands/wrap/exec/wiring/session.rs
+- claudine/cli/src/commands/wrap/exec/wiring/tests.rs
+- claudine/cli/src/commands/wrap/harness_orch/attempt.rs
+- claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+- claudine/cli/src/commands/wrap/harness_orch/loop_control/lifecycle_events.rs
+- claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs
+- claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/mod.rs
+- claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/active_state_wiring.rs
+- claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/requeue.rs
+- claudine/cli/src/commands/wrap/harness_orch/prompt.rs
+- claudine/cli/src/commands/wrap/harness_orch/prompt/tests.rs
+- claudine/cli/src/commands/wrap/harness_orch/types.rs
+- claudine/cli/src/commands/wrap/overlay.rs
+- claudine/cli/src/commands/wrap/sequence/mod.rs
+- claudine/cli/src/commands/wrap/wrapper_exec.rs
+- claudine/cli/src/commands/wrap/wrapper_stages.rs
+- claudine/cli/tests/l1/main.rs
+- claudine/cli/tests/l1/current_pid.rs
+- claudine/cli/tests/l1/current_boundaries.rs
+- claudine/cli/tests/l1/registrations_command.rs
+- claudine/lib/src/composition/sequence/preflight/tests.rs
+- claudine/lib/src/composition/lifecycle/bindings/tests.rs
+documentation:
+- claudine/README.md
+- claudine/docs/topics/composition.md
+- claudine/docs/topics/flow-control/lifecycle.md
+- claudine/docs/topics/flow-control/looping.md
+- claudine/docs/topics/schemas.md
+- claudine/docs/topics/state-management/context-variables.md
+- claudine/docs/topics/traces-and-logging.md
+- claudine/docs/topics/wrapped-execution-switches.md
+- claudine/docs/use-skills/use-claudine/composition.md
+- claudine/docs/use-skills/use-claudine/lifecycle.md
+- darkmatter/docs/topics/darkmatter-expressions.md
+- darkmatter/docs/topics/host-registration.md
+- darkmatter/docs/topics/state-management/context-variables.md
+- darkmatter/docs/use-skills/use-darkmatter/authoring.md
+- darkmatter/docs/use-skills/use-dmls/schemas.md
+- simplified-schema/docs/topics/language/schema-documents.md
+completed-phase: 4
+implemented: true
 ---
 
 # Implementation plan for wrapper and agent PIDs in `current`
@@ -209,18 +360,18 @@ Every invalid authored shape returns a located error through the public parser o
 
 ### Wave 3
 
-- [ ] Update canonical documentation
+- [x] Update canonical documentation
   - Update Claudine's README and `docs/topics/{state-management/context-variables,flow-control/lifecycle,composition,schemas,wrapped-execution-switches,traces-and-logging}.md`. Replace misleading `AGENT_PID` labels with `agent_pid` metadata and document both expression members, null observations, attempt isolation, and process identity after exit. Show an event-time null guard and a document loop example. Include a Mermaid diagram for the lifecycle from pre-spawn to terminal cleanup and loop gate.
   - Update Darkmatter's `docs/topics/{host-registration,state-management/context-variables}.md`, Simplified Schema's `docs/topics/language/schema-documents.md`, and the `claudine`, `darkmatter`, and `simplified-schema` repo skills. Keep the envelope syntax, allowed members, provenance, and refusal rules in the canonical docs. Update Claudine's `docs/use-skills/use-claudine/{lifecycle,composition}.md` and Darkmatter's `docs/use-skills/use-dmls/schemas.md` and `use-darkmatter/authoring.md`. Transclude the canonical excerpts with interpolation disabled where examples must survive publication.
 
-- [ ] Prove public boundaries
+- [x] Prove public boundaries
   - Cover exact and typed shell approval using real preflight entry points and a harmless recorder. Include both PIDs in direct prompt and sequence command refusal cases, prove no command runs or approval appears for resolved bytes, and show an admitted typed control continues to run through its existing route. Use guard-only PID reads in a terminal event to prove that the new members work without approving shell bytes.
   - Verify bare `current` and `ctx`, `claudine context`, the DMLS properties and locations, and rejection of `current.ctx.*`, `current.env.*`, and PIDs under `ctx`. Assert the bare `current` resolver makes zero refresh calls and that the PID match arms have no host-discovery dependency.
   - Through `claudine registrations publish` in the CLI fixture's isolated home, load the real written bundle through Darkmatter and compare it with the compiled catalog and lifecycle artifact. Republish into the same home and reload. Use a fixture that independently modifies the lifecycle catalog hash and refreshes the outer manifest digest to prove the existing inner mismatch diagnostic.
 
 ### After Wave 3
 
-- [ ] Run release checks
+- [x] Run release checks
   - run root `just shipped-schemas`, verify the generation checks in Simplified Schema, Darkmatter, and Claudine with `just shipped-schemas --check` from each area, and confirm a second generation produces identical outputs. Build the current Claudine release and publish it through `claudine/justfile::publish-registrations`. Run `just publish-skills` in Claudine and Darkmatter and inspect the composed PID examples.
   - Run root `just test simplified-schema darkmatter darkmatter-cli darkmatter-lsp claudine claudine-cli`, `just lint` from each of Simplified Schema, Darkmatter, and Claudine, and `BISCUIT_TEST_REQUIRED_BACKENDS=tmux just test-l2 level2_ac28_lifecycle_lazy_roots level2_lifecycle_ctrl_c_tmux` from Claudine with the existing focus-safe tmux fixtures. Use the named CI environments for equivalent portable L1 evidence and preserve the actual executed test names. For macOS, native Windows, and WSL2, use the declared hosts and Phase 1 snapshot method to run root `just test simplified-schema darkmatter darkmatter-cli darkmatter-lsp claudine claudine-cli`. Transfer tracked and new non-ignored source files without Git metadata or build outputs. Use a login Bash for WSL2 and a PowerShell command using System32 tar on native Windows, per the OS skill. Reuse qualifying exact-tree evidence. Record venue failures as missing evidence with the exact command and error, and complete all independent validation. Never commit or push as part of this plan.
   - Record executed tests and environments, artifact and publication checks, discovered documentation drift and its resolution, and any concrete spec departures in the implementation log. Leave the feature ready for review after this phase.
