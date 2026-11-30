@@ -426,7 +426,7 @@ caller or in a row template.
 
 ### How a host publishes list metadata
 
-A technical choice, settled in the plan's terms: version the host bundle
+Settled 2026-11-30 as a technical choice: version the host bundle
 with a compatible rollout. The current format 3 checks every member's
 fields, so an older reader refuses a registration with an unknown field and
 would lose the host's sequence schemas, triggers, and editor support. A new
