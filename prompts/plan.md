@@ -26,8 +26,14 @@ initialize:
 start:
     message: "🖊️ creating a plan for the `{{ parent_dir(underlying) }}` (**repo:** {{ctx.repo}}, {{ctx.area ? '**area:** ' + ctx.area : ''}}, **when:** {{current.time}})"
 success:
-    stderr: "The {{code_link(plan)}} _plan_ has been created"
-    message: "✅  the _plan_ for the spec `{{parent_dir(underlying)}}` was created (**repo:** {{ctx.repo}}, {{ctx.area ? '**area:** ' + ctx.area : ''}}, **when:** {{current.time}})"
+    - when: "!file_exists(plan)"
+      then:
+          - stderr: "No plan was written to {{code_link(plan)}}; check `required-rulings` in {{code_link(underlying)}}"
+          - error: "no plan was written; the spec needs rulings"
+    - when: "file_exists(plan)"
+      then:
+          - stderr: "The {{code_link(plan)}} _plan_ has been created"
+          - message: "✅  the _plan_ for the spec `{{parent_dir(underlying)}}` was created (**repo:** {{ctx.repo}}, {{ctx.area ? '**area:** ' + ctx.area : ''}}, **when:** {{current.time}})"
 failure:
     message: "❌️  failed to create a _plan_ for `{{parent_dir(underlying)}}` (**repo:** {{ctx.repo}}, {{ctx.area ? '**area:** ' + ctx.area : ''}}, **when:** {{current.time}})!"
 ---
