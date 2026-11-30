@@ -251,7 +251,7 @@ What each part does:
 **Two schemas: the event and its detail.** Every event shares one envelope:
 its severity, classification (and its `type` and `subtype` halves), source
 location, origin, and disposition. That envelope is declared once, in a shared
-event schema (first draft: `./event.md`), and every template extends it. A
+event schema (`./event.yaml`), and every template extends it. A
 template's own `$schema` declares only the detail particular to its
 classification, so the undefined-value template above declares `name`,
 `file`, and `suggestion` and nothing else. A message may branch on envelope

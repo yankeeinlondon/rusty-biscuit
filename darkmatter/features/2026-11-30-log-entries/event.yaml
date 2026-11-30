@@ -1,0 +1,67 @@
+# One event: what a handler reads as `err.*`, what an event template is
+# composed with, and what `--output json` prints. The reasoning for each
+# property is in `./event-context.md`.
+#
+# Property names are snake_case: `err` is a namespace, like `ctx`.
+kind: schema
+types:
+    event:
+        $description: |-
+            Something Darkmatter or Claudine tells the author about a run: a
+            problem (an error, warning, or notice) or a handler that answered
+            one. Every event has a classification (`code`) that says what
+            kind of thing happened, the facts every event shares (who must
+            act, whether it can resolve, where and when it happened), and the
+            facts particular to its classification (`detail`).
+
+            The same record is what a lifecycle handler reads as `err.*`,
+            what the event's message template is composed with, and what
+            `--output json` prints.
+        code: code(required)@./classification.yaml -> the full classification, e.g. agent/plan-capped/weekly
+        type: type(required; generated)@./classification.yaml -> the first segment of code
+        subtype: string(required; generated) -> the second segment of code
+        kind: string(generated) -> the third segment of code, when it has one
+        # open ruling: whether `handler` is a level beside the severities
+        level: enum(error, warn, info, handler; required) -> what kind of entry this is
+        title: string(required) -> the entry's title line, from its template
+        message: string(required) -> the template's composed Markdown body
+        origin: enum(author, caller, provider, environment, internal; required) -> who must act
+        disposition: enum(transient, throttled, correctable, needs_input, unrecoverable; required) -> whether and how it can resolve
+        retry_at: datetime -> the earliest time a retry can succeed
+        at: datetime(required) -> when it happened
+        location: location@this -> where in a file; absent when no file is involved
+        trail: trail_frame[]@this -> how the run reached the location, outermost first
+        related: related_place[]@this -> other places that matter
+        cause: object -> the event that caused this one, in this same shape
+        detail: object(required) -> this classification's own facts, typed by its template
+
+    location:
+        $description: |-
+            Where in a file the event happened. It is absent when no file is
+            involved, as for an agent's plan cap. The line and column count
+            from 1; the byte span used to draw the excerpt stays internal.
+        file: string(required) -> the file, as the author wrote it
+        line: number
+        column: number
+        section: string -> the heading the location is under
+
+    trail_frame:
+        $description: |-
+            One step on the way from where the run started to where the event
+            happened: a file that included another, one iteration of a loop,
+            or one task of a sequence. A handler can test it, for example
+            `when: "err.trail[0].label == 'build'"` for a failure inside the
+            sequence task named build.
+        frame: enum(included, iteration, task; required) -> a file included by another, a loop iteration, or a sequence task
+        file: string
+        line: number
+        label: string -> the task name or iteration index
+
+    related_place:
+        $description: |-
+            Another place the author should look at to fix the event, such as
+            where a name was first declared or where a conflicting definition
+            lives.
+        file: string(required)
+        line: number
+        note: string(required) -> why this place matters, e.g. "first declared here"

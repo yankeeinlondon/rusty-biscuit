@@ -1,154 +1,499 @@
+# Event classification tree (draft 3)
+#
+# Draft 2 plus the agreed rulings from the variant D mapping
+# (`./d-author-tree.md`, "Rule strain") and the leaves D proposed for codes
+# that had none. Comments marked "(d3)" say what changed from draft 2 and why.
+#
+# RULES
+#
+# 1. A path is `type/subtype[/kind]`: at most three segments, kebab-case.
+#    (Expression functions stay snake_case, e.g. `file_exists`; they appear
+#    in an event's detail, never in its path.)
+#
+# 2. Leaves are raised. A subtype that has kinds may also be raised itself
+#    when the source cannot name the kind (a provider reports a plan cap but
+#    not its window). A type is never raised. Handlers and event templates
+#    match at any level; templates resolve by the longest matching prefix, so
+#    a leaf needs its own template only when its wording differs.
+#    (d3: replaces "only leaves are raised", instead of an `other` kind)
+#
+# 3. A deeper segment is a narrower KIND of the same problem, one an author
+#    would handle or word differently (`plan-capped/weekly`). A different
+#    consequence makes a different kind: an undefined, untyped name renders
+#    empty in text but is false in a condition. Where the problem happened (which
+#    directive, frontmatter or body, which route a value arrived by) is detail
+#    on the event. Who must act on it (author, caller, agent, machine) is NOT
+#    a location: it is why `output` and `parameters` are separate types.
+#
+# 4. Segments come from three closed lists:
+#    - a MISTAKE word (below) is the last segment of a two-segment path, and
+#      the last segment of a three-segment path under a thing word;
+#    - a THING word names a sub-area and is only ever a middle segment
+#      (`shell/allowlist/malformed`);
+#    - a KIND word names a narrower case and is only ever a third segment
+#      under a mistake word (`plan-capped/weekly`).
+#    A new word is a deliberate addition to a list, not a spelling choice.
+#    (d3: draft 2 closed one list, and the tree used 30 words not on it)
+#
+# 5. A segment never repeats its parent (`filter/invalid-expression`, not
+#    `filter/invalid-filter-expression`), and never carries a thing that is
+#    detail (`sequence/missing` with `key: name`, not `sequence/missing-name`).
+#
+# 6. Uncertainty and recovery are detail, not leaves. A check that a mistake
+#    MAY happen raises the same leaf with `certain: false`. A tool that
+#    recovers says how in `consequence` (dropped, replaced, empty text, bold
+#    text, skipped). (d3)
+#
+# MISTAKE WORDS, shared
+#
+#   missing          something required is absent (a value, a key, a name)
+#   missing-file     a referenced file does not exist
+#   not-readable     it exists but cannot be read
+#   not-writable     it cannot be written                                (d3)
+#   malformed        it cannot be parsed at all
+#   malformed-path   a file reference that is not a valid path on any OS
+#   malformed-url    a URL that is not structurally valid
+#   empty            present, but has no content
+#   unknown          a name that is not recognized; what kind of name
+#                    (function, option, ctx property) is detail `what`
+#   undefined-untyped  a name with no value at run time AND no type in any
+#                    schema. Undefined alone is never a problem: a typed
+#                    name that is undefined renders as the type allows.
+#                    (d3: renamed from undefined-value, which said only
+#                    half of it)
+#   not-ready        a value that exists, but not yet where it is needed (d3)
+#   invalid-type     a value of the wrong type
+#   invalid-value    the right type, but it breaks a constraint
+#   invalid-option   an option a directive or function takes, given a bad
+#                    value                                               (d3)
+#   not-allowed      valid in general, refused in this position; the
+#                    position is detail                                  (d3)
+#   conflict         two declarations of one thing; one wins or neither (d3)
+#   ambiguous        several candidates fit and none was chosen          (d3)
+#   unexpected       present, but should not be; the pair of `missing`   (d3)
+#   unchanged        should have changed and did not                     (d3)
+#   unsupported      a valid request this tool or format cannot honor    (d3)
+#   cycle            something includes or imports itself
+#   always-true      a condition that can never be false
+#   always-false     a condition that can never be true
+#   not-approved     needed an approval it did not get; always has the
+#                    kinds `rejected` and `non-interactive`              (d3)
+#   not-authorized   needed credentials that are missing or rejected
+#   not-installed    a required program is not on this machine
+#   launch-failed    a program could not start                          (d3)
+#   failed           an action ran and did not succeed                   (d3)
+#   timed-out        stopped because a time limit passed
+#   runaway          work grew past a guard                              (d3)
+#   interrupted      stopped by a person or a signal                     (d3)
+#   incomplete       ended before its work finished                      (d3)
+#   unclosed         a block opened and never closed                     (d3)
+#   unopened         an end marker with nothing open                     (d3)
+#   deprecated       still accepted, but going away
+#   removed          accepted once, now refused; the pair of `deprecated` (d3)
+#
+# MISTAKE WORDS, one type each
+#
+#   collection: untyped-source, not-iterable
+#   link:       missing-anchor
+#   loop:       never-ends, never-runs
+#   agent:      plan-capped, rate-limited, out-of-credit, exited
+#   arguments:  too-many
+#
+# THING WORDS: arguments, allowlist, storage, cpu, network, file, program,
+#   context
+#
+# KIND WORDS: rejected, non-interactive (under not-approved); 5-hour, weekly
+#   (plan-capped); invalid-key, missing-key, logged-out, forbidden
+#   (not-authorized); wall-clock, silence (timed-out); repeating,
+#   too-much-output, exit-pattern (runaway); and the `system` levels low,
+#   full, high, critical, unstable, unreachable, slow, error-response
+
+# ----------------------------------------------------------------------
+# WRITING A DOCUMENT
+# ----------------------------------------------------------------------
+
+# Values supplied to a document fail its schema, however they arrived:
+# frontmatter, a sequence step's `with:`, a `name=value` setter, or a
+# parent's state. The route is detail (`via`), so `parameters/missing`
+# catches every missing input.
 parameters:
     - missing
     - invalid-type
-schema:
-    # the schema definition is not parsable and/or
-    # has invalid types/constraints in it
-    - malformed
-    # reference to a file
+    - invalid-value
+    # a key the schema does not declare; a likely typo is detail
+    # (`suggestion`), e.g. `topc` for `topic`
+    - unknown
+    - deprecated
+    # (d3) the schema declares the key `removed(...)` and names a replacement
+    - removed
+    # (d3) a `file(...)` value that matches several files
+    - ambiguous
+    # (d3) a `file(...)` value that is not a path, or names no file
+    - malformed-path
     - missing-file
-    - file-reference-malformed
+
+# the YAML block itself; gallery case 5. A sequence file's YAML is
+# frontmatter too, so a broken sequence file lands here.
+frontmatter:
+    - malformed
+
+# (d3) the composed body as a whole
+body:
+    # every block was excluded, or there was no body
+    - empty
+
+schema:
+    # the schema definition cannot be parsed, or has invalid types or
+    # constraints in it
+    - malformed
+    - missing-file
+    - malformed-path
+    - not-readable
+    # a named type that is not defined anywhere
+    - unknown
+    - cycle
+    # (d3) a schema file without its `$schema` envelope
+    - missing
+    # (d3) `$schema` names something that is not a schema (a callable catalog)
+    - invalid-type
+    # (d3) a list's template slots produced no members
+    - empty
+    # (d3) two definitions of one type
+    - conflict
+    # (d3) a template slot where slots are refused (a baseline, a kind, a
+    # nested or imported definition); which position is detail
+    - not-allowed
+    # (d3) a template slot reads something no grant covers
+    - not-approved:
+          - rejected
+          - non-interactive
+
+# Problems inside `{{ }}`, `when=`, and other expressions, wherever they are
+# written; where is detail. Only problems with the expression code itself:
+# an undefined, untyped name is `interpolate` or `condition`.
+expression:
+    # unreadable code: `{{ done ? 'yup' }}` or an unclosed `upper(name`
+    # (gallery case 2); what was expected is detail
+    - malformed
+    # (d3) replaces unknown-function: an unknown function, `ctx` property, or
+    # `current` member, with `what` as detail
+    - unknown
+    # (d3) a value of the wrong type for an operator (`...x` on a string)
+    - invalid-type
+    # (d3) `err` outside an error event, a function a schema may never run
+    - not-allowed
+    # (d3) iteration that passed its visit or size guard; which is detail
+    - runaway
+    # (d3) renamed from invalid-arguments: a thing word is a middle segment
+    - arguments:
+          - missing
+          - invalid-type
+          # (d3) a literal that can never be valid, `file_exists("https://")`
+          - invalid-value
+          - too-many
+          # (d3) more than one overload fits
+          - ambiguous
 
 interpolate:
-    # properties with no schema definition but which are _undefined_ at runtime
-    - undefined-untyped-parameter:
-          - body
-          - frontmatter
-    # the runtime value does not match the type required by the schema
-    - invalid-value
-    # the interpolation used an expression but that expression
-    - invalid-expression:
-          # for instance something like `{{ done ? 'yup' }}` which is missing the `:` operator
-          - missing-operator
-          # we can detect the shape of functions in an expression and
-          # recognize that the user intended to use a function but that
-          # function doesn't exist (e.g., "{{ do_it('hi') }}"
-          - unknown-function
-          # parameters
-          - invalid-function-parameters
-          - missing-required-parameters
+    # a name with no schema definition and no value at run time; it renders
+    # as empty text. Body or frontmatter is detail. A typed name that is
+    # undefined is not an event.
+    - undefined-untyped
+    # (d3) an interpolation inside a quoted lifecycle string, which is never
+    # interpolated
+    - not-allowed
+
+# `::block when=`, lifecycle `when:`, and loop conditions. A syntax error in
+# a condition is expression/malformed.
+condition:
+    # an undefined, untyped name in a condition evaluates as false, a
+    # different consequence from interpolation, so it is its own leaf
+    - undefined-untyped
+    - always-true
+    - always-false
+
+# the `::` grammar itself; gallery case 6
+directive:
+    - malformed
+    - unclosed
+    # (d3) an end marker with nothing open
+    - unopened
+    # (d3) an unknown directive or option; `what` is detail (merged
+    # unknown-option, by the `unknown` ruling)
+    - unknown
+    - invalid-option
+    # (d3) `::file-links` with no source file; a glob that leaves the tree
+    - not-allowed
 
 transclude:
-    - missing-file:
-          - file-directive
-          - code-directive
-    # the file exists but Claudine doesn't have permission to read it
-    - file-not-readable
-
-    # the value was not a valid filepath for any supported OS
-    - malformed-filepath
-    - malformed-url
-    - invalid-parameters
-map:
-    - invalid-map-expression:
-          - directive
-          - expression
-    # map operations require that the iterable have a schema defined for it
-    - data-missing-schema:
-          - directive
-          - expression
-filter:
-    - invalid-filter-expression:
-          - directive
-          - expression
-    - data-missing-schema:
-          - directive
-          - expression
-
-hyperlink:
-    # the source section of the hyperlink was empty
-    - empty-source
-    # the source section of the hyperlink was
+    # `::file`, `::code`, `prologue:`, `epilogue:`; which one is detail
     - missing-file
-    # the URL reference is invalid structurally
+    - not-readable
+    - malformed-path
     - malformed-url
+    - invalid-option
+    - cycle
+    # (d3) the target expression is null (`certain: false` when only it may be)
+    - missing
+    # (d3) a section target that has no value until a frontmatter command
+    # runs. Not undefined-untyped: the name is known and will have a value
+    - not-ready
+    # (d3) `set=` assigns one property twice; the rightmost wins
+    - conflict
+    # (d3) kinds added: every not-approved has the same two
+    - not-approved:
+          - rejected
+          - non-interactive
 
-image-ref:
-    - empty-uri
-    - malformed-uri
-    - invalid-file-extension
-    - invalid-mime-type
+# (d3) merged map and filter: every leaf and code was shared, and nothing an
+# author does differs between them. The directive or function form is detail.
+# A broken callback expression is expression/*.
+collection:
+    # the iterable has no schema defined for it
+    - untyped-source
+    # the source is not a list or mapping
+    - not-iterable
+    # (d3) the destructuring pattern does not fit the items
+    - invalid-type
 
-host:
-    - storage:
-          - limited-space
-          - out-of-space
-    - cpu:
-          - critical
-          - high
-          # load fluctuation/std-dev is high
-          - unstable
-    - network:
-          - host-unreachable
-          - slow-connection
-          - error-response
+# (d3) loading a data file with `load_data`
+data:
+    - malformed
+    - unsupported
+    # the parsed data does not satisfy `as`
+    - invalid-type
+    # delimiter and tabular options, or an `as` that names no list or mapping
+    - invalid-option
+    # `as` cannot pick one row shape
+    - ambiguous
+    # `as` names `Name@this`
+    - not-allowed
 
-session:
-    - timed-out:
-          - wall-clock
-          - step-time
-    - loop-detection
+link:
+    # the `(...)` part of the link is empty
+    - empty
+    - missing-file
+    - malformed-url
+    # `#section` that matches no heading
+    - missing-anchor
+    # (d3) a structured title that does not parse; read as plain text
+    - malformed
+    # (d3) a leftover `key=value` title
+    - deprecated
+
+image:
+    - empty
+    - missing-file
+    - malformed-url
+    # (d3) renamed from unsupported-format: a shared word. Extension or MIME
+    # type is detail
+    - unsupported
+
+# (d3)
+heading:
+    # re-leveling would push a heading past H6
+    - invalid-value
+    # two headings with one slug, so one anchor is unreachable
+    - conflict
+
+# (d3)
+code-block:
+    # no grammar recognizes the info string
+    - unknown
+
+# (d3) style settings
+style:
+    - unknown
+    - deprecated
+    - invalid-type
+    - invalid-value
+    - conflict
+    - empty
 
 loop:
-    - invalid-condition:
-          # for instance something like `{{ done ? 'yup' }}` which is missing the `:` operator
-          - missing-operator
-          # we can detect the shape of functions in an expression and
-          # recognize that the user intended to use a function but that
-          # function doesn't exist (e.g., "{{ do_it('hi') }}"
-          - unknown-function
-          # parameters
-          - invalid-function-parameters
-          - missing-required-parameters
-          # the condition always evaluates to `true` resulting in an infinite loop
-          - condition-always-true
-          # the condition always evaluates to `false` resulting in a loop that will never loop
-          - condition-always-false
+    # a loop keeps its own leaves because the consequence is different: a
+    # run that never ends, or never starts
+    - never-ends
+    - never-runs
 
 shell:
     - not-approved:
-          - user-rejected
-          - non-interactive-shell
-    - whitelist:
+          - rejected
+          # nobody could be asked
+          - non-interactive
+    - allowlist:
           - malformed
-          - missing
+          - missing-file
+    # (d3) a frontmatter `$( … )` suffix that is unknown, empty, or repeated
+    - malformed
+    # the command ran and exited non-zero
+    - failed
+    - timed-out
 
 lifecycle:
-    # a lifecycle event property has been assigned an invalid type
+    # a lifecycle property of the wrong type, or a queued item that is not
+    # an action
     - invalid-type
-    - invalid-condition:
-          - when-claude
-          - always-true
-          - always-false
-    # a block item in the queue is
-    - invalid-item-type
+    # an action or effect name that does not exist
+    - unknown
+    # (d3) a bad `timeout`, `step_timeout`, or `timeout_warn`
+    - invalid-value
+    # (d3) a renamed event or removed grammar
+    - removed
+    # (d3) an action in a place or order it cannot run
+    - not-allowed
+    # (d3) two lifecycle actions where one is allowed
+    - conflict
+    # (d3) an action ran and did not succeed (an `edit` that could not apply)
+    - failed
 
+# ----------------------------------------------------------------------
+# RUNNING A COMMAND
+# ----------------------------------------------------------------------
+
+# (d3) the command line itself, not values it supplies (those are
+# parameters with `via: setter`)
+command:
+    - malformed
+    # an argument that is not allowed, such as a fractional width
+    - invalid-value
+    # the document is the wrong kind for the command
+    - invalid-type
+
+# (d3) configuration files
+config:
+    - malformed
+    - invalid-value
+    - missing-file
+    - malformed-path
+
+# (d3) programs that register as hosts (`register`). Named `integration`
+# because `system` is the machine.
+integration:
+    - malformed
+    - missing-file
+    # two registered hosts identify the same document
+    - ambiguous
+    - conflict
+    # an identifying trigger that holds for almost any document
+    - always-true
+    - not-approved:
+          - rejected
+          - non-interactive
+
+# ----------------------------------------------------------------------
+# THE MACHINE
+# ----------------------------------------------------------------------
+
+system:
+    # (d3) raised today: reading the document, writing output and caches
+    - file:
+          - not-readable
+          - not-writable
+    # (d3) raised today: opening a browser or viewer
+    - program:
+          - launch-failed
+    # new detections; a later slice
+    - storage:
+          - low
+          - full
+    - cpu:
+          - high
+          - critical
+          # load fluctuation is high
+          - unstable
+    - network:
+          - unreachable
+          - slow
+          - error-response
+
+# ----------------------------------------------------------------------
 # CLAUDINE SPECIFIC
-# -----------------
+# ----------------------------------------------------------------------
 
 agent:
-    # the suggested agent is not installed on the host
+    # (d3) no agent chosen anywhere, or a provider that needs a model
+    - missing
+    # (d3) a provider name that does not exist
+    - unknown
     - not-installed
-    # a temporary blocking on a give agent platform
+    # (d3) a switch or mode the provider cannot honor
+    - unsupported
+    # (d3) the agent's event stream cannot be parsed
+    - malformed
+    # a temporary block on an agent platform. Raised as `agent/plan-capped`
+    # when the provider does not name the window. (d3: daily dropped until a
+    # provider reports one)
     - plan-capped:
           - 5-hour
           - weekly
-          - daily
-    # a blocking that requires re-authorization and possible user action
+    # a short throttle, retried in seconds rather than hours
+    - rate-limited
+    # (d3) billing or credit exhausted; waiting does not clear it
+    - out-of-credit
+    # needs re-authorization and possibly user action. Raised as
+    # `agent/not-authorized` when the provider does not say which
     - not-authorized:
           - invalid-key
           - missing-key
           - logged-out
+          # (d3) credentials accepted, but the account may not do this
+          - forbidden
+    - launch-failed
+    - exited
+
+session:
+    - timed-out:
+          - wall-clock
+          # no output for N seconds
+          - silence
+    - runaway:
+          - repeating
+          - too-much-output
+          # (d3) an author's `exit_expressions` pattern matched
+          - exit-pattern
+    # (d3) Ctrl-C or another signal
+    - interrupted
+    # (d3) sub-agents still running at the end
+    - incomplete
+    # (d3) interactive mode with a timeout
+    - conflict
+    # (d3) the agent's context window is filling
+    - context:
+          - low
+
+# (d3) what the agent produced; who must act is the agent, so not parameters
+output:
+    # a required frontmatter property is absent
+    - missing
+    - invalid-value
+    - empty
+    - unchanged
+
+# (d3) what the run did to the repository
+changes:
+    # files or commits that should not be there; which is detail
+    - unexpected
+    # the run was expected to change files and did not
+    - missing
 
 sequence:
-    - missing-step-file
-    # the root properties of a YAML sequence are not valid based on $schema
-    - invalid-schema:
-          - missing-prop
-          - invalid-type
-          - invalid-constraint
-          - mixed
-          - unparsable
-    - invalid-state:
-          - task-uses-wrong-type
-          - task-missing-required-state
+    - missing-file
+    # (d3) absorbs missing-name: a missing step name, a step with no
+    # executable, or no `sequence:` at all; `key` is detail. malformed is
+    # dropped: a broken sequence file is frontmatter/malformed
+    - missing
+    # (d3) `sequence:` is not a list, or an executable names the wrong kind
+    # of document
+    - invalid-type
+    # (d3) a step declares two executables
+    - conflict
+    # (d3) an option the executable does not take, or a reserved key
+    - not-allowed
+
+# ----------------------------------------------------------------------
+
+# a defect in the tool itself; never the author's to fix. Where today a
+# producer falls back to `dm.compose.failure` with no narrower code.
+internal:
+    - bug
