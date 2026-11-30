@@ -288,6 +288,9 @@ fn a_real_preflight_report_judges_the_inputs_initialize_left() {
     });
 }
 
+/// `(name, frontmatter, body, command, extra argument, real run launches)`.
+type AssignedCase = (&'static str, String, &'static str, &'static str, Option<&'static str>, bool);
+
 /// One value `initialize` assigns, read where only a run that composes it can
 /// judge it: a looping root composes it over the document's own value and the
 /// caller's, so a dry run leaves it to launch and reports no verdict on the
@@ -295,14 +298,25 @@ fn a_real_preflight_report_judges_the_inputs_initialize_left() {
 /// case's real run is the oracle, and the standalone control, whose `set`
 /// does not reach its composition, keeps the verdict on its own value.
 #[test]
-fn an_assigned_value_is_judged_at_launch_wherever_the_run_composes_it() {
+fn an_assigned_value_a_schema_declares_is_judged_at_launch() {
+    assert_judged_at_launch(&assigned_cases()[..4]);
+}
+
+#[test]
+fn an_assigned_value_that_selects_content_is_judged_at_launch() {
+    assert_judged_at_launch(&assigned_cases()[4..]);
+}
+
+fn assigned_schema(required: &str, assigned: &str, authored: &str) -> String {
+    format!("$schema:\n  kind: enum(a{required})\ninitialize:\n  - set: {{kind: {assigned}}}\n{authored}")
+}
+
+/// The schema cases first, then the content ones.
+fn assigned_cases() -> [AssignedCase; 8] {
     const LOOP: &str = "n: 0\nloop:\n  while: \"n < 1\"\n  action: increment(n)\n";
     const SEQUENCE: &str = "sequence:\n  - name: body\n";
-    let schema = |required: &str, assigned: &str, authored: &str| {
-        format!("$schema:\n  kind: enum(a{required})\ninitialize:\n  - set: {{kind: {assigned}}}\n{authored}")
-    };
-    // (name, frontmatter, body, command, extra argument, real run launches)
-    let cases: [(&str, String, &str, &str, Option<&str>, bool); 8] = [
+    let schema = assigned_schema;
+    [
         ("loop-fixes-optional", format!("{}{LOOP}", schema("", "a", "kind: b\n")), "Kind {{ kind }}.", "compose", None, true),
         ("loop-fixes-required", format!("{}{LOOP}", schema("; required", "a", "")), "Pass.", "compose", None, true),
         ("loop-breaks-required", format!("{}{LOOP}", schema("; required", "b", "kind: a\n")), "Pass.", "compose", None, false),
@@ -339,9 +353,12 @@ fn an_assigned_value_is_judged_at_launch_wherever_the_run_composes_it() {
             Some("prologue=./gone.md"),
             true,
         ),
-    ];
+    ]
+}
+
+fn assert_judged_at_launch(cases: &[AssignedCase]) {
     std::thread::scope(|scope| {
-        for (name, head, body, command, extra, launches) in &cases {
+        for (name, head, body, command, extra, launches) in cases {
             scope.spawn(move || {
                 let text = format!("---\nagent: goose\n{head}---\n{body}\n");
                 let args: Vec<&str> = [*command, "doc.md"].into_iter().chain(*extra).collect();
@@ -357,18 +374,20 @@ fn an_assigned_value_is_judged_at_launch_wherever_the_run_composes_it() {
                 assert_eq!(marker(&real).exists(), *launches, "{name}: {}", String::from_utf8_lossy(&output.stderr));
             });
         }
-        scope.spawn(|| {
-            let text = format!("---\nagent: goose\n{}---\nPass.\n", schema("; required", "a", ""));
-            let fixture = staged("init-assigned-standalone-control", &text, Present::Old);
-            let output = fixture
-                .command()
-                .env("PROVIDER_MARKER", marker(&fixture))
-                .args(["compose", "doc.md", "--dry-run", "--json"])
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert_eq!(output.status.code(), Some(2), "{stdout}");
-            assert!(stdout.contains("composition.missing_properties"), "{stdout}");
-        });
     });
+}
+
+#[test]
+fn a_standalone_roots_assignment_keeps_the_verdict_on_its_own_value() {
+    let text = format!("---\nagent: goose\n{}---\nPass.\n", assigned_schema("; required", "a", ""));
+    let fixture = staged("init-assigned-standalone-control", &text, Present::Old);
+    let output = fixture
+        .command()
+        .env("PROVIDER_MARKER", marker(&fixture))
+        .args(["compose", "doc.md", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(2), "{stdout}");
+    assert!(stdout.contains("composition.missing_properties"), "{stdout}");
 }

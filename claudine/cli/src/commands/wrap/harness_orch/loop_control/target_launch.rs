@@ -545,16 +545,19 @@ fn provider_from_hints(
     if let Some(provider) = intent.explicit_provider {
         return Ok(provider);
     }
-    let Some(hint) = hints.agent.as_ref() else {
+    // Only a document naming no agent keeps the planned provider. One naming
+    // only unknown providers is refused, as at its first launch.
+    if !hints.names_agent() {
         return Ok(intent.fallback_provider);
-    };
+    }
     let Some(snapshot) = intent.installed_snapshot.as_ref() else {
-        return Ok(match hint {
-            AgentHint::Single(provider) => *provider,
-            AgentHint::List(providers) => providers
+        return Ok(match hints.agent.as_ref() {
+            Some(AgentHint::Single(provider)) => *provider,
+            Some(AgentHint::List(providers)) => providers
                 .first()
                 .copied()
                 .unwrap_or(intent.fallback_provider),
+            None => intent.fallback_provider,
         });
     };
     let state = claudine::composition::classify_agent_resolution(hints, snapshot);

@@ -940,8 +940,13 @@ pub(in crate::composition) fn load_authored_schema_types(
 }
 
 /// The source document carrying `values` as its frontmatter, for trigger
-/// matching. The document keeps its file (so `$path` conditions judge it) and
-/// its own `$schema`, which a value overlay never replaces.
+/// matching and the effective `$schema`. The document keeps its file (so
+/// `$path` conditions judge it, and a relative `$schema` resolves from it).
+///
+/// A `$schema` among `values` is the one composition applies (a caller's
+/// override replaces the authored declaration whole, as `md compose` does),
+/// so an authored one it replaces is never loaded; `values` without one keep
+/// the authored declaration.
 fn matching_markdown(
     source: &ResolvedCompositionSource,
     values: &serde_json::Map<String, serde_json::Value>,
@@ -950,7 +955,7 @@ fn matching_markdown(
     let authored_schema = source.markdown.frontmatter().as_map().get("$schema").cloned();
     let frontmatter = markdown.frontmatter_mut().as_map_mut();
     frontmatter.clear();
-    if let Some(schema) = authored_schema {
+    if let Some(schema) = values.get("$schema").cloned().or(authored_schema) {
         frontmatter.insert("$schema".to_string(), schema);
     }
     for (key, value) in values {

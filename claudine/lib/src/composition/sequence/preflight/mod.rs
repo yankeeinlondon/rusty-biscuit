@@ -3249,6 +3249,9 @@ impl<'a> Loader<'a> {
         // is known only at the task's turn, though approval reads it now.
         let turn = self.check.as_ref().and_then(|check| check.turn.clone());
         let mut turn_late = Vec::new();
+        // The check's entries that fail wherever they are evaluated, once no
+        // later write is known to change what they read.
+        let mut defective = Vec::new();
         for (key, value) in with {
             if deferred.contains(key) {
                 continue;
@@ -3289,6 +3292,17 @@ impl<'a> Loader<'a> {
                     evaluated.insert(key.clone(), resolved);
                 }
                 Ok(Err(error)) => {
+                    if self.check.is_some() && guard.is_none() && !initial_deferred && check::fails_whatever_it_reads(&error) {
+                        let deferred_at_turn = turn.as_ref().is_some_and(|turn| {
+                            let _turn = crate::composition::passive_scope::enter(turn.clone());
+                            let recording = turn.recording_scope();
+                            let _ = reapproval::compose_approval_value(value, origin, state, &self.context, &file_resolution_context);
+                            recording.deferred()
+                        });
+                        if !deferred_at_turn {
+                            defective.push((key.clone(), error.to_string()));
+                        }
+                    }
                     failed.insert(
                         key.clone(),
                         crate::composition::lifecycle_context::LifecycleCause::new(Box::new(error).into()),
@@ -3302,8 +3316,9 @@ impl<'a> Loader<'a> {
         }
         // A caller setter replaces the `with` entry, so nothing about the
         // entry decides what the document reads: it is not late, and the
-        // task's turn does not read it. (The setter itself is applied over
-        // every `with` wherever the document composes.)
+        // document never reads its value. (The setter itself is applied over
+        // every `with` wherever the document composes.) The task's turn still
+        // evaluates the entry, so its defect stands.
         let replaced = |key: &String| self.caller_setters.contains_key(key);
         deferred.retain(|key| !replaced(key));
         evaluated.retain(|key, _| !replaced(key));
@@ -3318,6 +3333,7 @@ impl<'a> Loader<'a> {
             deferred_with: deferred.clone(),
         };
         self.note_prepared_with(with, &reference, &deferred, &turn_late);
+        self.note_defective_with(with, defective);
         let bucket = self.prompt_reference_index
             .entry((reference.path.clone(), reference.position, reference.in_group))
             .or_default();

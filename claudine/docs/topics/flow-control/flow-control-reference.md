@@ -55,7 +55,7 @@ Both directives replace only the **provider attempt**. The active document stays
 - A `retry` that carries its own `with:` layers it over that fresh read, for that one attempt only (see [Retry overlays](#retry-overlays)). A `resume` never carries one.
 - The document's environment is kept: `env.*`, env-expanded file references, and shell commands read the map the document captured when it started, not a new one.
 - `initialize` does **not** fire again. It fires once per active document, not once per attempt.
-- Launch settings are recomputed from the freshly read document. A `model:` edited between attempts takes effect on the next attempt.
+- Launch settings are recomputed from the freshly read document. A `model:` edited between attempts takes effect on the next attempt. An `agent:` naming only unknown providers refuses the attempt before it launches; a document with no `agent:` keeps the planned provider.
 
 ### When `resume` refuses
 

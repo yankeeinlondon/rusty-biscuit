@@ -93,6 +93,9 @@ mod dry_run_launch_hints;
 mod dry_run_later_state;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
+mod dry_run_with_defects;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
 mod dry_run_initialized_files;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
@@ -190,6 +193,9 @@ mod implement_plan_commit_message;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod initialize_state_matrix;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod retry_unknown_agent;
 #[cfg(unix)]
 mod inline_completion_lifecycle;
 #[cfg(unix)]
@@ -226,6 +232,9 @@ mod setter_over_task_with;
 // Uses the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod supplied_retry_origin;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod caller_schema_override;
 // Uses the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod supplied_launch_origin;

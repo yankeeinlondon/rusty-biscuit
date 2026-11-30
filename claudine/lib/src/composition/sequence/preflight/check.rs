@@ -23,7 +23,10 @@ use std::sync::Arc;
 
 use biscuit_file::yaml::YamlPathSegment;
 use darkmatter::findings::reference::{DocumentConstruct, ListingMemo};
+use darkmatter::markdown::compose::expression::ExpressionError;
 use darkmatter::markdown::compose::ComposeContext;
+use darkmatter::markdown::compose::shell_expansion::template::{DeferredShellRoots, derived_deferred_keys};
+use std::collections::HashSet;
 use serde_json::{Map, Value};
 
 use super::super::grammar::{self, SequenceSourceSpec};
@@ -79,6 +82,44 @@ pub enum RootList {
 /// `count`, `previous`, `next`, authored step fields) is fixed by the plan
 /// and reads as it will at the step's turn.
 pub const LAUNCH_TIME_SEQ_MEMBERS: &[&str] = &["seq.outputs", "seq.run_id"];
+
+/// A `with:` entry of a checked task that failed with an expression defect,
+/// held until the whole graph is known.
+#[derive(Debug)]
+struct DefectiveWith {
+    slot: usize,
+    key: String,
+    message: String,
+    scope: super::providers::DependencyScope,
+}
+
+/// Whether `error` is a failure of the expression over its values (an unknown
+/// function, a call that cannot bind, an operation its operands refuse),
+/// which a later part of the run cannot cure unless it changes those values.
+/// A failure to read a file or a remote is not one: the run may create it
+/// first.
+pub(super) fn fails_whatever_it_reads(error: &darkmatter::markdown::MarkdownError) -> bool {
+    matches!(error, darkmatter::markdown::MarkdownError::Interpolation { cause, .. } if is_expression_defect(cause))
+}
+
+fn is_expression_defect(error: &ExpressionError) -> bool {
+    match error {
+        ExpressionError::Callback { source, .. } => is_expression_defect(source),
+        ExpressionError::UnknownFunction { .. }
+        | ExpressionError::Parse(_)
+        | ExpressionError::InvalidCallback { .. }
+        | ExpressionError::Arithmetic { .. }
+        | ExpressionError::InvalidSpreadOperand { .. }
+        | ExpressionError::ContractViolation { .. }
+        | ExpressionError::ReservedRootPathUnknown { .. }
+        | ExpressionError::Call(_)
+        | ExpressionError::CallCheck(_)
+        | ExpressionError::MalformedLiteralToken(_)
+        // A function refusing its operands (a division by zero, say).
+        | ExpressionError::Other { .. } => true,
+        _ => false,
+    }
+}
 
 /// A failure, with the finding a check reports in place of the typed error
 /// when one describes it better (a reference with no match).
@@ -381,6 +422,8 @@ pub(super) struct CheckState {
     /// For the task at each index of [`Self::tasks`], the read closure of
     /// each evaluated `with:` value that reads the step's state.
     with_scopes: std::collections::HashMap<usize, Vec<(String, super::providers::DependencyScope)>>,
+    /// Failed `with:` entries awaiting the graph's runtime-written keys.
+    defective_with: Vec<DefectiveWith>,
     /// The walk's session with every file the tasks and container events
     /// walked so far write declared ([`CheckedTask::turn_writes`]): a fork
     /// of the walk's own, made at the first such write, so the invocation's
@@ -462,6 +505,7 @@ impl CheckState {
             root_ordinals: Vec::new(),
             root_item_failures: Vec::new(),
             with_scopes: std::collections::HashMap::new(),
+            defective_with: Vec::new(),
             turn: None,
             shell_judged: (0, 0),
         }
@@ -675,6 +719,29 @@ impl Loader<'_> {
         check.tasks[slot].with_late = late;
         check.tasks[slot].reference = Some(reference.clone());
         check.with_scopes.insert(slot, scopes);
+    }
+
+    /// In check mode, records the open task's `with:` entries that failed
+    /// with an expression defect ([`fails_whatever_it_reads`]), each with its
+    /// message. Once the whole graph is known, one whose value reads nothing
+    /// the run writes or captures at the task's turn is reported as the
+    /// failure the task's turn raises.
+    pub(super) fn note_defective_with(&mut self, with: &Map<String, Value>, defective: Vec<(String, String)>) {
+        let Some(check) = self.check.as_ref() else { return };
+        let Some(&slot) = check.open.last() else { return };
+        let defective: Vec<DefectiveWith> = defective
+            .into_iter()
+            .filter_map(|(key, message)| {
+                let value = with.get(&key)?;
+                let scope = super::providers::with_value_scope(&key, value, &self.step_authored, &self.step_frontmatter, None);
+                // `env` and `ctx` are captured again at the task's turn.
+                let captured = DeferredShellRoots::new(["env", "ctx"]);
+                derived_deferred_keys(std::iter::once((&key, value)), &captured, &HashSet::new())
+                    .is_empty()
+                    .then_some(DefectiveWith { slot, key, message, scope })
+            })
+            .collect();
+        self.check.as_mut().expect("checked above").defective_with.extend(defective);
     }
 
     /// In check mode, declares on [`CheckState::turn`] each file `task`
@@ -1182,6 +1249,21 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
         }
         task.with_late.sort();
         task.with_late.dedup();
+    }
+    for defect in std::mem::take(&mut state.defective_with) {
+        if defect.scope.reaches(&written) {
+            continue;
+        }
+        let task = &mut state.tasks[defect.slot];
+        let error = CompositionError::LifecycleWithEvaluationFailed {
+            source_path: task.site.file.clone(),
+            property: task.site.property.clone(),
+            path: format!("with.{}", defect.key),
+            target: task.reference.as_ref().map_or_else(|| task.site.name.clone(), |reference| reference.path.display().to_string()),
+            message: defect.message,
+            cause: None,
+        };
+        task.failures.push(CheckFailure { error, finding: None, pending: None });
     }
     let mut runtime_written: Vec<String> = written.into_iter().collect();
     runtime_written.sort();

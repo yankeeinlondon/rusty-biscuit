@@ -659,7 +659,10 @@ and `canonical_compose_options` attach, so source expressions, `::template(…)`
 formal `template:` defaults, `with:` values, and owner preparation refuse an
 effectful function (`has_alias`, `ping`, …); `CompositionError::deferral_reason`
 turns that failure into a `not checked` row (`RootList::Deferred` for the root
-list). Tests: `cli/tests/l1/dry_run_source_effects.rs`. A prompt task's
+list). Tests: `cli/tests/l1/dry_run_source_effects.rs`. A `with:` entry failing with an
+expression defect (`check::fails_whatever_it_reads`) that reads no
+runtime-written key, `env`, `ctx`, or turn-late file, on an unguarded task,
+is a `CheckedTask` failure (`note_defective_with`). A prompt task's
 `with:` reaches the preview as `CheckedTask::with_evaluated` (data, beneath
 the setters), recorded by `Loader::note_prepared_with` from the walk's own
 `record_prompt_reference`; `with_late` keys (including a `with:` value whose
@@ -756,8 +759,12 @@ target or `::shell` built from a shell probe, lazy `current`, pending
 `with:` value is only unknown). Its refusal suppresses the preview's
 `warning_rows` (the run never composes). Tests:
 `cli/tests/l1/dry_run_discovery_shapes.rs`. A standalone
-document's own `initialize` `set` writes do not reach its composition, so
-compose/inline-compose declare none, while in a sequence `Check::session()`
+document's own `initialize` `set` writes reach its composition only when it
+loops (every pass layers the run's state over the document and setters):
+`RootInitialize::composed_with_run_state` then treats the assigned keys as
+rewrites that outrank setters; without a loop compose/inline-compose declare
+none. `assigned_schema_rows` leaves a schema-declared assigned key `not
+checked`. In a sequence `Check::session()`
 (`after_root_initialize`) declares every key the root's `set` assigns
 `defer_written` for every pass, the pre-flight inclusion walk included. What
 the root's `initialize` writes is derived once, in

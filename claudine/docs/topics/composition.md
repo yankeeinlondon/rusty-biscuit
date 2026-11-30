@@ -1219,6 +1219,25 @@ A dry run is passive. Even with `--yolo` it:
   in `release.md`'s `initialize` leaves that epilogue unchecked even when
   the author has yet to declare it
   (see [Files the root's `initialize` creates](flow-control/sequences.md#files-the-roots-initialize-creates));
+- does not know what the document's own `initialize` will `set`. A document
+  with a `loop:` composes every pass, the first included, with those values
+  over its own and over a `key=value` setter, so each check that reads an
+  assigned key (an interpolation, a `::block` condition, a section, an
+  inclusion, or its schema) is a not-checked row. With the document below,
+  the real run composes `./new.md`, so the dry run reports no missing
+  `./old.md`. Without `loop:`, the `set` does not reach the composition and
+  the dry run judges `./old.md`:
+
+  ```markdown
+  ---
+  initialize:
+    - set: { part: ./new.md }
+  part: ./old.md
+  loop:
+    while: "false"
+  ---
+  ::file {{ part }}
+  ```
 - launches no provider and asks no question (no agent picker, no
   missing-input prompt, no provider review screen);
 - writes nothing: no configuration file is created or migrated, no cache or
@@ -1431,6 +1450,11 @@ The rules:
   A file inside an object the caller supplied is the exception: the launch leaves
   it to composition, which reads it from the launch directory and fails the run
   if it is missing there.
+- **A caller's `$schema` replaces the authored one.** With
+  `--set '{"$schema": {"topic": "string"}}'`, the launch, the dry run, and
+  composition judge the document by the caller's declaration, as `md compose`
+  does, and the authored one is never loaded, so one that cannot be prepared
+  does not fail the run.
 - **The authored `$schema` applies last and takes ownership.** Redeclaring a
   property in `$schema` replaces the trigger's declaration, so the authored
   type and cleanup rules apply instead. This can weaken Claudine's type; the
@@ -2195,7 +2219,7 @@ failure:
 
 **Launch identity is rebuilt at the fresh-read boundary, not snapshotted at adoption.** Every retry/resume re-materializes the active document from disk and recomputes the whole launch bundle against *that* read — provider, the profile and binary it selects, the resume protocol that profile supports, model, interactivity, the permission mode `--yolo` actually achieves for that pair, the structured-output shape it implies, the MCP tag set lexed from the refreshed body, the provider argv, and the environment overlay (`harness_orch/loop_control/target_launch.rs::rebuild_launch_identity`, called at every fresh-read boundary). An attempt therefore launches with the identity the document it is about to run resolves to now, not with an adoption-time snapshot.
 
-A document with no `agent:` can keep the planned provider. A model chosen by the document's own `model:` is read again: removing that property before retry removes its old choice from the next prompt, provider arguments, and child environment, for a sequence task as well as a direct invocation. An explicit `--model` or captured model environment still wins, and a genuine inherited or review-selected fallback remains eligible while the provider stays compatible. The model value Claudine injected into the previous attempt's environment is not a new caller choice.
+A document with no `agent:` can keep the planned provider. One whose `agent:` names only unknown providers (`retry: { with: { agent: nosuch } }`) is refused before it launches, as at a first launch. A model chosen by the document's own `model:` is read again: removing that property before retry removes its old choice from the next prompt, provider arguments, and child environment, for a sequence task as well as a direct invocation. An explicit `--model` or captured model environment still wins, and a genuine inherited or review-selected fallback remains eligible while the provider stays compatible. The model value Claudine injected into the previous attempt's environment is not a new caller choice.
 
 **One rebuild per attempt, and it *is* the launch.** The rebuilt bundle is both what the child is spawned with and what the compatibility key below is computed from, so the key can never describe a plan the child did not receive. Argv and MCP injection come from `wrap/launch_plan.rs::build_launch_plan`, a re-entrant, side-effect-free builder the invocation feeds once with the results of every effect it performed (temp files, the provider overlay plan, MCP tag ambiguity resolutions — which is why a retry never re-prompts for an ambiguous tag). A rebuild whose facets match the invocation's gets that recorded plan back verbatim, so an unchanged document is byte-identical to the invocation by construction. System-prompt *delivery* is re-applied per provider and so moves with the provider; its *content* is composed once at invocation.
 

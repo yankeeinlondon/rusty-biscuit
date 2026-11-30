@@ -1802,7 +1802,7 @@ Nothing runs, even with `--yolo`:
 | Task `when:` | Not evaluated; the task is checked as if it runs. |
 | Inline container `$schema` | Its syntax is checked; the values it judges at its turn are not, and it is reported as not checked. The root's and referenced documents' `$schema`, every `$state`, and missing inputs are judged as in a live run. |
 | A sequence document whose own values or `$schema` fail | One error under the document (or the `sequence:` task that reached it). Its prompt tasks' inputs and previews, and its body steps' previews, are reported as not checked, since a live run stops at that verdict before they run. A failure of the invocation document's own values that only the launch environment decides (`prompt: "{{ env.AGENT == 'goose' ? 'Read.' : 10 / 0 }}"`) is left to the pre-run probe of each root step instead, as a live run leaves that verdict to it. |
-| Lifecycle events | None fire. A value an event would `set` is known only at launch: what reads it is not checked (see below). A required input the root's `initialize` writes with a literal `set` is reported as not checked, not missing. A file the root's `initialize` creates is not checked, not missing (see [Files the root's `initialize` creates](#files-the-roots-initialize-creates)). |
+| Lifecycle events | None fire. A value an event would `set` is known only at launch: what reads it is not checked (see below). A required input the root's `initialize` writes with a literal `set` is reported as not checked, not missing. A file the root's `initialize` creates is not checked, not missing (see [Files the root's `initialize` creates](#files-the-roots-initialize-creates)). A schema check of a property the root's `initialize` assigns is `not checked` even when the value held before that stack passes. |
 | `prep` | Targets do not run. |
 | Remote `::file` or `::code` | Fetched when the configured `network` permission allows the host, with nothing cached; a denied host is the same refusal a real run reports. |
 | Provider arguments | A provider switch written before `--` that the chosen provider cannot take, such as `-c x=y` for `claude`, are an error row under the task (`composition.provider_tail_mismatch`), as the real run refuses them before launch. Arguments after `--` are forwarded as written and never checked. |
@@ -1851,6 +1851,25 @@ block as written, marked `[not evaluated in a dry run]`, with one
 `ℹ not checked: ` row, and is not called empty. When the earlier task
 writes an unrelated key instead, `topic` is known and the empty prompt is
 the proven error the real run also stops at.
+
+A `with:` value that fails over values the dry run already knows is not one
+of these. An unknown function, a call that cannot bind, or an operation its
+values refuse fails the task at its turn, so the dry run reports it at the
+entry:
+
+```yaml
+sequence:
+  - name: review
+    prompt: ./review.md
+    with:
+      size: "{{ nosuchfn(1) }}"   # error: `sequence[0].with.size` could not be resolved
+```
+
+It reports this even when `size=…` on the command line replaces what the
+prompt reads, because the task's turn still evaluates the entry. It reports
+nothing when the failure could be cured before the turn: the value reads a
+key the run writes, `env`, or `ctx`; it fails reading a file or a remote; or
+the task has a `when:` guard.
 
 The rule is the same one that decides a provider at launch: a key counts as
 written when any lifecycle stack, side effect, or document the walk reads
