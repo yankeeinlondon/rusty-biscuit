@@ -37,6 +37,7 @@ fn make_prepared_composition(
             "",
         ),
         document_epoch: None,
+        attempt_pid: None,
     }
 }
 

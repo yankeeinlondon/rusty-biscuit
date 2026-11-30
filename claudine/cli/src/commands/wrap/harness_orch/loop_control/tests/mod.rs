@@ -132,6 +132,7 @@ fn materialized(frontmatter: serde_json::Value) -> MaterializedHarnessPrompt {
         lifecycle: None,
         loop_values: None,
         mcp_body_tags: Vec::new(),
+        attempt_pid: Default::default(),
     }
 }
 
@@ -243,6 +244,7 @@ fn prompt_state(source: &Path) -> HarnessPromptState {
         document_epoch: None,
         stabilized_source: None,
         pass_preparation: None,
+        attempt_pid: Default::default(),
         source_context: None,
     }
 }

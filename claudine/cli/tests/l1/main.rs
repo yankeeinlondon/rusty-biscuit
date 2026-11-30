@@ -24,6 +24,8 @@ mod config_json5_wiring;
 #[cfg(unix)]
 mod config_yaml_wiring;
 mod darkmatter_config_gate;
+#[cfg(feature = "test-fixtures")]
+mod current_pid;
 mod completion_cli;
 mod completion_delayed;
 mod completion_committed_prompt_schema;

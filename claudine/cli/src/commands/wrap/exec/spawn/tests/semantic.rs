@@ -37,7 +37,7 @@ fn run_with_stderr(output: &Arc<StreamOutput>) -> StreamExecutionSummary {
 
 fn run_stderr_script(output: &Arc<StreamOutput>, unix_script: &str, windows_script: &str) -> StreamExecutionSummary {
     let (binary, args) = test_shell_command(unix_script, windows_script);
-    let mut child_spawned = false;
+    let mut child_spawned = crate::commands::wrap::exec::SpawnObservation::default();
     run_child_stream_semantic(
         &binary,
         &args,

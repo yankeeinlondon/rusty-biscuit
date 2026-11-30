@@ -932,6 +932,10 @@ pub struct PreparedComposition {
     /// This remains outside Darkmatter's context value: it observes Claudine
     /// ownership and consumer wiring without adding runtime identity plumbing.
     pub document_epoch: Option<crate::invocation_context::DocumentEpoch>,
+    /// The provider attempt this preparation composed for
+    /// ([`PrepareOptions::attempt_pid`](super::PrepareOptions::attempt_pid)),
+    /// handed on so the attempt's events and spawn share its cell.
+    pub attempt_pid: Option<crate::invocation_context::AttemptPid>,
 }
 
 /// How the composition result should be applied after provider execution.

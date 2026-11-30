@@ -1083,6 +1083,7 @@ fn shell_expansion_failed_via_real_markdown_preserves_rich_diagnostic() {
         allow_missing_transclusions: false,
         invocation_context: None,
         document_epoch: None,
+        attempt_pid: None,
         loop_values: None,
         slot_session: None,
     };

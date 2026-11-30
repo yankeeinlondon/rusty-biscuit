@@ -41,6 +41,9 @@ pub(crate) fn materialized_harness_prompt_from_prepared(
         live_frontmatter,
         runtime_state,
         loop_values: prepared.input_layers.loop_values.clone(),
+        // A preparation made without a cell had no attempt to read; the
+        // spawn then publishes into this fresh one.
+        attempt_pid: prepared.attempt_pid.clone().unwrap_or_default(),
     }
 }
 
@@ -246,6 +249,9 @@ fn harness_prepare_options(
         // retry, resume, or in-place adoption composes it exactly as the first
         // preparation did, plus a pending `retry.with:` overlay on top.
         proxy_overlay: overlay,
+        // The attempt this read composes for: its frontmatter and body read
+        // `current.agent_pid` from the cell the attempt's spawn fills.
+        attempt_pid: Some(state.attempt_pid.clone()),
         ..claudine::composition::PrepareOptions::new(input_layers.file_resolution_context.clone())
     });
     if let Some((context, file_resolution)) = propagated {
@@ -434,6 +440,7 @@ pub(super) fn materialize_harness_prompt_selecting(
         runtime_state: std::sync::Arc::clone(&state.runtime_state),
         loop_values,
         mcp_body_tags,
+        attempt_pid: state.attempt_pid.clone(),
     }, retained))
 }
 
@@ -496,6 +503,7 @@ pub(crate) fn bootstrap_harness_prompt(
         runtime_state: std::sync::Arc::clone(&state.runtime_state),
         loop_values: bootstrap.input_layers.loop_values,
         mcp_body_tags: Vec::new(),
+        attempt_pid: state.attempt_pid.clone(),
     }))
 }
 

@@ -4,7 +4,7 @@ use crate::diagnostics::DiagnosticSnapshotExt;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use biscuit_file::{FileResolutionContext, LaunchScope, PackageAreaFallback, RepositoryScopeCatalog};
@@ -880,21 +880,105 @@ pub struct InvocationContext {
     prewarm: PrewarmHandle,
 }
 
-/// The [`CurrentProvider`] an invocation installs for the lazy `current` root.
+/// One provider attempt's observation of its immediate child process ID:
+/// what `current.agent_pid` reads.
 ///
-/// Holds the whole invocation rather than a copy of its evidence: the launch
-/// repository handle, the launch anchor, and the host caches all live there,
-/// and a refresh has to reach the *handle* — copying the evidence would be the
-/// replay this provider exists to avoid.
+/// A clone is the same cell. The wrapper sets it at the successful spawn of
+/// the attempt's provider child and never resets it after the child exits, so
+/// the attempt's terminal events and its loop gate read the child that ran.
+/// A new attempt (retry, resume, loop pass, proxy or `prep` target) takes a
+/// new, empty cell instead of clearing this one, so an outgoing document's
+/// cleanup keeps reading its own child.
+#[derive(Debug, Clone, Default)]
+pub struct AttemptPid(Arc<AtomicU32>);
+
+impl AttemptPid {
+    /// The recorded child ID; `None` until a spawn succeeds.
+    pub fn get(&self) -> Option<u32> {
+        // No process is ever spawned with ID 0, so 0 is the empty cell.
+        match self.0.load(Ordering::SeqCst) {
+            0 => None,
+            pid => Some(pid),
+        }
+    }
+
+    /// Records `pid` as this attempt's child, or empties the cell.
+    pub fn set(&self, pid: Option<u32>) {
+        self.0.store(pid.unwrap_or(0), Ordering::SeqCst);
+    }
+}
+
+/// The [`CurrentProvider`] Claudine installs for the lazy `current` root.
+///
+/// Answers the members Claudine's registration adds to `current`
+/// ([`CURRENT_EXTENSION_MEMBERS`](crate::composition::schema::shipped::CURRENT_EXTENSION_MEMBERS))
+/// itself and delegates every built-in key to the invocation. Holds the whole
+/// invocation rather than a copy of its evidence: the launch repository
+/// handle, the launch anchor, and the host caches all live there, and a
+/// refresh has to reach the *handle* — copying the evidence would be the
+/// replay this provider exists to avoid. Without an invocation a built-in key
+/// is [`CurrentRefresh::Unsupported`]: a caller that supplied no launch
+/// evidence gets `null` plus a diagnostic, never an ambient probe.
 #[derive(Debug)]
 struct LaunchRefresh {
-    invocation: InvocationContext,
+    invocation: Option<InvocationContext>,
+    attempt: Option<AttemptPid>,
 }
 
 impl CurrentProvider for LaunchRefresh {
     fn refresh(&self, key: &str) -> CurrentRefresh {
-        self.invocation.refresh_current(key)
+        match key {
+            // The running wrapper, never the launch environment's
+            // `CLAUDINE_PID`, which a caller can set to anything.
+            CLAUDINE_PID_MEMBER => CurrentRefresh::Observed(serde_json::Value::from(std::process::id())),
+            // An observed `null` before a spawn or in a scope that owns no
+            // provider child, not an unsupported read.
+            AGENT_PID_MEMBER => CurrentRefresh::Observed(
+                self.attempt
+                    .as_ref()
+                    .and_then(AttemptPid::get)
+                    .map_or(serde_json::Value::Null, serde_json::Value::from),
+            ),
+            _ => match &self.invocation {
+                Some(invocation) => invocation.refresh_current(key),
+                None => CurrentRefresh::Unsupported,
+            },
+        }
     }
+}
+
+/// The member of `current` holding the wrapper's process ID.
+const CLAUDINE_PID_MEMBER: &str = "claudine_pid";
+/// The member of `current` holding the attempt's provider child ID.
+const AGENT_PID_MEMBER: &str = "agent_pid";
+
+/// The refresh authority for the lazy `current` root of `invocation` (if
+/// any) and `attempt` (if any), admitting Claudine's members of `current`.
+///
+/// Every Claudine `current` read goes through one of these: a prompt's
+/// composition and its attempt's events pass that attempt's cell, while
+/// sequence, group, and other provider-free scopes pass none and read
+/// `current.agent_pid` as `null`.
+#[must_use]
+pub fn claudine_current_authority(
+    invocation: Option<&InvocationContext>,
+    attempt: Option<&AttemptPid>,
+) -> darkmatter::markdown::compose::CurrentAuthority {
+    darkmatter::markdown::compose::CurrentAuthority::default()
+        .with_provider(claudine_current_provider(invocation, attempt))
+        .with_catalog(crate::composition::schema::globals::claudine_globals().into())
+}
+
+/// The provider behind [`claudine_current_authority`].
+#[must_use]
+pub fn claudine_current_provider(
+    invocation: Option<&InvocationContext>,
+    attempt: Option<&AttemptPid>,
+) -> Arc<dyn CurrentProvider> {
+    Arc::new(LaunchRefresh {
+        invocation: invocation.cloned(),
+        attempt: attempt.cloned(),
+    })
 }
 
 /// Attribution token for one canonical document preparation epoch.
@@ -916,6 +1000,11 @@ pub struct DocumentEpoch {
 }
 
 impl DocumentEpoch {
+    /// The invocation view this epoch's document prepares in.
+    pub fn invocation(&self) -> &InvocationContext {
+        &self.invocation
+    }
+
     /// This epoch's invocation refresh capability for the lazy `current` root.
     ///
     /// Refresh is invocation-scoped, not epoch-scoped: `current.<key>` observes
@@ -930,6 +1019,13 @@ impl DocumentEpoch {
     #[must_use]
     pub fn current_authority(&self) -> darkmatter::markdown::compose::CurrentAuthority {
         self.invocation.current_authority()
+    }
+
+    /// [`InvocationContext::attempt_current_authority`] of this epoch's
+    /// invocation.
+    #[must_use]
+    pub fn attempt_current_authority(&self, attempt: &AttemptPid) -> darkmatter::markdown::compose::CurrentAuthority {
+        self.invocation.attempt_current_authority(attempt)
     }
 
     /// Stable request-local identity used to correlate diagnostic snapshots.
@@ -1953,19 +2049,27 @@ impl InvocationContext {
     /// Darkmatter's ambient anchored refresh. A capability this invocation does
     /// not hold answers [`CurrentRefresh::Unsupported`], which is `null` plus a
     /// `PartialRuntimeCapture` diagnostic — never a host probe.
+    ///
+    /// `current.agent_pid` is `null` through it: this scope owns no provider
+    /// attempt. A prompt's attempt reads through
+    /// [`Self::attempt_current_authority`].
     #[must_use]
     pub fn current_provider(&self) -> Arc<dyn CurrentProvider> {
-        Arc::new(LaunchRefresh {
-            invocation: self.clone(),
-        })
+        claudine_current_provider(Some(self), None)
     }
 
     /// [`Self::current_provider`] wrapped in the authority
     /// `EffectiveStateBuilder::with_current_authority` takes.
     #[must_use]
     pub fn current_authority(&self) -> darkmatter::markdown::compose::CurrentAuthority {
-        darkmatter::markdown::compose::CurrentAuthority::default()
-            .with_provider(self.current_provider())
+        claudine_current_authority(Some(self), None)
+    }
+
+    /// The authority of one provider attempt: [`Self::current_authority`]
+    /// with `current.agent_pid` read from `attempt`.
+    #[must_use]
+    pub fn attempt_current_authority(&self, attempt: &AttemptPid) -> darkmatter::markdown::compose::CurrentAuthority {
+        claudine_current_authority(Some(self), Some(attempt))
     }
 
     /// Observe one cataloged `ctx` key as it stands now.

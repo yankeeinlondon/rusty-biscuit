@@ -1339,6 +1339,66 @@ fn an_observed_absence_is_not_the_same_answer_as_an_unheld_capability() {
     );
 }
 
+/// `current.claudine_pid` is the running wrapper, never the launch
+/// environment's `CLAUDINE_PID`, which a caller can set to anything.
+#[test]
+fn the_wrapper_pid_is_the_running_process_whatever_the_environment_says() {
+    let fixture = TempDir::new().unwrap();
+    let invocation = InvocationContext::capture_at(&crate::test_support::snapshot(), fixture.path()).unwrap();
+    let spoofed = invocation.enter_document(DocumentEnvironment::new(
+        [("CLAUDINE_PID".to_string(), "424242".to_string())].into_iter().collect(),
+    ));
+    for provider in [invocation.current_provider(), spoofed.current_provider()] {
+        assert_eq!(observed(provider.refresh("claudine_pid")), serde_json::json!(std::process::id()));
+    }
+    assert_eq!(
+        observed(claudine_current_provider(None, None).refresh("claudine_pid")),
+        serde_json::json!(std::process::id()),
+        "a preparation with no invocation still knows its own process"
+    );
+}
+
+/// The child is the attempt cell's: an observed `null` until a spawn records
+/// one (never an unsupported read), and only that attempt's cell answers.
+#[test]
+fn the_agent_pid_is_the_attempts_own_cell_and_an_observed_null_without_one() {
+    let fixture = TempDir::new().unwrap();
+    let invocation = InvocationContext::capture_at(&crate::test_support::snapshot(), fixture.path()).unwrap();
+    let attempt = AttemptPid::default();
+    let other = AttemptPid::default();
+    let provider = claudine_current_provider(Some(&invocation), Some(&attempt));
+
+    assert_eq!(provider.refresh("agent_pid"), CurrentRefresh::Observed(serde_json::Value::Null));
+    attempt.set(Some(4242));
+    other.set(Some(9999));
+    assert_eq!(observed(provider.refresh("agent_pid")), serde_json::json!(4242));
+    assert_eq!(
+        invocation.current_provider().refresh("agent_pid"),
+        CurrentRefresh::Observed(serde_json::Value::Null),
+        "a scope with no attempt owns no child"
+    );
+    assert_eq!(
+        claudine_current_provider(None, None).refresh("agent_pid"),
+        CurrentRefresh::Observed(serde_json::Value::Null)
+    );
+    attempt.set(None);
+    assert_eq!(attempt.get(), None);
+}
+
+/// Adding Claudine's members leaves every other key where it was: built-in
+/// keys still refresh through the invocation, an uncataloged name is still
+/// unsupported, and without an invocation a built-in key is unsupported.
+#[test]
+fn claudines_members_leave_unrelated_refreshes_unchanged() {
+    let fixture = TempDir::new().unwrap();
+    let invocation = InvocationContext::capture_at(&crate::test_support::snapshot(), fixture.path()).unwrap();
+    let attempt = AttemptPid::default();
+    let provider = claudine_current_provider(Some(&invocation), Some(&attempt));
+    assert_eq!(provider.refresh("branch"), invocation.current_provider().refresh("branch"));
+    assert_eq!(provider.refresh("not_a_context_variable"), CurrentRefresh::Unsupported);
+    assert_eq!(claudine_current_provider(None, Some(&attempt)).refresh("branch"), CurrentRefresh::Unsupported);
+}
+
 /// The five scope positions project the same way through supplied evidence as
 /// they are specified to (R24–R26): `""` for a miss, never a sentinel and
 /// never `null`.

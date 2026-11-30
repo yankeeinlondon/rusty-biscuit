@@ -51,4 +51,7 @@ pub struct BootstrapPreparation {
     pub compose_context: ComposeContext,
     /// Document epoch the read was attributed to.
     pub document_epoch: Option<crate::invocation_context::DocumentEpoch>,
+    /// The provider attempt the read composed for; see
+    /// [`PreparedComposition::attempt_pid`](crate::composition::PreparedComposition::attempt_pid).
+    pub attempt_pid: Option<crate::invocation_context::AttemptPid>,
 }

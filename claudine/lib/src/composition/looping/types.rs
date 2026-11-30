@@ -140,6 +140,9 @@ pub struct LoopIterationOutput {
     /// so a gate action or a template filled after the pass reads every
     /// property the pass had, not only the ones the loop controls.
     pub frontmatter: Option<Map<String, Value>>,
+    /// The cell of the pass's last provider attempt. The gate and the
+    /// condition read its child as `current.agent_pid`; `None` reads `null`.
+    pub attempt_pid: Option<crate::invocation_context::AttemptPid>,
 }
 
 impl LoopIterationOutput {
@@ -157,6 +160,7 @@ impl LoopIterationOutput {
             handoff: None,
             context: None,
             frontmatter: None,
+            attempt_pid: None,
         }
     }
 
@@ -174,6 +178,7 @@ impl LoopIterationOutput {
             handoff: None,
             context: None,
             frontmatter: None,
+            attempt_pid: None,
         }
     }
 

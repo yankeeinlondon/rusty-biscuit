@@ -103,6 +103,9 @@ pub(crate) fn materialize_passthrough_harness_seed(
         // the provider memory file it wraps would fabricate a moved facet and
         // send this path into a replay it recorded no inputs for.
         mcp_body_tags: Vec::new(),
+        // Passthrough fires no lifecycle event; the cell only receives the
+        // spawn.
+        attempt_pid: claudine::invocation_context::AttemptPid::default(),
     })
 }
 

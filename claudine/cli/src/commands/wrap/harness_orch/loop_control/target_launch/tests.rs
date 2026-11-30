@@ -267,6 +267,7 @@ fn document_with_tags(
         runtime_state: std::sync::Arc::new(claudine::composition::RuntimeState::new()),
         loop_values: None,
         mcp_body_tags,
+        attempt_pid: Default::default(),
     }
 }
 

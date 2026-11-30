@@ -22,6 +22,7 @@ fn compose_state(source_path: &Path, input_layers: CallerInputLayers) -> Harness
         document_epoch: None,
         stabilized_source: None,
         pass_preparation: None,
+        attempt_pid: Default::default(),
         source_context: None,
     }
 }

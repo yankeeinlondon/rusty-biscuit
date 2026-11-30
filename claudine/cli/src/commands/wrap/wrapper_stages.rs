@@ -577,6 +577,7 @@ pub(crate) fn run_execution_stage(
             document_epoch: initial_materialized.document_epoch.clone(),
             stabilized_source: None,
             pass_preparation: None,
+            attempt_pid: initial_materialized.attempt_pid.clone(),
         };
 
         let mut harness_base_args = child_args.to_vec();
@@ -734,7 +735,7 @@ pub(crate) fn run_execution_stage(
             env_context,
             &env_plan.env,
         );
-        let mut _spawned = false;
+        let mut observation = exec::SpawnObservation::default();
         let result = exec::run_child(
             binary_path,
             child_args,
@@ -747,7 +748,7 @@ pub(crate) fn run_execution_stage(
                 stderr_noise_prefixes: stderr_noise,
                 stdin_seed,
             },
-            &mut _spawned,
+            &mut observation,
         )?;
         if let Some(collector) = perf_collector.as_mut() {
             collector.set_agent_perf(result.telemetry.into_agent_perf(None));

@@ -67,6 +67,12 @@ pub fn finish_container_pass(
     // The gate's view is read in place: a pass copies only what its action
     // writes, never the container's definitions.
     let frontmatter = gate.frontmatter;
+    // A container owns no provider child: its condition reads the container's
+    // own (provider-free) authority, where `current.agent_pid` is `null`.
+    let current_state = super::loop_current_state(
+        gate.current.clone().unwrap_or_else(|| crate::invocation_context::claudine_current_authority(None, None)),
+        gate.prepared_context,
+    );
     let lookup = LoopExpressionLookup::new(
         frontmatter,
         ambient,
@@ -75,7 +81,8 @@ pub fn finish_container_pass(
     )
     .with_file_ref_fallback_dir(gate.ctx_base_dir)
     .with_prepared_context(gate.prepared_context)
-    .with_runtime_state(Some(runtime));
+    .with_runtime_state(Some(runtime))
+    .with_current(Some(&current_state));
     match frame.decide(&lookup)? {
         LoopDecision::Complete => Ok(ContainerPassEnd::Complete),
         LoopDecision::Exhausted(error) => Err(error),

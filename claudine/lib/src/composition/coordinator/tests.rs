@@ -670,6 +670,7 @@ fn prepared_composition() -> crate::composition::types::PreparedComposition {
         entry: crate::composition::DocumentEntryReason::Direct,
         compose_context: darkmatter::markdown::compose::ComposeContext::capture_for_content(std::path::Path::new("."), ""),
         document_epoch: None,
+        attempt_pid: None,
     }
 }
 

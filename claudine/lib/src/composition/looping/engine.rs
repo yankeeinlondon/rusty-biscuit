@@ -105,8 +105,11 @@ where
 
     // One invocation-owned refresh capability for the whole loop: `current.*`
     // in any iteration observes the fact through the retained launch evidence.
-    // Without an epoch there is no evidence, and every read fails closed.
-    let current_authority = document_epoch.map(crate::invocation_context::DocumentEpoch::current_authority);
+    // Without an epoch there is no evidence, and every built-in read fails
+    // closed. `initialize` runs before any attempt, so `current.agent_pid` is
+    // `null` there; each gate reads its pass's attempt instead.
+    let invocation = document_epoch.map(crate::invocation_context::DocumentEpoch::invocation);
+    let current_authority = Some(crate::invocation_context::claudine_current_authority(invocation, None));
 
     // Run-level wall-clock anchor for lifecycle `timing.*` across all
     // iterations and the loop gate.
@@ -317,8 +320,14 @@ where
             }
         };
 
+        // What follows the pass belongs to it: its cancellation cleanup, gate,
+        // and condition read the child its last attempt ran.
+        let pass_authority =
+            crate::invocation_context::claudine_current_authority(invocation, output.attempt_pid.as_ref());
+        let mut pass_cancel_ctx = init_ctx.with_signal(LifecycleSignal::Initialize);
+        pass_cancel_ctx.current = Some(pass_authority.memoized());
         if output.terminal_signal == Some(LifecycleSignal::Cancelled)
-            || guard.cancel_if_requested(&init_ctx)
+            || guard.cancel_if_requested(&pass_cancel_ctx)
         {
             return Ok(LoopExecutionResult::success(frontmatter, iteration, output.output, 130));
         }
@@ -412,7 +421,7 @@ where
             base_dir,
             file_resolution_context,
             Some(&timing),
-            current_authority.clone(),
+            Some(pass_authority.clone()),
             Some(&ambient),
         );
         gate_ctx.runtime_state = runtime_state;
@@ -432,10 +441,12 @@ where
                 .with_break(broken));
         }
 
+        let current_state = super::loop_current_state(pass_authority.memoized(), lifecycle_ctx.context);
         let lookup = LoopExpressionLookup::new(&state, &ambient, file_resolution_context, prompt_path)
             .with_file_ref_fallback_dir(lifecycle_ctx.launch_area)
             .with_prepared_context(lifecycle_ctx.context)
-            .with_runtime_state(runtime_state);
+            .with_runtime_state(runtime_state)
+            .with_current(Some(&current_state));
         let decided = frame.decide(&lookup);
         let decision = match decided {
             Ok(decision) => decision,

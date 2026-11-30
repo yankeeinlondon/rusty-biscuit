@@ -144,3 +144,50 @@ fn a_rejected_lifecycle_call_keeps_its_located_shared_record() {
     // `true` in `  - say: "{{ min(true, 5) }}"`, line 3.
     assert_eq!((source.line, source.column), (Some(3), Some(18)));
 }
+
+/// Claudine's registration extends `current` with the two process members,
+/// so its lifecycle check types them: numeric uses pass, a number where no
+/// conversion applies is rejected, and a guard on the child PID refines
+/// nothing. Darkmatter's catalog alone does not know either member.
+#[test]
+fn the_current_process_members_are_typed_on_lifecycle_sites() {
+    let accepted = "---\nsuccess:\n  - when: \"current.agent_pid != null\"\n    then:\n      - say: \"{{ min(current.agent_pid || 1, 5) }} {{ min(current.claudine_pid, 5) }}\"\n---\nbody\n";
+    let value = frontmatter(accepted);
+    let config = parse_lifecycle_config(&value, dummy_path()).expect("the lifecycle parses");
+    reject_incompatible_calls(&value, &config, dummy_path(), None, None)
+        .expect("numeric uses of both members pass");
+
+    for (call, property) in [("keys(current.claudine_pid)", "success[0].say.text"), ("first(current.agent_pid || 1)", "success[0].say.text")] {
+        let text = format!("---\nsuccess:\n  - say: \"{{{{ {call} }}}}\"\n---\nbody\n");
+        let value = frontmatter(&text);
+        let config = parse_lifecycle_config(&value, dummy_path()).expect("the lifecycle parses");
+        let error = reject_incompatible_calls(&value, &config, dummy_path(), None, None)
+            .expect_err(call);
+        let CompositionError::LifecycleCallRejected { property: at, .. } = &error else { panic!("{call}: {error:?}") };
+        assert_eq!(at, property, "{call}");
+    }
+
+    let declared = shell_template::lifecycle_declared_types(None, claudine_registry());
+    let scope = TypeScope::unguarded(&declared);
+    assert_eq!(shape_text(scope.type_of_expr(&parse("current.claudine_pid").unwrap()).unwrap().shape()), "number(integer;min(1))");
+    assert_eq!(shape_text(scope.type_of_expr(&parse("current.agent_pid").unwrap()).unwrap().shape()), "number(integer;min(1)) | null");
+    let guarded = scope.assume(&parse("current.agent_pid != null").unwrap(), darkmatter::markdown::compose::expression::Polarity::True);
+    assert!(guarded.type_of_expr(&parse("current.agent_pid").unwrap()).unwrap().shape().admits_null(), "no guard refines `current`");
+
+    let plain = DeclaredTypes::new(None);
+    let plain = TypeScope::unguarded(&plain);
+    assert_eq!(shape_text(plain.type_of_expr(&parse("current.claudine_pid").unwrap()).unwrap().shape()), "unknown");
+}
+
+/// A sequence site types the members with Claudine's catalog, as the
+/// sequence preflight's declared layer does.
+#[test]
+fn a_sequence_site_types_the_current_process_members() {
+    let roots = ["seq"];
+    let sequence = DeclaredTypes::new(None)
+        .with_host_globals(&roots)
+        .with_global_catalog(crate::composition::schema::globals::claudine_globals());
+    let scope = TypeScope::unguarded(&sequence);
+    assert!(check_expression_calls(&parse_spanned("min(current.claudine_pid, seq.index || 1)").unwrap(), &scope).iter().all(|check| !check.is_rejected()));
+    assert!(check_expression_calls(&parse_spanned("keys(current.agent_pid || 1)").unwrap(), &scope).iter().any(|check| check.is_rejected()));
+}

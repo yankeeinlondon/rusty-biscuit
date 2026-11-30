@@ -463,6 +463,13 @@ pub(super) fn run_composition_body(
         document_epoch: request.prepared.document_epoch.clone(),
         stabilized_source: None,
         pass_preparation: None,
+        // The first attempt is the one this request prepared for, whose
+        // `initialize` already read this cell; a hand-off or adoption runs
+        // another document, which starts empty.
+        attempt_pid: match hands_off || adopting {
+            true => claudine::invocation_context::AttemptPid::default(),
+            false => request.prepared.attempt_pid.clone().unwrap_or_default(),
+        },
     };
 
     let mut harness_base_args = args_before_prompt.clone();

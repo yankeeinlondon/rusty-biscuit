@@ -287,7 +287,7 @@ fn run_child_capture_captures_agent_pid_after_successful_spawn() {
     let env = minimal_env();
     let cwd = test_cwd();
     let (binary, args) = test_shell_command("echo ok", "echo ok");
-    let mut child_spawned = false;
+    let mut child_spawned = crate::commands::wrap::exec::SpawnObservation::default();
 
     let result = run_child_capture(
         &binary,
@@ -307,7 +307,7 @@ fn run_child_capture_captures_agent_pid_after_successful_spawn() {
     )
     .expect("spawning the platform shell fixture must succeed");
 
-    assert!(child_spawned);
+    assert!(child_spawned.any_child_spawned());
     let pid = result
         .agent_pid
         .expect("agent_pid must be Some after a successful spawn");
@@ -322,7 +322,7 @@ fn run_child_capture_captures_agent_pid_after_successful_spawn() {
 fn run_child_failed_spawn_returns_err_without_agent_pid() {
     let env = minimal_env();
     let cwd = test_cwd();
-    let mut child_spawned = false;
+    let mut child_spawned = crate::commands::wrap::exec::SpawnObservation::default();
 
     let result = run_child_capture(
         Path::new("/nonexistent/binary/that/does/not/exist"),
@@ -346,7 +346,7 @@ fn run_child_failed_spawn_returns_err_without_agent_pid() {
         "spawning a nonexistent binary must return Err"
     );
     assert!(
-        !child_spawned,
+        !child_spawned.any_child_spawned(),
         "child_spawned flag must stay false when spawn fails"
     );
 }
@@ -365,7 +365,7 @@ fn run_child_capture_propagates_claudine_pid_to_child_environment() {
     );
     let cwd = test_cwd();
     let (binary, args) = test_shell_command("env", "set");
-    let mut child_spawned = false;
+    let mut child_spawned = crate::commands::wrap::exec::SpawnObservation::default();
 
     let result = run_child_capture(
         &binary,
@@ -385,7 +385,7 @@ fn run_child_capture_propagates_claudine_pid_to_child_environment() {
     )
     .expect("spawning the platform environment fixture must succeed");
 
-    assert!(child_spawned);
+    assert!(child_spawned.any_child_spawned());
     let expected_line = format!("CLAUDINE_PID={claudine_pid}");
     assert!(
         result.data.stdout.contains(&expected_line),
@@ -408,7 +408,7 @@ fn consecutive_spawns_produce_distinct_agent_pids() {
     let cwd = test_cwd();
     let (binary_a, args_a) = test_shell_command("echo first", "echo first");
 
-    let mut child_spawned_a = false;
+    let mut child_spawned_a = crate::commands::wrap::exec::SpawnObservation::default();
     let result_a = run_child_capture(
         &binary_a,
         &args_a,
@@ -427,7 +427,7 @@ fn consecutive_spawns_produce_distinct_agent_pids() {
     )
     .expect("first spawn must succeed");
 
-    let mut child_spawned_b = false;
+    let mut child_spawned_b = crate::commands::wrap::exec::SpawnObservation::default();
     let (binary_b, args_b) = test_shell_command("echo second", "echo second");
     let result_b = run_child_capture(
         &binary_b,
@@ -474,7 +474,7 @@ fn run_child_capture_wall_clock_timeout_reaps_child() {
 
     let env = minimal_env();
     let cwd = Path::new("/tmp");
-    let mut child_spawned = false;
+    let mut child_spawned = crate::commands::wrap::exec::SpawnObservation::default();
 
     let start = Instant::now();
     let result = run_child_capture(
@@ -496,7 +496,7 @@ fn run_child_capture_wall_clock_timeout_reaps_child() {
     .expect("spawning sleep must succeed on the test host");
     let elapsed = start.elapsed();
 
-    assert!(child_spawned);
+    assert!(child_spawned.any_child_spawned());
     assert_eq!(
         result.termination,
         claudine::harness::ProcessTermination::TimedOut,

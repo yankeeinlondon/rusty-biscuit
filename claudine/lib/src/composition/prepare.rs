@@ -229,9 +229,33 @@ pub struct PrepareOptions {
     /// snapshot (and the approvals) that check pinned instead of fetching
     /// again. `None` builds one for this preparation's request.
     pub slot_session: Option<std::sync::Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
+    /// The provider attempt this preparation composes for: where
+    /// `current.agent_pid` reads the attempt's child. A preparation always
+    /// runs before its attempt spawns, so the composition itself reads
+    /// `null`; the cell travels on so the attempt's events read the same
+    /// one. `None` (a dry run, a provider-free scope) reads `null` too.
+    pub attempt_pid: Option<crate::invocation_context::AttemptPid>,
 }
 
 impl PrepareOptions {
+    /// The refresh authority for the lazy `current` root of this
+    /// preparation's document and attempt: its epoch's invocation, else its
+    /// invocation, with `current.agent_pid` read from
+    /// [`Self::attempt_pid`]. The composition and the events of the same
+    /// attempt read through it.
+    pub fn current_authority(&self) -> darkmatter::markdown::compose::CurrentAuthority {
+        crate::invocation_context::claudine_current_authority(self.current_invocation(), self.attempt_pid.as_ref())
+    }
+
+    /// The invocation `current` refreshes against: the epoch's, else the
+    /// options'.
+    fn current_invocation(&self) -> Option<&crate::invocation_context::InvocationContext> {
+        self.document_epoch
+            .as_ref()
+            .map(crate::invocation_context::DocumentEpoch::invocation)
+            .or(self.invocation_context.as_ref())
+    }
+
     /// The top-level keys these options layer over the document (caller
     /// overrides and the `proxy.with` overlay), whose values the document did
     /// not write.
@@ -344,6 +368,7 @@ impl PrepareOptions {
             defer_schema_verdict: false,
             loop_values: None,
             slot_session: None,
+            attempt_pid: None,
         }
     }
 
@@ -435,21 +460,6 @@ fn observe_prepared_context(
     }
 }
 
-/// The refresh capability a preparation with no invocation context installs.
-///
-/// Answering nothing is the point: a caller that supplied no launch evidence
-/// gets `null` plus a `PartialRuntimeCapture` diagnostic for every
-/// `current.<key>`, rather than an ambient observation of whatever host and
-/// directory the process happens to be in.
-#[derive(Debug)]
-struct UnsuppliedRefresh;
-
-impl darkmatter::markdown::compose::CurrentProvider for UnsuppliedRefresh {
-    fn refresh(&self, _key: &str) -> darkmatter::markdown::compose::CurrentRefresh {
-        darkmatter::markdown::compose::CurrentRefresh::Unsupported
-    }
-}
-
 /// Whether `source` authors a `loop:` block.
 fn is_loop_document(source: &ResolvedCompositionSource) -> bool {
     source
@@ -491,16 +501,13 @@ fn canonical_compose_options(
     // Claudine never takes Darkmatter's ambient anchored refresh for the lazy
     // `current` root: an invocation owns its launch evidence, and rediscovering
     // the host from the process CWD is exactly what the launch anchor forbids.
-    // Without an invocation there is no evidence at all, so every `current.*`
-    // read fails closed rather than probing (spec R30–R33, decision D5).
-    let current_provider = match (
-        options.document_epoch.as_ref(),
-        options.invocation_context.as_ref(),
-    ) {
-        (Some(epoch), _) => epoch.current_provider(),
-        (None, Some(invocation)) => invocation.current_provider(),
-        (None, None) => std::sync::Arc::new(UnsuppliedRefresh) as _,
-    };
+    // Without an invocation there is no evidence at all, so every built-in
+    // `current.*` read fails closed rather than probing (spec R30–R33,
+    // decision D5); Claudine's own members still answer.
+    let current_provider = crate::invocation_context::claudine_current_provider(
+        options.current_invocation(),
+        options.attempt_pid.as_ref(),
+    );
     // A shell child of this document starts from the document's environment,
     // not from whatever this process holds now: two documents of one
     // invocation can have captured different maps.
@@ -518,6 +525,7 @@ fn canonical_compose_options(
         super::compose_options_with_context(ctx.clone())
             .with_context_authority(authority)
             .with_current_provider(current_provider)
+            .with_global_catalog(super::schema::globals::claudine_globals().into())
             .with_host_globals(super::lifecycle::bindings::composition_host_globals(
                 options.enclosing_loop(loop_document),
                 options.sequence_binding.clone().unwrap_or_else(||
@@ -1714,6 +1722,7 @@ pub(super) fn prepare_values_on(
         warnings: report.warnings.clone(),
         input_layers,
         compose_context: ctx,
+        attempt_pid: options.attempt_pid.clone(),
         document_epoch: options.document_epoch,
     })
 }
@@ -1867,6 +1876,7 @@ fn prepare_direct_on(
         warnings: lifecycle_warnings.into_iter().chain(report.warnings.iter().cloned()).collect(),
         input_layers,
         compose_context: ctx,
+        attempt_pid: options.attempt_pid.clone(),
         document_epoch: options.document_epoch,
     })
 }
@@ -2097,6 +2107,7 @@ fn prepare_inline_on(
         warnings,
         input_layers,
         compose_context: ctx,
+        attempt_pid: options.attempt_pid.clone(),
         document_epoch: options.document_epoch,
     })
 }
@@ -2319,6 +2330,7 @@ pub(super) fn compose_bootstrap(
         selection_hints,
         lifecycle,
         compose_context: ctx,
+        attempt_pid: options.attempt_pid.clone(),
         document_epoch: options.document_epoch,
     })
 }

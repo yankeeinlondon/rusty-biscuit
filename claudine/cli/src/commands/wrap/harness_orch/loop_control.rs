@@ -513,7 +513,15 @@ enum PhaseResult<T> {
 
 fn run_harness_loop_inner(ctx: HarnessLoopCtx<'_, '_>) -> Result<LoopStep> {
     let mut state = HarnessLoopState::new(ctx)?;
+    let mut entered = false;
     loop {
+        // Every re-entry (retry, resume, proxy adoption) is a new attempt with
+        // its own, empty child cell. The first attempt keeps the cell its
+        // caller prepared with, which its `initialize`/`start` already read.
+        // Earlier materializations keep their own cells for their cleanup.
+        if std::mem::replace(&mut entered, true) {
+            state.run.prompt_state.attempt_pid = claudine::invocation_context::AttemptPid::default();
+        }
         let prepared = match prepare_attempt_phase(&mut state)? {
             PhaseResult::Ready(prepared) => prepared,
             PhaseResult::Transition(step) if matches!(*step, LoopStep::NextAttempt) => continue,
@@ -974,17 +982,20 @@ fn publish_pass_preparation(
         context,
         frontmatter: materialized.frontmatter.as_object().cloned().unwrap_or_default(),
         document_epoch: materialized.document_epoch.clone(),
+        attempt_pid: materialized.attempt_pid.clone(),
     });
 }
 
 /// The document view a recovery attempt's failure routes through before its
-/// own preparation is installed: no frontmatter, and the epoch of the last
+/// own preparation is installed: no frontmatter, the epoch of the last
 /// preparation installed for this pass, which a recovery preflight may already
-/// have moved past.
+/// have moved past, and the recovery attempt's own (still empty) cell, never
+/// the previous attempt's child.
 fn recovery_failure_view(prompt_state: &HarnessPromptState) -> MaterializedHarnessPrompt {
     let mut view = empty_materialized_prompt(
         prompt_state.file_resolution_context().clone(),
         prompt_state.input_layers.loop_values.clone(),
+        prompt_state.attempt_pid.clone(),
     );
     view.document_epoch = prompt_state
         .pass_preparation
@@ -1562,6 +1573,7 @@ fn bootstrap_blocked(
 fn empty_materialized_prompt(
     file_resolution_context: biscuit_file::FileResolutionContext,
     loop_values: Option<claudine::composition::LoopAmbient>,
+    attempt_pid: claudine::invocation_context::AttemptPid,
 ) -> MaterializedHarnessPrompt {
     MaterializedHarnessPrompt {
         frontmatter: serde_json::Value::Null,
@@ -1579,6 +1591,7 @@ fn empty_materialized_prompt(
         lifecycle: None,
         loop_values,
         mcp_body_tags: Vec::new(),
+        attempt_pid,
     }
 }
 
@@ -2208,7 +2221,9 @@ fn execute_attempt_phase(
         None
     };
 
-    let mut child_spawned = false;
+    // The attempt's spawn publishes its child into the cell this
+    // materialization's events read.
+    let mut observation = super::super::exec::SpawnObservation::new(materialized.attempt_pid.clone());
     let attempt_result = execute_harness_attempt(
         attempt,
         provider,
@@ -2231,7 +2246,7 @@ fn execute_attempt_phase(
         env_context,
         &rebuilt.dispatch_context,
         term,
-        &mut child_spawned,
+        &mut observation,
         prompt_timing,
         // Cloned per attempt: a retry starts with an empty partial-line buffer.
         state.run.task_frame_writer.clone(),
@@ -2240,7 +2255,7 @@ fn execute_attempt_phase(
     // Mark launched as soon as spawn succeeded — before propagating
     // any post-spawn error — so the guard correctly classifies
     // subsequent failures as `Failure` rather than `Blocked`.
-    if child_spawned {
+    if observation.any_child_spawned() {
         lifecycle_guard.mark_provider_launched();
         prompt_state.launched_providers.push(provider);
     }

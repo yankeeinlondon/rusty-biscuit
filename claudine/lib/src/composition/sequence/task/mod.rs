@@ -923,12 +923,18 @@ impl TaskExecution<'_> {
         let values = crate::composition::looping::container_state(state, runtime);
         crate::note_work!(ContainerStateNodes, crate::work_counters::value_nodes(values.owned()));
         let ambient = crate::composition::LoopAmbient::new(1, true, false, kind.empty(), 0);
+        // A container's cap reads its own provider-free authority.
+        let current_state = crate::composition::loop_current_state(
+            self.stack.current.clone().unwrap_or_else(|| crate::invocation_context::claudine_current_authority(None, None)),
+            self.stack.prepared_context,
+        );
         let lookup = crate::composition::LoopExpressionLookup::new(
             &values, &ambient, self.stack.file_resolution_context, &preflight.location.source_path,
         )
         .with_file_ref_fallback_dir(self.stack.ctx_base_dir)
         .with_prepared_context(self.stack.prepared_context)
-        .with_runtime_state(Some(runtime));
+        .with_runtime_state(Some(runtime))
+        .with_current(Some(&current_state));
         crate::composition::resolve_templated_loop_max(&mut config, &lookup, &preflight.location)?;
         let cap = self.prompt.loop_cap_override(&preflight.location.source_path)?;
         let frame = crate::composition::looping::LoopFrame::new(

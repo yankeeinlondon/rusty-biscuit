@@ -510,8 +510,11 @@ fn root_loop_frame(
     let location = claudine::composition::LoopLocation::document_root(&source.resolved_path);
     let mut config = claudine::composition::parse_loop_block(value, claudine::composition::LoopOwner::Sequence, &location)?.config;
     let ambient = claudine::composition::LoopAmbient::new(1, true, false, serde_json::json!([]), 0);
+    // The root sequence owns no provider child.
+    let current_state = claudine::composition::loop_current_state(invocation.current_authority(), Some(context));
     let lookup = claudine::composition::LoopExpressionLookup::new(frontmatter, &ambient, file_resolution_context, &source.resolved_path)
-        .with_prepared_context(Some(context));
+        .with_prepared_context(Some(context))
+        .with_current(Some(&current_state));
     claudine::composition::resolve_templated_loop_max(&mut config, &lookup, &location)?;
     let cap = match shared.max_iterations {
         Some(cap) => Some(cap),

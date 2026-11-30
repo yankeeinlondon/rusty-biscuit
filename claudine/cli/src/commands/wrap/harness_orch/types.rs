@@ -42,6 +42,9 @@ pub(crate) struct LoopPassPreparation {
     pub(crate) context: darkmatter::markdown::compose::ComposeContext,
     pub(crate) frontmatter: serde_json::Map<String, serde_json::Value>,
     pub(crate) document_epoch: Option<claudine::invocation_context::DocumentEpoch>,
+    /// The pass's last attempt: the gate and condition read its child as
+    /// `current.agent_pid`.
+    pub(crate) attempt_pid: claudine::invocation_context::AttemptPid,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +156,13 @@ pub(crate) struct HarnessPromptState {
     /// attempt, or the recovery attempt that replaced it). `None` until one is
     /// installed, and for passthrough.
     pub(crate) pass_preparation: Option<LoopPassPreparation>,
+    /// The cell of the attempt this document is preparing or running: what
+    /// `current.agent_pid` reads in its composition and events.
+    ///
+    /// Each materialization clones the handle, so the outgoing attempt's
+    /// cleanup keeps reading its own child. Replaced by a new, empty cell at
+    /// every re-entry (retry, resume, proxy adoption); never cleared in place.
+    pub(crate) attempt_pid: claudine::invocation_context::AttemptPid,
 }
 
 impl HarnessPromptState {
@@ -259,6 +269,10 @@ pub(crate) struct MaterializedHarnessPrompt {
     /// this field so retry and resume select the same servers a direct
     /// invocation of the composed document selects (review-11 finding 3).
     pub(crate) mcp_body_tags: Vec<String>,
+    /// The cell of the attempt this materialization was made for, taken from
+    /// [`HarnessPromptState::attempt_pid`] when it was made. Its events read
+    /// `current.agent_pid` here; the attempt's spawn publishes into it.
+    pub(crate) attempt_pid: claudine::invocation_context::AttemptPid,
 }
 
 impl MaterializedHarnessPrompt {

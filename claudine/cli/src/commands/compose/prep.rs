@@ -1106,13 +1106,19 @@ fn build_and_run_loop(
     // setters.
     {
         let ambient = claudine::composition::LoopAmbient::new(1, true, false, "", 0);
+        // Read before any pass launches: `current.agent_pid` is `null`.
+        let current_state = claudine::composition::loop_current_state(
+            claudine::invocation_context::claudine_current_authority(Some(&prep_context.invocation), None),
+            Some(prepared_context),
+        );
         let lookup = claudine::composition::LoopExpressionLookup::new(
             &loop_seed.initialize_frontmatter,
             &ambient,
             &loop_prepare_options.file_resolution_context,
             &source.resolved_path,
         )
-        .with_prepared_context(Some(prepared_context));
+        .with_prepared_context(Some(prepared_context))
+        .with_current(Some(&current_state));
         claudine::composition::resolve_templated_loop_max(
             &mut config,
             &lookup,
@@ -1195,6 +1201,7 @@ fn build_and_run_loop(
         &loop_prepare_options.file_resolution_context,
         loop_prepare_options.document_epoch.as_ref(),
         |ctx, guard| {
+            let pass_attempt;
             let prepared = {
                 let _span = match kind {
                     CompositionKind::Direct => info_span!("compose_prep.prepare_direct").entered(),
@@ -1235,10 +1242,13 @@ fn build_and_run_loop(
                 // input layers — every lifecycle event it fires.
                 iteration_options.loop_values = Some(ctx.ambient.clone());
                 // A later pass reads what the agent left behind: its `$schema`
-                // template resolves afresh, not from pass 1's snapshot.
+                // template resolves afresh, not from pass 1's snapshot. It is
+                // also a new provider attempt, with its own empty child cell.
                 if ctx.iteration > 1 {
                     iteration_options.slot_session = None;
+                    iteration_options.attempt_pid = Some(claudine::invocation_context::AttemptPid::default());
                 }
+                pass_attempt = iteration_options.attempt_pid.clone();
                 match (staged, ctx.iteration) {
                     (Some(staged), 1) => {
                         // The reread extends the snapshot `initialize` ran with.
@@ -1444,6 +1454,7 @@ fn build_and_run_loop(
                 let mut output =
                     downgraded_loop_iteration_output(ctx.iteration, &source.resolved_path, downgrade);
                 (output.context, output.frontmatter) = local_preparation;
+                output.attempt_pid = pass_attempt;
                 return Ok(output);
             }
             let mut outcome = attempt.map_err(|e| {
@@ -1482,14 +1493,14 @@ fn build_and_run_loop(
             // The gate reads the preparation the pass actually ran with: the
             // harness's last installed one (a recovery attempt's, when one
             // replaced it), else the one prepared above.
-            let (pass_context, pass_frontmatter) = match outcome.pass_preparation.take() {
+            let (pass_context, pass_frontmatter, pass_attempt) = match outcome.pass_preparation.take() {
                 Some(preparation) => {
                     if let Some(epoch) = preparation.document_epoch.as_ref() {
                         epoch.record_prepared_context_consumer(
                             claudine::invocation_context::PreparedContextConsumer::LoopCondition,
                         );
                     }
-                    (Some(preparation.context), Some(preparation.frontmatter))
+                    (Some(preparation.context), Some(preparation.frontmatter), Some(preparation.attempt_pid))
                 }
                 None => {
                     if let Some(epoch) = pass_epoch.as_ref() {
@@ -1497,7 +1508,7 @@ fn build_and_run_loop(
                             claudine::invocation_context::PreparedContextConsumer::LoopCondition,
                         );
                     }
-                    local_preparation
+                    (local_preparation.0, local_preparation.1, pass_attempt)
                 }
             };
 
@@ -1505,6 +1516,9 @@ fn build_and_run_loop(
                 build_loop_iteration_output(ctx.iteration, &source.resolved_path, outcome);
             output.context = pass_context;
             output.frontmatter = pass_frontmatter;
+            // The gate and condition read the child of the pass's last
+            // attempt (a recovery attempt's, when one replaced the first).
+            output.attempt_pid = pass_attempt;
             Ok(output)
         },
     )
@@ -1732,6 +1746,10 @@ fn execute_loop_or_single(
         // The pre-launch check's session serves this document's first run;
         // a later pass resolves through its own.
         slot_session: launch_slot_session,
+        // The first attempt's cell, allocated before anything of this document
+        // composes or fires: its `initialize`, `start`, and spawn share it. A
+        // later loop pass, retry, resume, or adopted target takes its own.
+        attempt_pid: Some(claudine::invocation_context::AttemptPid::default()),
     };
 
     let supplied_keys = loop_prepare_options.supplied_keys();

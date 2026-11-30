@@ -339,7 +339,33 @@ baseline. `claudine/registration/current.yaml` (`extend: true`) adds
 `claudine_pid`/`agent_pid` to Darkmatter's `current`. That is no global:
 `GlobalCatalog::current_extension()` holds it, `current_member()` reads it
 after the built-in members, and `shipped.rs::accept_globals` requires exactly
-`CURRENT_EXTENSION_MEMBERS`. Trigger files are `kind: schema-trigger`; a top-level `match:` list
+`CURRENT_EXTENSION_MEMBERS`. Darkmatter admits an extension member only
+under a catalog it was handed: `CurrentAuthority::with_catalog` at runtime
+(the lifecycle executor adds the registry's `global_catalog_handle()`, so
+Claudine lifecycle and sequence sites already type and admit the PIDs) and
+`DeclaredTypes::with_global_catalog` for call checks; composition gets it
+from `ComposeOptions::with_global_catalog` or the selected host. A read with
+no provider answer is `null` plus a partial-capture warning, never a launch.
+The answers come from `invocation_context.rs::LaunchRefresh`
+(`claudine_current_authority`/`claudine_current_provider(invocation, attempt)`):
+`claudine_pid` is always `std::process::id()` (never the environment);
+`agent_pid` reads the attempt's `AttemptPid` cell (`Arc<AtomicU32>`, 0 is
+empty), observed `null` with no cell; other keys go to the invocation's
+refresh. Every provider spawn goes through
+`cli/.../exec/spawn/observation.rs::spawn_observed`, which publishes the child
+into the launch's `SpawnObservation` before protocol setup (a sticky
+`any_child_spawned` bit routes `failure` vs `blocked`; a fallback launch
+clears the visible ID first; tests inject failures with the `#[cfg(test)]`
+`SpawnFault` queue). One cell per attempt: `PrepareOptions::attempt_pid` →
+`PreparedComposition`/`HarnessPromptState`, each `MaterializedHarnessPrompt`
+keeps the cell it was made with (terminal and proxy cleanup read the old
+child), and every harness re-entry (retry, resume, proxy adoption) and loop
+pass after the first allocates a fresh one. Loop gates and conditions read
+the pass's final attempt (`LoopIterationOutput::attempt_pid`) through
+`looping::loop_current_state` on `LoopExpressionLookup::with_current`;
+container (sequence/group) events and lookups have no attempt, so
+`agent_pid` is `null` there.
+Trigger files are `kind: schema-trigger`; a top-level `match:` list
 is AND and `group:` is OR. A discovered trigger that fails to load (envelope,
 payload, or import) is skipped with Darkmatter's `InvalidTriggerFinding` and
 the valid ones still apply; `discover_schema_owner` records it in

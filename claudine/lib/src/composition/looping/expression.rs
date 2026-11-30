@@ -148,6 +148,31 @@ pub struct LoopExpressionLookup<'a> {
     file_resolution_context: &'a biscuit_file::FileResolutionContext,
     source_path: &'a Path,
     prepared_context: Option<&'a darkmatter::markdown::compose::ComposeContext>,
+    /// The state the lazy `current` root reads through, built by
+    /// [`loop_current_state`]. `None` leaves every `current` read a miss.
+    current: Option<&'a darkmatter::markdown::compose::EffectiveState>,
+}
+
+/// The state a loop condition reads the lazy `current` root through: no
+/// document values, `authority` for `current`, and `context` for the
+/// request-owned members.
+///
+/// A prompt's loop passes its final attempt's authority, so the condition
+/// reads the child that pass ran; a sequence or group loop passes the
+/// provider-free authority ([`crate::invocation_context::claudine_current_authority`]
+/// with no attempt), whose `current.agent_pid` is `null`.
+pub fn loop_current_state(
+    authority: darkmatter::markdown::compose::CurrentAuthority,
+    context: Option<&darkmatter::markdown::compose::ComposeContext>,
+) -> darkmatter::markdown::compose::EffectiveState {
+    let builder = darkmatter::markdown::compose::EffectiveStateBuilder::new().with_current_authority(authority);
+    let builder = match context {
+        Some(context) => builder.with_context(context.clone()),
+        None => builder,
+    };
+    builder
+        .build()
+        .expect("empty frontmatter has no user `ctx` to refuse")
 }
 
 impl<'a> LoopExpressionLookup<'a> {
@@ -167,7 +192,16 @@ impl<'a> LoopExpressionLookup<'a> {
             file_resolution_context,
             source_path,
             prepared_context: None,
+            current: None,
         }
+    }
+
+    /// Read the lazy `current` root through `state` (see
+    /// [`loop_current_state`]).
+    #[must_use]
+    pub fn with_current(mut self, state: Option<&'a darkmatter::markdown::compose::EffectiveState>) -> Self {
+        self.current = state;
+        self
     }
 
     /// Read the invocation's sequence root and committed outputs in conditions.
@@ -228,6 +262,10 @@ impl EvaluationLookup for LoopExpressionLookup<'_> {
             return Some(result.clone());
         }
 
+        if is_current_path(path) {
+            return self.current.and_then(|state| EvaluationLookup::get(state, path));
+        }
+
         // A reserved namespace is never a document property, so a miss inside
         // one stays a miss rather than reading a same-named frontmatter key.
         if let Some(name) = path.strip_prefix("ctx.") {
@@ -266,7 +304,20 @@ impl EvaluationLookup for LoopExpressionLookup<'_> {
     }
 
     fn resolve(&self, path: &str) -> Result<ResolvedBinding, ExpressionError> {
+        // Darkmatter's evaluator decides membership: an unknown member of
+        // `current` is an error, not a miss.
+        if is_current_path(path)
+            && let Some(state) = self.current
+        {
+            return EvaluationLookup::resolve(state, path);
+        }
         Ok(ResolvedBinding::classify(path, self.get(path)))
+    }
+
+    fn begin_expression_scope(&self) {
+        if let Some(state) = self.current {
+            EvaluationLookup::begin_expression_scope(state);
+        }
     }
 
     fn resolution_context(&self) -> Option<ResolutionContext> {
@@ -282,6 +333,13 @@ impl EvaluationLookup for LoopExpressionLookup<'_> {
         .inspect_err(|error| tracing::warn!(%error, "loop expression context is invalid"))
         .ok()
     }
+}
+
+/// Whether `path` reads the lazy `current` root.
+fn is_current_path(path: &str) -> bool {
+    use darkmatter::markdown::schemas::catalog::CURRENT_ROOT;
+    path.strip_prefix(CURRENT_ROOT)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.') || rest.starts_with('['))
 }
 
 /// Evaluate a loop condition and return whether the loop should continue.
