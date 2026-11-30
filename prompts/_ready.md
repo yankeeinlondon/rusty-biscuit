@@ -17,6 +17,7 @@
             - we will treat human based reviews as being an external process to this review that will happen _after_ we've completed the review/fix cycle
         - a guarantee stronger than the spec states, including one an earlier repair cycle wrote into a `docs/` page; when such a page overpromises, the finding is to narrow the page
         - inputs only a contrived or adversarial test can produce
+        - a more precise result for an input the implementation already reports as incomplete in the way the spec prescribes (see "What blocks readiness")
 - set the `findings` frontmatter property to every finding in the review, high, medium, and low, whether or not `ready` is `true`:
     - write each entry as `<ID> (<priority>): <title>`, for example `R2-F3 (medium): absent cap reads as zero`; no details
     - the repair step reads this list: it fixes high findings first, then medium and low ones, and the cycle continues until the list is empty, so a finding missing from it is a finding nobody repairs

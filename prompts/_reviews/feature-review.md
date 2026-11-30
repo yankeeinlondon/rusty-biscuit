@@ -170,6 +170,11 @@ earlier reviews.
   its priority, keeps `ready: false` (see "What blocks readiness"); a pending
   human review alone does not.
 
+When an earlier review or implementation log recorded a measurement (run
+time, memory, output bytes, a count of work done) and the latest repair
+changed the code it measured, repeat the measurement. A material worsening is
+a **regression** finding even when every functional check passes.
+
 If an earlier review in this directory has a `## Human rulings` section, each
 ruling there is the author's decision, with the same authority as the spec;
 where a ruling and the spec disagree, the ruling wins. A ruling that requires
@@ -288,9 +293,11 @@ Every finding cites its **authority**, in its first paragraph:
 
 - **spec**: the acceptance criterion, decision, or sentence of the spec (or
   design) it violates, quoted or numbered; or
-- **regression**: behavior that worked on the base branch and no longer does,
-  reached by a **realistic input**: one an existing call site, template, or
-  fixture produces, or one a user would plausibly type; or
+- **regression**: behavior that worked on the base branch, or that an earlier
+  review in this cycle verified, and no longer does, reached by a **realistic
+  input**: one an existing call site, template, or fixture produces, or one a
+  user would plausibly type. A material loss of speed or memory on the same
+  command counts; or
 - **defect**: code you read during the review, whether or not this spec added
   or changed it, that gives a wrong result for a realistic input.
 
@@ -298,6 +305,17 @@ An issue with none of these is not reported. A behavior the spec does not
 require is not made a requirement by a `docs/` page, a CommonMark or other
 external standard, or a reviewer's own expectation of how the code ought to
 behave.
+
+When the spec says how an incomplete result is reported (a limit, a
+diagnostic, a fallback, a documented bound or unsupported case), that report
+is a correct result. If the implementation reports a gap that way for an
+input it does not fully handle, a more precise answer for that input has no
+authority. Report it only when the disclosure is missing, wrong, or attached
+to the wrong place, or when the spec names that input as one it must handle
+precisely. For example, under a spec that permits "report the file without
+detailed analysis, with a reason", a file reported that way with a correct
+reason is not a finding. The same file silently reported as having no
+changes is.
 
 | Priority | Meaning | Blocks `ready` |
 |---|---|---|
@@ -371,6 +389,9 @@ in this directory. If a finding belongs to the same class as an earlier one:
 - state whether it is an unchanged instance, a regression the repair caused, or
   a sibling the earlier sweep missed, and which sites that fix should have
   swept and did not
+- for a regression the repair caused, recommend the narrowest change that
+  restores the verified behavior and keeps the earlier finding fixed, not a
+  wider version of the earlier repair
 - sweep them all now, within the spec boundary, so this review carries the
   complete list
 - set the frontmatter property `recurrence` to `true`; the review loop does not
@@ -379,8 +400,12 @@ in this directory. If a finding belongs to the same class as an earlier one:
 
 A class that keeps recurring because each repair adds new machinery, which the
 next review then finds a new edge in, is a sign the requirement has no
-boundary. Say so, and mark the finding medium unless an acceptance criterion
-names the failing case.
+boundary. Say so, and recommend the repair that sets the boundary: the
+remaining shapes of the class produce the incomplete result the spec allows,
+and nothing extends the machinery further. Mark the finding medium unless an
+acceptance criterion names the failing case. When the spec has no way to
+report an incomplete result, the boundary is a scope question; raise it under
+"Stopping for a human" (it changes scope).
 ::end-block
 
 ::file "../_input-robustness.md"
