@@ -371,18 +371,27 @@ fn write_atom(atom: &PropertyAtom) -> Result<YamlValue, SimplifiedSchemaError> {
         TypeExpr::InlineObject(shape)
             if !atom.is_array
                 && !matches!(shape.composition.as_deref(), Some(ObjectComposition::Inline(_)))
-                && atom.description.is_none()
                 && atom
                     .constraints
                     .iter()
                     .all(|c| matches!(c, Constraint::Required | Constraint::Generated | Constraint::Isolated)) =>
         {
-            if atom.constraints.is_empty() {
-                return write_shape(shape).map(YamlValue::Mapping);
-            }
-            let mut block = shape.clone();
-            block.constraints.splice(0..0, atom.constraints.iter().cloned());
-            write_shape(&block).map(YamlValue::Mapping)
+            let mapping = if atom.constraints.is_empty() {
+                write_shape(shape)?
+            } else {
+                let mut block = shape.clone();
+                block.constraints.splice(0..0, atom.constraints.iter().cloned());
+                write_shape(&block)?
+            };
+            // A block mapping has no `-> description`; it carries the
+            // description as its first key.
+            let Some(description) = &atom.description else {
+                return Ok(YamlValue::Mapping(mapping));
+            };
+            let mut described = Mapping::with_capacity(mapping.len() + 1);
+            described.insert(crate::simplified::DESCRIPTION_KEY.into(), description.as_str().into());
+            described.extend(mapping);
+            Ok(YamlValue::Mapping(described))
         }
         _ => expression(atom).map(YamlValue::String),
     }

@@ -251,3 +251,38 @@ fn the_opt_in_value_shapes_are_judged() {
     let schema = schema("$schema:\n  prompt: string\n  \"<string>\": unknown\n  $advise-unknown-keys: []\n");
     assert_eq!(schema.key_advice(&json!({ "promt": 1 })).len(), 1);
 }
+
+const DESCRIBED: &str = "$schema:\n  job:\n    $description: |-\n      Where the person works.\n    employer: string(required)\n  $constraints: { closed: true }\n";
+
+#[test]
+fn a_description_key_describes_its_object_and_is_never_a_member() {
+    let schema = schema(DESCRIBED);
+    let json = schema.to_json_schema().expect("lowers");
+    assert_eq!(json["properties"]["job"]["description"], "Where the person works.", "{json:#}");
+    assert!(json["properties"]["job"]["properties"].get("$description").is_none(), "{json:#}");
+    assert!(schema.validate_strict(&json!({ "job": { "employer": "Acme" } })).is_ok());
+}
+
+#[test]
+fn a_description_key_round_trips_through_export_as_a_block_object() {
+    let exported = schema(DESCRIBED).to_simplified_yaml().expect("exports");
+    assert!(exported.contains("$description: Where the person works."), "{exported}");
+    let reread = schema(&exported);
+    assert_eq!(reread.to_simplified_yaml().expect("exports again"), exported);
+}
+
+#[test]
+fn a_description_key_that_is_not_text_is_refused() {
+    let message = refused("$schema:\n  job:\n    $description: [a, b]\n    employer: string\n");
+    assert!(message.contains("`$description` must be nonempty text"), "{message}");
+}
+
+#[test]
+fn a_named_types_description_key_describes_each_use_unless_the_use_has_its_own() {
+    let schema = schema(
+        "$schema:\n  a: place@this\n  b: place@this -> where this one is\ntypes:\n  place:\n    $description: A place in a file.\n    file: string\n",
+    );
+    let json = schema.to_json_schema().expect("lowers");
+    assert_eq!(json["properties"]["a"]["description"], "A place in a file.", "{json:#}");
+    assert_eq!(json["properties"]["b"]["description"], "where this one is", "{json:#}");
+}

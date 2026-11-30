@@ -110,8 +110,10 @@ $schema:
 
 - **The mapping form holds what a one-line string cannot:** a
   [`$constraints` block](#object-arity-constraints-min-keys--max-keys),
-  quoted [pattern keys](#pattern--dictionary-keys), and a
-  [`$extends` directive](#object-composition-name-and-extends).
+  quoted [pattern keys](#pattern--dictionary-keys), a
+  [`$extends` directive](#object-composition-name-and-extends), and a
+  [`$description`](#describing-a-block-object-description) in place of the
+  `-> description` a mapping has nowhere to write.
   `required: true`, `generated: true`, or `isolated: true` in its
   `$constraints` block applies to the property, as the `(required)` postfix
   does on a string. Export writes these back into the block:
@@ -124,8 +126,10 @@ $schema:
           $constraints:
               isolated: true
   ```
-- **Every key is a property.** A key named `type` declares a property called
-  `type`; there is no long-form `type:` descriptor.
+- **Every key is a property,** except the reserved `$` keys this page
+  describes (`$constraints`, `$extends`, `$description`,
+  `$advise-unknown-keys`, `$key-advice-scope`). A key named `type` declares a
+  property called `type`; there is no long-form `type:` descriptor.
 - **The nesting cap counts mappings too.** Each nested mapping is one level
   of the 32-level [nesting depth](#nesting-depth).
 - **Export uses this form.** `to_simplified_yaml()` writes a spread-free
@@ -1135,6 +1139,47 @@ $schema:
   The receiving object can supply its own scope. Layering keeps the higher
   layer's scope when both declare one. JSON Schema export stores it as
   `x-darkmatter-key-advice-scope`.
+
+### Describing a Block Object (`$description`)
+
+A property written as a string ends with `-> description`. A property written
+as a YAML mapping has no such place, so give the mapping a `$description` key
+instead. Its text describes the object, exactly as `-> description` would on
+the one-line form:
+
+```yaml
+$schema:
+    # the same description as `job: "{ employer: string } -> Where the person works"`
+    job:
+        $description: Where the person works
+        employer: string
+kind: schema
+types:
+    # a named type describes itself the same way
+    place:
+        $description: |-
+            Where in a file something happened. The line and column count
+            from 1.
+        file: string(required)
+        line: number
+```
+
+- **It is not a property.** A value never carries `$description`: in a closed
+  object, a `$description` key in the data is an unknown key like any other.
+- **The text must be nonempty.** Any other value (a number, a list, an empty
+  string) is a schema error at the key: `` `$description` must be nonempty
+  text describing the object ``. A block scalar (`|-`) keeps long prose
+  readable, and the text may hold any characters, commas included.
+- **Where it lands.** On a property's mapping, it is that property's
+  description: hover, problem messages, and JSON Schema `description` show it.
+  On a named type, it is the type's description, and a use site's own
+  `-> description` replaces it, under the
+  [merge rules](#merging-use-site-constraints).
+- **At the root of a `$schema`,** it is accepted and ignored: a document
+  describes itself with its own `description:` field.
+- **In a `types` table itself** (not inside an entry), `$description` is an
+  ordinary type name, as `$extends` is.
+- **Export** writes it back as the mapping's first key.
 
 ### Content-Format Types (`yaml` / `json`)
 

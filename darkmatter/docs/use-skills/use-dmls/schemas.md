@@ -85,6 +85,17 @@ $schema: note.yaml          # 2. a bare name: looked up in the schema roots
 ---
 ```
 
+A property written as a YAML mapping (a block object, or a named type in
+`types:`) has nowhere to put `-> description`, so it takes a `$description`
+key instead. It is not a property, and its value must be nonempty text:
+
+```yaml
+$schema:
+  job:
+    $description: Where the person works
+    employer: string
+```
+
 A YAML list under `$schema` is a union: each item is a complete object
 schema or a file. Hover on the value shows where it resolves. When the file
 is missing, the link opens the path where it would be created.

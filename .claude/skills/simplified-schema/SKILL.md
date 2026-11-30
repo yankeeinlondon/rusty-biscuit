@@ -211,7 +211,11 @@ enums holding a shape stay under clippy's variant-size limit), never in
 `resolve/composition.rs::Assembled::removed`, lowered to a `false` property
 plus the owner's `x-darkmatter-removed` annotation). `$advise-unknown-keys`
 is `KeyDeclarations::advise_unknown_keys`, lowered to
-`x-darkmatter-advise-unknown-keys`, never inherited. `$key-advice-scope` is
+`x-darkmatter-advise-unknown-keys`, never inherited. `$description` on a
+block mapping is not stored on the shape: `parse_schema_shape` returns it
+beside the shape, and `parse_mapping_atom` puts it on the holding atom's
+`description` (a root object drops it; a `types` table keeps `$description`
+as a type name), so it lowers, merges, and exports like `-> description`. `$key-advice-scope` is
 `KeyDeclarations::advice_scope`. It follows object composition and layers
 and restricts the ranked spelling against the authored selector and keys
 already present. `list-defaults` can supply missing selectors and

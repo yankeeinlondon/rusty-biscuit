@@ -239,7 +239,7 @@ fn parse_yaml_schema_located_as(
     match value {
         YamlValue::Mapping(_) => Ok(SchemaRoot::Single(parse_schema_shape(
             "<root>", value, 0, &root, mode,
-        )?)),
+        )?.0)),
         YamlValue::Sequence(items) => {
             let mut arms = Vec::with_capacity(items.len());
             for (idx, item) in items.iter().enumerate() {
@@ -247,7 +247,7 @@ fn parse_yaml_schema_located_as(
                 let arm_path = root.union_arm(idx);
                 let arm = match item {
                     YamlValue::Mapping(_) => {
-                        SchemaArm::Inline(parse_schema_shape(&label, item, 0, &arm_path, MappingMode::Object)?)
+                        SchemaArm::Inline(parse_schema_shape(&label, item, 0, &arm_path, MappingMode::Object)?.0)
                     }
                     YamlValue::String(s) => {
                         refuse_root_slot(s, grammar::SlotPosition::RootUnionArm, &label, &arm_path)?;
@@ -404,14 +404,20 @@ pub(crate) fn parse_property_definition_located(
 pub(crate) const NON_STRING_PROPERTY_NAME: &str = "property names must be strings";
 
 /// Parses one schema object (or, in [`MappingMode::Table`], a `types`
-/// table) whose structural path is `path`.
+/// table) whose structural path is `path`, with the object's
+/// [`DESCRIPTION_KEY`] prose when it has one.
+///
+/// The description is returned beside the shape because it describes the
+/// object as a value: a property or named type holding the object carries it
+/// as its `-> description`. A root object has no such holder, so its callers
+/// drop it; a document describes itself with its own `description:`.
 fn parse_schema_shape(
     context: &str,
     value: &YamlValue,
     nested_object_depth: usize,
     path: &SchemaSourcePath,
     mode: MappingMode,
-) -> Result<SchemaShape, DefinitionFailure> {
+) -> Result<(SchemaShape, Option<String>), DefinitionFailure> {
     let map = value.as_mapping().ok_or_else(|| {
         DefinitionFailure::at(path)(SchemaError::Grammar {
             property: context.to_string(),
@@ -428,6 +434,7 @@ fn parse_schema_shape(
     let mut removed: IndexMap<String, String> = IndexMap::new();
     let mut advise_unknown_keys: Option<Vec<String>> = None;
     let mut advice_scope = None;
+    let mut description = None;
     for (key, val) in map {
         let key_str = key.as_str().ok_or_else(|| {
             DefinitionFailure::at(path)(SchemaError::Grammar {
@@ -470,6 +477,11 @@ fn parse_schema_shape(
         }
         if key_str == KEY_ADVICE_SCOPE && mode == MappingMode::Object {
             advice_scope = Some(parse_key_advice_scope(val, &path.property(key_str))?);
+            continue;
+        }
+        // Like `$extends`, a name of its own in a `types` table.
+        if key_str == DESCRIPTION_KEY && mode == MappingMode::Object {
+            description = Some(parse_description(val, &path.property(key_str))?);
             continue;
         }
         if let Some(replacement) = removed_declaration(key_str, val, path, mode)? {
@@ -519,14 +531,35 @@ fn parse_schema_shape(
         )?;
         properties.insert(key_str.to_string(), def);
     }
-    Ok(SchemaShape {
+    let shape = SchemaShape {
         properties,
         pattern_keys,
         constraints,
         composition,
         key_declarations: KeyDeclarations::with_scope(removed, advise_unknown_keys, advice_scope),
         ..Default::default()
-    })
+    };
+    Ok((shape, description))
+}
+
+/// The reserved object metadata key holding prose about the object, for a
+/// block mapping that has no `-> description` of its own to write.
+pub const DESCRIPTION_KEY: &str = "$description";
+
+/// A [`DESCRIPTION_KEY`] value: nonempty text.
+fn parse_description(value: &YamlValue, path: &SchemaSourcePath) -> Result<String, DefinitionFailure> {
+    match value.as_str().map(str::trim) {
+        Some(text) if !text.is_empty() => Ok(text.to_string()),
+        _ => Err(DefinitionFailure::at(path)(SchemaError::Grammar {
+            property: DESCRIPTION_KEY.into(),
+            message: format!(
+                "`{DESCRIPTION_KEY}` must be nonempty text describing the object, got {}",
+                if value.is_string() { "empty text" } else { describe_yaml(value) }
+            ),
+            span: 0..0,
+            related: Vec::new(),
+        })),
+    }
 }
 
 /// The reserved object metadata key opting an open object into near-miss key
@@ -1071,7 +1104,8 @@ fn parse_mapping_atom(
             related: Vec::new(),
         }));
     }
-    let mut shape = parse_schema_shape(context, value, nested_object_depth + 1, path, MappingMode::Object)?;
+    let (mut shape, description) =
+        parse_schema_shape(context, value, nested_object_depth + 1, path, MappingMode::Object)?;
     // A block `required` / `generated` / `isolated` on a property's object
     // means the same as the postfix on that property, so it moves onto the
     // atom where every property-level consumer (`is_required`, phase
@@ -1083,6 +1117,7 @@ fn parse_mapping_atom(
     shape.constraints = block;
     let mut atom = PropertyAtom::bare_inline_object(shape);
     atom.constraints = presence;
+    atom.description = description;
     Ok(atom)
 }
 
@@ -1492,6 +1527,59 @@ mod tests {
 
     fn root() -> SchemaSourcePath {
         SchemaSourcePath::root()
+    }
+
+    fn single(value: &YamlValue) -> SchemaShape {
+        match parse_yaml_schema(value).expect("parses") {
+            SchemaRoot::Single(shape) => shape,
+            other => panic!("expected Single, got {other:?}"),
+        }
+    }
+
+    fn atom_of<'a>(shape: &'a SchemaShape, name: &str) -> &'a PropertyAtom {
+        match &shape.properties[name] {
+            PropertyDef::Single(atom) => atom,
+            other => panic!("expected one atom, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dollar_description_describes_the_property_holding_a_block_object() {
+        let shape = single(&yaml("job:\n  $description: |-\n    Where the person works.\n  employer: string(required)\n"));
+        let job = atom_of(&shape, "job");
+        assert_eq!(job.description.as_deref(), Some("Where the person works."));
+        let TypeExpr::InlineObject(inner) = &job.ty else { panic!("expected an object, got {:?}", job.ty) };
+        let members: Vec<&str> = inner.properties.keys().map(String::as_str).collect();
+        assert_eq!(members, ["employer"], "$description is not a member");
+    }
+
+    #[test]
+    fn dollar_description_in_a_types_table_entry_describes_that_named_type() {
+        let table = yaml("place:\n  $description: A place in a file.\n  file: string(required)\n");
+        let SchemaDeclaration::Schema(SchemaRoot::Single(types)) = parse_schema_table(&table).expect("parses") else {
+            panic!("expected a table");
+        };
+        let place = atom_of(&types, "place");
+        assert_eq!(place.description.as_deref(), Some("A place in a file."));
+    }
+
+    #[test]
+    fn dollar_description_is_an_ordinary_type_name_directly_in_a_types_table() {
+        let table = yaml("$description: string\n");
+        let SchemaDeclaration::Schema(SchemaRoot::Single(types)) = parse_schema_table(&table).expect("parses") else {
+            panic!("expected a table");
+        };
+        assert!(types.properties.contains_key("$description"));
+    }
+
+    #[test]
+    fn dollar_description_must_be_nonempty_text() {
+        for (input, got) in [("o:\n  $description: 7\n  a: string\n", "got number"), ("o:\n  $description: \"  \"\n  a: string\n", "got empty text")] {
+            let failure = declaration_failure(input);
+            assert_eq!(failure.path, root().property("o").property("$description"), "{input}");
+            let message = failure.error.to_string();
+            assert!(message.contains(got), "{input}: {message}");
+        }
     }
 
     #[test]
