@@ -386,3 +386,16 @@ and scopes the child ID to one provider attempt.
   either way.
 - Not added: session resume end to end, JSONL/report absence, L2 inherited
   output, and cancellation timing. See decisions-for-review.
+
+### Gates
+
+- `just test` (claudine area, includes `claudine-contract`): 15812 passed,
+  0 failed, 16 skipped; no test at or above 5 s.
+- `just lint`: clean.
+- `just check-tier-coverage claudine`: clean (0 stranded).
+- Dependents: `affected_scope.py` lists reverse dependencies, but no package
+  outside the claudine area constructs the changed public structs or depends
+  on the changed CLI internals; `claudine-contract` is covered by `just test`.
+  Darkmatter was not changed in this phase.
+- Windows: `just cross-check claudine-cli --os windows observation:: current_pid::`
+  passed 19/19 (a patched tree, so no CI observation was published).
