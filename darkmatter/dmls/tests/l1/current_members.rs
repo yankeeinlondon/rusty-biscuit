@@ -12,7 +12,7 @@ use crate::common::{LspFixture, LspWorkspace};
 use crate::host_fixtures::Bundle;
 use crate::union_item_editor::{initialize_params, offset_of, open_text, request};
 
-const CURRENT: &str = "\
+pub(crate) const CURRENT: &str = "\
 kind: namespace-schema
 namespace: current
 extend: true
@@ -21,12 +21,25 @@ $schema:
     agent_pid: \"number(integer; min(1)) | null -> The agent process, once started.\"
 ";
 
+/// [`CURRENT`] with its members written as one flow mapping.
+const CURRENT_INLINE: &str = "\
+kind: namespace-schema
+namespace: current
+extend: true
+$schema: { claudine_pid: \"number(integer; min(1); required) -> The Claudine process.\", \"agent_pid\": \"number(integer; min(1)) | null -> The agent process, once started.\" }
+";
+
 /// The Claudine-shaped host with `current` extended by [`CURRENT`] when
 /// `extend`, its artifact bound to the catalog its namespace files form.
-fn host(extend: bool) -> Bundle {
+pub(crate) fn host(extend: bool) -> Bundle {
+    host_extended_by(extend.then_some(CURRENT))
+}
+
+/// The Claudine-shaped host with `current` extended by `current`, if any.
+pub(crate) fn host_extended_by(current: Option<&str>) -> Bundle {
     let mut files = namespaces(&crate::claudine_host::namespace("seq"));
-    if extend {
-        files.push(("schemas/current.yaml".to_string(), CURRENT.to_string()));
+    if let Some(current) = current {
+        files.push(("schemas/current.yaml".to_string(), current.to_string()));
     }
     let mut bundle = Bundle {
         host: "claudine".to_string(),
@@ -42,14 +55,14 @@ fn host(extend: bool) -> Bundle {
     bundle.with_member("schemas/globals.lifecycle.json", &artifact_for(ARTIFACT, &files))
 }
 
-fn session<'w>(workspace: &'w LspWorkspace, bundle: &Bundle) -> LspFixture<'w> {
+pub(crate) fn session<'w>(workspace: &'w LspWorkspace, bundle: &Bundle) -> LspFixture<'w> {
     install(workspace.path(), bundle);
     let mut fixture = LspFixture::start(workspace);
     fixture.initialize(initialize_params(workspace.path()));
     fixture
 }
 
-fn labels(result: &Value) -> Vec<String> {
+pub(crate) fn labels(result: &Value) -> Vec<String> {
     let items = result.get("items").unwrap_or(result);
     items
         .as_array()
@@ -57,7 +70,7 @@ fn labels(result: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn hover_text(result: &Value) -> String {
+pub(crate) fn hover_text(result: &Value) -> String {
     result["contents"]["value"].as_str().unwrap_or_default().to_string()
 }
 
@@ -126,21 +139,117 @@ fn another_host_without_the_extension_adds_no_member() {
     fixture.shutdown();
 }
 
+/// The one definition a request found, as `(file name, line, start
+/// character, end character)`, 0-based; `None` for no definition.
+pub(crate) fn defined_at(found: &Value) -> Option<(String, u64, u64, u64)> {
+    let location = found.as_array().map_or(Some(found), |all| all.first())?;
+    let uri = location["uri"].as_str()?;
+    let range = &location["range"];
+    Some((
+        uri.rsplit('/').next()?.to_string(),
+        range["start"]["line"].as_u64()?,
+        range["start"]["character"].as_u64()?,
+        range["end"]["character"].as_u64()?,
+    ))
+}
+
+/// The 0-based `(line, character)` of member `key`'s key in `text`.
+pub(crate) fn key_in(text: &str, key: &str) -> (u64, u64) {
+    text.lines()
+        .enumerate()
+        .find_map(|(line, content)| {
+            let at = content.find(&format!("{key}:")).or_else(|| content.find(&format!("\"{key}\":")))?;
+            Some((line as u64, at as u64))
+        })
+        .unwrap_or_else(|| panic!("`{key}` in {text}"))
+}
+
 /// Go-to-definition of an extension member lands on its key in the
-/// installed namespace file.
+/// installed namespace file, block or inline: the flow mapping's keys, a
+/// quoted one included, never their values.
 #[test]
 fn an_extension_member_defines_at_its_installed_namespace_key() {
     let _ = include_str!("../../../lib/tests/host_fixtures/mod.rs");
+    for (current, claudine_at, agent_at) in [(CURRENT, (4, 4), (5, 4)), (CURRENT_INLINE, (3, 11), key_in(CURRENT_INLINE, "agent_pid"))] {
+        assert_eq!(key_in(current, "claudine_pid"), claudine_at);
+        let workspace = LspWorkspace::new();
+        let mut fixture = session(&workspace, &host_extended_by(Some(current)));
+        let text = marked(BODY);
+        let (document, _) = open_text(&mut fixture, &workspace, "pids.md", &text);
+        for (needle, (line, character), len) in [("claudine_pid,", claudine_at, 12), ("agent_pid", agent_at, 9)] {
+            let found = request(&mut fixture, "textDocument/definition", &document, offset_of(&text, needle, false) + 2);
+            assert_eq!(defined_at(&found), Some(("current.yaml".to_string(), line, character, character + len)), "{current}: {found}");
+        }
+        fixture.shutdown();
+    }
+}
+
+/// The frontmatter sites the editor reads as expressions (a title
+/// interpolation, a lifecycle `when` guard, an `info` interpolation) define
+/// a PID read and a host-global member read where the body does.
+const FRONTMATTER_READS: &str = concat!(
+    "---\n",
+    "title: \"Run {{ current.claudine_pid }}\"\n",
+    "start:\n",
+    "  - when: current.agent_pid != null\n",
+    "    then:\n",
+    "      - info: \"agent {{ current.agent_pid }} at {{ seq.index }}\"\n",
+    "---\n\n",
+    "Body {{ seq.index }}\n",
+);
+
+/// The definitions of [`FRONTMATTER_READS`]'s reads, in order: the title's
+/// `claudine_pid`, the guard's and the `info`'s `agent_pid`, and the `info`'s
+/// and body's `seq.index`.
+fn frontmatter_definitions(fixture: &mut LspFixture<'_>, workspace: &LspWorkspace, text: &str) -> Vec<Option<(String, u64, u64, u64)>> {
+    let (document, _) = open_text(fixture, workspace, "fm.md", text);
+    let mut at = |offset: usize| defined_at(&request(fixture, "textDocument/definition", &document, offset));
+    vec![
+        at(offset_of(text, "claudine_pid }}", false) + 3),
+        at(offset_of(text, "agent_pid != null", false) + 3),
+        at(offset_of(text, "agent_pid }}", false) + 3),
+        at(offset_of(text, "index }}\"", false) + 2),
+        at(offset_of(text, "Body {{ seq.index", true) - 2),
+    ]
+}
+
+#[test]
+fn frontmatter_expression_reads_define_where_body_reads_do() {
+    let _ = include_str!("../../../lib/tests/host_fixtures/mod.rs");
+    let seq = crate::claudine_host::namespace("seq");
+    let (index_line, index_character) = key_in(&seq, "index");
+    let index = Some(("seq.yaml".to_string(), index_line, index_character, index_character + 5));
+    for current in [CURRENT, CURRENT_INLINE] {
+        let workspace = LspWorkspace::new();
+        let mut fixture = session(&workspace, &host_extended_by(Some(current)));
+        let found = frontmatter_definitions(&mut fixture, &workspace, &marked(FRONTMATTER_READS));
+        let pid = |key: &str, len: u64| {
+            let (line, character) = key_in(current, key);
+            Some(("current.yaml".to_string(), line, character, character + len))
+        };
+        assert_eq!(
+            found,
+            [pid("claudine_pid", 12), pid("agent_pid", 9), pid("agent_pid", 9), index.clone(), index.clone()],
+            "{current}"
+        );
+        fixture.shutdown();
+    }
+}
+
+/// A host that adds no PID members, and a document no host identifies, get
+/// no Claudine definition target from the same reads.
+#[test]
+fn other_hosts_gain_no_claudine_definition_targets() {
+    let _ = include_str!("../../../lib/tests/host_fixtures/mod.rs");
+    let seq = crate::claudine_host::namespace("seq");
+    let (index_line, index_character) = key_in(&seq, "index");
+    let index = Some(("seq.yaml".to_string(), index_line, index_character, index_character + 5));
     let workspace = LspWorkspace::new();
-    let mut fixture = session(&workspace, &host(true));
-    let text = marked(BODY);
-    let (document, _) = open_text(&mut fixture, &workspace, "pids.md", &text);
-    let found = request(&mut fixture, "textDocument/definition", &document, offset_of(&text, "agent_pid", false) + 2);
-    let location = found.as_array().and_then(|all| all.first()).cloned().unwrap_or(found);
-    let uri = location["uri"].as_str().unwrap_or_default();
-    assert!(uri.ends_with("/schemas/current.yaml"), "{location}");
-    let line = location["range"]["start"]["line"].as_u64().unwrap();
-    assert_eq!(CURRENT.lines().nth(line as usize).map(str::trim_start).map(|l| l.starts_with("agent_pid")), Some(true), "{location}");
+    let mut fixture = session(&workspace, &host(false));
+    let found = frontmatter_definitions(&mut fixture, &workspace, &marked(FRONTMATTER_READS));
+    assert_eq!(found, [None, None, None, index.clone(), index], "only the host's own global defines");
+    let unidentified = frontmatter_definitions(&mut fixture, &workspace, FRONTMATTER_READS);
+    assert!(unidentified.iter().all(Option::is_none), "{unidentified:?}");
     fixture.shutdown();
 }
 
@@ -188,4 +297,102 @@ fn frontmatter_and_lifecycle_sites_check_the_selected_members() {
         .collect();
     assert!(lines.contains(&2) && lines.contains(&6), "{identified:?}");
     fixture.shutdown();
+}
+
+/// A member or bracket step on bare `current` reads the key listing's `null`
+/// placeholder, not the live member, so the numeric call on it is refused
+/// where the dotted read, parenthesized or not, is accepted.
+#[test]
+fn a_placeholder_selector_is_refused_where_the_dotted_read_is_not() {
+    let _ = include_str!("../../../lib/tests/host_fixtures/mod.rs");
+    let text = "---\ntitle: pids\n---\n\n\
+        {{ min(current.claudine_pid, 5) }}\n\n\
+        {{ min((current.claudine_pid), 5) }}\n\n\
+        {{ min(current['claudine_pid'], 5) }}\n\n\
+        {{ min((current).claudine_pid, 5) }}\n";
+    let workspace = LspWorkspace::new();
+    let mut fixture = session(&workspace, &host(true));
+    let (_, diagnostics) = open_text(&mut fixture, &workspace, "placeholder.md", &marked(text));
+    let marked_text = marked(text);
+    let line_of = |needle: &str| marked_text.lines().position(|line| line.contains(needle)).unwrap() as u64;
+    let refused: Vec<u64> = diagnostics
+        .iter()
+        .filter(|d| d["message"].as_str().is_some_and(|m| m.contains("min")))
+        .filter_map(|d| d["range"]["start"]["line"].as_u64())
+        .collect();
+    assert!(refused.contains(&line_of("current['claudine_pid']")), "{diagnostics:?}");
+    assert!(refused.contains(&line_of("(current).claudine_pid")), "{diagnostics:?}");
+    assert!(!refused.contains(&line_of("min(current.claudine_pid")), "{diagnostics:?}");
+    assert!(!refused.contains(&line_of("(current.claudine_pid)")), "{diagnostics:?}");
+    fixture.shutdown();
+}
+
+/// The library's committed test host catalog and its facts companion:
+/// `project_label(name: string)` registers `reject_sources(name, [number])`,
+/// so a number is a type error before any conversion. A function signature
+/// refuses `string(no-coerce)`, so this registration fact is how a host
+/// declares a text-only parameter.
+const PROJECT_CATALOG: &str = include_str!("../../../lib/tests/fixtures/host_functions/project.yaml");
+const PROJECT_FACTS: &str = include_str!("../../../lib/tests/fixtures/host_functions/project.facts.json");
+
+/// The text-only control in the body and the frontmatter: the PID reads are
+/// refused, the text literal and the numeric uses are not.
+const TEXT_ONLY: &str = "---\n\
+    title: \"{{ project_label(current.claudine_pid) }}\"\n\
+    ---\n\n\
+    {{ project_label('pids') }}\n\n\
+    {{ project_label(current.claudine_pid) }}\n\n\
+    {{ project_label(current.agent_pid || 0) }}\n\n\
+    {{ min(current.agent_pid || 0, 5) }} {{ min(current.claudine_pid, 5) }}\n\n\
+    {{ project_label(42) }}\n";
+
+/// The 0-based lines of [`TEXT_ONLY`] (marked) with an incompatible call
+/// under `bundle` with the project catalog added, and the line starting
+/// with a needle.
+fn text_only_refusals(bundle: &Bundle) -> (Vec<u64>, impl Fn(&str) -> u64 + use<>) {
+    let bundle = bundle
+        .clone()
+        .with_file("schemas/project.yaml", PROJECT_CATALOG)
+        .with_member("schemas/project.facts.json", PROJECT_FACTS);
+    let workspace = LspWorkspace::new();
+    let mut fixture = session(&workspace, &bundle);
+    let text = marked(TEXT_ONLY);
+    let (_, diagnostics) = open_text(&mut fixture, &workspace, "text-only.md", &text);
+    fixture.shutdown();
+    let mut lines: Vec<u64> = diagnostics
+        .iter()
+        .filter(|d| d["code"].as_str() == Some("dm.expression.incompatible_call"))
+        .filter_map(|d| d["range"]["start"]["line"].as_u64())
+        .collect();
+    lines.sort();
+    lines.dedup();
+    (lines, move |needle: &str| text.lines().position(|line| line.starts_with(needle)).unwrap() as u64)
+}
+
+/// A text-only host parameter refuses either PID in the body and the
+/// frontmatter, as the shared call check does, and accepts a text literal,
+/// while the numeric uses of both PIDs pass.
+#[test]
+fn a_text_only_parameter_refuses_either_pid_in_body_and_frontmatter() {
+    let _ = include_str!("../../../lib/tests/host_fixtures/mod.rs");
+    let (refused, line_of) = text_only_refusals(&host(true));
+    let expected: Vec<u64> = [
+        "title:",
+        "{{ project_label(current.claudine_pid)",
+        "{{ project_label(current.agent_pid || 0)",
+        "{{ project_label(42)",
+    ]
+    .iter()
+    .map(|needle| line_of(needle))
+    .collect();
+    assert_eq!(refused, expected, "only the numeric arguments to the text-only parameter are refused");
+}
+
+/// Under a host without the extension the same Markdown reads an unknown
+/// member, never a type mismatch: only the literal number is refused.
+#[test]
+fn a_text_only_parameter_without_the_extension_reads_an_unknown_member() {
+    let _ = include_str!("../../../lib/tests/host_fixtures/mod.rs");
+    let (refused, line_of) = text_only_refusals(&host(false));
+    assert_eq!(refused, [line_of("{{ project_label(42)")]);
 }

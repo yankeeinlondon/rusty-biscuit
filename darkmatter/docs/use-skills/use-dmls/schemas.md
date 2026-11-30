@@ -130,7 +130,7 @@ $schema:
 | `kind: schema` | `$schema` and/or `types`, `description`, `categories` | a `$schema` target if it has `$schema`; otherwise a **type library** for imports |
 | `kind: schema-trigger` | **only** `kind`, `match`, `$schema`, and optionally `name`, `description`, `types` (local to the trigger) | applies automatically to matching Markdown documents; never named in `$schema` |
 | `kind: yaml-schema` | `kind`, `$schema` (required), `types`, `description`, `categories` | applies automatically to **YAML files** whose `kind` it claims |
-| `kind: namespace-schema` | `kind`, `namespace` (required), `$schema` (required), `description`, `types` | declares one host expression global in a host registration; never a `$schema` target or import source |
+| `kind: namespace-schema` | `kind`, `namespace` (required), `$schema` (required), `extend`, `description`, `types` | declares one host expression global in a host registration, or with `extend: true` adds members to `current` (see below); never a `$schema` target or import source |
 | `kind: expression-schema` | `kind`, `categories` (required), `types` (required), `description` | declares expression functions (with private local helpers); checked by `md schema validate` and DMLS (`dm.schema.callable_catalog`); never a `$schema` target or import source; disallows `when` |
 | `kind: mutation-schema` | `kind`, `categories` (required), `types` (required), `description` | declares Darkmatter's built-in signature-backed lifecycle actions; checked like `expression-schema` (refusing `narrows(...)` and `when`); refused in host registrations |
 | `.json` | a Draft 2020-12 JSON Schema | a `$schema` target. It validates, but adds no completion or hover |
@@ -144,6 +144,39 @@ expression, such as the specific overload's signature. An aliased arm is
 marked at its YAML alias token.
 
 Any other top-level key is a malformed-envelope error.
+
+### Adding members to `current` (`extend: true`)
+
+A host registration can add members to Darkmatter's reserved `current` root
+with one namespace file:
+
+```yaml
+kind: namespace-schema
+namespace: current
+extend: true
+$schema:
+    claudine_pid: "number(integer; min(1); required) -> The Claudine process running the workflow."
+```
+
+- `extend` takes a written YAML boolean only; leaving it out or writing
+  `false` is an ordinary declaration. `null`, a quoted `"true"`, a number,
+  or an empty string is an error at `extend`, and no other kind accepts the
+  key.
+- Registration accepts `extend: true` only on `namespace: current`, and
+  `current` only with `extend: true`. One extension per host; each member is
+  named explicitly (no `...spread`, `$extends`, or `<pattern>` key) and must
+  not repeat a built-in member such as `branch`.
+- DMLS completes and hovers the new members only in that host's documents;
+  go-to-definition opens the member's key in the installed namespace file,
+  from a read in the body or in a frontmatter expression (an
+  expression-typed value, a lifecycle `when`, or a `{{{ … }}}` span in a
+  string value). A host global's member (`seq.index`) opens its key the
+  same way. In any other document, `current.claudine_pid` is an unknown
+  member.
+
+The full rules are in `darkmatter/docs/topics/host-registration.md`
+("Extending `current`") and
+`simplified-schema/docs/topics/language/schema-documents.md`.
 
 ### A type library and an importing schema
 
@@ -398,8 +431,9 @@ register:
 
 With that entry, DMLS types Claudine documents in any folder, with no
 configuration and no `$schema`: frontmatter checks, completion, and hover,
-the `seq`, `loop`, and `group` globals, and Claudine's lifecycle events and
-verbs (`start:`, `success:`, `say`, …).
+the `seq`, `loop`, and `group` globals, Claudine's `current.claudine_pid`
+and `current.agent_pid`, and Claudine's lifecycle events and verbs
+(`start:`, `success:`, `say`, …).
 
 - **A document is Claudine's when one of Claudine's triggers matches it**
   (it has a lifecycle event of Claudine's, `prompt`, `agent`, `model`,

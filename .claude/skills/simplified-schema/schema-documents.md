@@ -128,7 +128,12 @@ into its `EffectiveSchema`/`ValidationReport` (`YamlContract`, `YamlValidation`,
 - **Namespace files** (`kind: namespace-schema`) are catalog inputs only.
   `simplified/standalone.rs::parse_namespace_schema_document` admits the
   envelope and refuses explicit `null` for `description`/`types` (the
-  definition cannot: an optional property admits `null`); whole-YAML loading
+  definition cannot: an optional property admits `null`), and reads the
+  optional `extend` exactly into `NamespaceSchemaDocument::extend` (only a
+  `YamlValue::Bool`; `null`, a soft-converted `"true"`, numbers, and
+  collections are refused at its value span; `admits_top_level_key` admits it
+  on this envelope only). Which roots may be extended is the host's rule
+  (Darkmatter: `current` only); whole-YAML loading
   reaches the same refusal through the `namespace-schema` kind check
   (`prepare_namespace_document`, see above).
   `resolve.rs::resolve_namespace_payload` resolves `$schema` beside the

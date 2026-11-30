@@ -22,6 +22,11 @@
 //! a root spread, `$extends`, a pattern key, and a member the built-in
 //! `current` already declares are refused at the authored declaration.
 //!
+//! The duplicate checks span files, and read every file whose envelope
+//! parsed, including one refused for a problem of its own (a payload that
+//! does not resolve, a built-in member): a local refusal never hides a
+//! collision with another file.
+//!
 //! User-facing guide: `darkmatter/docs/topics/host-registration.md`.
 
 use std::collections::BTreeMap;
@@ -120,8 +125,10 @@ pub fn member_digest(bytes: &[u8]) -> String {
 /// ## Errors
 ///
 /// Every refusal found: a file that is not a valid namespace schema or
-/// whose payload does not resolve inside the bundle, a reserved name, and
-/// each declaration of a duplicated name.
+/// whose payload does not resolve inside the bundle, a reserved name, each
+/// declaration of a duplicated name, and each extension of `current` when
+/// there are two or more. A file refused for its own problem is still a
+/// declaration of the name, extension, and members it wrote.
 pub fn prepare_catalog(
     sources: &BundleSources,
     members: &BTreeMap<String, Arc<[u8]>>,
@@ -134,6 +141,8 @@ pub fn prepare_catalog(
     let mut refusals = Vec::new();
     let mut prepared: Vec<(NamespaceMember, GlobalDeclaration)> = Vec::new();
     let mut extensions: Vec<(NamespaceMember, GlobalDeclaration)> = Vec::new();
+    // Files refused on their own whose name and members were read.
+    let mut refused_members: Vec<NamespaceMember> = Vec::new();
     let mut digests = BTreeMap::new();
     for path in sorted {
         let location = sources.path_of(path).unwrap_or_else(|| sources.root().join(path));
@@ -156,12 +165,17 @@ pub fn prepare_catalog(
             Ok(entry) if entry.0.extend => extensions.push(entry),
             Ok(entry) => prepared.push(entry),
             // The problem may be in a file the namespace imports.
-            Err((site, message)) => refusals.push(NamespaceRefusal { location: site.file, ..refuse(site.at, message) }),
+            Err((member, refused)) => {
+                refusals.extend(
+                    refused.into_iter().map(|(site, message)| NamespaceRefusal { location: site.file, ..refuse(site.at, message) }),
+                );
+                refused_members.extend(member);
+            }
         }
     }
 
     let mut by_name: BTreeMap<&str, Vec<&NamespaceMember>> = BTreeMap::new();
-    for (member, _) in &prepared {
+    for member in prepared.iter().map(|(member, _)| member).chain(refused_members.iter().filter(|member| !member.extend)) {
         by_name.entry(member.namespace.as_str()).or_default().push(member);
     }
     for (name, declared) in &by_name {
@@ -179,7 +193,15 @@ pub fn prepare_catalog(
             });
         }
     }
-    refusals.extend(duplicate_extensions(&extensions));
+    // Extension mode on another root extends nothing, so it is no second
+    // extension of `current`.
+    let mut extending: Vec<&NamespaceMember> = extensions
+        .iter()
+        .map(|(member, _)| member)
+        .chain(refused_members.iter().filter(|member| member.extend && member.namespace == CURRENT_ROOT))
+        .collect();
+    extending.sort_by(|left, right| left.path.cmp(&right.path));
+    refusals.extend(duplicate_extensions(&extending));
     if !refusals.is_empty() {
         refusals.sort_by(|left, right| left.path.cmp(&right.path).then_with(|| left.at.cmp(&right.at)));
         return Err(refusals);
@@ -201,27 +223,29 @@ pub fn prepare_catalog(
 
 /// A host extends `current` at most once: with two or more extensions,
 /// every one is refused at its `namespace`, and each member written by more
-/// than one of them is refused at its key in each file that writes it.
-fn duplicate_extensions(extensions: &[(NamespaceMember, GlobalDeclaration)]) -> Vec<NamespaceRefusal> {
+/// than one of them is refused at its key in each file that writes it. A
+/// built-in member is refused as built in, never also as repeated.
+fn duplicate_extensions(extensions: &[&NamespaceMember]) -> Vec<NamespaceRefusal> {
     if extensions.len() < 2 {
         return Vec::new();
     }
+    let base = GlobalCatalog::darkmatter().global(CURRENT_ROOT).and_then(GlobalDeclaration::shape);
+    let built_in = |name: &str| base.is_some_and(|base| base.properties.contains_key(name));
     let mut refusals = Vec::new();
-    for (member, _) in extensions {
-        let others: Vec<&(NamespaceMember, GlobalDeclaration)> =
-            extensions.iter().filter(|(other, _)| other.path != member.path).collect();
-        let listed: Vec<String> = others.iter().map(|(other, _)| format!("`{}`", other.path)).collect();
+    for member in extensions {
+        let others: Vec<&NamespaceMember> = extensions.iter().copied().filter(|other| other.path != member.path).collect();
+        let listed: Vec<String> = others.iter().map(|other| format!("`{}`", other.path)).collect();
         refusals.push(NamespaceRefusal {
             path: member.path.clone(),
             location: member.location.clone(),
             at: member.at.clone(),
             message: format!("`{CURRENT_ROOT}` is also extended by {}; a host extends it once", listed.join(", ")),
         });
-        for (name, at) in &member.members {
+        for (name, at) in member.members.iter().filter(|(name, _)| !built_in(name)) {
             let repeated: Vec<String> = others
                 .iter()
-                .filter(|(other, _)| other.members.iter().any(|(other_name, _)| other_name == name))
-                .map(|(other, _)| format!("`{}`", other.path))
+                .filter(|other| other.members.iter().any(|(other_name, _)| other_name == name))
+                .map(|other| format!("`{}`", other.path))
                 .collect();
             if !repeated.is_empty() {
                 refusals.push(NamespaceRefusal {
@@ -240,8 +264,15 @@ fn duplicate_extensions(extensions: &[(NamespaceMember, GlobalDeclaration)]) -> 
 /// file, or a file it imports), and why.
 type Refused = (super::locate::Site, String);
 
+/// A namespace file that cannot join the catalog: its authored name, mode,
+/// and members when its envelope parsed (which still take part in the
+/// host's duplicate checks), and every problem found in it.
+type Failed = (Option<NamespaceMember>, Vec<Refused>);
+
 /// The member and declaration of the namespace file at `path`, recording in
-/// `digests` every bundled file its resolution read.
+/// `digests` every bundled file its resolution read. Refused with every
+/// problem found in the file: one, except an extension redeclaring several
+/// built-in members, which is refused at each of their keys.
 fn prepare_one(
     sources: &BundleSources,
     members: &BTreeMap<String, Arc<[u8]>>,
@@ -250,13 +281,32 @@ fn prepare_one(
     text: &str,
     context: &FileResolutionContext,
     digests: &mut BTreeMap<String, String>,
-) -> Result<(NamespaceMember, GlobalDeclaration), Refused> {
+) -> Result<(NamespaceMember, GlobalDeclaration), Failed> {
+    let loaded = load_yaml_document(text, location).ok();
     let position = |field: &str| {
-        load_yaml_document(text, location).ok().and_then(|loaded| {
+        loaded.as_ref().and_then(|loaded| {
             loaded.byte_range(&locating_problem(&[field.to_string()])).map(|range| line_column(text, range.start))
         })
     };
     let here = |at: Option<SourcePosition>| super::locate::Site { file: location.to_path_buf(), at };
+    // A member is navigated to at its key, as the parser located it, in
+    // block and flow (`$schema: { a: … }`) mappings alike, quoted or not.
+    let member_position = |key: &str| {
+        loaded.as_ref().and_then(|loaded| {
+            loaded
+                .positions
+                .exact_offset(&["$schema".to_string()], Some(key))
+                .map(|start| line_column(text, start + loaded.offset))
+        })
+    };
+    let identity = |document: &simplified_schema::NamespaceSchemaDocument| NamespaceMember {
+        namespace: document.namespace.clone(),
+        path: path.to_string(),
+        location: location.to_path_buf(),
+        at: position("namespace"),
+        extend: document.extend,
+        members: document.schema.properties.keys().map(|key| (key.clone(), member_position(key))).collect(),
+    };
     // The one namespace check `md schema validate` and DMLS run too; only
     // the reserved-name rules below are this host's.
     let (prepared, reads) = bundle::with(sources, || {
@@ -274,7 +324,7 @@ fn prepare_one(
     }
     let prepared = match prepared {
         Ok(Some(prepared)) => prepared,
-        Ok(None) => return Err((here(None), "the file is not a namespace schema (`kind: namespace-schema`)".to_string())),
+        Ok(None) => return Err((None, vec![(here(None), "the file is not a namespace schema (`kind: namespace-schema`)".to_string())])),
         Err(error) => {
             let texts = |file: &std::path::Path| {
                 if file == location {
@@ -304,38 +354,35 @@ fn prepare_one(
                 (NamespaceDocumentError::NotOneObject, None) if site.file == location => here(position("$schema")),
                 _ => site,
             };
-            return Err((site, error.to_string()));
+            // Only an invalid envelope leaves the name and members unread.
+            let member = match &error {
+                NamespaceDocumentError::Invalid(_) => None,
+                NamespaceDocumentError::Unresolved(_) | NamespaceDocumentError::NotOneObject => {
+                    simplified_schema::parse_namespace_schema_document(text, location).ok().flatten().map(|document| identity(&document))
+                }
+            };
+            return Err((member, vec![(site, error.to_string())]));
         }
     };
-    let at = position("namespace");
-    let name = prepared.document.namespace.clone();
-    let member_position = |key: &str| {
-        load_yaml_document(text, location).ok().and_then(|loaded| {
-            loaded
-                .byte_range(&locating_problem(&["$schema".to_string(), key.to_string()]))
-                .map(|range| key_start(text, range.start, key))
-                .map(|start| line_column(text, start))
-        })
-    };
-    let members: Vec<(String, Option<SourcePosition>)> =
-        prepared.document.schema.properties.keys().map(|key| (key.clone(), member_position(key))).collect();
+    let member = identity(&prepared.document);
     if prepared.document.extend {
-        return prepare_extension(prepared, text, path, location, at, members, &here, &position, &member_position);
+        return prepare_extension(prepared, text, member, &here, &position, &member_position);
     }
+    let (name, at) = (member.namespace.clone(), member.at.clone());
     if let Err(error) = check_root(&name) {
-        if name == CURRENT_ROOT {
-            return Err((
-                here(at),
-                format!("namespace `{name}` cannot be declared: {error}; write `extend: true` to add members to it"),
-            ));
-        }
-        return Err((here(at.clone()), format!("namespace `{name}` cannot be declared: {error}")));
+        let message = if name == CURRENT_ROOT {
+            format!("namespace `{name}` cannot be declared: {error}; write `extend: true` to add members to it")
+        } else {
+            format!("namespace `{name}` cannot be declared: {error}")
+        };
+        return Err((Some(member), vec![(here(at), message)]));
     }
     if name == NULL_ROOT {
-        return Err((here(at.clone()), "namespace `null` cannot be declared: `null` is the null literal".to_string()));
+        return Err((Some(member), vec![(here(at), "namespace `null` cannot be declared: `null` is the null literal".to_string())]));
     }
     if DARKMATTER_GLOBALS.iter().any(|global| global.name == name.as_str()) {
-        return Err((here(at), format!("namespace `{name}` cannot be declared: `{name}` is a Darkmatter global")));
+        let message = format!("namespace `{name}` cannot be declared: `{name}` is a Darkmatter global");
+        return Err((Some(member), vec![(here(at), message)]));
     }
     let (document, shape, resolved) = (prepared.document, prepared.shape, prepared.resolved);
     let definition = PropertyDef::Single(PropertyAtom {
@@ -345,30 +392,28 @@ fn prepare_one(
         array_constraints: Vec::new(),
         description: document.description.clone(),
     });
-    let member =
-        NamespaceMember { namespace: name.clone(), path: path.to_string(), location: location.to_path_buf(), at, extend: false, members };
     Ok((member, GlobalDeclaration::new(name, definition, resolved.definitions)))
 }
 
-/// The member and declaration of an extension (`extend: true`): only of
-/// `current`, written as named members, none of them built in.
-#[allow(clippy::too_many_arguments)]
+/// The declaration of `member`, an extension (`extend: true`): only of
+/// `current`, written as named members, none of them built in. A refusal
+/// keeps `member`.
 fn prepare_extension(
     prepared: simplified_schema::resolve::PreparedNamespaceDocument,
     text: &str,
-    path: &str,
-    location: &std::path::Path,
-    at: Option<SourcePosition>,
-    members: Vec<(String, Option<SourcePosition>)>,
+    member: NamespaceMember,
     here: &dyn Fn(Option<SourcePosition>) -> super::locate::Site,
     position: &dyn Fn(&str) -> Option<SourcePosition>,
     member_position: &dyn Fn(&str) -> Option<SourcePosition>,
-) -> Result<(NamespaceMember, GlobalDeclaration), Refused> {
+) -> Result<(NamespaceMember, GlobalDeclaration), Failed> {
     let name = prepared.document.namespace.clone();
     if name != CURRENT_ROOT {
         return Err((
-            here(position("extend")),
-            format!("`extend: true` is accepted only for `{CURRENT_ROOT}`; `{name}` cannot be extended"),
+            Some(member),
+            vec![(
+                here(position("extend")),
+                format!("`extend: true` is accepted only for `{CURRENT_ROOT}`; `{name}` cannot be extended"),
+            )],
         ));
     }
     let authored = &prepared.document.schema;
@@ -377,25 +422,37 @@ fn prepare_extension(
     if authored.composition.is_some() {
         let at = member_position("$extends").or_else(|| position("$schema"));
         return Err((
-            here(at),
-            format!("the extension of `{CURRENT_ROOT}` must list its members by name; a root spread or `$extends` is not allowed"),
+            Some(member),
+            vec![(
+                here(at),
+                format!("the extension of `{CURRENT_ROOT}` must list its members by name; a root spread or `$extends` is not allowed"),
+            )],
         ));
     }
     if !authored.pattern_keys.is_empty() {
         let key = authored_keys(text).into_iter().find(|key| key.starts_with('<')).unwrap_or_default();
         return Err((
-            here(member_position(&key).or_else(|| position("$schema"))),
-            format!("the extension of `{CURRENT_ROOT}` declares the pattern key `{key}`; every member must be named"),
+            Some(member),
+            vec![(
+                here(member_position(&key).or_else(|| position("$schema"))),
+                format!("the extension of `{CURRENT_ROOT}` declares the pattern key `{key}`; every member must be named"),
+            )],
         ));
     }
     let base = GlobalCatalog::darkmatter().global(CURRENT_ROOT).and_then(GlobalDeclaration::shape);
-    if let Some((key, key_at)) =
-        members.iter().find(|(key, _)| base.is_some_and(|base| base.properties.contains_key(key.as_str())))
-    {
-        return Err((
-            here(key_at.clone()),
-            format!("`{CURRENT_ROOT}.{key}` is a built-in member; an extension adds members and never redeclares one"),
-        ));
+    let redeclared: Vec<Refused> = member
+        .members
+        .iter()
+        .filter(|(key, _)| base.is_some_and(|base| base.properties.contains_key(key.as_str())))
+        .map(|(key, key_at)| {
+            (
+                here(key_at.clone()),
+                format!("`{CURRENT_ROOT}.{key}` is a built-in member; an extension adds members and never redeclares one"),
+            )
+        })
+        .collect();
+    if !redeclared.is_empty() {
+        return Err((Some(member), redeclared));
     }
     let definition = PropertyDef::Single(PropertyAtom {
         ty: TypeExpr::InlineObject(prepared.shape),
@@ -405,8 +462,9 @@ fn prepare_extension(
         description: prepared.document.description.clone(),
     });
     let declaration = GlobalDeclaration::new(name.clone(), definition, prepared.resolved.definitions);
-    check_current_extension(&declaration).map_err(|message| (here(position("$schema")), message))?;
-    let member = NamespaceMember { namespace: name, path: path.to_string(), location: location.to_path_buf(), at, extend: true, members };
+    if let Err(message) = check_current_extension(&declaration) {
+        return Err((Some(member), vec![(here(position("$schema")), message)]));
+    }
     Ok((member, declaration))
 }
 
@@ -418,21 +476,6 @@ fn authored_keys(text: &str) -> Vec<String> {
         .and_then(|root| root.get("$schema").and_then(serde_yaml_ng::Value::as_mapping).cloned())
         .map(|schema| schema.keys().filter_map(|key| key.as_str().map(str::to_string)).collect())
         .unwrap_or_default()
-}
-
-/// The start of key `key` written at or after `start`, the located span's
-/// start: a locator may point at the member's value, but a declaration is
-/// navigated to at its key.
-fn key_start(text: &str, start: usize, key: &str) -> usize {
-    let line_start = text[..start].rfind('\n').map_or(0, |newline| newline + 1);
-    let line = &text[line_start..];
-    let bare = line.trim_start();
-    let indent = line.len() - bare.len();
-    let quoted = [format!("\"{key}\""), format!("'{key}'"), key.to_string()];
-    if quoted.iter().any(|spelling| bare.starts_with(spelling.as_str())) && line_start + indent <= start {
-        return line_start + indent;
-    }
-    start
 }
 
 fn is_reference_failure(error: &simplified_schema::SchemaError) -> bool {

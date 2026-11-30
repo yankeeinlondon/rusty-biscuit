@@ -1625,7 +1625,9 @@ shape: `kind: schema`, `description`, and a `$schema` mapping of `fm`, `ctx`,
 `current`, `env`, `err`, `timing`, mostly named imports from the types-only
 `partials/`. `schemas/catalog.rs` loads it strictly (`GlobalCatalog`,
 `CatalogError { field, reason }`; `DARKMATTER_GLOBALS`): every global
-required, null/empty/wrong kinds rejected, `current` must equal `ctx`,
+required, null/empty/wrong kinds rejected, the base `current` must equal
+`ctx` (a host's additions live only in its extension, below, so `current`
+is `ctx` plus those members and `ctx` is never extended),
 duplicate keys and trailing YAML are errors. The `ctx.*` descriptors project
 its `ctx`; `err` and `timing` members equal the runtime
 `LifecycleErrorInfo`/`LifecycleTiming` values. Only explicit registration
@@ -1635,7 +1637,18 @@ become optional document properties (no catalog-specific refusal).
 Hosts declare their own globals in a catalog of the same format
 (Claudine: one `kind: namespace-schema` file per global in
 `claudine/registration/`, prepared with `namespaces::prepare_catalog` over the
-embedded inventory and checked against the host's requirements). DMLS hovers and completes host globals from the
+embedded inventory and checked against the host's requirements). A namespace
+file with `extend: true` is not a global: `prepare_catalog` routes it to
+`prepare_extension` (exact `current` only; plain `current` refused with an
+`extend: true` hint; root composition, pattern keys, built-in collisions, and
+a second extension refused as `NamespaceRefusal`s by `duplicate_extensions`)
+and stores it as `GlobalCatalog::current_extension()`, never in `globals`, so
+the `catalog_hash` digest map is unchanged in form. `current_members()`/
+`current_member()` iterate built-in then extension (`CurrentMemberOrigin`);
+`check_current_extension` is the shared invariant. The shipped record's
+`current_extension` field is always written (`null` without one):
+`GlobalCatalog::from_record` (built-in catalogs) refuses a non-null one,
+`from_host_record` (Claudine's `shipped.rs::accept_globals`) accepts it. DMLS hovers and completes host globals from the
 selected registered host's namespace catalog (`RegisteredHostProfile::globals`),
 treating each as `ExecutionDependent` (DMLS cannot know loop/group
 membership); schema roots are never searched for a host catalog. Inside an

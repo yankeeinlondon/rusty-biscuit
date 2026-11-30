@@ -48,6 +48,13 @@ pub const UNCERTAIN_CALL_CODE: &str = "dm.expression.uncertain_call";
 /// read does not handle its absence. Always a warning.
 pub const UNDECLARED_MEMBER_CODE: &str = "dm.expression.undeclared_member";
 
+/// A dotted `current` read whose first member the selected catalog does not
+/// have (`current.claudine_pidd`, or a read through the removed `ctx`
+/// nesting), so
+/// evaluating it fails. Always an error; the editor's static twin of the
+/// lazy root's `ReservedRootPathUnknown`.
+pub const UNKNOWN_CURRENT_MEMBER_CODE: &str = "dm.expression.unknown_current_member";
+
 /// How serious a diagnostic is, independent of any blocking policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]

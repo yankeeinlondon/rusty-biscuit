@@ -143,7 +143,10 @@ fn diagnostics_under(ctx: &DocumentContext, host: Option<&LifecycleHost>) -> Vec
                 };
                 let guarded = GuardedStackCalls::for_document(ctx, lifecycle);
                 expression_diagnostics(ctx, ast, &report, &expression_values, lifecycle, &guarded, &mut out);
-                stack_expression_diagnostics(ctx, ast, &expression_values, lifecycle, &guarded, &mut out);
+                // One walk of the stacks, made only if a pass reads it.
+                let stacks = std::cell::OnceCell::new();
+                stack_expression_diagnostics(ctx, ast, &expression_values, (lifecycle, &stacks), &guarded, &mut out);
+                error_code_diagnostics(ctx, ast, (lifecycle, &stacks), &mut out);
                 interpolation_call_diagnostics(ctx, ast, lifecycle, &mut out);
             }
         }
@@ -996,8 +999,8 @@ fn problem_range(
 /// `dm.expression.unknown_function` (`ERROR`) for each call to a function
 /// outside Darkmatter's catalog, the design-time call check's
 /// `dm.expression.incompatible_call` / `dm.expression.uncertain_call` and,
-/// outside a lifecycle stack, `dm.expression.undeclared_member`
-/// ([`FrontmatterCalls`]),
+/// outside a lifecycle stack, `dm.expression.undeclared_member`, and
+/// everywhere `dm.expression.unknown_current_member` ([`FrontmatterCalls`]),
 /// and `dm.expression.nested_span_in_literal` for a lifecycle predicate. All
 /// carry source `darkmatter.frontmatter`; ranges go through the scalar
 /// projection, exact (YAML quotes excluded) for untagged single-line plain or
@@ -1101,11 +1104,15 @@ fn expression_diagnostics(
                             let doc_span = value.project(found.span.clone()).unwrap_or_else(|| value.expression_span());
                             calls.push(ctx, doc_span, found, out);
                         }
+                        for found in calls.check_current(&parsed, expression) {
+                            let doc_span = value.project(found.span.clone()).unwrap_or_else(|| value.expression_span());
+                            calls.push(ctx, doc_span, found, out);
+                        }
                     }
                     // A lifecycle stack's value gets call findings only.
                     None => {
                         let found = if lifecycle.stack_event(&path).is_some() {
-                            calls.check_stack(&parsed)
+                            calls.check_stack(&parsed, expression)
                         } else {
                             calls.check(&parsed, expression)
                         };
@@ -1194,13 +1201,14 @@ fn expression_diagnostics(
 /// ([`KnownRoots::view`](crate::providers::dsl::KnownRoots::view)): an unknown
 /// function and a read of a global the event makes unavailable are errors, an
 /// undeclared document property a warning, and each call gets the call check
+/// and each dotted `current` read the unknown-member check
 /// ([`FrontmatterCalls`]). A span or guard that does not parse is left to the
 /// runtime; a stale tree reports nothing.
-fn stack_expression_diagnostics(
+fn stack_expression_diagnostics<'a>(
     ctx: &DocumentContext,
-    ast: &FrontmatterAst,
+    ast: &'a FrontmatterAst,
     expression_values: &[ExpressionValue<'_>],
-    lifecycle: &crate::overlay::event_views::LifecycleHost,
+    (lifecycle, stacks): (&crate::overlay::event_views::LifecycleHost, &StackWalk<'a>),
     guarded: &GuardedStackCalls,
     out: &mut Vec<Diagnostic>,
 ) {
@@ -1211,8 +1219,10 @@ fn stack_expression_diagnostics(
         return;
     };
     let typed: std::collections::HashSet<usize> = expression_values.iter().map(|value| value.index).collect();
-    let stacks =
-        crate::overlay::event_views::stack_expressions(lifecycle, ctx.text, ast, |index| typed.contains(&index));
+    let stacks = stacks
+        .get_or_init(|| crate::overlay::event_views::stack_expressions(lifecycle, ctx.text, ast, |_| false))
+        .iter()
+        .filter(|expression| !typed.contains(&expression.index));
     let declared = crate::diagnostics::call_check::declared_types(ctx);
     let calls = FrontmatterCalls::new(ctx, &declared);
     let mut checked_entries = std::collections::HashSet::new();
@@ -1236,9 +1246,13 @@ fn stack_expression_diagnostics(
                     let doc_span = expression.range(found.span.clone());
                     calls.push(ctx, doc_span, found, out);
                 }
+                for found in calls.check_current(&parsed, &expression.text) {
+                    let doc_span = expression.range(found.span.clone());
+                    calls.push(ctx, doc_span, found, out);
+                }
             }
             None => {
-                for found in calls.check_stack(&parsed) {
+                for found in calls.check_stack(&parsed, &expression.text) {
                     let doc_span = expression.range(found.span.clone());
                     calls.push(ctx, doc_span, found, out);
                 }
@@ -1280,6 +1294,75 @@ fn stack_expression_diagnostics(
             if let Some(range) = ctx.source_map.byte_range_to_lsp(doc_span) {
                 out.push(crate::providers::dsl::undeclared_property_diagnostic(range, source::FRONTMATTER, &finding));
             }
+        }
+    }
+}
+
+/// The document's stack expressions, every one ([`stack_expressions`] with
+/// nothing skipped), walked at most once per publication by whichever pass
+/// first needs them.
+///
+/// [`stack_expressions`]: crate::overlay::event_views::stack_expressions
+type StackWalk<'a> = std::cell::OnceCell<Vec<crate::overlay::event_views::StackExpression<'a>>>;
+
+/// Checks of a handler's error matching, in the stacks of a host whose
+/// lifecycle artifact publishes its error codes
+/// ([`crate::overlay::error_codes`]): a string compared with `err.code` (or
+/// `err.cause.code`) that is no registered code is
+/// `dm.expression.unknown_error_code`, and an `err.detail.<field>` (or
+/// `err.cause.detail.<field>`) read where a guard proves that subject's code,
+/// of a field no proven code declares, is `dm.expression.undeclared_member`.
+/// Both are warnings ranged on the string's text or the field (a bracket key
+/// with its quotes). Every stack
+/// expression is read, schema-typed or not; one that does not parse, a `md`
+/// host, and a stale tree report nothing.
+fn error_code_diagnostics<'a>(
+    ctx: &DocumentContext,
+    ast: &'a FrontmatterAst,
+    (lifecycle, stacks): (&crate::overlay::event_views::LifecycleHost, &StackWalk<'a>),
+    out: &mut Vec<Diagnostic>,
+) {
+    use crate::overlay::error_codes;
+    if ctx.overlay.is_some_and(|overlay| overlay.stale) || !lifecycle.publishes_error_codes() {
+        return;
+    }
+    let stacks = stacks.get_or_init(|| crate::overlay::event_views::stack_expressions(lifecycle, ctx.text, ast, |_| false));
+    for expression in stacks {
+        let Some(codes) = expression.event.error_codes() else { continue };
+        let Ok(parsed) = expression.parse() else { continue };
+        let mut push = |span: std::ops::Range<usize>, code_value: &str, message: String| {
+            if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(span)) {
+                out.push(diagnostic(range, DiagnosticSeverity::WARNING, source::FRONTMATTER, code_value, message));
+            }
+        };
+        for (code, span) in error_codes::compared_codes(&parsed) {
+            if codes.contains_key(&code) {
+                continue;
+            }
+            let known: Vec<String> = codes.keys().cloned().collect();
+            let message = match darkmatter::catalog::suggest_strings(&known, &code, 1).first() {
+                Some(near) => format!("`{code}` is not an error code this host registers; did you mean `{near}`?"),
+                None => format!("`{code}` is not an error code this host registers, so the comparison never holds"),
+            };
+            push(span, code::EXPRESSION_UNKNOWN_ERROR_CODE, message);
+        }
+        let outer = error_codes::guard_codes(ast, expression.index);
+        for read in error_codes::detail_reads(&parsed, &outer) {
+            let declared: Vec<&Vec<String>> = read.codes.iter().filter_map(|code| codes.get(code)).collect();
+            if declared.is_empty() || declared.iter().any(|detail| detail.contains(&read.field)) {
+                continue;
+            }
+            let proven = read.codes.iter().map(|code| format!("`{code}`")).collect::<Vec<_>>().join(", ");
+            let fields: Vec<&str> = declared.iter().flat_map(|detail| detail.iter().map(String::as_str)).collect();
+            let spelling = read.spelling();
+            let message = match fields.as_slice() {
+                [] => format!("`{spelling}` is not declared by {proven}, which carries no detail, so it reads `null`"),
+                _ => format!(
+                    "`{spelling}` is not declared by {proven}, so it reads `null`; its detail is {}",
+                    fields.iter().map(|field| format!("`{field}`")).collect::<Vec<_>>().join(", ")
+                ),
+            };
+            push(read.span.clone(), code::EXPRESSION_UNDECLARED_MEMBER, message);
         }
     }
 }
@@ -1439,7 +1522,7 @@ impl<'d> FrontmatterCalls<'d> {
         crate::diagnostics::call_check::call_diagnostics(expr, text, &self.site, self.strict)
     }
 
-    /// Member findings alone, for a shell ternary piece.
+    /// Member findings, for a shell ternary piece.
     fn check_members(
         &self,
         expr: &darkmatter::markdown::compose::expression::SpannedExpr,
@@ -1448,12 +1531,24 @@ impl<'d> FrontmatterCalls<'d> {
         crate::diagnostics::call_check::member_diagnostics(expr, text, &self.site)
     }
 
-    /// Call findings alone, for a lifecycle stack's expression.
+    /// Call and unknown-`current`-member findings, for a lifecycle stack's
+    /// expression.
     fn check_stack(
         &self,
         expr: &darkmatter::markdown::compose::expression::SpannedExpr,
+        text: &str,
     ) -> Vec<crate::diagnostics::call_check::CallDiagnostic> {
-        crate::diagnostics::call_check::stack_call_diagnostics(expr, &self.site, self.strict)
+        crate::diagnostics::call_check::stack_call_diagnostics(expr, text, &self.site, self.strict)
+    }
+
+    /// Unknown-`current`-member findings alone, for a stack surface whose
+    /// calls the library's guarded walk already checked.
+    fn check_current(
+        &self,
+        expr: &darkmatter::markdown::compose::expression::SpannedExpr,
+        text: &str,
+    ) -> Vec<crate::diagnostics::call_check::CallDiagnostic> {
+        crate::diagnostics::call_check::current_member_diagnostics(expr, text, &self.site)
     }
 
     fn push(

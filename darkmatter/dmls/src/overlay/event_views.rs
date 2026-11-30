@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use darkmatter::lifecycle::host_profile::HostLifecycleProfile;
 use darkmatter::lifecycle::md_host;
-use darkmatter::lifecycle::registry::{EventId, EventRegistry, KeyResolution};
+use darkmatter::lifecycle::registry::{EventId, EventRegistry, KeyResolution, Role};
 use darkmatter::lifecycle::LifecycleConfig;
 use darkmatter::lifecycle::error::LifecycleError;
 use darkmatter::markdown::compose::expression::{
@@ -64,6 +64,12 @@ impl LifecycleHost {
         &self.registry
     }
 
+    /// Whether the host's lifecycle artifact publishes error codes
+    /// ([`StackEvent::error_codes`]).
+    pub fn publishes_error_codes(&self) -> bool {
+        self.profile.as_ref().is_some_and(|profile| !profile.error_codes().is_empty())
+    }
+
     /// Parses and statically validates the document's lifecycle under this
     /// host's parse options, as the host does before anything runs.
     ///
@@ -94,7 +100,7 @@ impl LifecycleHost {
     /// The event a root frontmatter key holds the stack of.
     pub fn event_of_key(&self, key: &str) -> Option<StackEvent> {
         match self.registry.resolve_key(key) {
-            KeyResolution::Event(id) => Some(StackEvent { registry: self.registry.clone(), id }),
+            KeyResolution::Event(id) => Some(StackEvent { registry: self.registry.clone(), id, profile: self.profile.clone() }),
             KeyResolution::Renamed { .. } | KeyResolution::Data => None,
         }
     }
@@ -105,6 +111,7 @@ impl LifecycleHost {
 pub struct StackEvent {
     registry: Arc<EventRegistry>,
     id: EventId,
+    profile: Option<Arc<HostLifecycleProfile>>,
 }
 
 impl StackEvent {
@@ -121,6 +128,20 @@ impl StackEvent {
     /// The registry's own view of the event, without host-catalog globals.
     pub fn globals(&self) -> &BindingView {
         self.registry.globals(self.id)
+    }
+
+    /// The error codes the host's lifecycle artifact publishes, each with its
+    /// declared `err.detail` field names; `None` for the `md` host and for a
+    /// host that publishes none, whose `err.code` is open text.
+    pub fn error_codes(&self) -> Option<&std::collections::BTreeMap<String, Vec<String>>> {
+        self.profile.as_deref().map(HostLifecycleProfile::error_codes).filter(|codes| !codes.is_empty())
+    }
+
+    /// Whether this is the host's iteration gate, whose root key holds the
+    /// loop block (`while`/`until`, a `gate` stack, loose verbs) rather than
+    /// a stack.
+    pub fn is_iteration_gate(&self) -> bool {
+        self.registry.role(self.id) == Some(Role::IterationGate)
     }
 }
 
@@ -215,17 +236,30 @@ impl StackExpression<'_> {
         self.projection.is_exact()
     }
 
-    /// The authored range a hover or completion cursor must fall in.
+    /// The authored range a hover or completion cursor must fall in: the
+    /// located `{{ … }}` span, else the whole scalar.
     pub fn reach(&self) -> &SourceSpan {
         &self.reach
     }
 
-    /// The offset into [`text`](Self::text) of a document cursor, when the
-    /// projection is exact and the cursor is inside the text.
-    pub fn text_offset(&self, document_offset: usize) -> Option<usize> {
-        let analyzed = self.projection.analyzed_offset(document_offset)?;
+    /// The offset into [`text`](Self::text) of a document cursor inside
+    /// [`reach`](Self::reach), through the scalar's exact map or its cursor
+    /// map ([`ScalarProjection::cursor_offset`]); `None` when the cursor is
+    /// elsewhere or neither map describes it.
+    pub fn cursor_offset(&self, document_offset: usize) -> Option<usize> {
+        if !self.reach.contains(&document_offset) {
+            return None;
+        }
+        let analyzed = self.projection.cursor_offset(document_offset)?;
         let offset = analyzed.checked_sub(self.start)?;
         (offset <= self.text.len()).then_some(offset)
+    }
+
+    /// The authored range of a range of [`text`](Self::text), through
+    /// [`ScalarProjection::locate`]: for a hover's range or a cursor match,
+    /// never an edit.
+    pub fn locate(&self, range: std::ops::Range<usize>) -> Option<SourceSpan> {
+        self.projection.locate(self.start + range.start..self.start + range.end)
     }
 
     pub fn parse(&self) -> Result<SpannedExpr, ParseError> {
@@ -281,12 +315,19 @@ pub fn scalar_stack_expressions<'a>(
             entry,
             index,
             start: interpolation.analyzed_start(),
-            reach: interpolation.outer_span(),
+            reach: interpolation.located_outer().unwrap_or_else(|| interpolation.outer_span()),
             projection: interpolation.projection().clone(),
             text: interpolation.text,
         })
         .collect();
-    if !spans.is_empty() || !crate::diagnostics::nested_span::lifecycle::is_stack_predicate(&path[1..]) {
+    // The iteration gate's root key holds the loop block, whose `while`,
+    // `until`, and `gate` item guards are its predicates.
+    let predicate = if event.is_iteration_gate() {
+        crate::diagnostics::nested_span::lifecycle::is_loop_predicate(&path[1..])
+    } else {
+        crate::diagnostics::nested_span::lifecycle::is_stack_predicate(&path[1..])
+    };
+    if !spans.is_empty() || !predicate {
         return spans;
     }
     let Some((projection, analyzed)) = ScalarProjection::for_value(entry, document) else {

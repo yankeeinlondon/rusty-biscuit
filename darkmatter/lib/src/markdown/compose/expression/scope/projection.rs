@@ -89,6 +89,13 @@ pub enum BindingId {
     /// A lexical local, by frame and slot rather than spelling, so `x` and
     /// `local.x` are one binding and equal spellings in two frames are not.
     Local(LocalId),
+    /// The key listing bare `current` evaluates to, selected by a postfix
+    /// member or bracket step (`current['claudine_pid']`,
+    /// `(current).claudine_pid`). The evaluator reads such a step from the
+    /// listing's `null` placeholders, never from the live member that the
+    /// dotted path `current.claudine_pid` reads, so every path below it is
+    /// `null`.
+    CurrentListing,
 }
 
 /// One constant step below a [`BindingId`].
@@ -373,7 +380,7 @@ impl<'s> DeclaredTypes<'s> {
             Expr::Paren(inner) => self.subject_in(inner, lexical),
             Expr::Variable(path) => self.variable_subject_in(path, lexical),
             Expr::MemberAccess { base, name } => {
-                let mut subject = self.subject_in(base, lexical)?;
+                let mut subject = listing_step(self.subject_in(base, lexical)?);
                 subject.path.extend(name.split('.').map(|segment| Member::Field(segment.to_string())));
                 Some(subject)
             }
@@ -384,7 +391,7 @@ impl<'s> DeclaredTypes<'s> {
                         path: Vec::new(),
                     });
                 }
-                let mut subject = self.subject_in(base, lexical)?;
+                let mut subject = listing_step(self.subject_in(base, lexical)?);
                 subject.path.push(constant_member(index)?);
                 Some(subject)
             }
@@ -624,6 +631,7 @@ impl<'s> DeclaredTypes<'s> {
                 }
             }
             BindingId::Namespace(root) if root == CURRENT_ROOT => (DeclaredType::Namespace, self.current_shape(&subject.path)),
+            BindingId::CurrentListing => (DeclaredType::Namespace, Shape::of_literal(&Value::Null)),
             BindingId::Namespace(root) => {
                 let catalog = GlobalCatalog::darkmatter().global(root);
                 let typed = |path: &[Member]| match catalog {
@@ -961,6 +969,21 @@ const CURRENT_ROOT: &str = "current";
 /// guard refines.
 pub(super) fn is_current(subject: &Subject) -> bool {
     matches!(&subject.binding, BindingId::Namespace(root) if root == CURRENT_ROOT)
+        || matches!(subject.binding, BindingId::CurrentListing)
+}
+
+/// `subject` as the base of one more member or index step: a step on bare
+/// `current` selects from its key listing ([`BindingId::CurrentListing`]),
+/// as the evaluator does; only the dotted variable path reads a live member.
+fn listing_step(subject: Subject) -> Subject {
+    if subject.path.is_empty() && matches!(&subject.binding, BindingId::Namespace(root) if root == CURRENT_ROOT) {
+        Subject {
+            binding: BindingId::CurrentListing,
+            path: Vec::new(),
+        }
+    } else {
+        subject
+    }
 }
 
 fn split_root(path: &str) -> (&str, &str) {

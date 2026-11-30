@@ -2374,6 +2374,78 @@ mod current_extension_tests {
         }
     }
 
+    /// A test-only host function with a text-only parameter. A function
+    /// signature refuses `string(no-coerce)` (a parameter's type is judged
+    /// by the binder, not the schema validator), so the strict boundary is
+    /// the registration fact `reject_sources`: a number is a type error
+    /// before any conversion, where `upper`'s plain `string` converts it.
+    /// The handler counts its entries, so a test can prove the check ran
+    /// none.
+    fn text_only_host(entries: &'static std::sync::atomic::AtomicUsize) -> super::super::HostFunctions {
+        const CATALOG: &str = "kind: expression-schema\n\
+            categories:\n    - Fixture -> Test-only functions.\n\
+            types:\n    text_only: |-\n        function(\n            parameters(value: string);\n            returns(string);\n            category(Fixture);\n        ) -> Returns its text argument unchanged.\n";
+        let catalog = super::super::HostFunctionCatalog::load(CATALOG, "text-only.yaml").expect("the fixture catalog loads");
+        super::super::HostFunctions::builder(catalog)
+            .function(
+                "text_only",
+                &[],
+                |registration| registration.reject_sources("value", &[simplified_schema::coercion::ValueKind::Number]),
+                std::sync::Arc::new(move |call| {
+                    entries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(serde_json::json!(call.args().text(0).unwrap_or_default()))
+                }),
+            )
+            .build()
+            .expect("the fixture host registers")
+    }
+
+    /// The same text-only function written with `string(no-coerce)` is not
+    /// a valid signature, so the fixture above spells the boundary through
+    /// the registration instead.
+    #[test]
+    fn a_function_signature_refuses_no_coerce() {
+        let catalog = "kind: expression-schema\ncategories:\n    - Fixture -> Test-only functions.\n\
+            types:\n    text_only: |-\n        function(\n            parameters(value: string(no-coerce));\n            returns(string);\n            category(Fixture);\n        ) -> Text.\n";
+        let error = super::super::HostFunctionCatalog::load(catalog, "text-only.yaml").expect_err("no-coerce is refused");
+        assert!(error.to_string().contains("constraint `no-coerce` is not valid on `string`"), "{error}");
+    }
+
+    /// A text-only parameter takes a text literal and refuses either PID
+    /// before evaluation, while the numeric and fallback calls stay valid.
+    /// Without the extension the PID is an unknown member, never a type
+    /// mismatch.
+    #[test]
+    fn a_text_only_parameter_refuses_either_pid() {
+        static ENTRIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let host = text_only_host(&ENTRIES);
+        let _scope = host.enter();
+        let catalog = pid_catalog();
+        let declared = super::super::DeclaredTypes::new(None).with_global_catalog(&catalog);
+        let scope = TypeScope::unguarded(&declared);
+        for accepted in ["text_only('1234')", "min(current.claudine_pid, 5)", "min(current.agent_pid || 0, 5)", "upper(current.claudine_pid)"] {
+            assert!(!rejected(accepted, &scope), "{accepted}");
+        }
+        for refused in ["text_only(current.claudine_pid)", "text_only(current.agent_pid || 0)", "text_only(1234)"] {
+            assert!(rejected(refused, &scope), "{refused} passes a number to a text-only parameter");
+        }
+        assert_eq!(ENTRIES.load(std::sync::atomic::Ordering::SeqCst), 0, "the check evaluates nothing");
+        // The fallback is what makes the agent PID a plain number: bare, it
+        // may be `null`, which the number parameter does not take.
+        let category = |source: &str| check_expression_calls(&parse_spanned(source).unwrap(), &scope)[0].category();
+        assert_eq!(category("min(current.agent_pid, 5)"), ArgumentCategory::NullableMatch);
+        assert_eq!(category("min(current.agent_pid || 0, 5)"), ArgumentCategory::Compatible);
+
+        let other = crate::markdown::compose::context::current::test_support::extended_catalog(&[("acme_pid", "number")]);
+        let none = super::super::DeclaredTypes::new(None);
+        let other = super::super::DeclaredTypes::new(None).with_global_catalog(&other);
+        for (label, declared) in [("default", none), ("other host", other)] {
+            let scope = TypeScope::unguarded(&declared);
+            assert!(!rejected("text_only(current.claudine_pid)", &scope), "{label}: an undeclared member is unknown");
+            assert!(rejected("text_only(1234)", &scope), "{label}: the fixture still refuses a literal number");
+        }
+    }
+
     #[test]
     fn default_and_other_catalogs_gain_neither_member() {
         let other = crate::markdown::compose::context::current::test_support::extended_catalog(&[("acme_pid", "number")]);
@@ -2385,6 +2457,43 @@ mod current_extension_tests {
             let ty = scope.type_of_expr(&parse("current.claudine_pid").unwrap()).unwrap();
             assert!(matches!(ty.shape(), ScopeShape::Unknown { .. }), "{label}");
         }
+    }
+
+    /// Only the dotted path reads a live member. A member or bracket step on
+    /// bare `current` selects from its key listing, whose every value is a
+    /// `null` placeholder, so the checker types it `null` as the evaluator
+    /// reads it, for a built-in member as for an extension member.
+    #[test]
+    fn a_step_on_bare_current_is_typed_as_its_null_placeholder() {
+        let catalog = pid_catalog();
+        let declared = super::super::DeclaredTypes::new(None).with_global_catalog(&catalog);
+        let scope = TypeScope::unguarded(&declared);
+        for live in ["current.claudine_pid", "(current.claudine_pid)"] {
+            let ty = scope.type_of_expr(&parse(live).unwrap()).unwrap();
+            assert!(!ty.shape().admits_null(), "{live}: {:?}", ty.shape());
+        }
+        for placeholder in [
+            "current['claudine_pid']",
+            "(current).claudine_pid",
+            "(current)['claudine_pid']",
+            "current['agent_pid']",
+            "current['branch']",
+            "(current).branch",
+            "current['nope']",
+            "(current).claudine_pid.deeper",
+        ] {
+            let ty = scope.type_of_expr(&parse(placeholder).unwrap()).expect("a placeholder read");
+            assert_eq!(ty.shape(), &ScopeShape::of_literal(&serde_json::Value::Null), "{placeholder}");
+        }
+        for refused in ["min(current['claudine_pid'], 5)", "min((current).claudine_pid, 5)"] {
+            assert!(rejected(refused, &scope), "{refused} passes the placeholder null to a number parameter");
+        }
+        for accepted in ["min(current.claudine_pid, 5)", "min((current.claudine_pid), 5)", "keys(current['claudine_pid'])"] {
+            assert!(!rejected(accepted, &scope), "{accepted}");
+        }
+        assert!(rejected("keys(current.claudine_pid)", &scope), "the live member stays a number");
+        let bare = scope.type_of_expr(&parse("current").unwrap()).unwrap();
+        assert!(matches!(bare.shape(), ScopeShape::Unknown { non_null: true }), "{:?}", bare.shape());
     }
 
     #[test]

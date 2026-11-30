@@ -81,7 +81,12 @@ pub fn completion(ctx: &DocumentContext, offset: usize) -> Vec<CompletionItem> {
     if let Some(items) = collections_provider::completion(ctx, offset, prefix) {
         return items;
     }
+    // A frontmatter expression is the frontmatter provider's to complete, so
+    // one cursor is never answered twice.
     if let Some((token_start, partial)) = expressions::completion_partial(ctx.text, offset) {
+        if offset < body_base(ctx.text) {
+            return Vec::new();
+        }
         return interpolation_completions(ctx, token_start, offset, partial);
     }
     if let Some(items) = directive_option_completions(ctx, offset, prefix) {
@@ -259,7 +264,7 @@ fn interpolation_completions(
 /// under its canonical name. A canonical name or alias matches by prefix
 /// without regard to case, as dispatch resolves a host name; an `md`
 /// document, or one whose host is refused or unselected, has none.
-fn host_function_candidates(partial: &str, view: &crate::overlay::hosts::HostView) -> Vec<expressions::ExprCompletion> {
+pub(crate) fn host_function_candidates(partial: &str, view: &crate::overlay::hosts::HostView) -> Vec<expressions::ExprCompletion> {
     let partial = partial.to_ascii_lowercase();
     let mut items = Vec::new();
     for set in view.functions() {
@@ -673,17 +678,22 @@ pub fn definition(ctx: &DocumentContext, offset: usize) -> Vec<Location> {
 }
 
 /// A bare interpolation variable's frontmatter-key declaration location, or
-/// where the `current` member under the cursor is declared.
+/// where the `current` or host-global member under the cursor is declared.
 fn interpolation_definition(ctx: &DocumentContext, offset: usize) -> Option<Location> {
     let body_base = body_base(ctx.text);
     let interpolation = expressions::interpolation_at(ctx.text, body_base, offset)?;
     let expr = expressions::parse(&interpolation.text).ok()?;
-    // The reserved path wins over a same-named document property.
-    if let Some(name) = expressions::expression_at(&expr, offset.saturating_sub(interpolation.inner.start))
-        .and_then(expressions::root_identifier)
-        .filter(|name| expressions::current_member_path(name).is_some())
+    // The reserved path, and a global the selected host declares, win over a
+    // same-named document property.
+    if let Some(name) =
+        expressions::expression_at(&expr, offset.saturating_sub(interpolation.inner.start)).and_then(expressions::root_identifier)
     {
-        return current_member_definition(ctx, &name);
+        if expressions::current_member_path(&name).is_some() {
+            return current_member_definition(ctx, &name);
+        }
+        if let Some(location) = host_global_definition(ctx, &name) {
+            return Some(location);
+        }
     }
     let name = expressions::root_identifier(&expr)?;
     let ast = ctx.overlay.and_then(|overlay| overlay.ast.as_ref())?;
@@ -723,9 +733,45 @@ pub(crate) fn current_member_definition(ctx: &DocumentContext, name: &str) -> Op
             (path, line, column)
         }
     };
+    declaration_location(&path, line, column, member)
+}
+
+/// Where the host global or member `name` reads (`seq`, `seq.index`) is
+/// declared under the document's selected registered host: a member at its
+/// key in the global's namespace file, the bare global at that file's
+/// `namespace` value. `None` when the selected host declares no such global
+/// or member. Reads no file: the positions are the registration's.
+pub(crate) fn host_global_definition(ctx: &DocumentContext, name: &str) -> Option<Location> {
+    let mut segments = name.split('.');
+    let root = segments.next()?;
+    let view = ctx.host_view();
+    let darkmatter::config::registration::HostSelection::Registered(profile) = view.selection() else {
+        return None;
+    };
+    let namespace = profile.namespace(root).filter(|namespace| !namespace.extend)?;
+    let (label, at) = match segments.next() {
+        Some(member) => (member, namespace.members.iter().find(|(key, _)| key == member)?.1.clone()?),
+        None => (root, namespace.at.clone()?),
+    };
+    declaration_location(&namespace.location, at.line, at.column, label)
+}
+
+/// The range of `label` at the 1-based `line` and `column` of `path`.
+fn declaration_location(path: &Path, line: usize, column: usize, label: &str) -> Option<Location> {
     let start = lsp_types::Position::new(u32::try_from(line.checked_sub(1)?).ok()?, u32::try_from(column.checked_sub(1)?).ok()?);
-    let end = lsp_types::Position::new(start.line, start.character + u32::try_from(member.len()).ok()?);
-    Some(Location::new(file_path_to_uri(&path)?, lsp_types::Range::new(start, end)))
+    let end = lsp_types::Position::new(start.line, start.character + u32::try_from(label.len()).ok()?);
+    Some(Location::new(file_path_to_uri(path)?, lsp_types::Range::new(start, end)))
+}
+
+/// Where the member the dotted read `name` selects is declared: a `current`
+/// member ([`current_member_definition`]) or a host global
+/// ([`host_global_definition`]). The one lookup body and frontmatter
+/// expressions share.
+pub(crate) fn expression_member_definition(ctx: &DocumentContext, name: &str) -> Option<Location> {
+    if expressions::current_member_path(name).is_some() {
+        return current_member_definition(ctx, name);
+    }
+    host_global_definition(ctx, name)
 }
 
 /// Document links for `::file`/`::code`/`::toc-linking` targets and

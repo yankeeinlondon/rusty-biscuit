@@ -18,8 +18,10 @@
 //! | `dm.expression.malformed`, document-body span | `WARNING` | A body `{{ … }}` is only inferred to be an expression. |
 //! | `dm.expression.undeclared_property` | `WARNING` | Advisory: the property is valid and `null` unless supplied at runtime. |
 //! | `dm.expression.unknown_function` | `ERROR` | The function catalog is closed, so compose fails on the call. |
+//! | `dm.expression.unknown_current_member` | `ERROR` | A dotted `current` read names a member the selected host's catalog does not have, so the lazy root fails the read. |
 //! | `dm.expression.undeclared_member` | `WARNING` | Advisory: the member's base has a known closed object type that does not declare it, so the read is `null`; composition warns only where it reaches the read. |
 //! | `dm.expression.unavailable_global` | `ERROR` | The event's view declares the global unavailable, so the read fails when the stack runs. |
+//! | `dm.expression.unknown_error_code` | `WARNING` | Inside a lifecycle stack of a host that publishes its error codes, a string compared with `err.code` is none of them, so the comparison never holds. |
 //! | `dm.expression.nested_span_in_literal` | `ERROR` | Its surfaces never re-interpolate the literal. |
 //! | `dm.expression.incompatible_call` | `ERROR` | Argument category 5 (or a wrong argument count or ambiguous overload): composition rejects the document. |
 //! | `dm.data.not_a_container`, `dm.data.this_import_rejected`, `dm.data.row_shape_conflict` | `ERROR` | A literal `load_data` contract (with a literal CSV/TSV path or `format`, and for row shape a literal `header: false`) the passive call check proves wrong, ranged at `as`; composition rejects the document under the same code. |
@@ -178,9 +180,17 @@ pub mod code {
     /// A constant member read whose base has a known closed object type
     /// that does not declare the member.
     pub const EXPRESSION_UNDECLARED_MEMBER: &str = darkmatter::markdown::compose::expression::UNDECLARED_MEMBER_CODE;
+    /// A dotted `current` read whose first member the selected host's
+    /// catalog does not have. The code is Darkmatter's.
+    pub const EXPRESSION_UNKNOWN_CURRENT_MEMBER: &str =
+        darkmatter::markdown::compose::expression::UNKNOWN_CURRENT_MEMBER_CODE;
     /// A read, inside a lifecycle stack, of a global the event's binding view
     /// declares unavailable (`err` outside an error event).
     pub const EXPRESSION_UNAVAILABLE_GLOBAL: &str = "dm.expression.unavailable_global";
+    /// A string compared with `err.code`, inside a lifecycle stack of a host
+    /// whose lifecycle artifact publishes its error codes, that is none of
+    /// them.
+    pub const EXPRESSION_UNKNOWN_ERROR_CODE: &str = "dm.expression.unknown_error_code";
     /// A `{{ … }}` span inside a quoted string literal on a single-pass
     /// lifecycle surface, where it is never interpolated.
     pub const EXPRESSION_NESTED_SPAN_IN_LITERAL: &str = "dm.expression.nested_span_in_literal";

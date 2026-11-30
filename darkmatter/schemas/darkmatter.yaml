@@ -7,7 +7,7 @@ description: the shapes of every Darkmatter global
 $schema:
     fm: fm@./partials/fm.yaml -> the frontmatter; its resolved definition is the built-in document baseline
     ctx: context@./partials/context-variables.yaml -> context captured once at the start of the document's lifecycle
-    current: context@./partials/context-variables.yaml -> the same context, materialized lazily when an event reads it
+    current: context@./partials/context-variables.yaml -> the same context, materialized lazily when an event reads it, plus any members the selected host adds
     env: object -> environment variables captured once at the start of the document's lifecycle
     err: err@./partials/error.yaml -> the active failure
     timing: timing@./partials/timing.yaml -> observed durations

@@ -85,6 +85,26 @@ fn a_global_is_located_at_its_namespace_and_its_members_resolve() {
     assert!(global.member("missing").is_none());
     assert_eq!(global.description(), Some("The current pass."));
     assert!(profile.namespace("loop").is_none());
+    let members: Vec<(&str, Option<(usize, usize)>)> =
+        run.members.iter().map(|(name, at)| (name.as_str(), at.as_ref().map(|at| (at.line, at.column)))).collect();
+    assert_eq!(members, [("count", Some((5, 5)))], "at the member's key");
+}
+
+/// An ordinary global's members written inline are located at their keys,
+/// quoted or not, never at their values.
+#[test]
+fn an_inline_global_member_is_located_at_its_key() {
+    for (text, total) in [
+        ("kind: namespace-schema\nnamespace: run\n$schema: { count: \"number -> The pass.\", total: number }\n", 42),
+        ("kind: namespace-schema\nnamespace: run\n$schema: { \"count\": \"number -> The pass.\", 'total': number }\n", 44),
+    ] {
+        let (_fixture, loaded) = load(&with_run(text));
+        assert!(loaded.diagnostics.is_empty(), "{text}: {:#?}", loaded.diagnostics);
+        let run = loaded.profiles[0].namespace("run").expect("`run` is declared");
+        let members: Vec<(&str, Option<(usize, usize)>)> =
+            run.members.iter().map(|(name, at)| (name.as_str(), at.as_ref().map(|at| (at.line, at.column)))).collect();
+        assert_eq!(members, [("count", Some((3, 12))), ("total", Some((3, total)))], "{text}");
+    }
 }
 
 /// A namespace importing a bundled library: the library is in the digest
@@ -397,15 +417,30 @@ fn an_empty_extension_is_valid_and_adds_nothing() {
     assert!(catalog.current_extension().unwrap().shape().is_some_and(|shape| shape.properties.is_empty()));
 }
 
-/// The one refusal of a load whose `schemas/current.yaml` (`files[5]`) holds
-/// `text`, located at the 1-based `line`.
-fn refused_extension(text: &str, line: usize, needle: &str) {
+/// Every refusal of a load whose `schemas/current.yaml` (`files[5]`) holds
+/// `text`, as `(line, column, message)`, in report order.
+fn extension_refusals(text: &str) -> Vec<(usize, usize, String)> {
     let (fixture, loaded) = load(&with_extensions(&[("schemas/current.yaml", text)]));
-    let diagnostic = refused(&loaded);
-    assert_eq!(diagnostic.file, fixture.path("host/schemas/current.yaml"), "{text}: {diagnostic:#?}");
-    assert_eq!(diagnostic.member.as_deref(), Some("files[5]"), "{diagnostic:#?}");
-    assert_eq!(diagnostic.line, Some(line), "{text}: {diagnostic:#?}");
-    assert!(diagnostic.message.contains(needle), "{text}: {}", diagnostic.message);
+    assert!(loaded.profiles.is_empty(), "nothing is published: {:?}", loaded.profiles);
+    loaded
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            assert_eq!(diagnostic.code, HOST_REGISTRATION_CODE);
+            assert_eq!(diagnostic.file, fixture.path("host/schemas/current.yaml"), "{text}: {diagnostic:#?}");
+            assert_eq!(diagnostic.member.as_deref(), Some("files[5]"), "{diagnostic:#?}");
+            (diagnostic.line.expect("a line"), diagnostic.column.expect("a column"), diagnostic.message.clone())
+        })
+        .collect()
+}
+
+/// The one refusal of a load whose `schemas/current.yaml` holds `text`,
+/// located at the 1-based `line` and `column`.
+fn refused_extension(text: &str, line: usize, column: usize, needle: &str) {
+    let refusals = extension_refusals(text);
+    let [(found_line, found_column, message)] = refusals.as_slice() else { panic!("one refusal: {refusals:#?}") };
+    assert_eq!((*found_line, *found_column), (line, column), "{text}: {message}");
+    assert!(message.contains(needle), "{text}: {message}");
 }
 
 #[test]
@@ -414,7 +449,7 @@ fn current_declared_without_the_extension_form_is_refused_at_its_name() {
         CURRENT_EXTENSION.replace("extend: true\n", ""),
         CURRENT_EXTENSION.replace("extend: true\n", "extend: false\n"),
     ] {
-        refused_extension(&text, 3, "write `extend: true`");
+        refused_extension(&text, 3, 12, "write `extend: true`");
     }
 }
 
@@ -422,46 +457,95 @@ fn current_declared_without_the_extension_form_is_refused_at_its_name() {
 fn extension_mode_on_any_other_root_is_refused_at_extend() {
     for name in ["ctx", "fm", "env", "err", "timing", "run", "acme"] {
         let text = CURRENT_EXTENSION.replace("namespace: current", &format!("namespace: {name}"));
-        refused_extension(&text, 4, "accepted only for `current`");
+        refused_extension(&text, 4, 9, "accepted only for `current`");
     }
 }
 
+/// Block, inline, and quoted inline spellings of one collision are all
+/// refused at the authored `cwd` key, never at its value.
 #[test]
 fn an_extension_member_colliding_with_a_built_in_is_refused_at_its_key() {
-    let text = CURRENT_EXTENSION.replace("    gadget: gadget@./library.yaml\n", "    gadget: gadget@./library.yaml\n    cwd: string\n");
-    refused_extension(&text, 9, "`current.cwd` is a built-in member");
+    let block = CURRENT_EXTENSION.replace("    gadget: gadget@./library.yaml\n", "    gadget: gadget@./library.yaml\n    cwd: string\n");
+    refused_extension(&block, 9, 5, "`current.cwd` is a built-in member");
+    let inline = "kind: namespace-schema\nnamespace: current\nextend: true\n$schema: { cwd: \"number(integer)\", acme_pid: number }\n";
+    refused_extension(inline, 4, 12, "`current.cwd` is a built-in member");
+    let quoted = "kind: namespace-schema\nnamespace: current\nextend: true\n$schema: { \"cwd\": \"number(integer)\", acme_pid: number }\n";
+    refused_extension(quoted, 4, 12, "`current.cwd` is a built-in member");
+}
+
+/// Every built-in member an extension redeclares is refused, each at its
+/// own key, in one load.
+#[test]
+fn every_built_in_member_an_extension_redeclares_is_refused_at_its_key() {
+    let inline = "kind: namespace-schema\nnamespace: current\nextend: true\n$schema: { time: string, cwd: string, acme_pid: number }\n";
+    let refusals = extension_refusals(inline);
+    let located: Vec<(usize, usize, bool)> =
+        refusals.iter().map(|(line, column, message)| (*line, *column, message.contains("is a built-in member"))).collect();
+    assert_eq!(located, [(4, 12, true), (4, 26, true)], "{refusals:#?}");
+    assert!(refusals[0].2.contains("`current.time`") && refusals[1].2.contains("`current.cwd`"), "{refusals:#?}");
+
+    let block = CURRENT_EXTENSION.replace("    gadget: gadget@./library.yaml\n", "    time: string\n    cwd: string\n");
+    let located: Vec<(usize, usize)> = extension_refusals(&block).into_iter().map(|(line, column, _)| (line, column)).collect();
+    assert_eq!(located, [(8, 5), (9, 5)]);
 }
 
 #[test]
 fn an_extension_must_name_every_member() {
     let pattern = CURRENT_EXTENSION.replace("    gadget: gadget@./library.yaml\n", "    \"<string>\": string\n");
-    refused_extension(&pattern, 8, "pattern key `<string>`");
+    refused_extension(&pattern, 8, 5, "pattern key `<string>`");
+    let inline = "kind: namespace-schema\nnamespace: current\nextend: true\n$schema: { \"<string>\": number }\n";
+    refused_extension(inline, 4, 12, "pattern key `<string>`");
     let extends = CURRENT_EXTENSION.replace("    gadget: gadget@./library.yaml\n", "    $extends: widget@./library.yaml\n");
-    refused_extension(&extends, 8, "root spread or `$extends`");
+    refused_extension(&extends, 8, 5, "root spread or `$extends`");
 }
 
+/// A second extension: each extension is refused at its `namespace` value,
+/// and each member both write at its key in each file, block or inline,
+/// quoted or not.
 #[test]
 fn a_second_extension_is_refused_on_every_extension_and_each_repeated_member() {
     let disjoint = "kind: namespace-schema\nnamespace: current\nextend: true\n$schema:\n    other_pid: number\n";
     let repeated = "kind: namespace-schema\nnamespace: current\nextend: true\n$schema:\n    acme_pid: number\n";
-    for (second, expected) in [
-        (disjoint, vec![("current.yaml", 3), ("more.yaml", 2)]),
-        (repeated, vec![("current.yaml", 3), ("current.yaml", 7), ("more.yaml", 2), ("more.yaml", 5)]),
+    let namespaces = vec![("current.yaml", 3, 12), ("more.yaml", 2, 12)];
+    let mut cases = vec![
+        (CURRENT_EXTENSION.to_string(), disjoint.to_string(), namespaces.clone()),
+        (
+            CURRENT_EXTENSION.to_string(),
+            repeated.to_string(),
+            vec![("current.yaml", 3, 12), ("current.yaml", 7, 5), ("more.yaml", 2, 12), ("more.yaml", 5, 5)],
+        ),
+    ];
+    let header = "kind: namespace-schema\nnamespace: current\nextend: true\n";
+    for (first, second) in [
+        ("$schema: { shared_pid: number, acme_pid: number }\n", "$schema: { shared_pid: string }\n"),
+        ("$schema: { \"shared_pid\": number, acme_pid: number }\n", "$schema: { 'shared_pid': string }\n"),
     ] {
-        let (fixture, loaded) =
-            load(&with_extensions(&[("schemas/current.yaml", CURRENT_EXTENSION), ("schemas/more.yaml", second)]));
+        cases.push((
+            format!("{header}{first}"),
+            format!("{header}{second}"),
+            vec![("current.yaml", 2, 12), ("current.yaml", 4, 12), ("more.yaml", 2, 12), ("more.yaml", 4, 12)],
+        ));
+    }
+    cases.push((
+        format!("{header}$schema: {{ shared_pid: number }}\n"),
+        format!("{header}$schema: {{ other_pid: number }}\n"),
+        vec![("current.yaml", 2, 12), ("more.yaml", 2, 12)],
+    ));
+    for (first, second, expected) in cases {
+        let (fixture, loaded) = load(&with_extensions(&[("schemas/current.yaml", &first), ("schemas/more.yaml", &second)]));
         assert!(loaded.profiles.is_empty(), "nothing is published");
-        let mut located: Vec<(String, usize)> = loaded
+        let mut located: Vec<(String, usize, usize)> = loaded
             .diagnostics
             .iter()
             .map(|diagnostic| {
                 let file = diagnostic.file.strip_prefix(fixture.path("host/schemas")).unwrap().display().to_string();
-                (file, diagnostic.line.expect("located"))
+                (file, diagnostic.line.expect("located"), diagnostic.column.expect("a column"))
             })
             .collect();
         located.sort();
-        let expected: Vec<(String, usize)> = expected.into_iter().map(|(file, line)| (file.to_string(), line)).collect();
-        assert_eq!(located, expected, "{:#?}", loaded.diagnostics);
+        let expected: Vec<(String, usize, usize)> =
+            expected.into_iter().map(|(file, line, column)| (file.to_string(), line, column)).collect();
+        assert_eq!(located, expected, "{first}\n{second}\n{:#?}", loaded.diagnostics);
     }
 }
 
@@ -540,5 +624,167 @@ fn an_extension_record_breaking_the_rules_is_refused_at_its_entry() {
         edit(&mut value["current_extension"]);
         let error = host_record(&value).expect_err(label);
         assert!(error.starts_with("/current_extension:"), "{label}: {error}");
+    }
+}
+
+// ── collisions across a local refusal ───────────────────────────────────────
+
+/// What a refusal of a `current` extension is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Collision {
+    /// A built-in member redeclared, at its key.
+    BuiltIn,
+    /// A second extension, at its `namespace` value.
+    Root,
+    /// A member two extensions write, at its key in each.
+    Member,
+    /// Any other refusal.
+    Other,
+}
+
+/// `current.yaml`: `claudine_pid` (line 5) and `agent_pid` (line 6), then
+/// each of `extra`'s lines from line 7.
+fn first_extension(extra: &str) -> String {
+    format!("kind: namespace-schema\nnamespace: current\nextend: true\n$schema:\n    claudine_pid: number\n    agent_pid: number\n{extra}")
+}
+
+/// `telemetry.yaml`: `member` (line 5), then each of `extra`'s lines from
+/// line 6.
+fn second_extension(member: &str, extra: &str) -> String {
+    format!("kind: namespace-schema\nnamespace: current\nextend: true\n$schema:\n    {member}: number\n{extra}")
+}
+
+/// Every refusal of a load of the `acme` bundle extended by each
+/// `(file, text)`, as `(file, line, column, collision)`, sorted; asserting
+/// that nothing is published whenever anything is refused. The artifact is
+/// hashed over the namespace files alone: no text here imports the library.
+fn collisions(extensions: &[(&str, String)]) -> Vec<(String, usize, usize, Collision)> {
+    let paths: Vec<(String, &str)> = extensions.iter().map(|(file, text)| (format!("schemas/{file}"), text.as_str())).collect();
+    let mut hashed: Vec<(&str, &str)> = vec![("schemas/run.yaml", RUN_NAMESPACE)];
+    let mut bundle = Bundle::acme();
+    for (path, text) in &paths {
+        hashed.push((path.as_str(), *text));
+        bundle = bundle.with_file(path, text);
+    }
+    let bundle = bundle.with_member(LIFECYCLE, &lifecycle_artifact_declaring("acme", &["run"], &catalog_hash_of(&hashed)));
+    let (fixture, loaded) = load(&bundle);
+    let mut found: Vec<(String, usize, usize, Collision)> = loaded
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            assert_eq!(diagnostic.code, HOST_REGISTRATION_CODE);
+            let file = diagnostic.file.strip_prefix(fixture.path("host/schemas")).unwrap().display().to_string();
+            let collision = if diagnostic.message.contains("is a built-in member") {
+                Collision::BuiltIn
+            } else if diagnostic.message.contains("is also extended by") {
+                Collision::Root
+            } else if diagnostic.message.contains("is also declared by") {
+                Collision::Member
+            } else {
+                Collision::Other
+            };
+            (file, diagnostic.line.expect("a line"), diagnostic.column.expect("a column"), collision)
+        })
+        .collect();
+    found.sort();
+    assert_eq!(loaded.profiles.is_empty(), !found.is_empty(), "a host is published exactly when nothing is refused: {found:?}");
+    found
+}
+
+/// Each case loads `current.yaml` and, optionally, `telemetry.yaml`, and
+/// lists every refusal it expects. A built-in collision refuses its file
+/// locally; the file's root and named members still take part in the
+/// host's duplicate checks, so moving the collision between the files, or
+/// adding one to both, leaves the root and repeated-member refusals as
+/// they are.
+macro_rules! collision_cases {
+    ($($name:ident: $first:expr, $second:expr => [$(($file:literal, $line:literal, $column:literal, $kind:ident)),* $(,)?];)*) => {$(
+        #[test]
+        fn $name() {
+            let mut extensions = vec![("current.yaml", $first)];
+            let second: Option<String> = $second;
+            extensions.extend(second.map(|text| ("telemetry.yaml", text)));
+            let expected: Vec<(String, usize, usize, Collision)> =
+                vec![$(($file.to_string(), $line, $column, Collision::$kind)),*];
+            assert_eq!(collisions(&extensions), expected);
+        }
+    )*};
+}
+
+collision_cases! {
+    one_extension_alone_is_accepted: first_extension(""), None => [];
+    a_built_in_member_alone_is_refused_at_its_key: first_extension("    time: string\n"), None => [
+        ("current.yaml", 7, 5, BuiltIn),
+    ];
+    a_repeated_member_is_refused_with_both_roots: first_extension(""), Some(second_extension("agent_pid", "")) => [
+        ("current.yaml", 2, 12, Root), ("current.yaml", 6, 5, Member),
+        ("telemetry.yaml", 2, 12, Root), ("telemetry.yaml", 5, 5, Member),
+    ];
+    a_disjoint_second_extension_is_refused_at_both_roots: first_extension(""), Some(second_extension("project_pid", "")) => [
+        ("current.yaml", 2, 12, Root), ("telemetry.yaml", 2, 12, Root),
+    ];
+    a_built_in_member_in_the_first_extension_hides_no_collision:
+        first_extension("    time: string\n"), Some(second_extension("agent_pid", "")) => [
+        ("current.yaml", 2, 12, Root), ("current.yaml", 6, 5, Member), ("current.yaml", 7, 5, BuiltIn),
+        ("telemetry.yaml", 2, 12, Root), ("telemetry.yaml", 5, 5, Member),
+    ];
+    a_built_in_member_in_the_second_extension_hides_no_collision:
+        first_extension(""), Some(second_extension("agent_pid", "    time: string\n")) => [
+        ("current.yaml", 2, 12, Root), ("current.yaml", 6, 5, Member),
+        ("telemetry.yaml", 2, 12, Root), ("telemetry.yaml", 5, 5, Member), ("telemetry.yaml", 6, 5, BuiltIn),
+    ];
+    // `time` is refused as built in, never also as a repeated member.
+    built_in_members_in_both_extensions_hide_no_collision:
+        first_extension("    time: string\n"), Some(second_extension("agent_pid", "    time: string\n")) => [
+        ("current.yaml", 2, 12, Root), ("current.yaml", 6, 5, Member), ("current.yaml", 7, 5, BuiltIn),
+        ("telemetry.yaml", 2, 12, Root), ("telemetry.yaml", 5, 5, Member), ("telemetry.yaml", 6, 5, BuiltIn),
+    ];
+    a_built_in_member_beside_a_disjoint_second_extension_keeps_both_roots:
+        first_extension("    time: string\n"), Some(second_extension("project_pid", "")) => [
+        ("current.yaml", 2, 12, Root), ("current.yaml", 7, 5, BuiltIn), ("telemetry.yaml", 2, 12, Root),
+    ];
+}
+
+/// Refusals that end a namespace file's preparation after its name and
+/// members are read (a payload that does not resolve, a pattern key, a
+/// root spread) still leave the file in the host's duplicate checks.
+#[test]
+fn a_namespace_refused_in_its_own_file_still_takes_part_in_duplicate_checks() {
+    // An ordinary namespace whose payload does not resolve, beside a valid
+    // declaration of the same name, in either order.
+    let unresolved = "kind: namespace-schema\nnamespace: run\n$schema:\n    count: missing@./nowhere.yaml\n";
+    for (file, member) in [("again.yaml", "files[5]"), ("aaa.yaml", "files[5]")] {
+        let fixture = Fixture::new();
+        fixture.install_bundle("host", &Bundle::acme().with_file(&format!("schemas/{file}"), unresolved));
+        let loaded = fixture.load();
+        assert!(loaded.profiles.is_empty());
+        let duplicates: Vec<(std::path::PathBuf, Option<usize>, Option<String>)> = loaded
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.message.contains("namespace `run` is also declared by"))
+            .map(|diagnostic| (diagnostic.file.clone(), diagnostic.line, diagnostic.member.clone()))
+            .collect();
+        let mut duplicates = duplicates;
+        duplicates.sort();
+        let mut expected = vec![
+            (fixture.path(&format!("host/schemas/{file}")), Some(2), Some(member.to_string())),
+            (fixture.path("host/schemas/run.yaml"), Some(2), Some("files[3]".to_string())),
+        ];
+        expected.sort();
+        assert_eq!(duplicates, expected, "{file}: {:#?}", loaded.diagnostics);
+        assert!(
+            loaded.diagnostics.iter().any(|diagnostic| diagnostic.message.contains("does not resolve")),
+            "{file}: the local refusal stays: {:#?}",
+            loaded.diagnostics
+        );
+    }
+
+    // An extension refused for a pattern key or a root spread, beside a
+    // second extension: both roots are refused.
+    let header = "kind: namespace-schema\nnamespace: current\nextend: true\n$schema:\n";
+    for local in ["    \"<string>\": number\n", "    $extends: widget@./library.yaml\n"] {
+        let found = collisions(&[("current.yaml", format!("{header}{local}")), ("telemetry.yaml", second_extension("project_pid", ""))]);
+        let roots: Vec<&(String, usize, usize, Collision)> = found.iter().filter(|(.., kind)| *kind == Collision::Root).collect();
+        assert_eq!(roots.len(), 2, "{local}: {found:#?}");
     }
 }

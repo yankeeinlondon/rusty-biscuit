@@ -482,7 +482,7 @@ fn context_block(texts: &Texts, name: &str, member: impl Fn(&str) -> String) -> 
 }
 
 const CTX_LINE: &str = "    ctx: context@./partials/context-variables.yaml -> context captured once at the start of the document's lifecycle\n";
-const CURRENT_LINE: &str = "    current: context@./partials/context-variables.yaml -> the same context, materialized lazily when an event reads it\n";
+const CURRENT_LINE: &str = "    current: context@./partials/context-variables.yaml -> the same context, materialized lazily when an event reads it, plus any members the selected host adds\n";
 
 fn check_cell(column: &str, row: &str, file: File, edit: impl Fn(&Texts, &str) -> String, expect: Expect) {
     assert!(COLUMNS.contains(&column) && ROWS.contains(&row), "{column}/{row} is a matrix cell");

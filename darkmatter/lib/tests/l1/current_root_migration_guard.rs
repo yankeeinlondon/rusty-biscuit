@@ -53,10 +53,20 @@ const ALLOWLIST: &[(&str, usize)] = &[
     // `current`, not the document spelling. The literal scan cannot tell
     // them apart.
     ("claudine/cli/tests/level2/level2_lifecycle_control.rs", 1),
+    // Negative CLI tests: both nested spellings fail a Claudine document
+    // with the reserved-root error, whose asserted text names them; the doc
+    // comment names them too.
+    ("claudine/cli/tests/l1/current_boundaries.rs", 6),
     // Negative test: `{{current.ctx.branch}}` fails under Claudine.
     ("claudine/lib/src/composition/lifecycle/context/tests.rs", 2),
     // Negative test through the `md` binary.
     ("darkmatter/cli/tests/l1/compose_lazy_roots.rs", 2),
+    // Negative editor test: the nesting is an unknown `current` member at
+    // every expression site.
+    ("darkmatter/dmls/tests/l1/current_member_diagnostics.rs", 2),
+    // User docs: the removed nesting as an example of the
+    // unknown-member code.
+    ("darkmatter/docs/cli/data-contracts.md", 1),
     // User docs: "There is no nesting".
     ("darkmatter/docs/topics/darkmatter-expressions.md", 2),
     // Negative test: the nesting names no capability and no eager requirement.
@@ -64,12 +74,17 @@ const ALLOWLIST: &[(&str, usize)] = &[
     // Doc comment on the eager-requirement scanner.
     ("darkmatter/lib/src/markdown/compose/context/capture/groups.rs", 1),
     // Doc comment plus negative tests on the lazy-root member lookup, with
-    // and without a host extension.
-    ("darkmatter/lib/src/markdown/compose/context/current.rs", 6),
+    // and without a host extension, and on the shared static membership
+    // check (`unknown_current_member`: doc example and agreement test).
+    ("darkmatter/lib/src/markdown/compose/context/current.rs", 10),
+    // A field doc and a negative unit test of the editor's unknown-`current`
+    // member check.
+    ("darkmatter/lib/src/markdown/compose/expression/current_member_check.rs", 2),
     // `LazyRootMemberUnknown` docs and error text.
     ("darkmatter/lib/src/markdown/compose/expression/error.rs", 4),
-    // Negative test through the compose pipeline.
-    ("darkmatter/lib/src/markdown/compose/tests/lazy_roots.rs", 2),
+    // Negative tests through the compose pipeline, one asserting the
+    // error text that names the removed nesting.
+    ("darkmatter/lib/src/markdown/compose/tests/lazy_roots.rs", 5),
     // This guard: the module doc, `NEEDLES`, the annotations above, and the
     // fixtures below.
     ("darkmatter/lib/tests/l1/current_root_migration_guard.rs", 26),

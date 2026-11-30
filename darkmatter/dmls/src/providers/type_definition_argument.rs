@@ -82,7 +82,7 @@ pub(crate) fn hover(ctx: &DocumentContext, offset: usize, site: Site) -> Option<
     let literal = argument.literal.clone()?;
     let definition =
         parse_type_definition_value(&argument.parameter, &serde_yaml_ng::Value::String(argument.decoded.clone())).ok()?;
-    let span = argument.analyzed.project(literal)?;
+    let span = argument.analyzed.locate(literal)?;
     frontmatter::markup_hover(
         ctx,
         span,
@@ -103,6 +103,16 @@ impl Analyzed<'_> {
         match &self.projection {
             None => Some(range),
             Some(projection) => projection.project(range),
+        }
+    }
+
+    /// [`project`](Self::project), or in a frontmatter scalar with no exact
+    /// map its cursor map ([`ScalarProjection::locate`]): for a hover's
+    /// range, never an edit.
+    pub(crate) fn locate(&self, range: Range<usize>) -> Option<SourceSpan> {
+        match &self.projection {
+            None => Some(range),
+            Some(projection) => projection.locate(range),
         }
     }
 
@@ -205,7 +215,7 @@ fn frontmatter_text<'c>(ctx: &DocumentContext<'c>, offset: usize) -> Option<Expr
     if let Some(typing) = frontmatter::scalar_typing(ctx, index)
         && let Some(value) = frontmatter::expression_value(ast, index, typing)
     {
-        let cursor = value.projection().analyzed_offset(offset)?;
+        let cursor = value.projection().cursor_offset(offset)?;
         // The value is bare expression text; reading it after a synthetic
         // opener gives it the scanner's string and escape rules unchanged.
         let analyzed = Analyzed {
@@ -215,7 +225,7 @@ fn frontmatter_text<'c>(ctx: &DocumentContext<'c>, offset: usize) -> Option<Expr
         return Some(ExpressionText { analyzed, from: 0, cursor: cursor + 2, shift: 2 });
     }
     let (projection, text, scan_from) = expressions::interpolation_text(&ast.entries()[index], ctx.text)?;
-    let cursor = projection.analyzed_offset(offset)?;
+    let cursor = projection.cursor_offset(offset)?;
     Some(ExpressionText {
         analyzed: Analyzed { text: Cow::Owned(text), projection: Some(projection) },
         from: scan_from,

@@ -693,6 +693,26 @@ fn callback_expression_protocol_scopes_hover_completion_and_tokens() {
     session.shutdown();
 }
 
+/// A callback in a folded frontmatter block is read through the block's
+/// cursor map: hover and completion see the parameter, and its tokens land
+/// on the authored line the fold joined.
+#[test]
+fn callback_in_a_folded_block_keeps_hover_completion_and_tokens() {
+    let workspace = LspWorkspace::new();
+    let text = "---\ntitle: >-\n  {{ map([1],\n  p -> p + 1) }}\n---\n\nBody\n";
+    let mut session = Session::open(&workspace, text);
+    let read = text.find("p + 1").unwrap();
+    assert!(session.hover(read).contains("Local `p`: `literal(1.0)`"), "{}", session.hover(read));
+    let items = session.completion(read + 1);
+    assert_eq!(items.iter().filter(|item| item["label"] == "p").count(), 1, "{items:?}");
+    let tokens = session.tokens();
+    for (needle, length, kind) in [("p ->", 1, 2), ("-> p", 2, 6)] {
+        let (line, character) = position(text, text.find(needle).unwrap());
+        assert!(tokens.iter().any(|token| token.0 == line && token.1 == character && token.2 == length && token.3 == kind), "missing {needle}: {tokens:?}");
+    }
+    session.shutdown();
+}
+
 macro_rules! callback_projected_diagnostic {
     ($name:ident, $text:expr) => {
         #[test]

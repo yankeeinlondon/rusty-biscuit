@@ -1183,8 +1183,8 @@ fn leaf_diagnostic(error: &MarkdownError) -> Diagnostic {
                 ConditionError::Parse { ctx, authored, .. } => {
                     (ComposeWarning::EXPRESSION_PARSE_FAILURE_CODE, condition_source(ctx, authored.as_ref(), &mut span))
                 }
-                ConditionError::Eval { ctx, authored, .. } => {
-                    (ComposeWarning::EXPRESSION_EVALUATION_FAILURE_CODE, condition_source(ctx, authored.as_ref(), &mut span))
+                ConditionError::Eval { ctx, authored, cause, .. } => {
+                    (evaluation_code(cause), condition_source(ctx, authored.as_ref(), &mut span))
                 }
             },
             // The parser counts lines in the current body: published only
@@ -1298,7 +1298,7 @@ fn with_missing_target(record: Diagnostic, error: &TransclusionError) -> Diagnos
 pub(crate) fn transclusion_code(error: &TransclusionError) -> &'static str {
     match error.without_site() {
         TransclusionError::ParseDirective { .. } | TransclusionError::SectionShape { .. } => DIRECTIVE_PARSE_CODE,
-        TransclusionError::ConditionEval { .. } => ComposeWarning::EXPRESSION_EVALUATION_FAILURE_CODE,
+        TransclusionError::ConditionEval { cause, .. } => evaluation_code(cause),
         TransclusionError::ConditionParse { .. } => ComposeWarning::EXPRESSION_PARSE_FAILURE_CODE,
         TransclusionError::InvalidReference { .. } | TransclusionError::FileReference(_) => REFERENCE_FAILURE_CODE,
         TransclusionError::Io(_) if error.resolution_failure() == Some(biscuit_file::ResolutionFailure::NoMatch) => {
@@ -1662,6 +1662,16 @@ fn expression_code(cause: &ExpressionError) -> &'static str {
         ExpressionError::UnknownFunction { .. } => UNKNOWN_FUNCTION_CODE,
         ExpressionError::InvalidCallback { .. } => simplified_schema::expression::parser::INVALID_CALLBACK_CODE,
         ExpressionError::InvalidSpreadOperand { .. } => super::expression::INVALID_SPREAD_OPERAND_CODE,
+        _ => evaluation_code(cause),
+    }
+}
+
+/// The code of a failed evaluation: the generic evaluation failure, except a
+/// `current` read naming no member, which has the code the editor reports
+/// for it so an author can tell it apart.
+fn evaluation_code(cause: &ExpressionError) -> &'static str {
+    match cause.without_callbacks() {
+        ExpressionError::ReservedRootPathUnknown { .. } => super::expression::UNKNOWN_CURRENT_MEMBER_CODE,
         _ => ComposeWarning::EXPRESSION_EVALUATION_FAILURE_CODE,
     }
 }

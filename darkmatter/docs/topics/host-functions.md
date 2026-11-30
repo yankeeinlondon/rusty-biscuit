@@ -172,6 +172,49 @@ Analysis never calls a handler. At runtime the handler runs only for a call
 that is evaluated, after its arguments bind to the signature, and its result
 is checked against the declared return type.
 
+### A text-only parameter
+
+A plain `string` parameter converts its argument: `project_label(42)` binds
+the text `"42"`, as a built-in such as `upper` does. A schema property can
+refuse that conversion with `string(no-coerce)`, but a function signature
+cannot: the catalog fails to load with
+``constraint `no-coerce` is not valid on `string` ``, because a parameter is
+bound by the call binder, not judged by the schema validator.
+
+To make a parameter take text only, keep it `string` in the catalog and add
+the registration fact `reject_sources`, naming the original value kinds the
+parameter refuses before any conversion:
+
+```yaml
+# schemas/project.yaml
+types:
+    project_label: |-
+        function(
+            parameters(name: string);
+            returns(string);
+            category(Project);
+        ) -> Returns the project's label for a name.
+```
+
+```rust
+use simplified_schema::coercion::ValueKind;
+
+let functions = HostFunctions::builder(catalog)
+    .function(
+        "project_label",
+        &[],
+        |registration| registration.reject_sources("name", &[ValueKind::Number]),
+        Arc::new(|call| Ok(serde_json::json!(format!("project: {}", call.args().text(0).unwrap_or_default())))),
+    )
+    .build()?;
+```
+
+Now `{{ project_label('docs') }}` is accepted, and `{{ project_label(42) }}`,
+or any argument the checker knows is a number, is refused before anything
+runs, as an incompatible call (`dm.expression.incompatible_call`), in the
+editor and in composition alike. The editor learns the rule from the facts
+artifact's `source_exclusions` (below), so regenerate it after adding one.
+
 ## The facts artifact
 
 The editor runs in its own process and cannot run the host's Rust

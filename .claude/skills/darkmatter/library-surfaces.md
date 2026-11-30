@@ -180,7 +180,8 @@ behavior.
   names as strings, so a stale table cannot block building the generator
   (claudine-gen depends on this crate).
 - `reserved_root_descriptors()` lists exactly `fm`, `ctx`, `env`, and the lazy
-  mirror `current` (of `ctx`). The evaluator reserves all four:
+  root `current` (every `ctx` key, plus the selected host's extension
+  members when it has one). The evaluator reserves all four:
   `context/current.rs` resolves the lazy root ahead of frontmatter,
   external state, and injected globals. Public surface:
   `CurrentProvider`/`CurrentRefresh` (the invocation's per-key capability),

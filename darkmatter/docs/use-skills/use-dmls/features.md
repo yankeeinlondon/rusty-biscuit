@@ -90,9 +90,29 @@ DMLS checks everything in this layer without running any of it.
 - **`{{{ expressions }}}`:**
   - completion offers frontmatter keys, `fm.<key>`, `ctx.*`, and functions;
   - hover shows the value the expression would resolve to;
-  - go to definition jumps to the frontmatter key;
+  - go to definition jumps to the frontmatter key, or, for a `current` or
+    host-global member, to its key in the host's namespace file;
   - diagnostics report malformed expressions and unknown functions. An
     undeclared name gets the `dm.expression.undeclared_property` advisory.
+    A `current` member the document's host does not have is an error,
+    `dm.expression.unknown_current_member`: under Claudine,
+    `current.claudine_pidd` (a typo) is flagged and `current.claudine_pid`
+    is not; under `md`, both are flagged. Bare `current`, `(current).x`, and
+    `current['x']` are never flagged.
+- **Error codes in a handler.** Under a host that publishes its error codes
+  (Claudine does), a string compared with `err.code` in a lifecycle stack
+  completes the registered codes, and one that is not registered is a
+  `dm.expression.unknown_error_code` warning naming the nearest code. Where
+  a guard such as `when: "err.code == 'composition.unknown_current_member'"`
+  proves the code (in the guard after `&&`, and in its `then:` body),
+  `err.detail.` completes that code's fields (`err.detail.path`) and a field
+  it does not declare (`err.detail.pathh`) is a
+  `dm.expression.undeclared_member` warning. The same holds in `{{{ … }}}`
+  spans of action operands (a ternary's `then` branch is proven by its
+  condition), for `err.cause.code`/`err.cause.detail` under a guard on
+  `err.cause.code`, and for bracket spellings (`err['code']`,
+  `err.detail['pathh']`). Without such a guard, `err.detail` accepts any
+  field.
 - **Function-call checks** agree with `md compose`. A call that can never
   work is an error, for example `min(flag, 5)` with `flag` declared
   `boolean`. A call that might fail is a warning; set

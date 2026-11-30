@@ -18,6 +18,7 @@ pub mod analysis;
 pub mod collections;
 pub mod directives;
 pub mod doc_links;
+pub mod error_codes;
 pub mod event_views;
 pub mod expressions;
 pub mod frontmatter;

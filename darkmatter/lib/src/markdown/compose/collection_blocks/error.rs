@@ -157,8 +157,13 @@ impl CollectionError {
             Self::InvalidCallback { .. } => diagnostics::INVALID_CALLBACK_CODE,
             Self::PatternMismatch { .. } => diagnostics::PATTERN_MISMATCH_CODE,
             Self::InvalidSortKey { .. } => diagnostics::INVALID_SORT_KEY_CODE,
+            // A cause with its own registered identity keeps it; the
+            // collection entry stays in the failure's iteration trail.
             Self::CallbackFailed { cause, .. } => match cause.without_callbacks() {
                 ExpressionError::IterationLimit(error) => error.kind.code(),
+                ExpressionError::ReservedRootPathUnknown { .. } => {
+                    crate::markdown::compose::expression::UNKNOWN_CURRENT_MEMBER_CODE
+                }
                 _ => diagnostics::CALLBACK_FAILED_CODE,
             },
             Self::Budget { error, .. } => error.kind.code(),

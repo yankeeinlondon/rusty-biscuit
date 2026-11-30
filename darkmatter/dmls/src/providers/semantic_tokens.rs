@@ -616,12 +616,12 @@ fn encode_document(ctx: &DocumentContext, range: Option<SourceSpan>) -> Semantic
     if let Some(ast) = ctx.overlay.and_then(|overlay| overlay.ast.as_deref()) {
         for interpolation in expressions::frontmatter_interpolations(ctx.text, ast) {
             if let Ok(parsed) = expressions::parse(&interpolation.text) {
-                raw.extend(callback_tokens(&parsed, |span| interpolation.project(span)));
+                raw.extend(callback_tokens(&parsed, |span| interpolation.locate(span)));
             }
         }
         for value in super::frontmatter::expression_values(ctx) {
             if let Ok(parsed) = expressions::parse(value.expression()) {
-                raw.extend(callback_tokens(&parsed, |span| value.project(span)));
+                raw.extend(callback_tokens(&parsed, |span| value.projection().locate(span)));
             }
         }
     }

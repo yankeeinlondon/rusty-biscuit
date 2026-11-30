@@ -391,7 +391,22 @@ the document lookup first, and refuses to register a global under one
   through the provider.
 - A key the provider does not hold is `null` plus one `PartialRuntimeCapture`
   diagnostic — never the stale `ctx` value and never ambient discovery.
-- Bare `current` enumerates the descriptor names with null values.
+- A key no `ContextGroup` owns is admitted only when the authority's catalog
+  (`CurrentAuthority::with_catalog`, set by
+  `ComposeOptions::with_global_catalog` or, winning, the
+  `with_selected_host` profile's globals) lists it as an extension member
+  (`CurrentScope::extends`); it always goes to the provider, and
+  `AnchoredRefresh` answers it `Unsupported`. Without that catalog it is
+  `ReservedRootPathUnknown`. The call checker types it from the same catalog
+  (`DeclaredTypes::with_global_catalog`, declared nullability, no guard
+  refinement of `current` paths).
+- Bare `current` enumerates the descriptor names, then the catalog's
+  extension members (`current_enumeration`), with null values. A member or
+  bracket step on it (`current['x']`, `(current).x`) selects from that
+  listing, so it is `null`: only a dotted `Variable` path reaches
+  `CurrentScope`. The checker agrees through `scope/projection.rs::listing_step`
+  (`BindingId::CurrentListing`, always typed `null`); keep the two in step if
+  `current` ever gains a `resolve_index` answer.
 - Any other path (`current.ctx.x`, `current.env.x`, `current.<typo>`) raises
   the authoring-fatal `ExpressionError::ReservedRootPathUnknown`.
 - `current_env` is not reserved: it is an ordinary frontmatter property

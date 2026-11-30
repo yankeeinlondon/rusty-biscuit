@@ -199,6 +199,27 @@ Under a host with a
 host's events are stacks for this purpose too: under Claudine, `err` is
 offered in `blocked` and `failure` and not in `start` or `success`.
 
+When the host's artifact also publishes its error codes (Claudine's does),
+a string compared with `err.code` completes the registered codes, and under
+a guard that proves a code, `err.detail.` completes that code's declared
+fields:
+
+```yaml
+failure:
+  - when: "err.code == 'composition.unk|'"   # offers composition.unknown_current_member
+    then:
+      - append_line: [events.log, "{{ err.detail.| }}"]   # offers err.detail.path
+```
+
+The same completion works in a `{{ … }}` span of any action operand (a
+ternary such as `{{ err.code == '…' ? err.detail.| : '' }}` proves the code
+in its `then` branch), for `err.cause.code` and `err.cause.detail.` under a
+guard on `err.cause.code`, and inside a string compared with a bracket read
+such as `err['code']`.
+
+Without such a guard `err.detail` offers no fields. See
+[Error codes in a handler](darkmatter/docs/topics/lifecycle/host-artifact.md#error-codes-in-a-handler).
+
 ### Schema definitions
 
 Inside a schema definition (a standalone schema file, a frontmatter

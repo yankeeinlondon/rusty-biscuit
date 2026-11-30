@@ -128,7 +128,7 @@ unknown `ctx.*` key gives a warning with a "did you mean" suggestion.
 |---|---|
 | a bare name, `fm.*` | the current document's frontmatter plus caller state |
 | `ctx.*` | runtime context (date/time, repo/package, OS, hardware, git, documents…), captured once per request |
-| `current.*` | the same keys as `ctx.*`, read live at the moment of evaluation |
+| `current.*` | the same keys as `ctx.*`, read live at the moment of evaluation, plus any members the document's registered host adds |
 | `env.*` | the document's captured environment |
 | `local.*` | the nearest `::map`/`::filter` binding |
 
@@ -163,6 +163,15 @@ unknown `ctx.*` key gives a warning with a "did you mean" suggestion.
   process runs its handlers. Callable catalogs (`expression-schema` and
   `mutation-schema`) disallow `when`, are never `$schema` targets or import
   sources, and hosts cannot register `mutation-schema` actions.
+- A registered host can also add members to `current` (a namespace file
+  with `namespace: current` and `extend: true`), such as Claudine's
+  `current.claudine_pid` and `current.agent_pid`. They exist only in
+  documents matched by that host: elsewhere `{{{ current.claudine_pid }}}`
+  is an unknown `current` member and fails. Only the host process supplies
+  the value, so under `md compose` the read is `null` with a
+  `PartialRuntimeCapture` warning. Bare `{{{ current }}}` lists every
+  admitted member name (built-in, then the host's) with `null` values. See
+  `docs/topics/state-management/context-variables.md#host-members-of-current`.
 
 ### Loading data
 

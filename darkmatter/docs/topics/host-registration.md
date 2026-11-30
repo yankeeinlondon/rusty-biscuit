@@ -531,7 +531,7 @@ Each `files` member is classified by its own `kind`:
 | --- | --- |
 | `schema-trigger` | selects the host's Markdown documents (its `match:`) and types them (its `$schema`, when it has one) |
 | `yaml-schema` | defines a YAML document kind, such as `kind: sequence` |
-| `namespace-schema` | declares one of the host's expression globals |
+| `namespace-schema` | declares one of the host's expression globals, or [adds members to `current`](#extending-current) |
 | `schema` with a nonempty `types` table and no `$schema` | a library of reusable types the other files import |
 | `expression-schema` | declares functions the host's documents call, read with its [facts companion](#expression-catalogs-and-their-facts-companions) (see [Expression catalogs](#expression-catalogs)) |
 
@@ -550,7 +550,7 @@ when it builds, so a file the build accepts is one registration accepts:
 | --- | --- | --- |
 | `schema-trigger` | `kind`, `name`, `description`, `match`, `$schema`, `types` | `match` is required; a missing or `null` `$schema` makes a matcher-only trigger |
 | `yaml-schema` | `kind`, `description`, `categories`, `$schema`, `types` | `$schema` is a required mapping |
-| `namespace-schema` | `kind`, `namespace`, `description`, `$schema`, `types` | `namespace` is a required string; `$schema` a required mapping, `{}` allowed |
+| `namespace-schema` | `kind`, `namespace`, `extend`, `description`, `$schema`, `types` | `namespace` is a required string; `$schema` a required mapping, `{}` allowed; `extend`, when written, a YAML boolean |
 | `schema` (types-only) | `kind`, `name`, `description`, `categories`, `$schema`, `types` | `types` is a required nonempty mapping; `$schema` absent or `null` |
 | `expression-schema` | `kind`, `description`, `categories`, `types` | `categories` is a required nonempty list and `types` a required nonempty mapping; `description` may be left out or empty, but not `null` |
 
@@ -623,8 +623,10 @@ one refuses the registration at that member.
 
 **Display names are unique.** A trigger or library may declare a `name`
 (`name: widget-schema`); two files of one registration with the same name
-refuse it, with a warning at each file's `name`. The name is only a label:
-diagnostics show it beside the file's path (see
+refuse it, with a warning at each file's `name`. A trigger refused for a
+problem of its own (a payload that does not resolve, say) still declares
+its `name`, so the shared name is reported beside that problem. The name is
+only a label: diagnostics show it beside the file's path (see
 [Diagnostics](#diagnostics)).
 
 ### Namespace schemas
@@ -651,14 +653,19 @@ location in that file. `$schema: {}` declares a global with no members.
 - The name must be an expression identifier (`run`, `seq`, `loop`), and it
   may not be one Darkmatter already owns: a reserved root, `null`, or one of
   Darkmatter's globals (`fm`, `ctx`, `current`, `env`, `err`, `timing`). A
-  reserved name is refused at its `namespace:`.
-- Two files declaring one namespace are refused at both declarations.
+  reserved name is refused at its `namespace:`. `current` is the one owned
+  name a host can add to, with `extend: true` (see
+  [Extending `current`](#extending-current)).
+- Two files declaring one namespace are refused at both declarations, even
+  when one of them is also refused for a problem of its own, such as a
+  `$schema` that does not resolve.
 - A namespace file is never a document's `$schema` target and never selects
   a YAML document kind.
 - Checking the file itself (`md schema validate ./schemas/run.yaml`, or the
   file open in an editor running DMLS) runs the same preparation, so it
   reports what registering it would refuse, at the field; only the reserved
-  names above are registration's alone.
+  names above and the [extension rules](#extending-current) are
+  registration's alone.
 
 The lifecycle artifact is versioned against this catalog: its
 `catalog_hash` is the digest of a canonical JSON object that maps each
@@ -669,6 +676,94 @@ that map in one pass, and `namespace_catalog_hash` gives the hash; a host
 generates its artifact with the same two functions. Editing a namespace file,
 or a library one imports, without regenerating the artifact refuses the host
 as stale. See [the lifecycle artifact](./lifecycle/host-artifact.md).
+
+#### Extending `current`
+
+A host can give its documents facts that only the running host knows, such
+as its own process ID, by adding members to Darkmatter's lazy `current` root
+(see [Context Variables](./state-management/context-variables.md#host-members-of-current)).
+It does this with one namespace file that writes `extend: true`. Claudine's
+`claudine/registration/current.yaml` is a complete example:
+
+```yaml
+kind: namespace-schema
+namespace: current
+extend: true
+description: "Claudine's additions to `current`: the wrapper's and the attempt's provider process IDs."
+$schema:
+    claudine_pid: "number(integer; min(1); required) -> The Claudine process running the workflow."
+    agent_pid: "number(integer; min(1)) | null -> The immediate provider child for this attempt, after a successful spawn."
+```
+
+An extension declares no global. Its members join `current` beside
+Darkmatter's built-in members (the `ctx` keys), only for documents
+[selected](#selecting-a-documents-host) for this host, and only the host's
+running program supplies their values. Each member is typed as declared: a
+`required` member that does not admit `null` is always present.
+
+The registration refuses an extension that does not follow these rules,
+each at the line and column that breaks it. A member is located at its key
+whether `$schema` is written as a block or inline
+(`$schema: { cwd: string }` is refused at `cwd`, not at `string`), and
+every member that breaks a rule is reported in the same load:
+
+| Rule | Refused example | Located at |
+| --- | --- | --- |
+| Only `current` can be extended | `namespace: run` with `extend: true` | `extend` |
+| `current` can only be extended; it is never declared | `namespace: current` without `extend: true` | `namespace` |
+| A host extends `current` once | two files with `namespace: current` and `extend: true` | every file's `namespace`, and each member written by more than one file, at its key in each file |
+| Members are named one by one | a root spread (`...base`), `$extends`, or a pattern key such as `<name>: string` | that declaration |
+| A member is new | `branch: string`, which `current` already has | that member's key; each such member at its own key |
+
+The rules are judged independently, so fixing one never uncovers another.
+An extension refused for its own rule (a built-in member, a pattern key, a
+`$schema` that does not resolve) still counts as an extension of `current`
+with the members it names. For example, with both files below installed,
+the load reports `time` as built in, both `namespace` values, and
+`agent_pid` in both files; `time` is reported only as built in:
+
+```yaml
+# ./schemas/current.yaml          # ./schemas/telemetry.yaml
+kind: namespace-schema            kind: namespace-schema
+namespace: current                namespace: current
+extend: true                      extend: true
+$schema:                          $schema:
+    claudine_pid: number              agent_pid: number
+    agent_pid: number
+    time: string
+```
+
+A member's type may still import a bundled library
+(`owner: person@./library.yaml`); only the list of member names must be
+written out in the file. An extension is versioned like any namespace file:
+it is part of the `catalog_hash`, so editing it without regenerating the
+lifecycle artifact refuses the host as stale.
+
+**Where a member comes from.** The registration keeps each member's
+location (the member's key, block or inline), so the editor can show where
+it was declared. In DMLS, completion and hover offer `current.agent_pid`
+only in the host's documents, and go-to-definition lands on the `agent_pid`
+key of the installed namespace file. Completion, hover, and
+go-to-definition work the same on a read in the body and on one in a
+frontmatter expression: an expression-typed value, a lifecycle or `loop`
+guard (`when`, `while`, `until`), or a `{{ … }}` span in any string value,
+such as `title`, `prompt`, or an `info` action. The value may be quoted,
+plain, or a literal (`|`) or folded (`>-`) block, and when one value holds
+several `{{ … }}` spans, only the span under the cursor answers:
+
+```yaml
+title: >-
+  Run {{ current.claudine_pid }} /
+  {{ current.agent_pid }}    # hover here names agent_pid, not claudine_pid
+```
+
+A host global's member
+(`seq.index`) lands on its key in that global's namespace file, and a bare
+global (`seq`) on the file's `namespace` value. Hover on a built-in member
+such as `current.branch` names
+`darkmatter/schemas/partials/context-variables.yaml`, and go-to-definition
+opens that file only when the document's repository contains it (a checkout
+of this repository). None of this observes a value or starts the host.
 
 ### Expression catalogs
 
@@ -697,7 +792,8 @@ types:
   `HostFunctionCatalog::load` and its facts with
   `HostFunctions::analysis_only_at`, once per installed revision. A catalog
   that does not load, or a function whose facts are incomplete, refuses the
-  whole registration.
+  whole registration. A catalog refused only for incomplete facts still
+  claims its names in the name check below.
 - **Analysis only.** A registered function has a signature and facts but no
   implementation. It is visible only while a document selected for that
   host is analyzed: completion, binding diagnostics, and `md compose`'s
@@ -1545,6 +1641,11 @@ flowchart TD
   reading one, in a shared event, the frontmatter, or the body, fails as any
   unavailable global does, with the reason `dm.host.runtime_only`. `md` never
   makes up a value.
+- **Host members of `current`.** A member the host
+  [adds to `current`](#extending-current) is admitted and typed, but `md`
+  cannot observe it: `{{ current.claudine_pid }}` reads as `null` and adds a
+  partial-capture warning. In an `md` document the same reference is an
+  unknown `current` member and fails.
 - **Host functions.** The functions of the host's
   [expression catalogs](#expression-catalogs) are entered for this document
   only, so a call is checked against its signature and its static problems
@@ -1583,7 +1684,8 @@ the one host [selection](#selecting-a-documents-host) chooses for it, and
 every editor feature reads that same choice: schema validation (with the
 registered host's triggers [layered](#layering) in), completion and hover of
 the host's globals, the host's lifecycle stacks (its events, renames, and
-verbs), and the completion, typing, and binding diagnostics of calls to the
+verbs), the host's [members of `current`](#extending-current), and the
+completion, typing, and binding diagnostics of calls to the
 functions of the host's [expression catalogs](#expression-catalogs). No
 feature looks for host catalogs or registrations on its own, so a document
 that selects no host, or another host, is offered none of them.

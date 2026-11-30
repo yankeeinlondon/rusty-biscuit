@@ -1158,13 +1158,18 @@ fn prepare_members(
                     load_trigger(member, &anchor, context, owned, embedded, prepared, &texts)
                 });
                 members.missing.extend(reads.missing);
+                // A trigger refused for its own problem still declares the
+                // `name` its envelope wrote, so it takes part in the label
+                // check; only an envelope that does not parse declares none.
+                let name = match &loaded {
+                    Ok(trigger) => trigger.trigger.envelope.name.clone(),
+                    Err(_) => parse_trigger_envelope_from_str(text).ok().flatten().and_then(|envelope| envelope.name),
+                };
+                if let Some(name) = &name {
+                    labels.push(label(name, member, text));
+                }
                 match loaded.and_then(|trigger| declared_types(&sources, member, text, &anchor, &texts, &mut members.missing).map(|()| trigger)) {
-                    Ok(trigger) => {
-                        if let Some(name) = &trigger.trigger.envelope.name {
-                            labels.push(label(name, member, text));
-                        }
-                        members.triggers.push(trigger);
-                    }
+                    Ok(trigger) => members.triggers.push(trigger),
                     Err(refusal) => members.refusals.push(refusal),
                 }
             }
@@ -1273,7 +1278,11 @@ fn prepare_members(
         };
         match load_functions(snapshot, pair) {
             Ok(set) => sets.push((set, pair)),
-            Err(refusal) => members.refusals.push(refusal),
+            Err((refusal, set)) => {
+                members.refusals.push(refusal);
+                // An incomplete catalog still claims the names it declares.
+                sets.extend(set.map(|set| (set, pair)));
+            }
         }
     }
     members.refusals.extend(name_collisions(snapshot, &sets));
@@ -1612,8 +1621,10 @@ fn load_lifecycle(snapshot: &VerifiedSnapshot, catalog: &PreparedCatalog) -> Res
 
 /// One expression catalog's analysis-only set, from verified bytes: the
 /// catalog read by the authored catalog reader, its facts from the derived
-/// companion, every function complete.
-fn load_functions(snapshot: &VerifiedSnapshot, pair: &BundleCompanion) -> Result<HostFunctionSet, Refusal> {
+/// companion, every function complete. A refusal carries the set when the
+/// catalog and its facts read but a function is incomplete, so its names
+/// still take part in the host's name check.
+fn load_functions(snapshot: &VerifiedSnapshot, pair: &BundleCompanion) -> Result<HostFunctionSet, (Refusal, Option<HostFunctionSet>)> {
     let refuse = |member: &BundleMember, message: String| Refusal {
         code: HOST_REGISTRATION_CODE,
         file: member.location.clone(),
@@ -1623,11 +1634,14 @@ fn load_functions(snapshot: &VerifiedSnapshot, pair: &BundleCompanion) -> Result
         related: Vec::new(),
     };
     let text = member_text(snapshot, &pair.catalog)
-        .ok_or_else(|| refuse(&pair.catalog, "the expression catalog is not UTF-8 text".to_string()))?;
-    let catalog = HostFunctionCatalog::load(text, &pair.catalog.location).map_err(|error| Refusal {
-        at: error.span().map(|span| line_column(text, span.start)),
-        related: error.related().iter().map(|related| catalog_related(snapshot, related)).collect(),
-        ..refuse(&pair.catalog, format!("the expression catalog does not load: {error}"))
+        .ok_or_else(|| (refuse(&pair.catalog, "the expression catalog is not UTF-8 text".to_string()), None))?;
+    let catalog = HostFunctionCatalog::load(text, &pair.catalog.location).map_err(|error| {
+        let refusal = Refusal {
+            at: error.span().map(|span| line_column(text, span.start)),
+            related: error.related().iter().map(|related| catalog_related(snapshot, related)).collect(),
+            ..refuse(&pair.catalog, format!("the expression catalog does not load: {error}"))
+        };
+        (refusal, None)
     })?;
     let facts = member_text(snapshot, &pair.facts);
     let artifact = match facts {
@@ -1635,8 +1649,14 @@ fn load_functions(snapshot: &VerifiedSnapshot, pair: &BundleCompanion) -> Result
         None => FactsArtifact::Unreadable("the file is not UTF-8 text"),
     };
     let (set, sites) = analysis_only_sited(catalog, &pair.facts.location, artifact)
-        .map_err(|error| refuse(&pair.catalog, error.to_string()))?;
-    let incomplete = set.incomplete_functions();
+        .map_err(|error| (refuse(&pair.catalog, error.to_string()), None))?;
+    let set = HostFunctionSet {
+        bundle_path: pair.catalog.path.clone(),
+        catalog: pair.catalog.location.clone(),
+        facts: pair.facts.location.clone(),
+        functions: set,
+    };
+    let incomplete = set.functions.incomplete_functions();
     if let Some((function, _)) = incomplete.first() {
         let reasons: Vec<String> = incomplete.iter().map(|(name, reason)| format!("`{name}`: {reason}")).collect();
         let mut refusal = refuse(&pair.facts, format!("its functions are incomplete: {}", reasons.join("; ")));
@@ -1650,14 +1670,9 @@ fn load_functions(snapshot: &VerifiedSnapshot, pair: &BundleCompanion) -> Result
         } else {
             refusal.at = facts.and_then(|facts| locate::artifact(facts, sites.failures.get(*function)));
         }
-        return Err(refusal);
+        return Err((refusal, Some(set)));
     }
-    Ok(HostFunctionSet {
-        bundle_path: pair.catalog.path.clone(),
-        catalog: pair.catalog.location.clone(),
-        facts: pair.facts.location.clone(),
-        functions: set,
-    })
+    Ok(set)
 }
 
 /// Maps a claim to the bytes that authored it, including a built-in's

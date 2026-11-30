@@ -28,6 +28,9 @@
 //! {
 //!   "catalog_hash": "<BLAKE3 hex of the namespace digest map>",
 //!   "effects": ["doorbell", "sad-trombone"],
+//!   "errors": [
+//!     { "code": "composition.unknown_current_member", "detail": ["path"] }
+//!   ],
 //!   "events": [
 //!     { "actions": ["communicate", "expression", "flow"], "core": "initialize",
 //!       "globals": { "declarations": [ … ], "scope": "claudine.initialize" },
@@ -35,7 +38,7 @@
 //!     { "actions": [ … ], "core": null, "globals": { … }, "name": "success",
 //!       "position": "after-composition", "role": "terminal-outcome" }
 //!   ],
-//!   "format_version": 2,
+//!   "format_version": 3,
 //!   "global_catalog": true,
 //!   "host": "claudine",
 //!   "host_globals": ["loop", "group"],
@@ -51,12 +54,16 @@
 //! is `"reject"`, `"ignore"`, or `{ "ignore_unprovided": [verbs] }`. `effects`
 //! lists the effect names the host's `is_known_effect` accepts; the rebuilt
 //! predicate compares names by their lowercase letters and digits alone, the
-//! rule Playa's lookup falls back to. With `global_catalog: true`, every
+//! rule Playa's lookup falls back to. `errors` lists, sorted by `code`, each
+//! error code the host registers with the names of the `err.detail` fields
+//! that code declares; the editor reads it to complete and check `err.code`
+//! comparisons and `err.detail` reads (empty when the host publishes none).
+//! With `global_catalog: true`, every
 //! `host_globals` name must be a namespace the catalog declares.
 //! Registration further requires every root the artifact binds to be
 //! declared, whatever `global_catalog` says ([`undeclared_root`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -77,11 +84,12 @@ use crate::markdown::compose::expression::{Availability, BindingView, ScopeId, U
 use crate::markdown::schemas::catalog::{CatalogHandle, GlobalCatalog};
 
 /// The artifact format this library writes and reads.
-pub const LIFECYCLE_ARTIFACT_FORMAT_VERSION: u64 = 2;
+pub const LIFECYCLE_ARTIFACT_FORMAT_VERSION: u64 = 3;
 
 const TOP_FIELDS: &[&str] = &[
     "catalog_hash",
     "effects",
+    "errors",
     "events",
     "format_version",
     "global_catalog",
@@ -95,6 +103,7 @@ const VIEW_FIELDS: &[&str] = &["declarations", "scope"];
 const DECLARATION_FIELDS: &[&str] = &["availability", "description", "root"];
 const REASON_FIELDS: &[&str] = &["code", "parameters"];
 const PAIR_FIELDS: &[&str] = &["downgrades", "failed", "succeeded"];
+const ERROR_FIELDS: &[&str] = &["code", "detail"];
 
 /// Darkmatter's generic late globals, which every registry declares first.
 const GENERIC_GLOBALS: [&str; 2] = ["err", "timing"];
@@ -114,7 +123,24 @@ const ACTION_TYPES: [(ActionType, &str); 4] = [
 /// globals, its unknown-verb policy, and those of `effect_names` its
 /// `is_known_effect` accepts, plus the catalog's hash and
 /// [`LIFECYCLE_ARTIFACT_FORMAT_VERSION`]. The bytes depend only on these.
+/// It publishes no error codes ([`lifecycle_artifact_with_errors`]).
 pub fn lifecycle_artifact(options: &LifecycleParseOptions<'_>, effect_names: &[&str], catalog_hash: &str) -> String {
+    lifecycle_artifact_with_errors(options, effect_names, catalog_hash, &[])
+}
+
+/// [`lifecycle_artifact`] that also publishes `errors`: each error code the
+/// host registers, with the names of the `err.detail` fields it declares.
+/// Written sorted by code; a code listed twice keeps its first entry.
+pub fn lifecycle_artifact_with_errors(
+    options: &LifecycleParseOptions<'_>,
+    effect_names: &[&str],
+    catalog_hash: &str,
+    errors: &[(&str, &[&str])],
+) -> String {
+    let mut codes: Vec<&(&str, &[&str])> = errors.iter().collect();
+    codes.sort_by_key(|(code, _)| *code);
+    codes.dedup_by_key(|(code, _)| *code);
+    let errors: Vec<Value> = codes.into_iter().map(|(code, detail)| json!({ "code": code, "detail": detail })).collect();
     let registry = options.registry;
     let mut events: Vec<Value> = CoreEvent::ALL
         .into_iter()
@@ -148,6 +174,7 @@ pub fn lifecycle_artifact(options: &LifecycleParseOptions<'_>, effect_names: &[&
     let root = json!({
         "catalog_hash": catalog_hash,
         "effects": effects.into_iter().collect::<Vec<_>>(),
+        "errors": errors,
         "events": events,
         "format_version": LIFECYCLE_ARTIFACT_FORMAT_VERSION,
         "global_catalog": registry.global_catalog().is_some(),
@@ -198,6 +225,7 @@ pub struct HostLifecycleProfile {
     registry: Arc<EventRegistry>,
     unknown_verbs: UnknownVerbPolicy,
     is_known_effect: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    error_codes: Arc<BTreeMap<String, Vec<String>>>,
 }
 
 impl std::fmt::Debug for HostLifecycleProfile {
@@ -206,6 +234,7 @@ impl std::fmt::Debug for HostLifecycleProfile {
             .debug_struct("HostLifecycleProfile")
             .field("registry", &self.registry)
             .field("unknown_verbs", &self.unknown_verbs)
+            .field("error_codes", &self.error_codes)
             .finish_non_exhaustive()
     }
 }
@@ -224,6 +253,12 @@ impl HostLifecycleProfile {
     /// Whether `name` is an effect the host knows.
     pub fn is_known_effect(&self, name: &str) -> bool {
         (self.is_known_effect)(name)
+    }
+
+    /// The error codes the host registers, each with the names of the
+    /// `err.detail` fields it declares; empty when the artifact lists none.
+    pub fn error_codes(&self) -> &BTreeMap<String, Vec<String>> {
+        &self.error_codes
     }
 
     /// The host's parse options, with `authored` giving `set:` mappings their
@@ -453,11 +488,13 @@ fn read(catalog: CatalogHandle, expected: &str, artifact: FactsArtifact<'_>) -> 
         .enumerate()
         .map(|(index, name)| string(name, &format!("effects[{index}]")).map(effect_key))
         .collect::<Result<_, _>>()?;
+    let error_codes = error_codes(required(&root, "errors")?)?;
 
     Ok(HostLifecycleProfile {
         registry: Arc::new(registry),
         unknown_verbs,
         is_known_effect: Arc::new(move |name: &str| effects.contains(&effect_key(name))),
+        error_codes: Arc::new(error_codes),
     })
 }
 
@@ -469,6 +506,31 @@ fn optional_string<'v>(entry: &'v Map<String, Value>, key: &str, owner: &str) ->
         Some(Value::Null) => Ok(None),
         Some(value) => string(value, &format!("{owner}.{key}")).map(Some),
     }
+}
+
+/// The `errors` list: each entry's code with its detail field names, codes
+/// nonempty, listed once, in sorted order.
+fn error_codes(value: &Value) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let mut codes = BTreeMap::new();
+    let mut previous: Option<&str> = None;
+    for (index, entry) in array(value, "errors")?.iter().enumerate() {
+        let field = format!("errors[{index}]");
+        let entry = object(entry, &field)?;
+        reject_unknown(entry, ERROR_FIELDS).map_err(|error| format!("`{field}` {error}"))?;
+        let code = string(required_in(entry, "code", &field)?, &format!("{field}.code"))?;
+        if code.is_empty() || previous.is_some_and(|previous| previous >= code) {
+            return Err(format!("has `{field}.code` `{code}`, which is empty or not after the previous code in sorted order"));
+        }
+        previous = Some(code);
+        let detail_field = format!("{field}.detail");
+        let detail = array(required_in(entry, "detail", &field)?, &detail_field)?
+            .iter()
+            .enumerate()
+            .map(|(at, name)| string(name, &format!("{detail_field}[{at}]")).map(str::to_string))
+            .collect::<Result<Vec<String>, String>>()?;
+        codes.insert(code.to_string(), detail);
+    }
+    Ok(codes)
 }
 
 fn action_types(value: &Value, field: &str) -> Result<ActionTypes, String> {

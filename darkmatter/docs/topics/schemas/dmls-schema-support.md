@@ -471,6 +471,7 @@ Diagnostics are **push-based** (`textDocument/publishDiagnostics`): DMLS compute
 | `dm.expression.malformed` / `dm.expression.unknown_function`   | expression-typed frontmatter values that do not parse or call an unknown function (errors)            |
 | `dm.expression.undeclared_property`                            | an expression reads an undeclared document property (advisory warning; the property is valid)         |
 | `dm.expression.undeclared_member`                              | an expression reads a member its value's known object type does not declare (advisory warning)        |
+| `dm.expression.unknown_current_member`                         | a dotted `current` read names a member the document's host does not have (error)                      |
 
 The severity policy follows one guiding principle: *diagnose edit-time problems, not compose-time ones*. A document is a template; values arrive at compose time via CLI `--set`, seeds, `$(...)` expansion, or an interactive prompt. So:
 

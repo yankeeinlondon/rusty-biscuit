@@ -552,9 +552,12 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   no `Name@this`) and `meta_schema_definition_hover_body`. It is found with
   `expression_region_at`'s `string_start`, then the shared parser (a
   recovered prefix when the text does not parse); positions map through the
-  lexer's escapes and `ScalarProjection`. `frontmatter.rs` and `dsl.rs`
-  dispatch to it first for their `Site`; the DSL completion declines a
-  frontmatter-claimed cursor so items are not duplicated. Callback members
+  lexer's escapes and `ScalarProjection` (`cursor_offset`/`locate` for the
+  cursor and hover range, so a folded or literal block argument hovers;
+  `project`/`encode`, exact only, for edits). `frontmatter.rs` and `dsl.rs`
+  dispatch to it first for their `Site`; the DSL completion declines every
+  frontmatter offset (`offset < body_base`), so frontmatter expression items
+  come from the frontmatter provider alone and are never duplicated. Callback members
   after `h.` come from `scoped_completion_candidates`' local-member step,
   typed only by `TypeScope`.
 - Declared-shape object arguments (`providers/option_argument.rs`):
@@ -673,9 +676,52 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   globals the event may read; `err` where the event has none is
   `dm.expression.unavailable_global` (the view's reason, never `fm.err`).
   Registered host globals (`seq`, `loop`, `group`) are `ExecutionDependent` in
-  every view (`validation_view`). A schema problem's diagnostic carries the
+  every view (`validation_view`). `current.<member>` completion and hover
+  read the selected host's catalog (`overlay/expressions.rs::
+  current_member_candidates`/`current_member_hover`, `call_check::host_catalog`,
+  else `GlobalCatalog::darkmatter()`); go-to-definition
+  (`providers/dsl.rs::expression_member_definition`: `current_member_definition`
+  or `host_global_definition`) lands an extension or host-global member on
+  its key via `RegisteredHostProfile::namespace` (`NamespaceMember::members`,
+  key positions from the parsed YAML, block or flow) and a built-in one on
+  `CURRENT_BASE_PATH` only when the document's repository holds that file.
+  Body interpolations and every frontmatter expression site
+  (`providers/frontmatter.rs::cursor_expression`: expression-typed values,
+  lifecycle stack spans and `when` guards, any string `{{ … }}`) share it.
+  Passive: no refresh, no provider. A schema problem's diagnostic carries the
   library's message without the declared description; guidance such as
   "use `start`" on Claudine's `composed` shows in hover only.
+- Registered error codes in handlers: a profile's `error_codes()` (the
+  lifecycle artifact's `errors`, format 3; Claudine writes every
+  `diagnostics::CODES` row with its `detail`) reaches a stack through
+  `StackEvent::error_codes()` (`None` for `md` and a host publishing none;
+  `LifecycleHost::publishes_error_codes`). `overlay/error_codes.rs` reads the
+  authored text only. A member is what `selected` resolves (a constant
+  chain of `Variable`/`MemberAccess`/literal-key `Index`/`Paren` steps, each
+  with its span, a bracket key one step with its quotes, a computed key
+  `None`), and `subject_of` splits it into `Subject::Error` (`err.*`) or
+  `Subject::Cause` (`err.cause.*`, the one-level registered cause, same
+  catalog). `compared_codes` (a string `==`/`!=` either subject's `code`,
+  either side), `proven_codes`/`detail_reads`/`codes_at` (a `Proof`
+  {subject, code} by `== '<c>'` for later `&&` conjuncts and a ternary's
+  `then`; a read sees only its subject's codes, `codes_for`), and
+  `guard_codes` (each enclosing mapping's `when` by pointer, unless the entry
+  is that guard or under `else`). `diagnostics/frontmatter.rs::error_code_diagnostics`
+  warns `dm.expression.unknown_error_code` (nearest code via
+  `catalog::suggest_strings`) and `dm.expression.undeclared_member` for a
+  proven code's undeclared field; `undeclared_member` stays off everywhere
+  else in a stack. It shares the one stack walk with
+  `stack_expression_diagnostics` (`StackWalk`, a `OnceCell`; the work-counter
+  test pins one walk). Completion: `cursor_expression::CursorExpression`
+  carries `index` and `code_literal` (`code_literal_start`, so an
+  unterminated string counts: it parses the member chain before the `==`,
+  found by `chain_start`, through `selected`); `providers/frontmatter.rs::error_code_completions`
+  answers inside a compared string, `detail_field_completions` adds
+  `err.detail.<field>` or `err.cause.detail.<field>` (the typed read
+  replaced by `null` to parse the rest). Operand `{{ … }}` spans need nothing
+  extra: `stack_expressions` already yields them beside `when` guards.
+  Tests: `tests/l1/registered_error_codes.rs`; user docs
+  `docs/topics/lifecycle/host-artifact.md#error-codes-in-a-handler`.
 - Matching trigger payloads feed completion and hover as well as
   diagnostics. The editor's property shape is
   `EffectiveSchema::property_shape` (base → extensions → matching trigger
@@ -708,9 +754,20 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   `FrontmatterAnalysis::scalar`) types one entry and never starts the walk;
   `scalar_inventory` / `expression_values` / `nav_targets` read
   `FrontmatterAnalysis::inventory`, built once per snapshot (one
-  `typing_walks`) reusing point results. Hover and definition locate the
-  cursor scalar (`cursor_scalar`) and use point typing plus
-  `event_views::scalar_stack_expressions` for that one scalar; only
+  `typing_walks`) reusing point results. Completion, hover, and definition
+  choose the expression under the cursor through one selection,
+  `providers/frontmatter/cursor_expression.rs::select`: the cursor scalar
+  (`cursor_scalar`), then point typing (an expression-typed value), else
+  `event_views::scalar_stack_expressions` inside a lifecycle stack (loop
+  `while`/`until`/`gate[].when` included, `nested_span::is_loop_predicate`),
+  else `expressions::scalar_interpolations` for any other string value; a
+  fixed `file` value's `{{NAME}}` selects nothing. Each candidate matches the
+  cursor through `ScalarProjection::cursor_offset`: the exact map, else the
+  `cursor_map` that `decode_scalar_node` gives a folded, literal, or continued
+  scalar (kept only when its decoded text equals the parser's). The cursor map
+  serves `cursor_offset`/`locate` (cursor matches, hover and semantic-token
+  ranges) only; `project`/`encode`, edits, and diagnostics stay exact-only.
+  A new cursor request over frontmatter expressions goes through `select`. Only
   diagnostics calls the whole-document `stack_expressions` (which delegates
   per scalar to the same extractor). Never call `expression_values`,
   `nav_targets`, or `stack_expressions` from a cursor request.
@@ -1204,6 +1261,16 @@ keep agreeing. User docs:
   library's `FrontmatterShellTernary::member_pieces` (the precheck uses the
   same list, so both skip a piece whose placeholder is outside a string);
   both value branches are checked. Tests: `tests/l1/undeclared_member.rs`.
+- **Unknown `current` members.** `call_check::current_member_diagnostics`
+  (Darkmatter's `unknown_current_member_diagnostics`, Error,
+  `dm.expression.unknown_current_member`) is appended by `call_diagnostics`,
+  `member_diagnostics`, and `stack_call_diagnostics`, and called by
+  `FrontmatterCalls::check_current` on the guarded lifecycle surfaces (whose
+  calls `check_diagnostics` reports), so every expression site checks it,
+  lifecycle stacks included. The catalog is the site's
+  `DeclaredTypes::global_catalog()` (`with_host_catalog`). Tests:
+  `tests/l1/current_member_diagnostics.rs` (installed Claudine bundle,
+  default Darkmatter, host without the extension).
 - **Setting.** `ExpressionsConfig { strict }` in `config/mod.rs`:
   `[expressions] strict` in `.dmls.toml`, `dmls.expressions.strict` from
   `didChangeConfiguration` (DMLS never pulls `workspace/configuration`).

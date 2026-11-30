@@ -1,8 +1,11 @@
 //! The request's refresh authority behind the lazy `current` root (spec
 //! R30–R33).
 //!
-//! `ctx` is captured once at the start of a request; `current` is the same key
-//! set observed when a reference is evaluated. The two are kept apart on
+//! `ctx` is captured once at the start of a request; `current` holds every
+//! `ctx` key, observed when a reference is evaluated. Without a host extension
+//! that is its whole key set. A selected host whose catalog extends `current`
+//! adds its own members after the shared ones, so there `current` is a
+//! superset of `ctx`; `ctx` is never extended. The two are kept apart on
 //! purpose: a `current.*` read never adds an eager capture requirement, and an
 //! eager capture never answers a `current.*` read.
 //!
@@ -52,7 +55,7 @@ use crate::markdown::compose::ComposeWarning;
 use crate::markdown::compose::expression::ExpressionError;
 use crate::markdown::schemas::catalog::{CatalogHandle, CurrentMemberOrigin, GlobalCatalog};
 
-/// The reserved root mirroring `ctx`.
+/// The reserved root holding every `ctx` key plus the selected host's members.
 pub(crate) const CURRENT_ROOT: &str = "current";
 
 /// The `area` a fail-closed lazy read reports its partial capture under.
@@ -500,9 +503,9 @@ impl CurrentScope {
         let (key, tail) = split_first_segment(rest);
         // A built-in member keeps its group's rule; a member only the
         // selected host's extension declares is always the provider's.
-        let group = match ContextGroup::for_key(key) {
-            Some(group) => Some(group),
-            None if self.extends(key) => None,
+        let group = match current_member_kind(key, self.authority.catalog()) {
+            Some(CurrentMemberKind::BuiltIn(group)) => Some(group),
+            Some(CurrentMemberKind::Extension) => None,
             None => return Err(unknown_path(CURRENT_ROOT, rest)),
         };
         if self.authority.discovering {
@@ -528,14 +531,6 @@ impl CurrentScope {
         Ok(walk_tail(value, tail))
     }
 
-    /// Whether `key` is a member the selected host's extension adds.
-    fn extends(&self, key: &str) -> bool {
-        self.authority
-            .catalog()
-            .and_then(|catalog| catalog.current_member(key))
-            .is_some_and(|member| member.origin == CurrentMemberOrigin::Extension)
-    }
-
     fn memoized(&self, root: &str, key: &str) -> Option<Value> {
         lock(&self.memo).get(&memo_key(root, key)).cloned()
     }
@@ -547,6 +542,52 @@ impl CurrentScope {
 
 fn memo_key(root: &str, key: &str) -> String {
     format!("{root}.{key}")
+}
+
+/// What a first-segment name of `current` is under the selected catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CurrentMemberKind {
+    /// A built-in member, read by its `ctx` group's rule.
+    BuiltIn(ContextGroup),
+    /// A member only the selected host's extension declares.
+    Extension,
+}
+
+/// The one membership rule for `current`, shared by the lazy root and the
+/// editor's static check ([`unknown_current_member`]) so the two cannot
+/// drift. `None` is a name the root has no member for.
+fn current_member_kind(key: &str, catalog: Option<&GlobalCatalog>) -> Option<CurrentMemberKind> {
+    if let Some(group) = ContextGroup::for_key(key) {
+        return Some(CurrentMemberKind::BuiltIn(group));
+    }
+    catalog
+        .and_then(|catalog| catalog.current_member(key))
+        .filter(|member| member.origin == CurrentMemberOrigin::Extension)
+        .map(|_| CurrentMemberKind::Extension)
+}
+
+/// The member a dotted variable `path` selects from `current` when the lazy
+/// root under `catalog` (the selected host's, `None` for Darkmatter's
+/// built-in members alone) has no such member, so evaluating the read fails
+/// with [`ExpressionError::ReservedRootPathUnknown`].
+///
+/// `None` for a path outside `current`, bare `current`, and a known first
+/// member; what follows a known member (`current.branch.x`) is a value
+/// projection, never a membership question.
+///
+/// ## Examples
+///
+/// ```
+/// use darkmatter::markdown::compose::context::current::unknown_current_member;
+///
+/// assert_eq!(unknown_current_member("current.ctx.cwd", None), Some("ctx"));
+/// assert_eq!(unknown_current_member("current.claudine_pid", None), Some("claudine_pid"));
+/// assert_eq!(unknown_current_member("current.branch", None), None);
+/// ```
+pub fn unknown_current_member<'p>(path: &'p str, catalog: Option<&GlobalCatalog>) -> Option<&'p str> {
+    let rest = strip_root(path, CURRENT_ROOT)??;
+    let (key, _) = split_first_segment(rest);
+    current_member_kind(key, catalog).is_none().then_some(key)
 }
 
 /// Whether the request owns `group` outright, so `current` reads it fixed.
@@ -977,6 +1018,52 @@ mod tests {
             );
         }
         assert!(provider.calls().is_empty(), "an unknown path observes nothing: {:?}", provider.calls());
+    }
+
+    /// The static membership answer and the lazy root's agree path for path
+    /// under every catalog: a path is reported unknown exactly when reading
+    /// it fails with `ReservedRootPathUnknown`.
+    #[test]
+    fn the_static_membership_check_agrees_with_the_lazy_root() {
+        let provider = ScriptedRefresh::new([("claudine_pid", json!(4242)), ("agent_pid", json!(7))]);
+        let pid = test_support::pid_catalog();
+        let other = test_support::extended_catalog(&[("acme_pid", "number")]);
+        let paths = [
+            "current",
+            "current.branch",
+            "current.branch.x",
+            "current.today",
+            "current.claudine_pid",
+            "current.agent_pid",
+            "current.claudine_pidd",
+            "current.agent_pidx",
+            "current.acme_pid",
+            "current.ctx.cwd",
+            "current.env.HOME",
+            "currently",
+            "ctx.claudine_pid",
+        ];
+        for (label, catalog) in [("default", None), ("pid", Some(pid)), ("other", Some(other))] {
+            let installed = match &catalog {
+                Some(catalog) => authority(&provider).with_catalog(catalog.clone()),
+                None => authority(&provider),
+            };
+            let scope = CurrentScope::new(installed);
+            let handle = catalog.as_deref();
+            for path in paths {
+                let runtime_unknown = matches!(
+                    scope.resolve(path, &context()),
+                    Some(Err(ExpressionError::ReservedRootPathUnknown { .. }))
+                );
+                assert_eq!(
+                    unknown_current_member(path, handle).is_some(),
+                    runtime_unknown,
+                    "{label}: {path}",
+                );
+            }
+        }
+        assert_eq!(unknown_current_member("current.ctx.cwd", None), Some("ctx"));
+        assert_eq!(unknown_current_member("current.claudine_pidd", Some(&*test_support::pid_catalog())), Some("claudine_pidd"));
     }
 
     #[test]

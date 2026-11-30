@@ -460,15 +460,17 @@ pub enum ExpressionError {
         detail: String,
     },
 
-    /// A path under a lazy reserved root that names no member of it. The root
-    /// cannot be shadowed and has no authored fallback, so the reference can
-    /// never resolve; it is surfaced instead of rendering empty. This is how the
-    /// removed `current.ctx.*` / `current.env.*` nesting fails after the clean
-    /// break (**R33**).
+    /// A path under a lazy reserved root that names no member of it: neither
+    /// a `ctx` variable nor a member the selected host adds. The root cannot
+    /// be shadowed and has no authored fallback, so the reference can never
+    /// resolve; it is surfaced instead of rendering empty, under the code
+    /// [`UNKNOWN_CURRENT_MEMBER_CODE`](super::UNKNOWN_CURRENT_MEMBER_CODE).
+    /// This is also how the removed `current.ctx.*` / `current.env.*`
+    /// nesting fails after the clean break (**R33**).
     #[error(
-        "`{path}` is not a member of the reserved `{root}` root: `current` mirrors \
-         the `ctx` variables by name, so there is no `current.ctx.*` or \
-         `current.env.*` nesting"
+        "`{path}` is not a member of the reserved `{root}` root: `current` holds \
+         the `ctx` variables by name, plus any members the selected host adds, \
+         so there is no `current.ctx.*` or `current.env.*` nesting"
     )]
     ReservedRootPathUnknown {
         /// The lazy root, `current`.

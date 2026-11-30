@@ -499,6 +499,33 @@ fn a_later_catalog_claiming_an_earlier_name_is_refused_at_its_declaration() {
     }
 }
 
+/// A catalog refused because its companion leaves a function incomplete
+/// still claims the names it declares: the later claim is refused beside
+/// the incomplete function, whichever catalog is incomplete.
+#[test]
+fn an_incomplete_catalog_still_takes_part_in_the_name_check() {
+    for incomplete in ["schemas/a.yaml", "schemas/b.yaml"] {
+        let mut bundle = two_catalogs(&[("shared_name", &[])], &[("Shared_Name", &[])]);
+        let facts = companion_of(incomplete);
+        let broken = bundle.members[&facts].replacen("\"aliases\": []", "\"aliases\": [1]", 1);
+        bundle = bundle.with_member(&facts, &broken);
+        let (later_file, later_at) = declared(&bundle, "schemas/b.yaml", "Shared_Name");
+        let fixture = Fixture::new();
+        fixture.install_bundle("host", &bundle);
+
+        let loaded = fixture.load();
+
+        assert!(loaded.profiles.is_empty(), "{incomplete}: nothing is published");
+        let messages: Vec<&str> = loaded.diagnostics.iter().map(|diagnostic| diagnostic.message.as_str()).collect();
+        assert!(messages.iter().any(|message| message.contains("its functions are incomplete")), "{incomplete}: {messages:#?}");
+        let collisions: Vec<&darkmatter::config::registration::RegistrationDiagnostic> =
+            loaded.diagnostics.iter().filter(|diagnostic| diagnostic.message.contains("share one namespace")).collect();
+        let [collision] = collisions.as_slice() else { panic!("{incomplete}: one name refusal: {:#?}", loaded.diagnostics) };
+        let file = fixture.path(&format!("host/{later_file}"));
+        assert_eq!(site(collision), (file.as_path(), Some("files[6]"), Some(later_at)), "{incomplete}: {collision:#?}");
+    }
+}
+
 /// Two hosts may each publish the same canonical name and alias: each
 /// host's catalogs are a name space of their own.
 #[test]

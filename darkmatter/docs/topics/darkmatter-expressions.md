@@ -825,7 +825,7 @@ name can shadow the namespace.
 | `fm` / `fm.*` | the **current** document's frontmatter (this document) | eager |
 | `ctx.*` | runtime context (date/time, repo, OS, hardware, …) — see [context variables](state-management/context-variables.md) | eager, captured once per request |
 | `env.*` | the document's captured environment (the same map `{{VAR}}` file references read) | eager |
-| `current.*` | the same keys as `ctx.*`, each observed when the reference is evaluated | lazy |
+| `current.*` | every `ctx.*` key, each observed when the reference is evaluated, plus any members the selected host adds | lazy |
 | `local.*` | the nearest binding of an enclosing `::map`/`::filter` body or callback; absent (`null`) outside any such scope | bound per scope |
 
 Each document captures `env` once. Loop iterations, retries, resumes, and
@@ -838,8 +838,31 @@ from the live process.
 
 ### The lazy `current` namespace
 
-`current` mirrors `ctx` key for key. There is no nesting: `current.ctx.x` and
+`current` has every key `ctx` has, each observed when the reference is
+evaluated. Without a host extension that is its whole shape: `current` and
+`ctx` list the same keys. A registered host can add members of its own, such
+as Claudine's `current.claudine_pid`, which exist only in that host's
+documents; there `current` is a superset of `ctx`, the shared keys plus the
+host's. `ctx` is never extended. See
+[Host members of `current`](state-management/context-variables.md#host-members-of-current).
+There is no nesting: `current.ctx.x` and
 `current.env.x` name no member and fail as unknown paths.
+
+A dotted read of a member the document's host does not have fails when it is
+evaluated, reported under the code `dm.expression.unknown_current_member`
+wherever it is read, a `::map`/`::filter` callback included
+(`md compose --output json` shows it in `diagnostics`), and DMLS marks the
+same error on the member name as you type:
+
+```markdown
+{{ current.branch }}         ← every host has it
+{{ current.claudine_pid }}   ← fine under Claudine; an error under md
+{{ current.claudine_pidd }}  ← an error everywhere: a typo
+```
+
+The editor checks only what is certain to fail: bare `current`, what a known
+member returns (`current.branch.name`), and the placeholder selectors below
+are never reported.
 
 - **Freshness.** `ctx.branch` is the branch at the start of the request;
   `current.branch` is the branch when the expression evaluating it runs.
@@ -857,8 +880,23 @@ from the live process.
   reference time.
 - **Cost.** A `current.*` reference adds no eager capture, and an unreached
   reference observes nothing.
-- **Bare `current`** enumerates the context variable names with no value
-  observed for any of them.
+- **Bare `current`** enumerates the context variable names, then any host
+  members, with no value observed for any of them.
+- **Only the dotted path reads a member.** Write `current.branch` (or
+  `(current.branch)`) to read the live value. A bracket or member step on
+  bare `current` selects from the key listing above, so it reads that
+  listing's `null` placeholder, whatever the member, and the checker types it
+  `null` too:
+
+  | Expression | Reads | Checked as |
+  | --- | --- | --- |
+  | `current.claudine_pid`, `(current.claudine_pid)` | the live value | the member's type (a number) |
+  | `current['claudine_pid']`, `(current).claudine_pid` | the listing's placeholder | `null` |
+
+  So `{{ min(current['claudine_pid'], 5) }}` is refused before anything runs,
+  in the editor and at launch, as a call that passes `null` where a number is
+  required, and a guard such as `when: "current['claudine_pid'] != null"`
+  is always false.
 - **Who supplies the answer.** `md compose` refreshes at the directory the
   request captured — never the process CWD at reference time. An embedder that
   drives composition installs its own capability; a key it does not supply
