@@ -149,11 +149,11 @@ decisions_for_review:
   for a path names a reader file, package or transcluding document that does
   not exist on that side, every record for that path is withheld and the
   path gets `test_input_facts_incomplete`; valid records for other paths are
-  kept. Supplied reader facts and their coverage checks skip internal
-  prompt folders. Declared Cargo source-input candidates currently have
-  no equivalent exclusion. The supplied fact producer applies the
-  planner's source-path eligibility restriction. Alternative: keep the
-  valid records of a partly invalid path. Redoing: one branch in impact.rs.
+  kept. Supplied reader facts, their coverage checks, and declared Cargo
+  source-input candidates skip internal prompt folders. The supplied fact
+  producer applies the planner's source-path eligibility restriction.
+  Alternative: keep the valid records of a partly invalid path. Redoing:
+  one branch in impact.rs.
 - |-
   Which hop a multi-step Cargo effect's `conditional` describes. For an
   indirect effect (app -> mid -> core), `conditional` is the declaration
@@ -895,3 +895,13 @@ the public `target_discovery` cases for all five auto flags asserted a
 located diagnostic, the target limit, and zero named targets for the
 affected candidate. The explicit-target control kept its independently
 established name.
+
+### Record correction, 2026-11-29 (review 16)
+
+The decision record still described the declared Cargo source-input behavior
+observed in review 7, before that repair. Declared candidates now share the
+internal-prompt exclusion with supplied reader facts and their coverage
+checks. The public
+[`cargo_source_inputs_prompt_exclusion_applies_to_declarations_and_supplied_facts`](../../change-detection/lib/tests/l1/robustness.rs)
+fixture passed in the 842-test area run. It checks the three internal
+prompt folders and retains the ordinary source-input control.

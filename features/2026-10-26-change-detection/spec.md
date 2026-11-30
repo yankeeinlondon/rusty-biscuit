@@ -32,7 +32,7 @@ $schema:
   implemented_by: string -> the agent who implemented the plan
 reviewed_by: codex/gpt-6.2-sol
 reviewed_on: 2026-11-19
-review_iterations: 14
+review_iterations: 19
 needs_rulings: false
 rulings:
 - id: worth-it-insufficient-data

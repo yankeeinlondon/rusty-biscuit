@@ -12,6 +12,11 @@ implementation_10: "2026-11-29T11:36:26-08:00"
 implementation_11: "2026-11-29T12:21:43-08:00"
 implementation_12: "2026-11-29T13:29:38-08:00"
 implementation_13: "2026-11-29T14:55:12-08:00"
+implementation_14: "2026-11-29T16:08:24-08:00"
+implementation_15: "2026-11-29T17:51:47-08:00"
+implementation_16: "2026-11-29T18:34:06-08:00"
+implementation_17: "2026-11-29T19:10:21-08:00"
+implementation_18: "2026-11-29T19:22:33-08:00"
 ---
 
 # Change Detection: Review Implementation Log
@@ -1610,29 +1615,29 @@ file types whose full bytes capture retains.
 
 | ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
 | --- | --- | --- | --- |
-| R14-F1 | Markdown header scans repeatedly read past lone carriage returns | pending | |
-| R14-F1.1 | Disk capture (unpinned, pinned) of 48 CR guides, closed/unclosed/four-dash → linear terminator search, same effects and bounds | pending | |
-| R14-F1.2 | Staged and committed object capture of CR guides → object reuse kept, linear scan | pending | |
-| R14-F1.3 | Full-cache alias, exact rename, dispatcher, matcher → one selection, one YAML read, linear | pending | |
-| R14-F1.4 | Cargo Markdown module gate, full bytes and header fallback → same decisions, linear in both scanner calls | pending | |
-| R14-F1.5 | Early close, mixed endings, LF/CRLF/unfenced controls → stop at first LF or CR (one byte for CRLF), keep fast controls | pending | |
-| R14-F1.6 | Work measurement and in-memory snapshot → counter measures actual search work so the regression fails a test | pending | |
-| R14-F2 | A lone carriage return can hide a frontmatter limit or diagnostic | pending | |
-| R14-F2.1 | Oversized closed guide with LF, CRLF, CR opener + LF, all CR, BOM + CR, all modes → same scoped size limit | pending | |
-| R14-F2.2 | Invalid UTF-8 before closer with same opener shapes → `malformed_document` at the invalid byte | pending | |
-| R14-F2.3 | Complete extraction and decidable bounds controls → preserved | pending | |
-| R14-F2.4 | Side-specific matcher, changed-file row, JSON/plain → limit/diagnostic on affected side, good effect kept, exit 0 | pending | |
-| R14-F2.5 | Cargo closed-envelope check and native config loaders → unchanged | pending | |
-| R14-F3 | Structured report locations count lone carriage returns as text | pending | |
-| R14-F3.1 | Frontmatter field and element spans with lone CR → written line and column | pending | |
-| R14-F3.2 | Fenced YAML loader and UTF-8 cut locations → actual line boundaries | pending | |
-| R14-F3.3 | Native JSON and YAML change locations and diagnostics (JSON and plain) → authored locations | pending | |
-| R14-F3.4 | Native TOML, Cargo manifest, lockfile → existing acceptance and rejection preserved | pending | |
-| R14-F3.5 | Other location sources (Rust, changed ranges, file paths, capture) → conventions kept | pending | |
-| R13-F1 | Fenced Markdown placement guidance omits the header window | pending | |
-| R13-F1.7 | Report, diagram, limit definition, overview, caller-skill mirrors → state bounded decision and fallback | pending | |
-| R13-F1.8 | Repository skill and full-reader source docs → state the recognition bound | pending | |
-| R13-F1.9 | Module and documentation controls → original outcomes preserved | pending | |
+| R14-F1 | Markdown header scans repeatedly read past lone carriage returns | fixed | every child below verified; `line_end` uses `memchr2` and stops at the first CR or LF (one byte of lookahead after a CR); `HeaderScan` records examined extent (`scanned`) and total search work (`searched`) |
+| R14-F1.1 | Disk capture (unpinned, pinned) of 48 CR guides, closed/unclosed/four-dash → linear terminator search, same effects and bounds | fixed | 48 × 947 KiB lone-CR guides, worktree user CPU s (saved / regressed / after): unclosed 2.58 / 18.31 / 1.79, divider 2.60 / 18.37 / 1.79, closer after padding 3.33 / 19.12 / 2.45; pinned within 0.05 s; saved scanner-run JSON agrees, and the final build changes the late-closer diagnostic line and column only; `frontmatter_unclosed_lone_cr_search_is_linear` |
+| R14-F1.2 | Staged and committed object capture of CR guides → object reuse kept, linear scan | fixed | staged and commits: unclosed 0.13 / 0.43 / 0.09, divider 0.10 / 0.43 / 0.08, closer after padding 0.81 / 1.09 / 0.75; the final build changes the late-closer diagnostic line and column only |
+| R14-F1.3 | Full-cache alias, exact rename, dispatcher, matcher → one selection, one YAML read, linear | fixed | orchestrator replay, staged, 969,760-byte unclosed CR guide: `.txt` + `.md` alias 0.07 / 0.37 / 0.03 s, exact rename `.txt` → `.md` 0.07 / 0.37 / 0.03 s, JSON byte-identical; `document_header_selected_prefix_is_reused_by_full_readers_and_the_matcher` keeps one selection and one parse |
+| R14-F1.4 | Cargo Markdown module gate, full bytes and header fallback → same decisions, linear in both scanner calls | fixed | orchestrator replay of the public `notes.md` module shape with an 882 KB closed lone-CR envelope: disk-only 0.18 / 0.86 / 0.13 s, staged 0.19 / 0.86 / 0.12 s, JSON byte-identical (same `module_path_unknown` limit, old placement kept); `document_header_fenced_markdown_*` pass |
+| R14-F1.5 | Early close, mixed endings, LF/CRLF/unfenced controls → stop at first LF or CR (one byte for CRLF), keep fast controls | fixed | mixed CR run then LF body worktree 2.73 / 6.44 / 2.30 s; short closed CR header 1.54 / 1.57 / 1.57 s; `frontmatter_lone_cr_closing_line_stops_the_search` (scanned = header + 1 for lone-CR and CR-then-LF bodies); LF closed 1.53 / 1.57 / 1.57, LF unclosed 2.59 / 1.67 / 1.79, LF divider 2.58 / 1.66 / 1.79 (dev-only `memchr` cost, decision recorded in Progress); unfenced first line still bypasses the closing search |
+| R14-F1.6 | Work measurement and in-memory snapshot → counter measures actual search work so the regression fails a test | fixed | `frontmatter_line_search_matches_the_character_decoder` asserts `(scanned, searched)` against an independently computed first-terminator extent; `document_header_lone_cr_header_scan_stops_at_the_closing_line` (public `analyze_recording_parses`, four modes) asserts every `DocumentHeader` record is header + 1; all five targeted tests failed with the old `line_end` swapped in (unit bound reported 12,593,091,213 searched bytes for a 1,052,672-byte window) |
+| R14-F2 | A lone carriage return can hide a frontmatter limit or diagnostic | fixed | every child below verified; `opens_with_fence` uses the first `line_spans` line (LF, CRLF, lone CR) as `extract_frontmatter_block` does; the `str::lines`-only lone-CR `Undecided` branch and `lines_first_is_fence` were removed |
+| R14-F2.1 | Oversized closed guide with LF, CRLF, CR opener + LF, all CR, BOM + CR, all modes → same scoped size limit | fixed | `document_header_window_cut_{lf,crlf,lone_cr_opener,lone_cr,bom_lone_cr}_is_a_limit` (worktree, staged, commits): `analysis_limit_reached` both sides at byte 0, no candidate; the three lone-CR shapes failed before (`left: []`) |
+| R14-F2.2 | Invalid UTF-8 before closer with same opener shapes → `malformed_document` at the invalid byte | fixed | `document_header_invalid_byte_and_complete_controls_for_every_ending`: `malformed_document` both sides at the invalid byte for all five shapes, and at written line 3 after R14-F3; lone-CR opener reported nothing before |
+| R14-F2.3 | Complete extraction and decidable bounds controls → preserved | clean | same test adds all five endings for the slack overflow (size limit), bad byte after a valid closer (effects kept), short unclosed file and unrepeated near-miss (nothing reported); LF forms kept by `document_header_large_body_keeps_effects_in_every_mode` and `documentation_kept_header_reads_like_the_whole_window` |
+| R14-F2.4 | Side-specific matcher, changed-file row, JSON/plain → limit/diagnostic on affected side, good effect kept, exit 0 | fixed | `document_header_lone_cr_cut_is_reported_on_the_affected_side_only` (commit mode both directions, oversized and invalid-byte): good side keeps effect and `markdown_frontmatter` row, record on bad side only, outcome completed; CLI `loaders_lone_cr_frontmatter_past_the_header_bound_is_a_limit_in_json_and_plain`: JSON limit, plain names `docs/cr.md`, exit 0, and it failed with the old fallback |
+| R14-F2.5 | Cargo closed-envelope check and native config loaders → unchanged | clean | `opens_closed_envelope` maps `Absent` and `Undecided` the same way, so removing the branch does not change the Cargo gate; `document_header_fenced_markdown_*` pass; TOML, JSON, and YAML loaders have no fence fallback. Sibling fixed in the same class: `\r\r---` (blank lone-CR first line) previously gave a false size limit, now nothing (`document_header_blank_lone_cr_line_before_a_fence_opens_nothing`, failed before) |
+| R14-F3 | Structured report locations count lone carriage returns as text | fixed | every child below verified; `Position::at` ends lines at LF, CRLF (once), and lone CR, keeping byte offsets and scalar-value columns; unit tests in `lib/src/report/tests.rs` |
+| R14-F3.1 | Frontmatter field and element spans with lone CR → written line and column | fixed | `line_endings_locate_structured_findings_on_their_written_lines`: lone-CR `kind` 1:24 → 3:7, list element 6:5, unresolved target 7:5, whole field 3:15, all equal to LF with bytes shifted only by endings; valid declaration matches both sides |
+| R14-F3.2 | Fenced YAML loader and UTF-8 cut locations → actual line boundaries | fixed | same test: fenced duplicate key 4:1, tag 3:9, second document 3:1, malformed YAML 3:1 for every ending; `line_endings_mixed_utf8_cut_is_located_on_its_written_line` 2:29 → 3:16 |
+| R14-F3.3 | Native JSON and YAML change locations and diagnostics (JSON and plain) → authored locations | fixed | same test: JSON `count` 3:12 old and new, YAML `count` 2:1, JSON duplicate key 3:5, YAML tag 2:1 for LF, CRLF, CR; CLI `loaders_lone_cr_diagnostics_are_located_on_their_written_lines` (JSON and plain agree on line 3 / line 2 / line 3) |
+| R14-F3.4 | Native TOML, Cargo manifest, lockfile → existing acceptance and rejection preserved | clean | `line_endings_toml_keeps_crlf_locations_and_rejects_lone_cr`: LF and CRLF scalar and dependency locations unchanged; lone CR still `malformed_document` from config and Cargo readers with no structured change. Decision: the rejection point moves from 1:(n+2) to 2:1 for the same byte (Progress) |
+| R14-F3.5 | Other location sources (Rust, changed ranges, file paths, capture) → conventions kept | clean | `source/compare.rs` `SideView::position` uses its own LF-only index (rustc numbering) and never calls `Position::at`; `LineRange`/unassigned ranges from the same index; file and capture paths carry no line; comment added |
+| R13-F1 | Fenced Markdown placement guidance omits the header window | fixed | every child below verified |
+| R13-F1.7 | Report, diagram, limit definition, overview, caller-skill mirrors → state bounded decision and fallback | fixed | `docs/report.md` `module_path_unknown` row, diagram node, fence paragraph, new late-closer paragraph and `notes.md` example; `docs/overview.md` size bounds: a closer within 1 MiB plus 4 KiB decides regardless of body size, a later closer follows the full-read rule; `just publish-skills` published `use-change-detection` with the qualified text |
+| R13-F1.8 | Repository skill and full-reader source docs → state the recognition bound | fixed | repository skill invariant, `Snapshot::read` doc (`side.rs`), `capture/snapshot.rs` header-read comment, `opens_closed_envelope` and `opens_with_markdown_envelope` docs state the window and full-read fallback (comment-only diffs) |
+| R13-F1.9 | Module and documentation controls → original outcomes preserved | clean | `cargo nextest … -E test(/fenced_markdown|module_path|document_header/)` 47 passed; full `just test` 835 passed |
 
 ### Progress
 
@@ -1644,7 +1649,7 @@ file types whose full bytes capture retains.
         - tests added: `frontmatter_lone_cr_closing_line_stops_the_search` (unit; lone-CR body and CR-then-LF body behind `---\r…\r---\r`: scanned = header + 1, searched = header + 3), `frontmatter_unclosed_lone_cr_search_is_linear` (unit; unclosed lone-CR opener over the 1 MiB + 4 KiB window: searched ≤ window + lone CRs), `document_header_lone_cr_header_scan_stops_at_the_closing_line` (L1, public `analyze_recording_parses`, worktree/pinned/staged/commits: one effect, the documentation parse is exactly the header, every `DocumentHeader` record is exactly header + 1 bytes)
         - red check: with the pre-repair `line_end` swapped in (reporting the bytes `skip_until` examined), all five targeted tests failed, including the unit linear bound (`searched 12593091213 of a 1052672-byte window`) and the L1 scan length; restored and all passed
         - sibling sweep: `HeaderScan::line` (first line and `lines_first_is_fence`) per-character, stops at first CR/LF: clean, peek now counted; `any_line`/`closing`: fixed; `opens_with_fence` (`str::lines` once per `read_document`, linear; R14-F2 owns the fallback): no change; `read_document`'s `ends_with` check O(1); `Payload::second_document_marker`/`yaml_loader` `line_spans` and `json_loader::byte_at` single linear passes; `source/compare.rs` LF index single pass; `report.rs` line/column (R14-F3 owns): untouched; capture (`side.rs` `DocumentHeader::of`/`of_vec`/`of_unpinned`/`of_captured`, `capture/snapshot.rs`, `capture/worktree.rs`) call only `header_len`: fixed through the shared scanner; Cargo gate (`cargo/targets.rs` → `opens_closed_envelope`) uses the same `HeaderScan::envelope`: both of its scans (capture + gate) are now linear, not deduplicated
-        - measured (`/tmp/r14-bench/bench.sh`, 48 × ~947 KiB guides, dev CLI, user CPU s; "regressed" = current tree with the pre-repair `line_end`, "before" = `/tmp/r13-bench/change-before`): cr-unterminated worktree 2.58 / 18.31 / 1.79, pinned 2.62 / 18.28 / 1.79, staged 0.13 / 0.43 / 0.09, commits 0.13 / 0.43 / 0.09; cr-divider worktree 2.60 / 18.37 / 1.79, pinned 2.58 / 18.28 / 1.79, staged and commits 0.10 / 0.43 / 0.08; cr-late (closer after the CR padding) worktree 3.33 / 19.12 / 2.45, pinned 3.33 / 18.96 / 2.45, staged and commits 0.81 / 1.09 / 0.75; mixed (CR run, closer, LF body) worktree 2.73 / 6.44 / 2.30, pinned 2.73 / 6.45 / 2.30, staged and commits 0.73 / 0.79 / 0.71; cr-closed and early (short closed CR header) 1.54 / 1.57 / 1.57 worktree, 0.08 staged and commits throughout. LF controls: closed 1.53 / 1.57 / 1.57, unterminated 2.59 / 1.67 / 1.79, divider 2.58 / 1.66 / 1.79 worktree (pinned the same, staged and commits ≤ 0.13). Load averages 3.4–11.7 (1 min). All 36 JSON outputs byte-identical across the three binaries; footprints unchanged
+        - measured (`/tmp/r14-bench/bench.sh`, 48 × ~947 KiB guides, dev CLI, user CPU s; "regressed" = current tree with the pre-repair `line_end`, "before" = `/tmp/r13-bench/change-before`): cr-unterminated worktree 2.58 / 18.31 / 1.79, pinned 2.62 / 18.28 / 1.79, staged 0.13 / 0.43 / 0.09, commits 0.13 / 0.43 / 0.09; cr-divider worktree 2.60 / 18.37 / 1.79, pinned 2.58 / 18.28 / 1.79, staged and commits 0.10 / 0.43 / 0.08; cr-late (closer after the CR padding) worktree 3.33 / 19.12 / 2.45, pinned 3.33 / 18.96 / 2.45, staged and commits 0.81 / 1.09 / 0.75; mixed (CR run, closer, LF body) worktree 2.73 / 6.44 / 2.30, pinned 2.73 / 6.45 / 2.30, staged and commits 0.73 / 0.79 / 0.71; cr-closed and early (short closed CR header) 1.54 / 1.57 / 1.57 worktree, 0.08 staged and commits throughout. LF controls: closed 1.53 / 1.57 / 1.57, unterminated 2.59 / 1.67 / 1.79, divider 2.58 / 1.66 / 1.79 worktree (pinned the same, staged and commits ≤ 0.13). Load averages 3.4–11.7 (1 min). The 36 outputs under `out/before`, `out/regressed`, and `out/after` are byte-identical for those scanner runs. On the later final build, eight CR-late and mixed reports have corrected line and column positions for the same diagnostic bytes. Footprints remained comparable
         - open: LF unterminated/divider are ~0.1 s (≈6 %) slower than the regressed binary (still ~0.8 s faster than before), because the `memchr` crate is unoptimized in the dev profile while std's `memchr` behind `skip_until` is prebuilt optimized; a `[profile.dev.package.memchr] opt-level` override would close it but is a root `Cargo.toml` change, not made
         - verified: `cargo nextest run -p change-detection --features test-fixtures -E 'test(/frontmatter|document_header|header|documentation::|parse_sharing/)'` 91 passed; `just lint` in `change-detection/` clean
         - orchestrator decision: keep `memchr2` without a workspace `[profile.dev.package.memchr]` override. Alternatives were (a) that override, which changes the dev fingerprint of every crate built on `memchr` across the workspace for a dev-only 0.1 s, and (b) caching a lookahead LF position, which is linear but reads past the first terminator and contradicts R14-F1.5's stop rule. The LF cost stays about 31 % below the pre-repair saved binary, and release builds optimize `memchr`
@@ -1676,3 +1681,332 @@ file types whose full bytes capture retains.
 - work completed for 'R14-F3 — Structured report locations count lone carriage returns as text' at 17:23:55
 - starting the work on 'R13-F1 — Fenced Markdown placement guidance omits the header window' at 17:23:55
         - defect class: documentation promises a bounded structural classification unconditionally, without the window that limits it and the fallback outside it
+        - verified (R13-F1.7–.9, code agrees with the finding): `cargo/targets.rs` `walk` calls `opens_with_markdown_envelope` before the read outcome; it applies `opens_closed_envelope(bytes, true)` to full bytes, or to `read_header` when the full read is `TooLarge`/failed. `HeaderScan::new` caps every scan at `MAX_DOCUMENT_HEADER_BYTES`, so a closer past 1 MiB plus 4 KiB is `Undecided` (three dashes) or `Absent` (unrepeated near-miss) and returns `false`. Then disk-only bytes past the window are `TooLarge` (`of_captured` keeps only the prefix) → `analysis_limit_reached`; a pinned blob within 8 MiB returns `Bytes` and is parsed as Rust. A closer inside the window declines the route regardless of body size, including past 8 MiB through `read_header`
+        - changed docs: `docs/report.md` `module_path_unknown` limit row (window bound and fallback); "Limits and diagnostics" lead-in ("not recognized as fenced Markdown"), Mermaid decision node ("closed within the first 1 MiB plus 4 KiB?"), the "Fenced Markdown is never Rust" paragraph (scan examines only the header window; decision independent of body length when the closer is inside it), a new paragraph on a closer past the window (full-read table applies; documentation reader's separate size limit for `---`, no frontmatter for a late four-dash repeat), and the `notes.md` example extended with the 1.2 MiB late-closer case per read source; `docs/overview.md` "Size bounds" bullet (window-bounded promise, later closer follows the full read)
+        - changed comments only (R13-F1.8): `.claude/skills/change-detection/SKILL.md` "Markdown is header-only" invariant (recognition bound, fallback per read source, separate documentation limit); `lib/src/side.rs` `Snapshot::read` doc; `lib/src/capture/snapshot.rs` `Source::Header` read comment; `lib/src/documentation/frontmatter.rs` `opens_closed_envelope` doc; `lib/src/cargo/targets.rs` `opens_with_markdown_envelope` doc. `git diff` of the four source files shows comment lines only
+        - caller skill: `docs/use-skills/use-change-detection/` only transcludes `cli.md`, `overview.md`, `report.md`; its `SKILL.md` restates nothing about the fence decision. `just publish-skills` succeeded; the installed `~/.claude/skills/use-change-detection/report.md` and `overview.md` carry the qualified wording. Grep for unqualified statements (`whatever its size`, `at any size`, `module_path_unknown`) leaves only documentation-header retention statements, which are correct
+        - verified (R13-F1.9): `cargo nextest run -p change-detection --features test-fixtures -E 'test(/fenced_markdown|module_path|document_header/)'` 47 passed; `just lint` clean for both crates
+- work completed for 'R13-F1 — Fenced Markdown placement guidance omits the header window' at 17:30:16
+        - orchestrator replays after all repairs (dev CLI, user CPU s, saved `/tmp/r13-bench/change-before` / `/tmp/r14-bench/change-regressed` (old `line_end`) / final build; load 9–10): R14-F1.4 `notes.md` module shape with an 882 KB closed lone-CR envelope, disk 0.18 / 0.86 / 0.13 and staged 0.19 / 0.86 / 0.12; R14-F1.3 staged `.txt` + `.md` alias 0.07 / 0.37 / 0.03 and exact rename 0.07 / 0.37 / 0.03. Every JSON output is byte-identical across the three binaries
+        - repository replay `change repo --base '75c6281ee^' --head 75c6281ee --json`: all 1,077,345 bytes byte-identical to the saved report for both the regressed and the final binary. Elapsed time was 57.4 s regressed and 58.3 s final (peak 409 MiB and 417 MiB) at load 4–8, against 26.83 s and 383.7 MiB in review 14. The saved regressed and final builds agree within noise on this run. This run alone does not establish the cause of the difference from review 14
+        - the author committed the working tree during this run (`7b897a45d` code, docs, and tests; `8500bb55b` planning records). The final gates below ran on that same tree; only this log is uncommitted
+
+### Completion Report
+
+- Outcome **complete**. Elapsed duration 1 h 32 min (16:08:24 → 17:39:29).
+- Parent findings: 4 total = 4 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed (R14-F1, R14-F2, R14-F3, R13-F1).
+- Instance rows: 19 total = 14 fixed + 5 clean (R14-F2.3, R14-F2.5, R14-F3.4, R14-F3.5, R13-F1.9). Every row has verification evidence, and no finding or instance ID is open.
+- R14-F1: the closing-line search finds the first CR or LF in one `memchr2` pass. The work counter records the bytes the search examined, so the earlier quadratic search fails three new tests.
+        - Lone-CR worktree runs dropped from 18.3–19.1 s to 1.79–2.45 s, below the saved pre-repair binary's 2.58–3.33 s.
+        - Object, alias, rename, and Cargo-gate routes keep the linear search. The alias and Cargo-gate reports are byte-identical. The CR-late and mixed guide reports on the final build reflect the repaired diagnostic coordinates.
+        - The LF controls stay 0.7–0.8 s below the saved binary. They run about 0.1 s above the regressed tree because `memchr` is unoptimized in dev builds. I kept that rather than add a workspace profile override; the decision is recorded under Progress.
+- R14-F2: the incomplete-read fallback recognizes an opener at the extractor's own first-line boundary.
+        - Lone-CR, BOM-plus-CR, and CR-opener guides now get the size limit, or `malformed_document` at the invalid byte, on the affected side, and the good side keeps its effect.
+        - A sibling instance in the same class was fixed: blank lone-CR lines before `---` no longer produce a false size limit.
+- R14-F3: `Position::at` ends lines at LF, CRLF, and lone CR for frontmatter, JSON, YAML, and TOML locations. Rust keeps rustc's LF-only numbering, through its own index.
+        - Decision: TOML's lone-CR rejection now reads 2:1 for the same byte offset. It is in the ledger only.
+- R13-F1: the report, overview, repository skill, and source docs say that the fence decision holds when the closer falls within 1 MiB plus 4 KiB. A later closer follows the full-read rule. The caller skill was republished.
+- No author decisions need human review.
+- Changed files (all in commit `7b897a45d`)
+        - R14-F1: `change-detection/lib/src/documentation/frontmatter.rs`, `lib/src/documentation/frontmatter/tests.rs`, `lib/src/documentation/tests.rs`, `lib/tests/l1/document_headers.rs`, `lib/Cargo.toml` (`memchr`), `Cargo.lock`, `docs/dependencies.md`, `.claude/skills/change-detection/SKILL.md`
+        - R14-F2: `lib/src/documentation/frontmatter.rs`, `lib/src/documentation/frontmatter/tests.rs`, `lib/src/documentation/tests.rs`, `lib/tests/l1/document_headers.rs`, `cli/tests/l1/loaders.rs`
+        - R14-F3: `lib/src/report.rs`, `lib/src/report/tests.rs` (new), `lib/src/source/compare.rs` (comment), `lib/tests/l1/line_endings.rs` (new), `lib/tests/l1/main.rs`, `lib/tests/l1/document_headers.rs`, `cli/tests/l1/loaders.rs`, `docs/report.md`, `docs/change-report-v1.schema.json`
+        - R13-F1: `docs/report.md`, `docs/overview.md`, `.claude/skills/change-detection/SKILL.md`, comments in `lib/src/side.rs`, `lib/src/capture/snapshot.rs`, `lib/src/documentation/frontmatter.rs`, and `lib/src/cargo/targets.rs`; `use-change-detection` republished
+        - Iteration records: `log.md`, `review-14.md` (frontmatter only)
+- Final verification on macOS, run with no subagent active
+        - `just test` in `change-detection/` passed 835 of 835 L1 tests in 24.202 s of nextest time, with 0 skipped and none at or above 5 s (load 12.5 at start). This verifies every row.
+        - `just lint` passed for both crates, `just check-tier-coverage change-detection` reported 0 stranded tests, and `git diff --check` passed.
+- No Windows cross-check was run. The changes are a byte scanner, a line counter, and the `memchr` crate, which is portable, with no path, filesystem, or OS-specific code.
+- No performance measurement was deferred.
+
+### Record corrections, 2026-11-29 (review 15)
+
+- The completion summary counted 21 child rows. The finding ledger contains
+  19 child rows, 14 marked fixed and five marked clean. I counted the child
+  IDs in the four parent groups and checked each one in review 15.
+- The final-build summary generalized byte equality from the earlier scanner
+  replays. I rebuilt the dev CLI, verified it matched the saved final
+  executable, and replayed the 36 saved commands. Twenty-eight JSON reports
+  match the saved scanner outputs byte for byte. The eight CR-late and mixed
+  reports keep the same effects and diagnostics at the same byte ranges, with
+  corrected line and column coordinates. For example, the diagnostic starting
+  at byte 22,332 now starts at line 296, column 1. I compared every diagnostic
+  byte range and the remaining JSON fields with each of the three saved sets.
+  The saved alias and module-gate reports remained byte-identical.
+- The invalid UTF-8 verification in R14-F2.2 used a malformed byte before a
+  closer. Direct worktree, staged, and commit runs show that a complete short
+  file ending halfway through a UTF-8 character instead receives the size
+  limit. Review 15 records this separate shape as R15-F1.
+
+## Implementation of Review Findings #15
+
+> **started at:** 2026-11-29T17:51:47-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/Volumes/coding/rusty-biscuit/features/2026-10-26-change-detection/review-15.md'
+- this is iteration 15 of the review-to-implement cycle
+- the review's `implemented` flag was already `false` before repairs began
+- the review-10 through review-14 repairs are committed (`7b897a45d` and earlier); this run builds on them
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R15-F1 | A short Markdown header ending mid-character reports a size limit | fixed | every child below verified; `read_document` now treats an incomplete final UTF-8 sequence as invalid when the decoded window is the whole file (`error_len().is_some() \|\| !truncated`), so both incomplete-read branches emit the located diagnostic; a sequence cut by the window or by a non-complete prefix stays the size limit |
+| R15-F1.1 | Short guide whose `summary` ends at `E2 80`, no closer; LF, CRLF, CR, mixed opener; disk-only, pinned, staged, commits → `malformed_document` at the first byte of the unfinished character | fixed | `document_header_partial_character_at_end_of_file_is_malformed_for_every_ending` (5 endings × worktree, staged, commits): `malformed_document` both sides at the `E2` byte, 3:10, no limit; `…_is_malformed_in_every_mode` adds disk-only and pinned worktree; before the fix both observed `[]` against `[(Both\|New, 44)]`; orchestrator CLI probe of a 42-byte LF guide: one diagnostic at 3:10, byte 40, exit 0, outcome completed |
+| R15-F1.2 | Apparent closing `---` followed directly by `E2 80` at end of file, same endings and modes → malformed-header diagnostic at the bad byte | fixed | same two tests: closing `---` followed directly by `E2 80` at end of file → `malformed_document` at the `E2` byte, 3:4, no limit, for every ending and mode; failed before the fix |
+| R15-F1.3 | Controls: ordinary invalid byte before closer (3:12), true window cut through a complete em dash (limit 1:1), complete em dash with and without closer, incomplete em dash after a terminated closer, capture keeps whole small prefix → outcomes kept | clean | `document_header_partial_character_controls_for_every_ending` (5 endings × 3 modes, passes with and without the fix): em dash straddling the window end of an oversized guide → `analysis_limit_reached` both sides at byte 0, no diagnostic; completed `E2 80 94` without closer → nothing; with closer → effect kept; `E2 80` after a terminated closer → effect kept; ordinary `\xff` before closer still located by `document_header_invalid_byte_and_complete_controls_for_every_ending`; unit `documentation_partial_character_at_end_of_file_is_malformed`: same bytes `complete: true` → Malformed at the `E2` offset, `complete: false` → `FrontmatterTooLarge` (failed before the fix); capture keeps the whole short undecided prefix, so `complete` is true there |
+| R15-F1.4 | One-sided EOF damage, reversed commits, staged JSON and plain → good side keeps effect, Markdown row kept, located malformed diagnostic on damaged side in both formats, exit 0 | fixed | `document_header_partial_character_at_end_of_file_is_reported_on_the_affected_side_only` (LF unclosed and CR closer, commits forward and reverse): good side keeps effect and `markdown_frontmatter` row, diagnostic on the damaged side only at the `E2` byte, no limit (before: `[]`); CLI `loaders_partial_character_at_end_of_frontmatter_is_malformed_in_json_and_plain`: JSON `(new, 39, 3, 10)`, plain `[malformed_document] … docs/guide.md:3:10`, no guide limit, old-side effect kept, exit 0 (before: `[]`) |
+| R15-F1.5 | Native TOML/JSON/YAML ending mid-character and the Cargo `.md` module gate → native `malformed_document` and bounded Cargo fallback kept | clean | `robustness::config_partial_character_at_end_of_file_is_malformed`: TOML, JSON and YAML ending in `E2 80` each give one path-scoped `malformed_document`, a `file_level` row and `structured_comparison_unavailable`, no size limit (whole-file decode, passes either way); Cargo gate: two rows added to `documentation_closed_envelope_matches_the_header_decision` (`---\nk: v\n---\xE2\x80` and an unclosed `summary: \xE2\x80`) → `opens_closed_envelope` false for complete and cut, so the bounded fallback is unchanged |
+
+### Progress
+
+- starting the work on 'R15-F1 — A short Markdown header ending mid-character reports a size limit' at 17:52:30
+        - defect class: a UTF-8 decoder's "incomplete sequence" result is read as a read-window cut even when the bytes handed to the reader are the whole file, so damaged text at end of file is reported as an oversized header instead of a located malformed-input diagnostic
+        - sweep of every `from_utf8` / `error_len` / `valid_up_to` site in `change-detection/lib/src` and `cli/src`: `read_document` (the one decision site, used by both incomplete-read branches), `HeaderScan::any_line` and `decode` (structural scans that only stop at the bad byte and decide no reason), native config loaders (whole-file `from_utf8`, already `malformed_document`)
+        - repair delegated to one foreground subagent; the orchestrator then checked the diff and reran every gate
+        - fix: in `read_document`, an incomplete final character is invalid when the decoded window is the whole file (`error_len().is_some() || !truncated`). Both incomplete-read branches (no closer, and an apparent closer ending at the decoded end) read that flag. A character cut by the window in a longer file stays the size limit. The inline comment states the corrected contract
+        - sibling sites checked: `HeaderScan::any_line` and `decode` treat an incomplete character as a structural stop and choose no reason. `opens_closed_envelope` returns false for both EOF shapes, now pinned by unit rows. The native config, source, capture, Cargo and report decoders decode whole buffers, so an incomplete character there is already invalid. No further instance was found
+        - tests added: 4 public tests in `lib/tests/l1/document_headers.rs`, 1 in `lib/tests/l1/robustness.rs`, 1 CLI test in `cli/tests/l1/loaders.rs`, plus a unit test and two `opens_closed_envelope` rows in `lib/src/documentation/tests.rs`. All five regression tests failed with the old line restored and pass with the fix
+        - `ANALYZER_VERSION` 6 → 7, following the repository skill's rule for any change in what is reported. `docs/report.md` now gives version `7` and its examples use it. "Limits and diagnostics" gained the rule that frontmatter which is not valid UTF-8, including a file ending partway through a character, is `malformed_document` at the first bad byte, and only a character split by the window in a longer file is the size limit. The docs had never described this classification, so the sentence fills a gap and corrects no stale text. `just publish-skills` republished `use-change-detection` with the new text
+        - performance replay (current dev CLI, `/usr/bin/time -l`, 48 LF unclosed guides at 947 KiB, load average 17): worktree 1.55 s user CPU against review 15's 1.79 s, staged 0.03 s against 0.09 s. The repair changes one boolean on the invalid-UTF-8 path and no scan work. The scanner work-count tests (`frontmatter_line_search_matches_the_character_decoder`, `document_header_lone_cr_header_scan_stops_at_the_closing_line`) still pass. Worktree peak footprint was 51.6 MiB (54,067,800 bytes), with each unclosed guide's whole window kept, which this change does not touch. Review 15 published no footprint for this fixture
+        - orchestrator CLI probe of a 42-byte LF guide whose `summary: ` ends at `E2 80`, with `src/lib.rs` edited: exit 0, outcome completed, a single `malformed_document` for `docs/guide.md` on the new side at 3:10, byte 40, and the plain stderr line `docs/guide.md:3:10`. A first probe also showed a 1:1 diagnostic. It came from the probe's own empty `out.json`, written inside the scanned worktree, and is not a defect
+- work completed for 'R15-F1 — A short Markdown header ending mid-character reports a size limit' at 18:25:30
+
+### Completion Report
+
+- Outcome **complete**. Elapsed duration 34 min (17:51:47 → 18:26).
+- Parent findings: 1 total = 1 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed (R15-F1).
+- Instance rows: 5 total = 3 fixed (R15-F1.1, .2, .4) + 2 clean (R15-F1.3, .5). Every row has verification evidence, and no finding or instance ID is open.
+- R15-F1: a short Markdown guide whose frontmatter ends partway through a UTF-8 character now reports `malformed_document` at the character's first byte, on the damaged side, in JSON and plain output. It no longer reports a false size limit. Window cuts, complete and post-closure controls, native loaders and the Cargo module gate keep their results.
+- No author decisions need human review. The `ANALYZER_VERSION` bump follows the existing repository rule.
+- Changed files
+        - R15-F1 code: `change-detection/lib/src/documentation/frontmatter.rs`, `lib/src/report.rs` (`ANALYZER_VERSION`)
+        - R15-F1 tests: `lib/src/documentation/tests.rs`, `lib/tests/l1/document_headers.rs`, `lib/tests/l1/robustness.rs`, `cli/tests/l1/loaders.rs`
+        - R15-F1 docs: `change-detection/docs/report.md`; `use-change-detection` republished
+        - Iteration records: `log.md`, `review-15.md` (frontmatter only)
+- Final verification on macOS, run with no subagent active
+        - `just test` in `change-detection/` passed 842 of 842 L1 tests (835 before this cycle) in 24.703 s of nextest time, with 0 skipped and none at or above 5 s. This verifies every row.
+        - `just lint` passed for both crates. `just check-tier-coverage change-detection` reported 0 stranded tests, and `git diff --check` passed.
+- No Windows cross-check was run. The change is one boolean in a byte decoder, with no path, filesystem, or OS-specific code.
+- No performance measurement was deferred.
+
+## Implementation of Review Findings #16
+
+> **started at:** 2026-11-29T18:34:06-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/Volumes/coding/rusty-biscuit/features/2026-10-26-change-detection/review-16.md'
+- this is iteration 16 of the review-to-implement cycle
+- the review's `implemented` flag was already `false` before repairs began
+- the review-15 repair is uncommitted in this worktree; this run builds on it
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R16-F1 | Matching test-input facts are reported missing when both revisions resolve to one commit | fixed | every child below verified; `bind_test_input_facts` now marks every side whose `inventory_id` equals a supplied set's ID and emits `test_input_facts_stale` only when a set matched neither side; rule and coverage decisions stay in the per-side loop |
+| R16-F1.1 | Commit comparison of two names for one commit, one (or two) supported fact sets with the shared inventory ID and empty coverage → both sides match | fixed | `analyze::analyze_test_input_facts_bind_both_sides_of_one_commit` (`main` vs tag `same`, equal IDs asserted, 1 and 2 copies of a supported empty-coverage set): no test-input limit; before the fix it failed with `[(TestInputFactsMissing, Some(New))]`. Unit `impact_test_inputs_one_set_binds_both_sides_with_one_identity`: relationships on `[Old, New]`, no findings; before: `[Old]` |
+| R16-F1.2 | Report projection of that case → completed, zero files, zero readers, no test-input limit | fixed | same public test: outcome completed, `files` empty, zero `test_input` relationships, no test-input limit; schema-validated report |
+| R16-F1.3 | Equal-identity fact set with an unsupported rule → `test_input_facts_unsupported` on both sides, no missing limit | fixed | same public test: unsupported rule gives `TestInputFactsUnsupported` on Old and New, no missing limit (previously unsupported Old + missing New by the same lookup) |
+| R16-F1.4 | Unrelated ID → stale plus missing per side; facts omitted → both-sides missing (controls kept) | clean | same public test, controls on the equal-ID repo: unrelated ID → missing Old, missing New, stale; omitted facts → one `(Missing, Both)`. Also still covered by `analysis_test_input_facts_exact_stale_partial_and_missing` and unit `impact_test_inputs_absent_facts_are_missing_for_both_sides`; passed before and after |
+| R16-F1.5 | Distinct-ID edited guide in committed, staged, worktree → one relationship per side, no limit (control kept) | clean | new `analyze::analyze_test_input_facts_bind_each_distinct_side_in_every_mode` (commits, staged, worktree; distinct IDs asserted): one relationship per side, no test-input limit; existing `analyze_binds_matching_test_input_facts_to_each_side` and the capture staging tests still pass |
+| R16-F1.6 | Failed capture bypasses fact binding; CLI supplies no fact set (controls kept) | clean | `analyze_failed_comparisons_are_never_empty_successes` still passes; a failed capture returns at `lib.rs` before fact binding (the `Outcome::Failed` early return). The CLI builds `AnalysisRequest` without `test_input_facts`, so it cannot reach this lookup |
+| R16-F2 | CLI guidance promises a test-input limit on failed captures | fixed | all four statements now say the limit applies to completed or partial reports and that a failed report has no limits; failed-report example unchanged; CLI tests pin both behaviors |
+| R16-F2.1 | `docs/cli.md` "What you can do with a report" → limit stated only for reports that reach analysis | fixed | `docs/cli.md` "What you can do with a report": completed or partial reports carry the limit; a failed report (exit 1) has empty `limits` and diagnostics explaining the capture failure |
+| R16-F2.2 | `docs/overview.md` "Limits" → same qualification | fixed | `docs/overview.md` "Limits" bullet qualified the same way |
+| R16-F2.3 | `docs/report.md` "Relationships" → same qualification; failed-report example kept | fixed | `docs/report.md` test-input paragraph qualified and linked to the unchanged "A failed report" example |
+| R16-F2.4 | `use-change-detection` caller skill source → same qualification, republished | fixed | `docs/use-skills/use-change-detection/SKILL.md` item 4 qualified; `just publish-skills` republished `use-change-detection`, and the installed copy contains the new sentence. CLI tests `cli::json_outside_git_emits_one_failed_report` (now asserts `limits == []` and `not_a_repository`) and `cli::json_in_a_clean_repository_completes` (now asserts exactly the both-sides `test_input_facts_missing` limit) pass |
+
+### Progress
+
+- starting the work on 'R16-F1 — Matching test-input facts are reported missing when both revisions resolve to one commit' at 18:37:40
+        - defect class: a content identity that both captured sides can share is used as a unique key, so a lookup stops at the first side and the other side is treated as having no matching data
+        - sweep of `inventory_id` consumers in `lib/src` and `cli/src`: `impact::bind_test_input_facts` (the only lookup that maps an identity to a side; `position` marks one side), `capture.rs` and `capture/identity.rs` (`comparison_id` hashes both IDs positionally and decides nothing per side), `lib.rs` report assembly (projects each side's ID into `FactSide` by position; no lookup). No other first-match lookup over sides exists
+        - repair delegated to one foreground subagent; the orchestrator reviewed the diff, rewrapped the `bind_test_input_facts` docstring, and tightened the overview and caller-skill wording
+        - fix: in `impact::bind_test_input_facts`, the `position` lookup became a loop that marks every side whose `inventory_id` equals the supplied ID; `test_input_facts_stale` is emitted only when nothing matched. The per-side `bind_side` loop is unchanged
+        - guidance updated in the same change: `bind_test_input_facts` docstring, `TestInputFacts` and `SideTestInputFacts` docs in `lib/src/lib.rs`, the library paragraph in `docs/overview.md`, and the caller skill's `AnalysisRequest` sentence. A supplied set applies to both sides when both reported `inventory_id` values match the set's ID. Review 17 identified broader wording in the guidance.
+        - tests added: public `analyze_test_input_facts_bind_both_sides_of_one_commit` and `analyze_test_input_facts_bind_each_distinct_side_in_every_mode` in `lib/tests/l1/analyze.rs`, unit `impact_test_inputs_one_set_binds_both_sides_with_one_identity`. With the old lookup restored, the equal-ID public test and the unit test failed; with the fix they pass (0.02–0.30 s each)
+        - `ANALYZER_VERSION` stays 7: the 6 → 7 bump from cycle 15 is still uncommitted (`HEAD` reports 6), and this log's practice is one bump per uncommitted chain. If the cycle-15 and cycle-16 repairs are committed separately, bump to 8 in the second commit and update `docs/report.md`
+        - no performance measurement applies: earlier measurements ran the CLI, which supplies no test-input facts and never reaches the changed loop; the loop is two iterations per supplied set
+- work completed for 'R16-F1 — Matching test-input facts are reported missing when both revisions resolve to one commit' at 18:57:10
+- starting the work on 'R16-F2 — CLI guidance promises a test-input limit on failed captures' at 18:57:20
+        - defect class: documentation states an unconditional property of every report that holds only for reports that reached analysis, so a caller cannot tell an unavailable comparison from an analyzed one with unknown test-input coverage
+        - sweep of `test_input_facts_missing` and "test-input facts" across `change-detection/README.md`, `docs/`, `cli/src`, and the repo skill `.claude/skills/change-detection`: the four statements the review named are the only unconditional claims; the schema enum, report examples, `render.rs` fixtures, and the `test_input` origin row describe completed reports and are accurate
+        - code check: `lib.rs` returns a failed report before analysis (`Outcome::Failed` early return), while completed and partial outcomes both run fact binding, so the qualification is "completed or partial"
+        - repaired by the orchestrator directly (four sentences and two test assertions; a subagent was not warranted)
+        - tests: `cli::json_outside_git_emits_one_failed_report` now asserts empty `limits` and a `not_a_repository` diagnostic; `cli::json_in_a_clean_repository_completes` now asserts exactly the both-sides missing-facts limit. Both pass
+- work completed for 'R16-F2 — CLI guidance promises a test-input limit on failed captures' at 18:59:40
+
+### Completion Report
+
+- Outcome **complete**. Elapsed duration 29 min (18:34:06 → 19:03).
+- Parent findings: 2 total = 2 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed (R16-F1, R16-F2).
+- Instance rows: 10 total = 7 fixed (R16-F1.1, .2, .3, R16-F2.1–.4) + 3 clean (R16-F1.4, .5, .6). Every row has verification evidence, and no finding or instance ID is open.
+- R16-F1: a supplied fact set now binds to every captured side with its inventory ID, so two revision names for one commit get no spurious missing limit, and an unsupported rule is reported as unsupported on both sides. Stale, absent, distinct-side, and failed-capture behavior is unchanged.
+- R16-F2: the CLI guide, overview, report reference, and caller skill now say the missing-facts limit applies to completed or partial reports, and that a failed report has no limits.
+- No author decisions need human review. Keeping `ANALYZER_VERSION` at 7 follows the existing one-bump-per-uncommitted-chain practice and is noted above.
+- Changed files
+        - R16-F1 code: `change-detection/lib/src/impact.rs`, `lib/src/lib.rs` (doc comments only)
+        - R16-F1 tests: `lib/src/impact.rs` (unit), `lib/tests/l1/analyze.rs`
+        - R16-F1 and R16-F2 docs: `change-detection/docs/overview.md`, `docs/use-skills/use-change-detection/SKILL.md` (republished)
+        - R16-F2 docs: `change-detection/docs/cli.md`, `docs/report.md`
+        - R16-F2 tests: `change-detection/cli/tests/l1/cli.rs`
+        - Iteration records: `log.md`, `review-16.md` (frontmatter only)
+- Final verification on macOS, run with no subagent active
+        - `just test` in `change-detection/` passed 845 of 845 L1 tests (842 before this cycle) in 24.577 s of nextest time, with 0 skipped and none at or above 5 s. This verifies every row.
+        - `just lint` passed for both crates. `just check-tier-coverage change-detection` reported 0 stranded tests, and `git diff --check` passed.
+- No Windows cross-check was run. The change is a side-matching loop and documentation, with no path, filesystem, or OS-specific code.
+- No performance measurement was deferred.
+
+### Record correction, 2026-11-29 (review 17)
+
+The progress entry described the shared fact set as applying when both sides
+capture the same content. The match requires equal inventory IDs. A public
+library replay used two distinct commits that point to the same Git tree. It
+returned different inventory IDs and a new-side missing-facts limit when given
+only the base ID. The branch and tag pointing to the same commit shared an ID
+and accepted one set for both sides. [Review 17](review-17.md)
+
+## Implementation of Review Findings #17
+
+> **started at:** 2026-11-29T19:10:21-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/Volumes/coding/rusty-biscuit/features/2026-10-26-change-detection/review-17.md'
+- this is iteration 17 of the review-to-implement cycle
+- the review's `implemented` flag was already `false` before repairs began
+- the review-15 and review-16 repairs are uncommitted in this worktree; this run builds on them
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R17-F1 | Test-input guidance conflates identical file content with matching inventory IDs | fixed | every child below verified; all guidance now states the condition as equal reported `inventory_id` values, with the branch-and-tag positive example and distinct commits with one tree as the counterexample |
+| R17-F1.1 | `docs/overview.md` "Using the library" → condition stated as equal reported `inventory_id` values; branch-and-tag positive example; distinct commits with one tree have distinct IDs | fixed | paragraph rewritten: a set applies to every side whose reported `inventory_id` equals its ID; sides share an ID only when they capture the same commit (branch and tag); an empty child commit, and a clean index or worktree versus `HEAD`, have distinct IDs and need one set each |
+| R17-F1.2 | `use-change-detection` caller skill source → same wording, republished; installed copy matches | fixed | `docs/use-skills/use-change-detection/SKILL.md` `AnalysisRequest` sentence rewritten; `just publish-skills` republished it and `~/.claude/skills/use-change-detection/SKILL.md` contains the new sentences |
+| R17-F1.3 | `bind_test_input_facts` comment in `lib/src/impact.rs` → equal IDs, not "same Git tree" | fixed | inline comment now says both sides report one ID when they capture the same commit; the docstring says a set applies to every side whose `inventory_id` equals the set's ID. Code unchanged |
+| R17-F1.4 | `SideTestInputFacts` (and sibling `TestInputFacts`) public docs in `lib/src/lib.rs` → equal IDs, not "the two captures are identical" | fixed | `SideTestInputFacts` doc rewritten with the same wording. `TestInputFacts` ("bound to the captured sides whose `inventory_id` it names") and `AnalysisRequest::test_input_facts` ("for one or both sides") were already accurate: clean |
+| R17-F1.5 | Sweep of other guidance sites (README, `docs/`, repo skill, code comments) that describe when one fact set covers both sides | clean | grep for `inventory`, `identical`, `same content`, `same tree`, `both sides`, and `share` with test-input context across `README.md`, `docs/*.md`, `.claude/skills/change-detection`, `lib/src`, `cli/src`: `docs/report.md` side-identity definition ("changes whenever anything captured on that side changes") is accurate and the review cites it as correct; the `cli.md`/`render.rs` "both sides" hits are rendered limit output; `documentation/tests.rs:380` concerns frontmatter reuse by content digest, which the spec prescribes, not fact binding. No other site describes when a set covers both sides |
+| R17-F1.6 | Public test pinning distinct IDs for two commits with one tree (empty child commit) and one-set-per-ID clearing the limit | fixed | new `analyze::analyze_test_input_facts_match_inventory_ids_not_equal_content`: base commit and empty child (tree equality asserted), plus clean `Staged` and `Worktree` versus `HEAD`; each has zero changed files and distinct IDs; base-only set → exactly `(TestInputFactsMissing, New)`; one set per ID → no test-input limit. Passes (0.19 s); the branch-and-tag control `analyze_test_input_facts_bind_both_sides_of_one_commit` still passes |
+
+### Progress
+- starting the work on 'R17-F1 — Test-input guidance conflates identical file content with matching inventory IDs' at 19:10:49
+        - defect class: guidance describes when a supplied fact set covers both sides in terms of captured content, while the binder keys on the side identity, which also digests the commit (or index head and index) that was captured
+        - identity check in `lib/src/capture/identity.rs`: `commit_side` digests commit and tree, `index_side` digests head and entries, `worktree_side` digests head, index digest and entries, and each has a distinct `kind`. Equal IDs therefore arise only when both sides of a commit comparison resolve to one commit
+        - repaired by the orchestrator directly; the repair is four wording edits and one test, so a subagent was not warranted (same practice as R16-F2)
+        - edited `docs/overview.md`, caller skill source (republished), `lib/src/impact.rs` docstring and inline comment, `lib/src/lib.rs` `SideTestInputFacts` doc; no behavior change, so `ANALYZER_VERSION` stays 7
+        - added the public test `analyze_test_input_facts_match_inventory_ids_not_equal_content`, which runs the review's empty-child-commit case together with the clean staged and worktree cases
+        - no performance measurement applies, because no code path changed
+- work completed for 'R17-F1 — Test-input guidance conflates identical file content with matching inventory IDs' at 19:16:48
+
+### Completion Report
+
+- Outcome **complete**. Elapsed duration 7 min (19:10:21 → 19:17).
+- Parent findings: 1 total = 1 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed (R17-F1).
+- Instance rows: 6 total = 5 fixed (R17-F1.1, .2, .3, .4, .6) + 1 clean (R17-F1.5). No finding or instance ID remains open.
+- R17-F1: the overview, caller skill, binder comments, and `SideTestInputFacts` docs now say a set applies to every side whose reported `inventory_id` equals its ID. They give a branch and a tag on one commit as the shared case, and an empty child commit or a clean index or worktree versus `HEAD` as cases with distinct IDs. A new public test pins those cases.
+- No author decisions need human review.
+- Changed files
+        - R17-F1 docs: `change-detection/docs/overview.md`, `change-detection/docs/use-skills/use-change-detection/SKILL.md` (republished)
+        - R17-F1 comments: `change-detection/lib/src/impact.rs`, `change-detection/lib/src/lib.rs` (comment-only)
+        - R17-F1 tests: `change-detection/lib/tests/l1/analyze.rs`
+        - Iteration records: `log.md`, `review-17.md` (frontmatter only)
+- Final verification on macOS, run with no subagent active
+        - `just test` in `change-detection/` passed 846 of 846 L1 tests (845 before this cycle) in 24.551 s of nextest time, with 0 skipped and none at or above 5 s. This verifies R17-F1.6 and the unchanged behavior behind R17-F1.1–.4.
+        - `just lint` passed for both crates (exit 0). `just check-tier-coverage change-detection` (repo root) reported 0 stranded tests.
+- No Windows cross-check was run. The change is documentation plus one test using Git plumbing already exercised cross-OS by sibling fixtures.
+- No performance measurement was deferred.
+
+## Implementation of Review Findings #18
+
+> **started at:** 2026-11-29T19:22:33-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/Volumes/coding/rusty-biscuit/features/2026-10-26-change-detection/review-18.md'
+- this is iteration 18 of the review-to-implement cycle
+- the review's `implemented` flag was already `false` before repairs began
+- the review-15 to review-17 repairs are uncommitted in this worktree; this run builds on them
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R18-F1 | The published index identity formula omits the intent-to-add marker | fixed (implementation claim) | the report reference and public fixture agree for intent-to-add and ordinary staging. The fixture reconstructs the worktree identity of a fully materialized checkout. See the dated correction below for the sparse checkout case |
+| R18-F1.1 | `docs/report.md` "Identity generation 1" index row → documents the fourth `"intent_to_add"` element and when it appears | fixed | the row now gives `[path,mode,oid,"intent_to_add"]` for `git add -N` entries, stage-zero scope, and byte order. A follow-up paragraph defines `head` (or `null` when unborn), `path`, `mode`, and `oid`, says why the marker exists, and gives the review's `draft.md` example as hashed JSON |
+| R18-F1.2 | Worktree side row → shares the corrected index digest; its row inputs must also be reproducible | fixed for the materialized fixture | the digest includes unchanged paths from the full inventory, such as the materialized `keep.txt` with `{"staged":false,"unstaged":false,"untracked":false}`. The reference documents the row set, the ordinary `entry` form, and the `staging` form. It still omits the indexed entry used for an absent path in a sparse checkout |
+| R18-F1.3 | Sibling rows in the same table (`options_digest`, `test_input_facts.digest`, commit, empty, `comparison_id`, path interpretation, repository `id`) → each gives inputs a caller can reproduce | fixed (options and facts), clean (others) | `options_digest` said only "the serialized analysis options". It now gives the exact JSON `{"generation":1,"limits":{"file_bytes":8388608,"frontmatter_bytes":1048576,"relationships_per_origin":10000}}`, checked against `identity::options_digest` and the `side.rs` constants. The facts row now names the serialized `TestInputFacts` value. The commit row is already pinned by `capture_exact_committed_fixture_has_host_independent_identities`. Empty, `comparison_id`, path interpretation, and repository `id` were compared line by line with `identity.rs` and match |
+| R18-F1.4 | Installed caller skill (`use-change-detection/report.md`, whole-file `::file`) → carries the corrected formula | fixed | `just publish-skills` in `change-detection/` published it; `~/.claude/skills/use-change-detection/report.md` contains both `"intent_to_add"]` lines and the exact `options_digest` JSON |
+| R18-F1.5 | Code comments describing the formula (`lib/src/capture/identity.rs`) | clean | the `index_side` docstring already names the fourth element and the reason for it. `worktree_side` says "every inventory path", and `capture.rs:510-519` defines that set as the union of `HEAD`, the index, and the untracked leaves, which the docs now spell out. No code changed, so `ANALYZER_VERSION` stays 7 and no identity changed |
+| R18-F1.6 | Public regression test that rebuilds the documented formulas | fixed | new `capture::capture_local_side_identities_follow_the_published_formula_for_intent_to_add`. After `git add -N` on an empty `draft.md` beside a committed `keep.txt`, the staged ID equals the four-element formula and differs from the three-value one. The worktree ID equals the documented worktree formula, including the unchanged `keep.txt` row. `options_digest` and `comparison_id` equal their documented formulas. After `git add draft.md`, the staged ID equals the three-value formula. Passes in 0.223 s |
+
+### Progress
+
+- starting the work on 'R18-F1 — The published index identity formula omits the intent-to-add marker' at 19:22:44
+        - defect class: a published identity formula leaves out an input the runtime digests, so a caller cannot rebuild the reported ID from the documented inputs
+        - repaired by the orchestrator directly, as in R16-F2 and R17-F1. The repair is reference text plus one test, so a subagent was not warranted
+        - while writing the test, a wrong empty-blob constant and wrong row order each caused a mismatch (entries are byte-sorted). Both were fixed in the test; temporary debug prints in `identity.rs` were removed and `git diff` confirms the file is unchanged
+        - the worktree reconstruction exposed the second omission (R18-F1.2): unchanged tracked paths are part of the digest
+        - swept every row of the identity table against `capture/identity.rs` (R18-F1.3). `options_digest` was also not reproducible; it now gives its exact JSON
+        - republished the caller skill (R18-F1.4)
+        - no performance measurement applies, because no code path changed
+- work completed for 'R18-F1 — The published index identity formula omits the intent-to-add marker' at 19:49:45
+
+### Completion Report
+
+- Outcome **complete**. Elapsed duration 28 min (19:22:33 → 19:50).
+- Parent findings: 1 total = 1 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed (R18-F1).
+- Instance rows: 6 total = 4 fixed (R18-F1.1, .2, .4, .6) + 1 fixed/clean (R18-F1.3: options and facts rows fixed, the other rows clean) + 1 clean (R18-F1.5). No finding or instance ID remains open.
+- R18-F1: the report reference's identity table now documents the intent-to-add marker, the full worktree row set, and the exact options JSON. A public test rebuilds the index, worktree, options, and comparison identities from the published text.
+- No author decisions need human review.
+- Changed files
+        - R18-F1 docs: `change-detection/docs/report.md` (caller skill republished from it; the skill source file is a whole-file include and is unchanged)
+        - R18-F1 tests: `change-detection/lib/tests/l1/capture.rs`
+        - Iteration records: `log.md`, `review-18.md` (frontmatter only)
+- Final verification on macOS, run with no subagent active (load average 11.6)
+        - `just test` in `change-detection/` passed 847 of 847 L1 tests (846 before this cycle) in 24.938 s of nextest time, with 0 skipped and none at or above 5 s. This verifies R18-F1.6.
+        - `just lint` passed for both crates (exit 0). `just check-tier-coverage change-detection` (repo root) reported 0 stranded tests.
+- No Windows cross-check was run. The change is documentation plus one test using Git plumbing (`add -N`, `hash-object`) that sibling fixtures already exercise across OSes.
+- No performance measurement was deferred.
+
+### Record correction, 2026-11-29 (review 19)
+
+The ledger said the published formulas let a caller rebuild every local
+side identity. Its reconstruction test covers materialized paths. In
+review 19 I ran `change repo --json` before and after excluding
+`out/keep.txt` with `git sparse-checkout set --cone --sparse-index src`.
+The file disappeared from disk and the worktree inventory ID stayed the
+same. Reconstructing the row with the indexed blob matched the report's
+ID. Reconstructing it with a null entry gave a different hash. The record
+above now scopes the verified claim to the materialized fixture.
+[Review 19 verification](review-19.md#previous-finding-verification)
+
+## Implementation of Review Findings #19
+
+> **started at:** 2026-11-29T20:02:14-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/Volumes/coding/rusty-biscuit/features/2026-10-26-change-detection/review-19.md'
+- this is iteration 19 of the review-to-implement cycle
+- the review's `implemented` flag was already `false` before repairs began
+- the review-15 to review-18 repairs are uncommitted in this worktree; this run builds on them
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R19-F1 | Worktree capture ignores files recreated in sparse checkouts | pending | |
+| R19-F1.1 | Sniff index projection and worktree capture: a recreated skipped path (sparse full index, collapsed sparse directory, manual `--skip-worktree`) is observed on disk | pending | |
+| R19-F1.2 | Worktree file rows and staging: same path, entry, and staging flags as the full checkout | pending | |
+| R19-F1.3 | Modes, symlinks, submodule pointers of a present skipped entry go through the usual observation routes | pending | |
+| R19-F1.4 | Generic TOML/JSON/YAML key change reported | pending | |
+| R19-F1.5 | Cargo manifest and lockfile changes reported | pending | |
+| R19-F1.6 | Rust declaration and test change reported | pending | |
+| R19-F1.7 | Cargo reverse relationship and declared test-input candidate preserved | pending | |
+| R19-F1.8 | Documentation changed-path filter matches the unchanged guide on both sides | pending | |
+| R19-F1.9 | Documentation header reader uses the recreated guide's new declaration on the new side | pending | |
+| R19-F1.10 | Worktree inventory ID and comparison ID change with the recreated bytes | pending | |
+| R19-F1.11 | Supplied test-input facts keyed to the pre-edit worktree ID rejected as stale | pending | |
+| R19-F1.12 | Sparse absent control stays clean with the indexed fallback | pending | |
+| R19-F1.13 | `--staged` and committed modes unchanged | pending | |
+| R19-F1.14 | Unreadable present skipped path → `capture_failed`, partial, exit 1 | pending | |
+| R18-F1 | The worktree identity formula omits the sparse checkout fallback | pending | |
+| R18-F1.2 | Report reference documents the indexed fallback for absent skipped paths and sparse-directory leaf expansion; null only for other absent entries; caller skill republished | pending | |
+
+### Progress
+
