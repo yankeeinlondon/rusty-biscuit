@@ -128,6 +128,7 @@ claudine/registration/                 (authored, in the repository)
 ├── task-file.yaml, group-file.yaml, group-catalog-file.yaml
 │                                      yaml-schema
 ├── group.yaml, loop.yaml, seq.yaml    namespace-schema
+├── current.yaml                       namespace-schema (extend: true)
 └── action.yaml, claudine-config.yaml, content-policy.yaml, document.yaml,
     lifecycle-events.yaml, linking.yaml, sequence.yaml, shared.yaml
                                        type libraries (kind: schema)
@@ -140,7 +141,7 @@ these four:
 |---|---|---|
 | `schema-trigger` | selects a Markdown document by its frontmatter (`match:`) and types it (`$schema`) | `composition.yaml`, `sequence-document.yaml`, `task-document.yaml` |
 | `yaml-schema` | defines a YAML document kind | `formal-sequence-file.yaml`, `task-file.yaml` |
-| `namespace-schema` | declares one expression global that Claudine provides | `group.yaml`, `loop.yaml`, `seq.yaml` |
+| `namespace-schema` | declares one expression global that Claudine provides, or, with `extend: true`, adds members to a Darkmatter global | `group.yaml`, `loop.yaml`, `seq.yaml`; `current.yaml` extends `current` |
 | `schema` with a non-empty `types` and no `$schema` | supplies reusable named types, reached only through imports | the other eight |
 
 A `kind: schema` file that also declares a `$schema`, any other `kind`, or a
@@ -169,6 +170,7 @@ imports always use the path.
 | [`content-policy.yaml`](../../registration/content-policy.yaml) | a byte-for-byte copy of Content Policy's types for `content_policy`, so the bundle needs nothing outside it; a test keeps the copy equal to its source |
 | [`claudine-config.yaml`](../../registration/claudine-config.yaml) | the schema of Claudine's own `config.yaml` files, used by configuration validation and DMLS rather than by any trigger |
 | [`group.yaml`](../../registration/group.yaml), [`loop.yaml`](../../registration/loop.yaml), [`seq.yaml`](../../registration/seq.yaml) | the host globals `group`, `loop`, and `seq` (see [What Claudine adds to expression checking](#what-claudine-adds-to-expression-checking)) |
+| [`current.yaml`](claudine/registration/current.yaml) | Claudine's two members of Darkmatter's `current` root, `claudine_pid` and `agent_pid` (see [What Claudine adds to expression checking](#what-claudine-adds-to-expression-checking)) |
 
 A library reaches a document only through a trigger's imports. Every
 import is an explicit relative path to another file of the folder, or a
@@ -196,8 +198,8 @@ There is no separate identifying trigger: every trigger in
 `claudine/registration/` identifies a Claudine document by its own `match:`,
 so a document that selects none of them is not Claudine's.
 
-The namespace files `group.yaml`, `loop.yaml`, and `seq.yaml` describe the
-host rather than adding document properties. The bundle does not need
+The namespace files `group.yaml`, `loop.yaml`, `seq.yaml`, and `current.yaml`
+describe the host rather than adding document properties. The bundle does not need
 Darkmatter's schema files beside it (see
 [Verb shapes are Darkmatter's](#verb-shapes-are-darkmatters)).
 
@@ -1248,8 +1250,8 @@ shell is started.
 ### What Claudine adds to expression checking
 
 Claudine is a host of Darkmatter's expression language. It extends the
-language in one way only: it declares the globals `seq`, `loop`, and `group`
-in its host catalog, one `kind: namespace-schema` file per global:
+language only through its host catalog: it declares the globals `seq`,
+`loop`, and `group` there, one `kind: namespace-schema` file per global:
 [`group.yaml`](../../registration/group.yaml),
 [`loop.yaml`](../../registration/loop.yaml), and
 [`seq.yaml`](../../registration/seq.yaml). They form a catalog, never a
@@ -1265,6 +1267,34 @@ finalize:
     - say: "{{ min(loop.count, 'many') }}"   # rejected before launch: 'many' is not a number
 ---
 ```
+
+The catalog also holds one extension. Darkmatter's reserved `current` root
+is not Claudine's to redeclare, so
+[`current.yaml`](claudine/registration/current.yaml) is a namespace file
+with `extend: true`: it names `namespace: current` and declares only the
+members Claudine adds to it, and Darkmatter keeps supplying the built-in
+ones. It adds no global:
+
+```yaml
+# claudine/registration/current.yaml (comments and description left out)
+kind: namespace-schema
+namespace: current
+extend: true
+$schema:
+    claudine_pid: "number(integer; min(1); required) -> The Claudine process running the workflow."
+    agent_pid: "number(integer; min(1)) | null -> The immediate provider child for this attempt, after a successful spawn."
+```
+
+Because `claudine_pid` is required and `agent_pid` admits `null`,
+`min(current.claudine_pid, 5)` passes the call check as written, while a
+number-only use of `agent_pid` needs a fallback such as
+`current.agent_pid || 0`; a `when:` guard does not narrow a `current`
+member. The members exist only under Claudine's catalog: `md` and other hosts
+type `current` without them. What the values are at run time is described
+in [Context Variables — Process IDs in `current`](state-management/context-variables.md#process-ids-in-current);
+how a host declares an extension, and what Darkmatter refuses, is
+Darkmatter's
+[Host Registration — Extending `current`](darkmatter/docs/topics/host-registration.md#extending-current).
 
 Claudine registers **no expression function** of its own. Every function a
 Claudine document calls is a Darkmatter built-in, so Claudine ships no
@@ -1289,7 +1319,7 @@ and verbs such as `say`, `retry`, and `proxy` run. So DMLS can check
 lifecycle expressions as a launch does, Claudine writes its event
 registration and parse options to
 [`globals.lifecycle.json`](../../lib/generated/globals.lifecycle.json), whose
-`catalog_hash` is Darkmatter's hash of the three namespace files. With it, a guard narrows the calls it selects in every
+`catalog_hash` is Darkmatter's hash of the namespace files. With it, a guard narrows the calls it selects in every
 Claudine event and verb, and a `set` ends the fact, in the editor exactly as
 before launch:
 
@@ -1308,9 +1338,25 @@ success:
 ---
 ```
 
+The artifact also lists every registered error code with the `err.detail`
+fields it declares, written from the same diagnostic registry Claudine
+classifies errors with. So in a `failure` (or `blocked`) handler the editor
+completes the code inside `err.code == '…'`, flags a code Claudine never
+reports, and, under a guard that proves the code, completes and checks that
+code's detail:
+
+```yaml
+failure:
+    - when: "err.code == 'composition.unknown_current_member'"
+      then:
+          - append_line: [events.log, "{{ err.detail.path }}"]    # `err.detail.pathh` is flagged
+    - when: "err.code == 'composition.unknown_current_membr'"     # flagged: no such code
+      then: [stop]
+```
+
 The file is generated with the shipped artifact: run `just shipped-schemas`
 from the repository root after changing a namespace file, the event
-registry, or the sound-effect catalog. The generator writes the new artifact
+registry, the sound-effect catalog, or a diagnostic code or its detail. The generator writes the new artifact
 only after loading it as a reader would, against the namespace files'
 current hash, so a candidate built over other namespace bytes replaces
 nothing. `host_catalog.rs` fails while it is stale, and DMLS reports a stale

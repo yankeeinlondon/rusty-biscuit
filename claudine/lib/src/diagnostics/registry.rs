@@ -249,8 +249,10 @@ mod tests {
         // plus the task grammar's `composition.operation_mismatch`,
         // `composition.task_option_invalid`, `composition.default_values_invalid`,
         // and `composition.task_target_invalid` → 72, plus the default-model
-        // lookup's informational `config.provider_default_unreadable` → 73.
+        // lookup's informational `config.provider_default_unreadable` → 73,
+        // plus a `current` read naming no member
+        // (`composition.unknown_current_member`) → 74.
         // This pins the count so an accidental drop or duplicate is caught.
-        assert_eq!(CODES.len(), 73);
+        assert_eq!(CODES.len(), 74);
     }
 }

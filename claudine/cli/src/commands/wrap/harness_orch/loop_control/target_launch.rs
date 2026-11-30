@@ -640,6 +640,27 @@ pub(super) struct TargetLaunchRebuild {
 ///
 /// One answer serves both the launch plan's argv and the `MODEL` environment, so
 /// the two cannot describe different models.
+/// The model a rebuild of a document carrying no selection hints resolves for
+/// the intent's own provider.
+///
+/// A direct wrapper's passthrough document never carries hints, so this is the
+/// model every one of its attempts rebuilds with; recording it as the
+/// invocation's facet keeps an unchanged memory file on the verbatim plan.
+pub(crate) fn hintless_launch_model(
+    intent: &LaunchRebuildIntent,
+    cli_model: Option<&str>,
+    repo_root: Option<&Path>,
+) -> Option<String> {
+    resolve_launch_model(
+        intent,
+        intent.fallback_provider,
+        cli_model,
+        repo_root,
+        &claudine::composition::EffectiveSelectionHints::default(),
+    )
+    .0
+}
+
 fn resolve_launch_model(
     intent: &LaunchRebuildIntent,
     provider: Provider,

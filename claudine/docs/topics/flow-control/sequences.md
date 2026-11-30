@@ -532,7 +532,12 @@ sequence:
   expression, the same surface as a lifecycle item's `when`. `null`, a
   boolean, a number, a list, a map, `""`, or an unparsable expression is a
   typed error naming the task's property (`sequence[0].when`). It is a task
-  option, never step state.
+  option, never step state. The shipped schema types it `expression` on
+  every step and leg, so the editor treats it as it treats a lifecycle
+  `when`: completion and hover for what it reads (`current.claudine_pid`
+  included), and an empty or unparsable guard, or a call such as
+  `keys(current.claudine_pid)`, is flagged while you type. A `when` key under
+  `with:` is data the task passes on, not a guard.
 - **What it reads.** Live state at the task's turn: the task's frontmatter
   values (document values, caller setters, and runtime `set` writes), `seq`,
   `loop`, and `group`. Truthiness is a lifecycle `when`'s. A guard is

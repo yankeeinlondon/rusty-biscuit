@@ -344,7 +344,19 @@ under a catalog it was handed: `CurrentAuthority::with_catalog` at runtime
 (the lifecycle executor adds the registry's `global_catalog_handle()`, so
 Claudine lifecycle and sequence sites already type and admit the PIDs) and
 `DeclaredTypes::with_global_catalog` for call checks; composition gets it
-from `ComposeOptions::with_global_catalog` or the selected host. A read with
+from `ComposeOptions::with_global_catalog` or the selected host. Every
+Claudine composition takes both catalog and provider through
+`composition::with_claudine_current(options, invocation, attempt)` (canonical
+preparation, sequence approval discovery `approval_compose_request`, the
+system prompt, the passthrough harness seed), and every `EffectiveState` a
+sequence task's values evaluate against carries
+`with_current_authority` (the root task state in `task_run.rs`; nested
+children and group legs rebuild with `TaskExecution::current_authority`, the
+stack's provider-free authority): a state or request built without one reads
+Darkmatter's default `current` and refuses a declared PID as unknown
+(`cli/tests/l1/current_pid.rs::sequence_values`). Shell approval states
+(`templates.rs`, `reapproval.rs::early_binding_state`) deliberately carry
+none: PID reads stay refused as command bytes. A read with
 no provider answer is `null` plus a partial-capture warning, never a launch.
 The answers come from `invocation_context.rs::LaunchRefresh`
 (`claudine_current_authority`/`claudine_current_provider(invocation, attempt)`):
@@ -355,8 +367,11 @@ refresh. Every provider spawn goes through
 `cli/.../exec/spawn/observation.rs::spawn_observed`, which publishes the child
 into the launch's `SpawnObservation` before protocol setup (a sticky
 `any_child_spawned` bit routes `failure` vs `blocked`; a fallback launch
-clears the visible ID first; tests inject failures with the `#[cfg(test)]`
-`SpawnFault` queue). One cell per attempt: `PrepareOptions::attempt_pid` →
+clears the visible ID first; unit tests inject failures with the
+`SpawnFault` queue, and CLI tests through the `test-fixtures` seam
+`CLAUDINE_TEST_SPAWN_FAULTS`, e.g. `pass,refuse` or `fail-after-exit`;
+`cli/tests/l1/current_pid.rs::launch_boundaries` compares every launch
+boundary's event reads with the PID the fake provider recorded). One cell per attempt: `PrepareOptions::attempt_pid` →
 `PreparedComposition`/`HarnessPromptState`, each `MaterializedHarnessPrompt`
 keeps the cell it was made with (terminal and proxy cleanup read the old
 child), and every harness re-entry (retry, resume, proxy adoption) and loop
@@ -364,7 +379,9 @@ pass after the first allocates a fresh one. Loop gates and conditions read
 the pass's final attempt (`LoopIterationOutput::attempt_pid`) through
 `looping::loop_current_state` on `LoopExpressionLookup::with_current`;
 container (sequence/group) events and lookups have no attempt, so
-`agent_pid` is `null` there.
+`agent_pid` is `null` there. User docs:
+[Context Variables → Process IDs in `current`](claudine/docs/topics/state-management/context-variables.md#process-ids-in-current)
+and [Lifecycle → Process IDs in events](claudine/docs/topics/flow-control/lifecycle.md#process-ids-in-events).
 Trigger files are `kind: schema-trigger`; a top-level `match:` list
 is AND and `group:` is OR. A discovered trigger that fails to load (envelope,
 payload, or import) is skipped with Darkmatter's `InvalidTriggerFinding` and
@@ -576,7 +593,15 @@ probe of a looping root binds no `loop` in both runs
 the mapping pre-flight's `audit_failure` uses) takes its cause's registered code and detail through
 `error/render/mod.rs::carried_identity`; add a new such wrapper there
 (tests: `error/tests.rs::every_location_wrapper_speaks_with_its_cause`,
-`cli/tests/l1/lifecycle_wrapper_identity.rs`). Tests:
+`cli/tests/l1/lifecycle_wrapper_identity.rs`). Ahead of that, any variant
+whose cause chain holds an unknown `current` member read takes
+`composition.unknown_current_member` with `detail.path`, decided only by
+`error/render/mod.rs::unknown_current_member_in` (Darkmatter's
+`expression::unknown_current_member_at` per link, plus `LoopExpressionCause`
+and `TaskGuardFailure`); a bare evaluation error at the lifecycle envelope
+gets the same snapshot from `DiagnosticSnapshot::select`. Never add a
+per-site arm for it (tests: `error/tests.rs::every_wrapper_of_an_unknown_current_member_keeps_its_code_and_path`,
+`cli/tests/l1/unknown_member_identity.rs`, one row per site). Tests:
 `cli/tests/l1/dry_run_launch_refusals.rs`. It reads the tree through the library's
 recovering walk, `composition::check_sequence_tree`
 (`sequence/preflight/check.rs`), and reports each `CheckedTask` as its own
@@ -1907,8 +1932,11 @@ and verbs such as `say`/`retry`/`proxy`) from the generated
 `claudine/lib/generated/globals.lifecycle.json`
 (`composition::lifecycle::lifecycle_artifact()`, versioned by the namespace
 files' `catalog_hash`; `inventory::LIFECYCLE_ARTIFACT` embeds it for
-publication): after changing `claudine_registry()`, `claudine_parse_options`,
-a namespace file, or the Playa effect catalog, run the root
+publication; it also lists every `diagnostics::CODES` row with its `detail`
+as `errors`, which DMLS completes and checks `err.code`/`err.detail` from):
+after changing `claudine_registry()`, `claudine_parse_options`,
+a namespace file, the Playa effect catalog, or a diagnostic code or its
+`detail`, run the root
 `just shipped-schemas` (the generator's `--lifecycle-output` stages it and
 `check_lifecycle_artifact` loads it before anything is replaced);
 `host_catalog.rs::lifecycle_artifact` fails while it is stale and proves the

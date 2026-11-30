@@ -2300,6 +2300,49 @@ mod template_position {
         }
     }
 
+    /// Claudine's process IDs are `current` members: a shell reading either
+    /// is refused at preflight naming `current`, in the first task, a later
+    /// task, beside an allowed late root, and in the sequence's own terminal
+    /// event, so no command bytes ever come from them.
+    #[test]
+    fn process_id_reads_are_refused_like_every_current_read() {
+        for member in ["claudine_pid", "agent_pid"] {
+            let read = format!("{{{{ current.{member} }}}}");
+            let layouts = [
+                ("first task", json!({ "sequence": [{ "name": "one", "shell": format!("echo {read}") }] })),
+                (
+                    "later task",
+                    json!({ "sequence": [{ "name": "one", "shell": "echo hi" }, { "name": "two", "shell": format!("echo {read}") }] }),
+                ),
+                (
+                    "beside a late root",
+                    json!({ "sequence": [
+                        { "name": "one", "shell": "echo hi" },
+                        { "name": "two", "shell": format!("echo {{{{ last(seq.outputs) }}}} {read}") },
+                    ] }),
+                ),
+                (
+                    "terminal event",
+                    json!({
+                        "success": [{ "shell": format!("echo {read}") }],
+                        "sequence": [{ "name": "one", "shell": "echo hi" }],
+                    }),
+                ),
+            ];
+            for (layout, frontmatter) in layouts {
+                let dir = TempDir::new().unwrap();
+                let entries: Vec<(&str, Value)> =
+                    frontmatter.as_object().unwrap().iter().map(|(key, value)| (key.as_str(), value.clone())).collect();
+                let source = write_legacy_source(dir.path(), "seq.md", &entries, "Body.\n");
+                let error = legacy_err_for(&source);
+                assert!(
+                    matches!(&error, CompositionError::SequenceShellLateBinding { root, .. } if root == "current"),
+                    "{member} in the {layout} must be refused naming `current`; got {error:?}"
+                );
+            }
+        }
+    }
+
     /// Every leg of a first group is first; a `group.*` reader is a template
     /// even there; every leg of a later group is later.
     #[test]

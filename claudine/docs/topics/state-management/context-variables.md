@@ -92,13 +92,16 @@ functions on them.
 
 ## Binding time: eager `ctx`, lazy `current`
 
-`ctx` and `current` are the same data structure; they differ only in *when*
-each key is evaluated.
+`current` has every key `ctx` has, and for those shared keys the two differ
+only in *when* each key is evaluated. Under Claudine, `current` also has two
+process-ID members, so it is a superset of `ctx`; `ctx` itself is never
+extended. See [Process IDs in `current`](#process-ids-in-current).
 
 | Surface | Binding |
 |---------|---------|
 | `ctx.<key>` | Eager — evaluated once for each composition run and shared by that run |
-| `current.<key>` | Lazy — the same key as `ctx.<key>`, observed once per lifecycle event (in a document body, once per expression) |
+| `current.<key>` | Lazy — the same key as `ctx.<key>`, observed once per lifecycle event (in a document body, once per expression). This holds for every key the two share |
+| `current.claudine_pid`, `current.agent_pid` | Lazy — Claudine's own members, with no `ctx` counterpart; see [Process IDs in `current`](#process-ids-in-current) |
 | `env.<key>` | Eager — the map the document captured when it started; it does not change during that document's lifecycle |
 
 **`ctx` is evaluated once for each composition run.** A composition run is one document being composed and executed: a document invoked directly or adopted through `proxy`, each sequence step (a concurrent group shares one capture until a sibling re-enters), each loop iteration, and each retry or resume attempt. Transclusion does not start a run: a document and every file it includes share one `ctx`. `current` is observed once per lifecycle event.
@@ -116,8 +119,8 @@ See
 [Composition — Launch-Anchored Prepared Context](../composition.md#launch-anchored-prepared-context)
 for the parallel-group, `initialize`, and include rules.
 
-The spelling is a direct mirror: write `current.branch` for the live value of
-`ctx.branch`. `current` does not contain a `ctx` or `env` member; a nested path
+For a shared key the spelling is a direct mirror: write `current.branch` for
+the live value of `ctx.branch`. `current` does not contain a `ctx` or `env` member; a nested path
 under it names no member and fails as an unknown path. `current_env` is not a
 root: it is an ordinary frontmatter property, so `{{ current_env.HOME }}` reads
 the document's `current_env` value, and `env.HOME` is the captured
@@ -150,6 +153,196 @@ have changed since launch — see
 [Lifecycle — Binding Time: Early vs Late](../flow-control/lifecycle.md#binding-time-early-vs-late)
 and
 [Composition — Launch-Anchored Prepared Context](../composition.md#launch-anchored-prepared-context).
+
+## Process IDs in `current`
+
+Claudine adds two members to `current` so a lifecycle event can record or
+announce which processes ran the work: the Claudine process itself, and the
+agent (provider) process it started. For example, this `finalize` logs both
+IDs, but only when an agent actually started:
+
+```yaml
+---
+finalize:
+  - when: "current.agent_pid != null"
+    then:
+      - append_line: ["runs.log", "claudine {{ current.claudine_pid }} ran agent {{ current.agent_pid }}"]
+---
+```
+
+| Member | Type | Holds |
+|---|---|---|
+| `current.claudine_pid` | number, never `null` | The process ID of the Claudine process running the workflow. |
+| `current.agent_pid` | number or `null` | The process ID of the provider process **this attempt** started; `null` until it has started, and wherever no provider runs. |
+
+These are not context variables: `ctx` has no PID keys, `claudine context`
+does not list them, and `current` has no `ctx` or `env` member to nest
+them under. They exist only where Claudine runs the document; Darkmatter's own
+`md` command, and any other host, has no `claudine_pid` or `agent_pid`
+member. Claudine declares them in its
+[registration](../schemas.md#what-claudine-adds-to-expression-checking).
+
+**`claudine_pid` comes from the running process, never the environment.**
+A `CLAUDINE_PID` or `AGENT_PID` variable set before launch supplies neither
+member. Claudine still sets `CLAUDINE_PID` in the provider's environment, as
+it always has (see
+[CLI Switches in Wrapped Execution](../wrapped-execution-switches.md#pid-distinction));
+an expression reads `current.claudine_pid`, not `env.CLAUDINE_PID`.
+
+**`agent_pid` belongs to one attempt.** An attempt is one launch of the
+provider for one document. Its value is `null` until that attempt's provider
+starts, then the started process's ID through the attempt's terminal events
+(`success`, `failure`, `cancelled`, `finalize`) and the owning document's
+loop gate and loop condition. A `failure` caused by an error after the
+provider started still reads it. The event's name alone does not say whether
+a provider started, so test the value. It is `null`:
+
+- in the composed body and frontmatter, which are composed before launch, and
+  in a `--dry-run` preview (see
+  [Composition — Dry Run](../composition.md#dry-run));
+- in `initialize`, `start`, and `blocked`, which fires only before any
+  provider launched, and the `finalize` after it;
+- in a `failure` or `cancelled` reached after `start` when no provider
+  started, and the `finalize` after it: the spawn failed, or the run was
+  cancelled before it;
+- after a [controlled launch](../signal-handling.md#controlled-launches-pi-rpc-codex-app-server)
+  that never became ready is replaced by its fallback and the fallback cannot
+  start. That run ends in `failure` and `finalize`, not `blocked`, because the
+  first provider did start; until then the value is the first provider's ID,
+  and a fallback that starts publishes its own;
+- in a system prompt, which is composed before launch too, and in the
+  provider memory file a direct wrapper runs as its harness document (for
+  example, `.goosehints` under `claudine goose "…"`), whose frontmatter can
+  still read `current.claudine_pid`:
+
+  ```yaml
+  ---
+  timeout: "{{ current.claudine_pid > 0 ? '60s' : '5m' }}"
+  ---
+  ```
+- in a sequence's or group's own events and loop, which own no provider;
+- in a sequence task's `when:` guard and its values (`with:`, a group's
+  `variables:`, a `timeout:`), which are read before the task starts
+  anything, and in a task's prompt document while it is composed;
+- in a sequence task that runs no provider.
+
+For example, a task can hand the wrapper's ID to its prompt; the prompt
+reads it as an ordinary value:
+
+```yaml
+sequence:
+  - name: report
+    prompt: ./report.md
+    with:
+      wrapper: "{{ current.claudine_pid }}"
+```
+
+**Each attempt starts empty.** A `retry`, a `resume`, a `proxy` target, a
+`prep` target, and every loop pass after the first are new attempts: each
+reads `null` until it starts its own provider, and none sees an earlier
+attempt's or a caller's process. When a `prep` target returns, the caller's
+later actions read the caller's own value again. Legs of a group running at
+the same time each read their own provider.
+
+| Moment | `current.agent_pid` |
+|---|---|
+| attempt 1 `start` | `null` |
+| attempt 1 `failure` (its provider was 4101) | `4101` |
+| attempt 2, after `retry`: `start` | `null` |
+| attempt 2 `success` (its provider was 4188) | `4188` |
+
+**It is a record, not a handle.** After the provider exits, `agent_pid` still
+names the process that ran. That process may be gone, and the operating
+system may have given the ID to another process, so do not treat the value as
+proof that anything is still running.
+
+**Guard or fall back before using `agent_pid` as a number.**
+`current.claudine_pid` is never `null`, so `min(current.claudine_pid, 5)`
+type-checks as it is. `current.agent_pid` may be `null` (rendered as empty
+text), so give it a fallback such as `current.agent_pid || 0`, or skip the
+actions with `when: "current.agent_pid != null"`. A `when:` guard decides
+whether actions run but does not narrow the type of a `current` member, so a
+function call inside the guarded branch still needs the fallback:
+
+```yaml
+success:
+  - when: "current.agent_pid != null"
+    then:
+      - info: "agent {{ current.agent_pid }} done; larger PID: {{ max(current.agent_pid || 0, current.claudine_pid) }}"
+```
+
+Bare `current` is an object listing every member, the built-in keys and these
+two, each as a `null` placeholder; it observes nothing. A member read that the
+running host cannot answer renders `null` with a `PartialRuntimeCapture`
+warning; reading `agent_pid` never launches anything.
+
+Read a member with the dotted path, `current.claudine_pid` or
+`(current.claudine_pid)`. A bracket or member step on bare `current`, such as
+`current['claudine_pid']` or `(current).claudine_pid`, selects from that
+listing and reads its `null` placeholder. The checker types it `null` too, so
+`min(current['claudine_pid'], 5)` is refused before launch and
+`when: "current['claudine_pid'] != null"` is always false.
+
+**A misspelled member stops the run with its own code.** A dotted read of a
+member `current` does not have, such as `current.claudine_pidd`, fails
+instead of rendering empty. Its `err.code` is
+`composition.unknown_current_member`, with the full path in
+`err.detail.path` (`--dry-run` reports such a read in a body or frontmatter
+as `dm.expression.unknown_current_member`, the code the editor shows as you
+type). The code and path are the same wherever the read is: a task's
+`when:`, `with:`, `timeout:`, or a group's `variables`; a lifecycle guard
+or action; a `prep` call's `with:` or the document it runs (its body, a
+`::block`/`::file`/`::code` condition, a `::map`/`::filter` callback); a
+loop's `while`, `until`, templated `max`, or `action`. A sequence's
+`failure` handler can tell it apart from any other failure, for example one
+raised by a task's `when:` guard:
+
+```yaml
+failure:
+  - when: "err.code == 'composition.unknown_current_member'"
+    then:
+      - append_line: [run.log, "misspelled {{ err.detail.path }}"]
+sequence:
+  - name: report
+    when: "current.claudine_pidd > 0"
+    prompt: report.md
+```
+
+A document handles it the same way. Here the misspelled read is in a
+`start` guard, so `failure` runs and the log line reads
+`misspelled current.claudine_pidd`:
+
+```yaml
+---
+start:
+  - when: "current.claudine_pidd > 0"
+    then:
+      - info: "wrapper is running"
+failure:
+  - when: "err.code == 'composition.unknown_current_member'"
+    then:
+      - append_line: [run.log, "misspelled {{ err.detail.path }}"]
+---
+```
+
+Which handler runs follows the usual routing: a failure during setup
+(`initialize`, `start`, a task, a `prep` call) reaches `failure` (or
+`blocked` when a sequence's preparation refuses before it starts), and then
+`finalize`. A failing `success` action reaches only `finalize`, whose `err`
+carries the same code and path. A loop inside a sequence (an inline
+sequence's or a group's) fails like a task, so the enclosing `failure`
+runs. The loop of a document or of a sequence document itself is different:
+a `while`, `until`, or `action` that fails after a pass ends the loop
+without running that pass's events again, and a templated `max` fails
+before any event; the error the run reports still has this code.
+
+Shell commands cannot
+read `current` at all, the PIDs included, because their bytes are approved
+before any event runs; a `when:` guard that reads them needs no shell
+approval (see
+[Lifecycle — The `shell` exception](../flow-control/lifecycle.md#the-shell-exception)).
+Which events see which value, with a diagram, is in
+[Lifecycle — Process IDs in events](../flow-control/lifecycle.md#process-ids-in-events).
 
 ## Use project information in a prompt
 

@@ -498,16 +498,6 @@ fn canonical_compose_options(
         (true, None, Some(invocation)) => invocation.compose_context_authority(),
         (true, None, None) => darkmatter::markdown::compose::ContextAuthority::CallerSupplied,
     };
-    // Claudine never takes Darkmatter's ambient anchored refresh for the lazy
-    // `current` root: an invocation owns its launch evidence, and rediscovering
-    // the host from the process CWD is exactly what the launch anchor forbids.
-    // Without an invocation there is no evidence at all, so every built-in
-    // `current.*` read fails closed rather than probing (spec R30–R33,
-    // decision D5); Claudine's own members still answer.
-    let current_provider = crate::invocation_context::claudine_current_provider(
-        options.current_invocation(),
-        options.attempt_pid.as_ref(),
-    );
     // A shell child of this document starts from the document's environment,
     // not from whatever this process holds now: two documents of one
     // invocation can have captured different maps.
@@ -522,10 +512,19 @@ fn canonical_compose_options(
     let source_path = source.resolved_path.as_path();
     let loop_document = is_loop_document(source);
     let mut compose_opts = bind_agent_workspace(
-        super::compose_options_with_context(ctx.clone())
+        // Claudine never takes Darkmatter's ambient anchored refresh for the
+        // lazy `current` root: an invocation owns its launch evidence, and
+        // rediscovering the host from the process CWD is exactly what the
+        // launch anchor forbids. Without an invocation there is no evidence at
+        // all, so every built-in `current.*` read fails closed rather than
+        // probing (spec R30–R33, decision D5); Claudine's own members still
+        // answer.
+        super::with_claudine_current(
+            super::compose_options_with_context(ctx.clone()),
+            options.current_invocation(),
+            options.attempt_pid.as_ref(),
+        )
             .with_context_authority(authority)
-            .with_current_provider(current_provider)
-            .with_global_catalog(super::schema::globals::claudine_globals().into())
             .with_host_globals(super::lifecycle::bindings::composition_host_globals(
                 options.enclosing_loop(loop_document),
                 options.sequence_binding.clone().unwrap_or_else(||

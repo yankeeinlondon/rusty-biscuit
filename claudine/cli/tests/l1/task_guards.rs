@@ -307,3 +307,38 @@ sequence:
     assert!(run.output.status.success(), "status {:?}; stderr:\n{}", run.output.status, run.stderr);
     assert_eq!(run.trace, ["outer 1", "inner 1", "inner 2", "outer 2"], "stderr:\n{}", run.stderr);
 }
+
+/// A guard reading a `current` member the host does not have (a misspelled
+/// PID) fails its task with its own code, so a `failure` handler can tell it
+/// apart, and the message says what `current` holds under Claudine.
+#[test]
+fn a_misspelled_current_member_in_a_guard_has_its_own_code() {
+    let seq = r#"---
+failure:
+  - when: "err.code == 'composition.unknown_current_member'"
+    then:
+      - append_line: [trace.log, "{{ err.code }} {{ err.detail.path }}"]
+sequence:
+  - name: guarded
+    when: "current.claudine_pidd > 0"
+    side_effect: { append_line: [trace.log, "guarded"] }
+---
+"#;
+    let run = run(&[("seq.md", seq)], &[]);
+    assert!(!run.output.status.success(), "a raising guard fails the run; stderr:\n{}", run.stderr);
+    assert_eq!(
+        run.trace,
+        ["composition.unknown_current_member current.claudine_pidd"],
+        "stderr:\n{}",
+        run.stderr
+    );
+    let stderr = run.stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        stderr.contains(
+            "`current.claudine_pidd` is not a member of the reserved `current` root: `current` holds the `ctx` \
+             variables by name, plus any members the selected host adds"
+        ),
+        "stderr:\n{}",
+        run.stderr
+    );
+}

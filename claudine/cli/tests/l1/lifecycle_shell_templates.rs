@@ -449,6 +449,61 @@ Body.
     assert!(!provider.join("argv-3.json").exists());
 }
 
+/// A resumed session is a new attempt: the failed first launch's `failure`
+/// reads its own child, the resumed attempt's `start` reads no child yet, and
+/// its `success` and `finalize` read the second child, each as the fake Codex
+/// recorded its own process ID.
+#[test]
+fn a_resume_after_failure_reads_a_fresh_child() {
+    let reads = |label: &str| format!("\"{label} agent={{{{ current.agent_pid }}}} none={{{{ current.agent_pid == null }}}}\"");
+    let document = Document::new(&format!(
+        "---\n\
+start:\n    - append_line: [events.log, {}]\n\
+failure:\n    - append_line: [events.log, {}]\n    - resume: continue\n\
+success:\n    - append_line: [events.log, {}]\n\
+finalize:\n    - append_line: [events.log, {}]\n\
+---\n\
+Body.\n",
+        reads("start"),
+        reads("failure"),
+        reads("success"),
+        reads("finalize"),
+    ));
+    std::fs::copy(
+        biscuit_test_harness::bin_exe!("claudine-fake-codex"),
+        document.fixture.bin_dir().join(format!("codex{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    let provider = document.fixture.cwd().join("codex");
+
+    let output = document.fixture.command()
+        .env("FAKE_CODEX_DIR", &provider)
+        .env("FAKE_CODEX_EXEC_PLAN", "fail,ok")
+        .args(["compose", "--codex", "doc.md"])
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let resumed: Vec<String> = serde_json::from_str(&std::fs::read_to_string(provider.join("argv-2.json")).unwrap()).unwrap();
+    assert!(resumed.iter().any(|arg| arg == "resume"), "{resumed:?}");
+    let pid = |n: u32| std::fs::read_to_string(provider.join(format!("pid-{n}.txt"))).unwrap();
+    let (first, second) = (pid(1), pid(2));
+    assert_ne!(first, second);
+    let events = std::fs::read_to_string(document.fixture.cwd().join("events.log")).unwrap();
+    assert_eq!(
+        events.lines().collect::<Vec<_>>(),
+        [
+            "start agent= none=true".to_string(),
+            format!("failure agent={first} none=false"),
+            "start agent= none=true".to_string(),
+            format!("success agent={second} none=false"),
+            format!("finalize agent={second} none=false"),
+        ],
+        "{stderr}"
+    );
+}
+
 
 macro_rules! native_lifecycle_redirect_case {
     ($name:ident, $redirect:literal, $out:literal, $err:literal) => {

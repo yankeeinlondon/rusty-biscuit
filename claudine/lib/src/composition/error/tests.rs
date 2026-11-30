@@ -4172,3 +4172,164 @@ mod launch_refusals {
         assert_eq!(missing, None);
     }
 }
+
+/// The unknown-member identity is one lookup over the cause chain, so every
+/// wrapper that only adds where the read failed reports
+/// `composition.unknown_current_member` and the authored path: loop
+/// controls (after a pass and as a templated cap), a terminal event's
+/// action, a task value, a `with:` value, a `prep` target's pre-flight
+/// discovery, a directive condition, and a collection callback. A bare
+/// lifecycle evaluation error, which no Claudine diagnostic wraps yet,
+/// projects the same snapshot at the lifecycle envelope. The same wrappers
+/// around any other cause keep their old code.
+#[test]
+fn every_wrapper_of_an_unknown_current_member_keeps_its_code_and_path() {
+    use crate::composition::lifecycle_context::LifecycleCause;
+    use darkmatter::lifecycle::LifecycleExprError;
+    use darkmatter::markdown::compose::expression::ExpressionError;
+
+    const PATH: &str = "current.claudine_pidd";
+    let unknown = || ExpressionError::ReservedRootPathUnknown { root: "current", path: PATH.to_string() };
+    let other = || ExpressionError::Parse("boom".to_string());
+    let loop_until = |cause: ExpressionError| CompositionError::LoopEvaluationFailed {
+        source_path: PathBuf::from("flow.md"),
+        property: "loop.until".to_string(),
+        iteration: 1,
+        source: Box::new(CompositionError::LoopExpressionInvalid {
+            kind: "until".to_string(),
+            condition: "x".to_string(),
+            source: LoopExpressionCause::Evaluate(Box::new(cause)),
+        }),
+    };
+    let loop_action = |cause: ExpressionError| CompositionError::LoopEvaluationFailed {
+        source_path: PathBuf::from("flow.md"),
+        property: "loop.action".to_string(),
+        iteration: 1,
+        source: Box::new(CompositionError::LoopActionExpressionInvalid {
+            iteration: 1,
+            action_index: 1,
+            total_actions: 1,
+            expression: "x".to_string(),
+            source: LoopExpressionCause::Evaluate(Box::new(cause)),
+        }),
+    };
+    let loop_max = |cause: ExpressionError| CompositionError::LoopMaxTemplateInvalid {
+        source_path: PathBuf::from("flow.md"),
+        property: "loop.max".to_string(),
+        template: "{{ x }}".to_string(),
+        source: LoopExpressionCause::Evaluate(Box::new(cause)),
+    };
+    let lifecycle_cause = |cause: ExpressionError| LifecycleCause::new(LifecycleExprError::Evaluate(Box::new(cause)));
+    let task_value = |cause: ExpressionError| CompositionError::SequenceTaskValueResolution {
+        task: "step 1 (`legs`)".to_string(),
+        field: "variables.tag".to_string(),
+        message: cause.to_string(),
+        cause: lifecycle_cause(cause),
+        site: Box::new(crate::composition::SequenceSite::unlocated()),
+    };
+    let with_value = |cause: ExpressionError| CompositionError::LifecycleWithEvaluationFailed {
+        source_path: PathBuf::from("caller.md"),
+        property: "start[0].prep".to_string(),
+        path: "with.tag".to_string(),
+        target: "helper.md".to_string(),
+        message: cause.to_string(),
+        cause: Some(lifecycle_cause(cause)),
+    };
+    let interpolation = |cause: ExpressionError| MarkdownError::Interpolation {
+        key: None,
+        expression: "x".to_string(),
+        source: Box::new(darkmatter::markdown::SourceRef::Effective { rendered: "x".to_string(), origin_key: None }),
+        cause: Box::new(cause),
+    };
+    let discovery = |cause: ExpressionError| CompositionError::PreFlightDiscoveryFailed(interpolation(cause));
+    let prep_target = |cause: ExpressionError| {
+        let target = discovery(cause);
+        CompositionError::LifecyclePrepFailed {
+            source_path: PathBuf::from("caller.md"),
+            property: "start[0].prep".to_string(),
+            target: "@helper.md".to_string(),
+            message: target.to_string(),
+            snapshot: Some(Box::new(DiagnosticSnapshot::from_diagnostic(&target))),
+        }
+    };
+
+    type Wrap<'a> = Box<dyn Fn(ExpressionError) -> CompositionError + 'a>;
+    let cases: Vec<(&str, Wrap<'_>, &str)> = vec![
+        ("loop condition", Box::new(loop_until), "composition.failed"),
+        ("loop action", Box::new(loop_action), "composition.failed"),
+        ("templated loop cap", Box::new(loop_max), "composition.failed"),
+        ("task value", Box::new(task_value), "composition.failed"),
+        ("with value", Box::new(with_value), "composition.lifecycle_invalid"),
+        ("pre-flight discovery", Box::new(discovery), "composition.expression_invalid"),
+        ("prep target", Box::new(prep_target), "composition.expression_invalid"),
+    ];
+    for (site, build, control) in cases {
+        let err = build(unknown());
+        assert_eq!(err.code(), "composition.unknown_current_member", "{site}");
+        assert_eq!(err.detail()["path"], PATH, "{site}");
+        let snapshot = DiagnosticSnapshot::from_diagnostic(&err);
+        assert_eq!((snapshot.code.as_str(), &snapshot.detail["path"]), ("composition.unknown_current_member", &json!(PATH)), "{site}");
+        assert_eq!(build(other()).code(), control, "{site} control");
+    }
+
+    // The lifecycle envelope meets a bare evaluation error first.
+    let bare = LifecycleExprError::Evaluate(Box::new(unknown()));
+    let snapshot = DiagnosticSnapshot::select(&bare).expect("the unknown member is registered");
+    assert_eq!((snapshot.code.as_str(), &snapshot.detail["path"]), ("composition.unknown_current_member", &json!(PATH)));
+    assert!(DiagnosticSnapshot::select(&LifecycleExprError::Evaluate(Box::new(other()))).is_none());
+}
+
+/// A `current` read naming no member keeps its own code wherever Claudine
+/// meets it, with the authored path in `err.detail.path`: a body or
+/// frontmatter interpolation, a task guard, and a lifecycle expression. Any
+/// other evaluation failure at those sites keeps its old code.
+#[test]
+fn an_unknown_current_member_has_its_own_code_at_every_site() {
+    use crate::composition::lifecycle_context::LifecycleCause;
+    use darkmatter::lifecycle::LifecycleExprError;
+    use darkmatter::markdown::SourceRef;
+    use darkmatter::markdown::compose::expression::ExpressionError;
+
+    let unknown =
+        || ExpressionError::ReservedRootPathUnknown { root: "current", path: "current.claudine_pidd".to_string() };
+    let other = || ExpressionError::Parse("boom".to_string());
+    let compose = |cause: ExpressionError| {
+        CompositionError::ComposeFailed(MarkdownError::Interpolation {
+            key: None,
+            expression: "current.claudine_pidd".to_string(),
+            source: Box::new(SourceRef::Effective { rendered: "x".to_string(), origin_key: None }),
+            cause: Box::new(cause),
+        })
+    };
+    let lifecycle_cause = |cause: ExpressionError| LifecycleCause::new(LifecycleExprError::Evaluate(Box::new(cause)));
+    let guard = |cause: ExpressionError| CompositionError::TaskWhenEvaluationFailed {
+        source_path: PathBuf::from("seq.md"),
+        property: "sequence[0].when".to_string(),
+        cause: TaskGuardFailure::Evaluate(lifecycle_cause(cause)),
+    };
+    let event = |cause: ExpressionError| CompositionError::LifecycleEvaluationError {
+        source_path: PathBuf::from("doc.md"),
+        event: "success".to_string(),
+        surface: "when".to_string(),
+        message: cause.to_string(),
+        property: Some("success[0].when".to_string()),
+        reason: LifecycleEvaluationReason::Expression,
+        cause: Some(lifecycle_cause(cause)),
+    };
+
+    for (site, err, control) in [
+        ("interpolation", compose(unknown()), "composition.expression_invalid"),
+        ("task guard", guard(unknown()), "composition.failed"),
+        ("lifecycle", event(unknown()), "composition.lifecycle_invalid"),
+    ] {
+        assert_eq!(err.code(), "composition.unknown_current_member", "{site}");
+        assert_eq!(err.detail()["path"], "current.claudine_pidd", "{site}");
+        assert!(crate::diagnostics::code_spec(err.code()).is_some(), "{site}");
+        let control_err = match site {
+            "interpolation" => compose(other()),
+            "task guard" => guard(other()),
+            _ => event(other()),
+        };
+        assert_eq!(control_err.code(), control, "{site} control");
+    }
+}

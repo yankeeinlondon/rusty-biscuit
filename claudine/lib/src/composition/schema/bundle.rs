@@ -109,8 +109,32 @@ pub fn snapshot_of(inventory: &RegistrationInventory) -> Result<VerifiedSnapshot
 /// `profile` as the only registered host of a request.
 #[must_use]
 pub fn hosts_of(profile: RegisteredHostProfile) -> Arc<RegisteredHosts> {
-    let loaded = LoadedRegistrations { profiles: vec![Arc::new(profile)], diagnostics: Vec::new(), watches: Vec::new() };
+    hosts_of_shared(Arc::new(profile))
+}
+
+fn hosts_of_shared(profile: Arc<RegisteredHostProfile>) -> Arc<RegisteredHosts> {
+    let loaded = LoadedRegistrations { profiles: vec![profile], diagnostics: Vec::new(), watches: Vec::new() };
     Arc::new(RegisteredHosts::new(Arc::new(loaded)))
+}
+
+/// The profile of the compiled inventory, prepared once per process.
+///
+/// It is both [`RegistrationInventory::claudine`]'s verification and
+/// [`claudine_hosts`]' profile: preparing it is most of a short command's
+/// run (about 0.25 s of a debug `claudine compose --dry-run`), so a process
+/// that verifies the inventory and then composes must not prepare it twice.
+///
+/// ## Panics
+///
+/// When the compiled registration does not verify: a build defect the
+/// registration tests catch.
+pub(crate) fn compiled_profile() -> &'static Arc<RegisteredHostProfile> {
+    static PROFILE: OnceLock<Arc<RegisteredHostProfile>> = OnceLock::new();
+    PROFILE.get_or_init(|| {
+        profile_of_with(RegistrationInventory::compiled_claudine(), &super::shipped::registered_payload)
+            .map(Arc::new)
+            .unwrap_or_else(|refusals| panic!("Claudine's compiled registration inventory must verify: {refusals:#?}"))
+    })
 }
 
 /// The registered hosts of an in-process launch: Claudine's compiled
@@ -122,11 +146,7 @@ pub fn hosts_of(profile: RegisteredHostProfile) -> Arc<RegisteredHosts> {
 /// registration tests catch.
 pub fn claudine_hosts() -> &'static Arc<RegisteredHosts> {
     static HOSTS: OnceLock<Arc<RegisteredHosts>> = OnceLock::new();
-    HOSTS.get_or_init(|| {
-        let profile = profile_of_with(RegistrationInventory::claudine(), &super::shipped::registered_payload)
-            .unwrap_or_else(|refusals| panic!("Claudine's compiled registration must load: {refusals:#?}"));
-        hosts_of(profile)
-    })
+    HOSTS.get_or_init(|| hosts_of_shared(Arc::clone(compiled_profile())))
 }
 
 /// Claudine's compiled registration as a registered host profile

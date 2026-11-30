@@ -233,6 +233,15 @@ pub const CODES: &[CodeSpec] = &[
         detail: &["name", "suggestions"],
     },
     CodeSpec {
+        code: "composition.unknown_current_member",
+        category: Category::Composition,
+        disposition: Disposition::Correctable,
+        origin: Origin::Author,
+        dry_run_report: false,
+        severity_override: None,
+        detail: &["path"],
+    },
+    CodeSpec {
         code: "composition.expression_invalid",
         category: Category::Composition,
         disposition: Disposition::Correctable,

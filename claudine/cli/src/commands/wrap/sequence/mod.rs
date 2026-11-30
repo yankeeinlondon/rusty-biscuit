@@ -193,7 +193,13 @@ pub(crate) fn approval_compose_request(
         darkmatter::markdown::compose::ContextRequirements::for_document(document);
     let mut context = graph_context.clone();
     approval_epoch.extend_launch_context(&mut context, &requirements);
-    let mut opts = claudine::composition::compose_options_with_context(context)
+    // The document reads `current` as its turn will before the spawn: the
+    // running wrapper, and no child.
+    let mut opts = claudine::composition::with_claudine_current(
+        claudine::composition::compose_options_with_context(context),
+        Some(invocation),
+        None,
+    )
         .with_context_authority(approval_epoch.compose_context_authority())
         .with_source_file(path)
         .with_deferred_schema_verdict(true)

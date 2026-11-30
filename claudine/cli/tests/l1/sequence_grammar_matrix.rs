@@ -171,6 +171,7 @@ mod yaml_frontmatter {
     const FIRST: &str = "  - name: first\n";
     const NESTED: &str = "  - name: nested\n";
     const LEG: &str = "        - name: leg\n";
+    const INNER: &str = "      - name: inner\n";
 
     matrix! { CONTROL;
         control_runs_every_task: CONTROL.unedited() => Expect::Runs(3);
@@ -201,6 +202,8 @@ mod yaml_frontmatter {
         leg_when_true_runs_the_leg: edit(LEG, "        - name: leg\n          when: \"true\"\n") => Expect::Runs(3);
         leg_when_false_skips_the_leg: edit(LEG, "        - name: leg\n          when: \"false\"\n") => Expect::Runs(2);
         leg_when_null_is_rejected: edit(LEG, "        - name: leg\n          when: null\n") => Expect::Rejects { file: "seq.md", says: WHEN_NOT_STRING };
+        inner_when_true_runs_the_inner_step: edit(INNER, "      - name: inner\n        when: \"true\"\n") => Expect::Runs(3);
+        inner_when_false_skips_the_inner_step: edit(INNER, "      - name: inner\n        when: \"false\"\n") => Expect::Runs(2);
 
         step_when_true_runs_the_step: edit(FIRST, "  - name: first\n    when: \"true\"\n") => Expect::Runs(3);
         step_when_false_skips_the_step: edit(FIRST, "  - name: first\n    when: \"false\"\n") => Expect::Runs(2);

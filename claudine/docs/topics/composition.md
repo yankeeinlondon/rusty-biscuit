@@ -1248,7 +1248,9 @@ A dry run is passive. Even with `--yolo` it:
 
 Expressions and the functions that only read (`file_exists`, `::block
 when=`, `::map`, `::filter`) evaluate as in a real run, and local files are
-read. A remote read (`::file`, `::code`, `load_data`, a `$schema` slot) is
+read. Since nothing is launched, the preview renders `current.claudine_pid`
+as the dry run's own process ID and `current.agent_pid` as `null`, as a real
+run's composed body does. A remote read (`::file`, `::code`, `load_data`, a `$schema` slot) is
 fetched when the configured `network` permission allows its host, and
 stored in no cache; under `network: deny` it is the same refusal a real run
 reports; under `network: ask` no request is sent and the read is a
@@ -1958,6 +1960,13 @@ Plain `ctx.*` in a composed document describes the caller's **launch context** �
 - **Target identity is layered, not captured.** `ctx.agent`, `ctx.model`, `env.AGENT`, and `env.MODEL` reflect the resolved target's environment overrides applied on top of the document's captured environment, preserving target-identity precedence on every route.
 - **The source context stays source-relative.** The active document's `SourceContext` (its authoring base, repository identity, and `FileResolutionContext`) remains authoritative for document-authored file references, transclusion, `$schema` discovery, and provenance. Source-relative resolution is unchanged by this contract.
 - **`current.*` is the lazy root.** It is a Darkmatter reserved root, not a fallback for a missing prepared `ctx.*`: `current.<key>` observes a fact through the invocation's refresh capability once per lifecycle event — every read in one event's stack sees the same value, and the next event observes afresh. A key the invocation cannot observe renders `null` with a `PartialRuntimeCapture` diagnostic — never an ambient probe. Lazy is bounded by the request: Repository metadata and topology (`repo`, `repo_root`, `packages`, `area`, and the rest of the repository keys) are fixed by the request's repository observation, so `current.repo` always reads what `ctx.repo` does; only mutable Git and filesystem facts (`branch`, `recent_commits`, `dirty_files`) refresh. `current_env` is an ordinary frontmatter property, not a root. See [Context Variables — Binding time](state-management/context-variables.md#binding-time-eager-ctx-lazy-current).
+- **The body is composed before the provider starts.** A composed body or frontmatter value can read Claudine's two process-ID members of `current`, but only one has a value yet: `current.claudine_pid` is the Claudine process, and `current.agent_pid` is always `null` (rendered as empty text), because composition happens before launch. Once the provider has started, its ID is readable from `success`, `failure`, `cancelled`, `finalize`, and the loop gate (a `failure` after a spawn that failed still reads `null`); see [Context Variables — Process IDs in `current`](state-management/context-variables.md#process-ids-in-current).
+
+  ```md
+  Wrapper {{ current.claudine_pid }}; agent started: {{ current.agent_pid != null }}
+  ```
+
+  composes as `Wrapper 81234; agent started: false`.
 
 In sequences, the graph phase runs before per-task target selection, so graph-resolved shell bytes cannot legally reference target identity: a command referencing `ctx.agent`, `ctx.model`, `env.AGENT`, or `env.MODEL` fails graph preflight with a typed target-identity rejection directing the author to the task that owns the target. Static bracket access such as `ctx["agent"]` is canonicalized to the same identity path. A computed index rooted at `ctx` or `env` also fails closed because its dynamic key could select a target-dependent leaf; computed indexes under other namespaces are unaffected. Per-task and just-in-time audits — where the selected target's environment is available — continue to expand those roots. The capture-owner drift guard in `cli/tests/l1/composition_seams.rs` rejects any new direct prepared-context capture outside the invocation owner and its allowlisted compatibility sites.
 

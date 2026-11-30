@@ -134,18 +134,14 @@ pub struct RegistrationInventory {
 impl RegistrationInventory {
     /// The inventory compiled into this binary
     /// ([`crate::composition::inventory`]), verified once per process.
+    ///
+    /// The verification prepares the profile that
+    /// [`crate::composition::schema::bundle::claudine_hosts`] serves, so it
+    /// is done once whichever is asked first.
     #[must_use]
     pub fn claudine() -> &'static Self {
-        static VERIFIED: OnceLock<()> = OnceLock::new();
-        let inventory = Self::compiled_claudine();
-        VERIFIED.get_or_init(|| {
-            crate::composition::schema::bundle::profile_of_with(
-                inventory,
-                &crate::composition::schema::shipped::registered_payload,
-            )
-            .unwrap_or_else(|refusals| panic!("Claudine's compiled registration inventory must verify: {refusals:#?}"));
-        });
-        inventory
+        crate::composition::schema::bundle::compiled_profile();
+        Self::compiled_claudine()
     }
 
     /// The encoded inventory for fresh generation, which prepares directly

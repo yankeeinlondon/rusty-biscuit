@@ -52,6 +52,9 @@ pub use darkmatter::lifecycle::envelope::{
 use super::{Diagnostic, code_spec, next_registered_cause, null_detail_for};
 use crate::harness::runtime::concise_message;
 
+/// Claudine's code for a `current` read naming no member.
+const UNKNOWN_CURRENT_MEMBER: &str = "composition.unknown_current_member";
+
 /// Claudine's diagnostic catalog as the lifecycle envelope's
 /// [`DiagnosticCatalog`] service.
 ///
@@ -143,8 +146,19 @@ impl DiagnosticSnapshotExt for DiagnosticSnapshot {
     }
 
     fn select(error: &(dyn StdError + 'static)) -> Option<Self> {
-        let selected = super::select_effective_diagnostic(error)?.diagnostic()?;
-        Some(Self::from_diagnostic(selected))
+        match super::select_effective_diagnostic(error).and_then(|selected| selected.diagnostic()) {
+            Some(selected) => Some(Self::from_diagnostic(selected)),
+            // An evaluation failure that reached the boundary still as
+            // Darkmatter's own error (a lifecycle `when:` or action span
+            // reading `current.claudine_pidd`): its unknown member is the
+            // one cause such a chain has a registered code for.
+            None => {
+                let path = crate::composition::unknown_current_member_in(error)?;
+                let mut snapshot = Self::from_code(UNKNOWN_CURRENT_MEMBER, error.to_string())?;
+                snapshot.detail["path"] = serde_json::json!(path);
+                Some(snapshot)
+            }
+        }
     }
 
     fn from_code(code: &str, message: String) -> Option<Self> {

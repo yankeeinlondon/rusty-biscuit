@@ -192,7 +192,8 @@ impl TaskExecution<'_> {
                         let mut data = base.clone().unwrap_or_else(|| self.state.data().clone());
                         data.extend(mutations);
                         let state = match EffectiveStateBuilder::new().with_shared_frontmatter(data)
-                            .with_context(self.state.context().clone()).with_allow_ctx_override(true).build()
+                            .with_context(self.state.context().clone()).with_allow_ctx_override(true)
+                            .with_current_authority(self.current_authority()).build()
                         {
                             Ok(state) => state,
                             Err(source) => {

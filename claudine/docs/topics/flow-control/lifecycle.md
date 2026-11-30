@@ -206,7 +206,7 @@ fires `failure`.
 | Composition, preflight, or an in-run Claudine check: a denied shell audit, the launch schema verdict, agent resolution, an include missing after `initialize` | `blocked` |
 | Internal setup before the provider launched, such as materializing the document or parsing a proxy target's lifecycle | `blocked` |
 | A refused proxy handoff (a cycle, a target that does not resolve, no owning coordinator) before the provider launched, **even when `start` already fired** | `blocked` |
-| Launch construction, the part of an attempt before the provider is spawned, after `start` | `failure` |
+| Launch construction, the part of an attempt before the provider is spawned, after `start`, including a spawn that fails | `failure` |
 | A `resume` refused as session-incompatible after the attempt re-entered at `start` | `failure` |
 | The provider fails, or the completion verdict fails | `failure` |
 | A refused handoff after the provider launched | `failure` |
@@ -1626,7 +1626,7 @@ Lifecycle expressions have access to late-binding roots in addition to frontmatt
 | `err` | `blocked`, `failure`, `finalize`, `cancelled` | faceted fields below (`code`, `category`, `disposition`, `origin`, `detail.*`, plus promoted conveniences) |
 | `timing` | every event | `document_ms`, `total_ms`, `step_ms` (all optional) |
 | `loop` | inside a loop: the loop gate and the events of an iteration | `count`, `is_first`, `is_last`, `last_output`, `last_exit_code`; see [Looping — Loop values](looping.md#loop-values) |
-| `current` | every event | `current.<key>` for every `ctx.<key>`, observed once per event: every read in one event's actions agrees |
+| `current` | every event | `current.<key>` for every `ctx.<key>`, observed once per event: every read in one event's actions agrees; plus `claudine_pid` and `agent_pid` (see [Process IDs in events](#process-ids-in-events)) |
 
 `err`, `timing`, and `loop` are Claudine globals. `current` is a Darkmatter
 **reserved root**: Claudine supplies the invocation's refresh
@@ -1636,6 +1636,68 @@ bounded by the request: Repository metadata and topology (`repo`, `repo_root`, `
 [Context Variables — Binding time](../state-management/context-variables.md#binding-time-eager-ctx-lazy-current).
 
 `err` is only meaningful in events that can carry an error. Using bare `err` (or `err.*`) in `initialize`, `start`, `success`, or `loop` is rejected at parse time, in every branch.
+
+### Process IDs in events
+
+`current.claudine_pid` is the Claudine process's ID in every event.
+`current.agent_pid` is the ID of the provider process the current attempt
+started, so it is `null` until the provider has started and in any event of
+an attempt where it never did. The event's name does not tell you which: a
+`failure` can follow `start` because the provider could not be spawned, and
+then it reads `null`. Guard on the value itself when an action only makes
+sense after a launch:
+
+```yaml
+---
+finalize:
+  - when: "current.agent_pid != null"
+    then:
+      - say: "agent finished"
+      - append_line: ["runs.log", "claudine {{ current.claudine_pid }}, agent {{ current.agent_pid }}"]
+    else:
+      - append_line: ["runs.log", "claudine {{ current.claudine_pid }}, no agent started"]
+---
+```
+
+| Where the expression runs | `current.agent_pid` |
+|---|---|
+| `initialize`, `start` | `null`: the provider has not started |
+| `blocked`, and a `finalize` after it | `null`: `blocked` fires only before any provider launched |
+| `failure` or `cancelled`, and the `finalize` after it, when no provider started (the spawn failed, or the run was cancelled first) | `null` |
+| `success`, `failure`, `cancelled`, `finalize` after the provider started | the provider's process ID, even after it exited or failed |
+| a [controlled launch](../signal-handling.md#controlled-launches-pi-rpc-codex-app-server) whose provider never became ready | with no fallback, the process ID of the provider that never became ready; once its fallback starts, the fallback's ID; if the fallback cannot start, `null`, and the run still ends in `failure`, not `blocked`, because a provider did start |
+| the document's `loop:` gate and `while`/`until` condition | the process ID of the pass that just finished, or `null` if it started none |
+| a sequence's or group's own events and loop | `null`: a container starts no provider |
+| a new attempt: `retry`, `resume`, a `proxy` or `prep` target, the next loop pass | `null` again until that attempt starts its own provider |
+
+```mermaid
+flowchart TD
+    I["initialize<br/>agent_pid = null"] --> P{"preflight passes?"}
+    P -->|no| B["blocked, then finalize<br/>agent_pid = null"]
+    P -->|yes| S["start<br/>agent_pid = null"]
+    S --> L{"provider spawned?"}
+    L -->|no| X["failure, then finalize<br/>agent_pid = null"]
+    L -->|yes| R["provider runs<br/>agent_pid = its process ID"]
+    R -. "controlled launch not ready:<br/>fallback replaces it" .-> FB{"fallback spawned?"}
+    FB -->|yes| R
+    FB -->|no| X
+    R --> T["success / failure / cancelled<br/>agent_pid = its process ID"]
+    T --> F["finalize<br/>agent_pid = its process ID"]
+    F --> G["loop gate and condition<br/>agent_pid = this pass's process ID"]
+    X -. "retry / resume" .-> N["new attempt<br/>agent_pid = null"]
+    T -. "retry / resume / proxy" .-> N
+    G -. "next pass" .-> N
+    N --> S
+```
+
+A new attempt re-enters at `start` (a `proxy` target first runs its own
+`initialize`), and it never sees the process an earlier attempt or its caller
+started. After a `prep` target returns, the caller reads its own value again,
+and legs of a group running at the same time each read their own provider.
+The value is a record of which process ran, not a sign that it is still
+running. [Context Variables — Process IDs in `current`](../state-management/context-variables.md#process-ids-in-current)
+covers the types, the fallback for arithmetic, and where the members do not
+exist.
 
 ### `err` Fields
 
@@ -1703,7 +1765,7 @@ The **next registered diagnostic** below the selected one, when the chain has on
 |-------|------|
 | `err.cause.code` / `err.cause.category` / `err.cause.disposition` / `err.cause.origin` / `err.cause.severity` | string |
 | `err.cause.detail.*` | typed |
-| `err.cause.msg` | string |
+| `err.cause.message` | string |
 
 It is a strict **one-level** projection. **`err.cause.cause` is not exposed in v1** — it is unrepresentable in the underlying type rather than merely undocumented, so it cannot quietly start working. `err.cause` is `null` when the selected error has no registered cause, and always `null` for a facet-less failure.
 

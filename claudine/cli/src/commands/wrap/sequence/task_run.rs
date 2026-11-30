@@ -85,6 +85,9 @@ pub(super) fn run_step_task(
     let state = match EffectiveStateBuilder::new()
         .with_frontmatter(frontmatter.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
         .with_allow_ctx_override(true)
+        // Task values read the invocation's provider-free `current`, as the
+        // task's guard and container events do.
+        .with_current_authority(run.prep_context.invocation.current_authority())
         .build()
     {
         Ok(state) => state,

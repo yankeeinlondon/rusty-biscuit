@@ -1090,6 +1090,7 @@ mod mixed_owner {
         prompt_wrong_type: "prompt: 10", 6, "must be a non-empty file reference";
         when_wrong_type: "prompt: ./child.md\n    when: [4]", 7, "must be an expression string";
         when_empty: "prompt: ./child.md\n    when: ''", 7, "must not be an empty expression";
+        when_unparsable: "prompt: ./child.md\n    when: 'n >='", 7, "is not a valid expression";
         nested_list_wrong_type: "sequence: 4", 6, "must be a list or file reference";
         nested_stack_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    start: 5", 7, "must be a list of actions or a dictionary";
         nested_stack_item_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    start:\n      - null", 8, "must be a verb name or a dictionary";

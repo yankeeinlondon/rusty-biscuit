@@ -1297,6 +1297,17 @@ impl TaskExecution<'_> {
         None
     }
 
+    /// The provider-free `current` authority a state rebuilt for this task's
+    /// values and children carries: the stack's (the invocation's, with no
+    /// attempt), observed afresh. Without it a rebuilt state reads
+    /// Darkmatter's default `current`, which refuses Claudine's PID members.
+    pub(super) fn current_authority(&self) -> darkmatter::markdown::compose::CurrentAuthority {
+        self.stack.current.as_ref().map_or_else(
+            || crate::invocation_context::claudine_current_authority(None, None),
+            darkmatter::markdown::compose::CurrentAuthority::memoized,
+        )
+    }
+
     /// The task's `seq` value as it stands now: the runtime's position (else
     /// the overlay's) with the committed outputs.
     fn sequence_binding(&self) -> Value {

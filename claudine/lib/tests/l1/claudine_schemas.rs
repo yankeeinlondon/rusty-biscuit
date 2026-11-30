@@ -2196,7 +2196,8 @@ fn sequence_container_schema_contract() {
     }
 }
 
-/// A task guard is typed by shape only: non-empty text. A container's loop
+/// A task guard is typed `expression`, so the editor reads it as one: text
+/// that parses as an expression, as the task parser requires. A container's loop
 /// (on a group object, or beside an inline nested sequence) uses the shared
 /// `loop` type at every depth. The task and loop parsers judge the rest.
 #[test]
@@ -2208,8 +2209,12 @@ fn task_when_and_container_loop_schema_shapes() {
     let inline = include_str!("../../../registration/inline-composition.yaml");
     for (name, yaml, valid) in [
         ("task-when", "cancelled: []\nsequence: [{name: a, shell: x, when: 'ready && n > 1'}]", true),
-        // A scalar such as `when: 5` passes as text here; the task parser
-        // rejects every non-string guard.
+        ("task-when-unparsable", "cancelled: []\nsequence: [{name: a, shell: x, when: 'n >='}]", false),
+        ("leg-when-unparsable", "cancelled: []\nsequence: [{group: {tasks: [{name: leg, shell: x, when: 'n >='}]}}]", false),
+        ("nested-when-unparsable", "cancelled: []\nsequence: [{name: a, sequence: [{name: b, shell: x, when: 'n >='}]}]", false),
+        // A scalar such as `when: 5` converts to expression text here, as a
+        // lifecycle `when` does; the task parser rejects every non-string guard.
+        ("task-when-number", "cancelled: []\nsequence: [{name: a, shell: x, when: 5}]", true),
         ("task-when-list", "cancelled: []\nsequence: [{name: a, shell: x, when: [ready]}]", false),
         ("task-when-empty", "cancelled: []\nsequence: [{name: a, shell: x, when: ''}]", false),
         ("leg-when-map", "cancelled: []\nsequence: [{group: {tasks: [{name: leg, shell: x, when: {a: 1}}]}}]", false),

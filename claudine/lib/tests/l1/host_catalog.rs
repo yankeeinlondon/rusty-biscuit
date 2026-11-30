@@ -288,6 +288,8 @@ mod lifecycle_artifact {
         let _ = include_str!("../../../registration/loop.yaml");
         let _ = include_str!("../../../registration/seq.yaml");
         let _ = include_str!("../../../../darkmatter/lib/src/config/registration/namespaces.rs");
+        // The `errors` section is written from the diagnostic registry.
+        let _ = include_str!("../../src/diagnostics/registry/codes.rs");
         assert!(
             lifecycle_artifact().expect("generates") == COMMITTED,
             "{LIFECYCLE_ARTIFACT_PATH} is stale; run `just shipped-schemas` from the repository root"
@@ -355,6 +357,26 @@ mod lifecycle_artifact {
             let refusal = check_lifecycle_artifact(&text).expect_err(cell);
             assert!(refusal.contains("binds `typo_root`"), "{cell}: {refusal}");
         }
+    }
+
+    /// The published error codes are exactly Claudine's diagnostic registry:
+    /// every code, each with the `detail` field names it declares, so the
+    /// editor completes and checks `err.code` and `err.detail` as the runtime
+    /// classifies.
+    #[test]
+    fn the_artifact_publishes_every_registered_code_with_its_detail() {
+        let published: Vec<(String, Vec<String>)> =
+            profile().error_codes().iter().map(|(code, detail)| (code.clone(), detail.clone())).collect();
+        let mut registered: Vec<(String, Vec<String>)> = claudine::diagnostics::CODES
+            .iter()
+            .map(|spec| (spec.code.to_string(), spec.detail.iter().map(|field| field.to_string()).collect()))
+            .collect();
+        registered.sort();
+        assert_eq!(published, registered);
+        assert_eq!(
+            profile().error_codes().get("composition.unknown_current_member").map(Vec::as_slice),
+            Some(&["path".to_string()][..])
+        );
     }
 
     /// The artifact rebuilds exactly the registry composition uses, rejects

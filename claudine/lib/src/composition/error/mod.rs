@@ -40,6 +40,7 @@ pub use site::{SequenceSite, SettingOrigin};
 #[allow(missing_docs)]
 mod render;
 pub use render::LaunchTask;
+pub(crate) use render::unknown_current_member_in;
 use render::pointer_to_dotted;
 #[cfg(test)]
 use render::render_agent_resolution_failed_body;

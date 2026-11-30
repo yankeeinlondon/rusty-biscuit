@@ -90,6 +90,517 @@
     "switch-2",
     "two-tone"
   ],
+  "errors": [
+    {
+      "code": "auth.invalid",
+      "detail": [
+        "provider",
+        "reason"
+      ]
+    },
+    {
+      "code": "auth.permission",
+      "detail": [
+        "provider",
+        "action"
+      ]
+    },
+    {
+      "code": "cap.billing",
+      "detail": [
+        "provider",
+        "reason"
+      ]
+    },
+    {
+      "code": "cap.plan_limit",
+      "detail": [
+        "provider",
+        "reset_at",
+        "retry_after_ms",
+        "limit_kind",
+        "scope"
+      ]
+    },
+    {
+      "code": "cap.rate_limit",
+      "detail": [
+        "provider",
+        "reset_at",
+        "retry_after_ms",
+        "scope"
+      ]
+    },
+    {
+      "code": "composition.body_unchanged",
+      "detail": [
+        "source_path",
+        "reason"
+      ]
+    },
+    {
+      "code": "composition.cancelled",
+      "detail": [
+        "group",
+        "leg",
+        "cause"
+      ]
+    },
+    {
+      "code": "composition.completion_schema",
+      "detail": [
+        "source_path",
+        "properties"
+      ]
+    },
+    {
+      "code": "composition.default_values_invalid",
+      "detail": [
+        "source_path",
+        "property",
+        "key"
+      ]
+    },
+    {
+      "code": "composition.expression_invalid",
+      "detail": [
+        "expression",
+        "message"
+      ]
+    },
+    {
+      "code": "composition.failed",
+      "detail": [
+        "source_path"
+      ]
+    },
+    {
+      "code": "composition.file_choice_pending",
+      "detail": []
+    },
+    {
+      "code": "composition.frontmatter_parse",
+      "detail": [
+        "source_path"
+      ]
+    },
+    {
+      "code": "composition.inline_interactive_unsupported",
+      "detail": [
+        "provider",
+        "source"
+      ]
+    },
+    {
+      "code": "composition.inline_sequence_mismatch",
+      "detail": [
+        "source_path"
+      ]
+    },
+    {
+      "code": "composition.interactive_timeout_conflict",
+      "detail": [
+        "source",
+        "flag"
+      ]
+    },
+    {
+      "code": "composition.invalid_arguments",
+      "detail": []
+    },
+    {
+      "code": "composition.invalid_file_reference",
+      "detail": [
+        "reference",
+        "kind",
+        "base_dir",
+        "suggestions",
+        "fallback_dir",
+        "source_path",
+        "property",
+        "event",
+        "repository_root",
+        "candidates",
+        "failure",
+        "effective_kind"
+      ]
+    },
+    {
+      "code": "composition.lifecycle_edit_failed",
+      "detail": [
+        "source_path",
+        "property",
+        "target",
+        "reason"
+      ]
+    },
+    {
+      "code": "composition.lifecycle_invalid",
+      "detail": [
+        "property",
+        "message"
+      ]
+    },
+    {
+      "code": "composition.missing_properties",
+      "detail": [
+        "missing",
+        "pointer_paths"
+      ]
+    },
+    {
+      "code": "composition.model_required",
+      "detail": [
+        "provider"
+      ]
+    },
+    {
+      "code": "composition.multiple_executables",
+      "detail": []
+    },
+    {
+      "code": "composition.no_executable",
+      "detail": []
+    },
+    {
+      "code": "composition.operation_mismatch",
+      "detail": [
+        "source_path",
+        "property",
+        "executable",
+        "target",
+        "class"
+      ]
+    },
+    {
+      "code": "composition.optional_dropped",
+      "detail": []
+    },
+    {
+      "code": "composition.provider_not_installed",
+      "detail": []
+    },
+    {
+      "code": "composition.provider_tail_mismatch",
+      "detail": [
+        "provider",
+        "switch",
+        "reason"
+      ]
+    },
+    {
+      "code": "composition.provider_unknown",
+      "detail": []
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "detail": []
+    },
+    {
+      "code": "composition.schema_load",
+      "detail": [
+        "source_path",
+        "message"
+      ]
+    },
+    {
+      "code": "composition.schema_parse",
+      "detail": [
+        "source_path",
+        "property",
+        "message"
+      ]
+    },
+    {
+      "code": "composition.schema_slot_failed",
+      "detail": [
+        "source_path",
+        "slot_code",
+        "message"
+      ]
+    },
+    {
+      "code": "composition.schema_validation",
+      "detail": [
+        "source_path",
+        "problems",
+        "pointer_paths"
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "detail": []
+    },
+    {
+      "code": "composition.sequence_shape",
+      "detail": [
+        "actual_type"
+      ]
+    },
+    {
+      "code": "composition.sequence_undefined",
+      "detail": []
+    },
+    {
+      "code": "composition.shell_approval",
+      "detail": [
+        "command",
+        "source_path",
+        "line",
+        "property",
+        "reason"
+      ]
+    },
+    {
+      "code": "composition.shell_expansion",
+      "detail": [
+        "command"
+      ]
+    },
+    {
+      "code": "composition.task_option_invalid",
+      "detail": [
+        "source_path",
+        "property",
+        "option",
+        "executable"
+      ]
+    },
+    {
+      "code": "composition.task_target_invalid",
+      "detail": [
+        "source_path",
+        "property",
+        "executable",
+        "authored"
+      ]
+    },
+    {
+      "code": "composition.unknown_current_member",
+      "detail": [
+        "path"
+      ]
+    },
+    {
+      "code": "composition.unknown_function",
+      "detail": [
+        "name",
+        "suggestions"
+      ]
+    },
+    {
+      "code": "config.invalid",
+      "detail": [
+        "field",
+        "message"
+      ]
+    },
+    {
+      "code": "config.mcp_invalid",
+      "detail": [
+        "server",
+        "message"
+      ]
+    },
+    {
+      "code": "config.provider_default_unreadable",
+      "detail": [
+        "provider",
+        "path",
+        "kind",
+        "reason"
+      ]
+    },
+    {
+      "code": "document.empty",
+      "detail": [
+        "doc"
+      ]
+    },
+    {
+      "code": "document.invalid_frontmatter",
+      "detail": [
+        "doc",
+        "property",
+        "problems"
+      ]
+    },
+    {
+      "code": "document.missing_frontmatter",
+      "detail": [
+        "doc",
+        "property"
+      ]
+    },
+    {
+      "code": "internal.bug",
+      "detail": [
+        "message"
+      ]
+    },
+    {
+      "code": "internal.serialization",
+      "detail": [
+        "message"
+      ]
+    },
+    {
+      "code": "io.network",
+      "detail": [
+        "url",
+        "message"
+      ]
+    },
+    {
+      "code": "io.permission_denied",
+      "detail": [
+        "path"
+      ]
+    },
+    {
+      "code": "io.read_failed",
+      "detail": [
+        "path"
+      ]
+    },
+    {
+      "code": "io.write_failed",
+      "detail": [
+        "path"
+      ]
+    },
+    {
+      "code": "provider.context_pressure",
+      "detail": [
+        "provider"
+      ]
+    },
+    {
+      "code": "provider.exited",
+      "detail": [
+        "provider",
+        "exit_code",
+        "signal"
+      ]
+    },
+    {
+      "code": "provider.incomplete_subagents",
+      "detail": [
+        "provider",
+        "incomplete_count"
+      ]
+    },
+    {
+      "code": "provider.interrupted",
+      "detail": [
+        "signal"
+      ]
+    },
+    {
+      "code": "provider.launch_failed",
+      "detail": [
+        "provider"
+      ]
+    },
+    {
+      "code": "provider.overlay_failed",
+      "detail": [
+        "provider",
+        "reason",
+        "stage",
+        "message"
+      ]
+    },
+    {
+      "code": "provider.overlay_unsupported",
+      "detail": [
+        "provider",
+        "reason",
+        "selector",
+        "next_action"
+      ]
+    },
+    {
+      "code": "provider.stream_error",
+      "detail": [
+        "provider",
+        "raw"
+      ]
+    },
+    {
+      "code": "provider.unavailable",
+      "detail": [
+        "provider",
+        "path"
+      ]
+    },
+    {
+      "code": "runaway.exit_expression",
+      "detail": [
+        "expression"
+      ]
+    },
+    {
+      "code": "runaway.repetition",
+      "detail": [
+        "cycles"
+      ]
+    },
+    {
+      "code": "runaway.volume",
+      "detail": [
+        "measure",
+        "cap"
+      ]
+    },
+    {
+      "code": "timeout.step_silence",
+      "detail": [
+        "elapsed_ms",
+        "limit_ms"
+      ]
+    },
+    {
+      "code": "timeout.wall_clock",
+      "detail": [
+        "elapsed_ms",
+        "limit_ms"
+      ]
+    },
+    {
+      "code": "usage.invalid_argument",
+      "detail": [
+        "argument",
+        "expected"
+      ]
+    },
+    {
+      "code": "usage.unsupported",
+      "detail": [
+        "operation",
+        "provider"
+      ]
+    },
+    {
+      "code": "vcs.missing_dirty_files",
+      "detail": [
+        "scope"
+      ]
+    },
+    {
+      "code": "vcs.unexpected_commits",
+      "detail": [
+        "commits"
+      ]
+    },
+    {
+      "code": "vcs.unexpected_dirty_files",
+      "detail": [
+        "scope",
+        "files"
+      ]
+    }
+  ],
   "events": [
     {
       "actions": [
@@ -327,7 +838,7 @@
       "role": "iteration-gate"
     }
   ],
-  "format_version": 2,
+  "format_version": 3,
   "global_catalog": true,
   "host": "claudine",
   "host_globals": [

@@ -477,8 +477,9 @@ fn passthrough_launch_intent(
     overlay: Option<claudine::provider_overlay::OverlayPlan>,
     // The passthrough's one document environment, captured at launch.
     environment: claudine::invocation_context::DocumentEnvironment,
+    repo_root: Option<&Path>,
 ) -> harness_orch::LaunchRebuildIntent {
-    harness_orch::LaunchRebuildIntent {
+    let mut intent = harness_orch::LaunchRebuildIntent {
         explicit_provider: Some(provider),
         fallback_provider: provider,
         fallback_binary: binary_path.to_path_buf(),
@@ -501,7 +502,8 @@ fn passthrough_launch_intent(
                 non_interactive: effective_non_interactive,
                 yolo_requested: args.yolo,
                 is_inline: false,
-                model: args.model.clone(),
+                // Replaced below by the model every rebuild resolves.
+                model: None,
                 mcp_body_tags: Vec::new(),
                 writable_document: None,
             },
@@ -510,7 +512,14 @@ fn passthrough_launch_intent(
             overlay,
         ),
         environment,
-    }
+    };
+    // The facet is compared with each attempt's rebuild, which reads `--model`
+    // and then the captured environment (`MODEL`, the provider's variables).
+    // Recording `--model` alone made an ambient `MODEL` look like a moved
+    // facet, and this recorded-only plan refuses every move.
+    intent.launch_plan_inputs.invocation.facets.model =
+        harness_orch::hintless_launch_model(&intent, args.model.as_deref(), repo_root);
+    intent
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -627,6 +636,7 @@ pub(crate) fn run_execution_stage(
                     structured_codex_output.map(|output| output.last_message_path.clone()),
                     env_plan.overlay.clone(),
                     invocation.document_environment().clone(),
+                    env_plan.repo_root.as_deref(),
                 ),
                 &env_plan.env,
                 &mut prompt_state,

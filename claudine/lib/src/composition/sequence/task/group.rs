@@ -826,6 +826,7 @@ impl TaskExecution<'_> {
             .with_shared_frontmatter(data)
             .with_context(self.state.context().clone())
             .with_allow_ctx_override(true)
+            .with_current_authority(self.current_authority())
             .build()
             .map_err(|source| CompositionError::PreFlightStateBuildFailed { source })
     }

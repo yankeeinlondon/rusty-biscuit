@@ -432,6 +432,15 @@ is to *type it*, not to code the prose.
 
 ## Catalog additions
 
+Every row of the code catalog (`claudine/lib/src/diagnostics/registry/codes.rs`)
+is also published to the editor: the lifecycle artifact's `errors` lists each
+code with its `detail` field names, so DMLS completes the code in
+`when: "err.code == '…'"`, flags a code that is not in the catalog, and checks
+`err.detail.<field>` under a guard that proves the code. Adding a code or a
+detail field therefore changes the artifact: run `just shipped-schemas` from
+the repository root, or `host_catalog.rs`'s freshness test fails. See
+[Host Lifecycle Artifacts → Error codes in a handler](darkmatter/docs/topics/lifecycle/host-artifact.md#error-codes-in-a-handler).
+
 `composition.cancelled` describes a running group leg stopped by a sibling's
 failure. Its detail contains `group`, `leg`, and the original structured failure
 under `cause`. It is unrecoverable within that run and has warning severity;

@@ -353,6 +353,41 @@ fn compose_failed_code(md: &MarkdownError) -> &'static str {
     }
 }
 
+/// Claudine's code for a `current` read naming no member, the twin of
+/// Darkmatter's `dm.expression.unknown_current_member`.
+const UNKNOWN_CURRENT_MEMBER: &str = "composition.unknown_current_member";
+
+/// The authored `current` path (`current.claudine_pidd`) an evaluation
+/// failed on because it names no member, wherever `error`'s chain carries
+/// that read.
+///
+/// The one rule that gives the failure its code and `err.detail.path`: every
+/// wrapper that only says where it failed (a task value, a loop control, a
+/// lifecycle event, a `prep` target, a directive condition, a collection
+/// callback) reports it through this lookup. It walks the source chain and
+/// reads, at each link, Darkmatter's typed carriers
+/// ([`unknown_current_member_at`](darkmatter::markdown::compose::expression::unknown_current_member_at))
+/// and Claudine's own transparent ones, which hide their cause from
+/// `source()`.
+pub(crate) fn unknown_current_member_in<'e>(error: &'e (dyn std::error::Error + 'static)) -> Option<&'e str> {
+    use darkmatter::markdown::compose::expression::unknown_current_member_at;
+    let mut current = Some(error);
+    while let Some(link) = current {
+        let found = unknown_current_member_at(link).or_else(|| match link.downcast_ref::<LoopExpressionCause>() {
+            Some(LoopExpressionCause::Evaluate(cause)) => unknown_current_member_at(cause.as_ref()),
+            _ => match link.downcast_ref::<TaskGuardFailure>() {
+                Some(TaskGuardFailure::Evaluate(cause)) => unknown_current_member_at(cause),
+                _ => None,
+            },
+        });
+        if found.is_some() {
+            return found;
+        }
+        current = link.source();
+    }
+    None
+}
+
 /// The file-reference diagnostic an interpolation failure reports at its own
 /// level: a read-side function's failure, or a `load_data` source or contract
 /// import that could not be read. A callback wrapper keeps its generic code,
@@ -523,6 +558,10 @@ impl Diagnostic for CompositionError {
             CompositionError::WithFrontmatter { inner, .. }
             | CompositionError::LifecycleEvaluationAlreadyEmitted { inner } => inner.code(),
             CompositionError::CheckFailed { cause, .. } => checked_diagnostic(cause).code(),
+            // A `current` read naming no member, met by any site and kept
+            // by any wrapper: the one evaluation failure an author can fix
+            // by spelling, so it keeps its own code.
+            other if unknown_current_member_in(other).is_some() => UNKNOWN_CURRENT_MEMBER,
             CompositionError::ComposeFailed(md)
             | CompositionError::PreFlightDiscoveryFailed(md) => compose_failed_code(md),
             CompositionError::InvalidReference { .. }
@@ -659,17 +698,25 @@ impl Diagnostic for CompositionError {
         // optional still projects its key (error-catalog §2.5). Explicit arms
         // overwrite the keys they can populate; variants with no extractable
         // specifics keep the all-`null` base.
-        if let Some((_, carried)) = carried_identity(self) {
-            return carried.detail();
-        }
-        let mut base = null_detail_for(self.code());
-
         match self {
             CompositionError::WithFrontmatter { inner, .. }
             | CompositionError::LifecycleEvaluationAlreadyEmitted { inner } => {
                 return inner.detail();
             }
             CompositionError::CheckFailed { cause, .. } => return checked_diagnostic(cause).detail(),
+            _ => {}
+        }
+        if let Some(path) = unknown_current_member_in(self) {
+            let mut base = null_detail_for(UNKNOWN_CURRENT_MEMBER);
+            base["path"] = json!(path);
+            return base;
+        }
+        if let Some((_, carried)) = carried_identity(self) {
+            return carried.detail();
+        }
+        let mut base = null_detail_for(self.code());
+
+        match self {
             CompositionError::SequenceSourceShape { actual_type, .. } => {
                 base["actual_type"] = json!(actual_type);
             }

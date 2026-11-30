@@ -901,6 +901,7 @@ fn write_full_launch_recorder_with_exit(
             "#!/bin/sh\ncase \"$1\" in --version|-V|-v|version|models) exit 0;; app-server) exit 2;; esac\n\
              if [ ! -t 0 ]; then cat > /dev/null 2>&1; fi\n\
              printf 'begin-attempt=%s\\n' \"$(basename \"$0\")\" >> {log}\n\
+             printf 'process-id=%s\\n' \"$$\" >> {log}\n\
              for a in \"$@\"; do printf 'argv=%s\\n' \"$a\" >> {log}; done\n\
              env | sed 's/^/env=/' >> {log}\n\
              printf 'end-attempt\\n' >> {log}\n\
@@ -913,6 +914,9 @@ fn write_full_launch_recorder_with_exit(
 /// One provider process as [`write_full_launch_recorder`] observed it.
 struct RecordedAttempt {
     binary: String,
+    /// The recorder's own process ID: the child Claudine spawned, since the
+    /// script is the program it executed.
+    process_id: String,
     argv: Vec<String>,
     env: Vec<(String, String)>,
 }
@@ -937,6 +941,7 @@ fn recorded_attempts(staged: &Staged) -> Vec<RecordedAttempt> {
         if let Some(binary) = line.strip_prefix("begin-attempt=") {
             attempts.push(RecordedAttempt {
                 binary: binary.to_string(),
+                process_id: String::new(),
                 argv: Vec::new(),
                 env: Vec::new(),
             });
@@ -945,7 +950,9 @@ fn recorded_attempts(staged: &Staged) -> Vec<RecordedAttempt> {
         let Some(current) = attempts.last_mut() else {
             continue;
         };
-        if let Some(arg) = line.strip_prefix("argv=") {
+        if let Some(pid) = line.strip_prefix("process-id=") {
+            current.process_id = pid.to_string();
+        } else if let Some(arg) = line.strip_prefix("argv=") {
             current.argv.push(arg.to_string());
         } else if let Some(entry) = line.strip_prefix("env=")
             && let Some((key, value)) = entry.split_once('=')
@@ -1833,15 +1840,39 @@ Body
 /// A document that flips its own `interactive:` in the `failure` stack and
 /// retries once, with the provider held still so the session mode is the only
 /// facet that moves. `opening` is spliced into the frontmatter when the row
-/// needs an interactive opening attempt.
+/// needs an interactive opening attempt. Its `failure`, `success`, and
+/// `finalize` record the child each read (`agent-pid=<event> <id>`).
 fn interactivity_retry_doc(opening: &str, refreshed: bool) -> String {
     format!(
         "---\ntitle: retry flips session mode\nagent: goose\n{opening}\
          failure:\n  \
+         - {{append_line: [\"events.log\", \"agent-pid=failure {{{{ current.agent_pid }}}}\"]}}\n  \
          - {{set_frontmatter: [\"doc.md\", \"interactive\", {refreshed}]}}\n  \
-         - {{retry: 1}}\nfinalize:\n  \
+         - {{retry: 1}}\nsuccess:\n  \
+         - {{append_line: [\"events.log\", \"agent-pid=success {{{{ current.agent_pid }}}}\"]}}\nfinalize:\n  \
+         - {{append_line: [\"events.log\", \"agent-pid=finalize {{{{ current.agent_pid }}}}\"]}}\n  \
          - {{append_line: [\"events.log\", \"finalize\"]}}\n---\nBody\n"
     )
+}
+
+/// Each attempt's events read the child that attempt launched, as the child
+/// recorded itself: the opening attempt's `failure` reads the first child,
+/// and the retried attempt's `success` and `finalize` the second. One of the
+/// two attempts runs interactive, on the pane's terminal, so this compares the
+/// inherited-output launch with its lifecycle readers.
+fn assert_each_attempt_reads_its_own_child(staged: &Staged, attempts: &[RecordedAttempt], pane: &str) {
+    assert_eq!(attempts.len(), 2, "the row needs an opening attempt and one retry; pane:\n{pane}");
+    let (first, second) = (&attempts[0].process_id, &attempts[1].process_id);
+    assert!(!first.is_empty() && !second.is_empty() && first != second, "{first:?} {second:?}; pane:\n{pane}");
+    let reads: Vec<String> = event_lines(staged)
+        .into_iter()
+        .filter_map(|line| line.strip_prefix("agent-pid=").map(str::to_string))
+        .collect();
+    assert_eq!(
+        reads,
+        [format!("failure {first}"), format!("success {second}"), format!("finalize {second}")],
+        "pane:\n{pane}"
+    );
 }
 
 /// Both interactivity markers as the two recorded child processes actually
@@ -1913,12 +1944,9 @@ fn level2_lifecycle_retry_refreshes_interactivity_markers_into_interactive() {
 
     let pane = run_provider_with_flags(&staged, "", "", "finalize");
 
-    assert_interactivity_markers(
-        &recorded_attempts(&staged),
-        ("false", "0"),
-        ("true", "1"),
-        &pane,
-    );
+    let attempts = recorded_attempts(&staged);
+    assert_interactivity_markers(&attempts, ("false", "0"), ("true", "1"), &pane);
+    assert_each_attempt_reads_its_own_child(&staged, &attempts, &pane);
 }
 
 /// **Review-10 finding 2, the reverse direction.** An invocation that opened
@@ -1934,12 +1962,9 @@ fn level2_lifecycle_retry_refreshes_interactivity_markers_into_non_interactive()
 
     let pane = run_provider_with_flags(&staged, "", "", "finalize");
 
-    assert_interactivity_markers(
-        &recorded_attempts(&staged),
-        ("true", "1"),
-        ("false", "0"),
-        &pane,
-    );
+    let attempts = recorded_attempts(&staged);
+    assert_interactivity_markers(&attempts, ("true", "1"), ("false", "0"), &pane);
+    assert_each_attempt_reads_its_own_child(&staged, &attempts, &pane);
 }
 
 // ── review-9 finding 1: the retried attempt's execution adapters ─────────────

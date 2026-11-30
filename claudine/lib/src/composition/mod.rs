@@ -81,6 +81,7 @@ pub use coordinator::{
     SurfacedHandoff, TransitionAbort, TransitionRecord, commit_proxy,
 };
 pub use darkmatter::markdown::compose::shell_expansion::{ShellCommandOrigin, ShellExpansionError};
+pub(crate) use error::unknown_current_member_in;
 pub use error::{
     ActionExprError, CompositionError, DroppedOptional, DroppedOptionalSource, SequenceTaskProviderProblem,
     DroppedOptionalStage, FileReferenceContext, InlinePromptInput, InteractiveShape, LOOP_RATE_LIMITED_EXIT_CODE, LaunchTask,
@@ -231,6 +232,24 @@ pub fn compose_options_with_context(
     context: darkmatter::markdown::compose::ComposeContext,
 ) -> darkmatter::markdown::compose::ComposeOptions {
     darkmatter::markdown::compose::ComposeOptions::new_with_context(context).with_allow_remote_transclusion(true)
+}
+
+/// `options` answering `current` as Claudine does: Claudine's declared
+/// members (`claudine_pid`, `agent_pid`) admitted, and read through
+/// [`claudine_current_provider`](crate::invocation_context::claudine_current_provider)
+/// for `invocation` and `attempt` (no attempt reads `agent_pid` as `null`).
+///
+/// Every Claudine composition that can read `current` takes this; without it
+/// Darkmatter's default membership refuses a declared member as unknown.
+#[must_use]
+pub fn with_claudine_current(
+    options: darkmatter::markdown::compose::ComposeOptions,
+    invocation: Option<&crate::invocation_context::InvocationContext>,
+    attempt: Option<&crate::invocation_context::AttemptPid>,
+) -> darkmatter::markdown::compose::ComposeOptions {
+    options
+        .with_current_provider(crate::invocation_context::claudine_current_provider(invocation, attempt))
+        .with_global_catalog(schema::globals::claudine_globals().into())
 }
 
 /// `options` with `invocation`'s Darkmatter configuration for `context`,

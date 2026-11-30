@@ -365,3 +365,24 @@ fn a_condition_reads_the_attempts_current_members() {
         .with_current(Some(&state));
     assert!(evaluate_condition(&LoopCondition::While("current.agent_pid == 4242".into()), &lookup).unwrap());
 }
+
+/// A member or bracket step on bare `current` reads the key listing's `null`
+/// placeholder in a loop condition, as the checker types it; only the dotted
+/// read, parenthesized or not, observes the wrapper PID.
+#[test]
+fn a_condition_reads_a_placeholder_through_a_step_on_bare_current() {
+    use crate::invocation_context::{AttemptPid, claudine_current_authority};
+
+    let fm = map(json!({}));
+    let ambient = ambient();
+    let attempt = AttemptPid::default();
+    let state = loop_current_state(claudine_current_authority(None, Some(&attempt)).memoized(), None);
+    let lookup = LoopExpressionLookup::new(&fm, &ambient, crate::test_support::process_context(), std::path::Path::new("prompt.md"))
+        .with_current(Some(&state));
+    for live in ["current.claudine_pid != null", "(current.claudine_pid) != null"] {
+        assert!(evaluate_condition(&LoopCondition::While(live.into()), &lookup).unwrap(), "{live}");
+    }
+    for placeholder in ["current['claudine_pid'] == null", "(current).claudine_pid == null"] {
+        assert!(evaluate_condition(&LoopCondition::While(placeholder.into()), &lookup).unwrap(), "{placeholder}");
+    }
+}

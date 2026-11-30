@@ -41,6 +41,9 @@ pub(super) struct CoveredOwnerSchema {
 pub(super) enum ChildShapeKind {
     Type,
     NonBlank,
+    /// Text its declared content format refuses: a task guard that is blank
+    /// or does not parse as an expression.
+    Format,
     MissingGroupTasks,
     EmptyGroupTasks,
     ParallelMinimum,
@@ -82,7 +85,7 @@ fn child_grammar<'a>(
 }
 
 fn child_shape(task: &CheckedTask, error: &CompositionError) -> Option<(Vec<String>, ChildShapeKind)> {
-    use ChildShapeKind::{EmptyGroupTasks, MissingGroupTasks, NonBlank, ParallelMinimum, Type};
+    use ChildShapeKind::{EmptyGroupTasks, Format, MissingGroupTasks, NonBlank, ParallelMinimum, Type};
     use CompositionError as Error;
 
     let file = task.site.file.as_path();
@@ -92,7 +95,7 @@ fn child_shape(task: &CheckedTask, error: &CompositionError) -> Option<(Vec<Stri
             pointer.extend(property_pointer(path));
             return Some((pointer, Type));
         }
-        Error::TaskWhenInvalid { source_path, property, source: None, .. }
+        Error::TaskWhenInvalid { source_path, property, .. }
         | Error::LifecycleStackInvalidShape { source_path, property, .. }
         | Error::LoopInvalid { source_path, property, .. } if source_path == file => property,
         error => {
@@ -112,7 +115,8 @@ fn child_shape(task: &CheckedTask, error: &CompositionError) -> Option<(Vec<Stri
     let last = pointer.last().map(String::as_str);
     let blank = value.and_then(Value::as_str).is_some_and(|text| text.trim().is_empty());
     let kind = match error {
-        Error::SequenceStepNameWrongType { .. } | Error::TaskWhenInvalid { .. } if blank => NonBlank,
+        Error::SequenceStepNameWrongType { .. } if blank => NonBlank,
+        Error::TaskWhenInvalid { .. } if value.is_some_and(Value::is_string) => Format,
         Error::SequenceNullItem { .. } | Error::SequenceSourceShape { .. } | Error::SequenceStepNameWrongType { .. } => Type,
         Error::SequenceInvalid { .. } if tail.is_empty() && !task.item.is_object() && !task.item.is_string() => Type,
         Error::SequenceInvalid { .. } if last == Some("sequence") && value.is_some_and(|value| !value.is_array() && !value.is_string()) => Type,
@@ -200,6 +204,9 @@ fn schema_shape(problem: &ValidationProblem) -> Option<ChildShapeKind> {
         Some(ValidationEvidence::MinimumNumber(limit)) if limit.as_u64() == Some(1) => Some(ChildShapeKind::ParallelMinimum),
         Some(ValidationEvidence::Pattern(pattern)) if pattern == r"\S" => Some(ChildShapeKind::NonBlank),
         Some(ValidationEvidence::UnionMissingRequired(key)) if key == "tasks" => Some(ChildShapeKind::MissingGroupTasks),
+        _ if problem.schema_path.as_ref().and_then(|path| path.segments().last()).is_some_and(|keyword| keyword == "format") => {
+            Some(ChildShapeKind::Format)
+        }
         _ if matches!(problem.code, ValidationProblemCode::RemovedKey | ValidationProblemCode::UnknownKey) => None,
         _ if problem.code == ValidationProblemCode::MissingRequired && problem.property.as_deref() == Some("tasks") => {
             Some(ChildShapeKind::MissingGroupTasks)

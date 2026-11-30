@@ -54,7 +54,7 @@ types:
             list-defaults:
                 sequence: template
         name: "string(not-empty) -> the step or leg name"
-        when: "string(not-empty) -> the task's guard, a condition expression read at the task's turn; false skips the task"
+        when: "expression -> the task's guard, a condition read at the task's turn; false skips the task"
         with: "object -> the frontmatter values this task defines for what it runs, above the caller's"
         default-values: "object -> fallback frontmatter values for what this task runs, used only where nothing higher sets the key"
         compose: "string(no-coerce) -> a Markdown compose document, run with `compose`"

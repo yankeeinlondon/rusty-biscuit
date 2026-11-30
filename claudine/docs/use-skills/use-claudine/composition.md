@@ -68,9 +68,17 @@ Go deep: read every caller.
 
 - **`ctx.*`** is Darkmatter's runtime context: dates, repository, packages,
   git state, OS, and hardware. `claudine context --values` lists every key
-  with its current value. `current.*` reads the same keys live, at the
-  moment of evaluation. `env.*` is the environment captured once per
+  with its current value. `current.*` reads every `ctx` key live, at the
+  moment of evaluation, plus Claudine's two process-ID members below.
+  `env.*` is the environment captured once per
   document.
+- **Process IDs.** Claudine adds `current.claudine_pid` (its own process)
+  and `current.agent_pid` (the agent it started) to `current`. The body is
+  composed before the agent starts, so there, and in a `--dry-run`
+  preview, `agent_pid` is always `null` (empty text):
+  `agent started: {{{ current.agent_pid != null }}}` composes as
+  `agent started: false`. Read the agent's ID from a lifecycle event
+  ([lifecycle.md](lifecycle.md)).
 - **An undeclared name** renders `""` with a warning. Use `||` when the value
   is optional.
 - **`::map` / `::filter`** sources need a type declared in `$schema`, for

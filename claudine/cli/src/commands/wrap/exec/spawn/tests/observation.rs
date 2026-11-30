@@ -90,6 +90,20 @@ fn a_setup_failure_after_the_spawn_keeps_the_child_visible() {
     assert!(attempt.get().is_some(), "the recorded child stays visible");
 }
 
+/// The same failure once the child has run to its own exit: the child that
+/// ran stays visible.
+#[test]
+fn a_setup_failure_after_the_child_exits_keeps_the_child_visible() {
+    let (mut observed, attempt) = observation();
+    spawn_faults::inject(&[SpawnFault::FailAfterExit]);
+    let (binary, args) = test_shell_command("echo ok", "echo ok");
+    let result = run_child_capture(&binary, &args, &minimal_env(), &test_cwd(), None, false, io(), &mut observed, None, None);
+    let Err(error) = result else { panic!("the injected setup failure surfaces") };
+    assert!(error.to_string().contains("injected post-spawn setup failure"), "{error}");
+    assert!(observed.any_child_spawned());
+    assert!(attempt.get().is_some(), "the recorded child stays visible");
+}
+
 /// A control session scripted for one readiness outcome.
 struct ScriptedControl {
     ready: bool,

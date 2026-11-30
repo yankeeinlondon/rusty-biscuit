@@ -56,16 +56,23 @@ impl SpawnObservation {
 
 /// Spawns `command` and records the child in `observation`.
 pub(crate) fn spawn_observed(command: &mut Command, observation: &mut SpawnObservation) -> std::io::Result<Child> {
-    #[cfg(test)]
-    if let Some(SpawnFault::RefuseSpawn) = faults::next() {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    let fault = faults::next();
+    #[cfg(any(test, feature = "test-fixtures"))]
+    if fault == Some(SpawnFault::RefuseSpawn) {
         return Err(std::io::Error::other("injected spawn failure"));
     }
     let child = command.spawn()?;
     observation.record_spawn(&child);
-    #[cfg(test)]
-    if let Some(SpawnFault::FailAfterPublish) = faults::next_after_publish() {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    if let Some(fault @ (SpawnFault::FailAfterPublish | SpawnFault::FailAfterExit)) = fault {
         let mut child = child;
-        let _ = child.kill();
+        if fault == SpawnFault::FailAfterPublish {
+            let _ = child.kill();
+        }
+        // Closing the pipes lets a child that waits on its input, or writes
+        // more than a pipe holds, finish on its own.
+        drop((child.stdin.take(), child.stdout.take(), child.stderr.take()));
         let _ = child.wait();
         return Err(std::io::Error::other("injected post-spawn setup failure"));
     }
@@ -73,7 +80,7 @@ pub(crate) fn spawn_observed(command: &mut Command, observation: &mut SpawnObser
 }
 
 /// A deterministic failure a test injects at [`spawn_observed`].
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SpawnFault {
     /// The next spawn proceeds normally (a placeholder in the queue).
@@ -83,41 +90,70 @@ pub(crate) enum SpawnFault {
     /// The next spawn succeeds and is recorded, then fails as protocol setup
     /// would, after killing the child.
     FailAfterPublish,
+    /// As [`SpawnFault::FailAfterPublish`], but the child runs to its own exit
+    /// first, so a fixture provider can record what it observed of itself.
+    FailAfterExit,
 }
 
-/// The per-thread queue of injected spawn faults, one entry per spawn call.
-#[cfg(test)]
+/// The queue of injected spawn faults, one entry per spawn call.
+///
+/// Unit tests queue faults per thread with [`inject`]. A `test-fixtures`
+/// build also reads `CLAUDINE_TEST_SPAWN_FAULTS` once per process, a comma
+/// list of `pass`, `refuse`, `fail-after-publish`, and `fail-after-exit`
+/// consumed in spawn order across threads, so CLI tests can fail a launch at
+/// this boundary and observe the lifecycle events that follow.
+#[cfg(any(test, feature = "test-fixtures"))]
 pub(crate) mod faults {
-    use std::cell::RefCell;
     use std::collections::VecDeque;
 
     use super::SpawnFault;
 
+    #[cfg(test)]
     thread_local! {
-        static QUEUE: RefCell<VecDeque<SpawnFault>> = const { RefCell::new(VecDeque::new()) };
-        static PENDING_AFTER: RefCell<Option<SpawnFault>> = const { RefCell::new(None) };
+        static QUEUE: std::cell::RefCell<VecDeque<SpawnFault>> = const { std::cell::RefCell::new(VecDeque::new()) };
     }
 
     /// Queues `faults` for this thread's next spawn calls, in order.
+    #[cfg(test)]
     pub(crate) fn inject(faults: &[SpawnFault]) {
         QUEUE.with(|queue| queue.borrow_mut().extend(faults.iter().copied()));
     }
 
-    /// Takes this spawn's fault: a pre-spawn fault is returned, a
-    /// post-publish fault is held for [`next_after_publish`].
+    /// Takes this spawn's fault, if any.
     pub(super) fn next() -> Option<SpawnFault> {
-        let fault = QUEUE.with(|queue| queue.borrow_mut().pop_front())?;
-        match fault {
-            SpawnFault::FailAfterPublish => {
-                PENDING_AFTER.with(|pending| *pending.borrow_mut() = Some(fault));
-                None
-            }
-            SpawnFault::Pass => None,
-            other => Some(other),
+        #[cfg(test)]
+        if let Some(fault) = QUEUE.with(|queue| queue.borrow_mut().pop_front()) {
+            return Some(fault);
         }
+        #[cfg(feature = "test-fixtures")]
+        {
+            process_queue().lock().ok()?.pop_front()
+        }
+        #[cfg(not(feature = "test-fixtures"))]
+        None
     }
 
-    pub(super) fn next_after_publish() -> Option<SpawnFault> {
-        PENDING_AFTER.with(|pending| pending.borrow_mut().take())
+    #[cfg(feature = "test-fixtures")]
+    const SPAWN_FAULTS: &str = "CLAUDINE_TEST_SPAWN_FAULTS";
+
+    #[cfg(feature = "test-fixtures")]
+    fn process_queue() -> &'static std::sync::Mutex<VecDeque<SpawnFault>> {
+        static QUEUE: std::sync::OnceLock<std::sync::Mutex<VecDeque<SpawnFault>>> = std::sync::OnceLock::new();
+        QUEUE.get_or_init(|| {
+            let spec = std::env::var(SPAWN_FAULTS).unwrap_or_default();
+            let faults = spec
+                .split(',')
+                .map(str::trim)
+                .filter(|token| !token.is_empty())
+                .map(|token| match token {
+                    "pass" => SpawnFault::Pass,
+                    "refuse" => SpawnFault::RefuseSpawn,
+                    "fail-after-publish" => SpawnFault::FailAfterPublish,
+                    "fail-after-exit" => SpawnFault::FailAfterExit,
+                    other => panic!("{SPAWN_FAULTS}: unknown fault `{other}`"),
+                })
+                .collect();
+            std::sync::Mutex::new(faults)
+        })
     }
 }

@@ -285,10 +285,47 @@ fn passthrough_launch_intent_mcp_tracks_wrapper_switches() {
             None,
             None,
             claudine::invocation_context::DocumentEnvironment::default(),
+            None,
         );
         assert_eq!(
             intent.mcp_enabled, expected,
             "mcp_enabled for {switches:?} should be {expected}"
+        );
+    }
+}
+
+/// The recorded model facet is the one each attempt's rebuild resolves for
+/// the hintless memory file, so an environment-supplied model never reads as
+/// a moved facet (which the recorded-only plan would refuse).
+#[test]
+fn passthrough_launch_intent_records_the_model_the_rebuild_resolves() {
+    let environment = claudine::invocation_context::DocumentEnvironment::new(
+        [("MODEL".to_string(), "ambient-model".to_string())].into(),
+    );
+    let cases: [(&[&str], claudine::invocation_context::DocumentEnvironment, Option<&str>); 3] = [
+        (&[], claudine::invocation_context::DocumentEnvironment::default(), None),
+        (&[], environment.clone(), Some("ambient-model")),
+        (&["--model", "switch-model"], environment, Some("switch-model")),
+    ];
+    for (switches, environment, expected) in cases {
+        let args = wrapper_args_from(switches);
+        let intent = passthrough_launch_intent(
+            Provider::Goose,
+            Path::new("/usr/local/bin/goose"),
+            true,
+            &args,
+            &[],
+            None,
+            None,
+            environment,
+            None,
+        );
+        let recorded = intent.launch_plan_inputs.invocation.facets.model.clone();
+        assert_eq!(recorded.as_deref(), expected, "{switches:?}");
+        assert_eq!(
+            recorded,
+            harness_orch::hintless_launch_model(&intent, args.model.as_deref(), None),
+            "{switches:?}"
         );
     }
 }

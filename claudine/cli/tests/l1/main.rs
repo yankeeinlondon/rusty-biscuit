@@ -25,6 +25,8 @@ mod config_json5_wiring;
 mod config_yaml_wiring;
 mod darkmatter_config_gate;
 #[cfg(feature = "test-fixtures")]
+mod current_boundaries;
+#[cfg(feature = "test-fixtures")]
 mod current_pid;
 mod completion_cli;
 mod completion_delayed;
@@ -225,6 +227,9 @@ mod launch_trigger_schemas;
 // Uses the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod section_value_origin;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod wrapper_memory_harness;
 // Uses the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod supplied_value_origin;
@@ -378,6 +383,9 @@ mod sequence_dry_run_parity;
 mod sequence_live_empty_prompt;
 mod steer_cli;
 mod task_guards;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod unknown_member_identity;
 #[cfg(unix)]
 mod sequence_groups;
 // Installs the `claudine-fake-goose` fixture binary, which only
