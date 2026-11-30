@@ -348,11 +348,11 @@ fn a_childs_own_ignore_invalid_tolerates_its_inclusion() {
     assert_eq!(summary(&rows), pairs(&[(REFERENCE, "error")]));
 }
 
-/// A child that writes `ignore_invalid: false` under a tolerant parent is
-/// refused, as composition refuses it; without its own value it takes the
-/// parent's and is tolerated.
+/// Under a tolerant parent, a child decides for itself: `ignore_invalid` is
+/// isolated, so a child that writes nothing, or `false`, is refused, as
+/// composition refuses it, and one that writes `true` is tolerated.
 #[test]
-fn a_childs_own_ignore_invalid_false_refuses_under_a_tolerant_parent() {
+fn a_child_decides_its_own_ignore_invalid_under_a_tolerant_parent() {
     let fixture = fixture("dry-run-refs-child-refuses");
     fs::write(
         fixture.cwd().join("doc.md"),
@@ -360,13 +360,14 @@ fn a_childs_own_ignore_invalid_false_refuses_under_a_tolerant_parent() {
     )
     .unwrap();
     let child = |front: &str| format!("---\ntitle: c\n{front}---\nChild\n\n::file ./missing.md\n");
-    fs::write(fixture.cwd().join("child.md"), child("ignore_invalid: false\n")).unwrap();
+    for front in ["ignore_invalid: false\n", ""] {
+        fs::write(fixture.cwd().join("child.md"), child(front)).unwrap();
+        let (code, rows) = check_rows(&fixture, &["compose", "doc.md"]);
+        assert_eq!(code, Some(2), "{front:?}: {rows:?}");
+        assert_eq!(summary(&rows), pairs(&[(REFERENCE, "error")]), "{front:?}");
+    }
 
-    let (code, rows) = check_rows(&fixture, &["compose", "doc.md"]);
-    assert_eq!(code, Some(2), "{rows:?}");
-    assert_eq!(summary(&rows), pairs(&[(REFERENCE, "error")]));
-
-    fs::write(fixture.cwd().join("child.md"), child("")).unwrap();
+    fs::write(fixture.cwd().join("child.md"), child("ignore_invalid: true\n")).unwrap();
     let (code, rows) = check_rows(&fixture, &["compose", "doc.md"]);
     assert_eq!(code, Some(2), "{rows:?}");
     assert_eq!(summary(&rows), pairs(&[(REFERENCE, "warning")]));

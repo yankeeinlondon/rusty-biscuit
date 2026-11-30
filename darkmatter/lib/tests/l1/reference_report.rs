@@ -255,8 +255,8 @@ fn clean_documents_still_count() {
 }
 
 /// Each copy records whether composition tolerates an invalid inclusion it
-/// writes, decided on the copy as prepared: its own `ignore_invalid`, else
-/// the one its parent passes down.
+/// writes, decided on the copy as prepared: its own `ignore_invalid`. The
+/// baseline isolates the key, so a parent's never reaches a child.
 #[test]
 fn each_document_copy_records_whether_it_tolerates_invalid_inclusions() {
     let fixture = Fixture::new();
@@ -280,7 +280,7 @@ fn each_document_copy_records_whether_it_tolerates_invalid_inclusions() {
     let root = fixture.write("tolerant.md", "---\nignore_invalid: true\n---\n::file plain.md\n::file refuses.md\n");
     assert_eq!(
         tolerance(&root),
-        [("tolerant.md".into(), true), ("plain.md".into(), true), ("refuses.md".into(), false)]
+        [("tolerant.md".into(), true), ("plain.md".into(), false), ("refuses.md".into(), false)]
     );
 }
 

@@ -331,8 +331,13 @@ fn single_pass_inventory_matches_the_authored_claudine_schema() {
         .unwrap()
         .iter()
         .filter(|(_, value)| {
+            // `stack@…` or, with constraints, `stack(isolated)@…`.
             value.as_str().is_some_and(|ty| {
-                ["stack@", "initialize-stack@", "cancelled-stack@", "loop@"].iter().any(|prefix| ty.starts_with(prefix))
+                ty.contains('@')
+                    && ty
+                        .split(['(', '@'])
+                        .next()
+                        .is_some_and(|name| ["stack", "initialize-stack", "cancelled-stack", "loop"].contains(&name))
             })
         })
         .map(|(key, _)| key.as_str())

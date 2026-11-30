@@ -118,12 +118,19 @@ struct Scope {
     /// it as a `::file` child of the document would; a call made while the
     /// frontmatter is still resolving finds `None` and inherits only what the
     /// document itself inherited.
-    caller_state: Mutex<Option<super::SharedFrontmatter>>,
+    caller_state: Mutex<Option<CallerState>>,
     /// The root document as it entered the pipeline, when this document owns
     /// the pre-approved gate. Frontmatter interpolation runs before that gate,
     /// so a nested call there validates the whole request first.
     root_gate: Option<Markdown>,
     outcome: Mutex<Outcome>,
+}
+
+/// The calling document's effective state and the keys of it a child never
+/// inherits ([`transclusion::inherited_child_options`]).
+struct CallerState {
+    data: super::SharedFrontmatter,
+    isolated_keys: std::sync::Arc<std::collections::BTreeSet<String>>,
 }
 
 #[derive(Default)]
@@ -176,9 +183,14 @@ impl NestedCompose {
     }
 
     /// Makes `state`, the calling document's effective state, the state
-    /// content composed through this handle inherits from now on.
-    pub(crate) fn align_state(&self, state: &super::SharedFrontmatter) {
-        *lock(&self.scope.caller_state) = Some(state.clone());
+    /// content composed through this handle inherits from now on, without
+    /// the keys in `isolated_keys`.
+    pub(crate) fn align_state(
+        &self,
+        state: &super::SharedFrontmatter,
+        isolated_keys: std::sync::Arc<std::collections::BTreeSet<String>>,
+    ) {
+        *lock(&self.scope.caller_state) = Some(CallerState { data: state.clone(), isolated_keys });
     }
 
     /// Folds every nested child's report, depth, and context groups into the
@@ -258,7 +270,8 @@ impl NestedCompose {
         let mut options = match lock(&self.scope.caller_state).as_ref() {
             Some(state) => transclusion::inherited_child_options(
                 &lock(&self.scope.options),
-                state,
+                &state.data,
+                &state.isolated_keys,
                 &transclusion::BlockOptions::default(),
             ),
             None => lock(&self.scope.options).clone(),

@@ -88,6 +88,13 @@ impl Supplier {
         Self::new("the composition state (`--state`)")
     }
 
+    /// The supplier of a key a caller's fallback value
+    /// ([`with_data_defaults`](super::ComposeOptions::with_data_defaults))
+    /// filled because nothing else set it.
+    pub(crate) fn data_default() -> Self {
+        Self::new("a default value the caller supplied")
+    }
+
     /// The supplier of a value a child document takes from the document that
     /// includes it.
     pub(crate) fn including_document() -> Self {

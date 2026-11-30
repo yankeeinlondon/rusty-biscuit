@@ -43,7 +43,7 @@ fn shipped_base_schema_declares_schema_semantics_and_precise_raw_json_wording() 
         .lines()
         .find(|line| line.trim_start().starts_with("\"$schema\":"))
         .expect("$schema property declaration");
-    assert!(declaration.contains("\"schema ->"), "declaration was: {declaration}");
+    assert!(declaration.contains("\"schema(isolated) ->"), "declaration was: {declaration}");
     assert!(
         declaration.contains("Raw JSON Schema is supported through referenced files"),
         "description must keep raw JSON Schema on the referenced-file boundary: {declaration}"

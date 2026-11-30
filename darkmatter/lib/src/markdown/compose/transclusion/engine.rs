@@ -1351,6 +1351,7 @@ impl<'a> TransclusionEngine<'a> {
         item: PreparedTransclusion,
         state: &EffectiveState,
         state_identity: cache::hashing::PhaseStateIdentity,
+        isolated_keys: &std::collections::BTreeSet<String>,
         options: &crate::markdown::compose::ComposeRequest,
         runtime_mutex: &std::sync::Mutex<&mut shell_expansion::types::PipelineRuntime>,
     ) -> MarkdownResult<ResolvedTransclusion> {
@@ -1404,6 +1405,7 @@ impl<'a> TransclusionEngine<'a> {
                     &directive_options,
                     state,
                     state_identity,
+                    isolated_keys,
                     options,
                     &mut child_runtime,
                     &mut child_report,
@@ -1901,6 +1903,7 @@ impl<'a> TransclusionEngine<'a> {
         directive_options: &transclusion::BlockOptions,
         state: &EffectiveState,
         state_identity: cache::hashing::PhaseStateIdentity,
+        isolated_keys: &std::collections::BTreeSet<String>,
         options: &crate::markdown::compose::ComposeRequest,
         runtime: &mut shell_expansion::types::PipelineRuntime,
         report: &mut ComposeReport,
@@ -1933,7 +1936,7 @@ impl<'a> TransclusionEngine<'a> {
         // document, so a self-inclusion's nested copy never waits on its own
         // in-flight entry before the cycle check stops it.
         let child_request =
-            markdown_child_options(options, state.data(), directive_options, path, opening.cloned())
+            markdown_child_options(options, state.data(), isolated_keys, directive_options, path, opening.cloned())
                 .derive(|options| options.with_request_context(child_context.clone()));
         let overlay_hash = cache::hashing::set_overlay_hash(
             directive_options.set_object.as_ref(),
@@ -2208,11 +2211,13 @@ pub(crate) fn apply_directive_set_overlay(
 pub(crate) fn markdown_child_options(
     parent: &crate::markdown::compose::ComposeRequest,
     parent_data: &crate::markdown::compose::SharedFrontmatter,
+    isolated_keys: &std::collections::BTreeSet<String>,
     directive_options: &transclusion::BlockOptions,
     path: &Path,
     opening: Option<SourceOpening>,
 ) -> crate::markdown::compose::ComposeRequest {
-    inherited_child_options(parent, parent_data, directive_options).with_accepted_source_file(path.to_path_buf(), opening)
+    inherited_child_options(parent, parent_data, isolated_keys, directive_options)
+        .with_accepted_source_file(path.to_path_buf(), opening)
 }
 
 /// The prose-interpolation setting a child composes under.
@@ -2243,18 +2248,21 @@ pub(crate) fn effective_prose_interpolation(
 /// the child, and the parent's effective state reaches it as data defaults
 /// ([`child_inherited_origin`]): the parent already scanned every authored
 /// value once.
+///
+/// A key in `isolated_keys` (the parent's schema marks it `isolated`, see
+/// [`PreparedSchemas::isolated_keys_for`](crate::markdown::compose::schema_validation::PreparedSchemas::isolated_keys_for))
+/// is not inherited: a document-processing control such as `prologue` or
+/// `ctx` belongs to the document that wrote it. The filtered state is the
+/// child's `external_state`, which its cache identity already hashes.
 pub(crate) fn inherited_child_options(
     parent: &crate::markdown::compose::ComposeRequest,
     parent_data: &crate::markdown::compose::SharedFrontmatter,
+    isolated_keys: &std::collections::BTreeSet<String>,
     directive_options: &transclusion::BlockOptions,
 ) -> crate::markdown::compose::ComposeRequest {
-    // Prologue/epilogue are scoped to the defining document — never propagate.
-    // ctx is captured fresh per-document by EffectiveStateBuilder, so the
-    // parent's merged runtime context must not leak into children (it would
-    // appear as a document-defined ctx and trigger false collision warnings).
     let inherited: Map<String, Value> = parent_data
         .iter()
-        .filter(|(key, _)| !matches!(key.as_str(), "prologue" | "epilogue" | "ctx"))
+        .filter(|(key, _)| !isolated_keys.contains(key.as_str()))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
 
@@ -2287,7 +2295,8 @@ pub(crate) fn remote_child_options(
 
 /// `parent` with one inclusion's own inputs applied: its `replace=` option
 /// (a one-off map, or parent-wins precedence; neither is inherited from the
-/// inclusion of `parent`) and its folded prose setting.
+/// inclusion of `parent`) and its folded prose setting. The parent's data
+/// defaults are dropped: the child inherits the values its parent took.
 ///
 /// Every child request is derived through this, so the request a cache key or
 /// discovery identity is taken from is the one the child composes with.
@@ -2300,7 +2309,10 @@ fn directive_child_request(
         _ => None,
     };
     let prose_interpolation = effective_prose_interpolation(parent.prose_interpolation, directive_options);
-    parent.clone().derive(|options| {
+    parent.clone().derive(|mut options| {
+        // A child inherits the value its parent took, never the fallback.
+        options.data_defaults.clear();
+        options.data_default_winners.clear();
         options
             .with_replace_parent_wins(matches!(
                 directive_options.replace,
@@ -2565,15 +2577,16 @@ mod tests {
             );
             let parent = test_request_in(ComposeOptions::new(), context);
             let data = SharedFrontmatter::default();
+            let isolated = std::collections::BTreeSet::new();
 
-            let off = inherited_child_options(&parent, &data, &directive("::file ./a.md interpolate=false"));
+            let off = inherited_child_options(&parent, &data, &isolated, &directive("::file ./a.md interpolate=false"));
             assert_eq!(off.prose_interpolation, ProseInterpolation::DisabledByInclusion);
             assert_eq!(parent.prose_interpolation, ProseInterpolation::Enabled, "never escapes to the parent");
 
-            let sibling = inherited_child_options(&parent, &data, &directive("::file ./b.md"));
+            let sibling = inherited_child_options(&parent, &data, &isolated, &directive("::file ./b.md"));
             assert_eq!(sibling.prose_interpolation, ProseInterpolation::Enabled, "never reaches a sibling");
 
-            let grandchild = inherited_child_options(&off, &data, &directive("::file ./c.md interpolate=true"));
+            let grandchild = inherited_child_options(&off, &data, &isolated, &directive("::file ./c.md interpolate=true"));
             assert_eq!(grandchild.prose_interpolation, ProseInterpolation::DisabledByInclusion);
         }
     }

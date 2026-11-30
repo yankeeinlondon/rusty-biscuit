@@ -1611,7 +1611,8 @@
           "x-darkmatter-schema": true
         }
       ],
-      "description": "Declares an inline SimplifiedSchema mapping, referenced schema file, or root union for this document. Raw JSON Schema is supported through referenced files only. Document schemas override baseline properties on conflict."
+      "description": "Declares an inline SimplifiedSchema mapping, referenced schema file, or root union for this document. Raw JSON Schema is supported through referenced files only. Document schemas override baseline properties on conflict.",
+      "x-darkmatter-isolated": true
     },
     "description": {
       "anyOf": [
@@ -1649,7 +1650,8 @@
           "format": "date"
         }
       ],
-      "description": "Managed content-change date in YYYY-MM-DD form. Hash save and downstream tools may update it when content changes."
+      "description": "Managed content-change date in YYYY-MM-DD form. Hash save and downstream tools may update it when content changes.",
+      "x-darkmatter-isolated": true
     },
     "content_policy": {
       "anyOf": [
@@ -1783,7 +1785,8 @@
           },
           "minItems": 1
         }
-      ]
+      ],
+      "x-darkmatter-isolated": true
     },
     "metadata": {
       "anyOf": [
@@ -1846,7 +1849,8 @@
             }
           }
         }
-      ]
+      ],
+      "x-darkmatter-isolated": true
     },
     "style": {
       "anyOf": [
@@ -7057,10 +7061,12 @@
             }
           }
         }
-      ]
+      ],
+      "x-darkmatter-isolated": true
     },
     "change": {
-      "description": "Change metadata used by Darkmatter workflows. The v1 baseline accepts all shapes until the public change contract is finalized."
+      "description": "Change metadata used by Darkmatter workflows. The v1 baseline accepts all shapes until the public change contract is finalized.",
+      "x-darkmatter-isolated": true
     },
     "replace": {
       "anyOf": [
@@ -7879,7 +7885,8 @@
             }
           }
         }
-      ]
+      ],
+      "x-darkmatter-isolated": true
     },
     "prologue": {
       "anyOf": [
@@ -7898,7 +7905,8 @@
           "description": "Ordered prologue references inserted before the body during transclusion."
         }
       ],
-      "default": null
+      "default": null,
+      "x-darkmatter-isolated": true
     },
     "epilogue": {
       "anyOf": [
@@ -7917,7 +7925,8 @@
           "description": "Ordered epilogue references inserted after the body during transclusion."
         }
       ],
-      "default": null
+      "default": null,
+      "x-darkmatter-isolated": true
     },
     "ignore_invalid": {
       "anyOf": [
@@ -7932,7 +7941,8 @@
           "format": "darkmatter-boolish"
         }
       ],
-      "description": "Allows invalid transclusion references to be left in place as warnings instead of aborting composition."
+      "description": "Allows invalid transclusion references to be left in place as warnings instead of aborting composition.",
+      "x-darkmatter-isolated": true
     },
     "interpolate_code_blocks": {
       "anyOf": [
@@ -7947,7 +7957,8 @@
           "format": "darkmatter-boolish"
         }
       ],
-      "description": "Enables interpolation inside fenced code blocks. Disabled by default so code examples stay literal."
+      "description": "Enables interpolation inside fenced code blocks. Disabled by default so code examples stay literal.",
+      "x-darkmatter-isolated": true
     },
     "initialize": {
       "anyOf": [
@@ -8272,7 +8283,8 @@
           "$ref": "#/$defs/md-initialize-bundle"
         }
       ],
-      "description": "actions run before the document composes; shell-free"
+      "description": "actions run before the document composes; shell-free",
+      "x-darkmatter-isolated": true
     },
     "composed": {
       "anyOf": [
@@ -8283,7 +8295,8 @@
           "$ref": "#/$defs/md-stack"
         }
       ],
-      "description": "actions run after the document composed"
+      "description": "actions run after the document composed",
+      "x-darkmatter-isolated": true
     },
     "failed": {
       "anyOf": [
@@ -8294,7 +8307,8 @@
           "$ref": "#/$defs/md-stack"
         }
       ],
-      "description": "actions run when the run failed"
+      "description": "actions run when the run failed",
+      "x-darkmatter-isolated": true
     },
     "cancelled": {
       "anyOf": [
@@ -8305,7 +8319,8 @@
           "$ref": "#/$defs/md-stack"
         }
       ],
-      "description": "actions run when the run is cancelled"
+      "description": "actions run when the run is cancelled",
+      "x-darkmatter-isolated": true
     },
     "finalize": {
       "anyOf": [
@@ -8316,7 +8331,8 @@
           "$ref": "#/$defs/md-stack"
         }
       ],
-      "description": "actions run last, whatever the outcome"
+      "description": "actions run last, whatever the outcome",
+      "x-darkmatter-isolated": true
     }
   },
   "required": [

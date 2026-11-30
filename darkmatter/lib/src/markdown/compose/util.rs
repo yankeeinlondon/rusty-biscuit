@@ -250,6 +250,34 @@ pub(crate) fn prepare_frontmatter_for_compose(
     provenance
 }
 
+/// Fills each [`data_defaults`](crate::markdown::compose::ComposeOptions::with_data_defaults)
+/// key the document left absent or `null` once every defined input applied:
+/// external state, overrides, and setters, so it runs after
+/// [`apply_setter_plan`](super::setters::apply_setter_plan) and before the
+/// caller projection reads the frontmatter. A taken value is data, never
+/// scanned.
+///
+/// Returns the records of the defaults taken, whose origins resolve the file
+/// references in them.
+pub(crate) fn apply_data_defaults(
+    markdown: &mut Markdown,
+    options: &crate::markdown::compose::ComposeRequest,
+    provenance: &mut FrontmatterProvenance,
+) -> crate::markdown::compose::CallerInputRecords {
+    let mut winners = crate::markdown::compose::CallerInputRecords::new();
+    for (key, record) in &options.data_defaults {
+        if record.raw().is_null() || markdown.frontmatter().as_map().get(key).is_some_and(|value| !value.is_null()) {
+            continue;
+        }
+        markdown.frontmatter_mut().as_map_mut().insert(key.clone(), record.raw().clone());
+        markdown.record_value_supplier(key, Supplier::data_default());
+        provenance.data_mut().mark_key(key);
+        provenance.mark_supplied(key);
+        winners.insert(key.clone(), record.clone());
+    }
+    winners
+}
+
 /// The paths below `path` whose value the external-state deep merge fills
 /// from `external` into the mapping `current` holds.
 fn filled_leaves(

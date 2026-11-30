@@ -846,6 +846,40 @@ A Markdown sequence document, and a YAML file whose `sequence` is a file
 reference, expression, or `$( … )` source, are judged by the sequence parser
 alone.
 
+### Keys a child never inherits (`isolated`)
+
+When one document runs or includes another (a `::file` child, a sequence
+task's prompt, a nested sequence), the caller passes its frontmatter down,
+except the keys a schema marks `isolated`. Claudine's schemas mark every
+control they declare as isolated, apart from `agent` and `model`, so a
+caller's `prompt`, `sequence`, `title`, lifecycle events, `max_turns`, and
+the rest stay with the document that wrote them, while `agent`, `model`, and
+the author's own keys still reach the child:
+
+```markdown
+<!-- review.md -->
+---
+agent: claude
+title: Review
+max_turns: 3
+area: auth
+---
+::file ./checklist.md
+```
+
+`checklist.md` sees `agent: claude` and `area: auth`, but no `title` and no
+`max_turns`. Darkmatter's own baseline isolates its document-processing
+controls too (`prologue`, `ignore_invalid`, `$schema`, …); see
+[Keys a Child Never Inherits](darkmatter/docs/topics/frontmatter-recursion.md#keys-a-child-never-inherits)
+for the rule and its exceptions.
+
+The shared attributes (`common-attributes`) also declare `default-values`,
+an isolated mapping of fallback values: a key it names is used only where
+nothing higher sets that key. The formal `kind: sequence` file extends the
+same shared attributes, so a YAML sequence root accepts and types the same
+controls (`agent`, `model`, `default-values`, the lifecycle events, …) a
+Markdown document does.
+
 ### Keeping recursive schemas small and quick to validate
 
 For schema maintainers, recursive references serve two purposes: they keep

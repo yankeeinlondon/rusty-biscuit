@@ -1642,6 +1642,19 @@ bundle stays self-contained); `claudine/lib/tests/l1/claudine_schema_parity.rs`
 derives event/action parity from `claudine_registry()`. `shared.yaml::common-attributes`
 (extended by `composition.yaml` and both `inline-composition.yaml` arms)
 declares `composed`/`failed` as `null` with descriptions naming `start`/`blocked`. See [Sequences](topics/flow-control/sequences.md).
+Every Claudine control is `isolated` except `agent` and `model`
+(`sequence_schema.rs::every_claudine_control_is_isolated_but_agent_and_model`
+asserts isolated = declared − those two − removed `fail_fast` for every
+document class). Mark a scalar in `shared.yaml`/`linking.yaml`; mark a union
+library type (`hash`, `allowed-tools`, `tools`, `skills`, `compatibility`,
+`argument-hint`) at its use site (`tools(isolated)@./linking.yaml`), never in
+its definition: an arm carrying a marker makes the type unshareable, so it
+stops being stored once in `$defs`. Co-matching triggers must agree on a
+key's marker or the registered-host merge reports `dm.host.trigger_conflict`,
+so `title`/`description`/`metadata` are isolated in the shared layer and not
+redeclared by `sequence-document.yaml`. `shared.yaml` declares
+`default-values: object(isolated)`, and `formal-sequence-file.yaml` extends
+`common-attributes`.
 `composition.yaml` and `inline-composition.yaml` are mutually exclusive:
 inline matches `kind: inline-compose` or a non-null `prompt`/`sections` with
 no `sequence`/`kind: sequence`, and composition repeats that condition under
@@ -1652,7 +1665,7 @@ schema-validated only, and the inline launch then reports
 union has no editor shape, so DMLS completion/hover sees nothing from it.
 The sequence trigger is `sequence-document.yaml` (matches `kind: sequence` or
 any non-null `sequence`; payload `sequence` (required), `template`, `$state`,
-and the removed root `fail_fast`, reported by name with its replacement), and it is
+`kind`, `replace`, `tags`, `draft`, and the removed root `fail_fast`, reported by name with its replacement), and it is
 the only declaration of `sequence`: `composition.yaml` does not declare it
 but selects on it, so a sequence document gets the whole main contract. The
 shared Darkmatter events `initialize`, `cancelled`, and `finalize` never

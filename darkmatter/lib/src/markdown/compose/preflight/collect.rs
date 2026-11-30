@@ -580,6 +580,12 @@ fn collect_document(
     });
     let options = child_options.as_ref().unwrap_or(options);
     let prepared_origin = prepared_report.body_origin.take();
+    // The keys of this document's state its children never inherit, as the
+    // compose pass derives them.
+    let isolated_keys = prepared_report
+        .isolated_keys
+        .take()
+        .unwrap_or_else(|| std::sync::Arc::clone(crate::markdown::schemas::darkmatter_baseline_isolated_keys()));
     let body_data = prepared_report.body_data.unwrap_or_else(|| {
         crate::markdown::compose::body_origin::DataRanges::none_for(prepared.content())
     });
@@ -631,6 +637,7 @@ fn collect_document(
     let mut with_setters = markdown.clone();
     let mut prepared_provenance = prepare_frontmatter_for_compose(&mut with_setters, options);
     crate::markdown::compose::setters::apply_setter_plan_for_preflight(&mut with_setters, options, &mut prepared_provenance)?;
+    crate::markdown::compose::util::apply_data_defaults(&mut with_setters, options, &mut prepared_provenance);
     let mut pending = pending_shell_literals(&prepared, &prepared_provenance, &prepared_ctx);
     pending.extend(still_inherited_pending(&prepared, &inherited.pending));
     let for_children = InheritedDiscovery {
@@ -1081,6 +1088,7 @@ fn collect_document(
                         let child_options = transclusion::markdown_child_options(
                             options,
                             &child_state_data,
+                            &isolated_keys,
                             &directive.options,
                             &path,
                             transclusion::source_opening(&directive.raw_target, &resolved),
@@ -1292,6 +1300,7 @@ fn collect_document(
                 let child_options = transclusion::markdown_child_options(
                     options,
                     &child_state_data,
+                    &isolated_keys,
                     &transclusion::BlockOptions::default(),
                     &path,
                     Some(crate::markdown::compose::context::options::SourceOpening {
@@ -1358,6 +1367,7 @@ fn collect_document(
         let mut nested_options = transclusion::inherited_child_options(
             options,
             &child_state_data,
+            &isolated_keys,
             &transclusion::BlockOptions::default(),
         );
         nested_options.source = root.0.clone();
@@ -1437,6 +1447,7 @@ fn scan_one_frontmatter(
     let mut fm_clone = markdown.clone();
     let mut provenance = prepare_frontmatter_for_compose(&mut fm_clone, options);
     crate::markdown::compose::setters::apply_setter_plan_for_preflight(&mut fm_clone, options, &mut provenance)?;
+    crate::markdown::compose::util::apply_data_defaults(&mut fm_clone, options, &mut provenance);
     let mut preflight_exclude_keys = options.exclude_keys.clone();
     preflight_exclude_keys.insert("$schema".to_string());
     let mut best_effort_missing_context = None;

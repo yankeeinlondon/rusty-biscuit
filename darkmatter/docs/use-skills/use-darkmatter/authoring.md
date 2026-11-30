@@ -222,6 +222,13 @@ Internal-only text. Blocks nest.
 
 - A child sees the parent's frontmatter. Its own keys win, and `set=` or
   `set.key=` override them for that one inclusion.
+- A key a schema marks `isolated` never passes to a child (only `set.key=`
+  reaches it). The built-in baseline isolates its processing controls:
+  `$schema`, `prologue`, `epilogue`, `ignore_invalid`, `ctx`, `hash`,
+  `style`, `change`, `last_updated`, `content_policy`,
+  `interpolate_code_blocks`, and the lifecycle events. So a parent's
+  `ignore_invalid: true` does not cover a child's broken inclusions. `title`,
+  `description`, `tags`, `draft`, `metadata`, and `replace` still pass down.
 - The child's headings are re-leveled to fit under the heading that holds the
   directive. In the examples, a child's `##` became `###` under a `##`.
 - The other options are `exclude="## Heading"` (repeatable; it drops that

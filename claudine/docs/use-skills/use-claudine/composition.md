@@ -75,6 +75,11 @@ Go deep: read every caller.
   is optional.
 - **`::map` / `::filter`** sources need a type declared in `$schema`, for
   example `items: "{ name: string }[]"`.
+- **A `::file` child** sees the parent's frontmatter except isolated keys.
+  Every Claudine control is isolated apart from `agent` and `model` (so a
+  parent's `title`, `max_turns`, `prompt`, or lifecycle events stay with the
+  parent), as are Darkmatter's own controls such as `prologue` and
+  `ignore_invalid`. Your own keys pass down.
 - **`claudine context --expressions`** lists every function.
 
 ## Choosing the provider and model

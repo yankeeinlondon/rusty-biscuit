@@ -11,40 +11,44 @@
 kind: schema
 types:
     fm:
-        "$schema": "schema -> Declares an inline SimplifiedSchema mapping, referenced schema file, or root union for this document. Raw JSON Schema is supported through referenced files only. Document schemas override baseline properties on conflict."
+        # `isolated` marks a document-processing control a parent never
+        # passes to a `::file` child implicitly. `title`, `description`,
+        # `tags`, `draft`, `metadata`, and `replace` stay inheritable so
+        # partials can read them.
+        "$schema": "schema(isolated) -> Declares an inline SimplifiedSchema mapping, referenced schema file, or root union for this document. Raw JSON Schema is supported through referenced files only. Document schemas override baseline properties on conflict."
 
         title: "string -> Human-readable document title. Used by markdown_title(), reports, diagnostics, and downstream tools that need a display name."
         description: "string -> Human-readable document summary. Used by reports and diagnostics when identifying a document."
         tags: "string[] -> Freeform document tags."
         draft: "boolish -> Author-controlled draft marker. Darkmatter does not use this for compose control but commonly ignores it during hash workflows."
-        last_updated: "date -> Managed content-change date in YYYY-MM-DD form. Hash save and downstream tools may update it when content changes."
-        content_policy: "policy[](min(1))@../../../content-policy/schemas/content-policy.yaml"
+        last_updated: "date(isolated) -> Managed content-change date in YYYY-MM-DD form. Hash save and downstream tools may update it when content changes."
+        content_policy: "policy[](min(1); isolated)@../../../content-policy/schemas/content-policy.yaml"
         metadata: "object -> Arbitrary author metadata. Darkmatter preserves it and leaves interpretation to downstream tools."
 
         hash:
-            - "string -> Stored shorthand hash. The simple form is '<frontmatter>-<body>' with 16 hexadecimal characters per segment."
+            - "string(isolated) -> Stored shorthand hash. The simple form is '<frontmatter>-<body>' with 16 hexadecimal characters per segment."
             - kind: "enum(fm, body, simple, structured, detailed; default(simple)) -> Hash resolution stored in longhand form."
               value: "any -> Stored hash payload. A string is used for fm, body, simple, and structured hashes; detailed hashes use a nested object."
               ignored: "string[] -> Extra frontmatter keys ignored during hash computation. The managed hash key and last_updated are always ignored and should not be listed."
 
-        style: "style@./style.yaml"
+        style: "style(isolated)@./style.yaml"
 
-        change: "any -> Change metadata used by Darkmatter workflows. The v1 baseline accepts all shapes until the public change contract is finalized."
+        change: "any(isolated) -> Change metadata used by Darkmatter workflows. The v1 baseline accepts all shapes until the public change contract is finalized."
         replace: "object -> Literal text replacement map applied during compose. Keys are source strings and values are replacement strings."
-        ctx: "context@./context-variables.yaml"
+        ctx: "context(isolated)@./context-variables.yaml"
         # A `default(null)` on an optional property is a no-op: it never adds a
         # key, and a written `null` stays `null`.
         prologue:
-            - "string(default(null)) -> File reference, inline text, or bare filename inserted before the body during transclusion."
+            - "string(isolated; default(null)) -> File reference, inline text, or bare filename inserted before the body during transclusion."
             - "string[] -> Ordered prologue references inserted before the body during transclusion."
         epilogue:
-            - "string(default(null)) -> File reference, inline text, or bare filename inserted after the body during transclusion."
+            - "string(isolated; default(null)) -> File reference, inline text, or bare filename inserted after the body during transclusion."
             - "string[] -> Ordered epilogue references inserted after the body during transclusion."
-        ignore_invalid: "boolish -> Allows invalid transclusion references to be left in place as warnings instead of aborting composition."
-        interpolate_code_blocks: "boolish -> Enables interpolation inside fenced code blocks. Disabled by default so code examples stay literal."
+        ignore_invalid: "boolish(isolated) -> Allows invalid transclusion references to be left in place as warnings instead of aborting composition."
+        interpolate_code_blocks: "boolish(isolated) -> Enables interpolation inside fenced code blocks. Disabled by default so code examples stay literal."
 
-        initialize: "md-initialize-stack@darkmatter:md-lifecycle -> actions run before the document composes; shell-free"
-        composed: "md-stack@darkmatter:md-lifecycle -> actions run after the document composed"
-        failed: "md-stack@darkmatter:md-lifecycle -> actions run when the run failed"
-        cancelled: "md-stack@darkmatter:md-lifecycle -> actions run when the run is cancelled"
-        finalize: "md-stack@darkmatter:md-lifecycle -> actions run last, whatever the outcome"
+        initialize: "md-initialize-stack(isolated)@darkmatter:md-lifecycle -> actions run before the document composes; shell-free"
+        composed: "md-stack(isolated)@darkmatter:md-lifecycle -> actions run after the document composed"
+        failed: "md-stack(isolated)@darkmatter:md-lifecycle -> actions run when the run failed"
+        cancelled: "md-stack(isolated)@darkmatter:md-lifecycle -> actions run when the run is cancelled"
+        finalize: "md-stack(isolated)@darkmatter:md-lifecycle -> actions run last, whatever the outcome"

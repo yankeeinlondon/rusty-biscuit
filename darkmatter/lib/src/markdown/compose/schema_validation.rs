@@ -182,6 +182,8 @@ pub(crate) fn run(markdown: &mut Markdown, options: &crate::markdown::compose::C
 /// Request-owned schema state assembled once before frontmatter interpolation.
 pub(crate) struct PreparedSchemas {
     schemas: Option<DarkmatterSchemas>,
+    /// [`Self::isolated_keys_for`], taken once.
+    isolated_keys: std::sync::OnceLock<std::sync::Arc<std::collections::BTreeSet<String>>>,
 }
 
 /// The effective schema composing `markdown` under `request` validates
@@ -223,6 +225,18 @@ pub fn effective_schema_for(
 }
 
 impl PreparedSchemas {
+    /// Judges the data defaults `options` installed after these schemas were
+    /// prepared ([`ComposeOptions::with_data_defaults`](crate::markdown::compose::ComposeOptions::with_data_defaults))
+    /// from the contexts that authored them, as every other caller value is.
+    pub(crate) fn adopt_data_defaults(&mut self, options: &crate::markdown::compose::ComposeRequest) {
+        if options.data_default_winners.is_empty() {
+            return;
+        }
+        if let Some(schemas) = self.schemas.take() {
+            self.schemas = Some(schemas.with_caller_input_records(&caller_input_records(options)));
+        }
+    }
+
     /// Judges the file values `projection` installed below a top-level property
     /// from the contexts that authored them, in every later validation.
     pub(crate) fn adopt_supplied_values(&mut self, projection: &CallerProjection) {
@@ -239,6 +253,35 @@ impl PreparedSchemas {
     /// ([`DarkmatterSchemas::pending_templates_for`]); empty without schemas.
     pub(crate) fn pending_templates_for(&self, markdown: &Markdown) -> Vec<crate::markdown::schemas::PendingTemplate> {
         self.schemas.as_ref().map_or_else(Vec::new, |schemas| schemas.pending_templates_for(markdown))
+    }
+
+    /// The keys a child of `markdown` never inherits implicitly: its
+    /// effective schema's isolated keys
+    /// ([`DarkmatterSchemas::isolated_keys_for`]) and always Darkmatter's
+    /// baseline ones, even when the request does not validate against the
+    /// baseline or the document's schema cannot be resolved.
+    ///
+    /// Taken once per document, at the first call: callers ask after the
+    /// document's frontmatter is settled (its effective state is built), and
+    /// every child the document nests reads the same set.
+    ///
+    /// [`DarkmatterSchemas::isolated_keys_for`]: crate::markdown::schemas::DarkmatterSchemas::isolated_keys_for
+    pub(crate) fn isolated_keys_for(&self, markdown: &Markdown) -> std::sync::Arc<std::collections::BTreeSet<String>> {
+        std::sync::Arc::clone(self.isolated_keys.get_or_init(|| self.compute_isolated_keys(markdown)))
+    }
+
+    fn compute_isolated_keys(&self, markdown: &Markdown) -> std::sync::Arc<std::collections::BTreeSet<String>> {
+        let baseline = crate::markdown::schemas::darkmatter_baseline_isolated_keys();
+        let Some(schemas) = self.schemas.as_ref() else {
+            return std::sync::Arc::clone(baseline);
+        };
+        let keys = schemas.isolated_keys_for(markdown);
+        if baseline.is_subset(&keys) {
+            return keys;
+        }
+        let mut union = keys.as_ref().clone();
+        union.extend(baseline.iter().cloned());
+        std::sync::Arc::new(union)
     }
 
     /// The schema triggers discovery skipped as invalid, in discovery order;
@@ -422,7 +465,7 @@ pub(crate) fn prepare_schemas(
 ) -> MarkdownResult<PreparedSchemas> {
     let has_document_schema = markdown.frontmatter().as_map().contains_key("$schema");
     if !has_document_schema && options.baseline_schema.is_none() && !options.trigger_schemas {
-        return Ok(PreparedSchemas { schemas: None });
+        return Ok(PreparedSchemas { schemas: None, isolated_keys: std::sync::OnceLock::new() });
     }
 
     let path = source_path(markdown, options);
@@ -510,6 +553,7 @@ pub(crate) fn prepare_schemas(
 
     Ok(PreparedSchemas {
         schemas: Some(schemas),
+        isolated_keys: std::sync::OnceLock::new(),
     })
 }
 
@@ -1796,16 +1840,23 @@ fn classify_caller_overrides(
 /// Without explicit records, every override is a caller value: authored
 /// (`--set`) and data alike. Origin decides whether a value is scanned for
 /// templates, not where a relative path in it points.
+///
+/// A data default the document took displaces the record of the input it
+/// replaced (an explicit `null`), so its file references resolve from the
+/// default's own origin.
 fn caller_input_records(options: &crate::markdown::compose::ComposeRequest) -> crate::markdown::compose::CallerInputRecords {
-    if !options.caller_input_records().is_empty() {
-        return options.caller_input_records().clone();
-    }
-    crate::markdown::compose::caller_input_records_for_overrides(
-        // The later a layer, the higher its precedence.
-        [&options.set_overrides, &options.setter_bindings.whole_keys, &options.data_overrides].into_iter().flatten(),
-        options.resolution_context(),
-        options.file_ref_fallback_dir.as_deref(),
-    )
+    let mut records = if options.caller_input_records().is_empty() {
+        crate::markdown::compose::caller_input_records_for_overrides(
+            // The later a layer, the higher its precedence.
+            [&options.set_overrides, &options.setter_bindings.whole_keys, &options.data_overrides].into_iter().flatten(),
+            options.resolution_context(),
+            options.file_ref_fallback_dir.as_deref(),
+        )
+    } else {
+        options.caller_input_records().clone()
+    };
+    records.extend(options.data_default_winners.iter().map(|(key, record)| (key.clone(), record.clone())));
+    records
 }
 
 /// The context each caller-supplied property was authored in, for the

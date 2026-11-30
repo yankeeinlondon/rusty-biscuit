@@ -178,8 +178,14 @@ fn check_repeated_inclusions(shape: &str, tolerates: bool) {
         _ => unreachable!(),
     };
     let text = format!("---\nagent: claude\n{policy}{frontmatter}---\nVisible.\n\n{body}");
+    // `ignore_invalid` is isolated: a child whose own inclusion fails
+    // tolerates it only by writing the key itself.
+    let child = match shape {
+        "children" | "unsupported" if tolerates => format!("---\n{policy}---\n{child}"),
+        _ => child.to_string(),
+    };
     let fixture = staged("repeated-inclusion-occurrences", &[
-        ("doc.md", text), ("child.md", child.to_string()), ("wrong.txt", "Text.\n".to_string()),
+        ("doc.md", text), ("child.md", child), ("wrong.txt", "Text.\n".to_string()),
     ]);
     let check = || {
         let output = fixture.command().args(["compose", "doc.md", "--dry-run", "--json"]).output().unwrap();

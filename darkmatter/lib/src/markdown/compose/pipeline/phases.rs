@@ -548,6 +548,8 @@ impl Markdown {
         // pair once here instead of re-canonicalizing the full state/context
         // maps inside each markdown transclusion's cache-key construction.
         let state_identity = crate::markdown::compose::cache::hashing::PhaseStateIdentity::capture(state);
+        // A child never inherits a key this document's schema isolates.
+        let isolated_keys = schemas.isolated_keys_for(markdown);
         let runtime_mutex = std::sync::Mutex::new(runtime);
         // Host function scope is thread-local; a child resolved on a worker
         // inherits the caller's view, as one composed inline would.
@@ -573,6 +575,7 @@ impl Markdown {
                         item,
                         state,
                         state_identity,
+                        &isolated_keys,
                         options,
                         &runtime_mutex,
                     )

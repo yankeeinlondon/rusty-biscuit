@@ -46,6 +46,14 @@ works the same in an installed binary as in a checkout (see
   [Lifecycle Event Typing](../topics/schemas/definition.md#lifecycle-event-typing).
 - The `$schema` property itself, which documents may use to declare their own
   schema or override baseline definitions.
+- Which keys a parent never passes to a child. The baseline marks its
+  document-processing controls `isolated` (`$schema`, `last_updated`,
+  `content_policy`, `hash`, `style`, `change`, `ctx`, `prologue`, `epilogue`,
+  `ignore_invalid`, `interpolate_code_blocks`, and the five lifecycle
+  events), while `title`, `description`, `tags`, `draft`, `metadata`, and
+  `replace` stay inheritable for partials. This applies even when a caller
+  does not validate against the baseline; see
+  [Keys a Child Never Inherits](../topics/frontmatter-recursion.md#keys-a-child-never-inherits).
 
 ## Merge behavior and extensibility
 

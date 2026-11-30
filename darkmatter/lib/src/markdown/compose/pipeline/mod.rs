@@ -383,6 +383,7 @@ impl Markdown {
             if let Some(body) = body {
                 report.body_origin = body.origin;
                 report.body_data = Some(body.data);
+                report.isolated_keys = Some(prepared_schemas.isolated_keys_for(self));
                 report.body_sites = super::body_origin::BodySites { scopes: body.scopes, authored: body.authored };
             }
 
@@ -476,6 +477,8 @@ impl Markdown {
         if !options.setters.is_empty() {
             options.setter_bindings = super::setters::apply_setter_plan(self, options, &prepared_schemas, &mut provenance)?;
         }
+        options.data_default_winners = super::util::apply_data_defaults(self, options, &mut provenance);
+        prepared_schemas.adopt_data_defaults(options);
         let caller_projection = schema_validation::prepare_caller_projection(
             self,
             options,
@@ -849,7 +852,7 @@ impl Markdown {
         // The body's `as_markdown` content inherits this state, as this
         // document's `::file` children do.
         if let Some(nested) = nested {
-            nested.align_state(effective_state.data());
+            nested.align_state(effective_state.data(), prepared_schemas.isolated_keys_for(self));
         }
 
         // Convert ctx diagnostics to compose warnings

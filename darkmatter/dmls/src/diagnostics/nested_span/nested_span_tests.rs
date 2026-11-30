@@ -368,8 +368,10 @@ fn lifecycle_inventory_matches_the_authored_claudine_schema() {
     let events: BTreeSet<String> = payload
         .iter()
         .filter(|(_, value)| {
+            // `stack@…` or, with constraints, `stack(isolated)@…`.
             value.as_str().is_some_and(|definition| {
-                ["stack@", "initialize-stack@", "loop@"].iter().any(|prefix| definition.starts_with(prefix))
+                definition.contains('@')
+                    && definition.split(['(', '@']).next().is_some_and(|name| ["stack", "initialize-stack", "loop"].contains(&name))
             })
         })
         .filter_map(|(key, _)| key.as_str().map(str::to_string))

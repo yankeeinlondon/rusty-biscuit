@@ -299,6 +299,15 @@ pub struct ComposeOptions {
     /// Raw caller overrides and their per-property authoring contexts.
     pub(crate) caller_input_records: CallerInputRecords,
 
+    /// Fallback values for top-level keys, each with the context that
+    /// authored it ([`ComposeOptions::with_data_defaults`]).
+    pub(crate) data_defaults: CallerInputRecords,
+
+    /// The [`Self::data_defaults`] the current document took: the keys it
+    /// left absent or `null` after every defined input applied. Derived per
+    /// document, as `setter_bindings` is, so no cache key holds it.
+    pub(crate) data_default_winners: CallerInputRecords,
+
     /// Schema-selected property/array occurrences mapped back to caller provenance.
     pub(crate) caller_file_provenance:
         std::collections::HashMap<String, super::super::expression::resolve_ctx::CallerFileProvenance>,
@@ -787,6 +796,7 @@ impl std::fmt::Debug for ComposeOptions {
             .field("inherited_origin", &self.inherited_origin)
             .field("setters", &self.setters)
             .field("caller_input_records", &self.caller_input_records)
+            .field("data_defaults", &self.data_defaults)
             .field("max_transclusion_depth", &self.max_transclusion_depth)
             .field("allow_remote_transclusion", &self.allow_remote_transclusion)
             .field("allow_local_markdown", &self.allow_local_markdown)
@@ -1121,6 +1131,8 @@ impl ComposeOptions {
             setters: crate::markdown::compose::setters::SetterPlan::default(),
             setter_bindings: crate::markdown::compose::setters::SetterBindings::default(),
             caller_input_records: CallerInputRecords::new(),
+            data_defaults: CallerInputRecords::new(),
+            data_default_winners: CallerInputRecords::new(),
             caller_file_provenance: std::collections::HashMap::new(),
             max_transclusion_depth: 16,
             allow_remote_transclusion: false,
@@ -1553,6 +1565,29 @@ impl ComposeOptions {
     /// Immutable caller values retained independently from effective overrides.
     pub fn caller_input_records(&self) -> &CallerInputRecords {
         &self.caller_input_records
+    }
+
+    /// Installs fallback values for top-level keys: a document takes a
+    /// default only for a key it, and every defined input of the request
+    /// (external state, overrides, setters), leaves absent or `null`, and
+    /// before its schema's own defaults apply.
+    ///
+    /// A default is the caller's data, never the document's text: a taken
+    /// value is not interpolated, and a file reference the schema selects in
+    /// it resolves from the record's context, the file that authored the
+    /// default, while a value the document wrote itself still resolves from
+    /// the document. Defaults are not passed to an included child; the
+    /// child inherits the value its parent took, as it inherits any other
+    /// state.
+    #[must_use]
+    pub fn with_data_defaults(mut self, defaults: CallerInputRecords) -> Self {
+        self.data_defaults = defaults;
+        self
+    }
+
+    /// The fallback values [`Self::with_data_defaults`] installed.
+    pub fn data_defaults(&self) -> &CallerInputRecords {
+        &self.data_defaults
     }
 
     /// Sets the cleanup stage's `list-item-padding`.
@@ -3604,6 +3639,9 @@ impl ComposeOptions {
             setters,
             setter_bindings: _,
             caller_input_records,
+            data_defaults,
+            // Derived per document from `data_defaults`.
+            data_default_winners: _,
             caller_file_provenance,
             max_transclusion_depth,
             allow_remote_transclusion,
@@ -3784,6 +3822,13 @@ impl ComposeOptions {
         enc.field("caller_input_records");
         enc.count(caller_input_records.len());
         for (property, record) in caller_input_records {
+            enc.str(property);
+            enc.str(&crate::markdown::compose::cache::hashing::ordered_canonical(record.raw()));
+            encode_file_resolution_context(&mut enc, record.origin());
+        }
+        enc.field("data_defaults");
+        enc.count(data_defaults.len());
+        for (property, record) in data_defaults {
             enc.str(property);
             enc.str(&crate::markdown::compose::cache::hashing::ordered_canonical(record.raw()));
             encode_file_resolution_context(&mut enc, record.origin());
@@ -4314,6 +4359,13 @@ impl ComposeOptions {
         cenc.field("caller_input_records");
         cenc.count(caller_input_records.len());
         for (property, record) in caller_input_records {
+            cenc.str(property);
+            cenc.str(&crate::markdown::compose::cache::hashing::ordered_canonical(record.raw()));
+            encode_file_resolution_context(&mut cenc, record.origin());
+        }
+        cenc.field("data_defaults");
+        cenc.count(data_defaults.len());
+        for (property, record) in data_defaults {
             cenc.str(property);
             cenc.str(&crate::markdown::compose::cache::hashing::ordered_canonical(record.raw()));
             encode_file_resolution_context(&mut cenc, record.origin());
@@ -4966,6 +5018,37 @@ mod tests {
             a.caller_input_records()["spec"].raw(),
             &serde_json::json!("fixes/case/spec.md")
         );
+    }
+
+    #[test]
+    fn data_default_origin_participates_in_graph_and_cache_identity() {
+        let defaults = |base: &str| {
+            [(
+                "spec".to_string(),
+                CallerInputRecord::new(
+                    serde_json::json!("fixes/case/spec.md"),
+                    biscuit_file::FileResolutionContext::from_snapshot(
+                        fixture_root(base),
+                        None,
+                        std::collections::HashMap::new(),
+                    ),
+                ),
+            )]
+            .into_iter()
+            .collect::<CallerInputRecords>()
+        };
+        let a = fixed_opts().with_data_defaults(defaults("repo/one"));
+        let b = fixed_opts().with_data_defaults(defaults("repo/two"));
+        assert_ne!(id(&a), id(&b));
+        assert_ne!(fp(&a), fp(&b));
+        assert_ne!(id(&a), id(&fixed_opts()));
+        assert_eq!(id(&a), id(&a.clone()));
+        assert_eq!(fp(&a), fp(&a.clone()));
+        // A default is not a defined input: the same record as one is
+        // another request.
+        let defined = fixed_opts().with_caller_input_records(defaults("repo/one"));
+        assert_ne!(id(&a), id(&defined));
+        assert_ne!(fp(&a), fp(&defined));
     }
 
     /// A bare source context for the identity fixtures below.

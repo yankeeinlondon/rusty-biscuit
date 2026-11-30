@@ -384,6 +384,16 @@ impl PropertyDef {
         }
     }
 
+    /// Whether the property is `isolated`: some atom carries the marker,
+    /// written, inherited from a named type, or on any union arm, as
+    /// lowering hoists it. Expects a **resolved** definition.
+    pub fn is_isolated(&self) -> bool {
+        match self {
+            Self::Single(atom) => atom.is_isolated(),
+            Self::Union(atoms) => atoms.iter().any(PropertyAtom::is_isolated),
+        }
+    }
+
     /// Whether the property's whole value admits null: a scalar `null` or
     /// `unknown`, or a property-level union with such an arm.
     ///

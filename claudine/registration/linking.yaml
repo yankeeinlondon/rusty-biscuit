@@ -1,9 +1,14 @@
 # The eleven optional linking keys a linked skill, command, or agent may carry.
 # Hand-maintained; see claudine/docs/topics/schemas.md. The types keep every form the linking reader
 # and the providers accept, rather than one provider's preferred output.
+# Every type is `isolated`: a linked resource's keys describe that resource,
+# so a parent never passes them to a child implicitly; an explicit `with:`
+# still can. A scalar type carries the marker here and an importer inherits
+# it; a union type is marked where it is used (shared.yaml), since an
+# alternative holding a property marker could no longer be stored once.
 kind: schema
 types:
-    name: "string -> the linked resource's name"
+    name: "string(isolated) -> the linked resource's name"
     allowed-tools:
         - "string -> tools the resource may use, as one comma- or space-separated string"
         - "string[] -> tools the resource may use"
@@ -14,14 +19,14 @@ types:
     skills:
         - "string -> skills the resource loads, as one string"
         - "string[] -> skills the resource loads"
-    license: "string -> the resource's license"
+    license: "string(isolated) -> the resource's license"
     compatibility:
         - "string -> the environments the resource supports"
         - "object -> the environments the resource supports, keyed by provider"
-    metadata: "object -> arbitrary author metadata, preserved unchanged"
-    user-invocable: "boolean -> whether a user may invoke the resource directly"
-    disable-model-invocation: "boolean -> whether the model is prevented from invoking the resource"
+    metadata: "object(isolated) -> arbitrary author metadata, preserved unchanged"
+    user-invocable: "boolean(isolated) -> whether a user may invoke the resource directly"
+    disable-model-invocation: "boolean(isolated) -> whether the model is prevented from invoking the resource"
     argument-hint:
         - "string -> the argument hint shown to the user"
         - "string[] -> the argument hint shown to the user (a bracketed hint such as [msg] reads as a list)"
-    max_turns: "number(integer) -> the most agent turns the resource may take"
+    max_turns: "number(integer; isolated) -> the most agent turns the resource may take"

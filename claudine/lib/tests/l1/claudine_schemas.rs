@@ -214,6 +214,15 @@ pub(crate) struct Judged {
     /// The frontmatter as the validated document holds it: converted by the
     /// one conversion engine, as Claudine's preparation reads it.
     pub(crate) held: Value,
+    /// The effective schema's isolated keys ([`EffectiveSchema::isolated_keys`]).
+    ///
+    /// [`EffectiveSchema::isolated_keys`]: darkmatter::markdown::schemas::EffectiveSchema::isolated_keys
+    pub(crate) isolated: BTreeSet<String>,
+    /// The same keys found without assembling the schema
+    /// ([`DarkmatterSchemas::isolated_keys_for`]).
+    ///
+    /// [`DarkmatterSchemas::isolated_keys_for`]: darkmatter::markdown::schemas::DarkmatterSchemas::isolated_keys_for
+    pub(crate) isolated_unassembled: BTreeSet<String>,
 }
 
 impl Discovered {
@@ -291,12 +300,16 @@ impl Discovered {
             Some(effective) => effective.coerce_frontmatter_with_pending(&data, &Default::default()).value,
             None => data,
         };
+        let isolated = effective.as_ref().map(|effective| effective.isolated_keys().clone()).unwrap_or_default();
+        let isolated_unassembled = self.schemas.isolated_keys_for(&markdown).as_ref().clone();
         Ok(Judged {
             claudine,
             inline,
             properties,
             report,
             held,
+            isolated,
+            isolated_unassembled,
         })
     }
 }

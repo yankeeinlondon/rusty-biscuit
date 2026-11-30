@@ -139,6 +139,13 @@ pub struct ComposeReport {
     /// Never merged from a child report.
     pub(crate) body_origin: Option<crate::markdown::compose::body_origin::BodyOrigin>,
 
+    /// The keys of this document's state its children never inherit
+    /// ([`PreparedSchemas::isolated_keys_for`](crate::markdown::compose::schema_validation::PreparedSchemas::isolated_keys_for)),
+    /// under the same condition as [`Self::body_data`]: pre-flight discovery
+    /// and reference analysis derive each child's inputs with them. Never
+    /// merged from a child report.
+    pub(crate) isolated_keys: Option<std::sync::Arc<std::collections::BTreeSet<String>>>,
+
     /// The repeated copies of the composed body ([`Self::body_data`]'s
     /// counterpart for `::map` / `::filter`), and the body before any stage
     /// rewrote it. Read by pre-flight discovery to attribute a directive to

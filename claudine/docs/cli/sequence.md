@@ -1121,12 +1121,11 @@ What the check does:
   its finding.
 
   Whether a broken inclusion is tolerated is decided by the document that
-  writes it, as in a real run: a document with `ignore_invalid: true` (its
-  own, or passed down from the document that includes it) or
-  `IGNORE_INVALID` set tolerates its broken inclusions, so this check
-  reports none of them and one the preview reaches is the warning the real
-  run would print. A child that writes `ignore_invalid: false` is checked
-  even when its parent tolerates:
+  writes it, as in a real run: a document that writes `ignore_invalid: true`
+  itself, or a run with `IGNORE_INVALID` set, tolerates its broken
+  inclusions, so this check reports none of them and one the preview
+  reaches is the warning the real run would print. `ignore_invalid` is
+  isolated, so a parent's value never reaches the documents it includes:
 
   ```markdown
   ---
@@ -1135,9 +1134,9 @@ What the check does:
   ::file ./child.md
   ```
 
-  If `child.md` writes `ignore_invalid: false`, its broken `::file` is an
-  error; if it writes nothing, it takes its parent's `true` and the row is
-  the real run's warning:
+  If `child.md` writes nothing (or `ignore_invalid: false`), its broken
+  `::file` is an error; if it writes `ignore_invalid: true`, the row is the
+  real run's warning:
 
   ```text
   doc.md

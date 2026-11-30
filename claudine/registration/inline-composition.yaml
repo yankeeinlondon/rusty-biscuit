@@ -47,7 +47,7 @@ match:
 $schema:
     - $extends: common-attributes@./shared.yaml
       prompt: "prompt(required)@./document.yaml"
-      sections: "null -> an inline composition with a `prompt` has no `sections`"
+      sections: "null(isolated) -> an inline composition with a `prompt` has no `sections`"
     - $extends: common-attributes@./shared.yaml
-      prompt: "null -> an inline composition with `sections` has no `prompt`"
+      prompt: "null(isolated) -> an inline composition with `sections` has no `prompt`"
       sections: "sections(required)@./document.yaml"

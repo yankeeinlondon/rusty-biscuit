@@ -380,3 +380,93 @@ fn sequence_declarations_are_typed_alike_on_disk_and_embedded() {
     let in_binary = verdicts(&embedded, &embedded.discover().expect("the compiled bundle loads"));
     assert_eq!(on_disk, in_binary, "installed and compiled verdicts agree");
 }
+
+/// The keys the shared attributes leave inheritable: a sequence's provider
+/// and model choice reaches its tasks.
+const INHERITABLE: [&str; 2] = ["agent", "model"];
+
+/// A removed key's declaration takes no constraint; a document writing one is
+/// refused before any value passes on.
+const REMOVED: [&str; 1] = ["fail_fast"];
+
+/// Every key a Claudine trigger declares is `isolated` but `agent` and
+/// `model`, for each document class, including the composition and
+/// sequence-document overlap: the two co-matching triggers declare no key
+/// twice (no host conflict), and the isolated set equals the declared set
+/// less `agent`, `model`, and the removed `fail_fast`. The set found without assembling the schema
+/// is the same one.
+#[test]
+fn every_claudine_control_is_isolated_but_agent_and_model() {
+    let repo = SchemaRepo::new(&shipped_bundle!());
+    let discovered = repo.discover().expect("the shipped bundle loads");
+    let sequence_controls = ["sequence", "template", "$state", "kind", "replace", "tags", "draft"];
+    let rows: [(&str, &str, &[&str]); 4] = [
+        ("isolation-compose", "---\nagent: claude\ntopic: auth\n---\nBody.\n", &[]),
+        ("isolation-inline", "---\nprompt: hello\ntopic: auth\n---\n", &["prompt", "sections"]),
+        ("isolation-sequence", "---\ntopic: auth\nsequence:\n    - compose: ./a.md\n---\nBody.\n", &sequence_controls),
+        (
+            "isolation-inline-sequence",
+            "---\nprompt: hello\ntopic: auth\nsequence:\n    - name: one\n---\n",
+            &sequence_controls,
+        ),
+    ];
+    for (name, text, specific) in rows {
+        let path = repo.write_document(&format!("{name}.md"), text);
+        let judged = discovered
+            .judge(
+                &path,
+                include_str!("../../../registration/composition.yaml"),
+                include_str!("../../../registration/inline-composition.yaml"),
+            )
+            .unwrap_or_else(|error| panic!("{name}: the triggers layer as one: {error}"));
+        assert!(judged.report.valid, "{name}: {:?}", problems(&judged.report));
+        let expected: BTreeSet<String> =
+            judged.properties.iter().filter(|key| !INHERITABLE.contains(&key.as_str()) && !REMOVED.contains(&key.as_str())).cloned().collect();
+        assert_eq!(judged.isolated, expected, "{name}: every declared control but agent and model");
+        for key in ["title", "description", "metadata", "name", "hash", "last_updated", "default-values", "start", "loop"]
+            .iter()
+            .chain(specific)
+        {
+            assert!(judged.isolated.contains(*key), "{name}: `{key}` is isolated");
+        }
+        for key in INHERITABLE.iter().chain(["topic"].iter()) {
+            assert!(!judged.isolated.contains(*key), "{name}: `{key}` passes down");
+        }
+        assert_eq!(judged.isolated_unassembled, judged.isolated, "{name}: both readings agree");
+    }
+}
+
+/// A YAML sequence file is judged by `formal-sequence-file.yaml` alone, so it
+/// carries the shared attributes itself: every control it declares is
+/// `isolated` but `agent` and `model`, and it accepts `default-values`.
+#[test]
+fn a_yaml_sequence_root_isolates_its_controls_and_accepts_default_values() {
+    let kind = claudine::composition::schema::shipped::formal_sequence_kind();
+    let json = kind.json_schema.as_ref();
+    let declared: BTreeSet<String> =
+        json["properties"].as_object().expect("an object schema").keys().cloned().collect();
+    let isolated = darkmatter::markdown::schemas::isolated_keys_in_json(json);
+    let expected: BTreeSet<String> =
+        declared.iter().filter(|key| !INHERITABLE.contains(&key.as_str()) && !REMOVED.contains(&key.as_str())).cloned().collect();
+    assert_eq!(isolated, expected, "every control but agent and model (and the removed fail_fast)");
+    for key in ["sequence", "template", "$state", "$schema", "kind", "default-values", "description", "start", "loop", "timeout"] {
+        assert!(isolated.contains(key), "`{key}` is isolated on a YAML root");
+    }
+    for key in INHERITABLE {
+        assert!(declared.contains(key) && !isolated.contains(key), "`{key}` is declared and passes down");
+    }
+
+    let base = tempfile::tempdir().expect("tempdir");
+    let context = biscuit_file::FileResolutionContext::from_snapshot(base.path().to_path_buf(), None, Default::default());
+    let prepared = simplified_schema::Prepared::new(std::sync::Arc::clone(&kind.json_schema), Some(base.path().to_path_buf()), context)
+        .expect("the formal kind compiles");
+    let control = serde_json::json!({
+        "kind": "sequence",
+        "default-values": { "agent": "claude", "model": "sonnet" },
+        "sequence": [{ "compose": "./a.md" }],
+    });
+    assert!(prepared.validate_strict(&control).is_ok(), "a mapping of fallbacks is accepted");
+    let mut wrong = control.clone();
+    wrong["default-values"] = serde_json::json!(["claude"]);
+    assert!(prepared.validate_strict(&wrong).is_err(), "a list is not a mapping of fallbacks");
+}

@@ -590,6 +590,7 @@ fn accepted_child_options(
 fn inclusion_child_options(
     options: &ReferenceGraphOptions,
     parent_data: &crate::markdown::compose::SharedFrontmatter,
+    isolated_keys: &std::collections::BTreeSet<String>,
     directive_options: &crate::markdown::compose::transclusion::BlockOptions,
     path: &std::path::Path,
     opening: Option<crate::markdown::compose::context::options::SourceOpening>,
@@ -597,6 +598,7 @@ fn inclusion_child_options(
     ReferenceGraphOptions::from_compose_options(crate::markdown::compose::transclusion::markdown_child_options(
         &options.compose,
         parent_data,
+        isolated_keys,
         directive_options,
         path,
         opening,
@@ -651,6 +653,7 @@ fn build_node(
         pending_shell_outputs,
         pending_sections,
         authored_body,
+        isolated_keys,
     } = prepare_content(md, options).map_err(|failure| {
         runtime.earlier_warnings.extend(failure.warnings);
         failure.error
@@ -884,6 +887,7 @@ fn build_node(
                         let child_options = inclusion_child_options(
                             options,
                             &child_data,
+                            &isolated_keys,
                             &directive.options,
                             &child_path,
                             crate::markdown::compose::transclusion::source_opening(&directive.raw_target, &child_path),
@@ -1271,6 +1275,7 @@ fn build_node(
                         &inclusion_child_options(
                             options,
                             &child_data,
+                            &isolated_keys,
                             &crate::markdown::compose::transclusion::BlockOptions::default(),
                             &child_path,
                             crate::markdown::compose::transclusion::source_opening(prologue, &child_path),
@@ -1370,6 +1375,7 @@ fn build_node(
                         &inclusion_child_options(
                             options,
                             &child_data,
+                            &isolated_keys,
                             &crate::markdown::compose::transclusion::BlockOptions::default(),
                             &child_path,
                             crate::markdown::compose::transclusion::source_opening(epilogue, &child_path),
@@ -1506,6 +1512,8 @@ struct PreparedReferenceContent {
     pending_shell_outputs: Option<std::collections::HashSet<String>>,
     pending_sections: Vec<crate::markdown::compose::PendingSectionTarget>,
     authored_body: Option<crate::markdown::compose::body_origin::AuthoredBody>,
+    /// The keys of the document's state its children never inherit.
+    isolated_keys: std::sync::Arc<std::collections::BTreeSet<String>>,
 }
 
 /// Prepare content by running only InlinePre operations.
@@ -1571,6 +1579,9 @@ fn prepare_content(
         pending_shell_outputs: report.pending_shell_outputs,
         pending_sections: report.pending_sections,
         authored_body: report.body_sites.authored,
+        isolated_keys: report
+            .isolated_keys
+            .unwrap_or_else(|| std::sync::Arc::clone(crate::markdown::schemas::darkmatter_baseline_isolated_keys())),
     })
 }
 

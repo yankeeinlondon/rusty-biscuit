@@ -250,7 +250,7 @@ fn claudine_catalog_resolves_from_its_bundle() {
         properties
             .get("mode")
             .and_then(YamlValue::as_str)
-            .is_some_and(|mode| mode.starts_with("enum(append, replace) ->")),
+            .is_some_and(|mode| mode.starts_with("enum(append, replace; isolated) ->")),
         "`mode` is the system-prompt delivery enum"
     );
     assert!(!raw.contains("boolish"));
