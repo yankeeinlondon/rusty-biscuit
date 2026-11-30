@@ -96,8 +96,9 @@ pub(super) fn read_document(bytes: &[u8], complete: bool, repo_root: &std::path:
         Ok(text) => (text, false),
         Err(error) => {
             let valid = &bytes[..error.valid_up_to()];
-            // An incomplete final character is only the window's cut.
-            let invalid = error.error_len().is_some();
+            // An incomplete final character is the window's cut only when
+            // the file goes on past it; at the end of the file it is damage.
+            let invalid = error.error_len().is_some() || !truncated;
             (std::str::from_utf8(valid).unwrap_or_default(), invalid)
         }
     };

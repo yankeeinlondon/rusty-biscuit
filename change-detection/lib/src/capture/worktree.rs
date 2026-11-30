@@ -85,7 +85,9 @@ pub(super) enum DiskResult {
     },
     /// A directory at a gitlink path: the caller reads its checkout HEAD.
     GitlinkDir,
-    /// A skip-worktree entry: Git treats it as matching the index.
+    /// A skip-worktree entry with nothing tracked-shaped on disk: Git
+    /// treats its absence as matching the index. A present skip-worktree
+    /// path is captured like any other leaf.
     FromIndex,
     Failed(DiagnosticCode),
 }
@@ -156,6 +158,13 @@ struct Item<'e> {
     path: Vec<u8>,
     components: Vec<OsString>,
     expect: &'e Expect,
+    /// The index marks the entry skip-worktree (outside a sparse checkout
+    /// or set by `git update-index --skip-worktree`).
+    skipped: bool,
+    /// Another inventory path folds to the same name on this
+    /// case-insensitive host. Only a skipped item survives this to the
+    /// observation, where absence is still decisive.
+    ambiguous: bool,
 }
 
 /// Capture every path of `inventory` from disk.
@@ -166,16 +175,19 @@ pub(super) fn capture(
     let mut results = BTreeMap::new();
     let mut items = Vec::new();
     for (path, expect) in inventory {
-        if expect.index.as_ref().is_some_and(|leaf| leaf.skip_worktree) {
-            results.insert(path.clone(), DiskResult::FromIndex);
-            continue;
-        }
+        let skipped = expect.index.as_ref().is_some_and(|leaf| leaf.skip_worktree);
         match host_components(path) {
             Some(components) => items.push(Item {
                 path: path.clone(),
                 components,
                 expect,
+                skipped,
+                ambiguous: false,
             }),
+            // This host cannot create the name, so the entry is absent.
+            None if skipped => {
+                results.insert(path.clone(), DiskResult::FromIndex);
+            }
             None => {
                 results.insert(path.clone(), DiskResult::Failed(DiagnosticCode::PathNotMaterializable));
             }
@@ -186,12 +198,13 @@ pub(super) fn capture(
         for item in &items {
             *folded.entry(fold(&item.path)).or_default() += 1;
         }
-        items.retain(|item| {
-            let ambiguous = folded[&fold(&item.path)] > 1;
-            if ambiguous {
+        items.retain_mut(|item| {
+            item.ambiguous = folded[&fold(&item.path)] > 1;
+            if item.ambiguous && !item.skipped {
                 results.insert(item.path.clone(), DiskResult::Failed(DiagnosticCode::PathAmbiguous));
+                return false;
             }
-            !ambiguous
+            true
         });
     }
 
@@ -374,12 +387,23 @@ fn read_one(
     item: &Item<'_>,
     observed: &Observed,
 ) -> DiskResult {
-    let stamp = match observed {
-        Observed::Absent => return DiskResult::Absent,
-        Observed::Dir if item.expect.is_gitlink() => return DiskResult::GitlinkDir,
-        Observed::Dir => return DiskResult::Absent,
+    let absent = match observed {
+        Observed::Absent => true,
+        Observed::Dir => !item.expect.is_gitlink(),
         Observed::Failed(code) => return DiskResult::Failed(*code),
+        Observed::File(_) | Observed::Symlink(_) => false,
+    };
+    if absent {
+        // Only verified absence keeps a skip-worktree entry's indexed
+        // content; a present one is read like any other leaf.
+        return if item.skipped { DiskResult::FromIndex } else { DiskResult::Absent };
+    }
+    if item.ambiguous {
+        return DiskResult::Failed(DiagnosticCode::PathAmbiguous);
+    }
+    let stamp = match observed {
         Observed::File(stamp) | Observed::Symlink(stamp) => stamp,
+        _ => return DiskResult::GitlinkDir,
     };
     if worktree.hooks.fail_reads.contains(&item.path) {
         return DiskResult::Failed(DiagnosticCode::CaptureFailed);

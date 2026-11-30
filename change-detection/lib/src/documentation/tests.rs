@@ -604,6 +604,27 @@ fn documentation_header_cut_differs_from_end_of_file() {
     assert!(matches!(whole, frontmatter::DocFacts::Read(_)), "{whole:?}");
 }
 
+/// A character left unfinished by the end of a short document is damage at
+/// its first byte, whether the fence is unclosed or the closing line runs
+/// into it; the same bytes as a cut prefix are the size limit (R15-F1).
+#[test]
+fn documentation_partial_character_at_end_of_file_is_malformed() {
+    for bytes in [&b"---\nsummary: \xE2\x80"[..], &b"---\nk: v\n---\xE2\x80"[..]] {
+        let at = bytes.len() as u64 - 2;
+        let whole = frontmatter::read_document(bytes, true, Path::new(""));
+        let cut = frontmatter::read_document(bytes, false, Path::new(""));
+
+        match &whole {
+            DocFacts::Malformed(problems) => {
+                let starts: Vec<_> = problems.iter().map(|problem| (problem.code, problem.location.map(|span| span.start.byte))).collect();
+                assert_eq!(starts, [(DiagnosticCode::MalformedDocument, Some(at))], "{bytes:?}");
+            }
+            other => panic!("{bytes:?}: {other:?}"),
+        }
+        assert!(matches!(cut, DocFacts::FrontmatterTooLarge { .. }), "{bytes:?}: {cut:?}");
+    }
+}
+
 #[test]
 fn documentation_invalid_utf8_body_does_not_hide_frontmatter() {
     let mut doc = b"---\nblast_radius: [src/lib.rs]\n---\n".to_vec();
@@ -900,7 +921,7 @@ fn documentation_header_prefix_matches_the_whole_read_for_every_small_shape() {
 fn documentation_closed_envelope_matches_the_header_decision() {
     let long = format!("---\ntitle: {}\n---\n", "x".repeat(MAX_DOCUMENT_HEADER_BYTES));
     // `(name, bytes, closed when complete, closed when cut)`.
-    let cases: [(&str, &[u8], bool, bool); 13] = [
+    let cases: [(&str, &[u8], bool, bool); 15] = [
         ("three dashes", b"---\na: 1\n---\n", true, true),
         ("three dashes and body", b"---\na: 1\n---\n# Body\n", true, true),
         ("four dashes", b"----\na: 1\n----\n", true, true),
@@ -914,6 +935,8 @@ fn documentation_closed_envelope_matches_the_header_decision() {
         ("rust after a blank line", b"\n---\na: 1\n---\n", false, false),
         ("cargo script frontmatter", b"---cargo\n[dependencies]\n---\nfn main() {}\n", false, false),
         ("closing past the window", long.as_bytes(), false, false),
+        ("partial character after the closing line", b"---\nk: v\n---\xE2\x80", false, false),
+        ("unclosed partial character", b"---\nsummary: \xE2\x80", false, false),
     ];
     for (name, bytes, complete, cut) in cases {
         assert_eq!(opens_closed_envelope(bytes, true), complete, "{name}");

@@ -1398,3 +1398,152 @@ fn document_header_blank_lone_cr_line_before_a_fence_opens_nothing() {
         }
     }
 }
+
+impl Ending {
+    /// A short unclosed guide matching `pkg/Cargo.toml` whose file ends
+    /// `tail` bytes into its `summary` value on the third line.
+    fn unclosed_summary(self, tail: &[u8]) -> Vec<u8> {
+        let mut bytes = format!("{}---{}blast_radius: [pkg/Cargo.toml]{}summary: ", self.bom, self.opener, self.line).into_bytes();
+        bytes.extend_from_slice(tail);
+        bytes
+    }
+
+    /// A short guide matching `pkg/Cargo.toml` whose closing line runs,
+    /// without a terminator, into `tail` at the end of the file.
+    fn unterminated_closer(self, tail: &[u8]) -> Vec<u8> {
+        let mut bytes = format!("{}---{}blast_radius: [pkg/Cargo.toml]{}---", self.bom, self.opener, self.line).into_bytes();
+        bytes.extend_from_slice(tail);
+        bytes
+    }
+}
+
+/// The first two bytes of an em dash, a character the end of the file cuts.
+const PARTIAL_DASH: &[u8] = b"\xE2\x80";
+
+fn partial_at(bytes: &[u8]) -> u64 {
+    (bytes.len() - PARTIAL_DASH.len()) as u64
+}
+
+/// A short guide that ends halfway through a UTF-8 character, in an unclosed
+/// fence or right after an unterminated closing line, is a malformed header
+/// at the character's first byte on both sides, never the size limit, for
+/// every opener and line ending (R15-F1.1, R15-F1.2).
+#[test]
+fn document_header_partial_character_at_end_of_file_is_malformed_for_every_ending() {
+    let mut guides = Vec::new();
+    for (index, (_, ending)) in ENDINGS.iter().enumerate() {
+        guides.push((format!("docs/unclosed{index}.md"), ending.unclosed_summary(PARTIAL_DASH)));
+        guides.push((format!("docs/closer{index}.md"), ending.unterminated_closer(PARTIAL_DASH)));
+    }
+    let guides: Vec<(&str, Vec<u8>)> = guides.iter().map(|(path, bytes)| (path.as_str(), bytes.clone())).collect();
+    for (mode, report, json) in unchanged_guides(&guides) {
+        assert!(doc_effects(&report).is_empty(), "{mode}: {json}");
+        for (index, (name, ending)) in ENDINGS.iter().enumerate() {
+            // `summary: ` is nine characters; `---` is three.
+            for (kind, bytes, column) in [("unclosed", ending.unclosed_summary(PARTIAL_DASH), 10), ("closer", ending.unterminated_closer(PARTIAL_DASH), 4)] {
+                let path = format!("docs/{kind}{index}.md");
+                let case = format!("{path} {name} {mode}");
+                assert_eq!(malformed_at(&report, &path), [(Some(SideOrBoth::Both), Some(partial_at(&bytes)))], "{case}: {json}");
+                assert_eq!(malformed_line_column(&report, &path), [(3, column)], "{case}: {json}");
+                assert!(limits_at(&report, &path).is_empty(), "{case}: {json}");
+            }
+        }
+    }
+}
+
+/// The same damaged guides added in the worktree read alike from disk-only
+/// bytes, a worktree Git names, the index, and a commit: the diagnostic is
+/// on the new side only (R15-F1.1, R15-F1.2).
+#[test]
+fn document_header_partial_character_at_end_of_file_is_malformed_in_every_mode() {
+    let repo = Repo::new();
+    repo.write("pkg/Cargo.toml", MANIFEST);
+    let base = repo.commit_all("base");
+    repo.write("pkg/Cargo.toml", EDITED);
+    let guides = [("docs/unclosed.md", CR.unclosed_summary(PARTIAL_DASH)), ("docs/closer.md", LF.unterminated_closer(PARTIAL_DASH))];
+    for (path, bytes) in &guides {
+        write_bytes(&repo, path, bytes);
+    }
+    for (mode, report, json) in every_mode(&repo, &base) {
+        assert_eq!(report.outcome, Outcome::Completed, "{mode}: {json}");
+        assert!(doc_effects(&report).is_empty(), "{mode}: {json}");
+        for (path, bytes) in &guides {
+            assert_eq!(malformed_at(&report, path), [(Some(SideOrBoth::New), Some(partial_at(bytes)))], "{path} {mode}: {json}");
+            assert!(limits_at(&report, path).is_empty(), "{path} {mode}: {json}");
+        }
+    }
+}
+
+/// Nearby shapes keep their results: an em dash the header window cuts is
+/// the size limit at the first byte, a completed em dash at the end of an
+/// unclosed guide declares nothing, and a completed em dash before the
+/// closer, or a partial one after a terminated closing line, keeps the
+/// guide's effect (R15-F1.3).
+#[test]
+fn document_header_partial_character_controls_for_every_ending() {
+    const DASH: &[u8] = "\u{2014}".as_bytes();
+    let mut guides = Vec::new();
+    for (index, (_, ending)) in ENDINGS.iter().enumerate() {
+        // The em dash starts two bytes before the window ends.
+        let mut cut = format!("{}---{}summary: ", ending.bom, ending.opener).into_bytes();
+        cut.resize(HEADER_BOUND - 2, b'x');
+        cut.extend_from_slice(DASH);
+        cut.extend_from_slice(format!("{}blast_radius: [pkg/Cargo.toml]{}---{}", ending.line, ending.line, ending.line).as_bytes());
+        assert_eq!(&cut[HEADER_BOUND - 2..HEADER_BOUND + 1], DASH);
+        guides.push((format!("docs/cut{index}.md"), cut));
+        guides.push((format!("docs/complete{index}.md"), ending.unclosed_summary(DASH)));
+        let closed = [b"blast_radius: [pkg/Cargo.toml]".as_slice(), b"summary: \xE2\x80\x94"];
+        guides.push((format!("docs/closed{index}.md"), ending.guide(&closed, b"")));
+        guides.push((format!("docs/body{index}.md"), ending.guide(&[b"blast_radius: [pkg/Cargo.toml]"], PARTIAL_DASH)));
+    }
+    let guides: Vec<(&str, Vec<u8>)> = guides.iter().map(|(path, bytes)| (path.as_str(), bytes.clone())).collect();
+    for (mode, report, json) in unchanged_guides(&guides) {
+        let mut effects = doc_effects(&report);
+        effects.sort();
+        let mut expected: Vec<_> = (0..ENDINGS.len())
+            .flat_map(|index| ["closed", "body"].map(|kind| format!("docs/{kind}{index}.md")))
+            .flat_map(|path| [effect(Side::Old, &path), effect(Side::New, &path)])
+            .collect();
+        expected.sort();
+        assert_eq!(effects, expected, "{mode}: {json}");
+        for (index, (name, _)) in ENDINGS.iter().enumerate() {
+            let cut = format!("docs/cut{index}.md");
+            assert_eq!(limits_at(&report, &cut), [(LimitCode::AnalysisLimitReached, Some(SideOrBoth::Both), Some(0))], "{cut} {name} {mode}: {json}");
+            assert!(malformed_at(&report, &cut).is_empty(), "{cut} {name} {mode}: {json}");
+            for kind in ["complete", "closed", "body"] {
+                let path = format!("docs/{kind}{index}.md");
+                assert!(malformed_at(&report, &path).is_empty() && limits_at(&report, &path).is_empty(), "{path} {name} {mode}: {json}");
+            }
+        }
+    }
+}
+
+/// A short valid guide changed to one ending halfway through a character,
+/// compared in both directions: the good side keeps its effect and the
+/// Markdown file row, and the malformed header at the character's first byte
+/// sits on the damaged side only (R15-F1.4).
+#[test]
+fn document_header_partial_character_at_end_of_file_is_reported_on_the_affected_side_only() {
+    for (name, bad) in [("unclosed", LF.unclosed_summary(PARTIAL_DASH)), ("closer", CR.unterminated_closer(PARTIAL_DASH))] {
+        let repo = Repo::new();
+        repo.write("pkg/Cargo.toml", MANIFEST);
+        write_bytes(&repo, "docs/guide.md", &LF.sized(8));
+        let good = repo.commit_all("good");
+        repo.write("pkg/Cargo.toml", EDITED);
+        write_bytes(&repo, "docs/guide.md", &bad);
+        let damaged = repo.commit_all("bad");
+
+        for (direction, base, head, good_side, bad_side) in [
+            ("forward", &good, &damaged, Side::Old, SideOrBoth::New),
+            ("reverse", &damaged, &good, Side::New, SideOrBoth::Old),
+        ] {
+            let case = format!("{name} {direction}");
+            let (report, json, _) = analyzed(&repo, Comparison::Commits { base: base.clone(), head: head.clone() });
+            assert_eq!(doc_effects(&report), [effect(good_side, "docs/guide.md")], "{case}: {json}");
+            let row = report.files.iter().find(|row| utf8(&row.new_path) == Some("docs/guide.md")).unwrap_or_else(|| panic!("{case}: {json}"));
+            assert_eq!(row.analysis, FileAnalysis::MarkdownFrontmatter, "{case}: {json}");
+            assert_eq!(malformed_at(&report, "docs/guide.md"), [(Some(bad_side), Some(partial_at(&bad)))], "{case}: {json}");
+            assert!(limits_at(&report, "docs/guide.md").is_empty(), "{case}: {json}");
+        }
+    }
+}

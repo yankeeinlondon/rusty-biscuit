@@ -117,6 +117,9 @@ fn json_outside_git_emits_one_failed_report() {
     assert!(documents.next().is_none(), "exactly one document: {text}");
     assert_eq!(report["outcome"], "failed", "{text}");
     assert_eq!(report["schema_version"], 1);
+    // A comparison that never reached analysis has no test-input limit.
+    assert_eq!(report["limits"], serde_json::json!([]), "{text}");
+    assert_eq!(report["diagnostics"][0]["code"], "not_a_repository", "{text}");
 }
 
 // ---------------------------------------------------------------------------
@@ -155,6 +158,12 @@ fn json_in_a_clean_repository_completes() {
     let report: serde_json::Value = serde_json::from_str(&text).expect("one JSON report");
     assert_eq!(report["outcome"], "completed", "{text}");
     assert_eq!(report["files"], serde_json::json!([]), "{text}");
+    // An analyzed comparison always says which tests read it is unknown.
+    assert_eq!(
+        report["limits"],
+        serde_json::json!([{"code": "test_input_facts_missing", "analysis": "test_input", "side": "both"}]),
+        "{text}"
+    );
     assert_eq!(output.status.code(), Some(0));
 }
 

@@ -63,13 +63,17 @@ impl AnalysisRequest {
     }
 }
 
-/// Test-input facts supplied by a producer, each bound to one captured side.
+/// Test-input facts supplied by a producer, each set bound to the captured
+/// sides whose `inventory_id` it names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TestInputFacts {
     pub sides: Vec<SideTestInputFacts>,
 }
 
-/// Facts that describe exactly one captured side.
+/// Facts computed for one side identity; they apply to every captured side
+/// whose reported `inventory_id` equals this one. Both sides report one ID
+/// only when they capture the same commit (a branch and a tag on it); two
+/// distinct commits with the same tree have different IDs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SideTestInputFacts {
     /// The `inventory_id` of the side these facts were computed for. Facts

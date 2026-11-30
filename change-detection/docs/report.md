@@ -55,7 +55,7 @@ an empty one is `[]`.
 | Key | Meaning |
 |---|---|
 | `schema_version` | Always `1` for this schema. |
-| `analyzer_version` | Currently `6`. Increases whenever what the analyzer reports changes. Compare reports only when both numbers match. |
+| `analyzer_version` | Currently `7`. Increases whenever what the analyzer reports changes. Compare reports only when both numbers match. |
 | `outcome` | `completed`, `partial`, or `failed` (see [Outcomes](#outcomes)). |
 | `comparison` | What was compared and the identities of both captured sides. |
 | `files` | One row per changed path. |
@@ -156,13 +156,39 @@ canonical JSON; all byte digests use `biscuit_hash::blake3_hash_bytes`.
 | entry `digest` | Raw blob bytes, or a symlink's target bytes. No line-ending conversion. |
 | commit side | `{"generation":1,"kind":"commit","commit":…,"tree":…}` |
 | empty side | `{"generation":1,"kind":"empty"}` |
-| index side | `{"generation":1,"kind":"index","head":…,"entries":[[path,mode,oid],…]}`, entries byte-sorted |
-| worktree side | `{"generation":1,"kind":"worktree","head":…,"index":<index side id>,"entries":[[path,entry,staging],…]}` |
-| `options_digest` | The serialized analysis options (never the starting directory or output mode) |
-| `test_input_facts.digest` | The supplied facts, including covered paths that have no records |
+| index side | `{"generation":1,"kind":"index","head":…,"entries":[[path,mode,oid],…]}`: one row per stage-zero index entry, byte-sorted by path. An intent-to-add entry (`git add -N`) appends a fourth element, `[path,mode,oid,"intent_to_add"]` |
+| worktree side | `{"generation":1,"kind":"worktree","head":…,"index":<index side id>,"entries":[[path,entry,staging],…]}`: one row per path in `HEAD`, the index, or the nonignored untracked files, unchanged paths included, byte-sorted by path |
+| `options_digest` | `{"generation":1,"limits":{"file_bytes":8388608,"frontmatter_bytes":1048576,"relationships_per_origin":10000}}`, the [size bounds](#limits-and-diagnostics) (never the starting directory or output mode) |
+| `test_input_facts.digest` | The supplied `TestInputFacts` value as JSON, including covered paths that have no records |
 | `comparison_id` | `{"generation":1,"mode":…,"analyzer_version":…,"base":<id>,"head":<id>,"options":<digest>,"facts":<digest or null>}`, plus `"path_interpretation":<digest>` when at least one rooted, backslash-bearing, or drive-prefixed `blast_radius` string was read |
 | path interpretation | `[[side,raw,target],…]`, sorted and deduplicated (`old` before `new`): one row per rooted, backslash-bearing, or drive-prefixed `blast_radius` string read from a Markdown document on that side, its exact frontmatter spelling, and the slash-separated repository target accepted by documentation matching (or `null` when rejected as invalid) |
 | local repository `id` | The normalized common Git directory; remotes are never read |
+
+In these rows, `head` is the `HEAD` commit ID, or `null` when the
+repository is unborn. A `path` is the [path object](#paths-and-locations),
+`mode` the octal mode string (such as `"100644"`), and `oid` the Git object
+ID. An intent-to-add entry records only that the path will be added, so Git
+gives it the empty blob's ID. Without the marker it would hash like an
+ordinarily staged empty file, which produces a different report.
+
+A worktree row's `entry` is the captured on-disk entry in the form of a
+file row's `new_entry`, or `null` for a deleted path. Its `staging` is the
+form of a file row's `staging`. For a path the report lists as added,
+modified, or deleted, both repeat that row's values. An unchanged tracked file has the entry of its bytes and
+`{"staged":false,"unstaged":false,"untracked":false}`.
+
+For example, after `git add -N draft.md` on a new empty file beside a
+committed `keep.txt`, the index side hashes:
+
+```json
+{"generation": 1, "kind": "index", "head": "<HEAD commit>", "entries": [
+  [{"utf8": "draft.md"}, "100644", "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "intent_to_add"],
+  [{"utf8": "keep.txt"}, "100644", "<keep.txt blob>"]
+]}
+```
+
+After `git add draft.md`, the `draft.md` row loses its fourth element and
+the side identity changes.
 
 A failed or partial side omits `inventory_id` and has `complete: false`, and
 the report then omits `comparison_id`. A caller may pass its own repository
@@ -589,8 +615,10 @@ eligible entry in effect. A deleted source file remains eligible on the old
 side. Internal prompt paths are excluded from both declared and supplied
 test-input effects. [Test-input rules](../../docs/cicd/test-inputs.md#another-packages-source-source-inputs)
 
-The standalone `change` command supplies no test-input facts, so its
-reports always carry a `test_input_facts_missing` limit.
+The standalone `change` command supplies no test-input facts, so every
+completed or partial report it writes carries a `test_input_facts_missing`
+limit. A failed report stops before analysis, so it has no limits; see
+[a failed report](#a-failed-report).
 
 ## Limits and diagnostics
 
@@ -604,7 +632,14 @@ A Markdown document is read only up to the end of its frontmatter (at most
 `blast_radius` declarations or makes the file row `file_level`, even when
 the other path of a rename is over the 8 MiB bound; only the
 frontmatter itself can exceed the bound, and that limit is located at the
-document's first line. Every byte of a document is read once, to compute
+document's first line. Frontmatter that is not valid UTF-8 is instead a
+`malformed_document` diagnostic at the first bad byte, including a file
+that ends partway through a character: a short guide whose last line is
+`summary: ` followed by the first two bytes of an em dash reports that
+diagnostic at the dash's first byte (column 10 of that line) rather than
+the size limit. Only a
+character split by the end of the 1 MiB plus 4 KiB window, in a longer
+file, is the size limit. Every byte of a document is read once, to compute
 its Git object id and digest, but the documentation analyzer reads, and
 capture keeps, only the part through the closing fence, at any size. A
 document that opens with four or more dashes instead of `---` is kept
@@ -701,7 +736,7 @@ the same inputs produce byte-identical JSON.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 6,
+  "analyzer_version": 7,
   "outcome": "completed",
   "comparison": {
     "mode": "commits",
@@ -734,7 +769,7 @@ result.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 6,
+  "analyzer_version": 7,
   "outcome": "failed",
   "comparison": {
     "mode": "commits",
@@ -764,7 +799,7 @@ is still reported.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 6,
+  "analyzer_version": 7,
   "outcome": "partial",
   "comparison": {
     "mode": "worktree",
@@ -811,7 +846,7 @@ untracked, and `lib/src/lib.rs` was edited and staged, then restored on disk.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 6,
+  "analyzer_version": 7,
   "outcome": "completed",
   "comparison": {
     "mode": "worktree",
@@ -881,7 +916,7 @@ explains why `app` may have been affected.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 6,
+  "analyzer_version": 7,
   "outcome": "completed",
   "comparison": {
     "mode": "commits",

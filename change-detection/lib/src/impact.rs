@@ -179,14 +179,16 @@ pub(crate) struct FactSide<'a> {
     pub packages: &'a BTreeSet<String>,
 }
 
-/// `test_input` effects from facts that describe exactly one captured side.
+/// `test_input` effects from supplied facts, bound to the captured sides they
+/// describe.
 ///
-/// Facts apply only to the side whose `inventory_id` they name. A changed
-/// path the producer did not cover gets `test_input_facts_incomplete`; a
-/// covered path with no records is a statement that no test reads it. A
-/// reference that names an unknown reader, package, or connecting document
-/// invalidates every record of its changed path (`test_input_facts_incomplete`),
-/// so a partial set is never presented as complete.
+/// A set applies to every side whose `inventory_id` equals the set's ID,
+/// which is both sides when they report one ID; a set naming neither side is
+/// `test_input_facts_stale`. A changed path the producer did not cover gets
+/// `test_input_facts_incomplete`; a covered path with no records is a
+/// statement that no test reads it. A reference that names an unknown reader,
+/// package, or connecting document invalidates every record of its changed
+/// path (`test_input_facts_incomplete`), so a partial set is never presented as complete.
 pub(crate) fn bind_test_input_facts(
     facts: Option<&TestInputFacts>,
     sides: [FactSide<'_>; 2],
@@ -199,12 +201,17 @@ pub(crate) fn bind_test_input_facts(
 
     let mut matched = [false, false];
     for supplied in &facts.sides {
-        let position = sides
-            .iter()
-            .position(|side| side.inventory_id.is_some_and(|id| id.0 == supplied.inventory_id));
-        match position {
-            Some(index) => matched[index] = true,
-            None => findings.limit(Limit::new(LimitCode::TestInputFactsStale, Analysis::TestInput)),
+        // Both sides report one inventory ID when they capture the same
+        // commit (two names for it), so a set marks every side it names.
+        let mut any = false;
+        for (index, side) in sides.iter().enumerate() {
+            if side.inventory_id.is_some_and(|id| id.0 == supplied.inventory_id) {
+                matched[index] = true;
+                any = true;
+            }
+        }
+        if !any {
+            findings.limit(Limit::new(LimitCode::TestInputFactsStale, Analysis::TestInput));
         }
     }
 
@@ -501,6 +508,24 @@ mod tests {
 
     fn names_of_paths(endpoints: &[Endpoint]) -> Vec<&str> {
         endpoints.iter().map(|e| e.path.as_ref().unwrap().as_utf8().unwrap()).collect()
+    }
+
+    #[test]
+    fn impact_test_inputs_one_set_binds_both_sides_with_one_identity() {
+        let mut fixture = Fixture::new();
+        fixture.new_id = fixture.old_id.clone();
+        let facts = TestInputFacts {
+            sides: vec![side_facts(
+                &fixture.old_id,
+                &["docs/a.md", "docs/b.md"],
+                vec![reference("docs/a.md", TestReader::Binary { target: "l1".into() }, &[])],
+            )],
+        };
+        let mut findings = Findings::default();
+        let out = bind_test_input_facts(Some(&facts), fixture.sides(), &mut findings);
+        let sides: Vec<Side> = out.iter().map(|r| r.side).collect();
+        assert_eq!(sides, vec![Side::Old, Side::New]);
+        assert_eq!(codes(&findings), vec![]);
     }
 
     #[test]

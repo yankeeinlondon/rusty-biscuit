@@ -179,8 +179,10 @@ will meet most often:
   code (`conditional_compilation`), build scripts, generated code, and files
   read at run time (`runtime_input`) are flagged, not followed.
 - **Which tests read a file is unknown without test-input facts.** The
-  `change` command supplies none, so its reports always carry
-  `test_input_facts_missing`. A library caller can pass facts for each side.
+  `change` command supplies none, so every completed or partial report it
+  writes carries `test_input_facts_missing`. A failed report, whose
+  comparison could not be captured, has no limits. A library caller can pass
+  facts for each side.
 - **Only Rust, TOML, JSON, YAML, and Markdown frontmatter are analyzed in
   detail.** Other files are reported at file level with
   `unsupported_language` or `unsupported_format`.
@@ -233,5 +235,11 @@ let json = serde_json::to_string_pretty(&report)?; // the same JSON `change --js
 `analyze` never panics on repository content and never fails silently: a
 comparison that cannot be performed returns a `failed` report with a
 diagnostic. `AnalysisRequest` also takes an opaque `repository_id` and
-optional `test_input_facts`, each bound to one side's `inventory_id`; facts
-whose identity matches neither side are reported as stale.
+optional `test_input_facts`, each set naming the `inventory_id` it describes.
+A set applies to every side whose reported `inventory_id` equals the set's
+ID. Both sides share one ID only when they capture the same commit, for
+example a branch and a tag on that commit. Equal file content is not enough:
+a commit and its empty child commit have the same tree but different side
+identities, and a clean index or worktree has an identity distinct from
+`HEAD`'s, so each of those sides needs its own set. Facts whose ID matches
+neither side are reported as stale.

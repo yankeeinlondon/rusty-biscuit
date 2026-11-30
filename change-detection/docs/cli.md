@@ -252,7 +252,9 @@ and it proves nothing passed. Within that, it answers practical questions:
   diagnostic.
 
 Before concluding that nothing else is affected, read `limits`. The
-standalone command never has test-input facts, so every report it writes
-carries `test_input_facts_missing`: it cannot say which tests read a changed
-file. [What the evidence means](overview.md#what-the-evidence-means) lists
+standalone command never has test-input facts, so every completed or
+partial report it writes carries `test_input_facts_missing`: it cannot say
+which tests read a changed file. A failed report (`outcome: failed`, exit 1)
+stops before analysis, so its `limits` list is empty and its diagnostics say
+why the comparison could not be captured. [What the evidence means](overview.md#what-the-evidence-means) lists
 the other limits.

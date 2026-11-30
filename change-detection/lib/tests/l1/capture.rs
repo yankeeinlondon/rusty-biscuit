@@ -16,7 +16,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 
 use change_detection::report::{
-    DiagnosticCode, Digest, Entry, FileChange, FileKind, GitOid, GitPath, LimitCode, Origin, Outcome,
+    DependencyChange, DiagnosticCode, Digest, Entry, FileChange, FileKind, GitOid, GitPath, LimitCode, Origin, Outcome,
     RenameEvidence, Report, Side, SideKind, SideOrBoth,
 };
 use change_detection::testing::{CaptureHooks, analyze_with_hooks};
@@ -1130,6 +1130,94 @@ fn capture_intent_to_add_is_unstaged_on_disk_and_absent_from_the_index_side() {
     assert!(staged.files.is_empty(), "intent-to-add stages nothing: {:#?}", staged.files);
 }
 
+/// `docs/report.md`, "Identity generation 1": the index side's published
+/// formula. An intent-to-add row and an ordinary staged empty file share
+/// path, mode, and object ID; only the fourth `"intent_to_add"` element
+/// separates them.
+fn index_formula(head: &str, rows: &[serde_json::Value]) -> Digest {
+    Digest::of_json(&serde_json::json!({
+        "generation": 1,
+        "kind": "index",
+        "head": head,
+        "entries": rows,
+    }))
+}
+
+#[test]
+fn capture_local_side_identities_follow_the_published_formula_for_intent_to_add() {
+    let repo = Repo::new();
+    repo.write("keep.txt", "keep\n");
+    let head = repo.commit_all("base");
+    let keep_oid = repo.git(&["rev-parse", "HEAD:keep.txt"]);
+    let keep_row = serde_json::json!([{"utf8": "keep.txt"}, "100644", keep_oid]);
+    repo.write("draft.md", "");
+    repo.git(&["add", "-N", "draft.md"]);
+    let empty_blob = repo.git(&["hash-object", "draft.md"]);
+
+    let staged = analyze(&repo, Comparison::Staged);
+    assert_completed(&staged);
+    assert!(staged.files.is_empty(), "intent-to-add stages nothing: {:#?}", staged.files);
+    let intent_id = staged.comparison.head.as_ref().unwrap().inventory_id.clone().unwrap();
+    // Entries are byte-sorted by path, so `draft.md` precedes `keep.txt`.
+    let three_value = index_formula(&head, &[serde_json::json!([{"utf8": "draft.md"}, "100644", empty_blob]), keep_row.clone()]);
+    let marked = index_formula(
+        &head,
+        &[serde_json::json!([{"utf8": "draft.md"}, "100644", empty_blob, "intent_to_add"]), keep_row],
+    );
+    assert_eq!(intent_id, marked, "the intent-to-add row carries the fourth element");
+    assert_ne!(intent_id, three_value);
+
+    // The worktree side digests the same index ID, plus one
+    // `[path, entry, staging]` row for every path in `HEAD`, the index, or
+    // the nonignored untracked files, unchanged ones included. A changed
+    // path's row repeats its report row's `new_entry` and `staging`.
+    let worktree = analyze(&repo, Comparison::Worktree);
+    assert_completed(&worktree);
+    let draft = row(&worktree, b"draft.md");
+    assert_eq!(draft.staging.as_ref().and_then(|staging| staging.intent_to_add), Some(true));
+    assert!(worktree.files.iter().all(|file| file.new_path.as_ref().and_then(|path| path.as_utf8()) != Some("keep.txt")));
+    let worktree_rows = serde_json::json!([
+        [{"utf8": "draft.md"}, draft.new_entry, draft.staging],
+        [
+            {"utf8": "keep.txt"},
+            {"type": "blob", "mode": "100644", "digest": Digest::of_bytes(b"keep\n")},
+            {"staged": false, "unstaged": false, "untracked": false},
+        ],
+    ]);
+    let expected_worktree = Digest::of_json(&serde_json::json!({
+        "generation": 1,
+        "kind": "worktree",
+        "head": head,
+        "index": marked,
+        "entries": worktree_rows,
+    }));
+    assert_eq!(worktree.comparison.head.as_ref().unwrap().inventory_id.as_ref(), Some(&expected_worktree));
+
+    // The options and comparison rows of the same table.
+    let options = Digest::of_json(&serde_json::json!({
+        "generation": 1,
+        "limits": {"file_bytes": 8_388_608, "frontmatter_bytes": 1_048_576, "relationships_per_origin": 10_000},
+    }));
+    assert_eq!(worktree.comparison.options_digest.as_ref(), Some(&options));
+    let expected_comparison = Digest::of_json(&serde_json::json!({
+        "generation": 1,
+        "mode": "worktree",
+        "analyzer_version": worktree.analyzer_version,
+        "base": worktree.comparison.base.as_ref().unwrap().inventory_id,
+        "head": expected_worktree,
+        "options": options,
+        "facts": null,
+    }));
+    assert_eq!(worktree.comparison.comparison_id.as_ref(), Some(&expected_comparison));
+
+    // Fully staged, the same path, mode, and object ID hash as three values.
+    repo.git(&["add", "draft.md"]);
+    let staged = analyze(&repo, Comparison::Staged);
+    assert_completed(&staged);
+    assert_eq!(staged.files.len(), 1, "the empty file is now staged: {:#?}", staged.files);
+    assert_eq!(staged.comparison.head.as_ref().unwrap().inventory_id.as_ref(), Some(&three_value));
+}
+
 #[test]
 fn capture_unborn_head_uses_an_empty_base_in_local_modes() {
     let repo = Repo::new();
@@ -1181,6 +1269,312 @@ fn capture_sparse_index_matches_the_full_index_and_invents_no_deletions() {
         );
         assert_eq!(sparse.comparison.comparison_id, full.comparison.comparison_id);
     }
+}
+
+/// How the tracked `out/` tree of [`sparse_consumer_fixture`] is checked out.
+#[derive(Debug, Clone, Copy)]
+enum OutLayout {
+    Full,
+    /// `git sparse-checkout set --cone --no-sparse-index in`: one
+    /// skip-worktree entry per excluded file.
+    SparseEntries,
+    /// `git sparse-checkout set --cone --sparse-index in`: one sparse
+    /// directory entry for `out/`.
+    SparseDirectory,
+}
+
+const SPARSE_SETTINGS_TOML: &str = "timeout = 10\n";
+const SPARSE_OUT_LIB: &str = "pub fn outer() -> u32 {\n    1\n}\n\n#[test]\nfn probe() {\n    assert_eq!(super::outer(), 1);\n}\n";
+const SPARSE_OUT_LOCK: &str = "version = 3\n\n[[package]]\nname = \"itoa\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n[[package]]\nname = \"outer\"\nversion = \"0.1.0\"\n";
+
+/// A workspace whose `in` package depends on `out`, declares
+/// `out/src/lib.rs` as a source input, and holds a guide naming
+/// `out/settings.toml`. `out/` holds configuration in each format, its own
+/// lockfile, a library with the test `probe`, and a guide naming `root.txt`.
+/// Returns the clean worktree report taken before `layout` is applied.
+fn sparse_consumer_fixture(layout: OutLayout) -> (Repo, Report) {
+    let repo = Repo::new();
+    repo.write("Cargo.toml", "[workspace]\nmembers = [\"in\", \"out\"]\nresolver = \"2\"\n");
+    repo.write(
+        "in/Cargo.toml",
+        "[package]\nname = \"inner\"\nversion = \"0.1.0\"\n\n[dependencies]\nouter = { path = \"../out\" }\n\n[package.metadata.ci.tests]\nsource-inputs = [\"out/src/lib.rs\"]\n",
+    );
+    repo.write("in/src/lib.rs", "#[test]\nfn reads() {\n    let _ = include_str!(\"../../out/settings.toml\");\n}\n");
+    repo.write("in/guide.md", "---\nblast_radius:\n  - out/settings.toml\n---\n# Guide\n");
+    repo.write("root.txt", "root v1\n");
+    repo.write("another.txt", "another\n");
+    repo.write("out/Cargo.toml", "[package]\nname = \"outer\"\nversion = \"0.1.0\"\n");
+    repo.write("out/Cargo.lock", SPARSE_OUT_LOCK);
+    repo.write("out/src/lib.rs", SPARSE_OUT_LIB);
+    repo.write("out/settings.toml", SPARSE_SETTINGS_TOML);
+    repo.write("out/settings.json", "{\"timeout\": 10}\n");
+    repo.write("out/settings.yaml", "timeout: 10\n");
+    repo.write("out/guide.md", "---\nblast_radius:\n  - root.txt\n---\n# Out\n");
+    repo.commit_all("base");
+    let clean = analyze(&repo, Comparison::Worktree);
+    assert_completed(&clean);
+    assert!(clean.files.is_empty(), "{:#?}", clean.files);
+    let index_layout = match layout {
+        OutLayout::Full => return (repo, clean),
+        OutLayout::SparseEntries => "--no-sparse-index",
+        OutLayout::SparseDirectory => "--sparse-index",
+    };
+    repo.git(&["sparse-checkout", "set", "--cone", index_layout, "in"]);
+    assert!(!repo.root.join("out").exists(), "the excluded directory is not materialized");
+    let sparse_entry = repo.git(&["ls-files", "--sparse"]).lines().any(|line| line == "out/");
+    assert_eq!(sparse_entry, matches!(layout, OutLayout::SparseDirectory), "{layout:?}");
+    (repo, clean)
+}
+
+/// Recreate the excluded files with one edit each, plus a real edit to the
+/// always-materialized `root.txt`.
+fn edit_sparse_consumer_fixture(repo: &Repo) {
+    repo.write("out/Cargo.toml", "[package]\nname = \"outer\"\nversion = \"0.1.0\"\n\n[dependencies]\nitoa = \"1\"\n");
+    repo.write("out/Cargo.lock", &SPARSE_OUT_LOCK.replace("1.0.0", "1.0.1"));
+    repo.write("out/src/lib.rs", &SPARSE_OUT_LIB.replace("assert_eq!(super::outer(), 1);", "assert_eq!(super::outer(), 2 - 1);"));
+    repo.write("out/settings.toml", "timeout = 20\n");
+    repo.write("out/settings.json", "{\"timeout\": 20}\n");
+    repo.write("out/settings.yaml", "timeout: 20\n");
+    repo.write("out/guide.md", "---\nblast_radius:\n  - another.txt\n---\n# Out\n");
+    repo.write("root.txt", "root v2\n");
+}
+
+/// Worktree analysis with facts saying `in::reads` reads
+/// `out/settings.toml`, computed for the worktree identity `inventory_id`.
+fn analyze_with_settings_facts(repo: &Repo, inventory_id: &Digest, covered: &[Vec<u8>]) -> Report {
+    let mut request = AnalysisRequest::new(&repo.root, Comparison::Worktree);
+    request.test_input_facts = Some(TestInputFacts {
+        sides: vec![SideTestInputFacts {
+            inventory_id: inventory_id.0.clone(),
+            rule: "ci-test-inputs-v1".to_owned(),
+            producer: "fixture".to_owned(),
+            covered_paths: covered.to_vec(),
+            references: vec![TestInputReference {
+                changed_path: b"out/settings.toml".to_vec(),
+                reader_path: b"in/src/lib.rs".to_vec(),
+                line: 3,
+                package: "inner".to_owned(),
+                reader: TestReader::Test { target: "inner".to_owned(), name: "reads".to_owned() },
+                transclusion: Vec::new(),
+            }],
+        }],
+    });
+    let report = change_detection::analyze(&request);
+    assert_schema_valid(&report);
+    report
+}
+
+fn head_id(report: &Report) -> Digest {
+    report.comparison.head.as_ref().unwrap().inventory_id.clone().expect("a complete worktree side")
+}
+
+/// Review 19, R19-F1: a file recreated outside a sparse checkout's selected
+/// directories is current worktree content. Every consumer of the captured
+/// side reports the same results as in a full checkout with the same edit,
+/// and the absent state keeps the indexed entries.
+#[test]
+fn capture_sparse_checkout_reads_recreated_excluded_files_like_a_full_checkout() {
+    let (full, clean) = sparse_consumer_fixture(OutLayout::Full);
+    edit_sparse_consumer_fixture(&full);
+    let expected = analyze(&full, Comparison::Worktree);
+    assert_completed(&expected);
+
+    // The full-checkout control reaches every consumer, so equality below
+    // is not an agreement between two empty reports.
+    let paths: Vec<&str> = expected.files.iter().map(|file| file.new_path.as_ref().unwrap().as_utf8().unwrap()).collect();
+    assert_eq!(
+        paths,
+        [
+            "out/Cargo.lock",
+            "out/Cargo.toml",
+            "out/guide.md",
+            "out/settings.json",
+            "out/settings.toml",
+            "out/settings.yaml",
+            "out/src/lib.rs",
+            "root.txt",
+        ]
+    );
+    let settings = row(&expected, b"out/settings.toml");
+    let staging = settings.staging.as_ref().unwrap();
+    assert_eq!(
+        (settings.kind, settings.new_entry.clone(), staging.staged, staging.unstaged, staging.untracked),
+        (FileKind::Modified, Some(blob(b"timeout = 20\n")), false, true, false)
+    );
+    let config: Vec<(&str, &[String])> = expected
+        .config_changes
+        .iter()
+        .map(|change| (change.new_path.as_ref().unwrap().as_utf8().unwrap(), change.key.as_slice()))
+        .filter(|(path, _)| path.starts_with("out/settings."))
+        .collect();
+    let timeout = ["timeout".to_owned()];
+    assert_eq!(
+        config,
+        [("out/settings.json", &timeout[..]), ("out/settings.toml", &timeout[..]), ("out/settings.yaml", &timeout[..])]
+    );
+    let dependency_kinds: Vec<&str> = expected
+        .dependency_changes
+        .iter()
+        .map(|change| match change {
+            DependencyChange::Manifest(_) => "manifest",
+            DependencyChange::Lock(_) => "lock",
+        })
+        .collect();
+    assert!(dependency_kinds.contains(&"manifest") && dependency_kinds.contains(&"lock"), "{:#?}", expected.dependency_changes);
+    let tests: Vec<&str> = expected.test_changes.iter().map(|test| test.name.as_str()).collect();
+    assert_eq!(tests, ["probe"]);
+    assert!(
+        expected.declarations.iter().any(|declaration| declaration.name == "probe"),
+        "{:#?}",
+        expected.declarations
+    );
+    let origins: Vec<Origin> = expected.relationships.iter().map(|rel| rel.origin).collect();
+    assert!(origins.contains(&Origin::CargoDeclared), "{:#?}", expected.relationships);
+    assert!(
+        expected.relationships.iter().any(|rel| rel.origin == Origin::Candidate
+            && rel.from.path.as_ref().and_then(GitPath::as_utf8) == Some("out/src/lib.rs")),
+        "the declared source input is a candidate: {:#?}",
+        expected.relationships
+    );
+    let documents: Vec<(Side, &str, &str)> = expected
+        .relationships
+        .iter()
+        .filter(|rel| rel.origin == Origin::DocumentationDeclared)
+        .map(|rel| {
+            (rel.side, rel.from.path.as_ref().unwrap().as_utf8().unwrap(), rel.to.path.as_ref().unwrap().as_utf8().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        documents,
+        [
+            (Side::Old, "out/settings.toml", "in/guide.md"),
+            (Side::Old, "root.txt", "out/guide.md"),
+            (Side::New, "out/settings.toml", "in/guide.md"),
+        ],
+        "the recreated guide's new declaration names the unchanged another.txt"
+    );
+    let covered: Vec<Vec<u8>> = expected.files.iter().map(|file| file.new_path.as_ref().unwrap().as_bytes().to_vec()).collect();
+    let edited_id = head_id(&expected);
+    assert_ne!(edited_id, head_id(&clean));
+    let stale = analyze_with_settings_facts(&full, &head_id(&clean), &covered);
+    assert!(stale.limits.iter().any(|limit| limit.code == LimitCode::TestInputFactsStale), "{:#?}", stale.limits);
+    assert!(!stale.relationships.iter().any(|rel| rel.origin == Origin::TestInput));
+    let fresh = analyze_with_settings_facts(&full, &edited_id, &covered);
+    assert!(fresh.relationships.iter().any(|rel| rel.origin == Origin::TestInput), "{:#?}", fresh.relationships);
+
+    for layout in [OutLayout::SparseEntries, OutLayout::SparseDirectory] {
+        let (repo, sparse_clean) = sparse_consumer_fixture(layout);
+        assert_eq!(head_id(&sparse_clean), head_id(&clean), "{layout:?}: one fixture, one identity");
+
+        // R19-F1.12: the absent excluded files keep their indexed entries.
+        let absent = analyze(&repo, Comparison::Worktree);
+        assert_completed(&absent);
+        assert!(absent.files.is_empty(), "{layout:?}: absence is no deletion: {:#?}", absent.files);
+        assert_eq!(head_id(&absent), head_id(&clean), "{layout:?}");
+        assert_eq!(absent.comparison.comparison_id, clean.comparison.comparison_id, "{layout:?}");
+
+        edit_sparse_consumer_fixture(&repo);
+        let sparse = analyze(&repo, Comparison::Worktree);
+        assert_eq!(json_bytes(&sparse), json_bytes(&expected), "{layout:?}: the same report as the full checkout");
+        assert_eq!(
+            json_bytes(&analyze_with_settings_facts(&repo, &head_id(&clean), &covered)),
+            json_bytes(&stale),
+            "{layout:?}: facts for the pre-edit identity are stale"
+        );
+        assert_eq!(
+            json_bytes(&analyze_with_settings_facts(&repo, &edited_id, &covered)),
+            json_bytes(&fresh),
+            "{layout:?}: fresh facts bind to the recreated input"
+        );
+
+        // R19-F1.13: the staged and committed sides still read Git.
+        for comparison in [Comparison::Staged, commits("HEAD", "HEAD")] {
+            let report = analyze(&repo, comparison.clone());
+            assert_completed(&report);
+            assert!(report.files.is_empty(), "{layout:?} {comparison:?}: {:#?}", report.files);
+        }
+    }
+}
+
+/// A skip-worktree flag set by hand on a full checkout gets the same
+/// treatment: verified absence keeps the indexed entry, and a present file,
+/// mode, or link is observed on disk.
+#[test]
+fn capture_skip_worktree_entries_are_observed_on_disk() {
+    let repo = Repo::new();
+    repo.write("notes.txt", "notes v1\n");
+    repo.write("gone.txt", "gone\n");
+    repo.write("run.sh", "#!/bin/sh\n");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("notes.txt", repo.root.join("link")).unwrap();
+    let head = repo.commit_all("base");
+    let clean = analyze(&repo, Comparison::Worktree);
+    assert_completed(&clean);
+    let mut skipped = vec!["notes.txt", "gone.txt", "run.sh"];
+    if cfg!(unix) {
+        skipped.push("link");
+    }
+    repo.git(&[&["update-index", "--skip-worktree"][..], &skipped].concat());
+
+    repo.write("notes.txt", "notes v2\n");
+    std::fs::remove_file(repo.root.join("gone.txt")).unwrap();
+    let report = analyze(&repo, Comparison::Worktree);
+    assert_completed(&report);
+    let notes = row(&report, b"notes.txt");
+    let staging = notes.staging.as_ref().unwrap();
+    assert_eq!(
+        (notes.kind, notes.new_entry.clone(), staging.staged, staging.unstaged),
+        (FileKind::Modified, Some(blob(b"notes v2\n")), false, true)
+    );
+    assert!(rows_at(&report, b"gone.txt").is_empty(), "an absent skip-worktree file keeps its indexed entry");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(repo.root.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_file(repo.root.join("link")).unwrap();
+        std::os::unix::fs::symlink("gone.txt", repo.root.join("link")).unwrap();
+        let report = analyze(&repo, Comparison::Worktree);
+        assert_completed(&report);
+        let script = row(&report, b"run.sh");
+        assert_eq!(
+            (script.kind, script.mode_changed, script.new_entry.clone()),
+            (FileKind::Modified, true, Some(executable(b"#!/bin/sh\n")))
+        );
+        assert_eq!(row(&report, b"link").new_entry, Some(symlink(b"gone.txt")));
+
+        // R19-F1.14: a present skip-worktree file that cannot be read is a
+        // scoped capture failure, never the indexed content.
+        std::fs::set_permissions(repo.root.join("notes.txt"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = std::fs::File::open(repo.root.join("notes.txt")).is_ok();
+        let report = analyze(&repo, Comparison::Worktree);
+        std::fs::set_permissions(repo.root.join("notes.txt"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        if !readable {
+            assert_partial(&report);
+            assert_eq!(
+                located(&report),
+                [(DiagnosticCode::CaptureFailed, Some(SideOrBoth::New), Some(GitPath::from("notes.txt")))]
+            );
+        }
+    }
+
+    // A skip-worktree gitlink: an initialized checkout's commit is read,
+    // and without a directory the indexed pointer stands.
+    repo.git(&["update-index", "--add", "--cacheinfo", &format!("160000,{POINTER_A},sub")]);
+    repo.git(&["update-index", "--skip-worktree", "sub"]);
+    // `git add -A` would skip the flagged entries; commit the index as is.
+    repo.git(&["commit", "-q", "-m", "pointer"]);
+    assert_ne!(repo.git(&["rev-parse", "HEAD"]), head);
+    let without = analyze(&repo, Comparison::Worktree);
+    assert!(rows_at(&without, b"sub").is_empty(), "{:#?}", without.files);
+    let sub = repo.root.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    git_ok(&repo, &sub, &["init", "-q", "-b", "main"], None);
+    git_ok(&repo, &sub, &["commit", "-q", "--allow-empty", "-m", "inner"], None);
+    let inner = git_ok(&repo, &sub, &["rev-parse", "HEAD"], None);
+    let with = analyze(&repo, Comparison::Worktree);
+    let moved = row(&with, b"sub");
+    assert_eq!((moved.kind, moved.new_entry.clone()), (FileKind::Modified, Some(gitlink(&inner))));
 }
 
 #[test]

@@ -682,3 +682,39 @@ fn loaders_lone_cr_frontmatter_past_the_header_bound_is_a_limit_in_json_and_plai
     assert!(stdout.contains("analysis_limit_reached in documentation") && stdout.contains("docs/cr.md"), "{stdout}");
     assert!(!stdout.contains("docs/cr.md (documentation_declared"), "{stdout}");
 }
+
+/// A guide whose worktree bytes end halfway through a UTF-8 character in an
+/// unclosed fence is `malformed_document` at that character on the new side
+/// in JSON and plain output, never the size limit, while the committed side
+/// keeps its effect and the completed report exits 0.
+#[test]
+fn loaders_partial_character_at_end_of_frontmatter_is_malformed_in_json_and_plain() {
+    let fixture = Fixture::new(&control());
+    let mut guide = b"---\nblast_radius: [conf.toml]\nsummary: ".to_vec();
+    let at = guide.len() as u64;
+    guide.extend_from_slice(b"\xE2\x80");
+    std::fs::write(fixture.work.join("docs/guide.md"), guide).expect("write guide");
+    fixture.write("conf.toml", "name = \"SENTINEL-TOML-2\"\n");
+
+    let (report, plain) = fixture.run();
+
+    let malformed: Vec<(&str, u64, u64, u64)> = report["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .filter(|diagnostic| diagnostic["code"] == "malformed_document" && diagnostic["path"]["utf8"] == "docs/guide.md")
+        .map(|diagnostic| {
+            let start = &diagnostic["location"]["start"];
+            (diagnostic["side"].as_str().unwrap(), start["byte"].as_u64().unwrap(), start["line"].as_u64().unwrap(), start["column"].as_u64().unwrap())
+        })
+        .collect();
+    assert_eq!(malformed, [("new", at, 3, 10)], "{report:#}");
+    let limited = report["limits"].as_array().expect("limits").iter().any(|limit| limit["path"]["utf8"] == "docs/guide.md");
+    assert!(!limited, "{report:#}");
+    let stderr = text(&plain.stderr);
+    assert!(stderr.contains("[malformed_document]") && stderr.contains("docs/guide.md:3:10"), "{stderr}");
+    let stdout = text(&plain.stdout);
+    assert!(!stdout.contains("analysis_limit_reached"), "{stdout}");
+    let effect = stdout.lines().find(|line| line.contains("docs/guide.md") && line.contains("(documentation_declared, old"));
+    assert!(effect.is_some_and(|line| line.contains("conf.toml")), "{stdout}");
+}

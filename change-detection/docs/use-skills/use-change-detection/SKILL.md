@@ -38,8 +38,9 @@ source inside rusty-biscuit, load the repo's `change-detection` skill.
    usage error with no report.
 4. **The report is advisory.** It is not a test plan and proves nothing
    passed. An empty `relationships` list never means "nothing is affected":
-   read `limits` first. The CLI never has test-input facts, so every report
-   carries `test_input_facts_missing`.
+   read `limits` first. The CLI never has test-input facts, so every
+   completed or partial report carries `test_input_facts_missing`; a failed
+   report stops before analysis and has no limits.
 5. **Weigh effects by origin.** `cargo_declared` (a path dependency) and
    `documentation_declared` (a `blast_radius` entry) are declared links;
    `file_local` is established within one Rust file, including a resolved
@@ -102,4 +103,7 @@ std::process::exit(report.exit_code());
 reads back into the same type. `AnalysisRequest` has two optional fields:
 `repository_id` (an opaque, nonsecret identifier used instead of the local
 Git directory digest) and `test_input_facts` (which tests read which files,
-each set bound to one side's `inventory_id`).
+each set applying to every side whose reported `inventory_id` equals the
+set's ID). Both sides share one ID only when they capture the same commit,
+such as a branch and a tag on it; two distinct commits with the same tree, or
+a clean index or worktree and `HEAD`, have different IDs and need one set each.

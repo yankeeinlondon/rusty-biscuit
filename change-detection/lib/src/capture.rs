@@ -632,7 +632,8 @@ impl Run<'_> {
                 wanted.entry(leaf.oid.clone()).or_insert(Retain::No);
             }
         }
-        // Skip-worktree leaves stand in for disk content and need digests.
+        // Indexed leaves standing in for absent skip-worktree paths need
+        // digests.
         for leaf in new.values() {
             if leaf.kind != LeafKind::Gitlink {
                 wanted.entry(leaf.oid.clone()).or_insert(Retain::No);

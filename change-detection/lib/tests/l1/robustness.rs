@@ -148,6 +148,29 @@ malformed_config! {
     yml_duplicate_key: "conf.yml", "name: x\n" => "name: SENTINEL-A\nname: SENTINEL-B\n", DuplicateKey at 1;
 }
 
+/// A configuration file ending halfway through a UTF-8 character (the
+/// first two bytes of an em dash) is a whole-file `malformed_document` on
+/// the edited side, with the row kept at file level: native loaders read the
+/// whole file, so no end of file is mistaken for a cut (R15-F1.5).
+#[test]
+fn config_partial_character_at_end_of_file_is_malformed() {
+    let files = [("conf.toml", TOML_CONTROL), ("conf.json", JSON_CONTROL), ("conf.yaml", YAML_CONTROL)];
+    let bench = Bench::new(&files);
+    for (path, control) in files {
+        let mut bytes = control.trim_end().as_bytes().to_vec();
+        bytes.extend_from_slice(b" \xE2\x80");
+        std::fs::write(bench.repo.root.join(path), bytes).expect("write");
+    }
+    let cell = bench.cell(&[]);
+    for (path, _) in files {
+        let found: Vec<_> = cell.diagnostics(path).iter().map(|diagnostic| (diagnostic.code, diagnostic.side, diagnostic.operation)).collect();
+        assert_eq!(found, [(DiagnosticCode::MalformedDocument, Some(SideOrBoth::New), Analysis::Config)], "{path}: {}", cell.json);
+        assert_eq!(cell.row(path), FileAnalysis::FileLevel, "{path}");
+        assert!(cell.has_limit(LimitCode::StructuredComparisonUnavailable, path), "{path}: {}", cell.json);
+        assert!(!cell.has_limit(LimitCode::AnalysisLimitReached, path), "{path}: {}", cell.json);
+    }
+}
+
 /// `(key, change, old type, new type)` of one configuration change.
 type KeyChange = (Vec<String>, ConfigChangeKind, Option<ValueType>, Option<ValueType>);
 

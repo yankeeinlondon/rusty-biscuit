@@ -2,7 +2,7 @@
 //! each emitted report validated against the shipped v1 schema.
 
 use change_detection::report::{
-    DependencyChange, DiagnosticCode, FileAnalysis, FileKind, LimitCode, Origin, Outcome, Side,
+    Analysis, DependencyChange, DiagnosticCode, FileAnalysis, FileKind, LimitCode, Origin, Outcome, Report, Side, SideOrBoth,
 };
 use change_detection::{AnalysisRequest, Comparison, SideTestInputFacts, TestInputFacts, TestInputReference, TestReader};
 
@@ -210,6 +210,169 @@ fn analyze_binds_matching_test_input_facts_to_each_side() {
     // The removed input's helper read survives on the old side only.
     assert_eq!(found, vec![(Side::Old, "docs/embedded.md", 0), (Side::Old, "docs/old.md", 1), (Side::New, "docs/embedded.md", 0)]);
     assert!(!report.limits.iter().any(|limit| limit.analysis == change_detection::report::Analysis::TestInput), "{:?}", report.limits);
+}
+
+/// A report with its test-input limits as `(code, side)` and its test-input
+/// relationships as `(side, changed path)`.
+type TestInputResults = (Report, Vec<(LimitCode, Option<SideOrBoth>)>, Vec<(Side, String)>);
+
+fn test_input_results(request: &AnalysisRequest) -> TestInputResults {
+    let report = change_detection::analyze(request);
+    assert_schema_valid(&report);
+    let limits = report.limits.iter().filter(|limit| limit.analysis == Analysis::TestInput).map(|limit| (limit.code, limit.side)).collect();
+    let relationships = report
+        .relationships
+        .iter()
+        .filter(|rel| rel.origin == Origin::TestInput)
+        .map(|rel| (rel.side, rel.from.path.as_ref().unwrap().as_utf8().unwrap().to_owned()))
+        .collect();
+    (report, limits, relationships)
+}
+
+fn supplied(inventory_id: &str, rule: &str, covered: &[&str], references: Vec<TestInputReference>) -> SideTestInputFacts {
+    SideTestInputFacts {
+        inventory_id: inventory_id.to_owned(),
+        rule: rule.to_owned(),
+        producer: "fixture".to_owned(),
+        covered_paths: covered.iter().map(|path| path.as_bytes().to_vec()).collect(),
+        references,
+    }
+}
+
+fn inventory_id(side: &Option<change_detection::report::CapturedSide>) -> String {
+    side.as_ref().unwrap().inventory_id.clone().unwrap().0
+}
+
+#[test]
+fn analyze_test_input_facts_bind_both_sides_of_one_commit() {
+    let repo = Repo::new();
+    repo.write("Cargo.toml", PARSER_MANIFEST);
+    repo.write("src/lib.rs", "#[test]\nfn embeds() { let _ = include_str!(\"../docs/embedded.md\"); }\n");
+    repo.write("docs/embedded.md", "v1\n");
+    repo.commit_all("base");
+    repo.git(&["tag", "same"]);
+    let comparison = Comparison::Commits { base: "main".into(), head: "same".into() };
+    let first = repo.analyze(comparison.clone());
+    let id = inventory_id(&first.comparison.base);
+    assert_eq!(id, inventory_id(&first.comparison.head), "two names for one commit capture one identity");
+    const RULE: &str = "ci-test-inputs-v1";
+    let run = |sides: Option<Vec<SideTestInputFacts>>| {
+        let mut request = AnalysisRequest::new(&repo.root, comparison.clone());
+        request.test_input_facts = sides.map(|sides| TestInputFacts { sides });
+        test_input_results(&request)
+    };
+
+    // One supported set, or two copies of it, describes both sides.
+    for copies in [1, 2] {
+        let (report, limits, relationships) = run(Some(vec![supplied(&id, RULE, &[], Vec::new()); copies]));
+        assert_eq!(report.outcome, Outcome::Completed);
+        assert!(report.files.is_empty(), "{:?}", report.files);
+        assert!(relationships.is_empty(), "{relationships:?}");
+        assert!(limits.is_empty(), "{copies} copies: {limits:?}");
+    }
+
+    // An unsupported rule reaches rule validation on both sides.
+    let (_, limits, relationships) = run(Some(vec![supplied(&id, "other-rule", &[], Vec::new())]));
+    assert!(relationships.is_empty());
+    assert_eq!(
+        limits,
+        vec![
+            (LimitCode::TestInputFactsUnsupported, Some(SideOrBoth::Old)),
+            (LimitCode::TestInputFactsUnsupported, Some(SideOrBoth::New)),
+        ]
+    );
+
+    // Controls: an unrelated identity is stale and leaves each side missing;
+    // no facts at all is one both-sides missing limit.
+    let (_, limits, _) = run(Some(vec![supplied(&"0".repeat(64), RULE, &[], Vec::new())]));
+    assert_eq!(
+        limits,
+        vec![
+            (LimitCode::TestInputFactsMissing, Some(SideOrBoth::Old)),
+            (LimitCode::TestInputFactsMissing, Some(SideOrBoth::New)),
+            (LimitCode::TestInputFactsStale, None),
+        ]
+    );
+    let (_, limits, _) = run(None);
+    assert_eq!(limits, vec![(LimitCode::TestInputFactsMissing, Some(SideOrBoth::Both))]);
+}
+
+/// A side identity is bound to what was captured, not to file content alone:
+/// an empty child commit has its parent's tree, and a clean index or worktree
+/// has `HEAD`'s files, yet each reports its own `inventory_id`.
+#[test]
+fn analyze_test_input_facts_match_inventory_ids_not_equal_content() {
+    let repo = Repo::new();
+    repo.write("Cargo.toml", PARSER_MANIFEST);
+    repo.write("src/lib.rs", "#[test]\nfn embeds() { let _ = include_str!(\"../docs/embedded.md\"); }\n");
+    repo.write("docs/embedded.md", "v1\n");
+    let base = repo.commit_all("base");
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "rerun validation"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    assert_eq!(repo.git(&["rev-parse", &format!("{base}^{{tree}}")]), repo.git(&["rev-parse", "HEAD^{tree}"]));
+    const RULE: &str = "ci-test-inputs-v1";
+
+    for comparison in [Comparison::Commits { base: base.clone(), head: head.clone() }, Comparison::Staged, Comparison::Worktree] {
+        let first = repo.analyze(comparison.clone());
+        assert!(first.files.is_empty(), "{comparison:?}: {:?}", first.files);
+        let (old_id, new_id) = (inventory_id(&first.comparison.base), inventory_id(&first.comparison.head));
+        assert_ne!(old_id, new_id, "{comparison:?}: equal content still has distinct side identities");
+        let run = |ids: &[&str]| {
+            let mut request = AnalysisRequest::new(&repo.root, comparison.clone());
+            request.test_input_facts =
+                Some(TestInputFacts { sides: ids.iter().map(|id| supplied(id, RULE, &[], Vec::new())).collect() });
+            test_input_results(&request)
+        };
+
+        // Only the base's set: the new side has no matching facts.
+        let (report, limits, _) = run(&[&old_id]);
+        assert_eq!(report.outcome, Outcome::Completed, "{comparison:?}");
+        assert_eq!(limits, vec![(LimitCode::TestInputFactsMissing, Some(SideOrBoth::New))], "{comparison:?}");
+
+        // One set per reported identity clears the limit.
+        let (report, limits, relationships) = run(&[&old_id, &new_id]);
+        assert_eq!(report.outcome, Outcome::Completed, "{comparison:?}");
+        assert!(limits.is_empty(), "{comparison:?}: {limits:?}");
+        assert!(relationships.is_empty(), "{comparison:?}: {relationships:?}");
+    }
+}
+
+#[test]
+fn analyze_test_input_facts_bind_each_distinct_side_in_every_mode() {
+    let repo = Repo::new();
+    repo.write("Cargo.toml", PARSER_MANIFEST);
+    repo.write("src/lib.rs", "#[test]\nfn embeds() { let _ = include_str!(\"../docs/embedded.md\"); }\n");
+    repo.write("docs/embedded.md", "v1\n");
+    let base = repo.commit_all("base");
+    repo.write("docs/embedded.md", "v2\n");
+    let head = repo.commit_all("head");
+    let embeds = || vec![reference("docs/embedded.md", TestReader::Test { target: "parser".into(), name: "embeds".into() }, &[])];
+    let check = |comparison: Comparison| {
+        let first = repo.analyze(comparison.clone());
+        let (old_id, new_id) = (inventory_id(&first.comparison.base), inventory_id(&first.comparison.head));
+        assert_ne!(old_id, new_id, "{comparison:?}");
+        let mut request = AnalysisRequest::new(&repo.root, comparison.clone());
+        request.test_input_facts = Some(TestInputFacts {
+            sides: vec![
+                supplied(&old_id, "ci-test-inputs-v1", &["docs/embedded.md"], embeds()),
+                supplied(&new_id, "ci-test-inputs-v1", &["docs/embedded.md"], embeds()),
+            ],
+        });
+        let (report, limits, relationships) = test_input_results(&request);
+        assert_eq!(report.outcome, Outcome::Completed, "{comparison:?}");
+        assert!(limits.is_empty(), "{comparison:?}: {limits:?}");
+        assert_eq!(
+            relationships,
+            vec![(Side::Old, "docs/embedded.md".to_owned()), (Side::New, "docs/embedded.md".to_owned())],
+            "{comparison:?}"
+        );
+    };
+
+    check(Comparison::Commits { base, head: head.clone() });
+    repo.git(&["reset", "-q", "--soft", "HEAD~1"]);
+    check(Comparison::Staged);
+    repo.git(&["reset", "-q"]);
+    check(Comparison::Worktree);
 }
 
 #[test]
