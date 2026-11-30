@@ -15,3 +15,11 @@ model_catalog_source:
         Mirrors the codex/kimi precedent. Pin until `pi --list-models` output is
         verified parseable or the agent-models schema grows a typed
         catalog-source key (pending schema addition).
+model_env_vars:
+    value: []
+    reason: >-
+        agent-models research lists PI_OFFLINE beside the model selection
+        sites, but PI_OFFLINE=1 only disables Pi's startup network checks; it
+        never names a model. Read as a model variable it made Claudine pass
+        `--model 1`. Pi selects its model by flag or settings only, so no
+        variable is declared.

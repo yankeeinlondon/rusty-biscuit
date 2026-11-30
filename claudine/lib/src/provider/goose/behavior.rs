@@ -13,6 +13,10 @@ pub(super) struct GooseProvider;
 pub(super) static GOOSE_PROVIDER: GooseProvider = GooseProvider;
 
 impl ProviderBehavior for GooseProvider {
+    fn default_model_spec(&self) -> &'static crate::provider::DefaultModelSpec {
+        &crate::provider::default_model::specs::GOOSE
+    }
+
     fn detect_from_payload(&self, raw: &serde_json::Value) -> bool {
         let _ = raw;
         // Goose has no representative raw hook payload shape in the catalog yet.

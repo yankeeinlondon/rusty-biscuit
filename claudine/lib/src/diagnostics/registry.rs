@@ -248,8 +248,9 @@ mod tests {
         // inline sequence mismatch (`composition.inline_sequence_mismatch`) → 68,
         // plus the task grammar's `composition.operation_mismatch`,
         // `composition.task_option_invalid`, `composition.default_values_invalid`,
-        // and `composition.task_target_invalid` → 72.
+        // and `composition.task_target_invalid` → 72, plus the default-model
+        // lookup's informational `config.provider_default_unreadable` → 73.
         // This pins the count so an accidental drop or duplicate is caught.
-        assert_eq!(CODES.len(), 72);
+        assert_eq!(CODES.len(), 73);
     }
 }

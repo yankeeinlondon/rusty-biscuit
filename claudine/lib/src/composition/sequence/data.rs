@@ -15,6 +15,7 @@ use serde_json::{Map, Value};
 use super::super::error::{CompositionError, SequenceLoadCause, SequenceSite, SourceParseStage};
 use super::super::json_util::json_type_name;
 use super::grammar::SourceOperator;
+use crate::json_duplicates::{DuplicateKey, DuplicateScan};
 
 /// Computes a `template(expr)` name for one item.
 ///
@@ -168,7 +169,7 @@ pub fn load_document_from_text(path: &Path, text: &str) -> Result<LoadedDocument
             let scan_failure = |e| parse_failure(path, SourceParseStage::DuplicateKey, SequenceLoadCause::Json5(e));
             if let DuplicateScan(Some(duplicate)) = json5.deserialize_raw::<DuplicateScan>().map_err(scan_failure)? {
                 let offset = biscuit_file::locate_json5(text, &duplicate.pointer);
-                return Err(at_offset(duplicate.into_error(path, None), text, offset));
+                return Err(at_offset(duplicate_error(duplicate, path, None), text, offset));
             }
             let orders = json5
                 .deserialize_raw::<MappingOrders>()
@@ -255,7 +256,7 @@ pub(super) fn load_line_delimited(
         };
         if let DuplicateScan(Some(duplicate)) = serde_json::from_str::<DuplicateScan>(line).map_err(line_failure)? {
             let within = biscuit_file::locate_json(line, &duplicate.pointer);
-            return Err(at_offset(duplicate.into_error(path, Some(offset + 1)), text, within.and_then(in_record)));
+            return Err(at_offset(duplicate_error(duplicate, path, Some(offset + 1)), text, within.and_then(in_record)));
         }
         let value: Value = serde_json::from_str(line).map_err(line_failure)?;
         items.push(value);
@@ -266,109 +267,20 @@ pub(super) fn load_line_delimited(
     Ok((Value::Array(items), records))
 }
 
-/// The first key a JSON-family document repeats within one object, found by
-/// deserializing the raw text, since the `serde_json::Value` model has
-/// already kept only the last value.
-struct DuplicateScan(Option<DuplicateKey>);
-
-/// A repeated key, the path of the object that holds it, and the JSON
-/// Pointer of the key's (last) value.
-struct DuplicateKey {
-    path: String,
-    key: String,
-    pointer: String,
-}
-
-impl DuplicateKey {
-    fn into_error(self, file: &Path, line: Option<usize>) -> CompositionError {
-        let mut error = parse_failure(file, SourceParseStage::DuplicateKey, SequenceLoadCause::DuplicateKey {
-            key: self.key.clone(),
-            path: if self.path.is_empty() { "<root>".to_string() } else { self.path.clone() },
-            line,
-        });
-        // A data document's own property path: `sequence[1].group.name`.
-        if let CompositionError::SequenceSourceParse { site, .. } = &mut error
-            && line.is_none()
-        {
-            site.property = Some(if self.path.is_empty() { self.key } else { format!("{}.{}", self.path, self.key) });
-        }
-        error
+/// The located parse failure a sequence source reports for `duplicate`.
+fn duplicate_error(duplicate: DuplicateKey, file: &Path, line: Option<usize>) -> CompositionError {
+    let mut error = parse_failure(file, SourceParseStage::DuplicateKey, SequenceLoadCause::DuplicateKey {
+        key: duplicate.key.clone(),
+        path: if duplicate.path.is_empty() { "<root>".to_string() } else { duplicate.path.clone() },
+        line,
+    });
+    // A data document's own property path: `sequence[1].group.name`.
+    if let CompositionError::SequenceSourceParse { site, .. } = &mut error
+        && line.is_none()
+    {
+        site.property = Some(if duplicate.path.is_empty() { duplicate.key } else { format!("{}.{}", duplicate.path, duplicate.key) });
     }
-}
-
-impl<'de> serde::Deserialize<'de> for DuplicateScan {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        serde::de::DeserializeSeed::deserialize(ScanAt(String::new(), String::new()), deserializer).map(DuplicateScan)
-    }
-}
-
-/// Scans the value at one path; the path names nested objects in errors,
-/// and the JSON Pointer beside it locates them.
-struct ScanAt(String, String);
-
-impl ScanAt {
-    fn child(&self, segment: &str) -> Self {
-        let path = if self.0.is_empty() { segment.to_string() } else { format!("{}.{segment}", self.0) };
-        Self(path, pointer_child(&self.1, segment))
-    }
-}
-
-/// `pointer` extended by the RFC 6901 segment `segment`.
-fn pointer_child(pointer: &str, segment: &str) -> String {
-    format!("{pointer}/{}", segment.replace('~', "~0").replace('/', "~1"))
-}
-
-impl<'de> serde::de::DeserializeSeed<'de> for ScanAt {
-    type Value = Option<DuplicateKey>;
-
-    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> serde::de::Visitor<'de> for ScanAt {
-    type Value = Option<DuplicateKey>;
-
-    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("a JSON value")
-    }
-
-    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> { Ok(None) }
-    fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> { Ok(None) }
-    fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> { Ok(None) }
-    fn visit_i128<E>(self, _: i128) -> Result<Self::Value, E> { Ok(None) }
-    fn visit_u128<E>(self, _: u128) -> Result<Self::Value, E> { Ok(None) }
-    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> { Ok(None) }
-    fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> { Ok(None) }
-    fn visit_unit<E>(self) -> Result<Self::Value, E> { Ok(None) }
-    fn visit_none<E>(self) -> Result<Self::Value, E> { Ok(None) }
-
-    fn visit_some<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_any(self)
-    }
-
-    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        let mut first = None;
-        let mut index = 0usize;
-        while let Some(found) = seq.next_element_seed(Self(format!("{}[{index}]", self.0), format!("{}/{index}", self.1)))? {
-            first = first.or(found);
-            index += 1;
-        }
-        Ok(first)
-    }
-
-    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut seen = std::collections::HashSet::new();
-        let mut first = None;
-        while let Some(key) = map.next_key::<String>()? {
-            let child = self.child(&key);
-            if !seen.insert(key.clone()) && first.is_none() {
-                first = Some(DuplicateKey { path: self.0.clone(), pointer: pointer_child(&self.1, &key), key });
-            }
-            first = first.or(map.next_value_seed(child)?);
-        }
-        Ok(first)
-    }
+    error
 }
 
 /// Walk a dot-notation offset path into a loaded document.

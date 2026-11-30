@@ -35,6 +35,21 @@ impl DocumentEnvironment {
         self.vars.get(name).map(String::as_str)
     }
 
+    /// One captured value, its name matched as Windows matches it: an exact
+    /// spelling first, else any spelling equal ignoring ASCII case (`AppData`
+    /// for `APPDATA`). Of several such spellings, the lexically first wins, so
+    /// the answer never depends on map order.
+    pub fn get_ignoring_ascii_case(&self, name: &str) -> Option<&str> {
+        if let Some(value) = self.get(name) {
+            return Some(value);
+        }
+        self.vars
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .min_by(|(left, _), (right, _)| left.cmp(right))
+            .map(|(_, value)| value.as_str())
+    }
+
     /// [`Self::get`] in the owned shape the provider/model selectors take.
     pub fn lookup(&self, name: &str) -> Option<String> {
         self.get(name).map(str::to_string)

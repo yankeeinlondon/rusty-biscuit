@@ -713,6 +713,18 @@ pub const CODES: &[CodeSpec] = &[
         severity_override: None,
         detail: &["server", "message"],
     },
+    // A provider's own configuration file or inline configuration variable
+    // that the default-model lookup could not read; the lookup moves on to
+    // the next candidate, so this is informational.
+    CodeSpec {
+        code: "config.provider_default_unreadable",
+        category: Category::Config,
+        disposition: Disposition::Correctable,
+        origin: Origin::Environment,
+        dry_run_report: false,
+        severity_override: Some(Severity::Info),
+        detail: &["provider", "path", "kind", "reason"],
+    },
     // --- usage — Rust API misuse ---
     CodeSpec {
         code: "usage.invalid_argument",

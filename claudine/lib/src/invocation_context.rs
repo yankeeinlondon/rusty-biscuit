@@ -843,6 +843,8 @@ struct InvocationInner {
     darkmatter_config: OnceLock<Result<Arc<ConfigSnapshot>, ConfigError>>,
     /// One projection of it per repository root a request names.
     darkmatter_projections: Mutex<HashMap<Option<PathBuf>, Arc<ConfigSnapshot>>>,
+    /// Providers' configured default models, shared by every document view.
+    default_models: crate::provider::DefaultModelCache,
 }
 
 /// Everything in an invocation that reads one document's environment.
@@ -1288,6 +1290,7 @@ impl InvocationContext {
                 trigger_findings: crate::composition::TriggerFindings::default(),
                 darkmatter_config: OnceLock::new(),
                 darkmatter_projections: Mutex::new(HashMap::new()),
+                default_models: crate::provider::DefaultModelCache::default(),
             }),
         })
     }
@@ -1345,6 +1348,24 @@ impl InvocationContext {
     /// Later ambient mutation cannot move it, which is what lets child-process
     /// assembly project the *launch* home rather than whatever a wrapper stage
     /// has since written into its own process.
+    /// The configured default model of `provider`, read once per distinct
+    /// input for the whole invocation, so every task and group leg shares it.
+    /// Report its [`unreadable`](crate::provider::DefaultModelLookup::unreadable)
+    /// entries through [`Self::default_models`]'s `take_unreported`, which
+    /// reports each file or variable once.
+    pub fn default_model(
+        &self,
+        provider: crate::provider::Provider,
+        ctx: &crate::provider::DefaultModelContext<'_>,
+    ) -> Arc<crate::provider::DefaultModelLookup> {
+        self.inner.default_models.lookup(provider, ctx)
+    }
+
+    /// The invocation's default-model memo and report ledger.
+    pub fn default_models(&self) -> &crate::provider::DefaultModelCache {
+        &self.inner.default_models
+    }
+
     pub fn home_baseline(&self) -> &HomeBaseline {
         &self.inner.home_baseline
     }

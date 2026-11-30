@@ -1000,3 +1000,73 @@ mod lease {
         assert_eq!(fs::read_to_string(retained.join("auth.json")).unwrap(), "kept");
     }
 }
+
+// -- hidden native configuration -------------------------------------------
+
+/// A launch whose overlay replaces the configuration root cannot see the
+/// provider's own default model; every other plan leaves it in sight.
+#[test]
+fn a_materialized_config_root_overlay_hides_native_config() {
+    let repo = OverlayReasons::single(OverlayReason::RepoResources);
+    for provider in [
+        Provider::Claude,
+        Provider::Codex,
+        Provider::Gemini,
+        Provider::KimiCode,
+        Provider::QwenCode,
+        Provider::Pi,
+    ] {
+        let plan = plan_for(provider, repo, &[]).unwrap_or_else(|refusal| panic!("{provider}: {refusal:?}"));
+        assert!(plan.requires_materialization(), "{provider}");
+        assert!(plan.hides_native_config(), "{provider}: a relocated config root hides the native one");
+    }
+    // MCP alone materializes an overlay for the two providers that write
+    // their MCP servers into the relocated config file.
+    let mcp = OverlayReasons::single(OverlayReason::Mcp);
+    for provider in [Provider::Codex, Provider::Gemini] {
+        let plan = plan_for(provider, mcp, &[]).unwrap_or_else(|refusal| panic!("{provider}: {refusal:?}"));
+        assert!(plan.hides_native_config(), "{provider}: an MCP overlay rewrites the config the child reads");
+    }
+}
+
+#[test]
+fn an_additive_inline_plan_leaves_native_config_in_sight() {
+    let mcp = OverlayReasons::single(OverlayReason::Mcp);
+    for provider in [Provider::OpenCode, Provider::Kilo] {
+        let plan = plan_for(provider, mcp, &[]).unwrap_or_else(|refusal| panic!("{provider}: {refusal:?}"));
+        assert!(!plan.requires_materialization(), "{provider}");
+        assert!(!plan.hides_native_config(), "{provider}: inline injection is merged over the user's config");
+    }
+}
+
+#[test]
+fn a_plan_with_no_reason_hides_nothing() {
+    for provider in crate::provider::PROVIDERS_DISPLAY_ORDER {
+        let plan = plan_for(provider, OverlayReasons::none(), &[]).expect("nothing to refuse");
+        assert!(!plan.hides_native_config(), "{provider}");
+    }
+}
+
+/// The predicate's two selector conditions, judged on selectors the catalog
+/// does not hold: a selector that keeps the config where it is, and an
+/// additive one, never hide it, even when an overlay is materialized.
+#[test]
+fn only_an_exclusive_config_relocating_selector_hides_native_config() {
+    use crate::provider::{OverlayResourceClass, OverlaySelectorShape, OverlaySelectorSpec};
+    let spec = |relocates: &'static [OverlayResourceClass], additive| OverlaySelectorSpec {
+        env_var: "EXAMPLE_HOME",
+        shape: OverlaySelectorShape::ProviderDir,
+        relocates,
+        additive,
+        source_root: None,
+    };
+    let exclusive = spec(&[OverlayResourceClass::Config, OverlayResourceClass::Auth], false);
+    let config_neutral = spec(&[OverlayResourceClass::Sessions, OverlayResourceClass::Cache], false);
+    let additive = spec(&[OverlayResourceClass::Config], true);
+
+    assert!(plan::hides_config(true, Some(&exclusive)));
+    assert!(!plan::hides_config(false, Some(&exclusive)), "nothing materialized, nothing hidden");
+    assert!(!plan::hides_config(true, Some(&config_neutral)), "the config root stays in place");
+    assert!(!plan::hides_config(true, Some(&additive)), "an additive selector is merged over the config");
+    assert!(!plan::hides_config(true, None), "no selector, no relocation");
+}

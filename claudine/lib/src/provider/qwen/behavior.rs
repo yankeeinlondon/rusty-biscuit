@@ -15,6 +15,10 @@ pub(super) struct QwenProvider;
 pub(super) static QWEN_PROVIDER: QwenProvider = QwenProvider;
 
 impl ProviderBehavior for QwenProvider {
+    fn default_model_spec(&self) -> &'static crate::provider::DefaultModelSpec {
+        &crate::provider::default_model::specs::QWEN
+    }
+
     fn detect_from_payload(&self, raw: &serde_json::Value) -> bool {
         let _ = raw;
         // Qwen has no representative raw hook payload shape in the catalog yet.

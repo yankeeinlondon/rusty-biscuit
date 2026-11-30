@@ -24,6 +24,10 @@ pub(super) struct GeminiProvider;
 pub(super) static GEMINI_PROVIDER: GeminiProvider = GeminiProvider;
 
 impl ProviderBehavior for GeminiProvider {
+    fn default_model_spec(&self) -> &'static crate::provider::DefaultModelSpec {
+        &crate::provider::default_model::specs::GEMINI
+    }
+
     fn detect_from_payload(&self, raw: &serde_json::Value) -> bool {
         <Self as AdapterBehavior>::detect(self, raw)
     }
