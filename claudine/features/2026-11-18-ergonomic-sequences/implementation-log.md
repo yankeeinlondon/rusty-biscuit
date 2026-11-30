@@ -111,6 +111,7 @@ packages:
 - darkmatter
 - claudine
 - claudine-cli
+- darkmatter-lsp
 decisions-for-review:
   - |-
     I added an extra error code, `composition.task_target_invalid`. It is
@@ -172,20 +173,221 @@ decisions-for-review:
     span. Alternative: a parse-time check in `parse_schema_shape` with a
     located span; nothing else checks at parse time today. Redo: that check
     and the `a_root_constraints_block_refuses_it` assertion.
+  - |-
+    `kind` on `sequence-document.yaml` is declared `string(isolated)`, not
+    `literal(sequence; isolated)`. The trigger already matches `kind: sequence`
+    or a non-null `sequence`; a literal would add a new refusal for a Markdown
+    sequence document that writes another `kind` beside `sequence:`, which the
+    spec does not ask for. Alternative: `literal(sequence)`. Redo: the one
+    declaration, the regenerated artifacts, and the `every_claudine_control…`
+    expectations.
+  - |-
+    Union library types (`hash`, `allowed-tools`, `tools`, `skills`,
+    `compatibility`, `argument-hint`) carry `isolated` at their use site in
+    `shared.yaml` (`tools(isolated)@./linking.yaml`), not in their own
+    definitions. A marker on a union arm makes the type unshareable, so it stops
+    being stored once in `$defs` (`claudine_schemas::hash_imported_twice…`
+    failed). Alternative: teach `is_shareable` to ignore property markers.
+    Redo: the use-site markers, and the definitions instead.
+  - |-
+    The removed root `fail_fast` (`removed(…)`) carries no `isolated`: a
+    removed declaration takes no constraint, and the key is refused anyway. The
+    parity test excludes it by name. Alternative: allow constraints on
+    `removed`. Redo: the declaration and the test's `REMOVED` list.
+  - |-
+    `formal-sequence-file.yaml` now `$extends: common-attributes@./shared.yaml`
+    and drops its own `description` for the shared one. A YAML sequence root
+    therefore also types `agent`, `model`, `default-values`, the lifecycle
+    events, and the linking keys, as a Markdown document does (spec table
+    allowed either this or a declared subset). Alternative: declare the
+    sequence-valid subset by hand. Redo: the `$extends` line and the subset.
+  - |-
+    `DarkmatterSchemas::isolated_keys_for` is a separate, non-assembling read
+    (document `$schema` JSON or template, matched registered and root triggers,
+    baseline), memoized per document in `PreparedSchemas`. It never builds the
+    merged schema, so each transclusion phase reads the set without a re-merge;
+    `EffectiveSchema::isolated_keys()` gives the same set where the schema is
+    already assembled, and the Claudine tests assert both agree. Alternative:
+    read only `EffectiveSchema::isolated_keys()`, which needs a successful
+    assembly and has no answer for a broken or deferred schema. Redo: the
+    `PreparedSchemas` memo.
+  - |-
+    Data defaults are not passed to an included child:
+    `directive_child_request` clears them, and the child inherits the value its
+    parent took. The spec's nearer-wins default inheritance is Claudine's
+    caller → callee fold (Phase 4), which re-supplies defaults per callee
+    explicitly. Alternative: let Darkmatter children see the parent's defaults
+    too. Redo: the two cleared fields and the child test.
+  - |-
+    `ignore_invalid` is now isolated (Decision 3.3), which changes behavior: a
+    parent's `ignore_invalid: true` no longer tolerates a child's broken
+    inclusions. Three tests encoded the old inheritance and were updated, and
+    `claudine/docs/cli/sequence.md` was corrected. Alternative: leave
+    `ignore_invalid` inheritable. Redo: one marker in `fm.yaml`, the artifacts,
+    and those tests and the doc.
+  - |-
+    Each provider's default-model matrix is reached through a new required
+    trait method, `ProviderBehavior::default_model_spec`, not through a
+    `match Provider`. The dispatch-inventory guard therefore sees no new
+    production site, and a new provider cannot compile without declaring its
+    matrix. The specs themselves live together in
+    `provider/default_model/plan.rs::specs`, so the audit can be read in one
+    place. Alternative: a `match` in `default_model` with an allowlist entry.
+    Redo: ten one-line trait impls and one call site.
+  - |-
+    Phase 3 departs from the spec's types in two places:
+    - the spec's `InlineEnv` source is `DefaultModelSource::Env(&'static str)`;
+    - the unreadable kinds add `InvalidPath` and `NotAFile`.
+    `InvalidPath` is a relative or otherwise unusable path variable, and
+    `NotAFile` is a directory, FIFO, or socket where a file belongs. Both
+    appear in the info detail's `kind`.
+    Alternative: fold both into `Io`. Redo: the enum and its `as_str`.
+  - |-
+    `UnreadableConfig` is a plain value with `detail()` and `message()`, not a
+    `Diagnostic` implementor. `config.provider_default_unreadable` is
+    registered as info with `dry_run_report: false`, because no dry run
+    reports it yet. Phase 5 must flip `dry_run_report` and add the
+    check-code fixtures when it wires the lookup into model selection.
+  - |-
+    Concurrent cache misses on one key collapse through a per-key
+    `Arc<OnceLock>`. The map lock is held only to fetch the cell, never while
+    files are read, so lookups for different providers or inputs do not wait
+    on each other. Alternative: hold one global lock across the read.
+  - |-
+    The cold and reused lookup counters live on `DefaultModelCache`
+    (`cold_lookups`, `reused_lookups`), not on `InvocationWorkSnapshot`. Phase 5
+    can surface them there if a test or report needs them.
+  - |-
+    I settled five places where the audit was ambiguous:
+    - Kilo checks the kilo file names before the opencode names in each
+      project directory, and in its managed folder.
+    - An invalid `GOOSE_PATH_ROOT`, or an invalid Gemini or Qwen system-settings
+      path variable, is reported once, and the normal search continues as if
+      the variable were unset. An invalid `KIMI_CODE_HOME` is the one exception:
+      only the issue and `~/.kimi-code` remain.
+    - An empty or `null` document names no model and is not an error.
+    - A Gemini or Qwen `model` that is a string, not an object, is
+      `InvalidType`. Only `model.name` is read.
+    - The cache key includes the cwd for providers that read one project
+      directory (Claude, Gemini, Qwen, Pi), not only for the walking providers.
+    Redo: one line each in `plan.rs` or `read.rs`, plus the matching test
+    rows.
+source_files_during_phase_2:
+- claudine/cli/tests/l1/dry_run_independent_references.rs
+- claudine/cli/tests/l1/dry_run_one_row_per_cause.rs
+- claudine/lib/generated/shipped.json
+- claudine/lib/src/composition/lifecycle/tests/nested_span.rs
+- claudine/lib/tests/l1/claudine_schemas.rs
+- claudine/lib/tests/l1/sequence_schema.rs
+- claudine/registration/document.yaml
+- claudine/registration/formal-sequence-file.yaml
+- claudine/registration/inline-composition.yaml
+- claudine/registration/linking.yaml
+- claudine/registration/sequence-document.yaml
+- claudine/registration/shared.yaml
+- darkmatter/dmls/src/diagnostics/nested_span/nested_span_tests.rs
+- darkmatter/lib/generated/shipped.json
+- darkmatter/lib/src/markdown/compose/context/options.rs
+- darkmatter/lib/src/markdown/compose/context/report.rs
+- darkmatter/lib/src/markdown/compose/nested.rs
+- darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+- darkmatter/lib/src/markdown/compose/pipeline/phases.rs
+- darkmatter/lib/src/markdown/compose/preflight/collect.rs
+- darkmatter/lib/src/markdown/compose/schema_validation.rs
+- darkmatter/lib/src/markdown/compose/transclusion/engine.rs
+- darkmatter/lib/src/markdown/compose/util.rs
+- darkmatter/lib/src/markdown/compose/value_origin.rs
+- darkmatter/lib/src/markdown/reference/graph.rs
+- darkmatter/lib/src/markdown/schemas/isolated.rs
+- darkmatter/lib/src/markdown/schemas/mod.rs
+- darkmatter/lib/tests/content_policy_fixtures/mod.rs
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-inline-compose.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-with-document-schema.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+- darkmatter/lib/tests/l1/base_schema_end_to_end.rs
+- darkmatter/lib/tests/l1/data_defaults.rs
+- darkmatter/lib/tests/l1/isolated_inheritance.rs
+- darkmatter/lib/tests/l1/isolated_keys.rs
+- darkmatter/lib/tests/l1/main.rs
+- darkmatter/lib/tests/l1/meta_schema_phase5.rs
+- darkmatter/lib/tests/l1/reference_report.rs
+- darkmatter/schemas/partials/fm.yaml
+- simplified-schema/lib/src/simplified/types.rs
+docs_updated_during_phase_2:
+- claudine/docs/cli/sequence.md
+- claudine/docs/topics/schemas.md
+- claudine/docs/use-skills/use-claudine/composition.md
+- darkmatter/docs/schemas/darkmatter-schema.md
+- darkmatter/docs/topics/frontmatter-recursion.md
+- darkmatter/docs/use-skills/use-darkmatter/authoring.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+- .claude/skills/claudine/SKILL.md
+- .claude/skills/darkmatter/compose.md
+source_files_during_phase_3:
+- claudine/docs/providers/catalog.json
+- claudine/docs/providers/dispatch-inventory.json
+- claudine/docs/providers/overrides/kilo.yaml
+- claudine/docs/providers/overrides/pi.yaml
+- claudine/gen/tests/fixtures/generated-artifact-baseline.json
+- claudine/lib/src/composition/sequence/data.rs
+- claudine/lib/src/diagnostics/registry.rs
+- claudine/lib/src/diagnostics/registry/codes.rs
+- claudine/lib/src/invocation_context.rs
+- claudine/lib/src/invocation_context/document_environment.rs
+- claudine/lib/src/json_duplicates.rs
+- claudine/lib/src/lib.rs
+- claudine/lib/src/provider/antigravity/behavior.rs
+- claudine/lib/src/provider/behavior.rs
+- claudine/lib/src/provider/claude/behavior.rs
+- claudine/lib/src/provider/codex/behavior.rs
+- claudine/lib/src/provider/default_model/cache.rs
+- claudine/lib/src/provider/default_model/mod.rs
+- claudine/lib/src/provider/default_model/plan.rs
+- claudine/lib/src/provider/default_model/read.rs
+- claudine/lib/src/provider/default_model/tests.rs
+- claudine/lib/src/provider/gemini/behavior.rs
+- claudine/lib/src/provider/goose/behavior.rs
+- claudine/lib/src/provider/kilo/behavior.rs
+- claudine/lib/src/provider/kilo/data.rs
+- claudine/lib/src/provider/kimi/behavior.rs
+- claudine/lib/src/provider/mod.rs
+- claudine/lib/src/provider/opencode/behavior.rs
+- claudine/lib/src/provider/pi/behavior.rs
+- claudine/lib/src/provider/pi/data.rs
+- claudine/lib/src/provider/qwen/behavior.rs
+- claudine/lib/src/provider/tests.rs
+- claudine/lib/src/provider_overlay/plan.rs
+- claudine/lib/src/provider_overlay/tests.rs
+docs_updated_during_phase_3: []
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+- .claude/skills/claudine/module-map.md
 message-to-agent: |-
-  Phase 1 already ran root `just shipped-schemas` (Simplified Schema
-  PREPARATION_REVISION is now 6; do not bump it again in Phase 2). Phase 2
-  must still regenerate all artifacts after its YAML annotations and record
-  changes. Claudine's `lib/src/diagnostics/registry.rs` sat at the 800-line
-  production limit, so the `CODES` table now lives in
-  `diagnostics/registry/codes.rs`; add new codes there. `default-values` is
-  already a sequence declaration key and a task option (Decision 1.3 table
-  is in `registration/sequence.yaml`'s `$key-advice-scope`), and Phase 2's
-  "Annotate Host Schemas" must declare `default-values` through the shared
-  attributes without conflicting with the task-level declaration.
-  Darkmatter `about.rs` and `call_binding/translate.rs` already accept
-  `isolated` as an annotation; Phase 2 still owns `isolated_keys`, the four
-  inheritance sites, and the `fm.yaml` annotations.
+  Phase 3 is complete. The passive reader is not yet consulted by model
+  selection; Phase 5 wires it. The API it should use:
+  - `InvocationContext::default_model(provider, &DefaultModelContext)`
+    returns a cached `Arc<DefaultModelLookup>` (`model()`, `source()`,
+    `outcome`, `unreadable`).
+  - `ctx.default_models().take_unreported(&lookup)` yields each unreadable
+    source once per invocation, for the info finding.
+  - `DefaultModelContext::new(&home_baseline, &env)`, followed by
+    `.with_project(cwd, repo_root)` and
+    `.with_project_config(provider::project_config_included(provider, args))`.
+    Use `project_config_included_in_format` for structured launches.
+    Prediction and execution must build the context the same way.
+  - `OverlayPlan::hides_native_config()` tells you when the native config
+    cannot be what the provider will read.
+  - When the dry run reports `config.provider_default_unreadable`, set its
+    `dry_run_report` to true in `registry/codes.rs` and add the check-code
+    fixtures.
+  - A found model is a value only: the `"default"` placeholder and the
+    forwarding rules in the spec still apply.
+  Never put a model value or config text in a diagnostic; `reason` is
+  already safe.
 ---
 
 # Implementation Log for 2026-11-18-ergonomic-sequences (7 phases)
@@ -345,3 +547,350 @@ message-to-agent: |-
   `--features claudine-cli/test-fixtures` (`needless_borrows_for_generic_args`
   in some `dry_run_*` test files); `just lint` does not enable that
   feature and passes.
+
+## Phase 2
+
+Phase 2 makes `isolated` take effect. Schemas now mark which keys a parent
+never passes to a child. Darkmatter reads those marks, as a sticky union
+across every schema layer, and filters child inheritance by them at all four
+entry points. Darkmatter also gains the Rule 12 data-defaults layer.
+
+### Resolve Isolated Keys
+
+- `simplified-schema`: added a public `PropertyDef::is_isolated()`, so a
+  template (unresolved) root can be read without lowering it.
+- `darkmatter/lib/src/markdown/schemas/isolated.rs` (new):
+  - `darkmatter_baseline_isolated_keys()` reads the shipped `fm` definition
+    once per process (a `OnceLock<Arc<BTreeSet>>`).
+  - `isolated_keys_in_json` follows root `anyOf`/`oneOf`/`allOf` arms and
+    local `$ref`s, bounded at depth 16.
+  - `isolated_keys_in_root` reads the inline arms of a template root.
+- Where the keys are read, so a lower layer's marker is never lost:
+  - each `TriggerLayer` records its keys from the unpruned payload, and from
+    the template root, before `without_properties` and `checked_layer` drop
+    anything;
+  - `BaselineSchema` carries its keys and shares the process-wide `Arc` when
+    the registry is the shipped one;
+  - `EffectiveSchema::isolated_keys()` is baseline ∪ triggers ∪ document,
+    kept by phase projections and by YAML-document schemas.
+- `DarkmatterSchemas::isolated_keys_for(markdown)` is a lightweight path that
+  does not assemble the merged schema:
+  - it reads the document `$schema`: a resolved schema's JSON, or the
+    template root while its slots are unresolved;
+  - it reads every matched registered and root-registry trigger, mirroring
+    `pending_templates_for`;
+  - a document schema that fails to load adds nothing, but the trigger and
+    baseline keys still apply.
+- `PreparedSchemas::isolated_keys_for` memoizes that result once per document
+  and always unions in the baseline keys, so a caller with no baseline
+  configured, or with a broken or deferred `$schema`, still isolates
+  `prologue`, `ctx`, and the other controls.
+
+### Annotate Host Schemas
+
+- `fm.yaml`: the 16 Decision 3.3 controls are marked `isolated`. The six
+  partial keys stay unmarked.
+- Claudine's `shared.yaml`, `linking.yaml` and `document.yaml`: every control
+  except `agent` and `model` is isolated.
+  - Union library types (`hash`, `allowed-tools`, `tools`, `skills`,
+    `compatibility`, `argument-hint`) carry the marker at their use site; see
+    the decisions list.
+  - `shared.yaml` declares `default-values: object(isolated)`.
+- `inline-composition.yaml`: the null-arm `prompt` and `sections` are
+  isolated.
+- `sequence-document.yaml`:
+  - `sequence`, `template` and `$state` are isolated;
+  - it adds isolated `kind`, `replace`, `tags` and `draft`;
+  - it does not redeclare `title`, `description` or `metadata`, which avoids
+    `dm.host.trigger_conflict`.
+- `formal-sequence-file.yaml`:
+  - extends `common-attributes`, so YAML roots type `agent`, `model`,
+    `default-values` and the lifecycle events;
+  - drops its own `description`, using the shared one;
+  - isolates `kind`, `template`, `$schema`, `$state`, `sequence`, `replace`,
+    `tags` and `draft`.
+
+### Prepare Default Origins
+
+- `ComposeOptions::with_data_defaults(CallerInputRecords)` and
+  `data_defaults()` are public. Both fingerprints (graph identity and the
+  cache key) encode each default's value and origin.
+- `util::apply_data_defaults` runs after the setters and before the caller
+  projection, at all three preparation sites:
+  - `prepare_document` (normal and passive composition);
+  - the two pre-flight preparations in `collect.rs`.
+  It fills a key only when the key is absent or `null`, marks the value as
+  data, and records the `Supplier::data_default()` supplier.
+- The winning records go to `data_default_winners`. In
+  `caller_input_records` they displace the base records, so file values
+  (top-level or nested) resolve from the default's origin.
+  `PreparedSchemas::adopt_data_defaults` refreshes the caller origins used by
+  `match()` judgments.
+- `directive_child_request` clears both fields for every child. A child
+  inherits the value its parent took.
+
+### Filter Child Inheritance
+
+- `inherited_child_options` filters by the parent's isolated set. The
+  hardcoded `prologue`/`epilogue`/`ctx` list is gone.
+- How each entry point gets the set:
+  - **runtime transclusion** (body `::file`, prologue, epilogue) passes it
+    from `phases.rs`;
+  - **`as_markdown`** takes it from `nested.rs`'s caller state;
+  - **pre-flight** (`collect.rs`) and the **reference graph** (`graph.rs`)
+    read `ComposeReport.isolated_keys`. Only inline-pre passes set that
+    field, as they set `body_data`. Without it, both fall back to the
+    baseline set.
+
+### Regenerate Schema Artifacts
+
+- Root `just shipped-schemas` regenerated `darkmatter/lib/generated/shipped.json`
+  and `claudine/lib/generated/shipped.json`.
+- `simplified-schema/lib/generated/shipped.json` and
+  `claudine/lib/generated/globals.lifecycle.json` had no changed inputs and
+  stayed byte-identical. `PREPARATION_REVISION` stays at 6, from Phase 1.
+- All three per-area `just shipped-schemas --check` runs passed.
+
+### Behavior changes found by the suites
+
+- `ignore_invalid` no longer passes from parent to child: Decision 3.3
+  isolates it. These tests encoded the old inheritance and were updated to
+  the new behavior:
+  - `darkmatter::l1 reference_report::each_document_copy_records_whether_it_tolerates_invalid_inclusions`;
+  - claudine-cli `dry_run_independent_references` (renamed
+    `a_child_decides_its_own_ignore_invalid_under_a_tolerant_parent`);
+  - claudine-cli `dry_run_one_row_per_cause` (the child now writes its own
+    `ignore_invalid`).
+  `claudine/docs/cli/sequence.md` described the old inheritance and was
+  corrected.
+- These tests pinned schema spellings that now include `(isolated)` and were
+  updated:
+  - the content-policy fixture's baseline line;
+  - `base_schema_end_to_end`'s `mode` check;
+  - `meta_schema_phase5`'s `$schema` check;
+  - the DMLS and Claudine lifecycle-inventory prefix filters, which now
+    accept `stack(isolated)@…`.
+  The recursive-schema goldens were re-blessed. The only change in them is
+  the 16 `x-darkmatter-isolated` markers.
+- The first `fm.yaml` header comment added a bare `#` line. DMLS reads the
+  file as Markdown, so that line became a second empty heading
+  (`dm.links.duplicate_heading`). The note moved inside the `fm` type as an
+  indented comment.
+
+### Requirement → test mapping
+
+| Requirement | Test |
+| --- | --- |
+| Sticky union: the document redeclares a trigger control without the marker | `darkmatter::l1 isolated_keys::a_document_redeclaring_a_trigger_control_without_the_marker_keeps_it_isolated` |
+| Template trigger pruned by `without_properties` | `isolated_keys::a_template_trigger_keeps_the_isolated_control_the_document_redeclares` |
+| Registered host `checked_layer` drops a declaration | `isolated_keys::a_registered_host_keeps_the_isolation_of_the_declaration_its_checked_layer_drops` |
+| Broken document `$schema` still isolates trigger keys | `isolated_keys::an_unresolvable_document_schema_still_isolates_the_trigger_controls` |
+| Baseline fast path, shared `Arc`, and document additions | `isolated_keys::the_baseline_isolates_its_controls_and_a_baseline_only_document_shares_its_set` |
+| 16 baseline controls; the six partial keys stay inheritable | `schemas::isolated::tests::the_baseline_isolates_its_sixteen_processing_controls_and_no_partial_key` |
+| Reading through root arms and `$ref`; bounded recursion | `schemas::isolated::tests::{marked_properties_are_read_through_root_arms_and_local_refs, a_self_referencing_schema_terminates}` |
+| Every Claudine control isolated except `agent`/`model`, in every document class, with both readings agreeing | `claudine::l1 sequence_schema::every_claudine_control_is_isolated_but_agent_and_model` |
+| YAML sequence root isolates its controls and types `default-values` | `sequence_schema::a_yaml_sequence_root_isolates_its_controls_and_accepts_default_values` |
+| No host-trigger conflict; shared `hash` stays shareable | `claudine::l1 claudine_schemas` (whole file, including `hash_imported_twice_accepts_both_stored_forms_at_each_use`) |
+| Runtime `::file` from body, prologue and epilogue; the six partial keys; a baseline-free request | `darkmatter::l1 isolated_inheritance::runtime_transclusion_from_the_body_prologue_and_epilogue_filters_isolated_keys` |
+| `as_markdown` entry point | `isolated_inheritance::as_markdown_filters_isolated_keys` |
+| Pre-flight entry point | `isolated_inheritance::preflight_discovery_filters_isolated_keys` |
+| Reference-graph entry point | `isolated_inheritance::the_reference_graph_filters_isolated_keys` |
+| Default path vs child-authored path from distinct directories | `darkmatter::l1 data_defaults::a_default_file_resolves_from_its_origin_and_an_authored_one_from_the_document` |
+| Nested file occurrences | `data_defaults::nested_file_occurrences_in_a_default_resolve_from_its_origin` |
+| An explicit null clears a value before the fallback; defined inputs win | `data_defaults::an_explicit_null_clears_a_value_before_the_fallback_and_a_defined_value_wins` |
+| Expression-shaped data is never scanned | `data_defaults::a_default_is_data_and_is_never_scanned` |
+| A required key is satisfied before schema judgment | `data_defaults::a_required_key_is_satisfied_by_a_default_before_the_schema_judges_it` |
+| Same phase order in passive preparation | `data_defaults::a_passive_preparation_takes_defaults_in_the_same_order` |
+| Defaults are not passed to children | `data_defaults::a_child_inherits_the_value_its_parent_took_never_the_fallback` |
+| Default origin is part of cache identity | `context::options::tests::data_default_origin_participates_in_graph_and_cache_identity` |
+| Artifacts are fresh | `shipped_artifacts` in all three areas, plus `just shipped-schemas --check` |
+
+The inheritance and data-default tests were checked by mutation:
+- disabling the isolation filter fails all four entry-point tests;
+- dropping the winner records fails both origin tests;
+- leaving defaults on children fails the child test;
+- not marking a default as data fails the scanning test.
+
+### Verification
+
+- `just test` and `just lint` pass in simplified-schema (2,676 + 2,251
+  tests), darkmatter (18,784 tests, which includes darkmatter-cli and
+  darkmatter-lsp), and claudine (15,739 tests). No L1 test took 5 s or more.
+  The host load average was 14–19.
+- `just check-tier-coverage claudine` passes.
+- `just shipped-schemas --check` passes in all three areas.
+- Dependents, run one after another:
+  - `cargo check --workspace --all-targets` is clean;
+  - claudine-contract (48) and messenger-cli (133) ran in full;
+  - claudine-gen (18 of 254: schema, lifecycle, registration and generated
+    tests), messenger (69 of 228) and research (74 of 607) ran the
+    schema, compose and Markdown tests. All passed.
+- No cross-OS check was run: no path, process, or OS-specific code changed.
+
+## Phase 3
+
+Phase 3 adds the passive provider-default reader, the Pi and Kilo metadata
+fix, the overlay predicate, and the invocation cache. Nothing in model
+selection calls the reader yet; Phase 5 wires it in.
+
+### What was built
+
+- **`provider/default_model/`** (new, in `claudine` lib):
+  - `get_default_model(Provider, &DefaultModelContext) -> DefaultModelLookup`
+    is the public entry point. It works in two steps:
+    - **Plan** (`plan.rs`) builds each provider's candidates in precedence
+      order from the context alone, without reading anything. That lets the
+      tests check the macOS and Windows paths from a Linux host. Each
+      provider's matrix is a `DefaultModelSpec` in `plan::specs`.
+    - **Read** (`read.rs`) reads the candidates in that order:
+      - stat first; a missing file, or a missing folder on the path, counts
+        as absent;
+      - a directory, FIFO, or socket is `NotAFile`;
+      - a file over 1 MiB is `TooLarge` and is not read;
+      - on Unix the file is opened with `O_NONBLOCK` and its handle is
+        checked again before at most 1 MiB + 1 bytes are read.
+  - Parsing by format:
+    - JSON and inline variables use strict `serde_json`, with
+      `DuplicateScan` run first.
+    - `.jsonc` uses `biscuit_file::Json5`, with `DuplicateScan` run first.
+    - TOML uses `toml`.
+    - YAML goes through `serde_yaml_ng::Value`, which refuses a repeated key
+      and a second document.
+  - A reason gives a line and column, or an I/O error kind. It never passes
+    on a parser message, because some of those quote the text.
+  - The shared field rule for the model value:
+    - an absent or `null` key, or blank text, moves on to the next path;
+    - text is trimmed and returned;
+    - any other type is `InvalidType`, charged to that candidate, and the
+      lookup moves on.
+  - Pi merges `defaultModel` and `defaultProvider` independently across its
+    files, then writes `provider/model`.
+  - `project_config_included(provider, args)` and
+    `project_config_included_in_format(provider, format)` say whether a
+    launch reads project files. They find Pi's `--no-approve` (any of its
+    spellings) through the CLI switch catalog. Prediction and execution
+    should both ask this.
+- **The matrix is reached through a new required trait method,
+  `ProviderBehavior::default_model_spec`.** Each of the ten `behavior.rs`
+  files returns its spec. This adds no `match Provider` site, so the
+  dispatch guard needs no allowlist entry.
+- **`DefaultModelCache`** (`cache.rs`) lives on `InvocationContext`:
+  - read through `default_model(provider, ctx)` and `default_models()`;
+  - the key holds provider, platform, home, cwd and repo, the project
+    switch, and the value of every variable in the spec;
+  - cwd and repo are set to none for a provider that reads no project
+    files, or when the launch excludes them;
+  - a variable over 1 MiB is stored as one shared `Oversize` marker, so
+    the value is never copied;
+  - concurrent misses on one key run one read, through a per-key `OnceLock`;
+  - `take_unreported` reports each `(provider, source)` once per
+    invocation.
+- **`DocumentEnvironment::get_ignoring_ascii_case`** matches a name the way
+  Windows does: the exact spelling first, then the lexically first spelling
+  that matches ignoring case. `DefaultModelContext::var` uses it only when
+  the platform is `Windows`.
+- **`config.provider_default_unreadable`** is registered as `info`. The
+  registry now has 73 codes. `UnreadableConfig::detail()` carries
+  `provider`, `path`, `kind`, and `reason`.
+- **`OverlayPlan::hides_native_config()`** is the spec's predicate. It
+  delegates to `plan::hides_config(materialized, selector)` so that a
+  selector the catalog does not hold can be tested too.
+- **`json_duplicates.rs`** is the crate-private home of `DuplicateScan`,
+  moved out of `sequence/data.rs`. The sequence data errors are unchanged:
+  `duplicate_error` stays in `data.rs`.
+- **Provider metadata.** `model_env_vars: []` is pinned, with reasons, in
+  `overrides/{pi,kilo}.yaml`. Running `cargo run -p claudine-gen -- generate --yes`
+  changed exactly the two `data.rs` lines plus `docs/providers/catalog.json`,
+  and `claudine-gen check` reports all clean. The `claudine providers
+  generate` command forwards to this same generator, and it has no
+  `--check` flag; the generator's `check` subcommand is the equivalent.
+- **Regenerated `docs/providers/dispatch-inventory.json`.** The new test
+  modules added recorded, exempt fixture sites (0→78, 19→20, 27→35). No
+  production site was added.
+
+### Requirement-to-test mapping
+
+All tests are L1 lib unit tests in `provider/default_model/tests.rs` unless
+another file is named.
+
+| Requirement | Test |
+| --- | --- |
+| The audited order for all 10 providers (Linux) | `every_provider_plans_its_audited_linux_order` |
+| Redirect variables move only their own layer | `location_variables_redirect_their_layer_only`, `a_spelled_out_false_keeps_kilo_project_config` |
+| An exclusive redirect ends the search; invalid `KIMI_CODE_HOME` skips the legacy files | `an_exclusive_root_ends_the_search` |
+| An invalid path variable gives an info entry and is never a candidate; a blank one is unset | `a_relative_path_variable_is_reported_and_never_read` |
+| Windows paths, mixed-case variables, `;` lists, no guessed `C:\ProgramData` | `windows_paths_and_variables_follow_windows_rules`, `platform_absoluteness_is_judged_on_the_text` |
+| macOS Application Support and the Goose legacy folder | `macos_reads_application_support_and_the_goose_legacy_folder` |
+| Case-insensitive lookup: exact spelling, then lexical; Unix stays exact | `windows_variable_names_ignore_ascii_case_exact_spelling_first` |
+| 32-directory bound, repo root inclusive, unrelated or unknown root, lexical sibling | `an_upward_search_stops_at_the_repository_root_or_32_directories` |
+| Single-directory project: repo root, then cwd | `a_single_directory_project_prefers_the_repository_root_then_the_cwd` |
+| Project switch and Pi `--no-approve` | `excluding_project_config_drops_every_project_candidate`, `pi_structured_launches_ignore_project_settings` |
+| The cache key covers every variable a plan reads (guard) | `every_variable_a_plan_reads_is_in_its_cache_key` |
+| Each provider reads its user default (control) | `every_provider_reads_its_user_default` |
+| Each provider's model field is wired to the shared rule | `every_provider_skips_a_model_that_is_not_text` |
+| Field shapes: absent, null, blank, `null` document | `absent_null_and_blank_models_name_nothing` |
+| Wrong type for the document, a parent, or the field | `a_document_or_parent_of_the_wrong_type_is_the_files_error` |
+| Precedence, the persisted env override, falling past a malformed file | `a_higher_file_wins_and_a_broken_one_is_passed_over` |
+| Nearest directory wins; nothing above the root is read | `the_nearest_project_directory_wins_an_upward_search` |
+| The audit's four-level Kilo case | `kilo_finds_a_root_config_four_levels_up` |
+| Kimi's two generations | `kimi_prefers_the_current_layout_and_falls_back_to_the_legacy_one` |
+| Pi merge, prefixing, provider alone, structured launch | `pi_merges_its_two_settings_across_files` |
+| Inline variable position and strict JSON | `inline_configuration_is_read_after_the_managed_files` |
+| Document shapes per loader (duplicate, trailing content, format syntax) | `each_format_refuses_what_it_forbids_and_accepts_what_it_allows` |
+| No config text echoed (files and inline variables) | `a_reason_never_quotes_configuration_text` |
+| Located reason | `a_parse_reason_names_the_line_and_column` |
+| Exactly 1 MiB is read; 1 MiB + 1 is not; inline over 1 MiB | `a_file_of_exactly_1_mib_is_read_and_one_byte_more_is_not`, `inline_configuration_over_1_mib_is_not_parsed` |
+| Not a file, `NotADirectory`, non-UTF-8, FIFO (Unix), symlink (Unix) | `a_directory_where_a_file_belongs_is_not_a_file`, `a_file_where_a_folder_belongs_means_the_candidate_is_absent`, `text_that_is_not_utf8_is_a_parse_problem`, `a_fifo_is_refused_without_blocking`, `a_symlink_to_a_regular_file_is_read` |
+| Machine-wide files (rebased test root) | `machine_wide_files_are_read_on_unix_hosts` |
+| Registered info code with its detail keys | `the_finding_is_an_informational_registered_code`, `diagnostics::registry::tests::catalog_covers_the_ratified_count` |
+| Repeat reuse, invalidation, unrelated variable, oversize marker | `a_repeated_lookup_reads_nothing_again`, `a_lookup_input_change_reads_again_and_an_unrelated_one_does_not`, `oversized_variables_share_one_entry` |
+| Concurrent group-leg reuse: one cold read | `concurrent_lookups_of_one_input_read_once` |
+| Each exact source reported once, per provider | `each_unreadable_source_is_reported_once_per_invocation` |
+| Pi and Kilo env vars; the other seven keep their order | `provider::tests::model_env_vars_name_only_model_selectors` |
+| Overlay: materialized config relocation, additive, no-op, config-neutral | `provider_overlay::tests::{a_materialized_config_root_overlay_hides_native_config, an_additive_inline_plan_leaves_native_config_in_sight, a_plan_with_no_reason_hides_nothing, only_an_exclusive_config_relocating_selector_hides_native_config}` |
+
+File tests use a private home. The machine-wide `/etc` and `/Library` paths
+are rebased onto the test's own directory through a `#[cfg(test)]`
+thread-local (`plan::MACHINE_ROOT`), so a file installed on the host never
+answers.
+
+### Measurement (Rule 23)
+
+The measurement ran from a temporary in-process test, removed afterwards.
+It used `get_default_model` uncached, with a fresh lookup per sample and 20
+samples per case in one process, against local fixture configs: a user file
+for each provider, with the cwd one level below the repository root. The
+host load average was 2.1 on 16 cores.
+
+| Case | Median | Max |
+| --- | --- | --- |
+| Claude | 9.5 µs | 535 µs |
+| Codex | 9.5 µs | 186 µs |
+| Gemini | 11.0 µs | 34 µs |
+| Goose | 16.3 µs | 230 µs |
+| KimiCode | 8.5 µs | 31 µs |
+| OpenCode | 19.6 µs | 173 µs |
+| QwenCode | 10.7 µs | 28 µs |
+| Kilo | 36.8 µs | 49 µs |
+| Pi | 10.3 µs | 40 µs |
+| Antigravity | 7.3 µs | 14 µs |
+| Kilo, the audit's four-level case | 58.5 µs | 74 µs |
+| Kilo four-level, cached reuse | 1.8 µs | (1 cold read, 20 reused) |
+
+Every median is far under the 10 ms bar, so no correction was needed.
+
+### Targeted suites
+
+- 106 lib tests passed: default model, overlay, provider registry,
+  diagnostics registry, sequence data, and document environment.
+- The source guards passed: `context_construction_guard`,
+  `path_lookup_guard`, `yaml_serializer_guard`,
+  `diagnostic_detail_conformance`, and the dispatch guard. The dispatch
+  inventory file was regenerated as described above.
+- `claudine-gen`'s `committed_generated_artifacts_match_phase_1_byte_baseline`
+  pins the bytes of every generated artifact, and it failed on the first
+  full run. The intended metadata change had altered three of them, so their
+  hashes in `gen/tests/fixtures/generated-artifact-baseline.json` were
+  re-pinned: `docs/providers/catalog.json`, `provider/kilo/data.rs`, and
+  `provider/pi/data.rs`. The other twelve are unchanged. Earlier catalog
+  regenerations updated this file the same way.

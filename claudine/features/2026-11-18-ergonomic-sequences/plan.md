@@ -5,7 +5,7 @@ total-phases: 7
 stop-before-phase: 4
 created: 2026-11-23
 status: planned
-phase: 2
+phase: 3
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -116,6 +116,101 @@ packages:
 - darkmatter
 - claudine
 - claudine-cli
+- darkmatter-lsp
+source_files_during_phase_2:
+- claudine/cli/tests/l1/dry_run_independent_references.rs
+- claudine/cli/tests/l1/dry_run_one_row_per_cause.rs
+- claudine/lib/generated/shipped.json
+- claudine/lib/src/composition/lifecycle/tests/nested_span.rs
+- claudine/lib/tests/l1/claudine_schemas.rs
+- claudine/lib/tests/l1/sequence_schema.rs
+- claudine/registration/document.yaml
+- claudine/registration/formal-sequence-file.yaml
+- claudine/registration/inline-composition.yaml
+- claudine/registration/linking.yaml
+- claudine/registration/sequence-document.yaml
+- claudine/registration/shared.yaml
+- darkmatter/dmls/src/diagnostics/nested_span/nested_span_tests.rs
+- darkmatter/lib/generated/shipped.json
+- darkmatter/lib/src/markdown/compose/context/options.rs
+- darkmatter/lib/src/markdown/compose/context/report.rs
+- darkmatter/lib/src/markdown/compose/nested.rs
+- darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+- darkmatter/lib/src/markdown/compose/pipeline/phases.rs
+- darkmatter/lib/src/markdown/compose/preflight/collect.rs
+- darkmatter/lib/src/markdown/compose/schema_validation.rs
+- darkmatter/lib/src/markdown/compose/transclusion/engine.rs
+- darkmatter/lib/src/markdown/compose/util.rs
+- darkmatter/lib/src/markdown/compose/value_origin.rs
+- darkmatter/lib/src/markdown/reference/graph.rs
+- darkmatter/lib/src/markdown/schemas/isolated.rs
+- darkmatter/lib/src/markdown/schemas/mod.rs
+- darkmatter/lib/tests/content_policy_fixtures/mod.rs
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-inline-compose.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-with-document-schema.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+- darkmatter/lib/tests/l1/base_schema_end_to_end.rs
+- darkmatter/lib/tests/l1/data_defaults.rs
+- darkmatter/lib/tests/l1/isolated_inheritance.rs
+- darkmatter/lib/tests/l1/isolated_keys.rs
+- darkmatter/lib/tests/l1/main.rs
+- darkmatter/lib/tests/l1/meta_schema_phase5.rs
+- darkmatter/lib/tests/l1/reference_report.rs
+- darkmatter/schemas/partials/fm.yaml
+- simplified-schema/lib/src/simplified/types.rs
+docs_updated_during_phase_2:
+- claudine/docs/cli/sequence.md
+- claudine/docs/topics/schemas.md
+- claudine/docs/use-skills/use-claudine/composition.md
+- darkmatter/docs/schemas/darkmatter-schema.md
+- darkmatter/docs/topics/frontmatter-recursion.md
+- darkmatter/docs/use-skills/use-darkmatter/authoring.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+- .claude/skills/claudine/SKILL.md
+- .claude/skills/darkmatter/compose.md
+source_files_during_phase_3:
+- claudine/docs/providers/catalog.json
+- claudine/docs/providers/dispatch-inventory.json
+- claudine/docs/providers/overrides/kilo.yaml
+- claudine/docs/providers/overrides/pi.yaml
+- claudine/gen/tests/fixtures/generated-artifact-baseline.json
+- claudine/lib/src/composition/sequence/data.rs
+- claudine/lib/src/diagnostics/registry.rs
+- claudine/lib/src/diagnostics/registry/codes.rs
+- claudine/lib/src/invocation_context.rs
+- claudine/lib/src/invocation_context/document_environment.rs
+- claudine/lib/src/json_duplicates.rs
+- claudine/lib/src/lib.rs
+- claudine/lib/src/provider/antigravity/behavior.rs
+- claudine/lib/src/provider/behavior.rs
+- claudine/lib/src/provider/claude/behavior.rs
+- claudine/lib/src/provider/codex/behavior.rs
+- claudine/lib/src/provider/default_model/cache.rs
+- claudine/lib/src/provider/default_model/mod.rs
+- claudine/lib/src/provider/default_model/plan.rs
+- claudine/lib/src/provider/default_model/read.rs
+- claudine/lib/src/provider/default_model/tests.rs
+- claudine/lib/src/provider/gemini/behavior.rs
+- claudine/lib/src/provider/goose/behavior.rs
+- claudine/lib/src/provider/kilo/behavior.rs
+- claudine/lib/src/provider/kilo/data.rs
+- claudine/lib/src/provider/kimi/behavior.rs
+- claudine/lib/src/provider/mod.rs
+- claudine/lib/src/provider/opencode/behavior.rs
+- claudine/lib/src/provider/pi/behavior.rs
+- claudine/lib/src/provider/pi/data.rs
+- claudine/lib/src/provider/qwen/behavior.rs
+- claudine/lib/src/provider/tests.rs
+- claudine/lib/src/provider_overlay/plan.rs
+- claudine/lib/src/provider_overlay/tests.rs
+docs_updated_during_phase_3: []
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+- .claude/skills/claudine/module-map.md
 ---
 
 # Ergonomic sequences implementation plan
@@ -526,7 +621,7 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
 
 ### Wave 2
 
-- [ ] **Resolve Isolated Keys**
+- [x] **Resolve Isolated Keys**
   - Add `EffectiveSchema::isolated_keys()` and
     `darkmatter_baseline_isolated_keys()` over the shipped baseline using
     `OnceLock<Arc<BTreeSet<String>>>`. Add original-payload extraction in
@@ -537,14 +632,14 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
     Update `call_binding/translate.rs` for inline objects and literals, and
     the four closed parity tests in `markdown/schemas/about.rs`.
     Add the 16 baseline annotations from Decision 3.3.
-- [ ] **Annotate Host Schemas**
+- [x] **Annotate Host Schemas**
   - Apply Rule 4 to all seven Claudine registration files. Declare
     `default-values` through the shared attributes inherited by each root
     so co-matching schemas agree. Mark `sections`
     isolated while preserving classifier behavior. Add the L1 isolation
     parity checks in `claudine/lib/tests/l1/sequence_schema.rs`, testing
     both trigger overlap and the YAML root.
-- [ ] **Prepare Default Origins**
+- [x] **Prepare Default Origins**
   - Apply Rule 12 in the Darkmatter request and schema-validation pipeline.
     Use the same phase order for normal composition, passive preparation,
     and required-input collection. Include default context in cache identity.
@@ -555,7 +650,7 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
 
 ### Phase 2 integration
 
-- [ ] **Filter Child Inheritance**
+- [x] **Filter Child Inheritance**
   - Pass one computed isolation set per phase into
     `transclusion/engine.rs::render_markdown_transclusion`, the
     `compose/nested.rs` `as_markdown()` path via caller state, and
@@ -566,7 +661,7 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
     three pruning traps, body/prologue/epilogue sites, and all six plain
     Darkmatter partial-compatibility keys. Include one public runtime,
     preflight, or reference-graph regression per inheritance entry point.
-- [ ] **Regenerate Schema Artifacts**
+- [x] **Regenerate Schema Artifacts**
   - Run root `just shipped-schemas` after both schema waves and all metadata
     wiring are integrated. Verify the exact four outputs from spec Decision
     3.3 and use the per-area `just shipped-schemas --check` recipes. Run
@@ -578,27 +673,27 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
 
 ### Wave 3
 
-- [ ] **Read Provider Configs**
+- [x] **Read Provider Configs**
   - Implement Rules 17–18, including the audit's default source paths and
     extraction order for all ten providers. Add fixtures independent of the
     live home and provider installs. Cover redirect precedence, project
     switch behavior, Windows path and env rules, the 32-directory bound,
     exact 1 MiB and over-limit input, malformed fallthrough, and FIFO
     refusal on Unix. Use the public lookup matrix in Phase 7.
-- [ ] **Correct Provider Metadata**
+- [x] **Correct Provider Metadata**
   - Pin `model_env_vars: []` in `claudine/docs/providers/overrides/pi.yaml`
     and `kilo.yaml`. Run the workspace-built
     `claudine providers generate --yes` and `claudine providers generate --check`.
     Verify `antigravity` remains empty and all seven remaining providers
     retain order. Keep unrelated generated mappings out of the diff.
-- [ ] **Detect Hidden Config**
+- [x] **Detect Hidden Config**
   - Add the spec's predicate in `provider_overlay/plan.rs`. Cover additive,
     materialized config relocation, config-neutral, and no-op plans with L1
     tests. This task touches overlay planning only. Phase 5 consumes it.
 
 ### Phase 3 integration
 
-- [ ] **Cache Provider Lookups**
+- [x] **Cache Provider Lookups**
   - Add the invocation cache and synchronized per-source reporting from
     Rule 19. Register `config.provider_default_unreadable` as info. Verify
     repeat lookups, concurrent group-leg reuse, candidate origin
