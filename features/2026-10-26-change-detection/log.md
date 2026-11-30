@@ -8,6 +8,10 @@ implementation_6: "2026-11-28T22:13:35-08:00"
 implementation_7: "2026-11-28T23:27:22-08:00"
 implementation_8: "2026-11-29T00:37:26-08:00"
 implementation_9: "2026-11-29T02:08:38-08:00"
+implementation_10: "2026-11-29T11:36:26-08:00"
+implementation_11: "2026-11-29T12:21:43-08:00"
+implementation_12: "2026-11-29T13:29:38-08:00"
+implementation_13: "2026-11-29T14:55:12-08:00"
 ---
 
 # Change Detection: Review Implementation Log
@@ -1105,3 +1109,570 @@ records the additional cases.
         - `just lint` in both areas passed. `just check-tier-coverage change-detection tree-hugger` found zero stranded tests. The changed behavior has Level 1 coverage through captured Git fixtures and public extractor and CLI results. The scope uses portable Git paths and captured syntax, so the conditional Windows rig check was unnecessary.
         - Both final area gates used the same alternate Cargo target with the wrappers disabled and four build jobs. `git diff --check` and whitespace validation of the untracked cycle files passed.
 - All performance measurements completed. The review required no author decisions.
+
+## Implementation of Review Findings #10
+
+> **started at:** 2026-11-29T11:36:26-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/Volumes/coding/rusty-biscuit/features/2026-10-26-change-detection/review-10.md'
+- this is iteration 10 of the review-to-implement cycle
+- the review's `implemented` flag was already `false` before repairs began
+- an earlier, unlogged attempt at this cycle left three commits on the branch (`ea646bf22` fix, `1e533dc1c` docs, `0404e0247` tests); this run treats them as unverified and checks each ledger row against them
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R10-F1 | Markdown body size can hide valid documentation effects | fixed | every child below verified; one sibling regression found and fixed (R10-F1.10), one retention gap in the earlier commit closed (R10-F1.5/.6) |
+| R10-F1.1 | Worktree: unchanged large `guide.md` naming the edited manifest → one guide effect per side, full-byte identity kept | fixed | `document_headers::document_header_large_body_keeps_effects_in_every_mode` (worktree arm: old and new guide effects, no documentation limit except the overflow control) |
+| R10-F1.2 | Staged and committed: same guide → two effects per mode from the captured header, shared across identical sides | fixed | same test, staged and commits arms; the identical sides are parsed once (three documentation inputs for three distinct documents) |
+| R10-F1.3 | Body-only shortening edit, commits in both directions, keeps the file edit and matches on each side | fixed | `document_header_body_only_edit_matches_on_both_sides` (both directions: `content_changed`, `markdown_frontmatter` row, effects on both sides, no guide limit); `document_header_body_only_edit_in_local_modes` adds worktree and staged |
+| R10-F1.4 | Deleted manifest still named by the unchanged large guide → old-side candidate from both documents | fixed | `document_header_large_body_matches_a_deleted_target_in_every_mode` (old-side effects for `guide.md` and `short.md` in all three modes, no documentation limit) |
+| R10-F1.5 | Worktree retention below 8 MiB: keep only the bytes that establish frontmatter after hashing | fixed | 24 documents (92,041,200 bytes in total) peaked at 12.2 MiB, against 100.4 MiB in the review and 61.0 MiB after the earlier commit; with 48 documents (184 MB) the peak is 12.8 MiB, so the footprint stays nearly flat for the measured multi-megabyte guides. Short controls peak at 4.4 MiB. The body of a document smaller than the header window still stays in the snapshot. |
+| R10-F1.6 | Staged and committed retention below 8 MiB: retain and share bounded header data | fixed | 24 documents: 8.2 MiB staged and 8.2 MiB commits, against 100.3 and 100.2 MiB in the review (32.8 and 32.7 MiB after the earlier commit); 48 documents: 8.3 and 8.3 MiB; short bodies 4.0–4.2 MiB. `document_header_large_body_keeps_effects_in_every_mode` asserts the documentation input is exactly the 41-byte header for the large guide. |
+| R10-F1.7 | Loader, file comparison and CLI projections: short header, invalid UTF-8 after a complete fence, header over 1 MiB, manifest edit; JSON and plain agree | fixed | `change-detection-cli` `loaders::loaders_markdown_body_size_never_hides_a_candidate_in_json_and_plain` (JSON and plain list old and new candidates for the large, invalid-body and short documents; overflow is a `documentation` limit at 1:1 in both outputs; no value leaks; exit 0); library overflow control in the first `document_headers` test |
+| R10-F1.8 | Independent data and Rust readers keep full content and limits | clean | snapshot `read` is unchanged for non-Markdown paths (`retention` returns `Full` for changed files and data inputs); the full 785-test suite passes, including the config, Cargo, lockfile and parse-sharing suites |
+| R10-F1.9 | Cross-domain exact rename of the large guide in all three modes → rename kept, old Markdown effect produced | fixed | `document_header_large_markdown_rename_across_domains_in_every_mode` covers both directions (`guide.md` ↔ `guide.md.disabled`) × worktree, staged and commits: the rename row exists, the effect is on the Markdown side, there is no documentation limit, and inputs stay within the bound. It replaces the earlier commit's commits-only test. |
+| R10-F1.10 | Sweep: other full readers of a `.md` path (Rust module discovery through `#[path = "x.md"]`) | fixed | the earlier commit kept only a header for every worktree Markdown path, so module discovery reported `analysis_limit_reached` on `notes.md` and lost `module_path`; reproduced by `document_header_rust_module_at_markdown_path_is_read_whole` before the repair. A header holding the whole document now serves full reads; the test passes in worktree and commits modes. A `.md` module longer than 1 MiB + 4 KiB is a documented worktree limit in `docs/report.md`. |
+| R10-F1.11 | Sweep: kept header must read exactly as the whole window for every fence shape | fixed | `documentation::tests::documentation_kept_header_reads_like_the_whole_window`: LF, CRLF, BOM, lone CR, malformed YAML, no frontmatter, two-dash lines, invalid UTF-8 first and after the fence, a near-miss `----` fence, and an unclosed fence. Each has equal `DocFacts` and an exact kept length. |
+| R10-F1.12 | Comparison identity binding for newly readable root-sensitive declarations | fixed | `root_interpretation_native_backslash_after_large_body_binds_platform_outcome` (committed and worktree: the large-body guide's `src\lib.rs` entry binds the platform interpretation into `comparison_id`; before the repair the document was unreadable and unbound) |
+| R10-F1.13 | Size-limit guidance describes the Markdown input boundary | fixed | `change-detection/docs/report.md`, `docs/overview.md` (earlier commit, rechecked) plus the new `#[path]` sentence; `.claude/skills/change-detection/SKILL.md` invariant updated for `header_len` |
+
+### Progress
+
+- starting the work on 'R10-F1 Markdown body size can hide valid documentation effects' at 11:37:10
+        - defect class: an analysis that answers a header-only question takes its work, retained bytes or results from the size of content it never interprets
+        - checked the earlier unlogged commits `ea646bf22`, `1e533dc1c` and `0404e0247`: header-only capture in both capture paths, a shared `DocumentHeader` with a cut-versus-end-of-file flag, header reads in changed-row dispatch and the matcher, analyzer version 5; their tests covered R10-F1.1–.3 and commits-mode R10-F1.9
+        - swept every `Snapshot::read` caller: `lib.rs` dispatch, `cargo.rs` manifests, `cargo/targets.rs` module discovery, and the documentation matcher. Module discovery can read a `.md` path through `#[path]`; reproduced the resulting worktree regression and fixed it in `GitSnapshot::read`
+        - added public tests for R10-F1.3 (local modes), .4, .9 (all modes and both directions) and .12, plus the CLI projection for R10-F1.7
+        - repeated the review's 24-document measurement: the earlier commit still retained the whole 1 MiB + 4 KiB window per large document (footprint grew about 1 MiB per document: 61.0 → 110.2 MiB worktree, 32.8 → 57.4 MiB staged from 24 to 48 documents)
+        - added `documentation::header_len`, which uses the reader's own fence grammar (`biscuit_file::frontmatter::extract_frontmatter_block`), so documents past the bound keep only their decisive prefix; documents within the bound stay whole so `#[path]` reads keep working
+        - decision: keep whole documents up to the header bound instead of always cutting. Always cutting would save at most 1 MiB per small document, but it would turn every `#[path]` `.md` module into a worktree limit; the bound already caps what any one document can retain. This is recorded here only; it is not an author item
+- work completed for 'R10-F1 Markdown body size can hide valid documentation effects' at 12:12:30
+
+### Completion Report
+
+- Outcome **complete**. Elapsed duration 36 min 4 s.
+- Parent findings count: 1 total = 1 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed.
+- Instance rows: 13 total = 12 fixed + 1 clean. Every row has verification evidence. No finding or instance ID is open.
+- R10-F1: the documentation matcher reads bounded frontmatter in all three modes, including exact renames and old-side-only targets. Capture hashes all bytes for identity, keeps the decisive prefix for documents beyond the header window, and keeps shorter documents whole. A cross-extension rename whose other path exceeds the full-file bound can still have a Markdown effect and a `file_level` row.
+- Changed files
+        - Source: `change-detection/lib/src/capture/snapshot.rs`, `change-detection/lib/src/side.rs`, `change-detection/lib/src/documentation.rs`, `change-detection/lib/src/documentation/frontmatter.rs` (this run), on top of the earlier commit's `capture.rs`, `capture/worktree.rs`, `lib.rs` and `report.rs`
+        - Tests: `change-detection/lib/src/documentation/tests.rs`, `change-detection/lib/tests/l1/document_headers.rs`, `change-detection/lib/tests/l1/root_interpretation.rs`, `change-detection/cli/tests/l1/loaders.rs`
+        - Docs and skills: `change-detection/docs/report.md`, `.claude/skills/change-detection/SKILL.md` (and the earlier commit's `docs/overview.md`)
+        - Iteration records: `log.md`, `review-10.md`
+- Final verification on macOS
+        - `just test` in `change-detection/` passed 785 L1 tests (19.590 s of nextest time), zero skipped, none at or above 5 s; load average 10.9 on 10 cores. Verifies R10-F1.1–.4, .7–.12.
+        - `just lint` in `change-detection/` exited 0 with no warnings. `just check-tier-coverage change-detection` reported zero stranded tests. `git diff --check` passed.
+        - Dev-profile `change` CLI footprint (`/usr/bin/time -l`) for 24 and 48 documents of about 3.8 MB each with unchanged headers, in worktree, staged and commits modes, is recorded in R10-F1.5 and .6. Every run had the expected 48 or 96 effects, zero documentation limits, and outcome `completed`.
+        - Tree Hugger was not touched. The changes are byte-level frontmatter handling with no path or OS-specific code, so the conditional Windows cross-check was not needed.
+- All performance measurements completed. The review required no author decisions.
+
+
+### Record correction 2026-11-29, review 11
+
+The review 10 completion report said capture kept only the reader's prefix
+and implied every exact rename reflected successful header analysis in its
+file row. The worktree ledger also generalized its memory result to all
+document counts. The captured input is trimmed only when it exceeds the
+header window. I reran the dev-profile CLI on 48 unchanged guides with
+short headers and roughly 947 KiB bodies. It reported 96 documentation
+effects and peaked at 99.3 MiB in worktree mode, 50.7 MiB staged, and
+50.6 MiB in commits mode. The same guides with doubled bodies peaked at
+10.4, 8.5, and 6.4 MiB. Renaming a large guide between `guide.md` and
+`guide.md.disabled` preserved the Markdown effect in all three modes and
+returned a `file_level` row with the size limit on the other path. The public retention fixture asserts against its 41-byte header
+constant in all three modes. The ledger previously called it 37 bytes. The
+recorded multi-megabyte measurements still stand.
+[Review 11 verification](review-11.md#previous-finding-verification)
+
+## Implementation of Review Findings #11
+
+> **started at:** 2026-11-29T12:21:43-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/Volumes/coding/rusty-biscuit/features/2026-10-26-change-detection/review-11.md'
+- this is iteration 11 of the review-to-implement cycle
+- the review's `implemented` flag was already `false` before repairs began
+- the review-10 repair is uncommitted in the working tree; this run builds on it
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R10-F1 | Markdown body size can hide valid documentation effects (remaining: below-cutoff retention and guidance) | fixed | every child below verified by the repair; below-cutoff guides with a completed frontmatter envelope keep only the decisive header in all three modes. Review 12 found a remaining error in the full-read guidance. |
+| R10-F1.5 | Worktree retention: ordinary guides below the header cutoff keep only the decisive header; raw identity and the Rust-module full read survive | fixed | `document_header_guides_below_the_bound_keep_only_the_header` (committed-unchanged, disk-modified, untracked ~256 KiB guides: worktree input is exactly the 41-byte header, five effects); dev-profile peak footprint worktree 24 × ~947 KiB 50.7 → 5.5 MiB, 48 × ~947 KiB 99.3 → 5.7 MiB, 96 effects |
+| R10-F1.6 | Staged and committed object cache: below-cutoff ordinary guides share the bounded view, not the whole body | fixed | same test, staged and commits arms; peak footprint staged/commits 24 guides 28.0/28.0 → 6.0/6.1 MiB, 48 guides 50.7/50.6 → 6.5/6.5 MiB; large-body 48 × ~3.8 MiB 12.9/8.8/8.7 → 9.1/9.6/9.4 (repeat 8.7/9.5/9.4), within fixture noise on an untouched over-cutoff path |
+| R10-F1.8 | Other full readers and shared object IDs keep full reads where their own path needs them | clean | `retain_header` is `or_insert`, so a `Full` entry for a blob also named by a full reader is never downgraded; `ObjectCache::read` reloads a header-only entry; all 7 `parse_sharing` tests pass (one expectation narrowed to the header-only input); 75c6281ee committed sample: 58.03 s, 387.1 MiB peak, 1,077,345 JSON bytes (review: 60.03 s, 504.1 MiB, same size) |
+| R10-F1.10 | Rust module at a `.md` path keeps its placement in all modes (and the documented worktree limit past the bound) | fixed | `document_header_rust_module_at_markdown_path_is_read_whole` (worktree, staged, commits; worktree full read now reloads the pinned blob), `document_header_disk_only_rust_module_at_markdown_path_is_read_whole`, `document_header_disk_only_frontmatter_at_module_path_is_a_limit` (disk-only `.md` with a completed envelope behind `#[path]` → located `analysis_limit_reached` instead of parsing Markdown as Rust) |
+| R10-F1.11 | Envelope reader, changed-row header view, and matcher keep prefix semantics and located limits | clean | `documentation_kept_header_reads_like_the_whole_window` now runs all 11 fence shapes above and below the window: kept length, `complete`, `of_unpinned`, and `DocFacts` equal to reading the whole file |
+| R10-F1.13 | Overview, report and repo skill describe the bounded view, transient identity read, and full-read exception accurately | fixed | `docs/overview.md` (identity read of every byte, only frontmatter kept, Rust-module exception), `docs/report.md` Limits and diagnostics (full-read table by byte source) and `#files` (unreadable-side routing), `.claude/skills/change-detection/SKILL.md` Invariants; doc comments on `DocumentHeader`, `Snapshot::read`, `header_len`, `Kept::Header`, `Source::Header` |
+| R11-F1 | A size limit on one rename path hides successful analysis on the other | fixed | every child below verified; per-side readability in `assemble` |
+| R11-F1.1 | `guide.md` ↔ `guide.md.disabled` / `guide.txt` with oversized body → row `markdown_frontmatter`, side limit kept | fixed | `document_header_large_markdown_rename_across_domains_in_every_mode` (extended to assert `markdown_frontmatter`) and `document_header_large_rename_to_text`: both directions × three modes, rename row, side-specific size limit, effect on the Markdown side; each fails with the old guard restored |
+| R11-F1.2 | Same move through `.py` and `.rs` → Markdown label, limit kept, no invented source observations | fixed | `document_header_large_rename_to_python`, `document_header_large_rename_to_rust`: Markdown label, limit on the oversized path, no declarations or test changes from it |
+| R11-F1.3 | Same move through `.json`, `.toml`, `.yml`, `Cargo.toml`, `Cargo.lock` → Markdown label, scoped limits, no config/dependency observations | fixed | `document_header_large_rename_to_{json,toml,yaml,cargo_manifest,cargo_lock}`: Markdown label, no config, dependency or lockfile observations from the oversized path; Cargo manifest discovery runs before the row loop and is unchanged |
+| R11-F1.4 | Controls: large `guide.md` ↔ `moved.md`, short `.disabled` move, large `.rs` ↔ `.json` keep current outcomes | clean | `document_header_rename_controls_keep_their_labels` (large `.md` ↔ `.md`, short `.md` ↔ `.md.disabled`, large `.rs` ↔ `.json` → `file_level` with both limits) and `document_header_same_domain_unreadable_side_keeps_file_level` (large → small `config.json`: `file_level`, size limit, no config changes) |
+| R11-F1.5 | Matcher and plain/JSON projections: effect and limit on the correct side, JSON row label asserted publicly | fixed | `change-detection-cli` `loaders_large_markdown_rename_across_domains_keeps_its_label_in_json_and_plain`: JSON row `markdown_frontmatter` with the limit on the other side; plain output keeps the effect and `analysis_limit_reached in capture` |
+
+### Progress
+
+- starting the work on 'R10-F1 Markdown body size can hide valid documentation effects (below-cutoff retention)' at 12:23:05
+        - **Defect class:** capture retains a document's body for a header-only decision because a rarer consumer might need full bytes.
+        - **Sibling sites swept:** `DocumentHeader::of`/`of_vec` (object cache `read_header` from a `Full` entry, `digest_objects` for `Retain::Header` and oversized `Retain::Full`), worktree `capture_leaf` (`Kept::Header`), worktree source mapping in `capture.rs`, `GitSnapshot::read`/`read_header`, `MemorySnapshot::read_header`, the changed-row reader in `lib.rs` (Markdown sides read only through `read_header`; cross-domain renames run each side in its own domain, so header bytes never reach another analyzer), `cargo/targets.rs` module discovery (the only full reader of a Markdown path), and `documentation::match_documents`. No other site keeps Markdown bodies.
+        - **Decision, pinned bytes:** `DocumentHeader::of`/`of_vec` now always trim to `header_len`, and `complete` is exactly `kept == len`. A worktree Markdown file whose oid Git knows is trimmed the same way, seeded into the shared `ObjectCache` with `retain_header`, and mapped to `Source::Object`; a full read reloads the pinned blob through the existing `ObjectCache::read`. Alternatives considered: a new `Kept` variant (rejected: the `known` guard at the mapping site is enough) and keeping `Source::Header` for known bytes (rejected: a full read would then report `TooLarge` for a valid committed module).
+        - **Decision, disk-only bytes:** new `DocumentHeader::of_unpinned` keeps a document within `MAX_DOCUMENT_HEADER_BYTES` whole only when `header_len` is 0 (no leading fence, so it may be Rust source); a completed envelope is trimmed, an undecided one is already the whole file, and longer documents keep today's prefix. Alternative considered: re-reading the disk for a full read (rejected: live worktree rereads break side pinning). Cargo-script `---` frontmatter is only valid at a script's crate root, never in a `#[path]` module, so no valid module is trimmed.
+        - **Decision, module route to trimmed disk-only frontmatter:** `Snapshot::read` returns `TooLarge`, so module discovery reports `analysis_limit_reached` for that file on the new side and marks the map incomplete. Before, the whole Markdown text was parsed as Rust and Tree Hugger's error recovery could silently yield no or invented module declarations; the limit is the more honest result. Documented in `docs/report.md`.
+        - **Side effect (reported change):** a committed `.md` module unchanged in the worktree can now be read from its blob up to the 8 MiB full-file analysis bound. Worktree-only bytes still have the lower header-window capture bound. `ANALYZER_VERSION` 5 → 6 and the report examples updated.
+        - **Tests added/updated:** `document_header_guides_below_the_bound_keep_only_the_header` (committed-unchanged, disk-modified, and untracked ~256 KiB guides; documentation inputs are exactly the 41-byte header in worktree, staged, and commits modes; five effects each); `document_header_disk_only_rust_module_at_markdown_path_is_read_whole`; `document_header_disk_only_frontmatter_at_module_path_is_a_limit`; `document_header_rust_module_at_markdown_path_is_read_whole` extended to staged mode (worktree now proves the blob reload); unit `documentation_kept_header_reads_like_the_whole_window` extended to all 11 fence shapes below the window (kept length, `complete`, equal `DocFacts` against the whole file, and `of_unpinned`); `parse_manifest_and_document_readers_share_one_parse_across_sides` now expects the header-only input.
+        - **Docs:** `docs/overview.md` size-bound bullet (identity read, frontmatter kept, Rust-module exception), `docs/report.md` Limits and diagnostics (full-read table by byte source), `.claude/skills/change-detection/SKILL.md` Invariants, and doc comments on `DocumentHeader`, `Snapshot::read`, `MAX_DOCUMENT_HEADER_BYTES`, `header_len`, `Kept::Header`, `Source::Header`, and the `GitSnapshot::read` arm.
+        - **Measurements** (dev-profile `change repo … --json`, macOS `/usr/bin/time -l` peak footprint MiB, worktree/staged/commits; fixture in a temp dir, one edited `pkg/Cargo.toml`, unique bodies): 24 guides ~947 KiB before 50.7/28.0/28.0, after 5.5/6.0/6.1 (48 effects); 48 guides ~947 KiB before 99.3/50.7/50.6, after 5.7/6.5/6.5 (96 effects); 48 guides ~3.8 MiB before 12.9/8.8/8.7, after 9.1/9.6/9.4 and on a repeat 8.7/9.5/9.4 (96 effects); 48 41-byte controls after 4.3/5.2/5.1 (review: 4.5/4.1/3.9). All runs `completed`. The before figures are the review's (its body was the CI guide; these bodies are generated) and were not re-measured on this host. The object-backed large-body runs sit about 0.7 MiB above the review's on a path whose retention this change does not alter (over-cutoff blobs were already trimmed), and the 41-byte staged/commits controls are about 1 MiB above too, so the offset is attributed to the fixture and host, not retention.
+- work completed for 'R10-F1 Markdown body size can hide valid documentation effects (below-cutoff retention)' at 12:44:10
+- starting the work on 'R11-F1 A size limit on one rename path hides successful analysis on the other' at 12:44:10
+        - **Defect class:** one endpoint's optional analysis limit is used as a reason to skip routing a readable endpoint in a different analysis domain.
+        - **Fix:** `assemble` (`lib/src/lib.rs`) tracks readability per side. A `TooLarge` or failed read on one side skips the row only when both endpoints are blobs whose paths classify into the same domain (no one-sided diff, so the uncertainty stays). Across domains the unreadable side keeps its located limit or diagnostic, contributes no input, and each readable side runs alone in its own domain; the label follows the existing `new_analysis.or(old_analysis)` rule.
+        - **Sibling sites swept:** lockfile comparison (`lock_old`/`lock_new` are drawn from the per-side inputs, which are `None` for an unreadable side, so no lock rows come from it); Cargo manifest discovery (`CargoSide::read` reads manifests through the snapshot before the per-file loop and is unchanged, so its own uncertainty for an oversized `Cargo.toml` is untouched); unsupported-language/format branches (they add `unsupported_*` only for sides that have an input, so an unreadable side reports only its size limit and a readable unsupported peer reports its own `unsupported_*` on its own side, with no double report per side); `file.analysis` is written only here (`capture/rows.rs` seeds `file_level`); `documentation::match_documents` reads headers independently and is unchanged. Read errors: the `Err` arm sets the same per-side flag, so it routes identically. A worktree capture failure (`CaptureHooks::fail_reads`) drops the leaf from the side before rows are built, so it never reaches this arm as one end of a rename; the remaining `Err` source is a Git object read failure, which no existing hook can inject, so it is covered by the shared code path rather than a fixture.
+        - **Decisions:** same-domain detection uses the path classification of both blob endpoints rather than of the readable inputs (alternative: compare only readable inputs' domains, rejected because an unreadable same-domain peer would then look cross-domain and produce a one-sided diff). A readable cross-domain side now runs even when its peer is unreadable, which for a non-Markdown readable side (for example small `.py` with an oversized `.rs` peer) adds that side's `unsupported_*` limit, matching the short-body cross-domain behavior. No report field change; `ANALYZER_VERSION` stays at 6, already bumped in this cycle.
+        - **Tests added:** `lib/tests/l1/document_headers.rs`: `assert_large_rename_across_domains` driven by `large_rename_across_domains!`, one test per target (`document_header_large_markdown_rename_across_domains_in_every_mode` for `.md.disabled`, plus `document_header_large_rename_to_{text,python,rust,json,toml,yaml,cargo_manifest,cargo_lock}`), each in worktree, staged, and commits modes and both directions, asserting the rename row, `markdown_frontmatter`, the capture size limit on the other path's side, no limit on the guide, the Markdown-side effect, and no config change, declaration, or dependency change from the oversized path (about 2.0 s each); `document_header_rename_controls_keep_their_labels` (large `.md` ↔ `.md`, short `.md` ↔ `.md.disabled`, large `.rs` ↔ `.json`, both commit directions, 1.2 s); `document_header_same_domain_unreadable_side_keeps_file_level` (large → small `config.json`, both directions, 0.6 s). `cli/tests/l1/loaders.rs`: `loaders_large_markdown_rename_across_domains_keeps_its_label_in_json_and_plain` (JSON label and limit, plain effect and limit, 2.0 s). The nine per-target tests and the CLI test fail with the old guard restored; the controls pass under both.
+        - **Docs:** `change-detection/docs/report.md` `#files` (unreadable-side routing with the `.disabled` example) and Limits and diagnostics (the long-body sentence now covers an oversized rename peer); `.claude/skills/change-detection/SKILL.md` Invariants; the comment at the guard in `assemble`.
+- work completed for 'R11-F1 A size limit on one rename path hides successful analysis on the other' at 13:19:36
+
+### Completion Report
+
+- Outcome **complete**. Elapsed duration 57 min 53 s (12:21:43 → 13:19:36).
+- Parent findings count: 2 total = 2 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed.
+- Instance rows: 11 total = 8 fixed + 3 clean (R10-F1.8, R10-F1.11, R11-F1.4). Every row has verification evidence. No finding or instance ID is open.
+- R10-F1: below-cutoff Markdown with a completed three-dash frontmatter envelope now keeps its decisive header in every mode.
+        - Commit and index objects, and worktree files with a blob ID named by HEAD or the index, use the `header_len` prefix. A full read for a `#[path]` module attempts to reload the blob and can fail when the named blob is unavailable.
+        - Disk-only bytes stay whole, within the window, only when they do not open with a completed frontmatter envelope.
+        - `complete` now means exactly "the bytes are the whole document".
+        - Peak footprint for the 48-guide, roughly 947 KiB closed-frontmatter worktree fixture went from 99.3 MiB to 5.7 MiB in the recorded runs.
+- R11-F1: `assemble` tracks readability per side.
+        - When both endpoints share a domain, an unreadable side still suppresses the comparison.
+        - When the domains differ, each readable side runs in its own domain, so an oversized peer no longer turns a Markdown rename row into `file_level`.
+- Reported changes: `ANALYZER_VERSION` 5 → 6. There are two edge-case changes, both documented in `docs/report.md`.
+        - A disk-only `.md` module that opens with completed frontmatter is now a located limit instead of being parsed as Rust.
+        - A committed `.md` module that is unchanged in the worktree can now resolve from a readable blob up to the 8 MiB full-file analysis bound.
+- Changed files
+        - Source: `change-detection/lib/src/side.rs`, `capture.rs`, `capture/worktree.rs`, `capture/snapshot.rs`, `lib.rs`, `report.rs`, `documentation/frontmatter.rs` (doc comment). Verifies R10-F1.5, .6, .8, .10, .11 and R11-F1.
+        - Tests: `change-detection/lib/tests/l1/document_headers.rs`, `lib/tests/l1/parse_sharing.rs`, `lib/src/documentation/tests.rs`, `cli/tests/l1/loaders.rs`.
+        - Docs and skills: `change-detection/docs/overview.md`, `change-detection/docs/report.md`, `.claude/skills/change-detection/SKILL.md`. Verifies R10-F1.13 and R11-F1.
+        - Iteration records: `log.md`, `review-11.md` (frontmatter only).
+- Final verification on macOS, run after all subagents finished
+        - `just test` in `change-detection/` passed 799 L1 tests (21.718 s nextest time), zero skipped, none at or above 5 s. The longest new tests take about 2 s; load average was 7.1 on 10 cores. Verifies every fixed and clean row.
+        - `just lint` exited 0 for both crates. `just check-tier-coverage change-detection` found 0 stranded tests. `git diff --check` passed.
+        - Repeated measurements (dev-profile CLI, `/usr/bin/time -l`):
+                - Guide-retention fixtures are recorded in R10-F1.5 and .6.
+                - `change repo --base '75c6281ee^' --head 75c6281ee --json` took 58.03 s and peaked at 387.1 MiB. Review 11 measured 60.03 s and 504.1 MiB. Both JSON reports are 1,077,345 bytes.
+        - No Windows cross-check was run. The changes are byte-level retention and per-side routing, with no path, filesystem, or OS-specific code.
+- No author decisions were required, and no performance measurement was deferred.
+
+### Record correction 2026-11-29, review 12
+
+Two repair summaries said a committed Markdown-path Rust module could be
+read at any size. The CLI found `notes::deep::probe` with a pinned module
+padded to about 1.01 MiB. At 9 MiB the same module produced the Cargo
+`analysis_limit_reached` record on both sides in worktree, staged, and
+committed mode. The full-file limit remains 8 MiB. Removing only the
+staged blob also showed that an ID named by the index does not guarantee
+a reload, even with identical bytes on disk. The shorter retention
+summary also omitted its envelope condition. In the direct worktree replay,
+48 disk-only guides of roughly 947 KiB each peaked at 5.6 MiB with intact
+frontmatter, 53.1 MiB with no fence, and 53.6 MiB with four-dash near-miss
+fences. The original memory figures describe their closed-frontmatter
+fixture. [Review 12 verification](review-12.md#previous-finding-verification)
+
+## Implementation of Review Findings #12
+
+> **started at:** 2026-11-29T13:29:38-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/Volumes/coding/rusty-biscuit/features/2026-10-26-change-detection/review-12.md'
+- this is iteration 12 of the review-to-implement cycle
+- the review's `implemented` flag was already `false` before repairs began
+- the review-10 and review-11 repairs are uncommitted in the working tree; this run builds on them
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R12-F1 | A referenced Git blob can replace readable worktree module bytes | fixed | every child below verified; worktree keeps bounded captured bytes where a reader needs them and shares them by oid; one disclosed remaining shape (a module at an unchanged path outside the retained file types) recorded in Progress |
+| R12-F1.1 | Worktree: valid short `notes.md` module staged and on disk, only its index object missing/corrupt → new-side placement kept from captured bytes; Git error only where the object is required | fixed | `document_header_staged_module_with_an_unavailable_index_blob_keeps_its_placement`: intact, removed, corrupt → worktree `completed`, no object diagnostic, `notes::deep`; staged reports new-side `object_missing`/`object_unreadable` at `pkg/src/notes.md`. Failed before the fix (`module_path: null`). |
+| R12-F1.2 | Worktree: same object named by HEAD and index, module on disk → new placement kept even when the old side reports the object unavailable | fixed | `document_header_module_blob_named_by_head_and_index_keeps_the_disk_placement`: worktree `completed` with `notes::deep` on both sides (the oid names the captured bytes, so the old side is served too; decision in Progress); commits fails at `notes.md` with no `notes::deep`. |
+| R12-F1.3 | Documentation header consumers: ordinary guide unchanged and renamed `.md`→`.md` with blob unavailable → header and effects from disk; no disk copy → located failure | clean | `document_header_guide_with_an_unavailable_blob_reads_the_disk_header`: unchanged and `.md`→`.md` renamed guides keep all four effects from disk; no-disk-copy control is not `completed` with old-side failure at `docs/guide.md` and no old effect. Passed before and after. |
+| R12-F1.4 | Staged and committed snapshots with missing/corrupt blobs → exit 1 with located object failures, no invented placements or effects | clean | staged and commits arms of the three tests above: `failed`/not `completed`, located object failures, no placements, test changes, or relationships. |
+| R12-F1.5 | Ordinary full-byte inputs and rename dispatch (JSON, Rust, `Cargo.toml`, `Cargo.lock`, Markdown → `.disabled`) with the blob unavailable → scoped errors, captured input retained for any reader that needs it | fixed | `rename_routing::rename_to_disabled_with_an_unavailable_blob_reads_the_disk_side`: JSON, Rust, `tools/Cargo.toml`, `Cargo.lock`, Markdown → `.disabled`, intact/removed/corrupt; worktree `completed` with the intact label and `unsupported_format` on the `.disabled` side; staged and commits `failed` with no detail. JSON case failed before (new-side `object_missing`). |
+| R12-F1.6 | Disk-only module controls: short unstaged module, closed-envelope disk-only limit, pinned module above the window, pinned module over 8 MiB → boundaries kept | clean | `document_header_disk_only_rust_module_at_markdown_path_is_read_whole`, `document_header_disk_only_frontmatter_at_module_path_is_a_limit`, new `document_header_pinned_module_size_controls_in_every_mode` (just above the window resolves via blob; 9 MiB `analysis_limit_reached` on both sides, all modes). |
+| R12-F2 | Markdown capture scans bodies and repeats frontmatter parsing | fixed | every child below verified; structural `header_scan`, one semantic parse per content, memoized views; measurements in Progress |
+| R12-F2.1 | Worktree `of_unpinned`/`of_vec`: intact and four-dash guides → stop at the decisive boundary, no YAML decision, no body held after a closed near-miss fence | fixed | `documentation_kept_header_reads_like_the_whole_window` (21 shapes, scan bound asserted) and the 66k small-shape equivalence test; 48 × 947 KiB four-dash worktree 53.3 → 5.1 MiB |
+| R12-F2.2 | Worktree pinned route and Git object retention → one bounded view per shared ID; semantic diagnostic left to cached analysis | fixed | `Cached::Full` memoizes the view for that entry and `retain_document` can seed it. The copied-guide test checks one documentation parse and bounded scans for an untracked worktree, staged and commit modes. Staged/commits near-miss footprint 5.8/5.9 → 4.8/4.7 MiB. The review 13 note below records cases where an already selected view is recomputed. |
+| R12-F2.3 | Header views of already-full bytes and the test-only memory snapshot → view selected without another YAML parse; independent full reader kept | fixed | `capture_full_blob_header_view_is_selected_once`, `capture_retained_document_reuses_the_selected_view`; `MemorySnapshot::read_header` uses the same structural `DocumentHeader::of` (clean); public rename/label tests unchanged |
+| R12-F2.4 | Documentation matcher, limits, projections (three-dash, four-dash, removed-fence; 1 and 48 copies) → same outputs, one semantic parse per distinct content | fixed | L1 copied-guides test (three-dash effects, four-dash located `malformed_document` at line 1, unfenced nothing, all modes); matcher now reads only the decisive prefix of a whole-kept document (newly found sibling) |
+| R12-F2.5 | Bounded ambiguous, malformed, overflow fixtures (LF, CRLF, lone CR, BOM, invalid bytes, incomplete fence) → same results and bounded fallback | clean | undecidable shapes keep the whole window; both unit tests plus existing overflow, BOM, CRLF, lone CR, invalid-byte, and loader tests pass unchanged |
+| R10-F1 | Markdown body size can hide valid documentation effects (remaining: full-read guidance) | fixed | only R10-F1.13 remained; fixed below |
+| R10-F1.13 | Report full-read table, overview, repo skill → state the 8 MiB full-reader bound and the lower disk-only capture bound; distinguish header behavior from the full reader's limit | fixed | `docs/report.md` table and 9 MiB paragraph, `docs/overview.md`, repo skill, `Snapshot::read` doc state the 8 MiB reader bound, the disk-only capture bound, and the separate header bound that applies at any document size; behavior pinned by `document_header_pinned_module_size_controls_in_every_mode`; caller skill republished |
+
+### Progress
+
+- starting the work on 'R12-F1 A referenced Git blob can replace readable worktree module bytes' at 13:33:10
+        - **Defect class:** a blob ID named by HEAD or the index is taken as proof that Git can return bytes the worktree already read, so capture drops those bytes and a later read depends on the stored object.
+        - **Subagent repair (worktree capture):** `DocumentHeader::of_captured` (one `header_len` call) returns the prefix and, under the same rule as `of_unpinned`, the whole document when it fits the 1 MiB plus 4 KiB window and the selected prefix is empty or already spans the file. Known Markdown now keeps `Kept::Pinned { header, whole }`. A known non-input path that differs from HEAD at the same path (it is in a row that reads it) keeps bounded `Kept::Local` bytes (≤ 8 MiB). A path equal to HEAD still keeps nothing. `of_unpinned` delegates to `of_captured`, so it no longer calls `header_len` twice.
+        - **Orchestrator decision, content-addressed sharing:** the subagent's first version served the new copies to the `new` side only. That left the old side reporting `object_missing` while `Kept::Bytes` inputs (`.json`, `.rs`, manifests) and the Markdown header prefix were already shared through the `ObjectCache` by oid, which was inconsistent. I seeded `Kept::Local` and `Kept::Pinned` whole bytes into the cache too and removed the subagent's `Source::Captured` variant, since a cached `Full` entry already serves both reads. The authority is the review's own R12-F1.1 expectation, "report a Git error only where an unavailable object is required": a blob ID is the hash of exactly those bytes, so once capture holds them the object is not required. This adds no memory (same `Arc`) and no object reads. The alternative was to stop sharing `Kept::Bytes`. I rejected it because every unchanged manifest and data file would then be read twice in worktree mode, and the old-side digest already comes from disk bytes without reading the object.
+        - **Sites swept:** `read_one` Markdown known branch (fixed), `Kept::Nothing` known non-input branch (fixed: `assemble` reads every blob side of a row, including a `.disabled` rename target), `Kept::Nothing` equal to HEAD (clean: in no row, or in an `unchanged_on_disk` row that `assemble` skips), `Kept::Bytes` (clean, already captured), Cargo module traversal (fixed through `Snapshot::read`), documentation matcher and changed-row header reads (clean: served from the cached prefix), manifest and lockfile readers (clean: `Retain::Full`).
+        - **Remaining shape, accepted as disclosed:** an unchanged `#[path]` module or target root at a path outside the retained file types, such as `notes.txt`, with an unavailable blob still reads the object on both sides and reports `object_missing`/`object_unreadable` (`partial`). Capture cannot know which arbitrary files are modules, and keeping every unchanged non-input file would hold the whole repository in memory. The spec allows a partial result with a located reason when required inputs cannot be captured ("Exit 1 … required inputs could not be captured reliably").
+        - **Tests:** `document_header_staged_module_with_an_unavailable_index_blob_keeps_its_placement` (F1.1: intact, removed, and corrupt; worktree `completed` with `notes::deep`; staged fails with the new-side object located); `document_header_module_blob_named_by_head_and_index_keeps_the_disk_placement` (F1.2: worktree `completed`, no object diagnostic, `notes::deep` only; commits fails at `notes.md`); `document_header_guide_with_an_unavailable_blob_reads_the_disk_header` (F1.3/F1.4, including the no-disk-copy negative control); `rename_routing::rename_to_disabled_with_an_unavailable_blob_reads_the_disk_side` (F1.5: JSON, Rust, `tools/Cargo.toml`, `Cargo.lock`, Markdown → `.disabled`, intact/removed/corrupt; worktree matches the intact label with no Git error; staged and commits `failed` with no detail); `document_header_pinned_module_size_controls_in_every_mode` (F1.6: just above the window resolves through the blob; 9 MiB is `analysis_limit_reached` on both sides). New helper `Repo::damage_object` in `tests/l1/common.rs`. Before the fix, F1.1, F1.2, and F1.5 failed (`new`-side `object_missing`, `module_path: null`), and F1.3, F1.4, and F1.6 passed.
+        - **Docs:** `docs/report.md` full-read table (four rows by byte source, including the 8 MiB bound, which also corrects R10-F1.13) and content-address example; `docs/overview.md` worktree bullet; repo skill invariants "Markdown is header-only" and "A named oid is not a readable object".
+        - Focused check: `cargo nextest run -p change-detection -E 'test(unavailable) | test(document_header) | test(rename) | test(parse_sharing) | test(capture)'`: 103 passed in 7.5 s. The longest test is 2.53 s.
+- work completed for 'R12-F1 A referenced Git blob can replace readable worktree module bytes' at 13:49:32
+- starting the work on 'R12-F2 Markdown capture scans bodies and repeats frontmatter parsing' at 13:49:32
+        - **Defect class:** a whole-window semantic envelope parser (line table plus a YAML parse for near-miss fences) is used to choose which prefix to keep, so the choice scans bodies and repeats the parse before the per-content cache.
+        - **Repair:** `documentation::header_len` is now `header_scan`, one bounded structural byte scan with no YAML and no line table. It decodes UTF-8 one character at a time over the scanned prefix only. A first line that can't open a fence returns 0 at the first disqualifying character. A `---` opener stops after the closing `---` line's terminator. A near-miss dash run of four or more stops after the first line repeating the same run, and returns 0 when no line repeats it (`read_document` gives `Read(none)` either way). The whole window is kept only for undecidable shapes: an unclosed `---`, a closing line ending at the cut or end of file or at invalid UTF-8, and the lone-CR blank-first-line edge that `opens_with_fence`'s `str::lines` split reads as an opener. The near-miss YAML decision is now made only by `read_document` behind the per-digest cache.
+        - **Shared views (F2.2, F2.3):** `Cached::Full` carries a `OnceLock<DocumentHeader>`, so a blob shared by a Markdown path and a full reader selects its view once. Worktree capture hands the view `of_captured` already chose to the cache through `ObjectCache::retain_document`. The worktree pinned route still selects one prefix per disk file before seeding, because reads run in parallel. That scan now costs about the header size, so it was not worth serializing.
+        - **Newly found sibling:** the documentation matcher (`documentation.rs`) parsed a document kept whole (an unfenced worktree `.md` within the bound, kept for `#[path]` full reads) across its whole body. It now reads only the `header_len` prefix. Fixed.
+        - **Work counter:** new `testing::Parser::DocumentHeader` (test-fixtures only) records exactly the bytes prefix selection examined. Against the old `header_len`, the extended unit test failed with `lf: scanned 1052672` and the new L1 test failed with `[131079]`.
+        - **Behavior note:** a short worktree `.md` that opens with a closed near-miss fence and has a body used to be kept whole (prefix equal to the window) and now keeps only its prefix. If Git does not name its bytes, a `#[path]` module route then gives `analysis_limit_reached`. If the closing fence ends the file, the prefix is the complete file and a full read can succeed. `ANALYZER_VERSION` stays 6. The uncommitted bump from 5 in this cycle chain covers it.
+        - **Tests:** `documentation_kept_header_reads_like_the_whole_window` (21 shapes above and below the window: LF, CRLF, lone CR, BOM, four- and five-dash, indented, around prose, unclosed, mismatched `----`/`-----`, invalid-UTF-8 cut; asserts kept length, scan bound, and `DocFacts` equal to the whole read); `documentation_header_prefix_matches_the_whole_read_for_every_small_shape` (about 66k shapes of up to 5 tokens, complete and cut); `capture_full_blob_header_view_is_selected_once` and `capture_retained_document_reuses_the_selected_view` (one `Arc` view, full reader intact); L1 `document_header_copied_guides_are_parsed_once_and_scanned_to_the_fence` (1 and 6 copies of a 128 KiB guide; three-dash, four-dash, and unfenced; worktree, staged, and commits; same effects, located `malformed_document`, or nothing; exactly one documentation parse equal to the kept prefix; every prefix scan at most the header length).
+        - **Measurements** (dev-profile CLI, `/usr/bin/time -l` peak footprint, 48 identical untracked guides with about 947 KiB of `docs/topics/ci-cd.md` padding; before is the pre-change working-tree binary): `---` worktree/staged/commits 6.5 (first run 5.6)/5.2/5.1 → 5.2/4.8/4.7 MiB, 48 effects; `----` 53.3/5.8/5.9 → **5.1**/4.8/4.7 MiB, 48 located malformed diagnostics; no fence 52.8/5.5/5.3 → 50.2/4.6/4.5 MiB, nothing reported. Review: near-miss worktree 53.6 MiB, intact 5.6 MiB. Load average 4.0–4.8 before and 10.7–12.1 after.
+        - **Unfenced worktree retention:** the unfenced worktree row stays near 50 MiB on purpose. That copy is the bounded whole document R12-F1 needs for the disk-only Rust module route (at most 1 MiB plus 4 KiB per file), and review 12 asked to keep that route. It is storage only: the parse reads a 0-byte prefix.
+        - Focused checks: `cargo nextest run -p change-detection -E 'test(document) | test(parse_sharing) | test(capture) | test(frontmatter) | test(unavailable) | test(rename)'` passed 157 of 157 (7.9 s at load about 11); `cargo nextest run -p change-detection-cli -E 'test(loaders)'` passed 18 of 18; `just lint` passed.
+- work completed for 'R12-F2 Markdown capture scans bodies and repeats frontmatter parsing' at 14:29:40
+- starting the work on 'R10-F1.13 Retention and full-read guidance' at 14:29:40
+        - **Defect class:** a full-read capability is described without the 8 MiB reader bound that the implementation enforces.
+        - **Sites:** `docs/report.md` full-read table (each row now states its bound: commit/index and pinned worktree "Up to the 8 MiB bound"; disk-only "within 1 MiB plus 4 KiB"; unknown long or fenced "No"), plus a new paragraph: a 9 MiB `notes.md` module is `analysis_limit_reached` on each side in every mode, and that limit is separate from documentation matching, which reads bounded frontmatter regardless of document size. `docs/overview.md` size-bound bullet (8 MiB and the disk-only capture bound). `.claude/skills/change-detection/SKILL.md` "Markdown is header-only" (separate full-reader and header bounds). `Snapshot::read` doc comment in `side.rs` (every source is held to `limit`). The Cargo module reader (`cargo/targets.rs`) already passes `MAX_ANALYZED_FILE_BYTES` and has no drifted comment (clean).
+        - Behavior evidence: `document_header_pinned_module_size_controls_in_every_mode` (9 MiB gives `analysis_limit_reached` on both sides in all three modes; just above the window resolves).
+        - Caller skill: `just publish-skills` republished `use-change-detection`, which transcludes `docs/overview.md` and `docs/report.md` (exit 0).
+- work completed for 'R10-F1.13 Retention and full-read guidance' at 14:33:05
+
+### Completion Report
+
+- Outcome **complete**. Elapsed duration 1 h 10 min (13:29:38 → 14:39:40).
+- Parent findings: 3 total = 3 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed.
+- Instance rows: 12 total = 8 fixed + 4 clean (R12-F1.3, R12-F1.4, R12-F1.6, R12-F2.5). Every row has verification evidence. No finding or instance ID is open.
+- R12-F1: worktree capture no longer drops readable disk bytes because Git names their blob.
+        - Known Markdown keeps the bounded whole document under the existing disk-only rule.
+        - A known non-input path that differs from HEAD keeps its bounded bytes.
+        - Known object ids share captured bytes through `ObjectCache`. A reader that needs bytes outside the captured prefix can still report `object_missing`/`object_unreadable`.
+        - Disclosed remaining shape: an unchanged module outside the retained file types, such as `notes.txt`, whose object is unavailable is still `partial` with a located diagnostic. The spec allows this for inputs that cannot be captured reliably, and keeping every unchanged file would be unbounded.
+- R12-F2: prefix selection is a bounded structural scan with no YAML.
+        - The near-miss decision is made once per content, behind the documentation cache.
+        - Full cached blobs memoize their view while that entry is retained. The matcher can reselect the boundary when the view is the whole file, and upgrading a header-only entry to full bytes can discard a previously selected view.
+        - The matcher reads only the decisive prefix of a document kept whole.
+        - The 48-copy four-dash worktree fixture went from 53.3 to 5.1 MiB with identical diagnostics.
+- R10-F1.13: the full-read guidance now states the 8 MiB reader bound, the disk-only capture bound, and the distinction from the documentation read, which applies its own frontmatter bound regardless of document size.
+- Reported changes: `ANALYZER_VERSION` stays 6. The bump from 5 is still uncommitted in this cycle chain, and both edge-case changes are documented in `docs/report.md`.
+        - With an unavailable object, worktree reports keep disk-derived results instead of a Git error where captured bytes cover the oid.
+        - A worktree `.md` with a closed near-miss fence and a body emits a module size limit when Git does not name its bytes. A file ending at the fence can still be read in full.
+- No author decisions needed human review. The content-addressed sharing choice is recorded in the R12-F1 Progress entry.
+- Changed files
+        - Source: `change-detection/lib/src/side.rs`, `capture.rs`, `capture/worktree.rs`, `capture/snapshot.rs` (R12-F1, R12-F2.2, R12-F2.3); `documentation/frontmatter.rs`, `documentation.rs`, `lib.rs` (`Parser::DocumentHeader`) (R12-F2).
+        - Tests: `change-detection/lib/tests/l1/common.rs` (`Repo::damage_object`), `lib/tests/l1/document_headers.rs`, `lib/tests/l1/rename_routing.rs` (R12-F1); `lib/src/documentation/tests.rs`, `lib/src/capture/snapshot.rs` inline tests, `lib/tests/l1/document_headers.rs` (R12-F2).
+        - Docs and skills: `change-detection/docs/report.md`, `docs/overview.md`, `.claude/skills/change-detection/SKILL.md` (R12-F1, R12-F2, R10-F1.13); `~/.claude/skills/use-change-detection` republished.
+        - Iteration records: `log.md`, `review-12.md` (frontmatter only).
+- Final verification on macOS, after every subagent finished
+        - `just test` in `change-detection/` passed 808 L1 tests in 23.313 s of nextest time, with 0 skipped and none at or above 5 s. It verifies every row.
+        - `just lint` exited 0 for both crates with 0 warnings. `just check-tier-coverage change-detection` reported 0 stranded tests. `git diff --check` passed.
+        - Repeated measurements (dev-profile CLI, `/usr/bin/time -l`, load average 9–13 from other host activity):
+                - `change repo --base '75c6281ee^' --head 75c6281ee --json` took 58.33 s and peaked at 382.0 MiB. Review 12 measured 60.97 s and 413.7 MiB. The output was `completed` and 1,077,345 bytes, the same size as before.
+                - Guide table (worktree / staged / commits MiB, three-dash fences, identical untracked copies, so one new-side effect per guide; every run `completed` with the expected effect count):
+
+                | Guides | Review 12 | This cycle |
+                |---|---:|---:|
+                | 24 short | 4.2 / 4.0 / 4.0 | 3.9 / 3.8 / 3.6 |
+                | 48 short | 4.4 / 4.2 / 4.0 | 4.2 / 3.8 / 3.8 |
+                | 24 at about 947 KiB | 7.8 / 8.1 / 7.8 | 5.7 / 4.7 / 4.6 |
+                | 48 at about 947 KiB | 7.1 / 6.5 / 6.4 | 5.0 / 4.8 / 4.7 |
+                | 48 at about 1.9 MiB | 8.9 / 8.8 / 8.3 | 6.0 / 5.8 / 5.7 |
+                | 24 at about 3.8 MiB | 8.9 / 8.3 / 8.3 | 7.7 / 7.6 / 7.6 |
+                | 48 at about 3.8 MiB | 9.0 / 8.8 / 8.7 | 8.0 / 7.7 / 7.7 |
+
+                - The five staged Rust controls were not re-run. Those fixtures hold no Markdown, staged capture never takes the changed worktree `Kept` paths, and the `ObjectCache` change affects only header views. The committed sample exercises the same object cache and shows no regression.
+        - No Windows cross-check was run. The changes are byte-level retention, a byte scanner, and cache sharing, with no path, filesystem, or OS-specific code.
+- No performance measurement was deferred.
+
+### Record corrections, 2026-11-29 (review 13)
+
+The behavior note and completion report generalized the disk-only size
+limit to every closed near-miss fence. In the public CLI probe with
+`#[path = "notes.md"]`, both three- and four-dash files that ended at the
+closing fence were readable in full and produced no size limit at
+`notes.md`. Adding a body made the worktree-only routes emit the limit.
+Staging the same bytes supplied a full read again. The statements above
+now describe that boundary.
+
+The completion report also described prefix selection as once per full
+blob. The public `analyze_recording_parses` probe recorded two 39-byte
+structural scans of a header ending at EOF in worktree, staged and
+commit modes, with one documentation parse in each. The matcher calls
+`header_len` again for a view marked complete. The worktree rename from
+`.txt` to `.md` also reselected its view after the associated full read.
+The revised text scopes memoization to its cache entry and states the
+copied-guide test's actual modes. The 1 MiB YAML bound and 4 KiB envelope
+allowance still apply. [Review 13 verification](review-13.md#previous-finding-verification)
+
+The remaining missing-object note also described every extension other
+than `.rs` and `.md` as losing access to an unchanged module. With the
+same Rust contents and the stored object removed, `notes.json` completed
+and preserved `notes::deep`, while `notes.txt` produced a partial result
+with located object errors. The exception is now stated in terms of the
+file types whose full bytes capture retains.
+
+## Implementation of Review Findings #13
+
+> **started at:** 2026-11-29T14:55:12-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/Volumes/coding/rusty-biscuit/features/2026-10-26-change-detection/review-13.md'
+- this is iteration 13 of the review-to-implement cycle
+- the review's `implemented` flag was already `false` before repairs began
+- the review-10 through review-12 repairs are uncommitted in the working tree; this run builds on them
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R13-F1 | Fenced Markdown can establish a Rust test placement | fixed | every child below verified; the module walk rejects a `.md` route that opens with a closed envelope (shared `HeaderScan::envelope` decision) and emits `module_path_unknown` at that path on that side |
+| R13-F1.1 | Disk-only Markdown at a Rust module path, header-only and with body, three- and four-dash → decline new placement with a located limit; keep old placement | fixed | `document_header_fenced_markdown_module_declines_its_rust_placement_in_every_mode` disk-only rows (three/four dash, header-only/with body): new side has exactly the `module_path_unknown` limit at `notes.md`, probe placed old side only; failed before the fix |
+| R13-F1.2 | Full reads in worktree (pinned), staged, commits, with and without body → same side-local decision in every mode; Git-object failures preserved | fixed | same test, pinned/staged/commits rows give the same result; `document_header_fenced_markdown_module_with_an_unavailable_blob_keeps_object_failures`: worktree completes, staged reports new-side `object_missing`/`object_unreadable` at `notes.md` |
+| R13-F1.3 | Cargo explicit `[[test]]` target root at `notes.md` → keep target metadata and old placement; no new-side descendant | fixed | `document_header_fenced_markdown_test_target_root_keeps_only_the_old_placement`: `checks` target keeps `deep` on the old side only; target metadata retained |
+| R13-F1.4 | Build-script tree importing the Markdown module → old-side `build_script` evidence kept; scoped limit for new branch | fixed | `document_header_fenced_markdown_build_script_module_keeps_old_side_evidence`: `build_script` limit at `deep.rs` is old-side only (was `both`) plus new-side limit at `notes.md`; genuine Rust control stays `both` |
+| R13-F1.5 | Declaration roles and `#[cfg(test)]` Markdown alias → keep genuine production role; no Markdown-derived test role or conditional limit on the descendant | fixed | `document_header_fenced_markdown_test_alias_adds_no_role_or_gate`: helper production only, no `conditional_compilation` limit on `deep.rs`; genuine Rust control gives both roles and the limit |
+| R13-F1.6 | Controls: valid three-dash doc effect, four-dash diagnostic, genuine Rust `notes.md` → unchanged | clean | controls in the every-mode test: three-dash effect, four-dash `malformed_document`, genuine Rust placed on both sides; `documentation_closed_envelope_matches_the_header_decision` (13 shapes) |
+| R13-F1.7 | Report, overview, caller skill, `GitSnapshot::read` comment → describe the shared Rust-placement check for fenced Markdown and when a size limit applies | fixed | `docs/report.md`, `docs/overview.md`, repo skill, `Snapshot::read`/`GitSnapshot::read` comments describe the fenced-Markdown placement check and when a size limit applies; `just publish-skills` exit 0 |
+| R13-F2 | Scanning an undecided Markdown header takes materially longer | fixed | every child below verified; line-oriented search (`BufRead::skip_until` + bulk `from_utf8`) and `DocumentHeader::selected` carried through cache promotion, aliases, matcher and memory snapshot |
+| R13-F2.1 | Unpinned and pinned worktree capture, 48 × 947 KiB unterminated / four-dash divider → bounded fallback, same output, no material CPU increase | fixed | 48 × 947 KiB worktree user CPU: unterminated 2.64 → 1.67 s untracked, 2.64 → 1.65 s pinned; divider 2.63 → 1.66 s, 2.61 → 1.65 s; JSON byte-identical; footprint unchanged (~52 MiB, bounded window) |
+| R13-F2.2 | Staged and committed object capture → same efficient bounded search | fixed | staged/commits unterminated 0.13 → 0.08 s, divider 0.10 → 0.08 s (closed control 0.08 s); one scan per content asserted in `document_header_selected_prefix_is_reused_by_full_readers_and_the_matcher` |
+| R13-F2.3 | Header-to-full cache promotion and full-file aliases → reuse an already selected view; keep the full read | fixed | same test: `.txt`→`.md` rename and both-suffix alias recorded `[1052672, 1052672]`, short closed header renamed `[39, 39]` before; one scan in every mode after; full and header outputs unchanged |
+| R13-F2.4 | Matcher and memory snapshot → carry the selected length so the matcher does not reselect; one semantic parse | fixed | same test: closed header without body `[39, 39]` and complete undecided guide `[900015, 900015]` before; one scan plus one documentation parse of the kept prefix after; memory snapshot passes `selected` |
+| R13-F2.5 | Early-stop and reported-bound controls → unchanged results, window and early stop | clean | equivalence oracles unchanged and passing (`documentation_kept_header_reads_like_the_whole_window`, small-shape test, closed-envelope test, cache tests); new `frontmatter_line_search_matches_the_character_decoder` (~7,400 shapes, every offset); closed control 1.57 → 1.53 s identical output |
+
+### Progress
+
+- starting the work on 'R13-F1 Fenced Markdown can establish a Rust test placement' at 14:55:38
+        - **Defect class:** Rust quoted inside a recognized, closed Markdown frontmatter envelope is accepted as a side-local Rust module route whenever a full byte source happens to be available.
+        - **Repair:** `cargo::targets::walk`, the one reader that feeds captured bytes to Rust module recovery, now checks every Markdown path (`side::is_markdown_path`) with the new `documentation::opens_closed_envelope` before `RustCache::module_declarations`. A closed envelope ends that route with a located `module_path_unknown` limit (`analysis: cargo`, the walking side, the `.md` path) and marks the walk incomplete, so the old side keeps its genuine placement and the new side places nothing below the file. The check reads the full bytes when `Snapshot::read` returned them (`complete: true`). When the read was `TooLarge` or failed, it reads `Snapshot::read_header` instead. When the closing line is recognized within the 1 MiB plus 4 KiB header window, every mode therefore makes the same placement decision, including a disk-only or pinned worktree, staged and commits, at any body size. `opens_closed_envelope` and `header_scan` now share one `HeaderScan::envelope` decision (`Absent`, `Closed { end, terminated }`, `Undecided`). `header_len` results are unchanged. A closing line at the last byte counts as closed only when the bytes are the whole document.
+        - **Decision, limit kind:** `module_path_unknown` in every mode. Alternative 1: `analysis_limit_reached`, which the disk-only body case already emitted. I rejected it because the docs define that code as a size bound, and a header-only file well under every bound would have to report a size limit. Alternative 2: a new limit code, rejected as a schema change for something `module_path_unknown` already means ("literal declarations could not establish a module path"). The schema is unchanged. The `report.md` code table now names this case.
+        - **Decision, header fallback instead of header-first:** checking `read_header` before every full read would load a genuine Rust `.md` module's pinned blob twice, because the cache keeps a header entry and then the full read reloads it. Consulting the header only when the full read gave no bytes costs nothing on the common path. It also means a stored object that cannot be read is not reported when the captured frontmatter already decides (worktree with an unavailable index blob), since that read is not required. When the header read fails as well (staged or commits with the object damaged), the original `object_missing`/`object_unreadable` is reported unchanged.
+        - **Decision, scope:** the check applies only to Markdown paths. A `.rs` file never gets it, so ordinary Rust syntax recovery is unchanged. Cargo-script frontmatter (`---cargo`) is not a fence for `header_len` in any case, and is in the unit test.
+        - **Disclosed edge:** a `.md` file whose `---` opener is not closed within the 1 MiB plus 4 KiB header window is not a recognized closed envelope. Documentation reports `analysis_limit_reached` for an LF or CRLF opener in that case. The fallback currently omits that limit when a lone CR ends the opening line. Module discovery keeps its previous size-dependent behavior (parsed as Rust when the full read is available, `analysis_limit_reached` otherwise). This matches the review's "recognized closed" scope.
+        - **Sites swept:**
+                - `cargo::targets::walk`: fixed. It covers ordinary module routes, every Cargo target root (lib/bin/test/example/bench, explicit or automatic), and the build-script root, because `CargoSide::module_index` walks each distinct root through it.
+                - Test identity, declaration-role projection, cfg/`conditional_compilation` and `build_script` limits, and `TargetUnknown`/`ModulePathUnknown` on descendants: clean, fixed through the walk. They are all derived from `ModuleMap` routes in `cargo.rs` `module_index`/`rust_context_with`.
+                - `source::RustCache::module_declarations`: clean. Its only caller is the walk, through `rust_context`.
+                - `source::compare_rust_file` / `FileFacts::analyze`: clean. Changed-row dispatch (`lib.rs` `classify_path`) sends only `.rs` paths to Rust, and a changed `.md` goes to documentation through `read_header`.
+                - `cargo.rs` `load_manifest` full read: clean (TOML only).
+                - `include!`-like handling: clean. It is reported as a `macro_expansion`/`generated_code` limit from Rust facts and never followed to read another file.
+                - Documentation matcher and changed-row header reads: clean, unchanged.
+        - **Tests (Level 1, `lib/tests/l1/document_headers.rs`):** each failed before the fix, at its first fenced case, with `placement_limits` `[]` instead of the new-side `module_path_unknown`, or a new-side `notes::deep` record.
+                - `document_header_fenced_markdown_module_declines_its_rust_placement_in_every_mode` (F1.1, F1.2, F1.6): three and four dashes, header-only and with body, plus a genuine Rust control, each in disk-only, worktree-pinned, staged and commits. It asserts the exact limit set at `notes.md`, the probe record `(old placed, new not)`, the three-dash documentation effect and the four-dash `malformed_document`. The control asserts no limit and both sides placed.
+                - `document_header_fenced_markdown_module_with_an_unavailable_blob_keeps_object_failures` (F1.2): the index object is removed or corrupted. The worktree is `completed` with no object error and the same decision. Staged reports exactly the new-side object failure at `notes.md` and no test records.
+                - `document_header_fenced_markdown_test_target_root_keeps_only_the_old_placement` (F1.3): `[[test]] checks` rooted at `notes.md`. Fenced cases keep `checks`/`["deep"]` on the old side only and give a new-side limit. The control keeps both sides.
+                - `document_header_fenced_markdown_build_script_module_keeps_old_side_evidence` (F1.4): fenced `build_script` at `deep.rs` is `[Old]` (was `[Both]`) with the new-side limit at `notes.md`. The control is `[Both]`.
+                - `document_header_fenced_markdown_test_alias_adds_no_role_or_gate` (F1.5): genuine `mod deep;` plus `#[cfg(test)] #[path = "notes.md"]`. Fenced: `helper` is `[Production]`, there is no `conditional_compilation` at `deep.rs`, and only `module_path_unknown` at `notes.md`. Genuine Rust control: `[Production, Test]` and `conditional_compilation` on `both`.
+                - Unit test `documentation::tests::documentation_closed_envelope_matches_the_header_decision`: 13 shapes, including LF, CRLF, BOM, a closing line at EOF complete versus cut, unclosed, unrepeated and mismatched near misses, Rust, a leading blank line, `---cargo`, and a closing line past the window.
+                - Updated `document_header_disk_only_frontmatter_at_module_path_is_a_limit`: `analysis_limit_reached` → `module_path_unknown` (the deliberate decision above).
+        - **Output change for previously correct inputs:** only the disk-only worktree `.md` module with a closed envelope and a body. Its new-side limit code changes from `analysis_limit_reached` to `module_path_unknown`. Placements and other records are unchanged. `ANALYZER_VERSION` stays 6, covered by the uncommitted bump from 5 in this cycle chain.
+        - **Docs:** `change-detection/docs/report.md` (Mermaid decision flow, "Fenced Markdown is never Rust" paragraph, full-read table reduced to non-fenced files, the closing example rewritten to the `summary: |` case with its mode-independent result, `module_path_unknown` code row), `docs/overview.md` size-bounds bullet, `.claude/skills/change-detection/SKILL.md` "Markdown is header-only", `Snapshot::read` doc (`side.rs`) and the `GitSnapshot::read` comment (`capture/snapshot.rs`, which said a closed envelope is never kept whole; a file ending at the closing line is). The caller skill transcludes both pages: `just publish-skills` exited 0.
+        - **Focused checks:**
+                - `cargo nextest run -p change-detection -E 'test(fenced_markdown)'`: 5 of 5 failed before the fix and 5 of 5 passed after (longest 0.97 s).
+                - `cargo nextest run -p change-detection -E 'test(document_header) | test(module) | test(target) | test(build_script) | test(role) | test(frontmatter) | test(documentation)'`: 234 of 234 passed. The longest test is 2.01 s, an existing large-rename test.
+                - The wider slice adding `parse_sharing`, `capture`, `header`, `rename` and `unavailable` passed 310 of 310 (longest 3.48 s at load 15).
+                - `test_identities::`, `analysis::`, `analyze::`, `target_discovery::` and `robustness::` passed 413 of 413.
+                - `cargo nextest run -p change-detection-cli -E 'test(loaders)'`: 18 of 18 passed.
+                - `just lint` exited 0 with 0 warnings.
+- work completed for 'R13-F1 Fenced Markdown can establish a Rust test placement' at 15:19:13
+- starting the work on 'R13-F2 Scanning an undecided Markdown header takes materially longer' at 15:19:13
+        - **Defect class:** avoidable structural work to resolve or reuse a bounded Markdown prefix: the undecided-envelope search decoded every character of the window, and readers reselected a prefix that had already been chosen for the same content.
+        - **Repair, search:** `HeaderScan::closing` (shared by `header_scan` and `opens_closed_envelope` through `HeaderScan::envelope`) now reads each candidate line with the new `any_line`: one LF search with `BufRead::skip_until` (the platform `memchr`, which is precompiled in std and stays fast in the unoptimized dev profile), a `contains(b'\r')` check for CRLF and lone-CR terminators, and one bulk `std::str::from_utf8` per line, using `Utf8Error::valid_up_to` to end the decoded text at the first invalid or incomplete character exactly where the character decoder did. The per-character `line` stays only for the first line and the lone-CR blank-line probe (`could_open`), which stop at the first character that cannot open a fence. The window, BOM handling, near-miss rule, and `Undecided` fallback are unchanged. The returned boundary and recorded scan length stay the same. The recorded scan length tracks the decoded line boundary. The LF search can also read up to the next LF or the end of the window past a lone CR or an invalid byte. No dependency: the `memchr` crate is only in the lockfile, and measured at opt-level 0 its `memchr2` loop over the 48-guide window took 156 ms against 28 ms for `skip_until`.
+        - **Repair, reuse:** `DocumentHeader` now carries `selected`, the `header_len` chosen when the view was made (`of`, `of_vec`, `of_captured`, `of_unpinned`), and `DocumentHeader::prefix()` returns that prefix and whether it is the whole document. The documentation matcher reads `prefix()` instead of calling `header_len` again on a `complete` view. `ObjectCache::retain_full`, behind `retain`, `retain_document`, and the header-to-full promotion in `ObjectCache::read`, keeps a view already selected for the id (a `Cached::Header`, or an initialized `Cached::Full` view) when the whole blob is stored. A full reader at a `.txt` alias or a later full read of the same blob therefore no longer drops the view, and the independently requested full read is kept. Output is unchanged, so `ANALYZER_VERSION` stays 6 and no doc under `change-detection/docs/` changes. The repository skill's "Markdown is header-only" paragraph now names the line search, `selected`, and the retained view.
+        - **Sites swept:**
+                - `documentation/frontmatter.rs` `header_scan`/`header_len` and `HeaderScan::closing`: fixed (line search).
+                - `documentation/frontmatter.rs` `opens_closed_envelope`: fixed through the same `HeaderScan::envelope`. The R13-F1 tests pass unchanged.
+                - `cargo/targets.rs` `opens_with_markdown_envelope`: clean. It decides a `.md` module path's envelope from an independently requested full read, or from `read_header` only when that read is unavailable. It repeats the structural envelope scan on the bytes from that reader. The LF and CRLF search is faster on the measured guide workloads.
+                - `side.rs` `DocumentHeader::of`/`of_vec`/`of_captured`/`of_unpinned`: fixed (carry `selected`).
+                - `capture/snapshot.rs` `digest_objects` (`retain` or `retain_header(of_vec)`), `ObjectCache::read` (promotion), `retain_document`, `retain_header`: fixed through `retain_full`. `ObjectCache::read_header` (`OnceLock::get_or_init`, or the stored header): clean.
+                - `capture/snapshot.rs` `GitSnapshot::read_header` `Source::Bytes` arm (`DocumentHeader::of` per call): clean, because capture never gives a Markdown path `Source::Bytes` (Markdown always retains `Header`) and every `read_header` caller reads Markdown only. `Source::Header` returns the stored view: clean.
+                - `capture.rs` worktree loop (`Kept::Pinned` → `retain_document`/`retain_header`; `Kept::Bytes`/`Kept::Local` → `retain`): fixed. A `.txt` copy retained after the `.md` copy keeps the `.md` view.
+                - `capture/worktree.rs` `read_leaf` (`of_unpinned`, `of_captured`): clean. One selection per disk file read, as R12-F2 decided for parallel reads, now with the fast search.
+                - `documentation.rs` matcher `read`: fixed (`prefix()`).
+                - `lib.rs` changed-row dispatch (`read_header` → `header.bytes`): clean. It selects nothing.
+                - Test-only `side.rs` `MemorySnapshot::read_header` and `documentation/tests.rs` `Counting`: clean. The view carries `selected`, so the matcher no longer selects it a second time.
+        - **Tests:**
+                - New L1 `document_header_selected_prefix_is_reused_by_full_readers_and_the_matcher` (`lib/tests/l1/document_headers.rs`): five shapes in untracked worktree, worktree-pinned, staged, and commits. They are an unclosed `---` guide of exactly 1 MiB plus 4 KiB renamed `.txt`→`.md`, the same guide at both suffixes, a closed header with a body renamed `.txt`→`.md`, a closed header with no body, and an unclosed opener of 900,015 bytes. Each mode asserts exactly one `Parser::DocumentHeader` scan, no longer than the kept prefix, and one `Parser::Documentation` parse of exactly the kept prefix. It also asserts the guide's documentation effect, or none, and no documentation limit. Before the fix it failed in every one of the 20 mode × shape cells. The unclosed window shapes recorded `[1052672, 1052672]`, and `[1052672, 1052672, 1052672]` for both suffixes worktree-pinned. The closed renamed shape recorded `[39, 39]` in both worktree modes. Closed no-body recorded `[39, 39]` and the 900,015-byte shape `[900015, 900015]` in all four modes. After the fix every cell records one scan. It runs in 1.28 s.
+                - New unit test `documentation::frontmatter::tests::frontmatter_line_search_matches_the_character_decoder` (`lib/src/documentation/frontmatter/tests.rs`): for about 7,400 shapes of up to four pieces (dashes, LF, CR, CRLF, space, text, BOM, an invalid byte, an incomplete three-byte character) and every start offset, `any_line` returns the same line (content, end, terminated, lone CR) and records the same scan length as the character decoder `line(start, |_| true)`.
+                - The oracles `documentation_kept_header_reads_like_the_whole_window`, `documentation_header_prefix_matches_the_whole_read_for_every_small_shape`, `documentation_closed_envelope_matches_the_header_decision`, `capture_full_blob_header_view_is_selected_once` and `capture_retained_document_reuses_the_selected_view` pass unchanged (the last one's literal view now spells `selected: 0`).
+        - **Measurements** (`/tmp/r13-bench/bench.sh`: dev-profile CLI, `/usr/bin/time -l`, 48 identical untracked guides with 947 KiB of `docs/topics/ci-cd.md` padding whose standalone dash lines are `***`; before is `/tmp/r13-bench/change-before`, the saved pre-repair binary; user CPU s / peak footprint MiB; the second worktree and pinned pair is a repeat run):
+
+                | Variant | Mode | Before | After |
+                |---|---|---:|---:|
+                | unclosed `---` | worktree | 2.64 / 52.9 (2.57) | 1.67 / 52.9 (1.66) |
+                | unclosed `---` | pinned | 2.64 / 51.7 (2.60) | 1.65 / 52.5 (1.65) |
+                | unclosed `---` | staged | 0.13 / 8.0 | 0.08 / 8.0 |
+                | unclosed `---` | commits | 0.13 / 7.9 | 0.08 / 8.0 |
+                | `----` divider, no repeat | worktree | 2.63 / 52.3 (2.56) | 1.66 / 53.4 (1.65) |
+                | `----` divider, no repeat | pinned | 2.61 / 52.4 (2.54) | 1.65 / 52.5 (1.65) |
+                | `----` divider, no repeat | staged | 0.10 / 5.9 | 0.08 / 6.0 |
+                | `----` divider, no repeat | commits | 0.10 / 5.9 | 0.08 / 5.9 |
+                | closed `---` control | worktree | 1.57 / 6.5 (1.53) | 1.53 / 6.4 (1.53) |
+                | closed `---` control | pinned | 1.58 / 6.3 (1.54) | 1.54 / 6.5 (1.53) |
+                | closed `---` control | staged | 0.08 / 6.0 | 0.08 / 6.2 |
+                | closed `---` control | commits | 0.08 / 5.9 | 0.08 / 6.1 |
+
+                All twelve JSON reports are byte-identical before and after (`cmp`), and every run exited 0. The load averages were 8.61 before and 7.09 after for the first runs, and 5.82 and 5.27 for the repeat. The undecided worktree cases now sit at the pre-R12 1.65 s level, about 0.12 s above the closed control. That 0.12 s is the bounded 1 MiB plus 4 KiB search, which these inputs require. The roughly 52 MiB footprint of the undecided worktree rows is unchanged: those rows keep each window because the envelope is undecided.
+        - **Focused checks:**
+                - `cargo nextest run -p change-detection -E 'test(document) | test(frontmatter) | test(header) | test(parse_sharing) | test(capture) | test(rename) | test(unavailable) | test(fenced_markdown) | test(envelope)'`: 168 of 168 passed. The longest test was 2.68 s (`rename_to_disabled_with_an_unavailable_blob_reads_the_disk_side`).
+                - `cargo nextest run -p change-detection-cli -E 'test(loaders)'`: 18 of 18 passed (longest 1.89 s).
+                - `just lint` exited 0.
+- work completed for 'R13-F2 Scanning an undecided Markdown header takes materially longer' at 15:47:45
+- orchestrator reconciliation at 15:54:38
+        - Inspected the combined diff: the fenced-envelope check sits at the single module reader (`cargo::targets::walk`), applies only to Markdown paths, and lets a failed read stay a failure when the header cannot decide. `DocumentHeader::selected` is set by every constructor and read by the matcher. The new `frontmatter/tests.rs` is declared by `mod tests;` in `frontmatter.rs`.
+        - **Remaining edge, accepted:** a `.md` module that opens `---` with no closing line inside the 1 MiB plus 4 KiB window is not a closed envelope, so its old behavior stays: it is parsed as Rust when a full read is available and gets `analysis_limit_reached` otherwise. The review scoped the repair to the recognized closed envelope ("No further fence recovery is needed").
+        - **Repeated measurements** (orchestrator, dev CLI, `/usr/bin/time -l`; "before" is `/tmp/r13-bench/change-before`, built after R13-F1 and before R13-F2):
+                - `change repo --base '75c6281ee^' --head 75c6281ee --json`: before 57.07 s and 400.2 MiB, after 58.73 s and 379.9 MiB. Both outputs are 1,077,345 bytes and byte-identical, the same size as review 13's. Load 4.9–10.
+                - Five staged controls, rebuilt as small fixtures because review 13 saved none (best of three; small Rust edit, 30-module tree, build-script tree, cross-package `#[path]` import, JSON edit): before 74/76/76/75/19 ms, after 77/78/78/77/21 ms. JSON outputs are byte-identical. The absolute values include process start for these fixtures and are not comparable with review 13's 25/76/74/24/16 ms.
+                - Tracked-guide size series (`/tmp/r13-series/series.sh`, unchanged closed-header guides with `src/lib.rs` edited, worktree / staged / commits peak MiB; each run had the expected two `documentation_declared` effects per guide):
+
+                | Guides | Before | After |
+                |---|---:|---:|
+                | 24 short | 6.0 / 6.0 / 5.8 | 6.2 / 6.0 / 6.0 |
+                | 48 short | 6.3 / 5.9 / 5.9 | 6.4 / 6.2 / 5.9 |
+                | 24 at about 947 KiB | 6.2 / 5.8 / 7.9 | 6.2 / 6.0 / 5.9 |
+                | 48 at about 947 KiB | 6.2 / 5.9 / 6.0 | 6.3 / 6.1 / 6.0 |
+                | 48 at about 1.9 MiB | 6.5 / 6.0 / 6.1 | 6.5 / 6.2 / 6.2 |
+                | 24 at about 3.8 MiB | 10.0 / 9.9 / 9.8 | 10.0 / 9.9 / 9.8 |
+                | 48 at about 3.8 MiB | 10.2 / 9.7 / 9.6 | 10.2 / 9.8 / 9.9 |
+
+                Before and after agree within noise. This fixture differs from review 13's, which gave lower absolute values, so compare only within this table.
+                - The 48 × 947 KiB undecided and closed guide workloads are in the R13-F2 entry above, with before and after numbers.
+
+### Completion Report
+
+- Outcome **complete**. Elapsed duration 1 h 5 min (14:55:12 → 15:54:38).
+- Parent findings: 2 total = 2 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed.
+- Instance rows: 12 total = 10 fixed + 2 clean (R13-F1.6, R13-F2.5). Every row has verification evidence, and no finding or instance ID is open.
+- R13-F1: the Rust module walk declines a `.md` route when it recognizes a closed Markdown envelope within the header window. It uses the same structural fence decision as documentation and emits `module_path_unknown` at that path on that side.
+        - Disk-only, pinned worktree, staged, and commit reads now agree, with and without a body.
+        - The old-side placement, target metadata, build-script evidence, and production roles survive.
+        - Git-object failures stay located.
+        - Decision: `module_path_unknown` was chosen over `analysis_limit_reached` because the file is under every size bound, and over a new code because no schema change is needed. This changes the limit code for one previously reported shape, a disk-only `.md` module with a closed fence and a body. It is recorded in the R13-F1 entry and the docs.
+- R13-F2: the closing-line search is now line-oriented with bulk UTF-8 validation. `DocumentHeader` carries its selected length through cache promotion, full-reader aliases, the matcher, and the test-only memory snapshot.
+        - Undecided 48 × 947 KiB worktree runs went from 2.64 to 1.67 s of user CPU, back at the pre-R12 level.
+        - The five alias and matcher fixture shapes now get one prefix selection per content in every mode. Worktree capture selects a view per disk file, and the Cargo module check performs a separate structural scan.
+        - Outputs are byte-identical.
+- No author decisions need human review.
+- Changed files
+        - Source (R13-F1): `change-detection/lib/src/cargo/targets.rs`, `lib/src/documentation.rs`, `lib/src/documentation/frontmatter.rs`, `lib/src/side.rs` (doc), and `lib/src/capture/snapshot.rs` (comment).
+        - Source (R13-F2): `lib/src/documentation/frontmatter.rs`, `lib/src/side.rs`, `lib/src/documentation.rs`, and `lib/src/capture/snapshot.rs`.
+        - Tests: `lib/tests/l1/document_headers.rs` (five `fenced_markdown` tests, one updated limit test, and `document_header_selected_prefix_is_reused_by_full_readers_and_the_matcher`), `lib/src/documentation/tests.rs` (closed-envelope unit test), and the new `lib/src/documentation/frontmatter/tests.rs` (line-search equivalence).
+        - Docs and skills: `change-detection/docs/report.md`, `docs/overview.md`, and `.claude/skills/change-detection/SKILL.md`; `use-change-detection` was republished.
+        - Iteration records: `log.md` and `review-13.md` (frontmatter only).
+- Final verification on macOS, run after both subagents had finished
+        - `just test` in `change-detection/` passed 816 of 816 L1 tests in 21.910 s of nextest time, with 0 skipped and none at or above 5 s. It verifies every row.
+        - `just lint` exited 0, `just check-tier-coverage change-detection` reported 0 stranded tests, and `git diff --check` passed.
+- No Windows cross-check was run. The changes are a byte scanner, view metadata, and a module-route decision, with no path, filesystem, or OS-specific code.
+- No performance measurement was deferred.
+
+### Record corrections, 2026-11-29 (review 14)
+
+- The scan description treated invalid UTF-8 as the only source of extra
+  lookahead. The implementation first searches for LF, including past a
+  lone CR and into the body of a short closed CR header. The reported
+  scan length records the resulting line endpoint. In a CLI replay of
+  the 48-guide fixture with lone CR, the saved pre-repair CLI took 2.71
+  user CPU seconds and the repaired CLI took 18.60 with byte-identical
+  JSON. The public counter reported 39 bytes for the short closed header,
+  even though the LF search looks through the body on that input.
+- The completion report generalized one selection per content from the
+  alias and matcher fixtures to every reader. A public
+  `analyze_recording_parses` replay through `#[path = "notes.md"]` recorded
+  two 900,053-byte structural scans of the same header, one during
+  capture and one during module discovery, and one documentation parse.
+  The alias and matcher fixture claims still hold.
+- The placement summary also described the fence decision at any size.
+  The CLI kept the new-side `module_path_unknown` with an early closer
+  and a 1.2 MiB body. Moving that closer past the window gave a new-side
+  Cargo `analysis_limit_reached` for disk-only bytes, while with the object
+  readable the full reader could establish a descendant. The bounded
+  behavior was already disclosed in the detailed repair entry.
+- The description of a closer outside the window implied that the
+  documentation reader always emits a size limit. An unchanged guide
+  with a 1,053,625-byte fenced header and an edited manifest emitted a
+  documentation `analysis_limit_reached` in worktree, staged, and commit
+  comparisons with LF. Replacing the opening LF with lone CR removed
+  the limit on both sides. The same comparison with a bad UTF-8 byte
+  before the closer suppressed the usual `malformed_document` diagnostic.
+
+## Implementation of Review Findings #14
+
+> **started at:** 2026-11-29T16:08:24-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/Volumes/coding/rusty-biscuit/features/2026-10-26-change-detection/review-14.md'
+- this is iteration 14 of the review-to-implement cycle
+- the review's `implemented` flag was already `false` before repairs began
+- the review-10 through review-13 repairs are uncommitted in the working tree; this run builds on them
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R14-F1 | Markdown header scans repeatedly read past lone carriage returns | pending | |
+| R14-F1.1 | Disk capture (unpinned, pinned) of 48 CR guides, closed/unclosed/four-dash → linear terminator search, same effects and bounds | pending | |
+| R14-F1.2 | Staged and committed object capture of CR guides → object reuse kept, linear scan | pending | |
+| R14-F1.3 | Full-cache alias, exact rename, dispatcher, matcher → one selection, one YAML read, linear | pending | |
+| R14-F1.4 | Cargo Markdown module gate, full bytes and header fallback → same decisions, linear in both scanner calls | pending | |
+| R14-F1.5 | Early close, mixed endings, LF/CRLF/unfenced controls → stop at first LF or CR (one byte for CRLF), keep fast controls | pending | |
+| R14-F1.6 | Work measurement and in-memory snapshot → counter measures actual search work so the regression fails a test | pending | |
+| R14-F2 | A lone carriage return can hide a frontmatter limit or diagnostic | pending | |
+| R14-F2.1 | Oversized closed guide with LF, CRLF, CR opener + LF, all CR, BOM + CR, all modes → same scoped size limit | pending | |
+| R14-F2.2 | Invalid UTF-8 before closer with same opener shapes → `malformed_document` at the invalid byte | pending | |
+| R14-F2.3 | Complete extraction and decidable bounds controls → preserved | pending | |
+| R14-F2.4 | Side-specific matcher, changed-file row, JSON/plain → limit/diagnostic on affected side, good effect kept, exit 0 | pending | |
+| R14-F2.5 | Cargo closed-envelope check and native config loaders → unchanged | pending | |
+| R14-F3 | Structured report locations count lone carriage returns as text | pending | |
+| R14-F3.1 | Frontmatter field and element spans with lone CR → written line and column | pending | |
+| R14-F3.2 | Fenced YAML loader and UTF-8 cut locations → actual line boundaries | pending | |
+| R14-F3.3 | Native JSON and YAML change locations and diagnostics (JSON and plain) → authored locations | pending | |
+| R14-F3.4 | Native TOML, Cargo manifest, lockfile → existing acceptance and rejection preserved | pending | |
+| R14-F3.5 | Other location sources (Rust, changed ranges, file paths, capture) → conventions kept | pending | |
+| R13-F1 | Fenced Markdown placement guidance omits the header window | pending | |
+| R13-F1.7 | Report, diagram, limit definition, overview, caller-skill mirrors → state bounded decision and fallback | pending | |
+| R13-F1.8 | Repository skill and full-reader source docs → state the recognition bound | pending | |
+| R13-F1.9 | Module and documentation controls → original outcomes preserved | pending | |
+
+### Progress
+
+- starting the work on 'R14-F1 — Markdown header scans repeatedly read past lone carriage returns' at 16:09:52
+        - defect class: a line-terminator search that looks for one terminator byte past an earlier, different terminator, so a later line restarts the search over bytes already examined and the work counter reports only the decoded line end
+        - discovered: `line_end` used `BufRead::skip_until(b'\n')`, then looked for a CR before it; with lone-CR lines every `HeaderScan::closing` → `any_line` step re-read the rest of the window up to the next LF (or the window end). `scanned` was raised only to the decoded line end, so the lookahead was invisible to `Parser::DocumentHeader`. The character decoder `HeaderScan::line` already stops at the first CR or LF but also left its one-byte CRLF peek uncounted
+        - changed: `line_end` now uses `memchr::memchr2(b'\n', b'\r', ..)` and returns how many bytes it examined (through the terminator, plus one byte after a CR); `HeaderScan::examine` raises `scanned` to that extent and adds it to a new `searched` sum; `HeaderScan::line` counts its CRLF peek the same way. `memchr = "2.7"` added to `lib/Cargo.toml` (already locked at 2.8.0 via tree-hugger) and to `docs/dependencies.md`. Doc comments on `header_len`, `HeaderScan`, `any_line`, and `line_end` and the skill's "Markdown is header-only" invariant now say where each search stops and what the counter covers. `Envelope`, `header_len`, `header_scan`, and `opens_closed_envelope` decisions are unchanged
+        - counter semantics: `scanned` (what `Parser::DocumentHeader` records) now includes the byte after a lone CR and the rest of a line holding an invalid byte (the terminator search always read those; the old count did not). Existing bounds adjusted in `documentation_kept_header_reads_like_the_whole_window`: "lone cr" and the lone-CR near-miss allow `len + 1`, "near-miss cut by invalid utf-8" 35 → 38. `frontmatter_line_search_matches_the_character_decoder` keeps line-result equivalence from every offset, asserts `(scanned, searched)` equals an independently computed first-CR-or-LF extent, and equals the decoder's counts whenever the examined bytes are valid UTF-8
+        - tests added: `frontmatter_lone_cr_closing_line_stops_the_search` (unit; lone-CR body and CR-then-LF body behind `---\r…\r---\r`: scanned = header + 1, searched = header + 3), `frontmatter_unclosed_lone_cr_search_is_linear` (unit; unclosed lone-CR opener over the 1 MiB + 4 KiB window: searched ≤ window + lone CRs), `document_header_lone_cr_header_scan_stops_at_the_closing_line` (L1, public `analyze_recording_parses`, worktree/pinned/staged/commits: one effect, the documentation parse is exactly the header, every `DocumentHeader` record is exactly header + 1 bytes)
+        - red check: with the pre-repair `line_end` swapped in (reporting the bytes `skip_until` examined), all five targeted tests failed, including the unit linear bound (`searched 12593091213 of a 1052672-byte window`) and the L1 scan length; restored and all passed
+        - sibling sweep: `HeaderScan::line` (first line and `lines_first_is_fence`) per-character, stops at first CR/LF: clean, peek now counted; `any_line`/`closing`: fixed; `opens_with_fence` (`str::lines` once per `read_document`, linear; R14-F2 owns the fallback): no change; `read_document`'s `ends_with` check O(1); `Payload::second_document_marker`/`yaml_loader` `line_spans` and `json_loader::byte_at` single linear passes; `source/compare.rs` LF index single pass; `report.rs` line/column (R14-F3 owns): untouched; capture (`side.rs` `DocumentHeader::of`/`of_vec`/`of_unpinned`/`of_captured`, `capture/snapshot.rs`, `capture/worktree.rs`) call only `header_len`: fixed through the shared scanner; Cargo gate (`cargo/targets.rs` → `opens_closed_envelope`) uses the same `HeaderScan::envelope`: both of its scans (capture + gate) are now linear, not deduplicated
+        - measured (`/tmp/r14-bench/bench.sh`, 48 × ~947 KiB guides, dev CLI, user CPU s; "regressed" = current tree with the pre-repair `line_end`, "before" = `/tmp/r13-bench/change-before`): cr-unterminated worktree 2.58 / 18.31 / 1.79, pinned 2.62 / 18.28 / 1.79, staged 0.13 / 0.43 / 0.09, commits 0.13 / 0.43 / 0.09; cr-divider worktree 2.60 / 18.37 / 1.79, pinned 2.58 / 18.28 / 1.79, staged and commits 0.10 / 0.43 / 0.08; cr-late (closer after the CR padding) worktree 3.33 / 19.12 / 2.45, pinned 3.33 / 18.96 / 2.45, staged and commits 0.81 / 1.09 / 0.75; mixed (CR run, closer, LF body) worktree 2.73 / 6.44 / 2.30, pinned 2.73 / 6.45 / 2.30, staged and commits 0.73 / 0.79 / 0.71; cr-closed and early (short closed CR header) 1.54 / 1.57 / 1.57 worktree, 0.08 staged and commits throughout. LF controls: closed 1.53 / 1.57 / 1.57, unterminated 2.59 / 1.67 / 1.79, divider 2.58 / 1.66 / 1.79 worktree (pinned the same, staged and commits ≤ 0.13). Load averages 3.4–11.7 (1 min). All 36 JSON outputs byte-identical across the three binaries; footprints unchanged
+        - open: LF unterminated/divider are ~0.1 s (≈6 %) slower than the regressed binary (still ~0.8 s faster than before), because the `memchr` crate is unoptimized in the dev profile while std's `memchr` behind `skip_until` is prebuilt optimized; a `[profile.dev.package.memchr] opt-level` override would close it but is a root `Cargo.toml` change, not made
+        - verified: `cargo nextest run -p change-detection --features test-fixtures -E 'test(/frontmatter|document_header|header|documentation::|parse_sharing/)'` 91 passed; `just lint` in `change-detection/` clean
+        - orchestrator decision: keep `memchr2` without a workspace `[profile.dev.package.memchr]` override. Alternatives were (a) that override, which changes the dev fingerprint of every crate built on `memchr` across the workspace for a dev-only 0.1 s, and (b) caching a lookahead LF position, which is linear but reads past the first terminator and contradicts R14-F1.5's stop rule. The LF cost stays about 31 % below the pre-repair saved binary, and release builds optimize `memchr`
+- work completed for 'R14-F1 — Markdown header scans repeatedly read past lone carriage returns' at 16:37:11
+- starting the work on 'R14-F2 — A lone carriage return can hide a frontmatter limit or diagnostic' at 16:37:11
+        - defect class: an incomplete-read fallback decides whether a frontmatter opener was present with a different line boundary than the complete-block extractor, so the same opener counts as absent once the closer is unreadable
+        - discovered: `opens_with_fence` (the `read_document` fallback used when `extract_frontmatter_block` finds no closed block and the read was cut by the window, a non-`complete` prefix, or invalid UTF-8) took `str::lines().next()`, which splits on LF only; `extract_frontmatter_block` splits with `line_spans` (LF, CRLF, lone CR). So `---\r…` with an unreadable closer read as "no opener" and lost `FrontmatterTooLarge` (or `Malformed` at the invalid byte). Sibling instance: `HeaderScan::envelope` kept an `Undecided` branch (`run.is_empty() && first.lone_cr && lines_first_is_fence`) only to mirror `str::lines` joining blank lone-CR lines, so `\r\r---\n…` with no closer in the window kept the whole window and the old fallback reported a false `analysis_limit_reached` for a document the extractor says has no frontmatter
+        - changed (`lib/src/documentation/frontmatter.rs`): `opens_with_fence` now takes the first line from `line_end` (the same LF/CRLF/lone-CR boundary as `line_spans`), strips an optional BOM, and trims to `---`; the invalid-byte → `Malformed` at the invalid byte, window cut → `FrontmatterTooLarge` at start, complete file → no frontmatter split and the four-dash near-miss decision are unchanged. Removed the lone-CR `Undecided` branch, `HeaderScan::lines_first_is_fence`, and the now-unread `ScannedLine::lone_cr` field (and its slot in the unit-test `parts` tuple); `envelope`'s `could_open` comment now names the shared boundary. `header_len`'s doc ("split and trim exactly as `extract_frontmatter_block` and `opens_with_fence`") is accurate again and kept. `ANALYZER_VERSION` was already bumped 5 → 6 in this unreleased cycle; not bumped again
+        - contract change in `documentation_kept_header_reads_like_the_whole_window` (`lib/src/documentation/tests.rs`): "cr-joined fence" (`\r---\n` + body) was `kept: None` (whole window), `scanned: Some(6)`; renamed "blank lone-cr line then fence" with `Some(0)`, `Some(2)` (the CR plus its lookahead byte) because a lone CR ends the blank first line for the extractor, so nothing opens; added "blank lone-cr lines then fence" (`\r\r---\n…`) with the same expectation
+        - tests added (`lib/tests/l1/document_headers.rs`, public `analyze` in worktree, staged, and commit modes, one repository per test): `document_header_window_cut_{lf,crlf,lone_cr_opener,lone_cr,bom_lone_cr}_is_a_limit` (R14-F2.1 at `summary` = 1,052,672 bytes, closer past the window, plus the R14-F2.3 slack control at 1 MiB + 16: `analysis_limit_reached`, side both, start byte 0, no candidate, no diagnostic); `document_header_invalid_byte_and_complete_controls_for_every_ending` (R14-F2.2 `malformed_document`, side both, at the invalid byte's offset, for all five shapes; R14-F2.3 controls per shape: bad byte after a valid closer keeps old and new effects, short valid unclosed and unrepeated four-dash guides report nothing); `document_header_lone_cr_cut_is_reported_on_the_affected_side_only` (R14-F2.4, commits forward and reversed for the oversized and invalid lone-CR guides: good-side effect, `markdown_frontmatter` file row, limit or diagnostic on the bad side only, completed); `document_header_blank_lone_cr_line_before_a_fence_opens_nothing` (sibling: `\r\r---` with a closer past the window and a closed `\r---` block report no limit, diagnostic, or effect). CLI: `loaders_lone_cr_frontmatter_past_the_header_bound_is_a_limit_in_json_and_plain` (`cli/tests/l1/loaders.rs`: JSON limit at `docs/cr.md` byte 0, plain names `analysis_limit_reached in documentation` and `docs/cr.md`, exit 0). Assertions use byte offsets, not line/column, leaving R14-F3 to the other agent
+        - red check: before the fix, the LF and CRLF window-cut tests passed; the lone-CR opener, all lone CR, and BOM plus lone CR window-cut tests, the invalid-byte test (first failure `cr opener`, no diagnostic), and the side-specific test (no limit on the new side) failed. The CLI test failed with only the old `opens_with_fence`. The blank-lone-CR test failed with the old `opens_with_fence` and the old `Undecided` branch reconstructed (false limit). All pass after the fix
+        - sibling sweep (`grep` for `.lines()`, `split('\n')`, `find('\n')`, LF byte scans in `lib/src`, `cli/src`): `frontmatter.rs` `opens_with_fence` fixed; `HeaderScan::envelope` lone-CR `Undecided` branch removed; `read_document`'s `ends_with(['\n', '\r'])` cut check already handles CR: clean; `config/yaml_loader.rs` `second_document` uses `line_spans`: clean; `config/json_loader.rs` `byte_at` counts `\n` to match serde_json's LF-only line numbers, not a fence decision: clean; `report.rs` `Position::at` LF-only line count: R14-F3, untouched; `source/compare.rs` `SideView::new` LF-only `line_starts` for Rust declaration lines: a line-number site of the R14-F3 location class, not a fence decision, left to R14-F3; `cli/src` `'\n'` uses are output formatting: clean
+        - R14-F2.5: `cargo::targets::walk` → `opens_closed_envelope` maps both `Absent` and `Undecided` to "not closed", so removing the `Undecided` branch does not change the Cargo gate; the TOML, JSON, and YAML native loaders have no Markdown fence fallback (no `---`/frontmatter reference outside the YAML loader's own document-marker scan): unchanged, and the `document_header_fenced_markdown_*` placement tests still pass
+        - docs: `docs/report.md` and `docs/overview.md` state the 1 MiB limit and its first-line location without naming line endings, so they now hold for lone CR as written; no change
+        - verified: `cargo nextest run -p change-detection --features test-fixtures -E 'test(/frontmatter|document_header|documentation::/)'` 88 passed (each new library test 0.25–0.40 s); `cargo nextest run -p change-detection-cli -E 'test(/loaders_lone_cr_frontmatter/)'` passed (1.23 s); `just lint` in `change-detection/` clean
+- work completed for 'R14-F2 — A lone carriage return can hide a frontmatter limit or diagnostic' at 16:58:00
+- starting the work on 'R14-F3 — Structured report locations count lone carriage returns as text' at 16:58:00
+        - defect class: a byte offset is turned into a user-visible line and column with an LF-only line counter for input whose reader accepts lone CR as a line break
+        - discovered: `report::Position::at` is the only byte-to-position conversion for structured text; every config (`config::span_of`, `locate`), Cargo (`cargo/shape.rs` → `span_of`), and frontmatter (`Payload::span`/`point`, cut `Span::starting_at`) location goes through it via `Span::of`/`Span::starting_at`. `source/compare.rs` `SideView::position` builds its own LF-only `line_starts` and never calls `Position::at`; `LineRange`/`UnassignedRange` come from the same LF index and the Rust diff hunks; file paths and capture diagnostics carry no line. `config/json_loader.rs` `byte_at` maps serde_json's LF-only `line`/`column` to a byte and is correct as is. The CLI plain renderer prints `span.start.line:column` and computes nothing
+        - changed (`lib/src/report.rs`): `Position::at` walks `memchr2_iter(b'\n', b'\r')` over the prefix; LF, a CR not followed by LF, and the LF of a CRLF each end one line. Byte, char-boundary clamping, and scalar-value columns unchanged; a byte between CR and LF stays on the CR's line one column past it. `Position` and `Position::at` docs updated; new unit tests `lib/src/report/tests.rs` (`position_lf_crlf_and_lone_cr_each_end_one_line`, `position_between_cr_and_lf_stays_on_the_cr_line`, `position_clamps_to_a_char_boundary_and_keeps_the_byte`)
+        - changed (`lib/src/source/compare.rs`): comment at `SideView::new` recording that Rust lines stay LF-only to match rustc (R14-F3.5); no behavior change
+        - decision: TOML keeps its rejection of lone CR unchanged; its malformed-document diagnostic (toml reports one byte past the first lone CR) now reads 2:1 instead of 1:(len+2), because the shared rule puts that byte at the start of the next written line. No separate LF-only path was kept for TOML (one rule for structured text); LF and CRLF TOML locations are unchanged
+        - tests added (`lib/tests/l1/line_endings.rs`, registered in `main.rs`): `line_endings_locate_structured_findings_on_their_written_lines` (R14-F3.1–.3, one commit comparison, each fixture in LF/CRLF/CR: guide `kind` 3:7, element `42` 6:5, unresolved target 7:5, whole wrong `blast_radius` 3:15, fenced duplicate 4:1, tag 3:9, second document 3:1, malformed 3:1, JSON `count` old/new 3:12, YAML `count` 2:1, JSON duplicate key 3:5, YAML tag 2:1; every ending equals the LF line/column with bytes shifted by its line endings; the valid declaration matches on both sides); `line_endings_mixed_utf8_cut_is_located_on_its_written_line` (LF opener then CR lines: 3:16, byte 32); `line_endings_toml_keeps_crlf_locations_and_rejects_lone_cr` (R14-F3.4: scalar `count` 2:1 at byte 11/12 for LF/CRLF, typed `serde = 5` dependency change at line 7 for LF/CRLF, CRLF diagnostics equal LF's line/column; CR: `malformed_document` on both sides for config and Cargo readers of `conf/scalar.toml`, `Cargo.toml`, `Cargo.lock`, no config or dependency change). CLI `loaders_lone_cr_diagnostics_are_located_on_their_written_lines` (JSON duplicate key line 3, YAML tag line 2, frontmatter `kind_invalid` line 3, JSON and plain `path:line:column` agree)
+        - tests strengthened (`lib/tests/l1/document_headers.rs`): `document_header_invalid_byte_and_complete_controls_for_every_ending` and `document_header_lone_cr_cut_is_reported_on_the_affected_side_only` now also assert the invalid byte at 3:14 (new helper `malformed_line_column`)
+        - before the fix: lone-CR cases failed as reported (CR guide/config collapsed to line 1, e.g. JSON `count` 1:29, guide `kind` 1:24; mixed cut 2:29; TOML 1:12/1:13/1:11; CLI JSON duplicate key 1:34); LF and CRLF already passed. After: all pass; no existing test expectation changed
+        - docs: `docs/report.md` "Paths and locations" states what ends a line for structured text and for Rust; `docs/change-report-v1.schema.json` `position` description says the same (no shape change). `ANALYZER_VERSION` stays 6, covered by the uncommitted 5 → 6 bump in this cycle. The caller skill transcludes `report.md` whole; `just publish-skills` not run
+        - verified: `cargo nextest run -p change-detection --features test-fixtures -E 'test(/report|config|robustness|frontmatter|document_header|line_endings|analysis|cargo_identity|declaration_spans|documentation|source::|manifest_regions|rename_routing/)'` 498 passed (slowest 3.93 s, new tests ≤ 0.25 s); `cargo nextest run -p change-detection-cli -E 'test(/loaders/)'` 20 passed (new test 1.15 s); `just lint` clean for both crates
+        - orchestrator decision: one line rule for all structured text. The alternative was a TOML-only LF counter, which would keep TOML's lone-CR rejection at 1:(n+2) instead of 2:1. TOML rejects every lone CR and its byte offset is unchanged, so the single rule moves only the location of that rejection and matches how editors show the file
+- work completed for 'R14-F3 — Structured report locations count lone carriage returns as text' at 17:23:55
+- starting the work on 'R13-F1 — Fenced Markdown placement guidance omits the header window' at 17:23:55
+        - defect class: documentation promises a bounded structural classification unconditionally, without the window that limits it and the fallback outside it

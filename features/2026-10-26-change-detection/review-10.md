@@ -11,10 +11,13 @@ recurrence: true
 reviewed_by: codex/gpt-6.2-sol
 created: '2026-11-29T02:30:55-08:00'
 spec: 2026-10-26-change-detection/spec.md
-implemented: false
+implemented: true
 description: A **feature** review of `2026-10-26-change-detection/spec.md`
 feature: 2026-10-26-change-detection/review-10.md
 previous: 2026-10-26-change-detection/review-9.md
+next: 2026-10-26-change-detection/review-11.md
+log: /Volumes/coding/rusty-biscuit/features/2026-10-26-change-detection/log.md
+implemented_by: claude/opus
 ---
 
 # Review 10 of Change Detection
