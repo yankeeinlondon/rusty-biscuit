@@ -2,13 +2,120 @@
 kind: plan
 area: claudine
 total-phases: 7
-# Hold: Phase 4 must not start; see "Hold before Phase 4" below.
 stop-before-phase: 4
 created: 2026-11-23
 status: planned
-phase: 1
+phase: 2
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1:
+- claudine/cli/src/commands/document_check/mod.rs
+- claudine/cli/src/commands/document_check/tasks.rs
+- claudine/cli/tests/fixtures/check/codes/default_values_invalid/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/default_values_invalid/control/ask.md
+- claudine/cli/tests/fixtures/check/codes/default_values_invalid/control/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/default_values_invalid/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/default_values_invalid/finding/ask.md
+- claudine/cli/tests/fixtures/check/codes/default_values_invalid/finding/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/operation_mismatch/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/operation_mismatch/control/notes.md
+- claudine/cli/tests/fixtures/check/codes/operation_mismatch/control/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/operation_mismatch/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/operation_mismatch/finding/notes.md
+- claudine/cli/tests/fixtures/check/codes/operation_mismatch/finding/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/task_option_invalid/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/task_option_invalid/control/ask.md
+- claudine/cli/tests/fixtures/check/codes/task_option_invalid/control/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/task_option_invalid/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/task_option_invalid/finding/ask.md
+- claudine/cli/tests/fixtures/check/codes/task_option_invalid/finding/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/task_target_invalid/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/task_target_invalid/control/ask.md
+- claudine/cli/tests/fixtures/check/codes/task_target_invalid/control/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/task_target_invalid/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/task_target_invalid/finding/ask.md
+- claudine/cli/tests/fixtures/check/codes/task_target_invalid/finding/seq.yaml
+- claudine/cli/tests/l1/dry_run_body_sections.rs
+- claudine/cli/tests/l1/dry_run_body_source.rs
+- claudine/cli/tests/l1/dry_run_check.rs
+- claudine/cli/tests/l1/dry_run_dropped_optionals.rs
+- claudine/cli/tests/l1/error_guards.rs
+- claudine/cli/tests/l1/error_guards/sequence-scope-allow.toml
+- claudine/cli/tests/l1/sequence_errors_cli.rs
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_default_values_invalid_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_default_values_invalid_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_no_executable_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_no_executable_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_operation_mismatch_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_operation_mismatch_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_option_invalid_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_option_invalid_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_target_invalid_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_target_invalid_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run1_reports_every_problem_and_previews_the_composable_task.snap
+- claudine/cli/tests/l1/snapshots/l1__sequence_error_blocks__sequence_block_exclusive_executable.snap
+- claudine/cli/tests/l1/snapshots/l1__sequence_error_blocks__sequence_projection_exclusive_executable.snap
+- claudine/lib/generated/shipped.json
+- claudine/lib/src/composition/document_class.rs
+- claudine/lib/src/composition/error/mod.rs
+- claudine/lib/src/composition/error/render/mod.rs
+- claudine/lib/src/composition/error/render/sequence.rs
+- claudine/lib/src/composition/mod.rs
+- claudine/lib/src/composition/sequence/declarations.rs
+- claudine/lib/src/composition/sequence/declarations/tests.rs
+- claudine/lib/src/composition/sequence/grammar.rs
+- claudine/lib/src/composition/sequence/model.rs
+- claudine/lib/src/composition/sequence/normalize.rs
+- claudine/lib/src/composition/sequence/preflight/inputs.rs
+- claudine/lib/src/composition/sequence/preflight/mod.rs
+- claudine/lib/src/composition/sequence/preflight/tests.rs
+- claudine/lib/src/composition/sequence/reserved.rs
+- claudine/lib/src/composition/sequence/task/tests.rs
+- claudine/lib/src/composition/sequence/tests.rs
+- claudine/lib/src/diagnostics/registry.rs
+- claudine/lib/src/diagnostics/registry/codes.rs
+- claudine/lib/tests/l1/diagnostic_detail_conformance.rs
+- claudine/lib/tests/l1/main.rs
+- claudine/lib/tests/l1/schema_key_parity.rs
+- claudine/lib/tests/l1/task_grammar.rs
+- claudine/registration/sequence.yaml
+- darkmatter/lib/generated/shipped.json
+- darkmatter/lib/src/markdown/compose/expression/call_binding/translate.rs
+- darkmatter/lib/src/markdown/schemas/about.rs
+- darkmatter/lib/tests/l1/meta_schema_phase3.rs
+- simplified-schema/lib/generated/shipped.json
+- simplified-schema/lib/src/lib.rs
+- simplified-schema/lib/src/resolve.rs
+- simplified-schema/lib/src/resolve/recursive.rs
+- simplified-schema/lib/src/schema/export.rs
+- simplified-schema/lib/src/shipped/registry.rs
+- simplified-schema/lib/src/simplified/convert.rs
+- simplified-schema/lib/src/simplified/grammar.rs
+- simplified-schema/lib/src/simplified/mod.rs
+- simplified-schema/lib/src/simplified/narrowing.rs
+- simplified-schema/lib/src/simplified/serialize.rs
+- simplified-schema/lib/src/simplified/types.rs
+- simplified-schema/lib/src/validate.rs
+- simplified-schema/lib/tests/l1/isolated_constraint.rs
+- simplified-schema/lib/tests/l1/main.rs
+docs_updated_during_phase_1:
+- claudine/docs/cli/sequence.md
+- claudine/docs/topics/flow-control/sequences.md
+- simplified-schema/docs/topics/language/objects-and-named-types.md
+- simplified-schema/docs/topics/language/types.md
+- simplified-schema/docs/topics/language/unions.md
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1:
+- .claude/skills/claudine/cli-reference.md
+- .claude/skills/claudine/module-map.md
+- .claude/skills/claudine/SKILL.md
+- .claude/skills/simplified-schema/SKILL.md
+- claudine/docs/use-skills/use-claudine/sequences.md
+packages:
+- simplified-schema
+- darkmatter
+- claudine
+- claudine-cli
 ---
 
 # Ergonomic sequences implementation plan
@@ -380,7 +487,7 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
 
 ### Wave 1
 
-- [ ] **Lower Isolation**
+- [x] **Lower Isolation**
   - Add the constraint through Simplified Schema's `grammar.rs`,
     `resolve.rs`, `resolve/recursive.rs`, `convert.rs`, `validate.rs`,
     `narrowing.rs`, `serialize.rs`, and `schema/export.rs`. Include
@@ -392,7 +499,7 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
   - Add the public keyword constant, bump the Simplified Schema preparation
     revision, and run its targeted L1 tests using source schemas. Phase 2 owns
     the coordinated generated artifact write.
-- [ ] **Define Task Grammar**
+- [x] **Define Task Grammar**
   - Extend `ExecutableField::{key,from_key,noun}` and the canonical reserved
     catalog. Make the form-aware option validator shared by strict and
     lenient normalization, group legs, and standalone task parsing.
@@ -409,7 +516,7 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
 
 ### Phase 1 checkpoint
 
-- [ ] **Verify Parser Contracts**
+- [x] **Verify Parser Contracts**
   - Run focused L1 tests in Simplified Schema and Claudine using the respective
     package recipes. Confirm that the shared executable list, no-executable
     diagnostic, and authored option partition agree. Check reference examples
