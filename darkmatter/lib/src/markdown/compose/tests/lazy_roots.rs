@@ -687,3 +687,92 @@ mod ambient_repository {
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     }
 }
+
+/// A host's extension of `current` through the real pipeline: the catalog
+/// selected with `with_global_catalog` admits its members on every surface
+/// and in a transcluded child, and only the provider answers them.
+mod extended_current {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::markdown::compose::context::current::test_support::{ScriptedRefresh, pid_catalog};
+
+    fn extended(provider: Arc<ScriptedRefresh>) -> ComposeOptions {
+        options(provider).with_global_catalog(pid_catalog())
+    }
+
+    #[test]
+    fn every_surface_reads_an_extension_member_from_the_provider() {
+        let provider = ScriptedRefresh::new([
+            ("claudine_pid", serde_json::json!(4242)),
+            ("agent_pid", serde_json::Value::Null),
+        ]);
+        let (composed, report) = compose(
+            "---\npid: '{{ current.claudine_pid }}'\n---\n\
+             body {{ current.claudine_pid }} child=[{{ current.agent_pid }}]\n\
+             ::block when=\"current.agent_pid == null\"\nno child yet\n::end-block\n",
+            extended(provider.clone()),
+        );
+
+        assert_eq!(composed.frontmatter().as_map().get("pid"), Some(&serde_json::json!(4242)));
+        assert!(composed.content().contains("body 4242 child=[]"), "{}", composed.content());
+        assert!(composed.content().contains("no child yet"), "{}", composed.content());
+        assert!(report.warnings.is_empty(), "an observed null is no partial capture: {:?}", report.warnings);
+        assert!(provider.calls().iter().all(|key| key == "claudine_pid" || key == "agent_pid"), "{:?}", provider.calls());
+    }
+
+    #[test]
+    fn without_the_catalog_an_extension_member_is_an_unknown_path() {
+        let provider = ScriptedRefresh::new([("claudine_pid", serde_json::json!(4242))]);
+        let error = compose_error("{{ current.claudine_pid }}\n", options(provider.clone()));
+        assert!(error.to_string().contains("current.claudine_pid"), "{error}");
+        assert!(provider.calls().is_empty(), "{:?}", provider.calls());
+    }
+
+    #[test]
+    fn bare_current_names_the_extension_members_and_observes_nothing() {
+        let provider = ScriptedRefresh::new([("claudine_pid", serde_json::json!(4242))]);
+        let (composed, _) = compose("{{ keys(current) }}\n", extended(provider.clone()));
+        assert!(composed.content().contains("claudine_pid") && composed.content().contains("agent_pid"), "{}", composed.content());
+        assert!(provider.calls().is_empty(), "{:?}", provider.calls());
+    }
+
+    #[test]
+    fn a_transcluded_child_reads_under_the_selected_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = "root\n\n::file child.md\n";
+        std::fs::write(dir.path().join("root.md"), root).unwrap();
+        std::fs::write(dir.path().join("child.md"), "child {{ current.claudine_pid }}\n").unwrap();
+        let provider = ScriptedRefresh::new([("claudine_pid", serde_json::json!(4242))]);
+
+        let (composed, report) = compose(root, extended(provider).with_source_file(dir.path().join("root.md")));
+
+        assert!(composed.content().contains("child 4242"), "{}", composed.content());
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    }
+
+    /// The call check types the selected catalog's members, so a number
+    /// passed where no conversion applies is refused before the provider is
+    /// asked; a numeric use is accepted.
+    #[test]
+    fn the_call_check_rejects_a_misused_member_before_any_read() {
+        let provider = ScriptedRefresh::new([("claudine_pid", serde_json::json!(4242))]);
+        let error = compose_error("{{ keys(current.claudine_pid) }}\n", extended(provider.clone()));
+        let rejected = error.rejected_call().expect("a call-check rejection");
+        assert_eq!(rejected.function, "keys", "{error}");
+        assert!(provider.calls().is_empty(), "rejected before evaluation: {:?}", provider.calls());
+
+        let (composed, _) = compose("{{ min(current.claudine_pid, 5) }}\n", extended(provider));
+        assert_eq!(composed.content().trim(), "5");
+    }
+
+    #[test]
+    fn the_selected_catalog_is_the_options_catalog() {
+        let options = ComposeOptions::new();
+        assert!(options.global_catalog().is_none());
+        let options = options.with_global_catalog(pid_catalog());
+        let catalog = options.global_catalog().expect("the selected catalog");
+        assert!(catalog.current_member("claudine_pid").is_some());
+        assert!(options.clone().global_catalog().is_some(), "a clone keeps the selection");
+    }
+}

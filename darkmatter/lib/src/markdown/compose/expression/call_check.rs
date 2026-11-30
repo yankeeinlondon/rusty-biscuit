@@ -2334,3 +2334,70 @@ mod load_data_options_tests {
         assert_eq!(passive, execution);
     }
 }
+
+/// A host's extension of `current` types its members for the call check;
+/// without that catalog they are `unknown`, and no guard refines them.
+#[cfg(test)]
+mod current_extension_tests {
+    use super::*;
+    use crate::markdown::compose::context::current::test_support::pid_catalog;
+    use crate::markdown::compose::expression::{parse, parse_spanned};
+    use crate::markdown::compose::expression::scope::Polarity;
+
+    fn rejected(source: &str, scope: &TypeScope<'_>) -> bool {
+        check_expression_calls(&parse_spanned(source).unwrap(), scope).iter().any(CallCheck::is_rejected)
+    }
+
+    #[test]
+    fn extension_members_are_typed_by_the_selected_catalog() {
+        let catalog = pid_catalog();
+        let declared = super::super::DeclaredTypes::new(None).with_global_catalog(&catalog);
+        let scope = TypeScope::unguarded(&declared);
+        // A `string` parameter converts a number (`upper(2026)` is
+        // `"2026"`), so the refused calls pass a number where no conversion
+        // applies.
+        for accepted in ["min(current.claudine_pid, 5)", "min(current.agent_pid || 1, 5)", "upper(current.claudine_pid)"] {
+            assert!(!rejected(accepted, &scope), "{accepted}");
+        }
+        for refused in ["keys(current.claudine_pid)", "first(current.agent_pid || 1)"] {
+            assert!(rejected(refused, &scope), "{refused} passes a number to a collection parameter");
+        }
+
+        let pid = scope.type_of_expr(&parse("current.claudine_pid").unwrap()).expect("a typed member");
+        assert!(matches!(pid.declared(), super::super::DeclaredType::Namespace));
+        assert!(!pid.shape().admits_null(), "a required member is a number");
+        let child = scope.type_of_expr(&parse("current.agent_pid").unwrap()).expect("a typed member");
+        assert!(child.shape().admits_null(), "{:?}", child.shape());
+        for unknown in ["current.nope", "ctx.claudine_pid", "ctx.agent_pid"] {
+            let ty = scope.type_of_expr(&parse(unknown).unwrap()).expect("a namespace path");
+            assert!(matches!(ty.shape(), ScopeShape::Unknown { .. }), "{unknown}: {:?}", ty.shape());
+        }
+    }
+
+    #[test]
+    fn default_and_other_catalogs_gain_neither_member() {
+        let other = crate::markdown::compose::context::current::test_support::extended_catalog(&[("acme_pid", "number")]);
+        let none = super::super::DeclaredTypes::new(None);
+        let other = super::super::DeclaredTypes::new(None).with_global_catalog(&other);
+        for (label, declared) in [("default", none), ("other host", other)] {
+            let scope = TypeScope::unguarded(&declared);
+            assert!(!rejected("keys(current.claudine_pid)", &scope), "{label}: an undeclared member is unknown");
+            let ty = scope.type_of_expr(&parse("current.claudine_pid").unwrap()).unwrap();
+            assert!(matches!(ty.shape(), ScopeShape::Unknown { .. }), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_guard_on_a_current_member_refines_nothing() {
+        let catalog = pid_catalog();
+        let declared = super::super::DeclaredTypes::new(None).with_global_catalog(&catalog);
+        let scope = TypeScope::unguarded(&declared);
+        let read = parse("current.agent_pid").unwrap();
+        for guard in ["current.agent_pid != null", "current.agent_pid", "is_number(current.agent_pid)"] {
+            let inside = scope.assume(&parse(guard).unwrap(), Polarity::True);
+            let ty = inside.type_of_expr(&read).unwrap();
+            assert!(!ty.is_refined() && ty.shape().admits_null(), "{guard}: {:?}", ty.shape());
+            assert!(inside.guarded_subjects().is_empty(), "{guard}");
+        }
+    }
+}

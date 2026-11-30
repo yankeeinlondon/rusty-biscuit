@@ -344,6 +344,11 @@ impl<'d> TypeScope<'d> {
     /// global (narrowing never makes one readable) or the guard contradicts
     /// its incoming type.
     fn refine(&self, subject: &Subject, origin: &GuardOrigin, narrow: impl FnOnce(&Shape) -> Shape) -> Self {
+        // `current` is observed afresh by every expression, so what a guard
+        // saw is no fact about the next read.
+        if projection::is_current(subject) {
+            return self.clone();
+        }
         let current = self.type_of(subject);
         if matches!(
             current.declared(),

@@ -2393,16 +2393,51 @@ impl ComposeOptions {
     /// so its unsupplied capabilities fail closed (decision D5).
     ///
     /// [`DarkmatterOwned`]: super::authority::ContextAuthority::DarkmatterOwned
+    ///
+    /// The authority admits the members the selected catalog adds to
+    /// `current` ([`Self::global_catalog`]).
     pub(crate) fn current_authority(&self) -> crate::markdown::compose::context::CurrentAuthority {
-        if self.current.has_provider() {
-            return self.current.clone();
+        let authority = match self.selected_catalog() {
+            Some(catalog) => self.current.with_catalog(catalog),
+            None => self.current.clone(),
+        };
+        if authority.has_provider() {
+            return authority;
         }
         match self.context_authority {
-            super::authority::ContextAuthority::DarkmatterOwned => {
-                self.current.with_ambient_refresh(&self.context)
-            }
-            _ => self.current.clone(),
+            super::authority::ContextAuthority::DarkmatterOwned => authority.with_ambient_refresh(&self.context),
+            _ => authority,
         }
+    }
+
+    /// Selects `catalog` as the host catalog of this composition and every
+    /// transcluded child: the catalog that types the host's globals for the
+    /// call check and whose extension of the reserved `current` root
+    /// ([`GlobalCatalog::current_extension`](crate::markdown::schemas::catalog::GlobalCatalog::current_extension))
+    /// the runtime admits and the checker types. An executable host
+    /// (Claudine) selects its compiled catalog here; a registered host chosen
+    /// with [`Self::with_selected_host`] supplies its own, which wins.
+    ///
+    /// Default: none, so `current` has only Darkmatter's built-in members.
+    #[must_use]
+    pub fn with_global_catalog(mut self, catalog: crate::markdown::schemas::catalog::CatalogHandle) -> Self {
+        self.current = self.current.with_catalog(catalog);
+        self
+    }
+
+    /// The host catalog this composition is analyzed and evaluated under:
+    /// the selected registered host's ([`Self::with_selected_host`]), else
+    /// the one [`Self::with_global_catalog`] selected.
+    pub fn global_catalog(&self) -> Option<&crate::markdown::schemas::catalog::GlobalCatalog> {
+        match &self.selected_host {
+            Some(profile) => Some(profile.globals().as_ref()),
+            None => self.current.catalog(),
+        }
+    }
+
+    /// [`Self::global_catalog`] as a handle the request's authority holds.
+    fn selected_catalog(&self) -> Option<crate::markdown::schemas::catalog::CatalogHandle> {
+        self.selected_host.as_ref().map(|profile| Arc::clone(profile.globals()).into())
     }
 
     /// Adds a single allowed host for remote URL reads.
@@ -4161,6 +4196,15 @@ impl ComposeOptions {
         // whether a refresh capability exists can change a composed result.
         enc.field("current_provider");
         enc.bool(current.has_provider());
+        // Encoded only when present, so an option set without one keeps its
+        // historical fingerprint. The members it adds change what a
+        // `current.*` read admits.
+        if let Some(extension) = current.catalog().and_then(|catalog| catalog.current_extension()) {
+            enc.field("current_extension");
+            for member in extension.shape().into_iter().flat_map(|shape| shape.properties.keys()) {
+                enc.str(member);
+            }
+        }
         enc.field("schema_phase");
         enc.tag(schema_phase_tag(*schema_phase));
 

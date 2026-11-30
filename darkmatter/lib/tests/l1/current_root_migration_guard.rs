@@ -63,8 +63,9 @@ const ALLOWLIST: &[(&str, usize)] = &[
     ("darkmatter/lib/src/markdown/compose/context/capture/capabilities.rs", 2),
     // Doc comment on the eager-requirement scanner.
     ("darkmatter/lib/src/markdown/compose/context/capture/groups.rs", 1),
-    // Doc comment plus negative test on the lazy-root member lookup.
-    ("darkmatter/lib/src/markdown/compose/context/current.rs", 4),
+    // Doc comment plus negative tests on the lazy-root member lookup, with
+    // and without a host extension.
+    ("darkmatter/lib/src/markdown/compose/context/current.rs", 6),
     // `LazyRootMemberUnknown` docs and error text.
     ("darkmatter/lib/src/markdown/compose/expression/error.rs", 4),
     // Negative test through the compose pipeline.

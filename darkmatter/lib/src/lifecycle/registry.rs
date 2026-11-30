@@ -719,9 +719,9 @@ impl EventRegistry {
         self.inner.global_catalog.as_deref()
     }
 
-    /// The registered catalog as registered, so a test can observe a shared
-    /// catalog's ownership.
-    #[cfg(test)]
+    /// The registered catalog as registered: the handle the lifecycle
+    /// executor gives an event's `current` authority, and how a test
+    /// observes a shared catalog's ownership.
     pub(crate) fn global_catalog_handle(&self) -> Option<&CatalogHandle> {
         self.inner.global_catalog.as_ref()
     }

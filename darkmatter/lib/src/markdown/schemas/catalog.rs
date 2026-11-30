@@ -258,6 +258,39 @@ pub struct CurrentMember<'a> {
 /// The name of the one root a host may extend.
 pub const CURRENT_ROOT: &str = "current";
 
+/// The repository-relative path of the shipped file that declares the
+/// built-in `current` members (the shared context type).
+pub const CURRENT_BASE_PATH: &str = "darkmatter/schemas/partials/context-variables.yaml";
+
+/// Where the built-in `current` member `name` is declared in
+/// [`CURRENT_BASE_PATH`]: its key's 1-based line and column, read from the
+/// compiled-in copy of that file. Passive: nothing on the disk is read, so a
+/// caller locates the file itself (an editor in a checkout that holds it)
+/// and otherwise names the path. `None` for a name the context type does not
+/// declare.
+#[must_use]
+pub fn current_base_position(name: &str) -> Option<(usize, usize)> {
+    let text = super::embedded::SHIPPED.iter().find(|document| document.path == CURRENT_BASE_PATH)?.text;
+    let mut in_context = false;
+    for (index, line) in text.lines().enumerate() {
+        let indent = line.len() - line.trim_start().len();
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        match indent {
+            4 => in_context = line.trim_end() == "    context:",
+            8 if in_context => {
+                if line.trim_start().split_once(':').is_some_and(|(key, _)| key == name) {
+                    return Some((index + 1, indent + 1));
+                }
+            }
+            _ if indent < 4 => in_context = false,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Where a catalog's imports resolve.
 enum Source<'a> {
     Embedded(&'a [EmbeddedDocument<'a>], PreparationMode<'a>),
@@ -943,5 +976,25 @@ mod tests {
         assert!(is_global_catalog(include_str!("../../../../schemas/darkmatter.yaml")));
         assert!(!is_global_catalog(include_str!("../../../../schemas/partials/fm.yaml")));
         assert!(!is_global_catalog("$schema:\n  title: string\n"));
+    }
+}
+
+#[cfg(test)]
+mod current_base_position_tests {
+    use super::*;
+
+    /// Every built-in `current` member is located at its key in the shipped
+    /// partial; anything else is not.
+    #[test]
+    fn every_built_in_member_is_located_at_its_key() {
+        let text = include_str!("../../../../schemas/partials/context-variables.yaml");
+        let lines: Vec<&str> = text.lines().collect();
+        for member in GlobalCatalog::darkmatter().current_members() {
+            let (line, column) = current_base_position(member.name).unwrap_or_else(|| panic!("`{}` is located", member.name));
+            assert_eq!(&lines[line - 1][column - 1..column - 1 + member.name.len() + 1], format!("{}:", member.name), "{}", member.name);
+        }
+        for name in ["context", "recent-commits", "claudine_pid", "nope"] {
+            assert_eq!(current_base_position(name), None, "{name}");
+        }
     }
 }

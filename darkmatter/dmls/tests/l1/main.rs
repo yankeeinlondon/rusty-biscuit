@@ -25,6 +25,7 @@ mod content_policy_baseline;
 mod edit_action_editor;
 mod context_construction_guard;
 mod core_schema_types;
+mod current_members;
 mod entry_point_parity;
 mod call_check_agreement;
 mod hashing_guard;

@@ -77,10 +77,27 @@ pub(crate) fn declared_types<'a>(ctx: &DocumentContext<'a>) -> DeclaredTypes<'a>
     let Some(overlay) = ctx.overlay else {
         return DeclaredTypes::for_schema(None);
     };
-    match overlay.bundle() {
+    let declared = match overlay.bundle() {
         Some(bundle) => DeclaredTypes::for_schema(Some(&bundle.effective)),
         None => DeclaredTypes::for_template(overlay.slots.as_ref().and_then(|slots| slots.template.as_deref())),
+    };
+    with_host_catalog(declared, ctx)
+}
+
+/// `declared` typing the globals and the `current` members of the host the
+/// document's overlay selected; unchanged for `md` and an ambiguous
+/// selection, whose `current` has only Darkmatter's built-in members.
+pub(crate) fn with_host_catalog<'a>(declared: DeclaredTypes<'a>, ctx: &DocumentContext<'a>) -> DeclaredTypes<'a> {
+    match host_catalog(ctx) {
+        Some(catalog) => declared.with_global_catalog(catalog),
+        None => declared,
     }
+}
+
+/// The selected registered host's catalog, borrowed from the overlay's host
+/// view for as long as the document context lives.
+pub(crate) fn host_catalog<'a>(ctx: &DocumentContext<'a>) -> Option<&'a darkmatter::markdown::schemas::catalog::GlobalCatalog> {
+    ctx.overlay.and_then(|overlay| overlay.host.as_deref()).and_then(|view| view.catalogs().first())
 }
 
 /// Every shown finding of every call in `expr`, in every branch, with each

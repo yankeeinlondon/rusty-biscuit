@@ -495,6 +495,7 @@ pub(crate) fn with_site_scope<R>(
         .unwrap_or(&empty_frontmatter);
     let declared = DeclaredTypes::for_schema(bundle.map(|bundle| &bundle.effective))
         .with_static_frontmatter(static_frontmatter);
+    let declared = crate::diagnostics::call_check::with_host_catalog(declared, ctx);
     // A current observation of an eligible property types references to it
     // by its value; diagnostics keep the declared types, so no member
     // finding rests on which optional fields the data happens to hold.
@@ -671,16 +672,60 @@ pub fn definition(ctx: &DocumentContext, offset: usize) -> Vec<Location> {
     Vec::new()
 }
 
-/// A bare interpolation variable's frontmatter-key declaration location.
+/// A bare interpolation variable's frontmatter-key declaration location, or
+/// where the `current` member under the cursor is declared.
 fn interpolation_definition(ctx: &DocumentContext, offset: usize) -> Option<Location> {
     let body_base = body_base(ctx.text);
     let interpolation = expressions::interpolation_at(ctx.text, body_base, offset)?;
     let expr = expressions::parse(&interpolation.text).ok()?;
+    // The reserved path wins over a same-named document property.
+    if let Some(name) = expressions::expression_at(&expr, offset.saturating_sub(interpolation.inner.start))
+        .and_then(expressions::root_identifier)
+        .filter(|name| expressions::current_member_path(name).is_some())
+    {
+        return current_member_definition(ctx, &name);
+    }
     let name = expressions::root_identifier(&expr)?;
     let ast = ctx.overlay.and_then(|overlay| overlay.ast.as_ref())?;
     let entry = ast.entry_by_dotted(&name)?;
     let range = ctx.source_map.byte_range_to_lsp(entry.key_span.clone()?)?;
     Some(Location::new(ctx.uri.clone(), range))
+}
+
+/// Where the `current` member `name` (`current.<member>…`) is declared under
+/// the document's selected host: an extension member at its key in the
+/// installed namespace file, a built-in member at its key in the shipped
+/// context type when the document's repository holds that file. `None` for a
+/// member the catalog does not admit, or a built-in member outside such a
+/// checkout (its hover names the shipped path). Reads no schema file: the
+/// positions are the registration's and the compiled-in partial's.
+pub(crate) fn current_member_definition(ctx: &DocumentContext, name: &str) -> Option<Location> {
+    use darkmatter::markdown::schemas::catalog::{CURRENT_BASE_PATH, CurrentMemberOrigin, GlobalCatalog, current_base_position};
+
+    let member = expressions::current_member_path(name)?.split('.').next()?;
+    let catalog = call_check::host_catalog(ctx).unwrap_or_else(|| GlobalCatalog::darkmatter());
+    let (path, line, column) = match catalog.current_member(member)?.origin {
+        CurrentMemberOrigin::Extension => {
+            let view = ctx.host_view();
+            let darkmatter::config::registration::HostSelection::Registered(profile) = view.selection() else {
+                return None;
+            };
+            let namespace = profile.namespace(darkmatter::markdown::schemas::catalog::CURRENT_ROOT)?;
+            let at = namespace.members.iter().find(|(key, _)| key == member)?.1.clone()?;
+            (namespace.location.clone(), at.line, at.column)
+        }
+        CurrentMemberOrigin::Base => {
+            let (line, column) = current_base_position(member)?;
+            let path = ctx.file_context().ok()?.repository_root()?.join(CURRENT_BASE_PATH);
+            if !path.is_file() {
+                return None;
+            }
+            (path, line, column)
+        }
+    };
+    let start = lsp_types::Position::new(u32::try_from(line.checked_sub(1)?).ok()?, u32::try_from(column.checked_sub(1)?).ok()?);
+    let end = lsp_types::Position::new(start.line, start.character + u32::try_from(member.len()).ok()?);
+    Some(Location::new(file_path_to_uri(&path)?, lsp_types::Range::new(start, end)))
 }
 
 /// Document links for `::file`/`::code`/`::toc-linking` targets and

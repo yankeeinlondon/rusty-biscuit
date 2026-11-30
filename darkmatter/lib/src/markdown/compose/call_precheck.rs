@@ -287,6 +287,12 @@ pub(crate) fn check_document(
         Some(globals) => declared.with_binding_view(globals.view()),
         None => declared,
     };
+    // The selected host's catalog types its globals and the members its
+    // extension adds to `current`.
+    let declared = match options.global_catalog() {
+        Some(catalog) => declared.with_global_catalog(catalog),
+        None => declared,
+    };
     let site = TypeScope::unguarded(&declared);
     let mut advisories = Advisories::default();
     let mut rejected = None;

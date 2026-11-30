@@ -20,7 +20,7 @@ use darkmatter::markdown::compose::expression::{
     identifier_prefix_start, is_whole_value_span, lint_expression,
     parse_spanned, reserved_root_descriptors, static_variable_reads, validate_expression,
 };
-use darkmatter::markdown::schemas::catalog::GlobalCatalog;
+use darkmatter::markdown::schemas::catalog::{CURRENT_ROOT, CurrentMemberOrigin, GlobalCatalog};
 use simplified_schema::expression::scan::expression_region_at;
 use simplified_schema::simplified::serialize_property_atom;
 use simplified_schema::{PropertyDef, TypeExpr};
@@ -1095,10 +1095,67 @@ fn member_summary(def: &PropertyDef) -> String {
     }
 }
 
+/// The members of the reserved `current` root under the selected host's
+/// catalogs: the built-in members, then those the host's extension adds.
+/// Darkmatter's own catalog when no host catalog is selected.
+fn current_catalog(catalogs: &[GlobalCatalog]) -> &GlobalCatalog {
+    catalogs.first().unwrap_or_else(|| GlobalCatalog::darkmatter())
+}
+
+/// Completion candidates for `current.<member>` matching `partial`, once
+/// `partial` names `current` and a `.`: every member the selected catalog
+/// admits, built-in first. Reads declarations only.
+pub fn current_member_candidates(partial: &str, catalog: &GlobalCatalog) -> Vec<ExprCompletion> {
+    let Some(member) = current_member_path(partial) else {
+        return Vec::new();
+    };
+    catalog
+        .current_members()
+        .filter(|candidate| candidate.name.starts_with(member))
+        .map(|candidate| {
+            let label = format!("{CURRENT_ROOT}.{}", candidate.name);
+            ExprCompletion {
+                insert_text: label.clone(),
+                label,
+                kind: ExprCompletionKind::ContextVariable,
+                detail: Some(current_member_detail(candidate.origin).to_string()),
+                documentation: Some(member_summary(candidate.definition)),
+            }
+        })
+        .collect()
+}
+
+/// The hover block for `current.<member>` (and a path below it) under the
+/// selected catalog: the member's declared type and description, observed
+/// when the expression is evaluated. `None` for a path the catalog does not
+/// admit.
+pub fn current_member_hover(name: &str, catalog: &GlobalCatalog) -> Option<String> {
+    let path = current_member_path(name)?;
+    let member = catalog.current_member(path.split('.').next().unwrap_or(path))?;
+    let declared = match member.origin {
+        CurrentMemberOrigin::Base => format!(" Declared in `{}`.", darkmatter::markdown::schemas::catalog::CURRENT_BASE_PATH),
+        CurrentMemberOrigin::Extension => String::new(),
+    };
+    Some(format!(
+        "**`{CURRENT_ROOT}.{path}`** — {}\n\n{}, observed when the expression is evaluated.{declared}",
+        member_summary(member.definition),
+        current_member_detail(member.origin),
+    ))
+}
+
+fn current_member_detail(origin: CurrentMemberOrigin) -> &'static str {
+    match origin {
+        CurrentMemberOrigin::Base => "built-in `current` member",
+        CurrentMemberOrigin::Extension => "host `current` member",
+    }
+}
+
+
 /// Completion candidates for host globals matching `partial`: each declared
-/// root, and once `partial` names a root and a `.`, its declared members.
+/// root, and once `partial` names a root and a `.`, its declared members;
+/// and the members of `current` the selected catalog admits.
 pub fn host_global_candidates(partial: &str, catalogs: &[GlobalCatalog]) -> Vec<ExprCompletion> {
-    let mut items = Vec::new();
+    let mut items = current_member_candidates(partial, current_catalog(catalogs));
     for declaration in catalogs.iter().flat_map(GlobalCatalog::globals) {
         let root = declaration.name();
         let Some(shape) = declaration.shape() else { continue };
@@ -1348,6 +1405,15 @@ fn hover_markdown_from(
                 "\n\n{}\n\nThe `ctx` variable is evaluated at _compose_ time (rather than now).",
                 format_ctx_hover_block(descriptor)
             ));
+        }
+    } else if let Some(block) = current_member_path(&name)
+        .is_some()
+        .then(|| current_member_hover(&name, site.declared().global_catalog().unwrap_or_else(|| GlobalCatalog::darkmatter())))
+    {
+        // The reserved path wins over a same-named document property; a
+        // member the catalog does not admit has no description.
+        if let Some(block) = block {
+            value.push_str(&format!("\n\n{block}"));
         }
     } else if let Some(root) = reserved_root_descriptors().iter().find(|root| root.name == name) {
         // A reserved root shadows a same-named frontmatter key, so its catalog
@@ -1781,6 +1847,12 @@ pub fn undeclared_property_message(finding: &UndeclaredPropertyFinding) -> Strin
 pub fn value_completion_partial(value_text: &str, value_start: usize) -> (usize, &str) {
     let token_rel = identifier_prefix_start(value_text);
     (value_start + token_rel, &value_text[token_rel..])
+}
+
+/// The path below the reserved `current` root that `name` reads, if it
+/// reads one.
+pub fn current_member_path(name: &str) -> Option<&str> {
+    name.strip_prefix(CURRENT_ROOT)?.strip_prefix('.')
 }
 
 #[cfg(test)]
