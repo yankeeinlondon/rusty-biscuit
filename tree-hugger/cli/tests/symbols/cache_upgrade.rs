@@ -2802,3 +2802,17 @@ pub fn Sentinel() -> u8 { Value::pick(&Value) }
         },
     });
 }
+
+/// Case and loop boundaries are shared by dead-code detection and declaration
+/// extraction. A revision 70 entry must miss under the new boundaries.
+#[test]
+fn entry_from_extractor_revision_seventy_is_not_served_after_the_dead_code_node_kind_repair() {
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "70", key: OldKey::Computed, file: "cleanup.sh", language: "bash",
+        source: "cleanup() {\n  exit 1\n  echo unreachable\n}\n\nunused_sentinel() {\n  :\n}\n".to_string(),
+        sentinel: "unused_sentinel",
+        probe: |out| Value::from(names(out).iter().any(|name| name == "cleanup")),
+        repaired: Value::Bool(true), stale: Value::Bool(false),
+        revert: |snapshot| rename_record(snapshot, "cleanup", "stale_cleanup"),
+    });
+}

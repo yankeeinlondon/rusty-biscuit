@@ -2922,6 +2922,156 @@ fn dead_code_is_empty_for_clean_file() {
     assert!(tree_file.dead_code().is_empty());
 }
 
+/// One [`TreeFile::dead_code`] case: the file name, which selects the
+/// language; the source; and the one-based lines on which each reported block
+/// starts. A line a reader can reach but the list names is a false positive,
+/// and dead code the list leaves out is a false negative, so both fail.
+type DeadCodeCase = (&'static str, &'static str, &'static [usize]);
+
+const DEAD_CODE_CASES: &[DeadCodeCase] = &[
+    // A `return` inside a case ends that case; the cases after it and the
+    // code after the switch stay reachable.
+    (
+        "switch.js",
+        "function pick(x) {\n  switch (x) {\n    case 1:\n      return \"one\";\n      console.log(\"dead in case\");\n    default:\n      return \"other\";\n  }\n  console.log(\"dead after switch\");\n}\n",
+        &[5],
+    ),
+    (
+        "toplevel.js",
+        "throw new Error(\"boot\");\nconsole.log(\"dead at top level\");\n",
+        &[2],
+    ),
+    (
+        "switch.ts",
+        "function pick(x: number): string {\n  switch (x) {\n    case 1:\n      return \"one\";\n      console.log(\"dead in case\");\n    default:\n      return \"other\";\n  }\n  console.log(\"dead after switch\");\n}\n",
+        &[5],
+    ),
+    (
+        "switch.c",
+        "int pick(int x) {\n  switch (x) {\n    case 1:\n      return 1;\n      dead();\n    default:\n      return 0;\n  }\n}\n",
+        &[5],
+    ),
+    (
+        "switch.cpp",
+        "int pick(int x) {\n  switch (x) {\n    case 1:\n      return 1;\n      dead();\n    default:\n      return 0;\n  }\n}\n",
+        &[5],
+    ),
+    (
+        "Switch.cs",
+        "class C {\n  int Pick(int x) {\n    switch (x) {\n      case 1: return 1; Dead();\n      default: return 0;\n    }\n  }\n}\n",
+        &[4],
+    ),
+    (
+        "Switch.java",
+        "class C {\n  int pick(int x) {\n    switch (x) {\n      case 1:\n        return 1;\n        dead();\n      default:\n        return 0;\n    }\n  }\n}\n",
+        &[6],
+    ),
+    (
+        "switch.go",
+        "package p\n\nfunc pick(x int) string {\n\tswitch x {\n\tcase 1:\n\t\treturn \"one\"\n\t\tprintln(\"dead in case\")\n\t}\n\treturn \"other\"\n}\n\nfunc plain() {\n\treturn\n\tprintln(\"dead\")\n}\n",
+        &[7, 14],
+    ),
+    (
+        "match.py",
+        "def pick(x):\n    match x:\n        case 1:\n            return 1\n            print(\"dead in case\")\n        case _:\n            return 0\n    return 2\n",
+        &[5],
+    ),
+    // `true || panic!()` never panics, so the statement completes; a
+    // `return` in parentheses still leaves the function.
+    (
+        "short_circuit.rs",
+        "fn short_circuit() {\n    let _x = true || panic!(\"never\");\n    after();\n}\nfn always() {\n    let _y = (return);\n    after();\n}\n",
+        &[7],
+    ),
+    // `$ok or exit(1)` runs conditionally; `die` is `exit` by another name.
+    (
+        "load.php",
+        "<?php\nfunction load($ok) {\n  $ok or exit(1);\n  echo \"reachable\";\n  die(\"stop\");\n  echo \"dead after die\";\n  exit;\n  echo \"dead after exit\";\n}\n",
+        &[6, 7, 8],
+    ),
+    (
+        "transfers.swift",
+        "func f() {\n  fatalError(\"stop\")\n  print(1)\n}\nfunc g() -> Int {\n  return 1\n  print(2)\n}\nfunc h(x: Int) -> Int {\n  switch x {\n  case 1:\n    return 1\n    print(3)\n  default:\n    return 0\n  }\n  print(4)\n}\n",
+        &[3, 7, 13],
+    ),
+    (
+        "C.scala",
+        "class C {\n  def f(): Int = {\n    return 1\n    2\n  }\n  def g(): Int = {\n    throw new E()\n    2\n  }\n}\n",
+        &[4, 8],
+    ),
+    // `or die` and a loop control with a modifier run conditionally; `die`
+    // ends the block, `last` the iteration, and `exit` the file.
+    (
+        "pick.pl",
+        "sub pick {\n    return;\n    print \"dead after return\";\n}\nsub load {\n    open my $fh, \"<\", $file or die \"cannot open\";\n    print \"reachable after or-die\";\n    die \"stop\";\n    print \"dead after die\";\n}\nwhile (1) {\n    last if $x;\n    print \"reachable after conditional last\";\n    next unless $y;\n    print \"reachable after conditional next\";\n    last;\n    print \"dead after last\";\n}\nexit 0;\nprint \"dead at file end\";\n",
+        &[3, 9, 17, 20],
+    ),
+    // `cmd || exit 1` runs conditionally; a `case` arm and a `do` group are
+    // blocks of their own, and the script itself is one.
+    (
+        "script.sh",
+        "f() {\n  exit 1\n  echo \"dead after exit\"\n}\ncd /x || exit 1\necho \"reachable after or-exit\"\nwhile test -n \"$x\"; do\n  continue\n  echo \"dead after continue\"\ndone\ncase $x in\n  a) exit 1; echo \"dead in case\";;\n  b) ;;\nesac\necho \"reachable after case\"\nexit 0\necho \"dead at script end\"\n",
+        &[3, 9, 12, 17],
+    ),
+    (
+        "script.zsh",
+        "f() {\n  exit 1\n  echo \"dead after exit\"\n}\ncd /x || exit 1\necho \"reachable after or-exit\"\nwhile test -n \"$x\"; do\n  continue\n  echo \"dead after continue\"\ndone\ncase $x in\n  a) exit 1; echo \"dead in case\";;\n  b) ;;\nesac\necho \"reachable after case\"\nexit 0\necho \"dead at script end\"\n",
+        &[3, 9, 12, 17],
+    ),
+    // `return` must end a Lua block, so only `break` can have dead code
+    // written after it.
+    (
+        "loop.lua",
+        "while true do\n  break\n  local more = 2\nend\n",
+        &[3],
+    ),
+];
+
+fn assert_dead_code_starts_on_lines(case: &DeadCodeCase) {
+    let (name, source, lines) = case;
+    let dir = TempDir::new().unwrap();
+    let path = create_temp_file(&dir, name, source);
+    let tree_file = TreeFile::new(&path).unwrap();
+
+    let starts: Vec<usize> = tree_file
+        .dead_code()
+        .iter()
+        .map(|block| block.range.start_line)
+        .collect();
+    assert_eq!(starts, *lines, "{name}:\n{source}");
+}
+
+macro_rules! dead_code_cases {
+    ($($name:ident => $index:literal),* $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                assert_dead_code_starts_on_lines(&DEAD_CODE_CASES[$index]);
+            }
+        )*
+    };
+}
+
+dead_code_cases! {
+    javascript_switch_case_ends_at_its_return => 0,
+    javascript_top_level_throw_reaches_the_end_of_the_file => 1,
+    typescript_switch_case_ends_at_its_return => 2,
+    c_switch_case_ends_at_its_return => 3,
+    cpp_switch_case_ends_at_its_return => 4,
+    csharp_switch_section_ends_at_its_return => 5,
+    java_switch_group_ends_at_its_return => 6,
+    go_cases_and_functions_report_their_own_dead_code => 7,
+    python_match_arm_ends_at_its_return => 8,
+    rust_short_circuit_operand_does_not_end_its_statement => 9,
+    php_die_ends_the_block_but_or_exit_does_not => 10,
+    swift_statements_end_at_control_transfers_and_fatal_error => 11,
+    scala_block_ends_at_return_or_throw => 12,
+    perl_block_ends_at_return_die_and_unconditional_loop_control => 13,
+    bash_block_ends_at_a_standalone_exit_command => 14,
+    zsh_block_ends_at_a_standalone_exit_command => 15,
+    lua_block_ends_at_break => 16,
+}
+
 // ============================================================================
 // Fallible diagnostics API
 // ============================================================================

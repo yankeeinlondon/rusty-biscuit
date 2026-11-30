@@ -5,6 +5,7 @@
 
 use tree_sitter::Node;
 
+use crate::file::extract::is_block_like_dead_code_container;
 use crate::file::parents::IndexedParent as _;
 use crate::shared::ProgrammingLanguage;
 
@@ -29,11 +30,18 @@ const C_TERMINAL_FUNCTIONS: &[&str] = &["exit", "abort", "_exit", "_Exit", "quic
 const SWIFT_TERMINAL_FUNCTIONS: &[&str] =
     &["fatalError", "preconditionFailure", "assertionFailure"];
 
-/// Perl functions that never return.
+/// Perl builtins that never return.
 const PERL_TERMINAL_FUNCTIONS: &[&str] = &["die", "exit"];
+
+/// Perl loop-control keywords. Each leaves the block or the iteration
+/// without running what follows it.
+const PERL_LOOP_CONTROL: &[&str] = &["last", "next", "redo"];
 
 /// Lua functions that never return.
 const LUA_TERMINAL_FUNCTIONS: &[&str] = &["error", "os.exit"];
+
+/// Shell builtins that end the shell, a function or a loop iteration.
+const SHELL_EXIT_COMMANDS: &[&str] = &["exit", "return", "break", "continue"];
 
 /// Checks if a node represents a terminal statement that never returns.
 ///
@@ -42,6 +50,13 @@ const LUA_TERMINAL_FUNCTIONS: &[&str] = &["error", "os.exit"];
 /// - `throw`/`raise` exceptions
 /// - `panic`/`unreachable` calls
 /// - `break`/`continue` in loops
+///
+/// The node kinds are those of the pinned grammars, which do not all give
+/// these constructs a node of their own. Swift writes `return`, `throw`,
+/// `break` and `continue` as one `control_transfer_statement`; Perl and the
+/// shells write `exit`, `die` and the like as an ordinary call or command,
+/// so there the node counts only when it stands as a statement of its block
+/// (`is_statement_of_block`).
 ///
 /// ## Arguments
 ///
@@ -89,39 +104,22 @@ pub fn is_terminal_statement(node: Node, language: ProgrammingLanguage, source: 
             ) || is_c_exit_call(node, source)
         }
         ProgrammingLanguage::Swift => {
-            matches!(
-                kind,
-                "return_statement" | "throw_statement" | "break_statement" | "continue_statement"
-            ) || is_swift_fatal_error(node, source)
+            // Every control transfer Swift has; none of them is conditional.
+            kind == "control_transfer_statement" || is_swift_fatal_error(node, source)
         }
-        ProgrammingLanguage::Scala => {
-            matches!(
-                kind,
-                "return_statement" | "throw_expression" | "break_statement" | "continue_statement"
-            )
-        }
+        ProgrammingLanguage::Scala => matches!(kind, "return_expression" | "throw_expression"),
         ProgrammingLanguage::Php => {
             matches!(
                 kind,
                 "return_statement" | "throw_expression" | "break_statement" | "continue_statement"
-            ) || is_php_exit_call(node)
+            ) || is_php_exit_or_die(node, source)
         }
-        ProgrammingLanguage::Perl => {
-            matches!(
-                kind,
-                "return_statement" | "last_statement" | "next_statement"
-            ) || is_perl_die_call(node, source)
-        }
+        ProgrammingLanguage::Perl => is_perl_terminal(node, source),
         ProgrammingLanguage::Lua => {
             matches!(kind, "return_statement" | "break_statement")
                 || is_lua_error_call(node, source)
         }
-        ProgrammingLanguage::Bash | ProgrammingLanguage::Zsh => {
-            matches!(
-                kind,
-                "return_statement" | "exit_statement" | "break_statement" | "continue_statement"
-            )
-        }
+        ProgrammingLanguage::Bash | ProgrammingLanguage::Zsh => is_shell_exit_command(node, source),
     }
 }
 
@@ -225,26 +223,120 @@ fn is_swift_fatal_error(node: Node, source: &str) -> bool {
     false
 }
 
-/// Checks if a PHP node is an exit/die call.
-fn is_php_exit_call(node: Node) -> bool {
-    // PHP has a dedicated exit_statement node type
-    node.kind() == "exit_statement"
+/// Whether `node` is PHP `die`, the other spelling of `exit`. The grammar has
+/// no node for it: with arguments it is an ordinary call and without them, a
+/// bare name. PHP reads its keywords in any letter case, so both are read
+/// that way. A bare `die` counts only as a whole statement, because the same
+/// node kind is every constant name (`foo(DIE)` passes a constant).
+fn is_php_exit_or_die(node: Node, source: &str) -> bool {
+    let name = match node.kind() {
+        "exit_statement" => return true,
+        "function_call_expression" => node.child_by_field_name("function"),
+        // Every constant is this node kind, and the rule asks about each node
+        // of the file: the length test keeps the climb to the rare `die`.
+        "name" if node.byte_range().len() == 3 => {
+            return node
+                .indexed_parent()
+                .is_some_and(|parent| parent.kind() == "expression_statement")
+                && node
+                    .utf8_text(source.as_bytes())
+                    .is_ok_and(|text| text.eq_ignore_ascii_case("die"));
+        }
+        _ => None,
+    };
+    name.and_then(|name| name.utf8_text(source.as_bytes()).ok())
+        .is_some_and(|name| name.eq_ignore_ascii_case("die"))
 }
 
-/// Checks if a Perl node is a die/exit call.
-fn is_perl_die_call(node: Node, source: &str) -> bool {
-    if node.kind() != "function_call" {
+/// Whether `node` is a Perl statement that always leaves its block: a
+/// `return`, an unconditional `last`, `next` or `redo`, or a call to `die` or
+/// `exit`. Each counts only as a statement of its own block. A modifier makes
+/// it conditional (`last if …`, `die unless …`) and a low-precedence operator
+/// guards the call (`open … or die …`); the grammar nests the node inside
+/// both rather than standing it beside the other statements, so requiring a
+/// block above it excludes them. A `die` inside `eval { … }` or `do { … }`
+/// ends only that inner block, which is where the walk stops.
+fn is_perl_terminal(node: Node, source: &str) -> bool {
+    let unconditional = match node.kind() {
+        "return_expression" => true,
+        "loop_control_statement" => {
+            let Some(keyword) = node
+                .named_child(0)
+                .filter(|child| child.kind() == "loop_control_keyword")
+            else {
+                return false;
+            };
+            // A modifier (`last if …`) is a second named child; a label is the
+            // only other one an unconditional control has.
+            let label = node.child_by_field_name("label");
+            let mut cursor = node.walk();
+            let conditional = node
+                .named_children(&mut cursor)
+                .skip(1)
+                .any(|child| Some(child.id()) != label.map(|label| label.id()));
+            !conditional
+                && keyword
+                    .utf8_text(source.as_bytes())
+                    .is_ok_and(|text| PERL_LOOP_CONTROL.contains(&text))
+        }
+        "call_expression_with_bareword"
+        | "call_expression_with_spaced_args"
+        | "call_expression_with_args_with_brackets" => {
+            // A call with arguments wraps the named bareword in the call node.
+            let name = node.child_by_field_name("function_name").or_else(|| {
+                node.named_child(0)
+                    .filter(|child| child.kind() == "call_expression_with_bareword")
+                    .and_then(|child| child.child_by_field_name("function_name"))
+            });
+            name.and_then(|name| name.utf8_text(source.as_bytes()).ok())
+                .is_some_and(|name| PERL_TERMINAL_FUNCTIONS.contains(&name))
+        }
+        _ => false,
+    };
+    unconditional && is_statement_of_block(node, &[])
+}
+
+/// Whether `node` is a shell `exit`, `return`, `break` or `continue` written
+/// as a statement of its own. The shells have no statement node for these:
+/// each is a `command` named after the builtin, and the same command in
+/// `cmd || exit 1`, in a subshell or in a pipeline runs conditionally or in
+/// another shell. So the command counts only when nothing but a redirection
+/// or a `!` stands between it and its block.
+fn is_shell_exit_command(node: Node, source: &str) -> bool {
+    if node.kind() != "command" {
         return false;
     }
+    let Some(name) = node.child_by_field_name("name") else {
+        return false;
+    };
+    // `"exit" 1` names the builtin through a quoted string.
+    let spelling = match name.named_child(0) {
+        Some(string) if string.kind() == "string" => string.named_child(0),
+        _ => Some(name),
+    };
+    let named_exit = spelling
+        .and_then(|spelling| spelling.utf8_text(source.as_bytes()).ok())
+        .is_some_and(|text| SHELL_EXIT_COMMANDS.contains(&text));
+    named_exit && is_statement_of_block(node, &["redirected_statement", "negated_command"])
+}
 
-    // Get function name (usually the first child)
-    if let Some(func_node) = node.child(0)
-        && let Ok(text) = func_node.utf8_text(source.as_bytes())
-    {
-        return PERL_TERMINAL_FUNCTIONS.contains(&text);
+/// Whether `node` is a statement of a block, following it up only through the
+/// `transparent` wrapper kinds. Any other wrapper makes the node part of a
+/// larger statement, whose reachability it does not decide on its own.
+fn is_statement_of_block(node: Node, transparent: &[&str]) -> bool {
+    let mut current = node;
+    loop {
+        let Some(parent) = current.indexed_parent() else {
+            return false;
+        };
+        if is_block_like_dead_code_container(parent.kind()) {
+            return true;
+        }
+        if !transparent.contains(&parent.kind()) {
+            return false;
+        }
+        current = parent;
     }
-
-    false
 }
 
 /// Checks if a Lua node is an error() or os.exit() call.
@@ -299,13 +391,7 @@ pub fn find_dead_code_after<'tree>(
             return dead_nodes;
         }
 
-        let is_block = parent_kind.contains("block")
-            || parent_kind.contains("body")
-            || parent_kind.contains("compound")
-            || parent_kind == "statement_list"
-            || parent_kind == "source_file";
-
-        if is_block {
+        if is_block_like_dead_code_container(parent_kind) {
             // Found the block. 'current' is now the direct child of the block
             // (e.g., expression_statement that contains the terminal macro_invocation)
             let mut found_statement = false;
@@ -333,7 +419,11 @@ pub fn find_dead_code_after<'tree>(
 /// Checks if a node kind represents a control-flow boundary.
 ///
 /// Terminal statements inside these constructs do not propagate dead-code
-/// detection to their enclosing scope.
+/// detection to their enclosing scope: a branch, an arm, a loop body or a
+/// closure runs conditionally or later. So does an operand of a boolean or
+/// conditional expression (`ok || panic!()`), which is why those expression
+/// kinds are boundaries as well, although a terminal reached through any
+/// other expression (`let x = (return);`) still counts.
 fn is_control_flow_boundary(kind: &str) -> bool {
     matches!(
         kind,
@@ -354,6 +444,9 @@ fn is_control_flow_boundary(kind: &str) -> bool {
             | "try_statement"
             | "catch_clause"
             | "finally_clause"
+            | "binary_expression"
+            | "ternary_expression"
+            | "conditional_expression"
     )
 }
 
@@ -618,5 +711,174 @@ mod tests {
             let call = find_call(tree.root_node()).expect("a call");
             assert_eq!(is_terminal_statement(call, language, source), terminal, "{source}");
         }
+    }
+
+    /// The one-based lines on which some node is a terminal statement.
+    fn terminal_lines(
+        language: ProgrammingLanguage,
+        grammar: tree_sitter::Language,
+        source: &str,
+    ) -> Vec<usize> {
+        use tree_sitter::Parser;
+
+        fn collect<'tree>(node: Node<'tree>, out: &mut Vec<Node<'tree>>) {
+            out.push(node);
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                collect(child, out);
+            }
+        }
+
+        let mut parser = Parser::new();
+        parser.set_language(&grammar).expect("grammar");
+        let tree = parser.parse(source, None).expect("parse");
+        let mut nodes = Vec::new();
+        collect(tree.root_node(), &mut nodes);
+        let mut lines: Vec<usize> = nodes
+            .into_iter()
+            .filter(|node| is_terminal_statement(*node, language, source))
+            .map(|node| node.start_position().row + 1)
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        lines
+    }
+
+    #[test]
+    fn swift_control_transfers_are_terminal() {
+        let source =
+            "func f() throws {\n  return\n  throw E()\n}\nwhile true {\n  break\n  continue\n}";
+        assert_eq!(
+            terminal_lines(
+                ProgrammingLanguage::Swift,
+                tree_sitter_swift::LANGUAGE.into(),
+                source,
+            ),
+            [2, 3, 6, 7],
+            "{source}"
+        );
+    }
+
+    #[test]
+    fn scala_return_and_throw_are_terminal() {
+        let source = "class C {\n  def f(): Int = {\n    return 1\n    2\n  }\n  def g(): Int = {\n    throw new E()\n    2\n  }\n}";
+        assert_eq!(
+            terminal_lines(
+                ProgrammingLanguage::Scala,
+                tree_sitter_scala::LANGUAGE.into(),
+                source,
+            ),
+            [3, 7],
+            "{source}"
+        );
+    }
+
+    #[test]
+    fn perl_statements_are_terminal_only_without_a_modifier() {
+        let source = "sub f {\n  return;\n  return 1;\n  last;\n  next;\n  redo;\n  last if $x;\n  next unless $y;\n  redo while $z;\n  return if $x;\n  exit if $x;\n}";
+        assert_eq!(
+            terminal_lines(
+                ProgrammingLanguage::Perl,
+                tree_sitter_perl::LANGUAGE.into(),
+                source,
+            ),
+            [2, 3, 4, 5, 6],
+            "{source}"
+        );
+    }
+
+    #[test]
+    fn perl_die_and_exit_are_terminal_only_as_a_whole_statement() {
+        let source = concat!(
+            "sub a { die \"x\"; }\n",
+            "sub b { exit 1; }\n",
+            "sub c { die; }\n",
+            "sub d { exit; }\n",
+            "sub e { die(\"x\"); }\n",
+            "sub f { &die; }\n",
+            "sub g { main::die(\"x\"); }\n",
+            "sub h { DIE \"x\"; }\n",
+            "sub i { exec \"x\"; }\n",
+            "sub j { open F, \"<\", $f or die \"no\"; }\n",
+            "sub k { defined $x || die \"no\"; }\n",
+            "sub l { $x && die \"no\"; }\n",
+            "sub m { $x ? die(\"t\") : 1; }\n",
+            "sub n { my $r = eval { die \"in eval\" }; }\n"
+        );
+        assert_eq!(
+            terminal_lines(
+                ProgrammingLanguage::Perl,
+                tree_sitter_perl::LANGUAGE.into(),
+                source,
+            ),
+            [1, 2, 3, 4, 5, 6, 7, 14],
+            "{source}"
+        );
+    }
+
+    #[test]
+    fn shell_exit_commands_are_terminal_only_as_a_whole_statement() {
+        let source = concat!(
+            "f() {\n",
+            "  exit 1\n",
+            "  return\n",
+            "  break\n",
+            "  continue\n",
+            "}\n",
+            "cd /x || exit 1\n",
+            "test -z \"$x\" && exit 1\n",
+            "(exit 1)\n",
+            "exit 1 >&2\n",
+            "! exit 1\n",
+            "\"exit\" 1\n",
+            "trap 'exit 2' INT\n",
+            "if test -z \"$x\"; then exit 1; fi\n",
+            "time exit 1\n"
+        );
+        assert_eq!(
+            terminal_lines(
+                ProgrammingLanguage::Bash,
+                tree_sitter_bash::LANGUAGE.into(),
+                source,
+            ),
+            [2, 3, 4, 5, 10, 11, 12],
+            "{source}"
+        );
+        assert_eq!(
+            terminal_lines(
+                ProgrammingLanguage::Zsh,
+                tree_sitter_zsh::LANGUAGE.into(),
+                source,
+            ),
+            [2, 3, 4, 5, 10, 11, 12],
+            "{source}"
+        );
+    }
+
+    #[test]
+    fn php_die_is_terminal_like_exit() {
+        let source = concat!(
+            "<?php\n",
+            "function f() {\n",
+            "  exit;\n",
+            "  exit(1);\n",
+            "  die;\n",
+            "  die(\"x\");\n",
+            "  DIE;\n",
+            "  Die(\"x\");\n",
+            "  foo(DIE);\n",
+            "  $ok || die(\"x\");\n",
+            "  $ok or die;\n",
+            "}\n"
+        );
+        assert_eq!(
+            terminal_lines(
+                ProgrammingLanguage::Php,
+                tree_sitter_php::LANGUAGE_PHP.into(),
+                source,
+            ),
+            [3, 4, 5, 6, 7, 8, 10],
+            "{source}"
+        );
     }
 }
