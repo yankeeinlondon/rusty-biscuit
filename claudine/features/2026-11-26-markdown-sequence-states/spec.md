@@ -1,26 +1,9 @@
 ---
 kind: feature
 created: 2026-11-26
-status: human-in-the-loop
+status: finalized-spec
 area: claudine
-needs-rulings: true
-required-rulings:
-    - >-
-      What should `sequence: ./checks.yaml` do when `checks.yaml` is a runnable
-      `kind: sequence` file? Project its state before rendering and report
-      discarded controls (recommended), render all declarations before stripping
-      controls, or require an explicit state source?
-    - >-
-      Should `_fleet.yaml` preserve flat per-row results through direct prompt
-      tasks checked against the canonical rosters (recommended), or use a shared
-      nested program and return one nested result array?
-    - >-
-      Which row property should the Darkmatter list-document prerequisite expose
-      for the migrated rosters, `list:` (recommended) or `sequence:`?
-    - >-
-      Should the Darkmatter list-document prerequisite expose
-      `load_data(file, null, { raw: true })` to read the original mapping
-      (recommended), or expose only rendered rows through `load_data`?
+needs-rulings: false
 reviewed: true
 reviewed-by: "codex/gpt-6.2-sol"
 reviewed-on: "2026-11-30"
@@ -83,16 +66,9 @@ Where a Markdown document gets its states:
   shell source
 - **formal file**: a `kind: list` document, with `template:`, `$state`,
   and `$schema`, defined and rendered by Darkmatter (`2026-11-26-list-documents`)
-- **whole `kind: sequence` file**: compatibility behavior is pending the
-  [ruling on runnable YAML files used as state](#what-should-a-markdown-sequence-read-from-a-runnable-yaml-sequence)
-
-For a Markdown state source, a mapping with only an unkinded `sequence:`
-wrapper must declare its intent. Use `sequence: ./roster.yaml -> sequence`
-to select its raw rows, or convert the file to `kind: list` to keep list
-declarations. If a whole-file reference reaches such a mapping, the
-existing typed source-shape diagnostic shows both forms. This keeps a
-missing `kind` from silently selecting the runnable-sequence compatibility
-route.
+- **a whole `kind: sequence` file, or an unkinded file with a `sequence:`
+  wrapper**: unchanged by this feature; see
+  [A Markdown document that names a `kind: sequence` file](#a-markdown-document-that-names-a-kind-sequence-file)
 
 ## What is wrong today
 
@@ -113,12 +89,10 @@ route.
   `biscuit-tui/docs/style-guide/style-guide.yaml`,
   `darkmatter/docs/research/parsing/parsing-crates.yaml`). A roster is valid
   when a fleet references it and invalid when run directly, and no schema can
-  say which role a file is meant for.
-- **Rosters and executable sequences need different ownership.** Today a
-  whole referenced sequence supplies its own frontmatter. The research
-  coordinators use `initialize: [{ set: { research_prompt: … } }]` so the
-  shared executable roster can resolve the per-topic prompt. A state roster
-  should read the prepared state of the Markdown document that uses it.
+  say which role a file is meant for. This feature leaves that ambiguity in
+  place (see
+  [A Markdown document that names a `kind: sequence` file](#a-markdown-document-that-names-a-kind-sequence-file));
+  `kind: list` gives new rosters an unambiguous form.
 - **The ergonomic sequence design routes Markdown file sources as calls.**
   `2026-11-18-ergonomic-sequences` treats a Markdown root
   `sequence: <file-ref>` as a child sequence call and allows actions on
@@ -194,12 +168,12 @@ Darkmatter function, so a Markdown sequence over a list gets exactly the rows
 
 ```yaml
 ---
-# _fleet.md
+# review.md
 agent: claude
-research_prompt: "@claudine/docs/research/hooks/_research.md"
-sequence: ./providers.yaml      # kind: list
+focus: error handling
+sequence: ./tools.yaml          # kind: list
 ---
-Research {{ seq.name }} ({{ seq.binary }}) using {{ research_prompt }}.
+Review {{ seq.name }} ({{ seq.binary }}) with a focus on {{ focus }}.
 ```
 
 - **The outer values** a list's templates and `$schema` read are the Markdown
@@ -224,7 +198,7 @@ Research {{ seq.name }} ({{ seq.binary }}) using {{ research_prompt }}.
   emitting an operation mismatch or task-shape error. The remedy shows
   `sequence: ./list.yaml` inside a Markdown document.
 - **Data selections keep their current grammar.** For example,
-  `providers.yaml -> list::name(slug)` selects and reshapes the authored
+  `tools.yaml -> list::name(slug)` selects and reshapes the authored
   rows if the list document uses `list:`. It uses the foreign-data rules and
   skips the file's declarations. Use the offset to select a list from a
   mapping before applying an operator. To run a rendered list, name the
@@ -238,22 +212,25 @@ Research {{ seq.name }} ({{ seq.binary }}) using {{ research_prompt }}.
 
 ### A Markdown document that names a `kind: sequence` file
 
-A whole-file reference from Markdown cannot start the YAML program. The
-author still needs to choose how much of the runnable file to read as data.
-See [the compatibility question](#what-should-a-markdown-sequence-read-from-a-runnable-yaml-sequence).
+A whole-file reference from a Markdown sequence to a `kind: sequence` file,
+or to an unkinded file whose rows sit under `sequence:`, keeps exactly
+today's behavior. The referenced document supplies its own frontmatter, and
+a row's action keys, including those its `template:` supplies, dispatch as
+they do now. The state-only row rule and the prompt-source check below do
+not apply to this route.
 
-If the chosen design projects state from a runnable file, keep every row in
-order and remove its action keys and task options while retaining `name`.
-Neither the discarded actions nor the YAML program's lifecycle can run.
-Emit one `composition.sequence_actions_ignored` warning per Markdown owner
-and reference when controls are discarded. Include the keys and their
-authored sources in typed detail. For example:
+This is deliberate. The research fleets (`claudine/docs/research/**/_fleet.md`)
+depend on it: `_provider-tasks.yaml` and `_local-runner-tasks.yaml` give
+every row `prompt: "{{ research_prompt }}"`, and that prompt composes the
+topic's `_research.md`, whose lifecycle skips fresh results and validates
+new ones. The fleets and the rosters they read are being redesigned
+separately, and this feature must leave them working as they do today. The
+same applies to `biscuit-tui/docs/components/_build.md`, which reads the
+unkinded `biscuit-tui/components.yaml`.
 
-```text
-warning[composition.sequence_actions_ignored]: fleet.md reads states from
-provider-tasks.yaml and drops the prompt action supplied by its template.
-Use kind: list for a state-only roster.
-```
+An explicit data selection such as `sequence: ./checks.yaml -> sequence` is
+not this route. It reads the authored rows as foreign data, and those rows
+go through the Markdown row checks.
 
 ### A Markdown sequence must have an action
 
@@ -273,7 +250,7 @@ key. For example:
 ```markdown
 ---
 agent: claude
-sequence: ./providers.yaml
+sequence: ./tools.yaml          # kind: list
 ---
 ```
 
@@ -288,9 +265,9 @@ source. Null markers count as absent. A body made of whitespace has no text.
 This check also applies when a YAML task calls the Markdown document or the
 source is an empty list. A declaration that later yields an empty compose
 prompt still reports `dm.compose.empty_body`, and malformed prompt sources
-keep their existing typed errors. A structural refusal stops before reading
-a referenced YAML file, so it does not produce a warning about controls in
-that file.
+keep their existing typed errors. The check does not apply when the source
+is a whole `kind: sequence` file or an unkinded `sequence:` wrapper, whose
+rows keep today's dispatch.
 
 ### Diagnostic details and timing
 
@@ -306,7 +283,6 @@ Markdown owner's reference so an author can find the value and its use.
 | `composition.markdown_row_action` | `document` and `source` paths, `property` string, `row` number when a row is known, `name` string when available |
 | `composition.markdown_sequence_without_action` | `document` path, `property` string (`sequence`) |
 | `composition.list_not_runnable` | `source` path of the list, `document` path of the referring document when present, `property` string for the dispatch key when present |
-| `composition.sequence_actions_ignored` (if the compatibility projection ships) | `document` and `source` paths and `ignored` records with `property` string, `origin` enum (`row`, `template`, `root`), and `rows` array of one-based positions, empty for root controls |
 
 The live run, dry run, and Darkmatter's Markdown language server (DMLS)
 use the same codes, detail, and locations for the facts they can observe.
@@ -330,10 +306,6 @@ failure:
           - warn: "Move {{ err.detail.property }} to a YAML sequence task."
 ```
 
-The compatibility warning appears in diagnostic output without changing
-the result or replacing the failure that `err` describes. Its structured
-detail belongs to the diagnostic report.
-
 ## Required corrections to `2026-11-18-ergonomic-sequences`
 
 The ergonomic sequence plan already holds work on sequence planning and
@@ -341,7 +313,9 @@ execution. Keep the hold until both list and Markdown-state features land
 and the author approves the matching updates to that spec and plan.
 
 - In the document classification and caller-value rules, a Markdown root's
-  `sequence: <file-ref>` supplies states. An executable task in a YAML
+  `sequence: <file-ref>` supplies states, except that a whole
+  `kind: sequence` file or unkinded `sequence:` wrapper keeps today's
+  behavior. An executable task in a YAML
   sequence can still call a Markdown sequence. Use the ordinary child
   frontmatter and `isolated` rules on that call, including task inputs and
   inherited defaults where supported.
@@ -356,10 +330,9 @@ and the author approves the matching updates to that spec and plan.
 
 ## Scope of the work
 
-- Land `2026-11-26-list-documents` first or in the same change. Use the row
-  property and raw-data option that its author approves. The examples here
-  assume its recommended `list:` and `raw: true` spellings. Coordinate the
-  registered `kind: sequence` rendering contract with the ruling below.
+- Land `2026-11-26-list-documents` first or in the same change. A list's
+  rows sit under `list:`, and `load_data` has no raw-file option (both
+  ruled there).
 - Give Markdown rows a state-only schema and keep the YAML task grammar
   intact. Use Darkmatter's shared renderer for inline lists and formal
   files. On an executable YAML route, Claudine prepares that program's own
@@ -373,21 +346,10 @@ and the author approves the matching updates to that spec and plan.
   schema and registered diagnostics. Cover literal file targets using
   the editor's observed files. Computed targets retain the existing
   deferral rules.
-- Migrate the six state rosters listed above to `kind: list`. In the same
-  change, update readers that expect the old top-level `sequence:` key,
-  including the Claudine catalog generator, corpus fixtures, and roster
-  parity tests. Raw roster readers that need every entry should continue
-  reading authored rows, including entries marked `skip_research`. Treat
-  the envelope change as distinct from row filtering. Migrate the unkinded
-  roster `biscuit-tui/components.yaml` and verify the component build
-  document still sees its rows. Check data offsets and callers that read
-  the old `load_data(...).sequence` envelope.
-- Migrate the research coordinators that use `_provider-tasks.yaml` and
-  `_local-runner-tasks.yaml` using the author's ruling below. Preserve the
-  topic document's per-row freshness check, provider and model choice,
-  output validation, and error handling. Update the research authoring
-  template and every command or document that refers to a moved entrypoint.
-- Move real Markdown sequences with row actions to YAML sequences, including
+- Leave the research fleets, `_provider-tasks.yaml`,
+  `_local-runner-tasks.yaml`, the six rosters listed above, and
+  `biscuit-tui/components.yaml` unchanged. Their redesign is separate work.
+- Move other Markdown sequences with inline row actions to YAML sequences, including
   the executable container example at
   [sequence-containers.md](claudine/docs/examples/sequence-containers.md).
   Update executable fixtures and their tests, including the frozen
@@ -422,128 +384,29 @@ and the author approves the matching updates to that spec and plan.
 - Whole-list dispatch fails with `composition.list_not_runnable` wherever
   the executable grammar admits the file reference. A Markdown document
   can consume that same file. An explicit data selection retains raw-row
-  behavior, including when selecting an unkinded `sequence:` wrapper.
+  behavior, including when selecting a `sequence:` wrapper.
 - Check code, typed detail, and authored locations across the live run,
-  dry run, and DMLS where the same facts are available. A compatibility
-  warning alone leaves the run and passive check successful. Exercise the
-  selected YAML compatibility behavior with the example below.
-- Exercise the migrated research fleets with both a fresh and a stale
-  entry. The fresh entry skips, the stale entry reaches the intended
-  provider with the same row inputs, and claimed success without the
-  required result still fails. Check the dry-run plan and the result shape
-  chosen for the migrated entrypoints.
+  dry run, and DMLS where the same facts are available.
+- Every research fleet, the style-guide and terminal fleets, and
+  `biscuit-tui/docs/components/_build.md` produce the same dry-run plan
+  before and after this feature (supply `research_prompt=` where the fleet
+  sets it in `initialize`). The existing research parity tests pass
+  unchanged.
 
-## Open Questions
+## Decisions
 
-### What should a Markdown sequence read from a runnable YAML sequence?
+### Decision 1: a whole `kind: sequence` file keeps today's behavior
 
-The draft rendered the entire YAML file as a list with the Markdown
-document's values, then discarded task controls. A runnable YAML file's
-`$schema` currently describes its own frontmatter. A template for a
-discarded action can also depend on an input used only when the YAML program
-runs. For example, `fleet.md` reads this file and provides neither
-`deployment` nor `check_file`:
+Ruled 2026-11-30. A Markdown sequence whose `sequence:` names a whole
+`kind: sequence` file, or an unkinded file with a `sequence:` wrapper, runs
+exactly as it does today, row actions included. The research fleets depend
+on this route, and they and their rosters are being redesigned separately;
+until then they must keep working unchanged.
 
-```yaml
-# checks.yaml
-kind: sequence
-$schema:
-    deployment: string(required)
-template:
-    prompt: "{{ check_file }}"
-    label: "Check {{ name }}"
-sequence:
-    - lint
-```
-
-1. **Project row state before rendering action defaults (recommended).**
-   `fleet.md` gets the `lint` row with `label: Check lint` and a warning for
-   the discarded controls. Project the authored rows, state template
-   fields, and `$state` into the shared renderer. Keep the program's root
-   `$schema`, values, and lifecycle with its executable route. An author
-   who wants a required state input uses a `kind: list` file with its own
-   passive `$schema`. Any remaining state expression must be valid with
-   the Markdown document's values and the row fields.
-
-   **Pros.** The same YAML program can supply states without asking for
-   execution-only inputs or reading an action's file dependencies. It keeps
-   the program's existing root schema meaning. Once projected, rows still
-   use Darkmatter's shared rendering rules.
-
-   **Cons.** This is a distinct read mode. An unqualified
-   `load_data('checks.yaml')` follows the prerequisite's registered-list
-   contract and can return action fields or fail on their inputs. Document
-   that difference in both specs and verify it with a shared example.
-2. **Render the whole file, then strip its controls.** As in the draft,
-   apply the whole file's `$schema` as a passive requirement on the
-   Markdown document's state and render even a template value that will be
-   discarded. The example fails because `deployment` is missing. With
-   `deployment` supplied but `check_file` missing, its action template
-   can still fail to resolve.
-
-   **Pros.** `load_data` and Markdown sequence preparation can agree on
-   the same rendering and findings for the same outer values before
-   Claudine removes the controls.
-
-   **Cons.** A required program input or unused action can break a
-   state-only run. The same root schema has different meanings when the
-   program is run directly and when a Markdown document reads it. Document
-   those requirements and guide authors to extract a `kind: list` if the
-   action dependencies cause a failure.
-3. **Require an explicit state source.** Refuse `sequence: ./checks.yaml`
-   when the target is `kind: sequence`, with a dedicated typed error and
-   a message that shows how to use `kind: list`. An explicit offset can
-   select authored data, subject to the same Markdown row checks.
-
-   **Pros.** Every whole file has one author-facing role and runnable
-   files keep a single root schema contract.
-
-   **Cons.** Removes the draft's convenience route. Authors who need
-   templates or use both roles must maintain a state list and a runnable
-   program, or make an explicit raw selection and supply any missing
-   state in the Markdown owner.
-
-The first option keeps the draft's compatibility route without letting an
-unused action's inputs block a state-only run.
-
-### How should the research fleets preserve their per-row lifecycle?
-
-Today a command such as `claudine sequence _fleet.md` runs the separate
-`_research.md` action for each roster row. That action's own lifecycle
-can skip a current result during `initialize` or reject an incomplete
-result during `success`. A body-only row uses the outer Markdown
-sequence's lifecycle. Copying the research prose into its body would
-therefore change behavior.
-
-1. **Use a direct YAML sequence with one explicit prompt task per roster
-   entry (recommended).** For example, run `claudine sequence _fleet.yaml`
-   with `sequence: [{ name: Claude Code, prompt: ./_research.md, slug: claude }, …]`.
-   Generate or check the expanded row lists against the shared roster
-   sources so identity fields, ordering, and defaults keep a single
-   source.
-
-   **Pros.** Preserves per-row lifecycle, top-level row positions, and
-   the flat result array. It uses executable YAML features that can
-   ship before the ergonomic sequence plan resumes.
-
-   **Cons.** Renames the runnable entrypoints and adds generated or
-   checked row lists. Update callers and document how to refresh the
-   entries when the roster changes.
-2. **Use a YAML coordinator with one nested program task.** For example,
-   `_fleet.yaml` declares `sequence: [{ name: research, sequence: ./provider-tasks.yaml }]`
-   and supplies the topic's `research_prompt` to the child program. The
-   shared program still has one prompt task per roster row. Verify that
-   the supported value-passing and defaults preserve provider selection
-   before removing the old coordinator.
-
-   **Pros.** Each coordinator keeps a small declaration and each roster
-   is authored once. Topic documents retain their per-row lifecycle.
-
-   **Cons.** Adds a container and its lifecycle boundary. A result array
-   such as `[output1, output2]` becomes `[[output1, output2]]` and callers
-   need to handle the different result and step paths. The implementation
-   must use a value-passing path that works before the ergonomic sequence
-   phases resume.
-
-The first option preserves what callers receive and keeps the lifecycle
-at the level where it already runs.
+The review had proposed reading such a file as states only (projecting its
+rows, or rendering it and stripping its actions, with a
+`composition.sequence_actions_ignored` warning), or refusing it. Every one
+of those would change what the fleets run, and the refusal would also have
+required migrating them and their rosters in this feature. That migration,
+and the ruling the review asked for on how to restructure the fleets, are
+withdrawn from this feature.

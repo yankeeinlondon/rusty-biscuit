@@ -3,7 +3,7 @@ kind: feature
 created: 2026-11-26
 status: draft-spec
 area: darkmatter
-needs-rulings: true
+needs-rulings: false
 related:
     - 2026-11-26-markdown-sequence-states
     - 2026-11-18-ergonomic-sequences
@@ -143,9 +143,10 @@ What rendering does **not** include:
   list is rendered by whoever runs it.
 - **Action handling.** Rendering knows nothing of actions. A `kind: sequence`
   row's `prompt:` or `shell:` is a field of the rendered row. A consumer may
-  then use the rows its own way: Claudine runs them as actions in a YAML
-  sequence, or removes them (with a warning) when a Markdown document uses the
-  file as its states. `load_data` returns them as data.
+  then use the rows its own way: Claudine runs them as actions, in a YAML
+  sequence or in a Markdown sequence that names the whole file (today's
+  behavior, kept until the research fleets are redesigned). `load_data`
+  returns them as data.
 
 ### What a template reads
 
@@ -201,9 +202,8 @@ like every other child, and a second way to pass state is not added.
   rows**. Any other file is loaded as today.
 - `as` still applies, to the rendered rows: it converts and checks them, and
   a mismatch is `dm.data.contract_mismatch` as today.
-- To read the file as plain data (the whole mapping), pass the option
-  `raw: true`: `load_data(f, null, { raw: true })`. Then `kind` selects
-  nothing, exactly as today.
+- There is no option to read a list file as plain data. Rust callers that
+  need the authored file (generators, parity tests) read the YAML directly.
 - Rendering failures (`$state`, `$schema`, a template error) are reported by
   `load_data` with their `dm.list.*` code and a position in the list file, as
   other `load_data` failures point into the data file.
@@ -244,51 +244,46 @@ apps: "{{ load_data('terminal-apps.yaml') }}"
   read permission, and DMLS reads it through its observation worker rather
   than inside a completion request.
 
-## Decisions for the author
+## Decisions
 
 ### Decision 1: the property that holds a list's rows
 
+Ruled 2026-11-30: **`list:`**.
+
 ```yaml
-# Option A: `list:`                 # Option B: `sequence:`
-kind: list                          kind: list
-list:                               sequence:
-    - claude                            - claude
+kind: list
+list:
+    - claude
 ```
 
-**Option A (recommended): `list:`.** The key matches the kind, so a reader
-can tell a list from a YAML sequence without checking `kind:`, and a file
-whose `kind:` is missing or misspelled is never mistaken for a sequence.
-Claudine's sequence trigger (`sequence-document.yaml`) matches any document
-with a non-null `sequence`, so a list never picks up the sequence contract
-(lifecycle events, `loop:`, row actions) in a run or in DMLS. A host that
-registers a list kind names its own rows property (Claudine: `sequence`).
+The key matches the kind, so a reader can tell a list from a YAML sequence
+without checking `kind:`, and a file whose `kind:` is missing or misspelled
+is never mistaken for a sequence. Claudine's sequence trigger
+(`sequence-document.yaml`) matches any document with a non-null `sequence`,
+so a list never picks up the sequence contract (lifecycle events, `loop:`,
+row actions) in a run or in DMLS. A host that registers a list kind names
+its own rows property (Claudine: `sequence`).
 
-- Cost: `kind: sequence` with `list:` is the form Claudine retired on
-  2026-07-12; its error tells authors to rename `list:` to `sequence:`. That
-  message changes to offer both fixes.
+`kind: sequence` with `list:` is the form Claudine retired on 2026-07-12;
+its error tells authors to rename `list:` to `sequence:`. That message
+changes to offer both fixes: rename the key, or declare `kind: list`.
 
-**Option B: `sequence:`.** One rows property everywhere.
+The alternative, `sequence:` everywhere, would have needed `kind: list`
+exceptions in Claudine's sequence trigger, its formal-sequence classifier,
+and DMLS, and a missing `kind:` would silently make a list a sequence.
 
-- Cost: Claudine's sequence trigger and formal-sequence classifier must both
-  exclude `kind: list`, and DMLS offers sequence completions inside a list
-  until they do. A missing or misspelled `kind:` silently makes a list a
-  sequence.
+### Decision 2: no raw-file option
 
-### Decision 2: the option that returns the raw file
+Ruled 2026-11-30: **`load_data` has no `raw` option.** On a list file it
+returns the rendered rows.
 
-`load_data(f)` changes from the whole mapping to the rendered rows for list
-files. A caller that needs the mapping (a tool that edits the roster) needs a
-way to ask for it.
-
-**Option A (recommended): `raw: true` in `options`.** Explicit, and it
-leaves every other file's behavior alone.
-
-**Option B: no option; read the rows property instead**
-(`load_data(f).list` cannot work, since the result is now an array). The
-caller would have to use another function, such as `frontmatter`, which does
-not read YAML files.
-
-- Cost: no way to read a list file as plain data from an expression.
+The review proposed `load_data(f, null, { raw: true })` to return the
+authored mapping. No expression in the repository needs it: the one
+`load_data` caller of a roster
+(`biscuit-terminal/docs/research/terminal-standards/osc/osc-9-conemu.md`)
+wants the rendered rows, and the readers that need the authored file are
+Rust code that reads the YAML directly. An option can be added when a
+caller needs one.
 
 ## Scope of the work
 
@@ -300,7 +295,7 @@ not read YAML files.
   detail. The rules move from Claudine's
   `claudine/lib/src/composition/sequence/` (`normalize`, `formal`) and
   Claudine calls the Darkmatter function; no second copy stays behind.
-- `load_data`: list detection, the `raw` option, rendering, typing from the
+- `load_data`: list detection, rendering, typing from the
   file, the memo key, and the read set.
 - Docs: `darkmatter/docs/topics/loading-data.md` (a "Loading a list" section
   and the changed `kind` rule), a new `darkmatter/docs/topics/lists.md`
@@ -310,14 +305,13 @@ not read YAML files.
 
 ## Success criteria
 
-- One test renders the same list file through `load_data`, a Claudine
-  Markdown sequence, and a Claudine YAML sequence (for a `kind: sequence`
-  file) with the same outer values, and asserts identical rows, apart from
-  the actions a Markdown sequence removes.
+- With the same outer values, one test asserts identical rows from
+  `load_data` and a Claudine Markdown sequence over a `kind: list` file, and
+  from `load_data` and a Claudine YAML sequence over a `kind: sequence` file
+  with the same rows.
 - `md compose biscuit-terminal/docs/research/terminal-standards/osc/osc-9-conemu.md`
   gets past the `apps` type error. Its other missing inputs are supplied by
   the sequence that runs it.
 - `load_data` on a list file with an inline `$state` is typed in the call
   check and in DMLS; with a missing file it is untyped and reports nothing.
-- `raw: true` returns the mapping as today.
 - Every `dm.list.*` failure points to a line in the list file.
