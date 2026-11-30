@@ -32,6 +32,7 @@ fn claudine_fixture() -> (crate::host_fixtures::Fixture, String) {
         ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
         ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
         ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../../claudine/registration/current.yaml")),
         ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
     ];
     let mut bundle = Bundle {

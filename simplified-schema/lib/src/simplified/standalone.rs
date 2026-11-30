@@ -111,7 +111,7 @@ impl StandaloneSchemaEnvelope {
     /// `$schema`; every envelope but [`NamespaceSchema`](Self::NamespaceSchema)
     /// admits `categories`, and every tagged one admits `kind`.
     /// [`Tagged`](Self::Tagged) also admits `name` and
-    /// [`NamespaceSchema`](Self::NamespaceSchema) `namespace`. Recognition and
+    /// [`NamespaceSchema`](Self::NamespaceSchema) `namespace` and `extend`. Recognition and
     /// editor lexical claims read it to decide whether an untagged mapping is
     /// the informal envelope; a recognized envelope's keys are then judged by
     /// its definition ([`crate::envelope`]).
@@ -122,7 +122,7 @@ impl StandaloneSchemaEnvelope {
             "categories" => self != Self::NamespaceSchema,
             "kind" => self != Self::Pure,
             "name" => self == Self::Tagged,
-            "namespace" => self == Self::NamespaceSchema,
+            "namespace" | "extend" => self == Self::NamespaceSchema,
             _ => false,
         }
     }
@@ -167,7 +167,7 @@ impl StandaloneSchemaEnvelope {
             Self::Pure => &["$schema", "types", "description", "categories"],
             Self::Tagged => &["kind", "name", "description", "categories", "$schema", "types"],
             Self::YamlSchema => &["kind", "description", "categories", "$schema", "types"],
-            Self::NamespaceSchema => &["kind", "namespace", "description", "$schema", "types"],
+            Self::NamespaceSchema => &["kind", "namespace", "extend", "description", "$schema", "types"],
             Self::ExpressionSchema | Self::MutationSchema => &["kind", "description", "categories", "types"],
         }
     }
@@ -538,16 +538,28 @@ pub(crate) fn recognize_standalone(source: &str) -> Result<Option<RecognizedStan
     // Preserve caller offsets in the source map, but skip the byte-order mark
     // when decoding YAML, as the whole-document loader does.
     let body = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let offset = source.len() - body.len();
     let document: YamlValue = crate::numeric::load_admitted_yaml(body).map_err(|error| {
+        // The loader's mark (a duplicate key, the parser's location, or a
+        // second document's start), as the whole-document loader reports it.
+        let at = crate::yaml_documents::load::load_error_start(
+            body,
+            &error,
+            crate::yaml_documents::load::duplicate_marks(body, &error),
+        )
+        .map(|start| {
+            let start = (start + offset).min(source.len());
+            start..start
+        });
         if crate::numeric::is_yaml_admission_error(&error) {
-            return UndecodedSource { message: error.to_string(), span: None };
+            return UndecodedSource { message: error.to_string(), span: at };
         }
         let slot = error
             .location()
             .and_then(|location| crate::slots::decode_error_slot(source, location.line()));
         match slot {
             Some(slot) => UndecodedSource { message: crate::slots::quote_the_slot_message(source, &slot), span: Some(slot) },
-            None => UndecodedSource { message: format!("not valid YAML: {error}"), span: None },
+            None => UndecodedSource { message: format!("not valid YAML: {error}"), span: at },
         }
     })?;
     let Some(map) = document.as_mapping() else {
@@ -920,6 +932,10 @@ pub struct NamespaceSchemaDocument {
     pub path: PathBuf,
     /// The declared global, exactly as written.
     pub namespace: String,
+    /// Whether the file extends an existing root (`extend: true`) instead of
+    /// declaring a new global. Omitted and `false` are both an ordinary
+    /// declaration; which roots a host may extend is the host's rule.
+    pub extend: bool,
     /// The top-level `description`.
     pub description: Option<String>,
     /// The `$schema` object, unresolved; empty for `$schema: {}`.
@@ -942,7 +958,8 @@ pub struct NamespaceSchemaDocument {
 /// As [`parse_standalone_schema_document`]: text that is not YAML, an
 /// envelope its definition rejects (a missing `namespace` or `$schema`, a
 /// `$schema` that is not a mapping, an unknown key), a `description` or
-/// `types` written as `null`, and a payload or `types` definition the
+/// `types` written as `null`, an `extend` written as anything but a YAML
+/// boolean (located at its value), and a payload or `types` definition the
 /// grammar rejects.
 ///
 /// ## Side-effect freedom
@@ -985,9 +1002,25 @@ pub fn parse_namespace_schema_document(
             span: top_level_value_span(source, "namespace"),
         });
     };
+    // Soft admission converts `"true"` to a boolean and an optional property
+    // admits `null`; the mode is read exactly, so only a written YAML
+    // boolean is one.
+    let extend = match recognized.mapping().get("extend") {
+        None => false,
+        Some(YamlValue::Bool(extend)) => *extend,
+        Some(other) => {
+            return Err(SchemaError::SchemaDocument {
+                path: path.to_path_buf(),
+                message: format!("`extend`: must be `true` or `false`, got {}; omit it for an ordinary declaration", yaml_kind(other)),
+                source: None,
+                span: top_level_value_span(source, "extend"),
+            });
+        }
+    };
     Ok(Some(NamespaceSchemaDocument {
         path: path.to_path_buf(),
         namespace: namespace.clone(),
+        extend,
         description,
         schema,
         source_map,

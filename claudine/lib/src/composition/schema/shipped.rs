@@ -380,7 +380,27 @@ fn accept_globals(_: &Acceptance<'_>, record: GlobalCatalogRecord) -> Result<Glo
     if record.identity != HOST_CATALOG_IDENTITY {
         return Err(RecordError::new("/identity", format!("`{}` is not the host catalog", record.identity)));
     }
-    GlobalCatalog::from_record(record, CLAUDINE_GLOBALS)
+    let catalog = GlobalCatalog::from_host_record(record, CLAUDINE_GLOBALS)?;
+    check_current_extension(&catalog).map_err(|message| RecordError::new("/current_extension", message))?;
+    Ok(catalog)
+}
+
+/// The members Claudine's extension of `current` declares, in authored
+/// order (`claudine/registration/current.yaml`).
+pub const CURRENT_EXTENSION_MEMBERS: &[&str] = &["claudine_pid", "agent_pid"];
+
+/// Claudine's catalog extends `current` with exactly
+/// [`CURRENT_EXTENSION_MEMBERS`].
+fn check_current_extension(catalog: &GlobalCatalog) -> Result<(), String> {
+    let declared: Vec<&str> = catalog
+        .current_extension()
+        .and_then(|extension| extension.shape())
+        .map(|shape| shape.properties.keys().map(String::as_str).collect())
+        .ok_or("the host catalog records no extension of `current`")?;
+    if declared != CURRENT_EXTENSION_MEMBERS {
+        return Err(format!("the extension of `current` declares {declared:?}, not {CURRENT_EXTENSION_MEMBERS:?}"));
+    }
+    Ok(())
 }
 
 fn accept_kinds(_: &Acceptance<'_>, records: Vec<KindRecord>) -> Result<Vec<PreparedKind>, RecordError> {
@@ -487,8 +507,9 @@ pub fn prepare_payload(_lower: &FreshLower) -> Result<ClaudinePayload, String> {
     let registered = prepare_registered()?;
     let catalog = prepare_namespace_catalog()?;
     let globals = GlobalCatalogRecord::of(HOST_CATALOG_IDENTITY, &catalog.catalog);
-    GlobalCatalog::from_record(globals.clone(), CLAUDINE_GLOBALS)
+    let rebuilt = GlobalCatalog::from_host_record(globals.clone(), CLAUDINE_GLOBALS)
         .map_err(|error| format!("the host catalog record does not rebuild: {}", error.message))?;
+    check_current_extension(&rebuilt).map_err(|message| format!("the host catalog record does not rebuild: {message}"))?;
     let kind_definitions = prepare_kinds()?;
     Ok(ClaudinePayload { registered, globals, kind_definitions })
 }

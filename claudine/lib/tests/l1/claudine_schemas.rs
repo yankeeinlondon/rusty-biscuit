@@ -633,6 +633,7 @@ macro_rules! shipped_bundle {
             ("formal-sequence-file.yaml", include_str!("../../../registration/formal-sequence-file.yaml").to_string()),
             ("group.yaml", include_str!("../../../registration/group.yaml").to_string()),
             ("loop.yaml", include_str!("../../../registration/loop.yaml").to_string()),
+            ("current.yaml", include_str!("../../../registration/current.yaml").to_string()),
             ("seq.yaml", include_str!("../../../registration/seq.yaml").to_string()),
         ]
     };

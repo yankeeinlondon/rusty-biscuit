@@ -335,7 +335,11 @@ document schema), and
 `bindings.rs` and the registry take their names from it; Darkmatter's own
 globals (`fm`, `ctx`, `current`, `env`, `err`, `timing`) are declared in
 `darkmatter/schemas/darkmatter.yaml`, whose resolved `fm` is the built-in
-baseline. Trigger files are `kind: schema-trigger`; a top-level `match:` list
+baseline. `claudine/registration/current.yaml` (`extend: true`) adds
+`claudine_pid`/`agent_pid` to Darkmatter's `current`. That is no global:
+`GlobalCatalog::current_extension()` holds it, `current_member()` reads it
+after the built-in members, and `shipped.rs::accept_globals` requires exactly
+`CURRENT_EXTENSION_MEMBERS`. Trigger files are `kind: schema-trigger`; a top-level `match:` list
 is AND and `group:` is OR. A discovered trigger that fails to load (envelope,
 payload, or import) is skipped with Darkmatter's `InvalidTriggerFinding` and
 the valid ones still apply; `discover_schema_owner` records it in

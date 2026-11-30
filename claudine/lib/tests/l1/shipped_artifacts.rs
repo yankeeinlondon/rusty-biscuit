@@ -226,7 +226,7 @@ fn the_checked_in_artifact_round_trips_to_uncached_preparation_in_order() {
     assert_eq!(globals, ["group", "loop", "seq"]);
     assert_eq!(
         registry.globals(),
-        &GlobalCatalog::from_record(uncached.globals.clone(), claudine::composition::schema::globals::CLAUDINE_GLOBALS)
+        &GlobalCatalog::from_host_record(uncached.globals.clone(), claudine::composition::schema::globals::CLAUDINE_GLOBALS)
             .unwrap()
     );
     let served = registry.registered().expect("the registered section is accepted");

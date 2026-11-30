@@ -211,7 +211,7 @@ pub fn admit_envelope_text_with_mode(
     mode: PreparationMode<'_>,
 ) -> Result<Option<EnvelopeAdmission>, SchemaError> {
     let path = path.as_ref();
-    let Some(recognized) = recognize_standalone(text).map_err(|message| document_error(path, message))? else {
+    let Some(recognized) = recognize_standalone(text).map_err(|undecoded| undecoded_error(path, undecoded))? else {
         return Ok(None);
     };
     admit_recognized_with_mode(&recognized, text, path, mode).map(Some)
@@ -399,7 +399,7 @@ impl EnvelopeDefinitions {
     /// As [`admit_envelope_text`].
     pub fn admit(&self, text: &str, path: impl AsRef<Path>) -> Result<Option<EnvelopeAdmission>, SchemaError> {
         let path = path.as_ref();
-        let Some(recognized) = recognize_standalone(text).map_err(|message| document_error(path, message))? else {
+        let Some(recognized) = recognize_standalone(text).map_err(|undecoded| undecoded_error(path, undecoded))? else {
             return Ok(None);
         };
         admit_with(self, &recognized, text, path).map(Some)
@@ -436,7 +436,7 @@ impl EnvelopeDefinitions {
         for document in ENVELOPE_DEFINITIONS {
             let path = Path::new(document.path);
             let recognized = recognize_standalone(document.text)
-                .map_err(|message| document_error(path, message))?
+                .map_err(|undecoded| undecoded_error(path, undecoded))?
                 .ok_or_else(|| document_error(path, "not a standalone schema document"))?;
             let admission = admit_with(self, &recognized, document.text, path)?;
             if !admission.is_admitted() {
@@ -478,6 +478,11 @@ fn first_line(source: &str, range: std::ops::Range<usize>) -> std::ops::Range<us
     let text = &source[range.clone()];
     let end = text.find(['\n', '\r']).map_or(range.end, |newline| range.start + text[..newline].trim_end().len());
     range.start..end
+}
+
+/// Text that is not YAML, located at the loader's mark when it has one.
+fn undecoded_error(path: &Path, undecoded: crate::simplified::standalone::UndecodedSource) -> SchemaError {
+    SchemaError::SchemaDocument { path: path.to_path_buf(), message: undecoded.message, source: None, span: undecoded.span }
 }
 
 fn document_error(path: &Path, message: impl Into<String>) -> SchemaError {

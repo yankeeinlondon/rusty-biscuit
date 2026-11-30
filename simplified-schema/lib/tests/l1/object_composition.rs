@@ -552,13 +552,13 @@ fn composition_extends_in_markdown_frontmatter_keeps_the_grammar_error() {
 
 #[test]
 fn composition_standalone_loader_rejects_duplicate_trailing_and_multiple_documents() {
-    // `located` says whether the YAML loader reports a position; it reports
-    // none for a second document.
+    // Every load failure is located; a second document's position is the
+    // start of its `---`, as the whole-document loader reports it.
     for (source, needle, located) in [
         ("kind: schema\n$schema:\n  $extends: a\n  $extends: b\n", "duplicate", true),
         ("kind: schema\n$schema:\n  $extends: a\n  '$extends': b\n", "duplicate", true),
         ("kind: schema\n$schema:\n  $extends: a\n  x: string\n: : bad\n", "", true),
-        ("kind: schema\n$schema:\n  $extends: a\n---\nkind: schema\n", "more than one document", false),
+        ("kind: schema\n$schema:\n  $extends: a\n---\nkind: schema\n", "more than one document", true),
     ] {
         let error = parse_standalone_schema_document(source, "doc.yaml").expect_err("rejected");
         assert!(error.to_string().contains(needle), "{source}: {error}");
@@ -568,6 +568,9 @@ fn composition_standalone_loader_rejects_duplicate_trailing_and_multiple_documen
         // The YAML loader's position survives as a span or in the message.
         let has_location = span.is_some() || error.to_string().contains(" line ");
         assert_eq!(has_location, located, "{source}: {error}");
+        if let (Some(span), Some(marker)) = (span, source.find("---")) {
+            assert_eq!(span.start, marker, "{source}: the second document is located at its marker");
+        }
     }
 }
 

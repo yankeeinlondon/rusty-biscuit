@@ -246,6 +246,12 @@ const EXCEPTIONS: &[Exception] = &[
     ),
     exception(
         "claudine/registration",
+        "current.yaml",
+        Class::GlobalCatalog,
+        "Claudine's extension of `current`, read only by its registered catalog",
+    ),
+    exception(
+        "claudine/registration",
         "group.yaml",
         Class::GlobalCatalog,
         "Claudine's `group` host namespace, read only by its registered catalog",
@@ -372,6 +378,8 @@ const CORE_TYPE_USERS: &[(&str, &[&str])] = &[
     ("claudine/registration/inline-composition.yaml", &["null"]),
     // The hash payload, which both metadata triggers import.
     ("claudine/registration/document.yaml", &["unknown"]),
+    // The agent PID is `null` before a successful spawn.
+    ("claudine/registration/current.yaml", &["null"]),
     // Step outputs, loop results, and leg payloads are any value.
     ("claudine/registration/group.yaml", &["unknown"]),
     ("claudine/registration/loop.yaml", &["unknown"]),

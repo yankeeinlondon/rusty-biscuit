@@ -300,3 +300,245 @@ fn darkmatter_err_and_timing_bindings_load_unedited() {
     let roots: Vec<&str> = registry.globals(id).globals().map(|global| global.root()).collect();
     assert_eq!(roots, ["err", "timing"]);
 }
+
+// ── extending `current` ─────────────────────────────────────────────────────
+
+/// The control extension of `current`: one named member, and one typed by a
+/// bundled library, so the library joins the digest map.
+const CURRENT_EXTENSION: &str = "\
+# The host's additions to `current`.
+kind: namespace-schema
+namespace: current
+extend: true
+description: The acme additions.
+$schema:
+    acme_pid: \"number(integer; min(1); required) -> The acme process.\"
+    gadget: gadget@./library.yaml
+";
+
+/// The `acme` bundle with `current` extended by each `(path, text)` and its
+/// artifact binding only the ordinary `run` global, hashed over every
+/// namespace file and the library the control imports.
+fn with_extensions(extensions: &[(&str, &str)]) -> Bundle {
+    let mut hashed: Vec<(&str, &str)> = vec![("schemas/library.yaml", LIBRARY), ("schemas/run.yaml", RUN_NAMESPACE)];
+    hashed.extend_from_slice(extensions);
+    let mut bundle = Bundle::acme();
+    for (path, text) in extensions {
+        bundle = bundle.with_file(path, text);
+    }
+    bundle.with_member(LIFECYCLE, &lifecycle_artifact_declaring("acme", &["run"], &catalog_hash_of(&hashed)))
+}
+
+#[test]
+fn an_admitted_extension_adds_members_to_current_and_declares_no_global() {
+    use darkmatter::markdown::schemas::catalog::{CurrentMemberOrigin, GlobalCatalog};
+
+    let fixture = Fixture::new();
+    fixture.install_bundle("host", &with_extensions(&[("schemas/current.yaml", CURRENT_EXTENSION)]));
+    fixture.install_host("other", "other");
+    let loaded = fixture.load_references(&["../host/darkmatter-host.yaml", "../other/darkmatter-host.yaml"]);
+
+    assert!(loaded.diagnostics.is_empty(), "{:#?}", loaded.diagnostics);
+    let [acme, other] = loaded.profiles.as_slice() else { panic!("two profiles: {:?}", loaded.profiles) };
+    let catalog = acme.globals();
+    let globals: Vec<&str> = catalog.globals().map(|global| global.name()).collect();
+    assert_eq!(globals, ["run"], "the extension declares no global");
+    let extension = catalog.current_extension().expect("`current` is extended");
+    assert_eq!(extension.description(), Some("The acme additions."));
+    assert_eq!(extension.shape().unwrap().properties.keys().collect::<Vec<_>>(), ["acme_pid", "gadget"]);
+
+    // Base members come first, from Darkmatter's own declaration and table.
+    let members: Vec<(&str, CurrentMemberOrigin)> = catalog.current_members().map(|member| (member.name, member.origin)).collect();
+    let base = GlobalCatalog::darkmatter().global("current").unwrap().shape().unwrap();
+    assert_eq!(members.len(), base.properties.len() + 2);
+    assert!(members[..base.properties.len()].iter().all(|(_, origin)| *origin == CurrentMemberOrigin::Base));
+    assert_eq!(&members[base.properties.len()..], [("acme_pid", CurrentMemberOrigin::Extension), ("gadget", CurrentMemberOrigin::Extension)]);
+    assert_eq!(catalog.current_member("cwd").map(|member| member.origin), Some(CurrentMemberOrigin::Base));
+    let gadget = catalog.current_member("gadget").expect("the imported member");
+    assert!(matches!(gadget.definition, simplified_schema::PropertyDef::Single(atom) if atom.description.as_deref() == Some("The gadget's name.")), "{:?}", gadget.definition);
+
+    // The member's declaration is located at its key in the installed file.
+    let member = acme.namespace("current").expect("the extension file is a namespace member");
+    assert!(member.extend);
+    assert_eq!(member.location, fixture.path("host/schemas/current.yaml"));
+    let located: Vec<(&str, Option<(usize, usize)>)> =
+        member.members.iter().map(|(name, at)| (name.as_str(), at.as_ref().map(|at| (at.line, at.column)))).collect();
+    assert_eq!(located, [("acme_pid", Some((7, 5))), ("gadget", Some((8, 5)))]);
+
+    // The extension file and the library it imports are hashed.
+    assert_eq!(
+        acme.catalog_hash(),
+        catalog_hash_of(&[
+            ("schemas/current.yaml", CURRENT_EXTENSION),
+            ("schemas/library.yaml", LIBRARY),
+            ("schemas/run.yaml", RUN_NAMESPACE)
+        ])
+    );
+
+    // Darkmatter's catalog and another host see the built-in members only.
+    for (label, catalog) in [("default", GlobalCatalog::darkmatter()), ("other host", other.globals().as_ref())] {
+        assert!(catalog.current_extension().is_none(), "{label}");
+        assert!(catalog.current_member("acme_pid").is_none(), "{label}");
+        assert_eq!(catalog.current_members().count(), base.properties.len(), "{label}");
+    }
+}
+
+#[test]
+fn an_empty_extension_is_valid_and_adds_nothing() {
+    let empty = "kind: namespace-schema\nnamespace: current\nextend: true\n$schema: {}\n";
+    // Nothing imports the library, so only the two namespace files are hashed.
+    let hash = catalog_hash_of(&[("schemas/current.yaml", empty), ("schemas/run.yaml", RUN_NAMESPACE)]);
+    let bundle = Bundle::acme()
+        .with_file("schemas/current.yaml", empty)
+        .with_member(LIFECYCLE, &lifecycle_artifact_declaring("acme", &["run"], &hash));
+    let (_fixture, loaded) = load(&bundle);
+    assert!(loaded.diagnostics.is_empty(), "{:#?}", loaded.diagnostics);
+    let catalog = loaded.profiles[0].globals();
+    assert!(catalog.current_extension().unwrap().shape().is_some_and(|shape| shape.properties.is_empty()));
+}
+
+/// The one refusal of a load whose `schemas/current.yaml` (`files[5]`) holds
+/// `text`, located at the 1-based `line`.
+fn refused_extension(text: &str, line: usize, needle: &str) {
+    let (fixture, loaded) = load(&with_extensions(&[("schemas/current.yaml", text)]));
+    let diagnostic = refused(&loaded);
+    assert_eq!(diagnostic.file, fixture.path("host/schemas/current.yaml"), "{text}: {diagnostic:#?}");
+    assert_eq!(diagnostic.member.as_deref(), Some("files[5]"), "{diagnostic:#?}");
+    assert_eq!(diagnostic.line, Some(line), "{text}: {diagnostic:#?}");
+    assert!(diagnostic.message.contains(needle), "{text}: {}", diagnostic.message);
+}
+
+#[test]
+fn current_declared_without_the_extension_form_is_refused_at_its_name() {
+    for text in [
+        CURRENT_EXTENSION.replace("extend: true\n", ""),
+        CURRENT_EXTENSION.replace("extend: true\n", "extend: false\n"),
+    ] {
+        refused_extension(&text, 3, "write `extend: true`");
+    }
+}
+
+#[test]
+fn extension_mode_on_any_other_root_is_refused_at_extend() {
+    for name in ["ctx", "fm", "env", "err", "timing", "run", "acme"] {
+        let text = CURRENT_EXTENSION.replace("namespace: current", &format!("namespace: {name}"));
+        refused_extension(&text, 4, "accepted only for `current`");
+    }
+}
+
+#[test]
+fn an_extension_member_colliding_with_a_built_in_is_refused_at_its_key() {
+    let text = CURRENT_EXTENSION.replace("    gadget: gadget@./library.yaml\n", "    gadget: gadget@./library.yaml\n    cwd: string\n");
+    refused_extension(&text, 9, "`current.cwd` is a built-in member");
+}
+
+#[test]
+fn an_extension_must_name_every_member() {
+    let pattern = CURRENT_EXTENSION.replace("    gadget: gadget@./library.yaml\n", "    \"<string>\": string\n");
+    refused_extension(&pattern, 8, "pattern key `<string>`");
+    let extends = CURRENT_EXTENSION.replace("    gadget: gadget@./library.yaml\n", "    $extends: widget@./library.yaml\n");
+    refused_extension(&extends, 8, "root spread or `$extends`");
+}
+
+#[test]
+fn a_second_extension_is_refused_on_every_extension_and_each_repeated_member() {
+    let disjoint = "kind: namespace-schema\nnamespace: current\nextend: true\n$schema:\n    other_pid: number\n";
+    let repeated = "kind: namespace-schema\nnamespace: current\nextend: true\n$schema:\n    acme_pid: number\n";
+    for (second, expected) in [
+        (disjoint, vec![("current.yaml", 3), ("more.yaml", 2)]),
+        (repeated, vec![("current.yaml", 3), ("current.yaml", 7), ("more.yaml", 2), ("more.yaml", 5)]),
+    ] {
+        let (fixture, loaded) =
+            load(&with_extensions(&[("schemas/current.yaml", CURRENT_EXTENSION), ("schemas/more.yaml", second)]));
+        assert!(loaded.profiles.is_empty(), "nothing is published");
+        let mut located: Vec<(String, usize)> = loaded
+            .diagnostics
+            .iter()
+            .map(|diagnostic| {
+                let file = diagnostic.file.strip_prefix(fixture.path("host/schemas")).unwrap().display().to_string();
+                (file, diagnostic.line.expect("located"))
+            })
+            .collect();
+        located.sort();
+        let expected: Vec<(String, usize)> = expected.into_iter().map(|(file, line)| (file.to_string(), line)).collect();
+        assert_eq!(located, expected, "{:#?}", loaded.diagnostics);
+    }
+}
+
+#[test]
+fn an_installed_extension_with_malformed_yaml_keeps_the_loaders_position() {
+    for (text, line) in [
+        (CURRENT_EXTENSION.replace("extend: true\n", "extend: true\nextend: false\n"), 5),
+        (format!("{CURRENT_EXTENSION}]garbage\n"), 9),
+        (format!("{CURRENT_EXTENSION}---\nkind: namespace-schema\n"), 9),
+        (CURRENT_EXTENSION.replace("extend: true", "extend: \"true\""), 4),
+    ] {
+        let fixture = Fixture::new();
+        fixture.install_bundle("host", &with_extensions(&[("schemas/current.yaml", CURRENT_EXTENSION)]));
+        fixture.write_member("host", "schemas/current.yaml", &text);
+        let diagnostic = refused(&fixture.load()).clone();
+        assert_eq!(diagnostic.file, fixture.path("host/schemas/current.yaml"), "{text}: {diagnostic:#?}");
+        assert_eq!(diagnostic.line, Some(line), "{text}: {diagnostic:#?}");
+    }
+}
+
+// ── the extension in a catalog record ───────────────────────────────────────
+
+/// The admitted control's catalog as record JSON.
+fn extended_record() -> serde_json::Value {
+    use darkmatter::markdown::schemas::catalog::GlobalCatalogRecord;
+    let (_fixture, loaded) = load(&with_extensions(&[("schemas/current.yaml", CURRENT_EXTENSION)]));
+    serde_json::to_value(GlobalCatalogRecord::of("acme", loaded.profiles[0].globals())).unwrap()
+}
+
+fn host_record(value: &serde_json::Value) -> Result<darkmatter::markdown::schemas::catalog::GlobalCatalog, String> {
+    let record = serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+    darkmatter::markdown::schemas::catalog::GlobalCatalog::from_host_record(
+        record,
+        &[darkmatter::markdown::schemas::catalog::GlobalRequirement::shape("run")],
+    )
+    .map_err(|error| format!("{}: {}", error.pointer, error.message))
+}
+
+#[test]
+fn an_extension_record_round_trips_and_a_built_in_record_refuses_one() {
+    use darkmatter::markdown::schemas::catalog::{GlobalCatalog, GlobalCatalogRecord};
+    let value = extended_record();
+    let catalog = host_record(&value).expect("the host record is accepted");
+    // Write, read, write, read: the record is stable.
+    let again = serde_json::to_value(GlobalCatalogRecord::of("acme", &catalog)).unwrap();
+    assert_eq!(again, value);
+    assert_eq!(host_record(&again).unwrap(), catalog);
+    assert!(catalog.current_member("acme_pid").is_some());
+
+    // A built-in catalog records `null`, and refuses any extension.
+    let built_in = serde_json::to_value(GlobalCatalogRecord::of("dm", GlobalCatalog::darkmatter())).unwrap();
+    assert_eq!(built_in["current_extension"], serde_json::Value::Null);
+    let mut absent = value.clone();
+    absent.as_object_mut().unwrap().remove("current_extension");
+    assert!(host_record(&absent).unwrap_err().contains("current_extension"), "the entry is always written");
+    let record: GlobalCatalogRecord = serde_json::from_value(value).unwrap();
+    let error = GlobalCatalog::from_record(record, &[darkmatter::markdown::schemas::catalog::GlobalRequirement::shape("run")])
+        .expect_err("a built-in catalog extends nothing");
+    assert_eq!(error.pointer, "/current_extension");
+}
+
+#[test]
+fn an_extension_record_breaking_the_rules_is_refused_at_its_entry() {
+    type Edit = fn(&mut serde_json::Value);
+    let edits: [(&str, Edit); 3] = [
+        ("another root", |extension| extension["name"] = "ctx".into()),
+        ("a built-in member", |extension| {
+            let properties = &mut extension["definition"]["Single"]["ty"]["InlineObject"]["properties"];
+            let acme = properties["acme_pid"].clone();
+            properties["cwd"] = acme;
+        }),
+        ("not an object", |extension| extension["definition"]["Single"]["ty"] = serde_json::json!({ "Primitive": "Number" })),
+    ];
+    for (label, edit) in edits {
+        let mut value = extended_record();
+        edit(&mut value["current_extension"]);
+        let error = host_record(&value).expect_err(label);
+        assert!(error.starts_with("/current_extension:"), "{label}: {error}");
+    }
+}

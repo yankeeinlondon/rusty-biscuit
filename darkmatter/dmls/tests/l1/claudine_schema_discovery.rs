@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 
 /// Claudine's registration members, copied byte for byte into the fixture;
 /// `globals.lifecycle.json` is the bundle's lifecycle artifact.
-const BUNDLE: [(&str, &str); 20] = [
+const BUNDLE: [(&str, &str); 21] = [
     ("action.yaml", include_str!("../../../../claudine/registration/action.yaml")),
     ("composition.yaml", include_str!("../../../../claudine/registration/composition.yaml")),
     ("document.yaml", include_str!("../../../../claudine/registration/document.yaml")),
@@ -47,6 +47,7 @@ const BUNDLE: [(&str, &str); 20] = [
     ("sequence-document.yaml", include_str!("../../../../claudine/registration/sequence-document.yaml")),
     ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
     ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
+    ("current.yaml", include_str!("../../../../claudine/registration/current.yaml")),
     ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
     ("task-document.yaml", include_str!("../../../../claudine/registration/task-document.yaml")),
     ("task-file.yaml", include_str!("../../../../claudine/registration/task-file.yaml")),

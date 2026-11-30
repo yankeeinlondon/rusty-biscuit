@@ -19,7 +19,7 @@
 //! |---|---|---|
 //! | `schema-trigger` | `kind`, `name`, `description`, `match`, `$schema`, `types` | `match` (a missing or `null` `$schema` is a matcher-only trigger) |
 //! | `yaml-schema` | `kind`, `description`, `categories`, `$schema`, `types` | `$schema` |
-//! | `namespace-schema` | `kind`, `namespace`, `description`, `$schema`, `types` | a string `namespace`, a `$schema` mapping |
+//! | `namespace-schema` | `kind`, `namespace`, `extend`, `description`, `$schema`, `types` | a string `namespace`, a `$schema` mapping; `extend`, when written, a boolean |
 //! | `schema` (types-only) | `kind`, `name`, `description`, `categories`, `$schema`, `types` | a non-empty `types` mapping; `$schema` absent or `null` |
 //! | `expression-schema` | `kind`, `description`, `categories`, `types` | a non-empty `categories` list and a non-empty `types` mapping |
 //!
@@ -70,7 +70,7 @@ impl MemberKind {
         match self {
             Self::Trigger => &["kind", "name", "description", "match", "$schema", "types"],
             Self::YamlSchema => &["kind", "description", "categories", "$schema", "types"],
-            Self::Namespace => &["kind", "namespace", "description", "$schema", "types"],
+            Self::Namespace => &["kind", "namespace", "extend", "description", "$schema", "types"],
             Self::Library => &["kind", "name", "description", "categories", "$schema", "types"],
             Self::ExpressionSchema => &["kind", "description", "categories", "types"],
         }
@@ -210,6 +210,10 @@ fn admit_kind(mapping: &serde_yaml_ng::Mapping, kind: MemberKind) -> Result<Admi
                 Some(Value::String(_)) => {}
                 None => return Err(missing("namespace", format!("{label} declares a string `namespace`"))),
                 Some(other) => return Err(at("namespace", format!("`namespace` must be a string, got {}", yaml_kind(other)))),
+            }
+            match field("extend") {
+                None | Some(Value::Bool(_)) => {}
+                Some(other) => return Err(at("extend", format!("`extend` must be `true` or `false`, got {}", yaml_kind(other)))),
             }
             match field("$schema") {
                 Some(Value::Mapping(_)) => {}
