@@ -8,12 +8,30 @@ use super::*;
 use crate::file::parents::IndexedParent as _;
 use crate::analysis::counters::count_shared_context_steps;
 
+/// Whether a node kind holds a run of statements where each one runs only
+/// after the one before it has finished. The `dead-code` rule reports the
+/// statements after an unconditional exit in such a node, and
+/// [`find_dead_code_after`](crate::dead_code::find_dead_code_after) stops
+/// climbing at the nearest one, so a kind belongs here only when reaching a
+/// child means every earlier child ran to completion.
+///
+/// A switch-case body qualifies once its statements are its own direct
+/// children (JS `switch_case`, C `case_statement`, C# `switch_section`,
+/// a shell `case_item`); Go, Python and Java already wrap a case's statements
+/// in a `statement_list` or block.
 pub(crate) fn is_block_like_dead_code_container(kind: &str) -> bool {
     kind.contains("block")
         || kind.contains("body")
         || kind.contains("compound")
         || kind == "statement_list"
         || kind == "source_file"
+        || kind == "program"
+        || kind == "statements"
+        || kind == "do_group"
+        || kind == "case_item"
+        || kind == "switch_case"
+        || kind == "case_statement"
+        || kind == "switch_section"
 }
 
 pub(crate) fn symbol_kind_priority(kind: SymbolKind) -> u8 {

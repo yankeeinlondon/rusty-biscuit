@@ -4,6 +4,47 @@ Changes to Tree Hugger that alter what it reports or how its output looks,
 newest first. Each note shows the change with a before/after example where
 the output changed; the linked pages describe the current behavior.
 
+## `dead-code` reads every language's exits and keeps reachable code
+
+- **Swift, Scala, Perl, Bash and Zsh report dead code.** The rule looked for
+  parse nodes those grammars never produce, so a Perl or shell file got no
+  findings and Swift and Scala only some calls and `throw`. Their `return`,
+  `break`, `continue` and `throw`, Perl's `last`, `next`, `redo`, `die` and
+  `exit`, and a script's `exit` and `return` now end a block. PHP `die`, in
+  any letter case, is reported like `exit`.
+- **A conditional exit is left alone.** `cmd || exit 1`, `(exit 1)`,
+  `open … or die …` and `last if …` do not make the statements after them
+  dead.
+- **A `switch` case ends at its own `return`.** JavaScript, TypeScript, C,
+  C++ and C# reported every case after one that returns as unreachable.
+  They now report the statements after the `return` inside that case.
+- **A short-circuit operand is not an exit.** `let x = ok || panic!();` in
+  Rust no longer makes the next statement unreachable.
+- **Top-level exits are reported.** A `throw` at the top of a JavaScript or
+  TypeScript file and `exit` at the top of a PHP file or a shell script now
+  make the rest of the file unreachable.
+
+Before:
+
+```text
+$ hug lint --plain deploy.sh
+(nothing reported)
+```
+
+After:
+
+```text
+$ hug lint --plain deploy.sh
+deploy.sh (Bash)
+[semantic] warning [dead-code]: Unreachable code after unconditional exit
+  --> deploy.sh:5:3
+     |
+ 5 |   echo "done"
+   |   ^^^^^^^^^^^
+```
+
+See [Diagnostics](./library/diagnostics.md#dead-code).
+
 ## Package resolution in every language
 
 - **A Rust impl is the evidence of the type its own path names.** Every

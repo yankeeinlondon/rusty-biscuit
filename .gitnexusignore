@@ -10,3 +10,8 @@ schematic/postman/
 **/benches/
 **/tests/
 
+
+# Symlink farm into paths indexed at their real location. The status scan lists
+# its directory symlinks as files that analyze never hashes, so the index would
+# read as stale forever.
+_/

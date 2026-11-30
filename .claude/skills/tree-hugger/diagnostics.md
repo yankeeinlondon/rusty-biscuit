@@ -21,6 +21,12 @@ Pattern-based rules defined in `<lang>/lint.scm` queries.
 | **Python** | `breakpoint-call` | Usage of `breakpoint()` | on |
 | **PHP** | `eval-call` | `eval()`, any letter case | on |
 | **PHP** | `exec-call` | `exec()`/`\exec()`, any letter case; not `Foo\exec()` | on |
+| **JS/TS** | `console-log` | `console.log()` call | off |
+| **Python** | `print-call` | `print()` call | off |
+| **Go** | `fmt-println` | `fmt.Println()` call | off |
+
+The package is `tree-hugger` and its library crate `tree_hugger`
+(`use tree_hugger::TreeFile;`); there is no `tree_hugger_lib`.
 
 `unwrap-call` and `expect-call` are `restriction`-category rules: the construct
 is
@@ -49,14 +55,16 @@ irreducible false-positive rate. Imports forwarded by a re-export report entry (
 
 ### Syntax Diagnostics
 
-Parse errors detected by tree-sitter (ERROR and MISSING nodes).
+Parse errors detected by tree-sitter (ERROR and MISSING nodes). Each carries
+the rule ID `invalid-syntax`: in the registry it is `correctness`, `Error`,
+on by default, for every language.
 
 ## Getting Diagnostics
 
 ### Via Library
 
 ```rust
-use tree_hugger_lib::TreeFile;
+use tree_hugger::TreeFile;
 
 let file = TreeFile::new("src/main.rs")?;
 
@@ -133,7 +141,11 @@ Supported comment prefixes:
 | `//` | Rust, C, C++, Java, JavaScript, TypeScript, Go, Swift, Scala, PHP |
 | `#` | Python, Bash, Zsh, Perl |
 | `--` | Lua |
-| `;` | Lisp-like languages |
+| `;` | none of the supported languages; the fallback parser also accepts it, and `(* … *)` blocks |
+
+The tree-based parser reads real comment nodes, so a directive inside a
+string is never taken for one; the line-based fallback recognizes the
+prefixes above because it has no tree to consult.
 
 ### How It Works
 
@@ -145,7 +157,7 @@ The `IgnoreDirectives` parser:
 4. Directives apply to the line **immediately following** the comment
 
 ```rust
-use tree_hugger_lib::IgnoreDirectives;
+use tree_hugger::IgnoreDirectives;
 
 // Tree-sitter-based parsing (preferred, avoids false positives in strings)
 let directives = IgnoreDirectives::parse_with_tree(&source, &tree, language);
@@ -165,17 +177,74 @@ Tree Hugger detects unreachable code after terminal statements.
 
 ### Terminal Statements by Language
 
-| Language | Terminal Statements |
-|----------|---------------------|
-| **Rust** | `panic!()`, `unreachable!()`, `todo!()`, `unimplemented!()`, `process::exit()`, `process::abort()` |
-| **Go** | `panic()`, `os.Exit()` |
-| **C/C++** | `exit()`, `abort()`, `_exit()`, `_Exit()`, `quick_exit()` |
-| **Swift** | `fatalError()`, `preconditionFailure()`, `assertionFailure()` |
-| **Perl** | `die`, `exit` |
-| **Lua** | `error()`, `os.exit()` |
-| **JS/TS** | `throw`, `process.exit()` |
-| **Python** | `raise`, `sys.exit()`, `os._exit()` |
-| **Java** | `throw`, `System.exit()` |
+`is_terminal_statement` (`dead_code.rs`) matches a node's exact kind and,
+for a call, the exact written text of its callee (`RUST_TERMINAL_FUNCTIONS`
+and the per-language lists beside it). `dead_code_ranges` tests every node of
+the tree, so a kind the pinned grammar never produces matches nothing: check
+the grammar (its `node-types.json`, or parse a sample) before adding one.
+
+| Language | Statements | Calls that never return |
+|----------|------------|-------------------------|
+| **Rust** | `return`, `break`, `continue` | `panic!`, `unreachable!`, `todo!`, `unimplemented!`, `process::exit`, `std::process::exit`, `process::abort`, `std::process::abort` |
+| **JS/TS** | `return`, `throw`, `break`, `continue` | — |
+| **Python** | `return`, `raise`, `break`, `continue` | — |
+| **Go** | `return`, `break`, `continue` | `panic`, `os.Exit` |
+| **Java, C#** | `return`, `throw`, `break`, `continue` | — |
+| **C/C++** | `return`, `break`, `continue` | `exit`, `abort`, `_exit`, `_Exit`, `quick_exit` |
+| **PHP** | `return`, `throw`, `break`, `continue`, `exit`, `die` (any letter case) | — |
+| **Lua** | `return`, `break` | `error`, `os.exit` |
+| **Swift** | `return`, `throw`, `break`, `continue` | `fatalError`, `preconditionFailure`, `assertionFailure` |
+| **Scala** | `return`, `throw` | — |
+| **Perl** | `return`, `last`, `next`, `redo` | `die`, `exit` |
+| **Bash, Zsh** | `return`, `exit`, `break`, `continue` | — |
+
+No exit call is recognized for JS/TS, Python, Java or C#: a
+`process.exit()`, `sys.exit()` or `System.exit()` call does not end a block
+for this rule.
+
+How a grammar spells these decides the reader:
+
+- **Swift** writes `return`, `throw`, `break` and `continue` as one
+  `control_transfer_statement`. **Scala** writes `return` and `throw` as
+  `return_expression` and `throw_expression`.
+- **Perl** and the **shells** have no statement node for `die`, `exit`,
+  `return` or `last`: each is an ordinary call (`die "x"` is a
+  `call_expression_with_spaced_args` around a `call_expression_with_bareword`
+  whose `function_name` is `die`) or an ordinary `command` whose
+  `command_name` is the builtin. `is_perl_terminal` and
+  `is_shell_exit_command` count one only through `is_statement_of_block`,
+  which climbs to a block through nothing but a listed wrapper
+  (`redirected_statement`, `negated_command`). That keeps the conditional
+  forms out: `cmd || exit 1` (a `list`), `(exit 1)` (a `subshell`),
+  `open … or die …` (a `binary_expression`) and `last if …` (a
+  `loop_control_statement` with a second named child).
+- **PHP**'s `die` is a `function_call_expression`, or a bare `name` without
+  arguments. `is_php_exit_or_die` accepts the bare form only directly under
+  an `expression_statement`, because every constant is the same node kind.
+
+`find_dead_code_after` walks up from a terminal to the statements it makes
+dead and stops in two places:
+
+- At the nearest statement container
+  (`is_block_like_dead_code_container`, `file/extract/classify.rs`): blocks,
+  bodies and compound statements by name, plus the kinds that hold statements
+  directly without such a name — `program` (the JS/TS/PHP/shell root),
+  Swift's `statements`, a shell `do_group` and `case_item`, JS
+  `switch_case`, C `case_statement` and C# `switch_section`. A case is a
+  block of its own, so a `return` in it ends that case, not the cases after
+  it.
+- At a control-flow boundary (`is_control_flow_boundary`): branches, arms,
+  loops and closures, and boolean or conditional expressions. So
+  `let x = ok || panic!();` does not end its statement, while
+  `let y = (return);` does.
+
+Not followed into: an exit inside an unbraced shell `if` (the branch's
+commands are direct children of `if_statement`) and Lua's `do return end`
+group.
+
+Tests: `dead_code::tests` parses each kind the rule reads with its pinned
+grammar, the conditional forms included; `tree_file::DEAD_CODE_CASES` pins the
+lines every language reports. Add a row to both for a new form.
 
 A call's function may be parenthesized (`(exit)(1)`; Swift `(fatalError)()`);
 a sequence such as `(g, exit)(1)` is not a terminal call.
@@ -193,7 +262,7 @@ fn example() {
 ### API
 
 ```rust
-use tree_hugger_lib::{is_terminal_statement, find_dead_code_after};
+use tree_hugger::{is_terminal_statement, find_dead_code_after};
 
 // Check if a node is a terminal statement
 let is_terminal = is_terminal_statement(node, language, source);
@@ -221,7 +290,7 @@ Semantic rules avoid false positives by recognizing language builtins.
 ### Usage
 
 ```rust
-use tree_hugger_lib::{is_builtin, ProgrammingLanguage};
+use tree_hugger::{is_builtin, ProgrammingLanguage};
 
 // Won't report "Option" as undefined in Rust
 if !is_builtin(language, &symbol_name) {
@@ -296,6 +365,8 @@ Every diagnostic now carries stable metadata for policy and display:
 - **Source**: `tree-sitter-query`, `semantic-analysis`, `syntax-parser`,
   `external-tool`
 - **Severity**: `default_severity` and `effective_severity` (after policy)
+- **Flags**: `is_enabled_by_default` and `requires_experimental_semantics`;
+  `false` is written by omitting the key, so an absent key reads as `false`
 
 ## Rule Registry
 
@@ -326,19 +397,25 @@ disabled by default. Enable with `TreeFile::experimental_semantics = true` or
 
 ## Dead Code Block Scope
 
-Dead code is detected only within the same block as a terminal statement
-(`return`, `panic!`, `break`, etc.). Terminal statements inside nested
-control-flow constructs (e.g., an `if` branch, a `match` arm, or a closure) do
+Dead code is detected only within the same block as the terminal statement
+(`return`, `panic!`, `break`, etc.). A terminal statement inside a nested
+control-flow construct (an `if` branch, a `match` arm or a closure), or used
+as an operand of a boolean or conditional expression (`ok || panic!()`), does
 not propagate dead-code detection to the enclosing function or method body.
 
 ## CLI Policy
 
-Policy selectors target rules by ID or category (`category:correctness`):
+Policy selectors target rules by ID or category (`category:correctness`);
+`all` matches every rule:
 - `--deny <rule>`: promote to error
 - `--warn <rule>`: promote to warning
 - `--allow <rule>`: demote to info
 - `--strict`: promote all warnings to errors (does not enable experimental
   rules)
+- A matching `--warn` or `--deny` selector (including `all`) is also what
+  opts an off-by-default rule in (`apply_lint_policy` in `cli/src/main.rs`);
+  experimental rules still need `--experimental-semantics`
+- `--list-rules`: print the registry and exit (a JSON array with `--json`)
 - Syntax diagnostics are always errors and always fail the exit code
 - An unknown rule ID (not `has_rule`, which accepts aliases) is kept as a
   selector that matches nothing; `main::warn_unknown_rules` prints
