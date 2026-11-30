@@ -4,9 +4,45 @@ area: claudine
 total-phases: 4
 created: 2026-11-23
 status: planned
-phase: 1
+phase: 2
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1:
+- simplified-schema/schemas/namespace-schema.yaml
+- simplified-schema/lib/src/simplified/standalone.rs
+- simplified-schema/lib/src/envelope.rs
+- simplified-schema/lib/src/member_envelope.rs
+- simplified-schema/lib/src/yaml_documents/load.rs
+- simplified-schema/lib/generated/shipped.json
+- simplified-schema/lib/tests/l1/kind_envelopes.rs
+- simplified-schema/lib/tests/l1/object_composition.rs
+- simplified-schema/lib/tests/l1/quote_the_slot.rs
+- darkmatter/lib/src/markdown/schemas/catalog.rs
+- darkmatter/lib/src/config/registration/namespaces.rs
+- darkmatter/lib/generated/shipped.json
+- darkmatter/lib/tests/l1/host_namespaces.rs
+- darkmatter/lib/tests/l1/shipped_schema_corpus.rs
+- darkmatter/lib/tests/l1/base_schema_end_to_end.rs
+- darkmatter/cli/tests/l1/claudine_schema_bundle.rs
+- darkmatter/dmls/tests/l1/claudine_schema_discovery.rs
+- claudine/registration/current.yaml
+- claudine/lib/src/composition/schema/shipped.rs
+- claudine/lib/generated/shipped.json
+- claudine/lib/generated/globals.lifecycle.json
+- claudine/lib/tests/l1/host_catalog.rs
+- claudine/lib/tests/l1/shipped_artifacts.rs
+- claudine/lib/tests/l1/registration_inventory.rs
+- claudine/lib/tests/l1/claudine_schemas.rs
+docs_updated_during_phase_1: []
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1:
+- .claude/skills/claudine/SKILL.md
+packages:
+- simplified-schema
+- darkmatter
+- darkmatter-cli
+- darkmatter-lsp
+- claudine
 ---
 
 # Implementation plan for wrapper and agent PIDs in `current`
@@ -47,11 +83,11 @@ Every invalid authored shape returns a located error through the public parser o
 | `load_registrations` | Install an admitted `current` extension and a separate host with an ordinary namespace, then verify selection and catalog contents. | Edit one field or member per case to show plain `current`, another root in extension mode, a colliding built-in, a disjoint second extension, and a second extension with a repeated member. Cover root composition and pattern/catch-all refusal at the authored declaration. |
 | Standalone YAML recognition and installed-member YAML loading | Accept a commented, flow-style YAML control. | Exercise duplicate mode key, invalid trailing content, and a second YAML document once at each distinct ingress. Preserve the loader's error mark in the public result, including the second document boundary. |
 
-- [ ] Extend namespace envelope
+- [x] Extend namespace envelope
   - Implement the parser rule and the public parser tests in `simplified-schema/lib/tests/l1/kind_envelopes.rs`. Keep the shared admission and YAML loader. Preserve the underlying YAML error position in `recognize_standalone` for malformed documents that currently lose it. Reuse `yaml_documents/load.rs`'s second-document position logic and preserve `SchemaError::SchemaDocument::span` through `config/registration.rs::member_kind`, whose current string error drops location.
   - Check the new field against soft coercion, explicit-null collapse, accidental defaults, and dropped parse errors. Keep existing non-namespace modes closed to `extend`.
 
-- [ ] Prepare host catalog
+- [x] Prepare host catalog
   - Implement catalog admission, artifact record acceptance, digest reuse, and installed member provenance. Extend `darkmatter/lib/tests/l1/{host_registration,host_registration_snapshot}.rs` with the installed admission matrix, imported member type and digest coverage, resolved base parity, and mismatch handling.
   - Add Claudine's registration file and wire its existing shipped loader and fallback generator. Run root `just shipped-schemas` in dependency order after the source changes. Check the regenerated catalog and lifecycle artifacts, then run targeted envelope and registration L1 suites.
 
