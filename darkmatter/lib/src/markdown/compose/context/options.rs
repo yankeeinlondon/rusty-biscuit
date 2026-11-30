@@ -1469,6 +1469,16 @@ impl ComposeOptions {
         self
     }
 
+    /// The value the override layers give top-level `key`, if they set it: a
+    /// data override wins over a set override.
+    #[must_use]
+    pub fn override_value(&self, key: &str) -> Option<&serde_json::Value> {
+        [&self.data_overrides, &self.set_overrides]
+            .into_iter()
+            .flatten()
+            .find_map(|overrides| overrides.get(key))
+    }
+
     /// Sets top-level overrides from ordered, origin-tagged layers.
     ///
     /// A later layer's key replaces an earlier layer's key, and each key takes

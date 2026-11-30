@@ -379,7 +379,8 @@ impl<'m> Locator<'m> {
             one_based_position(&context.content, range.start)
         });
         let line = position.map(|(line, _)| line).or_else(|| match key {
-            Some(key) => super::shell_expansion::types::frontmatter_key_line(&self.source, key),
+            // A supplied value has no line: the key's holds the value it displaced.
+            Some(key) => super::shell_expansion::types::authored_key_line(self.markdown, &self.source, key),
             None => Some(
                 self.markdown.frontmatter_line_count()
                     + self.markdown.content().get(..origin.start).map_or(0, |before| before.matches('\n').count())

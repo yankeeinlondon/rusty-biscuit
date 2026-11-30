@@ -714,6 +714,9 @@ pub(crate) struct RecoveredInclusion {
     /// The section key of a `prologue:`/`epilogue:` inclusion: its slot when
     /// no authored position places it.
     pub(crate) section: Option<crate::findings::SectionKey>,
+    /// The document and key of a supplied section value: its slot wherever
+    /// the warning shows it, which may be the supplier's own file.
+    pub(crate) supplied_slot: Option<(PathBuf, crate::findings::SectionKey)>,
 }
 
 /// Where a warning sits in its document as written. Never a current-body
@@ -904,6 +907,17 @@ impl ComposeWarning {
         warning.code = Some(code.into());
         warning.failure = record.map(|record| Box::new(ToleratedFailure { record, remedy: error.remedy() }));
         warning
+    }
+
+    /// This tolerated failure's warning with `hint` as its fix, for a
+    /// recovery that makes the failure's own advice inapplicable.
+    #[must_use]
+    pub(crate) fn with_recovery_hint(mut self, hint: &str) -> Self {
+        if let Some(failure) = self.failure.as_deref_mut() {
+            failure.record.hint = Some(hint.to_string());
+            failure.remedy = crate::markdown::errors::Remedy::fix(hint);
+        }
+        self
     }
 
     /// The warning's Prose markup, including its code when requested by a

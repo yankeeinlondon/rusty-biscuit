@@ -488,9 +488,10 @@ flowchart TD
   | a `::map` over `[clip, clip-long, clip]` including `./{{ i }}.md` | 3 |
 
   A supplied section a child inherits is a separate occurrence too: with
-  `--set prologue ./clip.md`, a parent and the child it includes both
+  `--set '{"prologue": "./clip.md"}'`, a parent and the child it includes both
   attempt the prologue, so the report has a row for each, told apart by the
-  inclusion it names.
+  inclusion it names. A child that fails later, or stops on a denied
+  warning, adds that failure and no second row for the targets it recovered.
 - Standard input has no reference check, so none of this applies to it.
 - A [lifecycle](#lifecycle-events) run checks references after
   `initialize`, and prints the combined report there, before its `failed`

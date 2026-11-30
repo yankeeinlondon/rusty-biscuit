@@ -526,7 +526,7 @@ impl TaskExecution<'_> {
         }
         let mut overrides = options.layered_overrides();
         for (key, value) in runtime.mutations() {
-            overrides.insert(darkmatter::markdown::compose::OverrideOrigin::Data, key, value);
+            overrides.insert_supplied(darkmatter::markdown::compose::OverrideOrigin::Data, key, value, crate::composition::runtime_set_supplier());
         }
         options.set_layered_overrides(overrides);
         options.prepared_context = Some(self.stack.prepared_context.cloned().unwrap_or_else(|| self.state.context().clone()));

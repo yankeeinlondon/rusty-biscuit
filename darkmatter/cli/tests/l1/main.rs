@@ -48,6 +48,7 @@ mod compose_basic;
 mod entry_point_parity;
 mod feature_flag;
 mod finding_identity_matrix;
+mod supplied_section_recovery;
 mod mermaid_features;
 mod compose_context_probes;
 mod compose_dasherized_identifiers;

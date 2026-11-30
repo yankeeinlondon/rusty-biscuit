@@ -338,6 +338,10 @@ fn missing_finding(
 
     let hint = match (&resolved, resolution.glob_hint()) {
         (_, Some(glob)) => glob.to_string(),
+        // A directory resolves to no file, and no file can be created there.
+        (Some(path), None) if path.is_dir() => {
+            format!("correct the {} reference to name a file; {} is a directory", wording.edit, shown(path, wording.shown_from))
+        }
         (Some(path), None) => {
             let when = if wording.before_run { " before a real run" } else { "" };
             format!("create {}{when}, or correct the {} reference", shown(path, wording.shown_from), wording.edit)

@@ -590,8 +590,13 @@ impl Check {
     /// live launch names it (`interactivity::caller_supplier`): a caller
     /// setter, or a task's `with:` value.
     fn layered_supplier(&self, task: &PromptTask<'_>, key: &str) -> Option<String> {
-        let layered = self.setters.contains_key(key) || task.with_evaluated.contains_key(key);
-        layered.then(|| interactivity::supplier_phrase(key, self.mode == Mode::Sequence))
+        if self.setters.contains_key(key) {
+            return Some(match self.assigned_at_run.iter().any(|written| written == key) {
+                true => composition::runtime_set_supplier().noun().to_string(),
+                false => interactivity::supplier_phrase(key, false),
+            });
+        }
+        task.with_evaluated.contains_key(key).then(|| interactivity::supplier_phrase(key, self.mode == Mode::Sequence))
     }
 
     /// A mapped or template-supplied setting has a document token even

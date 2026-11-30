@@ -14,6 +14,12 @@
 //!   is on disk, so nothing is deferred on its account
 //!   ([`RootInitialize::ran`]).
 //!
+//! Whether a `set` reaches the document's own composition depends on the
+//! route: a sequence composes every pass over the run's state, and so does a
+//! looping `compose` or `inline-compose` (its first pass included), while a
+//! `compose` or `inline-compose` without a loop composes the document and the
+//! caller's values alone ([`RootInitialize::composed_with_run_state`]).
+//!
 //! The keys come from one derivation ([`RootInitialize::pending`]); no other
 //! check reads the root's `initialize` stack (a source guard,
 //! `cli/tests/l1/document_check_initialize_guard.rs`, keeps it so).
@@ -29,8 +35,11 @@ use claudine::composition::initializer_writes::DocumentWrites;
 pub(super) struct RootInitialize {
     /// Every key a `set` in the stack writes, in any branch.
     assigned: HashSet<String>,
-    /// The fields its frontmatter verbs rewrite in the root itself.
+    /// The fields its frontmatter verbs rewrite in the root itself, and the
+    /// `assigned` keys a looping standalone root composes with.
     rewrites: DocumentWrites,
+    /// The keys whose assigned value the root composes over a caller's own.
+    over_caller: HashSet<String>,
 }
 
 impl RootInitialize {
@@ -42,13 +51,41 @@ impl RootInitialize {
         if let Some(initialize) = root.markdown.frontmatter().as_map().get("initialize") {
             claudine::composition::collect_written_keys(initialize, &mut assigned);
         }
-        Self { assigned, rewrites: DocumentWrites::default() }
+        Self { assigned, ..Self::default() }
     }
 
     /// The stack after it ran: its values are the check's own and its files
     /// exist, so nothing waits for launch on its account.
     pub(super) fn ran() -> Self {
         Self::default()
+    }
+
+    /// The same stack in a `compose` or `inline-compose` of a looping `root`,
+    /// whose every pass composes the run's state over the document and the
+    /// caller's values: each assigned key is a field of the root known only
+    /// at launch, a caller's value for it included. A root with no `loop`
+    /// is unchanged.
+    #[must_use]
+    pub(super) fn composed_with_run_state(mut self, root: &ResolvedCompositionSource) -> Self {
+        if root.markdown.frontmatter().as_map().contains_key("loop") {
+            self.rewrites.keys.extend(self.assigned.iter().cloned());
+            self.over_caller.clone_from(&self.assigned);
+        }
+        self
+    }
+
+    /// The assigned keys whose value a composition reads: every one in a
+    /// `sequence`, and a looping standalone root's
+    /// ([`Self::composed_with_run_state`]); none for a standalone root with
+    /// no loop.
+    pub(super) fn composed_assignments(&self, sequence: bool) -> impl Iterator<Item = &String> {
+        if sequence { &self.assigned } else { &self.over_caller }.iter()
+    }
+
+    /// Whether the root composes the value assigned to `key` even when the
+    /// caller supplied one.
+    pub(super) fn replaces_caller_value(&self, key: &str) -> bool {
+        self.over_caller.contains(key)
     }
 
     /// The same stack, rewriting `rewrites` in the root.

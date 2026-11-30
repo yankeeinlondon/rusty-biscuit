@@ -79,6 +79,21 @@ impl ShellCommandOrigin {
         }
     }
 
+    /// `body` followed by the source lines around this origin; `body` alone
+    /// without a line, which a frontmatter value a supplier wrote never has
+    /// (the document's line for its key holds the value it displaced).
+    fn excerpted(
+        &self,
+        ctx: &SourceContext,
+        mut body: Vec<biscuit_terminal::components::prose::Prose>,
+    ) -> Vec<biscuit_terminal::components::prose::Prose> {
+        let line = self.line_number();
+        if line > 0 {
+            body.push(ctx.excerpt_prose(line, 1, "md"));
+        }
+        body
+    }
+
     /// Whether the command was written in the body (a `::shell` line or a
     /// shell-block command), placed or not.
     pub fn is_body(&self) -> bool {
@@ -137,6 +152,17 @@ pub(crate) fn frontmatter_key_line(ctx: &SourceContext, key: &str) -> Option<usi
     }
 
     None
+}
+
+/// [`frontmatter_key_line`] for a finding about `markdown`'s effective value
+/// of `key`: `None` also when a supplier won the key or a value below it
+/// ([`Markdown::holds_supplied_value`](crate::markdown::Markdown)), because
+/// the document's lines then do not hold what the finding read.
+pub(crate) fn authored_key_line(markdown: &crate::markdown::Markdown, ctx: &SourceContext, key: &str) -> Option<usize> {
+    if markdown.holds_supplied_value(key) {
+        return None;
+    }
+    frontmatter_key_line(ctx, key)
 }
 
 /// Parsed `::shell` directive with raw command, executable, args, span, and origin.
@@ -1114,10 +1140,9 @@ impl ShellExpansionError {
                     "ShellExpansionError",
                     "directive parse failed",
                 ))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!("<dim>Origin:</dim> {origin}\n<dim>Message:</dim> {message}")).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ]),
+                ])),
 
             ShellExpansionError::ExpressionEvaluation {
                 ctx,
@@ -1129,10 +1154,9 @@ impl ShellExpansionError {
                     "ShellExpansionError",
                     "expression evaluation failed",
                 ))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!("<dim>Origin:</dim> {origin}\n<dim>Message:</dim> {message}")).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ]),
+                ])),
 
             ShellExpansionError::CommandNotFound {
                 ctx,
@@ -1140,12 +1164,11 @@ impl ShellExpansionError {
                 origin,
             } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ShellExpansionError", "command not found"))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Origin:</dim> {origin}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ]),
+                ])),
 
             ShellExpansionError::Blacklisted {
                 ctx,
@@ -1154,12 +1177,11 @@ impl ShellExpansionError {
                 origin,
             } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ShellExpansionError", "command blacklisted"))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Origin:</dim> {origin}\n<dim>Reason:</dim> {reason}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ]),
+                ])),
 
             ShellExpansionError::ApprovalRequired {
                 ctx,
@@ -1182,10 +1204,7 @@ impl ShellExpansionError {
                 }
                 StatusBlock::new(StatusState::Error)
                     .error_header(ErrorHeader::new("ShellExpansionError", "approval required"))
-                    .body(vec![
-                        Prose::new(text).with_line_breaks(LineBreaks::Hard),
-                        ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                    ])
+                    .body(origin.excerpted(ctx, vec![Prose::new(text).with_line_breaks(LineBreaks::Hard)]))
             }
 
             ShellExpansionError::Denied {
@@ -1194,12 +1213,11 @@ impl ShellExpansionError {
                 origin,
             } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ShellExpansionError", "command denied"))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Origin:</dim> {origin}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ]),
+                ])),
 
             ShellExpansionError::SkippedInDryRun {
                 ctx,
@@ -1207,12 +1225,11 @@ impl ShellExpansionError {
                 origin,
             } => StatusBlock::new(StatusState::Warning)
                 .error_header(ErrorHeader::new("ShellExpansionError", "command skipped by the dry run"))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Origin:</dim> {origin}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ]),
+                ])),
 
             ShellExpansionError::NotPreApproved {
                 ctx,
@@ -1224,12 +1241,11 @@ impl ShellExpansionError {
                     "ShellExpansionError",
                     "command not pre-approved",
                 ))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Origin:</dim> {origin}\n<dim>Source:</dim> {source_desc}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ]),
+                ])),
 
             ShellExpansionError::MissingValue {
                 ctx,
@@ -1238,12 +1254,11 @@ impl ShellExpansionError {
                 origin,
             } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ShellExpansionError", "missing shell value"))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Reads:</dim> <cyan>{expression}</cyan>, which is missing\n<dim>Origin:</dim> {origin}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ]),
+                ])),
 
             ShellExpansionError::TemplateGrammar {
                 ctx,
@@ -1252,12 +1267,11 @@ impl ShellExpansionError {
                 origin,
             } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ShellExpansionError", "not a valid command template"))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Reason:</dim> {reason}\n<dim>Origin:</dim> {origin}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ]),
+                ])),
 
             ShellExpansionError::TemplateValueRejected {
                 ctx,
@@ -1268,12 +1282,11 @@ impl ShellExpansionError {
                 origin,
             } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ShellExpansionError", "shell value rejected"))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Reads:</dim> <cyan>{placeholder}</cyan>, whose value {reason}\n<dim>Declared type:</dim> {declared_type}\n<dim>Origin:</dim> {origin}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ]),
+                ])),
 
             ShellExpansionError::TemplateTarget {
                 ctx,
@@ -1282,12 +1295,11 @@ impl ShellExpansionError {
                 origin,
             } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ShellExpansionError", "template target refused"))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Reason:</dim> {reason}\n<dim>Origin:</dim> {origin}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ]),
+                ])),
 
             ShellExpansionError::DynamicCommandShape {
                 ctx,
@@ -1299,12 +1311,11 @@ impl ShellExpansionError {
                     "ShellExpansionError",
                     "dynamic command shape",
                 ))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Origin:</dim> {origin}\n<dim>Depends on:</dim> frontmatter.{key}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ]),
+                ])),
 
             ShellExpansionError::UnevaluatedDependencyShape {
                 ctx,
@@ -1316,12 +1327,11 @@ impl ShellExpansionError {
                     "ShellExpansionError",
                     "dynamic command shape",
                 ))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Origin:</dim> {origin}\n<dim>Depends on:</dim> {dependency}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ]),
+                ])),
 
             ShellExpansionError::Timeout {
                 ctx,
@@ -1330,12 +1340,11 @@ impl ShellExpansionError {
                 origin,
             } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ShellExpansionError", "command timed out"))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Origin:</dim> {origin}\n<dim>Timeout:</dim> {timeout:?}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ]),
+                ])),
 
             ShellExpansionError::ExecutionFailed {
                 ctx,
@@ -2116,6 +2125,30 @@ impl PipelineRuntime {
             preflight_validated: std::sync::Arc::clone(&self.preflight_validated),
             failed_warnings: std::sync::Arc::clone(&self.failed_warnings),
         }
+    }
+
+    /// [`Self::clone_for_child`], keeping the warnings of the child's failed
+    /// documents apart until the inclusion that composed it places them
+    /// ([`Self::adopt_failed_warnings`]).
+    pub(crate) fn clone_for_included_child(&self) -> Self {
+        let mut child = self.clone_for_child();
+        child.failed_warnings = Default::default();
+        child
+    }
+
+    /// Keeps `child`'s failed documents' warnings as [`Self::record_failed_document`]
+    /// does, after `place` records how they were reached. Called whether the
+    /// child failed or not: a failure it tolerated can still be reported by a
+    /// later failure of the root.
+    pub(crate) fn adopt_failed_warnings(
+        &self,
+        child: &Self,
+        place: impl FnOnce(&mut [crate::markdown::compose::ComposeWarning]),
+    ) {
+        let mut warnings =
+            std::mem::take(&mut *child.failed_warnings.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        place(&mut warnings);
+        self.record_failed_document(warnings);
     }
 
     /// Keeps the warnings a document reported before it failed. A parent

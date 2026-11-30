@@ -244,6 +244,7 @@ pub(super) fn compose_step_selecting(
     // Pre-validation may drop invalid optional keys; the rest keep their origin.
     let step_overrides =
         LayeredOverrides::from_parts(pre.set_overrides.as_ref(), set_overrides.data_keys())
+            .with_suppliers(set_overrides.suppliers())
             .with_sequence_value(set_overrides.sequence_value().cloned());
 
     let approval_options = super::super::apply_composition_shell_overrides(

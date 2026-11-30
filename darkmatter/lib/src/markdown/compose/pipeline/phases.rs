@@ -824,15 +824,20 @@ pub(crate) fn tolerated_failure_warning(
     let mut warning = ComposeWarning::from_failure("transclusion", code, message, error).with_resolution_failure(failure);
     // The missing target names the occurrence even when no site placed its
     // opener (an inline prompt's generated body).
-    let missing_reference = match error.without_iteration() {
+    let missing = match error.without_iteration() {
         MarkdownError::Transclusion(inner) => inner.target_not_found_details(),
         _ => None,
-    }
-    .map(|missing| missing.reference.clone());
+    };
     warning.recovered_inclusion = Some(Box::new(super::super::context::report::RecoveredInclusion {
-        missing_reference,
+        missing_reference: missing.map(|missing| missing.reference.clone()),
         enclosing: Some(Vec::new()),
-        section: site.and_then(transclusion::InclusionSite::construct).and_then(crate::findings::AuthoredConstruct::section_key),
+        section: site
+            .and_then(transclusion::InclusionSite::construct)
+            .or_else(|| missing.and_then(|missing| missing.construct))
+            .and_then(crate::findings::AuthoredConstruct::section_key),
+        supplied_slot: site
+            .and_then(transclusion::InclusionSite::supplied_slot)
+            .map(|(document, section)| (document.to_path_buf(), section)),
     }));
     let authored = match error {
         MarkdownError::TocLinking(toc) => toc.authored(),
@@ -900,10 +905,13 @@ fn record_normalization(
             }
             Ok(())
         }
-        Err(NormalizationError::LevelOverflow { .. }) if !fail_fast => {
-            let mut warning = ComposeWarning::new("normalization", "Skipped normalization: would overflow H6");
-            warning.code = Some(super::super::report_diagnostics::NORMALIZATION_LEVEL_OVERFLOW_CODE.to_string());
-            report.add_warning(warning);
+        Err(error @ NormalizationError::LevelOverflow { .. }) if !fail_fast => {
+            report.add_warning(ComposeWarning::from_failure(
+                "normalization",
+                super::super::report_diagnostics::NORMALIZATION_LEVEL_OVERFLOW_CODE,
+                "Skipped normalization: would overflow H6",
+                &error.into(),
+            ));
             Ok(())
         }
         Err(error) => Err(error.into()),
@@ -996,6 +1004,9 @@ pub(crate) mod tests {
         record_normalization(Err(level_overflow()), false, &mut report).expect("tolerated");
         let [warning] = report.warnings.as_slice() else { panic!("{:?}", report.warnings) };
         assert_eq!(warning.code.as_deref(), Some("dm.normalization.level_overflow"));
+        let record = crate::markdown::compose::report_diagnostics::warning_diagnostic(warning);
+        assert_eq!(record.severity, crate::findings::Severity::Warning);
+        assert_eq!(record.hint.as_deref().map(crate::markdown::errors::Remedy::fix), Some(level_overflow().remedy()));
     }
 
     #[test]

@@ -421,6 +421,11 @@ fn data_supplier() -> Supplier {
     Supplier::new("a value the run supplied (a task's `with:`, a lifecycle `set`, or a `proxy.with:`)")
 }
 
+/// The supplier of a key a lifecycle `set` wrote earlier in the run.
+pub fn runtime_set_supplier() -> Supplier {
+    Supplier::new("a lifecycle `set` earlier in the run")
+}
+
 /// The supplier of a key a task's `with:` supplied.
 pub fn task_with_supplier(key: &str) -> Supplier {
     Supplier::new(format!("the task's `with.{key}`"))
@@ -446,21 +451,17 @@ impl LayeredOverrides {
         overrides
     }
 
-    /// A `proxy.with:` overlay as data.
+    /// A `proxy.with:` overlay (with any pending `retry.with:` over it) as
+    /// data, each key naming the action that supplied it.
     ///
     /// A `null` overlay value removes the key from the target's frontmatter
     /// instead (the CLI's `merge_frontmatter_overlay`) and contributes no
     /// override.
-    pub fn proxy_overlay(overlay: &indexmap::IndexMap<String, Value>) -> Self {
+    pub fn proxy_overlay(overlay: &super::AnchoredOverlay) -> Self {
         let mut overrides = Self::new();
-        for (key, value) in overlay {
-            if !value.is_null() {
-                overrides.insert_supplied(
-                    OverrideOrigin::Data,
-                    key.clone(),
-                    value.clone(),
-                    Supplier::new(format!("the `proxy` action's `with.{key}`")),
-                );
+        for (key, value) in overlay.values() {
+            if let Some(supplier) = overlay.supplier(key) {
+                overrides.insert_supplied(OverrideOrigin::Data, key.clone(), value.clone(), supplier);
             }
         }
         overrides
@@ -625,7 +626,7 @@ pub fn layered_set_overrides(
     let mut merged = base;
     if let Some(runtime) = runtime {
         for (key, value) in &runtime.mutations {
-            merged.insert_supplied(OverrideOrigin::Data, key.clone(), value.clone(), Supplier::new("a lifecycle `set` earlier in the run"));
+            merged.insert_supplied(OverrideOrigin::Data, key.clone(), value.clone(), runtime_set_supplier());
         }
     }
     let mut seq = reserved_overlay.and_then(|overlay| overlay.get("seq")).cloned()

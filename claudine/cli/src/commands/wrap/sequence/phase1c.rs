@@ -222,6 +222,13 @@ impl RootPlanRequest<'_> {
             let mut values = overrides.and_then(serde_json::Value::as_object).cloned().unwrap_or_default();
             values.extend(self.runtime_writes.clone());
             layers.set_overrides = Some(serde_json::Value::Object(values));
+            // A write is data the run supplied, as at a task's turn, so no
+            // finding about it names the caller or the document.
+            for key in self.runtime_writes.keys() {
+                layers.caller_input_records.remove(key);
+                layers.data_override_keys.insert(key.clone());
+                layers.value_suppliers.insert(key.clone(), claudine::composition::runtime_set_supplier());
+            }
         }
         layers.file_ref_fallback_dir = self.launch_area.map(std::path::Path::to_path_buf);
         layers

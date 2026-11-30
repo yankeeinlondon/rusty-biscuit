@@ -1539,9 +1539,14 @@ fn drop_invalid_optionals_with_schemas(
         return (source, set_overrides, dropped);
     }
 
+    let overridden = |name: &str| {
+        set_overrides.as_ref().and_then(serde_json::Value::as_object).is_some_and(|map| map.contains_key(name))
+    };
     let fm = source.markdown.frontmatter_mut().as_map_mut();
     for (name, reason) in &to_drop {
-        if fm.shift_remove(name).is_some() {
+        // A supplied value was judged, not the document's value it displaced:
+        // that one is removed too, but only the override's drop is reported.
+        if fm.shift_remove(name).is_some() && !overridden(name) {
             tracing::warn!(
                 property = %name,
                 "dropping optional schema property with invalid value (pre-preflight)",

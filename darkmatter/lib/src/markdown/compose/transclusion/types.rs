@@ -386,6 +386,10 @@ pub struct InclusionSite {
     /// `authored` are then the supplier's proven position, or the document's
     /// file alone, never the document's displaced value.
     supplier: Option<crate::markdown::compose::Supplier>,
+    /// The document whose key a supplied section value fills, which `file` is
+    /// not when the supplier's position is elsewhere; `None` when the
+    /// document wrote the inclusion.
+    filled: Option<PathBuf>,
 }
 
 impl InclusionSite {
@@ -407,9 +411,9 @@ impl InclusionSite {
         match site {
             DirectiveSite::Body => None,
             DirectiveSite::Authored(context, opener) => {
-                Some(Self { file: context.display.clone(), authored: Some(opener.clone()), construct: None, supplier: None })
+                Some(Self::new(context.display.clone(), Some(opener.clone())))
             }
-            DirectiveSite::Unproven => file_of(markdown).map(|file| Self { file, authored: None, construct: None, supplier: None }),
+            DirectiveSite::Unproven => file_of(markdown).map(|file| Self::new(file, None)),
         }
     }
 
@@ -421,12 +425,26 @@ impl InclusionSite {
         construct: Option<crate::findings::AuthoredConstruct>,
         supplier: Option<crate::markdown::compose::Supplier>,
     ) -> Self {
-        Self { file, authored, construct, supplier }
+        Self { file, authored, construct, supplier, filled: None }
+    }
+
+    /// This supplied section's site, filling a key of `document`.
+    #[must_use]
+    pub(super) fn filling(mut self, document: PathBuf) -> Self {
+        self.filled = Some(document);
+        self
+    }
+
+    /// The document and key of a supplied section value: the slot a finding
+    /// about it is identified by, wherever its supplier wrote the value.
+    /// `None` for an inclusion the document wrote.
+    pub(crate) fn supplied_slot(&self) -> Option<(&Path, crate::findings::SectionKey)> {
+        Some((self.filled.as_deref()?, self.construct?.section_key()?))
     }
 
     /// `file`, at `authored` when it is proven.
     pub fn new(file: PathBuf, authored: Option<crate::markdown::types::AuthoredSpan>) -> Self {
-        Self { file, authored, construct: None, supplier: None }
+        Self { file, authored, construct: None, supplier: None, filled: None }
     }
 
     /// Who supplied the section value, when the document did not write it.
@@ -683,6 +701,9 @@ pub(crate) struct TargetNotFound {
     /// The resolver's evidence: the directory it resolved against and every
     /// candidate it probed.
     pub(crate) resolution: Option<Box<biscuit_file::DetailedResolution>>,
+    /// Who supplied the section value that wrote the reference, kept only
+    /// when no [`InclusionSite`] names them (a document with no file).
+    pub(crate) supplier: Option<crate::markdown::compose::Supplier>,
 }
 
 impl std::fmt::Display for TargetNotFound {
@@ -717,6 +738,12 @@ impl TargetNotFound {
 /// recorded.
 fn edit_or(construct: Option<crate::findings::AuthoredConstruct>, fallback: &str) -> String {
     construct.map_or_else(|| fallback.to_string(), crate::findings::AuthoredConstruct::edit_token)
+}
+
+/// Whether `path` was read and is not UTF-8, the files `::code` refuses. An
+/// unreadable file is not proven binary.
+fn is_binary(path: &std::path::Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_err())
 }
 
 impl TransclusionError {
@@ -758,9 +785,16 @@ impl TransclusionError {
                  `^repo-scoped`, `~/home`, `vault:`, `%`, or `{{{{ENV}}}}`",
                 edit_or(construct, "directive's")
             ),
-            Self::UnsupportedFileType { .. } if section => format!(
-                "point {} at a Markdown file (`.md` or `.markdown`), or write its text inline",
-                edit_or(construct, "the section")
+            Self::UnsupportedFileType { path } if section => format!(
+                "point {} at a Markdown file (`.md` or `.markdown`){}",
+                edit_or(construct, "the section"),
+                if is_binary(path) { "" } else { ", or write its text inline" }
+            ),
+            // `::code` refuses a file that is not UTF-8, so it is not offered one.
+            Self::UnsupportedFileType { path } if is_binary(path) => format!(
+                "include a Markdown file (`.md` or `.markdown`) with `::file`; {} is not UTF-8 text, so `::code` \
+                 cannot include it either",
+                biscuit_file::to_forward_slash_string(path)
             ),
             Self::UnsupportedFileType { path } => format!(
                 "include a Markdown file (`.md` or `.markdown`) with `::file`, or include {} as text with `::code`",
@@ -819,7 +853,7 @@ impl TransclusionError {
     pub(crate) fn target_not_found(reference: impl Into<String>) -> Self {
         Self::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
-            TargetNotFound { reference: reference.into(), construct: None, resolution: None },
+            TargetNotFound { reference: reference.into(), construct: None, resolution: None, supplier: None },
         ))
     }
 
@@ -833,6 +867,7 @@ impl TransclusionError {
                 reference: resolution.raw().to_string(),
                 construct: Some(construct),
                 resolution: Some(Box::new(resolution)),
+                supplier: None,
             },
         ))
     }
@@ -878,6 +913,25 @@ impl TransclusionError {
         }
     }
 
+    /// This missing target, written by the `prologue:` or `epilogue:` key
+    /// `key`, supplied by `supplier` when the document did not write it,
+    /// whether or not a site places it (a document with no file has none); any
+    /// other failure is unchanged.
+    #[must_use]
+    pub(crate) fn in_section(
+        mut self,
+        key: crate::findings::SectionKey,
+        supplier: Option<&crate::markdown::compose::Supplier>,
+    ) -> Self {
+        if let Self::Io(io) = &mut self
+            && let Some(missing) = io.get_mut().and_then(|inner| inner.downcast_mut::<TargetNotFound>())
+        {
+            missing.construct = Some(crate::findings::AuthoredConstruct::section(key));
+            missing.supplier = supplier.cloned();
+        }
+        self
+    }
+
     /// This target failure at the inclusion `site`; unchanged when `site` is
     /// `None` or the failure already names one (a nested child's).
     #[must_use]
@@ -893,6 +947,12 @@ impl TransclusionError {
                     && (construct.section_key().is_some() || missing.construct.is_none())
                 {
                     missing.construct = Some(construct);
+                }
+                // The site names the supplier from here on.
+                if let Self::Io(io) = &mut source
+                    && let Some(missing) = io.get_mut().and_then(|inner| inner.downcast_mut::<TargetNotFound>())
+                {
+                    missing.supplier = None;
                 }
                 Self::Located { site: Box::new(site), source: Box::new(source) }
             }
@@ -1212,6 +1272,12 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                     let resolved = missing.and_then(TargetNotFound::built).and_then(|built| built.reference_details?.resolved);
                     if let Some(resolved) = resolved {
                         body.insert(1, Prose::new(format!("<dim>Resolved:</dim> {}", Prose::escape_text(&resolved))));
+                    }
+                    if let Some(supplier) = missing.and_then(|missing| missing.supplier.as_ref()) {
+                        body.push(Prose::new(format!(
+                            "<dim>Value from:</dim> {}",
+                            Prose::escape_text_outside_code_spans(supplier.noun())
+                        )));
                     }
                     let header = match missing.and_then(|missing| missing.construct) {
                         Some(construct) => format!("file not found in {}", construct.token()),

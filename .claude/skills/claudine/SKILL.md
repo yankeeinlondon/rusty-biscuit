@@ -647,7 +647,9 @@ can locate an evaluated task overlay at its `with.prompt` supplier. A sequence
 body task with an authored `prologue` or `epilogue` reaches the reference
 walk and preview even with a blank body. The composer decides emptiness
 after reading the sections and defers that verdict if a section read is
-unavailable. An overlay alone cannot add a section. A nested body task
+unavailable. A caller setter or the root's `initialize` can supply a
+section (an `initialize` one defers the preview); a step's own data is
+`seq.*` and adds none. A nested body task
 uses the prompt runner's Markdown reader even in a YAML invocation. See
 `cli/tests/l1/dry_run_body_sections.rs`. The input
 check (`tasks.rs::prompt_inputs`) prepares passively too. The walk itself
@@ -693,7 +695,13 @@ any task (`PromptTask::earlier`, `preview.rs::later_state_rows`): a `prompt:`
 task's approval discovery is `composition::discover_prompt_document` (shared
 with `resolve_graph_shell_approvals`) over the CLI's
 `wrap/sequence::approval_compose_request` made passive, with the walk's
-`CheckedTask::reference`. `body_prompt_path` picks the invocation for top-level
+`CheckedTask::reference`. That request layers `ApprovalValues` (the setters,
+then the runtime writes made before approval, kept in
+`RootRun::approval_values` for retries) over the task's `with:`, as the
+task's turn does; the walk drops a `with:` entry a caller value replaces from
+the reference's late keys. Every layer that adds a runtime write names it
+(`runtime_set_supplier`), and `AnchoredOverlay::retry` names a `retry.with`
+apart from a `proxy.with`. `body_prompt_path` picks the invocation for top-level
 body steps, including whole-file task lists, and the enclosing document
 for nested bodies. Row locations and list-owner validation still use
 the authored list. A root body step's Phase 1c probe is the preview

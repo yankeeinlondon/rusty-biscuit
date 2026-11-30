@@ -166,3 +166,39 @@ cases! {
     body_step_first_created: BodyStep, FirstCreated;
     body_step_all_created: BodyStep, AllCreated;
 }
+
+/// A section a task's `with:` supplies has no authored position: a tolerant
+/// prompt reports one warning per occurrence from its composition, a strict
+/// one the walk's error alone.
+fn supplied_section(policy: &str, severity: &str, key: &str) {
+    for entries in [vec!["./gone.md"], vec!["./gone.md", "./gone.md"]] {
+        let fixture = fixture("dry-run-recovered-supplied-section");
+        let prompt = format!("---\nagent: claude\n{policy}---\nDo it.\n");
+        fs::write(fixture.cwd().join("p.md"), prompt).unwrap();
+        let with = serde_json::to_string(&entries).unwrap();
+        let sequence =
+            format!("---\nagent: claude\nsequence:\n  - name: write\n    prompt: ./p.md\n    with:\n      {key}: {with}\n---\n");
+        fs::write(fixture.cwd().join("seq.md"), sequence).unwrap();
+
+        let (code, rows) = check(&fixture, &["sequence", "seq.md"]);
+
+        assert_eq!(code, Some(2), "{key} {with}: {rows:?}");
+        assert_eq!(rows, vec![(REFERENCE.to_string(), severity.to_string()); entries.len()], "{key} {with}");
+    }
+}
+
+macro_rules! supplied_cases {
+    ($($name:ident: $policy:literal, $severity:literal, $key:literal;)*) => {$(
+        #[test]
+        fn $name() {
+            supplied_section($policy, $severity, $key);
+        }
+    )*};
+}
+
+supplied_cases! {
+    tolerant_supplied_prologue_is_one_warning_per_occurrence: "ignore_invalid: true\n", "warning", "prologue";
+    tolerant_supplied_epilogue_is_one_warning_per_occurrence: "ignore_invalid: true\n", "warning", "epilogue";
+    strict_supplied_prologue_is_one_error_per_occurrence: "", "error", "prologue";
+    strict_supplied_epilogue_is_one_error_per_occurrence: "", "error", "epilogue";
+}

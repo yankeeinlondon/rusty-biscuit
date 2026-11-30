@@ -200,7 +200,7 @@ pub(crate) fn parse_frontmatter_refs_observing(
                 reason,
                 authored: value.and_then(Value::as_str).unwrap_or_default().to_string(),
                 key: Some(key.to_string()),
-                line: crate::markdown::compose::shell_expansion::types::frontmatter_key_line(&ctx, key),
+                line: crate::markdown::compose::shell_expansion::types::authored_key_line(document, &ctx, key),
             });
             return Ok(Vec::new());
         }

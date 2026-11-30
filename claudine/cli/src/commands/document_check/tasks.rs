@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 
 use claudine::composition::{
-    CallerInputLayers, CheckFailure, CheckedTask, OwnerFailure, RootList, SequenceCheck, SequenceCheckRequest,
+    CheckFailure, CheckedTask, OwnerFailure, RootList, SequenceCheck, SequenceCheckRequest,
     SiteFrame, TaskSite, check_sequence_tree,
 };
 use darkmatter::findings::TrailFrame;
@@ -458,7 +458,7 @@ impl Check {
             Ok(Some(_)) => self.sequence_prompt_mode = composition::CompositionMode::InlineFrontmatterPrompt,
             Ok(None) => {}
             Err(error) => {
-                self.prompt_declaration = self.push_prompt_property_error(root_subject, &error, &root.resolved_path, Trail::default());
+                self.prompt_declaration = self.push_prompt_property_error(root_subject, &error, &root.resolved_path, None, Trail::default());
                 // The root's Markdown body cannot stand in for a refused
                 // declaration. Only independently authored sections are read.
                 self.sequence_prompt_mode = composition::CompositionMode::InlineFrontmatterPrompt;
@@ -522,12 +522,7 @@ impl Check {
             }
         }
         let compose_context = invocation.capture_launch_context(&ContextRequirements::for_document(&root.markdown));
-        let layers = (!self.setters.is_empty()).then(|| {
-            CallerInputLayers::from_caller_overrides(
-                Some(Value::Object(self.setters.clone())),
-                invocation.launch_file_resolution_context().clone(),
-            )
-        });
+        let layers = (!self.setters.is_empty()).then(|| self.caller_layers(invocation.launch_file_resolution_context()));
         let mut check = check_sequence_tree(SequenceCheckRequest {
             source: &root,
             compose_context,
@@ -978,8 +973,12 @@ impl Check {
                 // even when its first item starts on the following line.
                 let at_value = !remaining.iter().any(|problem| &problem.path == first
                     && matches!(problem.evidence, Some(ValidationEvidence::MinimumItems(_))));
-                let source = self.locate_in(source_path, &property, None, at_value);
-                if source.line.is_some() { source } else { self.locate_in(source_path, &property, None, !at_value) }
+                let supplied = first.trim_start_matches('/').split('/').next()
+                    .and_then(|key| self.supplied_value_source(source_path, key, None));
+                supplied.unwrap_or_else(|| {
+                    let source = self.locate_in(source_path, &property, None, at_value);
+                    if source.line.is_some() { source } else { self.locate_in(source_path, &property, None, !at_value) }
+                })
             }
             None => DiagnosticSource::file_only(Some(source_path.clone())),
         };
@@ -998,6 +997,17 @@ impl Check {
         let properties = if narrowed { remaining.iter().map(|problem| problem.path.clone()).collect() } else { problems.clone() };
         self.owner_schema_fields.insert(id, properties);
         Some(id)
+    }
+
+    /// The position of `problem` with `document`'s value: its supplier's when
+    /// the run supplied the key ([`Self::supplied_value_source`]), else the
+    /// document's own.
+    fn schema_problem_source(
+        &self, document: &Path, problem: &ValidationProblem, task: Option<&PromptTask<'_>>,
+    ) -> DiagnosticSource {
+        problem.instance_path.segments().first()
+            .and_then(|key| self.supplied_value_source(document, key, task))
+            .unwrap_or_else(|| self.locate_in(document, &super::launch::pointer_property(&problem.path), None, true))
     }
 
     /// A body preview or root probe can reach schema evidence already
@@ -1027,12 +1037,12 @@ impl Check {
         if let Some(first) = remaining.first() {
             let details = remaining.iter().map(|problem| format!("{}: {}", problem.path, problem.message)).collect::<Vec<_>>().join("; ");
             let message = format!("schema validation failed for {}: {details}", biscuit_file::to_forward_slash_string(document));
-            let source = self.locate_in(document, &super::launch::pointer_property(&first.path), None, true);
+            let source = self.schema_problem_source(document, first, Some(task));
             let code = claudine::diagnostics::as_diagnostic(error).map_or(INTERNAL_BUG, |known| known.code());
             self.push_row(task.subject, Diagnostic::projected(code, Severity::Error, message, first.hint.clone())
                 .with_source(source).with_trail(task.trail.clone()));
         } else if stopped_preview && let Some(first) = violations.first() {
-            let source = self.locate_in(document, &super::launch::pointer_property(&first.path), None, true);
+            let source = self.schema_problem_source(document, first, Some(task));
             let reason = format!("{} has a task failure already reported by the sequence check", shown(document, self.launch_dir.as_deref()));
             let id = self.not_checked(task.subject, "preview", &reason, None);
             self.sink.add_related(id, darkmatter::findings::DiagnosticRelated {
@@ -1281,9 +1291,15 @@ impl Check {
             task.prompt_mode.expect("a nested body step has a graph-backed mode")
         };
         let inline = mode == composition::CompositionMode::InlineFrontmatterPrompt;
-        // Composition reads sections from the document. A caller setter
-        // or step overlay alone cannot add one.
-        let has_sections = authored.contains_key("prologue") || authored.contains_key("epilogue");
+        // Composition reads sections from the document's frontmatter under
+        // the caller's values (a setter, the root's `initialize` writes, or
+        // a runtime write in a real run's report). A step's own data is
+        // `seq.*` and adds none.
+        let has_sections = ["prologue", "epilogue"].into_iter().any(|key| {
+            authored.contains_key(key)
+                || self.setters.get(key).is_some_and(|value| !value.is_null())
+                || self.root_initialize.assigns(key)
+        });
         // Phase 1c judges root steps before any task runs. A nested body is
         // first opened at its turn, after its container's entry events.
         let has_late_text = !root_step && {
@@ -1334,6 +1350,14 @@ impl Check {
             )
             .with_trail(trail.clone()),
         );
+        // A section the root's `initialize` writes names its target only at
+        // launch, so the root step's emptiness is not judged without it.
+        for key in ["prologue", "epilogue"] {
+            if root_step && self.root_initialize.assigns(key) {
+                let reason = DeferralReason::WrittenAtLaunch { name: key.to_string() };
+                self.session().declare_rewritten_field(&document.resolved_path, Some(key), reason);
+            }
+        }
         let prompt_task = PromptTask {
             subject,
             trail,

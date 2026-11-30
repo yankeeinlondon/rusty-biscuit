@@ -71,10 +71,13 @@ impl InclusionSite {
                 let authored = range.and_then(|range| AuthoredSpan::locate(text?, range));
                 Self::of_section(file, authored, construct, None)
             }
-            SectionOrigin::Supplied(supplier) => match supplier.at() {
-                Some((at, span)) => Self::of_section(at.to_path_buf(), Some(span.clone()), construct, Some(supplier.clone())),
-                None => Self::of_section(file, None, construct, Some(supplier.clone())),
-            },
+            SectionOrigin::Supplied(supplier) => {
+                let (at, span) = match supplier.at() {
+                    Some((at, span)) => (at.to_path_buf(), Some(span.clone())),
+                    None => (file.clone(), None),
+                };
+                Self::of_section(at, span, construct, Some(supplier.clone())).filling(file)
+            }
         })
     }
 }

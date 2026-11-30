@@ -155,7 +155,7 @@ pub use resolve::{
 };
 pub use runtime_state::{
     LayeredOverrides, OUTPUTS_KEY, RuntimeMutationError, RuntimeSnapshot, RuntimeState,
-    layered_set_overrides, task_with_supplier, trim_transport_newline,
+    layered_set_overrides, runtime_set_supplier, task_with_supplier, trim_transport_newline,
 };
 pub use schema::{
     InteractiveSchemaOptions, TriggerFindings, TriggerWarning, authored_launch_controls, authored_launch_hint_refusal,

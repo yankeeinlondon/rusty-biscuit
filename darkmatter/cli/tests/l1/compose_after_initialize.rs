@@ -207,3 +207,34 @@ fn an_assignment_that_removes_an_inclusion_removes_its_check() {
         assert!(envelope["document"].as_str().unwrap_or_default().contains("Visible."), "{name}: {stdout}");
     }
 }
+
+/// R24-F2.3: a finding about a section `initialize` assigned has no position
+/// in the document and names the `set` action, in the reference report and in
+/// the combined report a pending command's stop prints.
+#[test]
+fn an_assigned_section_is_cited_as_the_set_in_every_report() {
+    const SUPPLIER: &str = "(the value came from the `initialize` stack's `set` action)";
+    for key in ["prologue", "epilogue"] {
+        for (name, body) in [("report", "Visible.\n"), ("combined", "::shell echo hi\n")] {
+            let fixture = CliProcessFixture::named(&format!("after-init-supplier-{name}-{key}"));
+            fixture.write_file("cwd/old.md", "OLD\n");
+            let path = fixture.write_file(
+                "cwd/doc.md",
+                &format!("---\ninitialize:\n  - set: {{{key}: ./clip.md}}\n{key}: ./old.md\n---\n{body}"),
+            );
+            let output = fixture.command_builder().plain_terminal(80, 40).build().args(["compose", "--output", "json"]).arg(&path).output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let envelope: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
+            assert_eq!(output.status.code(), Some(1), "{key} {name}: {envelope}");
+            let rows: Vec<_> = envelope["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["code"] == "dm.reference.missing_transclusion")
+                .collect();
+            let [row] = rows.as_slice() else { panic!("{key} {name}: {envelope}") };
+            assert!(row["message"].as_str().is_some_and(|message| message.contains(SUPPLIER)), "{key} {name}: {row}");
+            assert!(row["source"]["line"].is_null() && row["span"].is_null(), "{key} {name}: {row}");
+        }
+    }
+}

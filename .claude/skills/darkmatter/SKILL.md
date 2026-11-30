@@ -426,13 +426,19 @@ written directive does. The CLI reference check does not read
 
 A finding carries a non-serialized identity (`findings/identity.rs`:
 `FindingKey` = occurrence (document, `Slot` (`Authored`/`Inserted` offset,
-`Section(SectionKey)` for an unplaced `prologue`/`epilogue`, `Line`,
-`Unplaced`), enclosing inclusion slots, ordinal) plus a typed `Cause`), set
-where the traversal meets the construct: the graph's `ReferenceTrailStep`
-(`authored_offset`, `section`) for a reference issue
+`Section(SectionKey)` for a supplied or unplaced `prologue`/`epilogue`,
+`Line`, `Unplaced`), enclosing inclusion slots, ordinal) plus a typed
+`Cause`), set where the traversal meets the construct: the graph's
+`ReferenceTrailStep` (`authored_offset`, `section`) for a reference issue
 (`reference_issue_diagnostics`), composition's `RecoveredInclusion` (site,
-`section`, enclosing steps) for a recovered inclusion's warning
-(`warning_diagnostics`). Batch projections number the ordinal
+`section`, `supplied_slot`, enclosing steps) for a recovered inclusion's
+warning (`warning_diagnostics`). A supplied section is the including
+document's section slot even when the warning displays the supplier's
+proven position (`InclusionSite::supplied_slot`). A failed child hands its
+kept warnings (`PipelineRuntime::clone_for_included_child` /
+`adopt_failed_warnings`) and the ones its policy stop carries
+(`MarkdownError::place_carried_warnings`) the same enclosing step a
+successful child's get, so a failed run's report merges them too. Batch projections number the ordinal
 (`number_occurrences`), so the k-th occurrence of one key from the check
 pairs with the k-th from composition. `Diagnostic::identity` is not part of
 equality; `FindingSink::push` merges by key when both sides carry one

@@ -161,8 +161,8 @@ impl SetterPlan {
 
     /// Gives a schema problem on a setter's value to that setter: the message
     /// names it, and the position goes, because the value was never at the on-disk
-    /// scalar the position would point to.
-    pub(crate) fn attribute_problem(&self, problem: &mut simplified_schema::ValidationProblem) {
+    /// scalar the position would point to. Returns whether a setter supplied it.
+    pub(crate) fn attribute_problem(&self, problem: &mut simplified_schema::ValidationProblem) -> bool {
         // A required or unknown-key problem points at the parent, and names its
         // children separately. One naming none is about the value at its path.
         let parent = problem.instance_path.segments();
@@ -177,6 +177,7 @@ impl SetterPlan {
             problem.line = None;
             problem.column = None;
         }
+        covering.is_some()
     }
 
     fn covering(&self, location: &[String]) -> Option<&PlannedSetter> {
@@ -349,6 +350,7 @@ pub(crate) fn apply_setter_plan(
     let bindings = bindings_of(&active, frontmatter, options);
     // A setter that replaced the whole key won it.
     for (key, argument) in supplied {
+        provenance.mark_supplied(&key);
         markdown.record_value_supplier(&key, crate::markdown::compose::value_origin::Supplier::setter(&argument));
     }
     Ok(bindings)

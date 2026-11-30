@@ -1799,6 +1799,8 @@ fn materialize_attempt_prompt_phase(
     let select = |hints: &claudine::composition::EffectiveSelectionHints| {
         target_launch::refreshed_identity_env(launch_intent, hints, cli_model, repo_root, &source_path, &installed)
     };
+    // Read before the preparation, which consumes a pending `retry.with`.
+    let supplied = super::prompt::supplied_keys(prompt_state);
     info_span!(
         "harness_materialize_prompt",
         attempt,
@@ -1853,7 +1855,7 @@ fn materialize_attempt_prompt_phase(
                 let source_text =
                     std::fs::read_to_string(&prompt_state.source_path).unwrap_or_default();
                 color_eyre::Report::from(
-                    typed.enrich_frontmatter_text(&source_text, stderr_is_tty),
+                    typed.enrich_supplied_frontmatter(&source_text, &supplied, stderr_is_tty),
                 )
             }
             Err(other) => other,

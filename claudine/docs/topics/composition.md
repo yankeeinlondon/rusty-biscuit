@@ -970,6 +970,22 @@ prepare emit non-fatal did-you-mean warnings to stderr, suppressed by `--silent`
 String literals and code fences do not trigger the `ctx.*` diagnostic because it
 is parsed from the interpolation AST, not a raw text scan.
 
+A failure the document tolerates, such as a missing `::file` target under
+`ignore_invalid: true`, is a warning from `compose` and `inline-compose` that
+says where the failure is and how to fix it:
+
+```text
+warning: [transclusion] file not found in `::file`
+::file ./clip.md
+resolved to clip.md
+at doc.md:6:1
+hint: create clip.md, or correct the `::file` reference
+failure: no-match
+```
+
+`--dry-run` reports the same finding for `compose`, `inline-compose`, and
+`sequence`.
+
 A schema trigger skipped as invalid is reported the same way: one
 `warning: [schema_validation] ignoring invalid schema trigger <path>: <reason>`
 row per trigger, once per invocation even though loops, retries, and repeated
@@ -1119,8 +1135,10 @@ The message names where the interactive mode came from (`from frontmatter`
 for the document, a setter, or `with:`; `from --interactive` for the flag),
 and `detail.source` carries the same word. The refusal's block also says who
 supplied each setting it names: the document's key at its line and column,
-or the caller (the flag, an `interactive=` setter, the sequence that runs the
-task, a timeout's environment variable). Its last line is the one fix the
+the caller (the flag, an `interactive=` setter, a timeout's environment
+variable), the sequence that runs the task (its `with:`), a lifecycle `set`
+earlier in the run, or the `proxy` or `retry` action whose `with:` reached
+the document. Its last line is the one fix the
 dry run's row gives too:
 
 ```text
@@ -1587,6 +1605,29 @@ $schema:
 
 Remote `http://` / `https://` schema references remain unsupported.
 
+### Supplied values are never located in the document
+
+A setter (`count=abc`), a sequence task's `with:`, a `proxy.with:` or
+`retry.with:`, or a lifecycle `set` replaces the value the document writes. A failure about that
+value names who supplied it, never the line it replaced: a dry-run row gives
+the file alone (or the task's `with:` value where it is written), and the
+live error block shows no excerpt of the document's line.
+
+```text
+$ claudine compose review.md count=abc --dry-run --json
+"code": "dm.schema.type_mismatch",
+"message": "\"abc\" is not of type \"number\" (the value came from the command-line setter `count=abc`)",
+"source": { "file": "/work/review.md", "line": null, "column": null, "inserted": false }
+```
+
+The supplier is the one that won the key: after
+`failure: [{ retry: { with: { count: abc } } }]` the retried attempt's error
+says "the value came from the `retry` action's `with.count`", and after a
+lifecycle `set` it says "a lifecycle `set` earlier in the run".
+
+Without the setter, a wrong value that `review.md` writes is reported at its
+line and column.
+
 ### Required vs Optional
 
 For each property declared in `$schema`, claudine routes the validation outcome through three categories. A [Claudine control](#claudines-trigger-schemas-in-the-launch-verdict) follows the **Required** column for a present-but-invalid value whatever its declaration says, and so does a property the authored `$schema` does not declare (a root union declares none):
@@ -1604,6 +1645,10 @@ warning naming the value and why it failed:
 ```text
 warning: dropped optional schema property `topic` (from frontmatter, at pre-validation): "missing" is not one of "a"
 ```
+
+When a setter or a task's `with:` supplied the invalid value, only that value
+is reported (`from override`), without a document line; the value the document
+writes for the same property is not blamed.
 
 It applies only to an optional, non-eager property of the authored `$schema`;
 an invalid Claudine control fails the launch instead. It also depends on the

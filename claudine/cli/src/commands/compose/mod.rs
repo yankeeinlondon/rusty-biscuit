@@ -605,8 +605,9 @@ impl CompositionKind {
                 let term = crate::log::terminal();
                 claudine::harness::report::report_prompt_property(false, false, &term);
             }
+            let supplied = prep::layered_keys(set_overrides, None);
             return Err(CompositionError::PromptPropertyMissing
-                .enrich_frontmatter(source, stderr_is_tty));
+                .enrich_supplied_frontmatter(&source.original_text, &supplied, stderr_is_tty));
         }
         Ok(Some(state))
     }

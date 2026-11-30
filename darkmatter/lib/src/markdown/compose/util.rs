@@ -181,18 +181,24 @@ pub(crate) fn prepare_frontmatter_for_compose(
     }
 
     if let Some(external) = options.external_state.as_ref() {
-        // `--state` wins only a key the document left absent or `null`.
-        let filled: Vec<String> = external
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(key, value)| {
-                !value.is_null() && markdown.frontmatter().as_map().get(*key).is_none_or(Value::is_null)
-            })
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in &filled {
-            markdown.record_value_supplier(key, Supplier::external_state());
+        // A child's external state is what its including document composed.
+        let supplier = match options.inherited_origin.external_state {
+            OverrideOrigin::Data => Supplier::including_document(),
+            OverrideOrigin::Authored => Supplier::external_state(),
+        };
+        // External state wins only a value the document left absent or
+        // `null`: a whole key, or one below a mapping both write.
+        for (key, value) in external.as_object().into_iter().flatten() {
+            let current = markdown.frontmatter().as_map().get(key);
+            if !value.is_null() && current.is_none_or(Value::is_null) {
+                markdown.record_value_supplier(key, supplier.clone());
+            } else if let Some(current) = current {
+                let mut filled = Vec::new();
+                filled_leaves(value, current, &mut vec![ValuePathSegment::Key(key.clone())], &mut filled);
+                for path in filled {
+                    markdown.record_value_supplier_at(path, supplier.clone());
+                }
+            }
         }
         let fm = markdown.frontmatter_mut().as_map_mut();
         let current = Value::Object(fm.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
@@ -237,7 +243,33 @@ pub(crate) fn prepare_frontmatter_for_compose(
         .filter(|(key, _)| !data.is_data_key(key))
         .filter_map(|(key, value)| value.as_str().map(|s| (key.clone(), s.to_string())))
         .collect();
-    FrontmatterProvenance::new(authored, data)
+    let mut provenance = FrontmatterProvenance::new(authored, data);
+    for key in markdown.supplied_keys() {
+        provenance.mark_supplied(key);
+    }
+    provenance
+}
+
+/// The paths below `path` whose value the external-state deep merge fills
+/// from `external` into the mapping `current` holds.
+fn filled_leaves(
+    external: &Value,
+    current: &Value,
+    path: &mut Vec<ValuePathSegment>,
+    filled: &mut Vec<Vec<ValuePathSegment>>,
+) {
+    let (Value::Object(external), Value::Object(current)) = (external, current) else {
+        return;
+    };
+    for (key, value) in external {
+        path.push(ValuePathSegment::Key(key.clone()));
+        match current.get(key) {
+            None | Some(Value::Null) if !value.is_null() => filled.push(path.clone()),
+            Some(current) => filled_leaves(value, current, path, filled),
+            None => {}
+        }
+        path.pop();
+    }
 }
 
 /// Marks each leaf the external-state deep merge takes from `external` rather

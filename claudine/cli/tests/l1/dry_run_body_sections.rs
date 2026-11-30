@@ -230,6 +230,44 @@ fn initialized_section_is_unchecked() {
     assert_live_prompt(&fixture, "seq.md", SECTION);
 }
 
+/// Section text the caller or the root's `initialize` supplies is composed
+/// like text the document writes, so the body step runs.
+macro_rules! supplied_sections {
+    ($($name:ident: $initialize:expr, $args:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            let fixture = stage(stringify!($name), &[("seq.md", root(ROW, $initialize, "")), ("section.md", SECTION.into())]);
+            let args: &[&str] = $args;
+            dry_report(&fixture, "seq.md", args, 0);
+            let output = run(&fixture, "seq.md", args);
+            assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+            let prompt = fs::read_to_string(fixture.cwd().join("launches/launch-1.txt")).unwrap();
+            assert_eq!(prompt.trim(), SECTION);
+        }
+    )*};
+}
+
+supplied_sections! {
+    caller_prologue: "", &["prologue=The section supplies the prompt."];
+    caller_epilogue: "", &["epilogue=The section supplies the prompt."];
+    initialized_prologue: "initialize: [{set: {prologue: The section supplies the prompt.}}]\n", &[];
+}
+
+/// A supplied section file reaches the file's own composition too, which then
+/// includes itself: the dry run and the real run report that cycle.
+#[test]
+fn a_caller_section_file_is_judged_as_the_run_composes_it() {
+    let fixture = stage("caller-section-file", &[("seq.md", root(ROW, "", "")), ("section.md", SECTION.into())]);
+    let args = ["prologue=./section.md"];
+    let report = dry_report(&fixture, "seq.md", &args, 2);
+    let rows = errors(&report);
+    assert!(
+        !rows.is_empty() && rows.iter().all(|row| row["message"].as_str().unwrap().contains("cycle")),
+        "{report:#?}"
+    );
+    assert_live_refusal(&fixture, "seq.md", &args, "cycle");
+}
+
 macro_rules! empty_controls {
     ($($name:ident: $file:literal, $files:expr, $args:expr, $code:expr;)*) => {$(
         #[test]
@@ -248,8 +286,7 @@ empty_controls! {
     blank_markdown: "seq.md", [("seq.md", root(ROW, "", ""))], &[], NO_EXECUTABLE;
     blank_yaml: "seq.yaml", [("seq.yaml", format!("kind: sequence\nagent: goose\n{ROW}"))], &[], NO_EXECUTABLE;
     whitespace_section: "seq.md", [("seq.md", root(ROW, PROLOGUE, "")), ("section.md", "  \n\n".into())], &[], EMPTY;
-    caller_prologue: "seq.md", [("seq.md", root(ROW, "", "")), ("section.md", SECTION.into())], &["prologue=./section.md"], NO_EXECUTABLE;
-    caller_epilogue: "seq.md", [("seq.md", root(ROW, "", "")), ("section.md", SECTION.into())], &["epilogue=./section.md"], NO_EXECUTABLE;
+    caller_empty_prologue: "seq.md", [("seq.md", root(ROW, "", ""))], &["prologue=[]"], EMPTY;
     task_with_prologue: "seq.md", [
         ("seq.md", root("sequence: [{name: body, with: {prologue: ./section.md}}]\n", "", "")),
         ("section.md", SECTION.into()),

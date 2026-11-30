@@ -590,6 +590,8 @@ impl EffectiveSelectionHints {
 pub struct AnchoredOverlay {
     values: indexmap::IndexMap<String, serde_json::Value>,
     origins: BTreeMap<String, biscuit_file::FileResolutionContext>,
+    /// The keys a `retry.with` supplied; the rest are a `proxy.with`'s.
+    retried: BTreeSet<String>,
 }
 
 impl fmt::Debug for AnchoredOverlay {
@@ -610,7 +612,26 @@ impl AnchoredOverlay {
             .filter(|(_, value)| !value.is_null())
             .map(|(key, _)| (key.clone(), origin.clone()))
             .collect();
-        Self { values, origins }
+        Self { values, origins, retried: BTreeSet::new() }
+    }
+
+    /// [`Self::new`] for the values of a `retry.with`.
+    pub fn retry(
+        values: indexmap::IndexMap<String, serde_json::Value>,
+        origin: &biscuit_file::FileResolutionContext,
+    ) -> Self {
+        let mut overlay = Self::new(values, origin);
+        overlay.retried = overlay.values.keys().cloned().collect();
+        overlay
+    }
+
+    /// Who supplied `key`'s value: the action whose `with:` holds it, as a
+    /// finding about the value names it. `None` for a key the overlay does
+    /// not set, or removes.
+    pub fn supplier(&self, key: &str) -> Option<darkmatter::markdown::compose::Supplier> {
+        self.values.get(key).filter(|value| !value.is_null())?;
+        let action = if self.retried.contains(key) { "retry" } else { "proxy" };
+        Some(darkmatter::markdown::compose::Supplier::new(format!("the `{action}` action's `with.{key}`")))
     }
 
     #[allow(missing_docs)]
@@ -623,8 +644,8 @@ impl AnchoredOverlay {
         self.values.is_empty()
     }
 
-    /// `over` layered key-wise on top: a shared key takes `over`'s value and
-    /// origin.
+    /// `over` layered key-wise on top: a shared key takes `over`'s value,
+    /// origin, and supplier.
     #[must_use]
     pub fn layered(&self, over: &Self) -> Self {
         let mut layered = self.clone();
@@ -634,6 +655,11 @@ impl AnchoredOverlay {
                 Some(origin) => layered.origins.insert(key.clone(), origin.clone()),
                 None => layered.origins.remove(key),
             };
+            if over.retried.contains(key) {
+                layered.retried.insert(key.clone());
+            } else {
+                layered.retried.remove(key);
+            }
         }
         layered
     }
@@ -777,6 +803,13 @@ impl CallerInputLayers {
             env_overrides: options.env_overrides.clone(),
             loop_values: options.loop_values.clone(),
         }
+    }
+
+    /// The top-level keys the caller's layers supply, whose values the
+    /// document did not write.
+    pub fn supplied_keys(&self) -> std::collections::BTreeSet<String> {
+        let layered = self.set_overrides.as_ref().and_then(serde_json::Value::as_object);
+        layered.into_iter().flat_map(|layered| layered.keys().cloned()).collect()
     }
 
     /// The overrides with the origin of each key.

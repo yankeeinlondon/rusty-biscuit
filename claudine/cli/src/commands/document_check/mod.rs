@@ -417,6 +417,9 @@ struct Check {
     sequence_prompt_mode: composition::CompositionMode,
     locations: positions::Locations,
     setters: Map<String, Value>,
+    /// The keys of `setters` a real run's lifecycle `set` wrote
+    /// ([`RunState::assigned`]); empty in a dry run.
+    assigned_at_run: Vec<String>,
     invocation: Option<InvocationContext>,
     /// The user configuration, read passively; `None` when it is invalid
     /// (the finding is recorded) or not yet read.
@@ -544,6 +547,7 @@ impl Check {
             sequence_prompt_mode: composition::CompositionMode::ChainedDocument,
             locations: positions::Locations::default(),
             setters: Map::new(),
+            assigned_at_run: Vec::new(),
             invocation: None,
             config: None,
             selection_env: None,
@@ -596,9 +600,10 @@ impl Check {
     /// whose every pass (the pre-flight walk of the invocation's
     /// inclusions, approval discovery, Phase 1c's probe, each task) runs
     /// after that stack, a key it assigns is known only at launch. A
-    /// standalone document's own `set` writes never reach its composition,
-    /// so `compose` and `inline-compose` declare none; its rewrites of
-    /// itself are declared on the shared observations instead.
+    /// `compose` or `inline-compose` declares its root's rewrites, and a
+    /// looping root's assigned keys, on the shared observations instead
+    /// ([`initialized::RootInitialize::composed_with_run_state`]); without a
+    /// loop its `set` writes never reach its composition.
     fn after_root_initialize(&self, session: PassiveSession) -> PassiveSession {
         if self.mode == Mode::Sequence {
             for name in self.root_initialize.assigned() {
@@ -736,10 +741,11 @@ impl Check {
         // rewritten one; the passes that read the loaded copy ask the
         // session. The sequence's root checks its loaded copy before any
         // task runs, then its body tasks reread through `turn_session`.
-        if self.mode != Mode::Sequence {
-            self.declare_root_rewrites(&self.observations, &root.resolved_path, &rewrites);
-        }
         self.root_initialize = std::mem::take(&mut self.root_initialize).with_rewrites(rewrites);
+        if self.mode != Mode::Sequence {
+            self.root_initialize = std::mem::take(&mut self.root_initialize).composed_with_run_state(root);
+            self.declare_root_rewrites(&self.observations, &root.resolved_path, self.root_initialize.rewrites());
+        }
     }
 
     /// Test seam, compiled only with the `test-fixtures` feature (never into
@@ -1041,7 +1047,15 @@ impl Check {
         }
         if let Some(error) = error.downcast_ref::<CompositionError>()
             && let Some(document) = document
-            && let Some(id) = self.push_prompt_property_error(subject, error, document, trail.clone())
+            && let Some(id) = {
+                // The preparation judged the effective value, which a setter
+                // or the task's `with:` may have supplied.
+                let supplied = self.supplied_value_source(document, "prompt", None).or_else(|| {
+                    task.filter(|task| task.with_evaluated.contains_key("prompt"))
+                        .map(|task| DiagnosticSource::file_only(Some(task.site.authored().0.to_path_buf())))
+                });
+                self.push_prompt_property_error(subject, error, document, supplied, trail.clone())
+            }
         {
             return Some(id);
         }
@@ -1089,6 +1103,10 @@ impl Check {
             // row's source already says where, so the message says what.
             let source = match property {
                 _ if *line > 0 => DiagnosticSource::at(Some(source_file.clone()), *line, 1),
+                // A supplied value has no line in the document.
+                Some(property) if self.supplied_value_source(source_file, property, None).is_some() => {
+                    DiagnosticSource::file_only(Some(source_file.clone()))
+                }
                 Some(property) => {
                     let (file, field) = tasks::authored_task_path(source_file, property, task);
                     if field.is_empty() {
@@ -1301,10 +1319,12 @@ impl Check {
         match error.presented() {
             // At the `$schema` the document wrote, when it wrote one.
             CompositionError::SchemaLoad { source_path, .. } => {
-                return Some(self.locate_in(source_path, "$schema", None, true));
+                return Some(self.supplied_value_source(source_path, "$schema", None)
+                    .unwrap_or_else(|| self.locate_in(source_path, "$schema", None, true)));
             }
             CompositionError::SchemaParse { source_path, property, .. } => {
-                return Some(self.locate_in(source_path, "$schema", property.as_deref(), true));
+                return Some(self.supplied_value_source(source_path, "$schema", None)
+                    .unwrap_or_else(|| self.locate_in(source_path, "$schema", property.as_deref(), true)));
             }
             _ => {}
         }
@@ -1344,8 +1364,27 @@ impl Check {
         shown(&self.root_ref().resolved_path, self.launch_dir.as_deref())
     }
 
+    /// The check's caller values as preparation layers: the setters, and, in
+    /// a real run's report, each key a lifecycle `set` wrote as data that
+    /// `set` supplied, so a finding about it names the write, not the caller.
+    fn caller_layers(&self, launch: &biscuit_file::FileResolutionContext) -> composition::CallerInputLayers {
+        let mut layers = composition::CallerInputLayers::from_caller_overrides(
+            Some(Value::Object(self.setters.clone())),
+            launch.clone(),
+        );
+        for key in &self.assigned_at_run {
+            layers.caller_input_records.remove(key);
+            layers.data_override_keys.insert(key.clone());
+            layers.value_suppliers.insert(key.clone(), composition::runtime_set_supplier());
+        }
+        layers
+    }
+
+    /// `supplied` is where the judged value came from when the run supplied
+    /// it; `None` judges the value `file` wrote.
     fn push_prompt_property_error(
-        &mut self, subject: SubjectId, error: &CompositionError, file: &Path, trail: Trail,
+        &mut self, subject: SubjectId, error: &CompositionError, file: &Path,
+        supplied: Option<DiagnosticSource>, trail: Trail,
     ) -> Option<FindingId> {
         use simplified_schema::ValidationProblemCode;
 
@@ -1357,8 +1396,11 @@ impl Check {
                 );
                 row.expected_type = Some("string".into());
                 row.actual_type = Some(actual.clone());
-                let value = self.locate_in(file, "prompt", None, true);
-                (row, if value.line.is_some() { value } else { self.locate_in(file, "prompt", None, false) })
+                let source = supplied.unwrap_or_else(|| {
+                    let value = self.locate_in(file, "prompt", None, true);
+                    if value.line.is_some() { value } else { self.locate_in(file, "prompt", None, false) }
+                });
+                (row, source)
             }
             CompositionError::PromptPropertyMissing => (
                 Diagnostic::actionable(
@@ -1397,7 +1439,7 @@ impl Check {
         if self.mode == Mode::InlineCompose
             && let Err(error) = super::compose::inline_prompt_declaration(&root)
         {
-            self.prompt_declaration = self.push_prompt_property_error(subject, &error, &root.resolved_path, Trail::default());
+            self.prompt_declaration = self.push_prompt_property_error(subject, &error, &root.resolved_path, None, Trail::default());
         }
         let task = PromptTask {
             subject,
@@ -1419,9 +1461,9 @@ impl Check {
             seq: None,
             // A value the caller is still to choose reads as absent.
             absent: chosen.into_iter().map(|name| (name.clone(), DeferralReason::MissingInput { name })).collect(),
-            // The document's own `initialize` runs first; a `set` there
-            // writes only the run's state, but a frontmatter verb rewriting
-            // the document changes the values the composition rereads.
+            // The document's own `initialize` runs first: a frontmatter verb
+            // rewriting the document changes the values the composition
+            // rereads, and a looping document composes its `set` values too.
             written: self.root_initialize.rewrites().keys.iter().cloned().collect(),
             in_loop: false,
             in_group: false,
@@ -1678,6 +1720,9 @@ pub(crate) struct RunState<'a> {
     /// The caller's values, then every runtime write so far (the root's
     /// `initialize` included), as the run's next preparation reads them.
     pub(crate) values: Map<String, Value>,
+    /// The keys of [`Self::values`] a lifecycle `set` wrote, which a finding
+    /// about one names as its supplier rather than the caller.
+    pub(crate) assigned: Vec<String>,
 }
 
 /// The passive check of a real sequence that stopped at preflight, taken
@@ -1708,6 +1753,7 @@ fn run_for(purpose: Purpose, state: &RunState<'_>) -> FindingReport {
     check.root_yaml = state.root_yaml.cloned();
     check.report_configuration();
     check.setters = state.values.clone();
+    check.assigned_at_run = state.assigned.clone();
     // The run stopped after the root's `initialize`: what it assigned is
     // among `values` and what it wrote is on disk.
     check.root_initialize = initialized::RootInitialize::ran();

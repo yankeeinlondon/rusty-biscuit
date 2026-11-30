@@ -330,6 +330,34 @@ impl Markdown {
         self.value_winners.as_deref().and_then(|winners| winners.supplier_of(key))
     }
 
+    /// Every top-level key a supplier won.
+    pub(crate) fn supplied_keys(&self) -> impl Iterator<Item = &str> {
+        self.value_winners.as_deref().into_iter().flat_map(compose::value_origin::ValueWinners::keys)
+    }
+
+    /// Who supplied the current value at `path` from the frontmatter root,
+    /// whether it won the whole top-level key or filled a value below it;
+    /// `None` when the document wrote it.
+    pub(crate) fn value_supplier_at(&self, path: &[compose::value_origin::ValuePathSegment]) -> Option<&compose::Supplier> {
+        self.value_winners.as_deref().and_then(|winners| winners.supplier_at(path))
+    }
+
+    /// Whether a supplier wrote top-level `key`'s value, or any value below
+    /// it, so a read there may be of text the document did not write.
+    pub(crate) fn holds_supplied_value(&self, key: &str) -> bool {
+        self.value_winners.as_deref().is_some_and(|winners| winners.supplier_of(key).is_some() || winners.filled_below(key))
+    }
+
+    /// Records `supplier` as the winner of the value at `path`, below a
+    /// mapping the document wrote.
+    pub(crate) fn record_value_supplier_at(
+        &mut self, path: Vec<compose::value_origin::ValuePathSegment>, supplier: compose::Supplier,
+    ) {
+        let mut winners = self.value_winners.as_deref().cloned().unwrap_or_default();
+        winners.supplied_at(path, supplier);
+        self.value_winners = Some(std::sync::Arc::new(winners));
+    }
+
     /// Records `supplier` as the winner of top-level `key`.
     pub(crate) fn record_value_supplier(&mut self, key: &str, supplier: compose::Supplier) {
         let mut winners = self.value_winners.as_deref().cloned().unwrap_or_default();

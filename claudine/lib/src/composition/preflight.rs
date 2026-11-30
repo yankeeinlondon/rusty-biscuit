@@ -211,7 +211,7 @@ pub fn resolve_graph_shell_approvals(
         let mode = document.mode();
         let original_text = document.markdown.as_string();
         let prompt = PromptOrigin::for_mode(mode, &document.path, &original_text);
-        let preflight = discover_prompt_document(&document.markdown, &document.path, mode, &reference.with, &options)?;
+        let preflight = discover_prompt_document(&document.markdown, &document.path, mode, &options)?;
         publish_discovered(preflight, prompt.as_ref(), &mut all_commands, &mut candidates);
         // Resolve only frontmatter data; discovery never executes document shells.
         let roots = lifecycle_document_roots(&document.markdown, &reference.deferred_shell_roots());
@@ -250,9 +250,11 @@ pub fn resolve_graph_shell_approvals(
 
 /// The approval discovery of one referenced prompt document, which a real
 /// sequence makes of every prompt before any task runs: the document `mode`
-/// composes, with the task's approval-time `with` as data, walked by
-/// Darkmatter's condition-blind [`Markdown::compose_preflight`] under
-/// `request`. No `seq`, `loop`, or `group` value is bound yet, so a value
+/// composes, walked by Darkmatter's condition-blind
+/// [`Markdown::compose_preflight`] under `request`, whose override layers are
+/// the ones the task composes under (its `with:`, then the caller's values and
+/// runtime writes, which win). No `seq`, `loop`, or `group` value is bound
+/// yet, so a value
 /// derived from one reads `null` here. A dry run makes the same walk, under
 /// a passive request, to report what stops the run here.
 ///
@@ -265,12 +267,13 @@ pub fn discover_prompt_document(
     markdown: &Markdown,
     path: &Path,
     mode: super::CompositionMode,
-    with: &serde_json::Map<String, serde_json::Value>,
     request: &ComposeRequest,
 ) -> Result<darkmatter::markdown::compose::ComposePreflightReport, CompositionError> {
-    let with = serde_json::Value::Object(with.clone());
+    // An inline document's body is generated from the `prompt` the task
+    // composes with.
+    let prompt_override = request.options().override_value("prompt").map(|prompt| serde_json::json!({ "prompt": prompt }));
     let original_text = markdown.as_string();
-    let generated = super::prepare::document_for_mode(markdown, path, mode, Some(&with), request.options().passive_session())?;
+    let generated = super::prepare::document_for_mode(markdown, path, mode, prompt_override.as_ref(), request.options().passive_session())?;
     let prompt = PromptOrigin::for_mode(mode, path, &original_text);
     generated.compose_preflight(request).map_err(|error| {
         let error = discovery_failed(path, error);

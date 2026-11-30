@@ -217,6 +217,18 @@ mod launch_trigger_schemas;
 // Uses the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod section_value_origin;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod supplied_value_origin;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod setter_over_task_with;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod supplied_retry_origin;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod supplied_launch_origin;
 #[cfg(feature = "test-fixtures")]
 mod sequence_preflight_baselines;
 #[cfg(unix)]
@@ -254,6 +266,9 @@ mod lifecycle_prep;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod lifecycle_wrapper_identity;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod live_recovered_warnings;
 // Records launches with the Unix-only `launch_recorder`.
 #[cfg(unix)]
 mod lifecycle_initialize_zero_attempts;

@@ -40,7 +40,7 @@ use darkmatter::findings::{
 };
 use darkmatter::markdown::compose::passive::{Deferral, DeferredConstruct, PassiveSession};
 use darkmatter::markdown::compose::policy::BlockingPolicy;
-use darkmatter::markdown::compose::report_diagnostics::{PENDING_SECTION_TARGET_CODE, error_diagnostics, reference_issue_diagnostic};
+use darkmatter::markdown::compose::report_diagnostics::{PENDING_SECTION_TARGET_CODE, error_diagnostics, reference_issue_row};
 use darkmatter::markdown::compose::{ComposeOptions, ComposeRequest, ComposeWarning};
 use darkmatter::markdown::reference::types::ReferenceKind;
 use darkmatter::markdown::reference::validate::{
@@ -151,7 +151,7 @@ pub(crate) fn after_inclusion_stop(
         .flat_map(|report| &report.issues)
         .filter(|issue| refuses(issue) || (!warnings_delivered && issue.is_reported_warning()))
         .collect();
-    let mut references: Vec<Diagnostic> = listed.iter().map(|issue| reference_finding(issue)).collect();
+    let mut references: Vec<Diagnostic> = listed.iter().copied().map(reference_issue_row).collect();
     if pending_section || !listed.iter().any(|issue| refuses(issue)) {
         references.extend(records);
     }
@@ -231,20 +231,8 @@ fn reported_issues(report: &ReferenceValidationReport) -> Vec<Diagnostic> {
         .issues
         .iter()
         .filter(|issue| issue.severity == ReferenceSeverity::Error || issue.is_reported_warning())
-        .map(reference_finding)
+        .map(reference_issue_row)
         .collect()
-}
-
-/// `issue` as a finding, worded as the reference report words its row
-/// (`file not found in `::file``).
-fn reference_finding(issue: &ReferenceIssue) -> Diagnostic {
-    let mut finding = reference_issue_diagnostic(issue);
-    if let Some(details) = &finding.reference_details
-        && let (Some(reason), Some(construct)) = (&details.reason, &details.construct)
-    {
-        finding.message = darkmatter::findings::reference::reference_message(reason, construct);
-    }
-    finding
 }
 
 /// Builds one document's combined report.

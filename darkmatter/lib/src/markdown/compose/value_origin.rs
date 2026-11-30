@@ -88,6 +88,12 @@ impl Supplier {
         Self::new("the composition state (`--state`)")
     }
 
+    /// The supplier of a value a child document takes from the document that
+    /// includes it.
+    pub(crate) fn including_document() -> Self {
+        Self::new("the including document")
+    }
+
     /// The supplier of a key the including directive's `set` wrote.
     pub(crate) fn directive_set() -> Self {
         Self::new("the including directive's `set` option")
@@ -99,13 +105,18 @@ impl Supplier {
     }
 }
 
-/// The supplier that won each top-level frontmatter key a document did not
-/// author, recorded where the winner is chosen
+/// The supplier of each frontmatter value a document did not author, recorded
+/// where the winner is chosen
 /// ([`prepare_frontmatter_for_compose`](super::util::prepare_frontmatter_for_compose)
-/// and the setter plan). A key absent from it is the document's own.
+/// and the setter plan): a whole top-level key, or a value filled below a key
+/// whose mapping the document wrote. A value absent from it is the document's
+/// own.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ValueWinners {
     supplied: HashMap<String, Supplier>,
+    /// Values filled below a mapping the document wrote, each covering its
+    /// whole subtree.
+    nested: Vec<(Vec<ValuePathSegment>, Supplier)>,
 }
 
 impl ValueWinners {
@@ -119,8 +130,35 @@ impl ValueWinners {
         self.supplied.get(key)
     }
 
+    /// Records `supplier` as the winner of the value at `path`, below the
+    /// top level.
+    pub(crate) fn supplied_at(&mut self, path: Vec<ValuePathSegment>, supplier: Supplier) {
+        self.nested.push((path, supplier));
+    }
+
+    /// The supplier of the value at `path`: its top-level key's, else the one
+    /// that filled a value at or above `path`; `None` when the document wrote
+    /// it.
+    pub(crate) fn supplier_at(&self, path: &[ValuePathSegment]) -> Option<&Supplier> {
+        let top = match path.first() {
+            Some(ValuePathSegment::Key(key)) => self.supplied.get(key),
+            _ => None,
+        };
+        top.or_else(|| self.nested.iter().find(|(filled, _)| path.starts_with(filled)).map(|(_, supplier)| supplier))
+    }
+
+    /// Whether a supplier filled a value below top-level `key`.
+    pub(crate) fn filled_below(&self, key: &str) -> bool {
+        self.nested.iter().any(|(path, _)| matches!(path.first(), Some(ValuePathSegment::Key(top)) if top == key))
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
-        self.supplied.is_empty()
+        self.supplied.is_empty() && self.nested.is_empty()
+    }
+
+    /// Every key a supplier won.
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &str> {
+        self.supplied.keys().map(String::as_str)
     }
 }
 
@@ -314,6 +352,9 @@ pub(crate) struct FrontmatterProvenance {
     /// The expression that produced each top-level key's current value, for
     /// a key whose authored value is wholly one `{{ expr }}`.
     expressions: HashMap<String, ExpressionOrigin>,
+    /// The top-level keys a supplier won ([`ValueWinners`]): the document's
+    /// line for one holds the value it displaced.
+    supplied: BTreeSet<String>,
 }
 
 /// The whole-value `{{ expr }}` that produced a top-level key's value: where
@@ -332,7 +373,17 @@ pub(crate) struct ExpressionOrigin {
 
 impl FrontmatterProvenance {
     pub(crate) fn new(authored: HashMap<String, String>, data: DataPaths) -> Self {
-        Self { authored, data, expressions: HashMap::new() }
+        Self { authored, data, expressions: HashMap::new(), supplied: BTreeSet::new() }
+    }
+
+    /// Records that a supplier, not the document, wrote top-level `key`.
+    pub(crate) fn mark_supplied(&mut self, key: &str) {
+        self.supplied.insert(key.to_string());
+    }
+
+    /// Whether a supplier, not the document, wrote top-level `key`.
+    pub(crate) fn is_supplied(&self, key: &str) -> bool {
+        self.supplied.contains(key)
     }
 
     /// The provenance of a frontmatter whose every value is authored.

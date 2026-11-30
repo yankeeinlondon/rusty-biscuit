@@ -1312,8 +1312,49 @@ fn split_at_chain_operators(input: &str) -> Vec<&str> {
 /// command's arguments since; it cannot have created the shape, and a data
 /// value is never a candidate however it reads.
 ///
+/// A candidate, or a failure, of a key a supplier won has no line
+/// ([`unplace_supplied`]).
+///
 /// [`authored_shell_candidate`]: super::value_origin::authored_shell_candidate
 pub(crate) fn scan_frontmatter(
+    frontmatter: &Frontmatter,
+    provenance: &FrontmatterProvenance,
+    ctx: &SourceContext,
+    exclude_keys: &std::collections::HashSet<String>,
+) -> Result<Vec<FrontmatterShellDirective>, ShellExpansionError> {
+    let mut directives = scan_authored_lines(frontmatter, provenance, ctx, exclude_keys).map_err(|mut error| {
+        unplace_supplied(&mut error, provenance);
+        error
+    })?;
+    for directive in &mut directives {
+        if provenance.is_supplied(&directive.key) {
+            directive.line = None;
+        }
+    }
+    Ok(directives)
+}
+
+/// Removes the line of a frontmatter failure on a key a supplier won: the
+/// document's line for that key holds the value the supplier displaced, so
+/// the failure names the file and the property alone.
+pub(crate) fn unplace_supplied(error: &mut ShellExpansionError, provenance: &FrontmatterProvenance) {
+    if let Some((_, ShellCommandOrigin::Frontmatter { key, line })) = error.location_mut()
+        && provenance.is_supplied(key)
+    {
+        *line = None;
+    }
+}
+
+/// [`unplace_supplied`] for a shell failure inside a [`MarkdownError`].
+pub(crate) fn unplaced_supplied(mut error: MarkdownError, provenance: &FrontmatterProvenance) -> MarkdownError {
+    if let MarkdownError::ShellExpansion(shell) = &mut error {
+        unplace_supplied(shell, provenance);
+    }
+    error
+}
+
+/// [`scan_frontmatter`] with every candidate located at its key.
+fn scan_authored_lines(
     frontmatter: &Frontmatter,
     provenance: &FrontmatterProvenance,
     ctx: &SourceContext,
@@ -1446,6 +1487,21 @@ pub(crate) fn execute_frontmatter_shell_expansion(
 /// before failing, and earlier commands' warnings.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_frontmatter_shell_expansion_into(
+    frontmatter: &mut Frontmatter,
+    options: &crate::markdown::compose::ComposeRequest,
+    runtime: &mut PipelineRuntime,
+    provenance: &mut FrontmatterProvenance,
+    ctx: &SourceContext,
+    templates: Option<&FrontmatterTemplates>,
+    members: Option<ShellMembers<'_>>,
+    warnings: &mut Vec<ComposeWarning>,
+) -> MarkdownResult<FrontmatterShellExpansionReport> {
+    expand_into(frontmatter, options, runtime, provenance, ctx, templates, members, warnings)
+        .map_err(|error| unplaced_supplied(error, provenance))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expand_into(
     frontmatter: &mut Frontmatter,
     options: &crate::markdown::compose::ComposeRequest,
     runtime: &mut PipelineRuntime,

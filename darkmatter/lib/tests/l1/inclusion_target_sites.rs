@@ -141,6 +141,108 @@ fn each_occurrence_is_one_identified_finding_across_check_and_composition() {
     assert!(refusals >= 5, "the refused route ran for {refusals} constructs");
 }
 
+/// The reference check's rows for `md` and composition's recovery warnings
+/// under the missing-transclusion allowance, merged as a host merges them:
+/// asserts every recovery is the check's row for its own occurrence, and
+/// returns the number of findings held and the recovery warnings.
+fn merged_recoveries(md: &Markdown, request: &ComposeRequest, shape: &str) -> (usize, Vec<darkmatter::findings::Diagnostic>) {
+    use darkmatter::findings::{FindingSink, Subject};
+    use darkmatter::markdown::compose::report_diagnostics::{reference_issue_diagnostics, warning_diagnostics};
+
+    let request = request.clone().map_options(|options| options.with_allow_missing_transclusions(true));
+    let check = request.clone().map_options(ComposeOptions::for_reference_check);
+    let checked = md.validate_references(ReferenceValidationOptions::with_graph(ReferenceGraphOptions::with_compose(&check))).unwrap();
+    let (_, report) = md.compose_with(&request).unwrap();
+    let rows = reference_issue_diagnostics(&checked.issues);
+    let recovered = warning_diagnostics(report.warnings.iter().filter(|warning| warning.is_recovered_inclusion()));
+    let mut sink = FindingSink::new();
+    let subject = sink.register_subject(Subject::document("doc.md", None));
+    let held = sink.push_all(subject, rows.clone());
+    let merged = sink.push_all(subject, recovered.clone());
+    let mut claimed = Vec::new();
+    for (warning, id) in recovered.iter().zip(merged) {
+        assert!(held.contains(&id), "{shape}: a recovery is not the check's row:\n{warning:#?}\n{rows:#?}");
+        assert!(!claimed.contains(&id), "{shape}: two recoveries claim one row:\n{recovered:#?}");
+        claimed.push(id);
+    }
+    assert_eq!(held.iter().collect::<std::collections::HashSet<_>>().len(), rows.len(), "{shape}: rows merged each other");
+    (sink.finish().diagnostics().len(), recovered)
+}
+
+/// A section value a supplier wrote at a proven position elsewhere is
+/// displayed there, and is still the including document's section slot: its
+/// recovery is the check's row.
+#[test]
+fn a_positioned_supplier_recovery_is_the_check_row_for_its_slot() {
+    use darkmatter::markdown::AuthoredSpan;
+    use darkmatter::markdown::compose::{CacheAccessMode, Supplier};
+
+    let repo = repository();
+    let supplier = "with:\n  section: ./clip.md\n";
+    document(&repo, "supplier.md", supplier);
+    let start = supplier.find("./clip.md").unwrap();
+    let span = AuthoredSpan::locate(supplier, start..start + "./clip.md".len()).unwrap();
+    let cases = [
+        ("prologue", serde_json::json!("./clip.md"), 1),
+        ("epilogue", serde_json::json!("./clip.md"), 1),
+        ("prologue", serde_json::json!(["./clip.md", "./clip.md"]), 2),
+        ("epilogue", serde_json::json!(["./clip.md", "./clip.md"]), 2),
+    ];
+    for (key, value, occurrences) in cases {
+        let root = document(&repo, "doc.md", "Body.\n");
+        for mode in [CacheAccessMode::Off, CacheAccessMode::ReadWrite] {
+            let shape = format!("{key} {value} {mode:?}");
+            let request = request(repo.path()).map_options(|options| {
+                options
+                    .with_cache_access_mode(mode)
+                    .with_data_overrides(serde_json::json!({ key: value }))
+                    .with_value_suppliers([(
+                        key.to_string(),
+                        Supplier::new("the supplier at supplier.md").written_at(repo.path().join("supplier.md"), span.clone()),
+                    )])
+            });
+            let (count, recovered) = merged_recoveries(&root, &request, &shape);
+            assert_eq!((count, recovered.len()), (occurrences, occurrences), "{shape}: {recovered:#?}");
+            // The warning still displays the supplier's proven position.
+            let source = recovered[0].source.as_ref().unwrap();
+            assert!(source.file.as_ref().unwrap().ends_with("supplier.md"), "{shape}: {recovered:#?}");
+            assert_eq!(source.line, Some(2), "{shape}: {recovered:#?}");
+        }
+    }
+}
+
+/// A document with no file has no section site; its recovery warning, and the
+/// refusal without the allowance, still name the section key that wrote the
+/// target, never `::file`.
+#[test]
+fn an_in_memory_documents_section_recovery_names_its_key() {
+    use darkmatter::markdown::compose::report_diagnostics::warning_diagnostics;
+
+    let repo = repository();
+    let gone = biscuit_file::to_forward_slash_string(&repo.path().join("gone.md"));
+    for key in ["prologue", "epilogue"] {
+        let md = Markdown::try_from_content(format!("---\n{key}: [{gone:?}, {gone:?}]\n---\nBody.\n")).unwrap();
+        let request = request(repo.path()).map_options(|options| options.with_allow_missing_transclusions(true));
+        let (_, report) = md.compose_with(&request).unwrap();
+        let recovered = warning_diagnostics(report.warnings.iter().filter(|warning| warning.is_recovered_inclusion()));
+        assert_eq!(recovered.len(), 2, "{key}: {recovered:#?}");
+        assert_ne!(recovered[0].identity.key(), recovered[1].identity.key(), "{key}");
+        let construct = format!("{key}:");
+        for record in &recovered {
+            let details = record.reference_details.as_ref().unwrap_or_else(|| panic!("{record:#?}"));
+            assert_eq!(details.construct.as_deref(), Some(construct.as_str()), "{key}: {record:#?}");
+            assert!(record.hint.as_deref().is_some_and(|hint| hint.contains(&format!("`{construct}`"))), "{key}: {record:#?}");
+        }
+
+        let strict = self::request(repo.path());
+        for error in [md.compose_with(&strict).err(), md.compose_preflight(&strict).err()] {
+            let records = error_diagnostics(&error.unwrap_or_else(|| panic!("{key}: a refusal")));
+            let [record] = records.as_slice() else { panic!("{key}: {records:#?}") };
+            assert!(record.hint.as_deref().is_some_and(|hint| hint.contains(&format!("`{construct}`"))), "{key}: {record:#?}");
+        }
+    }
+}
+
 /// A temporary repository holding the existing `side.md`.
 fn repository() -> TempDir {
     let repo = TempDir::new().unwrap();

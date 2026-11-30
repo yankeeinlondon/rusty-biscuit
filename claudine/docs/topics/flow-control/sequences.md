@@ -398,6 +398,14 @@ caller setter (`prologue=./clip.md`) is named the same way, as the
 command-line setter. Remove the `with:` entry and the same missing target is
 reported at `review.md`'s own `prologue:` value.
 
+Every check made before a task runs reads the value the task will compose
+with, by the precedence above: the dry run, and the real run's pre-flight,
+which approves the prompt's shell commands. With
+`with: { target: ./missing.md, word: draft }` on a task whose prompt holds
+`::file {{ target }}`, running
+`claudine sequence s.yaml target=./intro.md word=final` never reads
+`missing.md`, and pre-flight approves `::shell echo final`.
+
 ### Task guards (`when:`)
 
 A `when:` beside a task's executable decides, at that task's turn, whether the

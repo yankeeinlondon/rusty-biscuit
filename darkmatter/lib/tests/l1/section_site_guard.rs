@@ -5,8 +5,13 @@
 //! module, so no route can place a supplied value at the document's
 //! displaced one by looking the key up by name.
 //!
-//! This guard pins the callers: a new reader of a section value's origin
-//! adds an entry here, with its reason, or uses an existing caller.
+//! Any other finding about a frontmatter value takes its key's line from
+//! `authored_key_line`, which gives none for a key holding a supplied value. A direct
+//! `frontmatter_key_line` call must remove a supplied key's line some other
+//! way.
+//!
+//! This guard pins the callers: a new reader of a value's origin adds an
+//! entry here, with its reason, or uses an existing caller.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -24,13 +29,39 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("markdown/reference/graph.rs", "of_section_value(", 3, "the graph's two section sites and an unmapped body's value location"),
     ("markdown/reference/graph.rs", "section_origin(", 1, "the graph's authored-locator path"),
     ("markdown/reference/mod.rs", "of_section_value(", 2, "the local inclusion query"),
+    (TYPES, "frontmatter_key_line(", 7, "the key locator's definition, its supplier-aware caller, and its unit tests"),
+    (TYPES, "authored_key_line(", 1, "the supplier-aware key line"),
+    (TYPES, ".holds_supplied_value(", 1, "the supplier-aware key line"),
+    (SHELL, "frontmatter_key_line(", 3, "scan candidates and shell failures, unplaced for a supplied key by `unplace_supplied`"),
+    (COLLECT, "frontmatter_key_line(", 1, "a dynamic command shape, unplaced for a supplied key by its caller"),
+    (COLLECT, "authored_key_line(", 1, "an unevaluated dependency shape"),
+    ("markdown/compose/transclusion/parser.rs", "frontmatter_key_line(", 1, "a section shape refusal the document wrote"),
+    ("markdown/compose/transclusion/parser.rs", "authored_key_line(", 1, "a rewritten section's deferral"),
+    ("markdown/compose/call_precheck.rs", "authored_key_line(", 1, "a call check's key line"),
+    ("markdown/compose/unknown_identifiers.rs", "authored_key_line(", 1, "an undeclared read in a frontmatter value"),
+    ("markdown/compose/schema_validation.rs", ".value_supplier_at(", 2, "a schema problem on a supplied value loses its position"),
+    ("markdown/compose/pipeline/mod.rs", ".value_supplier(", 1, "an interpolation failure names its supplier"),
+    ("markdown/compose/pipeline/mod.rs", ".value_supplier_at(", 1, "an interpolation failure below a written mapping"),
 ];
+
+const TYPES: &str = "markdown/compose/shell_expansion/types.rs";
+const SHELL: &str = "markdown/compose/frontmatter_shell_expansion.rs";
+const COLLECT: &str = "markdown/compose/preflight/collect.rs";
 
 const SITE: &str = "markdown/compose/transclusion/section_site.rs";
 
-/// Every reader of a section value's origin, or of the text locator.
-const PATTERNS: &[&str] =
-    &["frontmatter_value_range(", ".value_supplier(", "of_section_value(", "section_origin(", "of_frontmatter_value("];
+/// Every reader of a value's origin, or of a text locator by key.
+const PATTERNS: &[&str] = &[
+    "frontmatter_value_range(",
+    ".value_supplier(",
+    ".value_supplier_at(",
+    ".holds_supplied_value(",
+    "of_section_value(",
+    "section_origin(",
+    "of_frontmatter_value(",
+    "frontmatter_key_line(",
+    "authored_key_line(",
+];
 
 fn sources(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
     for entry in std::fs::read_dir(dir).expect("source directory") {

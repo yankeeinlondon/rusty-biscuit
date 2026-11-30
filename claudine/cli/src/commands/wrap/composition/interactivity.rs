@@ -121,16 +121,33 @@ pub(crate) fn interactive_timeout_conflict(
 }
 
 /// Who layered frontmatter `key` over `prepared`'s document, as a live
-/// launch knows it: a value its caller layers carry (a setter, or for a
-/// sequence task, what the sequence passes it), as a phrase completing
+/// launch knows it: a value its caller layers carry (a lifecycle `set`, a
+/// setter, or for a sequence task, what the sequence passes it), else the
+/// `proxy.with` or `retry.with` of the `overlay` that reached the document,
+/// as a phrase completing
 /// "supplied by …"; `None` when the run reads the document's own value.
-pub(crate) fn caller_supplier(prepared: &claudine::composition::PreparedComposition, key: &str) -> Option<String> {
+pub(crate) fn caller_supplier(
+    prepared: &claudine::composition::PreparedComposition,
+    overlay: &claudine::composition::AnchoredOverlay,
+    key: &str,
+) -> Option<String> {
     let layered = prepared.input_layers.set_overrides.as_ref().and_then(serde_json::Value::as_object);
-    layered.is_some_and(|layered| layered.contains_key(key)).then(|| supplier_phrase(key, prepared.input_layers.sequence_binding.is_some()))
+    if layered.is_some_and(|layered| layered.contains_key(key)) {
+        let written = claudine::composition::runtime_set_supplier();
+        if prepared.input_layers.value_suppliers.get(key) == Some(&written) {
+            return Some(written.noun().to_string());
+        }
+        // A sequence passes its task data (its `with:`, its step values); a
+        // setter is the caller's own, in a sequence too.
+        let from_sequence = prepared.input_layers.sequence_binding.is_some()
+            && prepared.input_layers.data_override_keys.contains(key);
+        return Some(supplier_phrase(key, from_sequence));
+    }
+    overlay.supplier(key).map(|supplier| supplier.noun().to_string())
 }
 
 /// The supplier of `key` layered over a document: the sequence that runs
-/// it as a task (`in_sequence`), else the command line's setter.
-pub(crate) fn supplier_phrase(key: &str, in_sequence: bool) -> String {
-    if in_sequence { "the sequence that runs this task".to_string() } else { format!("the caller (`{key}=…`)") }
+/// it as a task (`from_sequence`), else the command line's setter.
+pub(crate) fn supplier_phrase(key: &str, from_sequence: bool) -> String {
+    if from_sequence { "the sequence that runs this task".to_string() } else { format!("the caller (`{key}=…`)") }
 }

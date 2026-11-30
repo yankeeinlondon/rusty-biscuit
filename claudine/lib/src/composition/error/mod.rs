@@ -4571,38 +4571,51 @@ impl CompositionError {
     /// This is used for source-load failures where parsing failed before a
     /// [`ResolvedCompositionSource`] could be built.
     pub fn enrich_frontmatter_text(self, source_text: &str, stderr_is_tty: bool) -> Self {
+        self.enrich_supplied_frontmatter(source_text, &Default::default(), stderr_is_tty)
+    }
+
+    /// [`Self::enrich_frontmatter_text`] for a failure judged on values the
+    /// run layered over the document. `supplied` names the top-level keys a
+    /// caller setter, a task's `with:`, a `proxy.with:`, or a lifecycle
+    /// `set` won: the document's line for one holds the value it displaced,
+    /// so no excerpt is focused on such a property, its `$schema`
+    /// declaration included (the surrounding context would show that line).
+    pub fn enrich_supplied_frontmatter(
+        self,
+        source_text: &str,
+        supplied: &std::collections::BTreeSet<String>,
+        stderr_is_tty: bool,
+    ) -> Self {
         if matches!(self, CompositionError::WithFrontmatter { .. }) {
             return self;
         }
         let Some(spec) = self.frontmatter_block_spec() else {
             return self;
         };
+        let authored = |property: &str| !supplied.contains(top_level_key(property));
         let excerpt = match spec {
             FrontmatterHighlight::Line(line) => {
                 FrontmatterExcerpt::capture_line(source_text, line, stderr_is_tty)
             }
-            FrontmatterHighlight::Property(property) => {
-                FrontmatterExcerpt::capture(source_text, &property, stderr_is_tty)
-            }
+            FrontmatterHighlight::Property(property) => authored(&property)
+                .then(|| FrontmatterExcerpt::capture(source_text, &property, stderr_is_tty))
+                .flatten(),
             FrontmatterHighlight::Properties(properties) => {
+                let properties: Vec<_> = properties.into_iter().filter(|property| authored(property)).collect();
                 FrontmatterExcerpt::capture_properties(source_text, &properties, stderr_is_tty)
             }
             FrontmatterHighlight::SchemaProperties(properties) => {
-                FrontmatterExcerpt::capture_schema_properties(
-                    source_text,
-                    &properties,
-                    stderr_is_tty,
-                )
+                let properties: Vec<_> = properties.into_iter().filter(|property| authored(property)).collect();
+                FrontmatterExcerpt::capture_schema_properties(source_text, &properties, stderr_is_tty)
             }
             FrontmatterHighlight::SchemaSpan {
                 property,
                 span_start,
-            } => FrontmatterExcerpt::capture_schema_span(
-                source_text,
-                property.as_deref(),
-                span_start,
-                stderr_is_tty,
-            ),
+            } => authored("$schema")
+                .then(|| {
+                    FrontmatterExcerpt::capture_schema_span(source_text, property.as_deref(), span_start, stderr_is_tty)
+                })
+                .flatten(),
         };
         match excerpt {
             Some(excerpt) => CompositionError::WithFrontmatter {
@@ -4801,6 +4814,11 @@ impl CompositionError {
 }
 
 pub use darkmatter::lifecycle::LifecycleEvaluationReason;
+
+/// The top-level frontmatter key a dotted property path (`a.b[0]`) is under.
+fn top_level_key(property: &str) -> &str {
+    property.split(['.', '[']).next().unwrap_or(property)
+}
 
 /// What a frontmatter-rooted error's excerpt should focus on.
 ///

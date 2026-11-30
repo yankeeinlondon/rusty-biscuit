@@ -442,6 +442,19 @@ impl MarkdownError {
         error
     }
 
+    /// Runs `place` over each list of warnings a policy stop in this failure
+    /// carries (a transcluded child's), past any iteration wrapper.
+    pub(crate) fn place_carried_warnings(&mut self, place: &dyn Fn(&mut [crate::markdown::compose::ComposeWarning])) {
+        match self {
+            Self::BlockedDiagnostics { blocking, earlier } => {
+                place(blocking);
+                place(earlier);
+            }
+            Self::InIteration(failure) => failure.error.place_carried_warnings(place),
+            _ => {}
+        }
+    }
+
     /// A request-fatal iteration exhaustion anywhere in this failure's chain.
     pub fn iteration_failure(&self) -> Option<&crate::markdown::compose::expression::iteration::IterationError> {
         use crate::markdown::compose::expression::ExpressionError;

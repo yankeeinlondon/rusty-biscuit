@@ -24,6 +24,8 @@ pub(super) struct RootRun<'a> {
     /// The caller's setters plus the values the first attempt collected,
     /// which every retry composes under without asking again.
     pub(super) collected_overrides: Option<Option<serde_json::Value>>,
+    /// The caller values the first attempt approved prompt documents under.
+    pub(super) approval_values: Option<super::ApprovalValues>,
     pub(super) pending: Option<ContainerEventDecision>,
     pub(super) child_error: Option<LifecycleErrorInfo>,
     pub(super) proxy_location: Option<claudine::composition::ActionLocation>,
@@ -45,7 +47,7 @@ impl<'a> RootRun<'a> {
         prewarm: claudine::composition::lifecycle::prewarm::PrewarmHandle,
     ) -> Self {
         Self { runner: ContainerRunner::new(LifecycleRunGuard::new(config, context, stack.emitter)).with_subject(SubjectKind::RootSequence),
-            stack, runtime, started: false, approved: None, graph: None, plan: None, collected_overrides: None, pending: None, child_error: None, proxy_location: None,
+            stack, runtime, started: false, approved: None, graph: None, plan: None, collected_overrides: None, approval_values: None, pending: None, child_error: None, proxy_location: None,
             frame, checkpoint: None, prewarm }
     }
 

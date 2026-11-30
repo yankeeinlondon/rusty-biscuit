@@ -312,7 +312,7 @@ fn resolve_selection_and_launch(
             value: request.session_interactive,
             source: request.session_interactive_source,
         };
-        let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, key);
+        let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, &request.proxy_overlay, key);
         let document = interactivity::LaunchDocument { path: &request.prepared.resolved_path, supplier: &supplier, authored_setting: None };
         if let Some(refusal) = interactivity::inline_interactive_refusal(provider, session, is_inline, &document) {
             return Err(refusal.into());
@@ -843,7 +843,7 @@ fn construct_argv_and_system_prompt(
                         claudine::composition::ProviderResolutionReason::FrontmatterSingle
                             | claudine::composition::ProviderResolutionReason::FrontmatterList
                     );
-                    let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, key);
+                    let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, &request.proxy_overlay, key);
                     let document =
                         interactivity::LaunchDocument { path: &request.prepared.resolved_path, supplier: &supplier, authored_setting: None };
                     let origin = chosen_by_document.then(|| document.origin("agent")).flatten();
@@ -980,7 +980,7 @@ fn construct_argv_and_system_prompt(
         // Evaluated against the resolved session mode and the resolved
         // timeout plan: `interactive: true` selects interactive mode as well
         // as `-i`, which clap already refuses beside a timeout flag.
-        let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, key);
+        let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, &request.proxy_overlay, key);
         let document = interactivity::LaunchDocument { path: &request.prepared.resolved_path, supplier: &supplier, authored_setting: None };
         if let Some(conflict) = interactivity::interactive_timeout_conflict(
             claudine::composition::ResolvedSessionInteractivity {

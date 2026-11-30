@@ -100,8 +100,12 @@ impl Check {
             Err(CompositionError::SchemaValidation { source_path, violations, .. })
                 if self.prompt_declaration_for(task).is_some() => {
                 for problem in violations.iter().filter(|problem| !prompt_shape_problem(problem)) {
+                    let supplied = problem.instance_path.segments().first()
+                        .and_then(|key| self.supplied_value_source(&source_path, key, Some(task)));
                     let source = if problem.default.is_some() || problem.instance_path.is_empty() {
                         DiagnosticSource::file_only(Some(source_path.clone()))
+                    } else if let Some(supplied) = supplied {
+                        supplied
                     } else {
                         self.locate_in(&source_path, &super::launch::pointer_property(&problem.path), None, true)
                     };
@@ -124,10 +128,13 @@ impl Check {
                 self.push_error(task.subject, &error, task.trail.clone());
             }
             Err(error @ (CompositionError::PromptPropertyWrongType(_) | CompositionError::PromptPropertyMissing)) => {
-                self.push_prompt_property_error(task.subject, &error, &task.prompt.resolved_path, task.trail.clone());
+                let supplied = self.supplied_value_source(&task.prompt.resolved_path, "prompt", Some(task));
+                self.push_prompt_property_error(task.subject, &error, &task.prompt.resolved_path, supplied, task.trail.clone());
             }
+            // A failure with a supplied value names no file of its own; the
+            // prompt's matches the preview's row for it.
             Err(error) => {
-                self.push_error(task.subject, &error, task.trail.clone());
+                self.push_error_in(task.subject, &error, task.trail.clone(), Some(&task.prompt.resolved_path));
             }
         }
     }

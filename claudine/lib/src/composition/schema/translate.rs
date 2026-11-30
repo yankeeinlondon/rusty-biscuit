@@ -209,7 +209,7 @@ pub(super) fn translate_schema_failure(
         let (retry_source, source_drops) = source_with_dropped_optionals(source, &droppable);
         let (retry_options, override_drops) =
             options_with_dropped_optionals(options.clone(), &droppable);
-        dropped.extend(source_drops);
+        dropped.extend(without_displaced(source_drops, &override_drops));
         dropped.extend(override_drops);
         return match run_prepare(&retry_source, retry_options, mode) {
             Ok(prepared) => Ok(prepared),
@@ -283,8 +283,9 @@ pub(super) fn refusal_beside_optionals(
         return None;
     }
     let droppable = filter_droppable_invalid_optionals(&categorized.invalid_optional, effective.as_ref());
-    let (_, mut drops) = source_with_dropped_optionals(source, &droppable);
+    let (_, source_drops) = source_with_dropped_optionals(source, &droppable);
     let (_, override_drops) = options_with_dropped_optionals(options.clone(), &droppable);
+    let mut drops = without_displaced(source_drops, &override_drops);
     drops.extend(override_drops);
     Some((categorized.invalid_required.iter().map(|problem| problem.path.clone()).collect(), drops))
 }
@@ -427,6 +428,16 @@ pub(super) fn drop_reason(problem: &ValidationProblem) -> String {
     } else {
         problem.message.clone()
     }
+}
+
+/// `source_drops` less each property an override also supplied: the run
+/// judged the override, so the document's displaced value is not reported as
+/// the invalid one.
+fn without_displaced(source_drops: Vec<DroppedOptional>, override_drops: &[DroppedOptional]) -> Vec<DroppedOptional> {
+    source_drops
+        .into_iter()
+        .filter(|drop| !override_drops.iter().any(|supplied| supplied.property == drop.property))
+        .collect()
 }
 
 /// Build a clone of `source` with each invalid-optional key removed from

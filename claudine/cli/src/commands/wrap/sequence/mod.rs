@@ -83,6 +83,7 @@ fn approve_preflight_graph(
     invocation: &claudine::invocation_context::InvocationContext,
     graph_context: &darkmatter::markdown::compose::ComposeContext,
     closed: Option<&darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals>,
+    caller: &ApprovalValues,
 ) -> Result<darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals> {
     if graph.shell_commands.is_empty()
         && graph.template_candidates.is_empty()
@@ -116,7 +117,7 @@ fn approve_preflight_graph(
         composing.replace(Some(reference.path.clone()));
         let document = darkmatter::markdown::Markdown::try_from(reference.path.as_path())
             .expect("preflight graph already loaded the prompt document");
-        approval_compose_request(invocation, graph_context, &approval_epoch, launch_area, reference, &document)
+        approval_compose_request(invocation, graph_context, &approval_epoch, launch_area, reference, &document, caller)
     };
 
     let result =
@@ -152,13 +153,24 @@ pub(crate) fn task_env(
     task_run::identity_env(jit::step_env_overrides(false, shared, None), target)
 }
 
+/// The caller's values approval discovery layers over a task's `with:`, as
+/// the task's turn does: the setters (with any value collected for them),
+/// then the runtime writes made before approval, and the records that
+/// resolve the setters' file values.
+#[derive(Clone, Default)]
+pub(crate) struct ApprovalValues {
+    pub(crate) overrides: composition::LayeredOverrides,
+    pub(crate) records: darkmatter::markdown::compose::CallerInputRecords,
+}
+
 /// The request a sequence's approval discovery composes `reference`'s
 /// document with ([`composition::resolve_graph_shell_approvals`]): the
 /// graph's launch snapshot extended for the document, the lifecycle subtree
 /// excluded, the schema verdict deferred, the sequence's late roots and the
-/// task's late `with` keys declared, and its approval-time `with` as data.
-/// No `seq`, `loop`, or `group` value is bound. A dry run builds its own
-/// discovery with this request too, made passive.
+/// task's late `with` keys declared, and its approval-time `with` as data
+/// beneath the `caller`'s values, which win. No `seq`, `loop`, or `group`
+/// value is bound. A dry run builds its own discovery with this request too,
+/// made passive.
 #[allow(clippy::result_large_err)]
 pub(crate) fn approval_compose_request(
     invocation: &claudine::invocation_context::InvocationContext,
@@ -167,6 +179,7 @@ pub(crate) fn approval_compose_request(
     launch_area: Option<&std::path::Path>,
     reference: &composition::PromptReference,
     document: &darkmatter::markdown::Markdown,
+    caller: &ApprovalValues,
 ) -> Result<darkmatter::markdown::compose::ComposeRequest, claudine::composition::CompositionError> {
     let path = reference.path.as_path();
     let source_context = invocation
@@ -194,19 +207,23 @@ pub(crate) fn approval_compose_request(
     // The task's approval-time `with` reaches its document as data, as
     // it does at the task's turn, and a relative file value in it
     // resolves from the file that authored it, never the launch folder.
-    if !reference.with.is_empty() {
-        let with = serde_json::Value::Object(reference.with.clone());
-        let with_source_context = invocation
-            .derive_source(&reference.with_origin)
-            .expect("a preflight task always has an authoring source");
-        let records = composition::CallerInputLayers::from_caller_overrides(
-            Some(with.clone()),
-            with_source_context.file_resolution_context().clone(),
-        )
-        .caller_input_records;
-        opts = composition::LayeredOverrides::task_with(&reference.with)
-            .apply_to(opts)
-            .with_caller_input_records(records);
+    // The caller's values win over it, as at the turn.
+    let with_source_context = invocation
+        .derive_source(&reference.with_origin)
+        .expect("a preflight task always has an authoring source");
+    let mut records = composition::CallerInputLayers::from_caller_overrides(
+        Some(serde_json::Value::Object(reference.with.clone())),
+        with_source_context.file_resolution_context().clone(),
+    )
+    .caller_input_records;
+    let mut layers = composition::LayeredOverrides::task_with(&reference.with);
+    for key in caller.overrides.values().keys() {
+        records.remove(key);
+    }
+    records.extend(caller.records.clone());
+    layers.extend(&caller.overrides);
+    if !layers.values().is_empty() {
+        opts = layers.apply_to(opts).with_caller_input_records(records);
     }
     if let Some(area) = launch_area {
         opts = opts.with_file_ref_fallback_dir(area.to_path_buf());
@@ -376,7 +393,7 @@ pub(crate) fn execute_sequence(
                 let values = preflight_values(root.collected_overrides.clone().flatten().or_else(|| user_set_overrides.clone()), &runtime);
                 Err(with_preflight_report(error, &crate::commands::document_check::RunState {
                     authored_root: &root_sequence.authored, root_yaml: root_sequence.yaml.as_ref(),
-                    invocation: &invocation, shared, values,
+                    invocation: &invocation, shared, values, assigned: runtime.mutation_keys(),
                 }))
             }
             other => other,
@@ -465,7 +482,7 @@ fn root_event_values(inputs: &RootEventInputs<'_>) -> Option<serde_json::Map<Str
     let mut options = layers.apply_to(composition::PrepareOptions::new(inputs.file_resolution_context.clone()));
     let mut overrides = options.layered_overrides();
     for (key, value) in &inputs.runtime_writes {
-        overrides.insert(darkmatter::markdown::compose::OverrideOrigin::Data, key.clone(), value.clone());
+        overrides.insert_supplied(darkmatter::markdown::compose::OverrideOrigin::Data, key.clone(), value.clone(), composition::runtime_set_supplier());
     }
     options.set_layered_overrides(overrides);
     options.prepared_context = Some(inputs.compose_context.clone());
@@ -698,6 +715,18 @@ fn execute_sequence_inner(
     // Root `initialize` has run, so a failed check blocks the root container.
     // A retry reuses the first attempt's closed approval.
     let entry = if root.approved.is_some() { EntryReason::Retry } else { EntryReason::Initial };
+    // A retry approves against the values the first attempt approved under,
+    // so its closed set still describes the same commands.
+    let approval_values = root.approval_values.get_or_insert_with(|| {
+        let setters = composition::LayeredOverrides::authored(user_set_overrides.as_ref());
+        let runtime = root.runtime.snapshot();
+        let records = caller_input_records
+            .iter()
+            .filter(|(key, _)| !runtime.mutations.contains_key(*key))
+            .map(|(key, record)| (key.clone(), record.clone()))
+            .collect();
+        ApprovalValues { overrides: composition::layered_set_overrides(setters, Some(&runtime), None), records }
+    }).clone();
     let mut preflight = sequence_preflight().begin(entry);
     let preflight_approved = preflight
         .check(LIFECYCLE_SHELL_AUDIT, CheckStage::InRun, || {
@@ -710,6 +739,7 @@ fn execute_sequence_inner(
                 &prep_context.invocation,
                 &graph_context,
                 root.approved.as_ref(),
+                &approval_values,
             )
         })
         .map_err(|failure| failure.error)?;
@@ -934,6 +964,7 @@ fn execute_sequence_inner(
             invocation: &prep_context.invocation,
             shared,
             values: preflight_values(validated.resolved_overrides.clone(), &root.runtime),
+            assigned: root.runtime.mutation_keys(),
         };
         if let Some(report) = crate::commands::document_check::preflight_advisories(&state) {
             let launch_dir = prep_context.invocation.launch_cwd().to_path_buf();

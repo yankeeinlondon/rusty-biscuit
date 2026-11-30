@@ -12,9 +12,9 @@
 //!   which is the stale value the class of defect reported.
 //!
 //! Which target the real run reads differs by route (a standalone
-//! document's `set` does not reach its own composition, a rewrite of its own
-//! frontmatter does, a sequence's root body step composes against the
-//! `set` values), so the table asserts the relation, never a hand-written
+//! document's `set` does not reach its own composition unless it loops, a
+//! rewrite of its own frontmatter does, and a looping document and a
+//! sequence's root body step compose against the `set` values), so the table asserts the relation, never a hand-written
 //! expectation that could restate the defect.
 //!
 //! The real runs use the compiled `claudine-fake-goose`, which appends one
@@ -55,6 +55,10 @@ enum Construct {
 enum Route {
     Compose,
     InlineCompose,
+    /// `compose` of a document with a one-pass `loop:`.
+    LoopCompose,
+    /// `inline-compose` of a document with a one-pass `loop:`.
+    LoopInline,
     Sequence,
 }
 
@@ -84,17 +88,20 @@ fn document(mutation: Mutation, construct: Construct, route: Route, tolerant: bo
     };
     let tolerant = if tolerant { "ignore_invalid: true\n" } else { "" };
     let head = format!("agent: goose\n{}target: ./old.md\n{section}{tolerant}", mutation.stack());
+    let looping = "n: 0\nloop:\n  while: \"n < 1\"\n  action: increment(n)\n";
     match route {
         Route::Compose => format!("---\n{head}---\nVisible.\n\n{body}\n"),
         Route::InlineCompose => format!("---\n{head}prompt: |\n  Visible.\n\n  {body}\n---\n"),
+        Route::LoopCompose => format!("---\n{head}{looping}---\nVisible.\n\n{body}\n"),
+        Route::LoopInline => format!("---\n{head}{looping}prompt: |\n  Visible.\n\n  {body}\n---\n"),
         Route::Sequence => format!("---\n{head}sequence:\n  - name: body\n---\nVisible.\n\n{body}\n"),
     }
 }
 
 fn command(route: Route) -> [&'static str; 2] {
     match route {
-        Route::Compose => ["compose", "doc.md"],
-        Route::InlineCompose => ["inline-compose", "doc.md"],
+        Route::Compose | Route::LoopCompose => ["compose", "doc.md"],
+        Route::InlineCompose | Route::LoopInline => ["inline-compose", "doc.md"],
         Route::Sequence => ["sequence", "doc.md"],
     }
 }
@@ -223,6 +230,16 @@ matrix! {
     inline_file_without_initialize: InlineCompose, None, File, false;
     inline_prologue_without_initialize: InlineCompose, None, Prologue, false;
 
+    loop_compose_file_after_a_set: LoopCompose, Set, File, false;
+    loop_compose_prologue_after_a_set: LoopCompose, Set, Prologue, false;
+    loop_compose_tolerated_file_after_a_set: LoopCompose, Set, File, true;
+    loop_compose_file_after_an_unrelated_set: LoopCompose, Unrelated, File, false;
+    loop_compose_file_after_rewriting_its_own_frontmatter: LoopCompose, RewriteOwnFrontmatter, File, false;
+    loop_compose_file_without_initialize: LoopCompose, None, File, false;
+    loop_inline_file_after_a_set: LoopInline, Set, File, false;
+    loop_inline_prologue_after_a_set: LoopInline, Set, Prologue, false;
+    loop_inline_file_after_an_unrelated_set: LoopInline, Unrelated, File, false;
+
     sequence_file_after_a_set: Sequence, Set, File, false;
     sequence_prologue_after_a_set: Sequence, Set, Prologue, false;
     sequence_tolerated_file_after_a_set: Sequence, Set, File, true;
@@ -267,6 +284,91 @@ fn a_real_preflight_report_judges_the_inputs_initialize_left() {
             let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
             assert_eq!(output.status.code(), Some(0), "{stderr}");
             assert!(marker(&fixture).exists(), "{stderr}");
+        });
+    });
+}
+
+/// One value `initialize` assigns, read where only a run that composes it can
+/// judge it: a looping root composes it over the document's own value and the
+/// caller's, so a dry run leaves it to launch and reports no verdict on the
+/// value held before the stack ran. A sequence reads it the same way. Each
+/// case's real run is the oracle, and the standalone control, whose `set`
+/// does not reach its composition, keeps the verdict on its own value.
+#[test]
+fn an_assigned_value_is_judged_at_launch_wherever_the_run_composes_it() {
+    const LOOP: &str = "n: 0\nloop:\n  while: \"n < 1\"\n  action: increment(n)\n";
+    const SEQUENCE: &str = "sequence:\n  - name: body\n";
+    let schema = |required: &str, assigned: &str, authored: &str| {
+        format!("$schema:\n  kind: enum(a{required})\ninitialize:\n  - set: {{kind: {assigned}}}\n{authored}")
+    };
+    // (name, frontmatter, body, command, extra argument, real run launches)
+    let cases: [(&str, String, &str, &str, Option<&str>, bool); 8] = [
+        ("loop-fixes-optional", format!("{}{LOOP}", schema("", "a", "kind: b\n")), "Kind {{ kind }}.", "compose", None, true),
+        ("loop-fixes-required", format!("{}{LOOP}", schema("; required", "a", "")), "Pass.", "compose", None, true),
+        ("loop-breaks-required", format!("{}{LOOP}", schema("; required", "b", "kind: a\n")), "Pass.", "compose", None, false),
+        ("sequence-breaks-required", format!("{}{SEQUENCE}", schema("; required", "b", "kind: a\n")), "Pass.", "sequence", None, false),
+        (
+            "loop-selects-block",
+            format!("initialize:\n  - set: {{emit: true}}\nemit: false\n{LOOP}"),
+            "::block when=emit\nShown.\n::end-block",
+            "compose",
+            None,
+            true,
+        ),
+        (
+            "loop-empties-section",
+            format!("initialize:\n  - set: {{prologue: []}}\nprologue: ./gone.md\n{LOOP}"),
+            "Visible.",
+            "compose",
+            None,
+            true,
+        ),
+        (
+            "loop-replaces-setter",
+            format!("initialize:\n  - set: {{target: ./gone.md}}\n{LOOP}"),
+            "::file {{ target }}",
+            "compose",
+            Some("target=./old.md"),
+            false,
+        ),
+        (
+            "loop-replaces-missing-setter",
+            format!("initialize:\n  - set: {{prologue: []}}\n{LOOP}"),
+            "Visible.",
+            "compose",
+            Some("prologue=./gone.md"),
+            true,
+        ),
+    ];
+    std::thread::scope(|scope| {
+        for (name, head, body, command, extra, launches) in &cases {
+            scope.spawn(move || {
+                let text = format!("---\nagent: goose\n{head}---\n{body}\n");
+                let args: Vec<&str> = [*command, "doc.md"].into_iter().chain(*extra).collect();
+                let dry = staged(&format!("init-assigned-{name}-dry"), &text, Present::Old);
+                let output = dry.command().env("PROVIDER_MARKER", marker(&dry)).args(&args).args(["--dry-run", "--json"]).output().unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let envelope: Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{name}: {error}: {stdout}"));
+                assert_eq!(output.status.code(), Some(0), "{name}: {envelope:#}");
+                assert!(rows(&envelope).iter().any(|(code, _, _)| code == "dm.check.not_checked"), "{name}: {envelope:#}");
+
+                let real = staged(&format!("init-assigned-{name}-real"), &text, Present::Old);
+                let output = real.command().env("PROVIDER_MARKER", marker(&real)).args(&args).output().unwrap();
+                assert_eq!(marker(&real).exists(), *launches, "{name}: {}", String::from_utf8_lossy(&output.stderr));
+            });
+        }
+        scope.spawn(|| {
+            let text = format!("---\nagent: goose\n{}---\nPass.\n", schema("; required", "a", ""));
+            let fixture = staged("init-assigned-standalone-control", &text, Present::Old);
+            let output = fixture
+                .command()
+                .env("PROVIDER_MARKER", marker(&fixture))
+                .args(["compose", "doc.md", "--dry-run", "--json"])
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(output.status.code(), Some(2), "{stdout}");
+            assert!(stdout.contains("composition.missing_properties"), "{stdout}");
         });
     });
 }

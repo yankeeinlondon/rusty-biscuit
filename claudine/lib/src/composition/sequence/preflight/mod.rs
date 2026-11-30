@@ -3300,6 +3300,14 @@ impl<'a> Loader<'a> {
                 Err(_) => deferred.push(key.clone()),
             }
         }
+        // A caller setter replaces the `with` entry, so nothing about the
+        // entry decides what the document reads: it is not late, and the
+        // task's turn does not read it. (The setter itself is applied over
+        // every `with` wherever the document composes.)
+        let replaced = |key: &String| self.caller_setters.contains_key(key);
+        deferred.retain(|key| !replaced(key));
+        evaluated.retain(|key, _| !replaced(key));
+        turn_late.retain(|key| !replaced(key));
         deferred.sort();
         let reference = PromptReference {
             in_group: placement.in_group,

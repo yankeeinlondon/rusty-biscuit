@@ -27,7 +27,7 @@ pub(crate) use resolver::{
     FrontmatterReference, admit_local_target, admit_url_target, classify_frontmatter_reference, resolve_parsed_target, resolve_path,
     resolve_target, source_opening,
 };
-pub(crate) use section_site::{SectionOrigin, section_origin};
+pub(crate) use section_site::{SectionOrigin, section_origin, section_supplier};
 pub(crate) use types::{at_line, read_failure_at, target_failure_at};
 pub use types::{
     BlockDirective, BlockOptions, DeferredSetError, DependencyNode, DirectiveKind, FrontmatterRefs,

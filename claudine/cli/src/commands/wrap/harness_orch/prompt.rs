@@ -117,9 +117,20 @@ fn active_overlay(state: &HarnessPromptState) -> std::borrow::Cow<'_, claudine::
     match state.pending_retry_overlay.as_ref() {
         None => std::borrow::Cow::Borrowed(&state.overlay),
         Some(retry) => std::borrow::Cow::Owned(state.overlay.layered(
-            &claudine::composition::AnchoredOverlay::new(retry.clone(), state.file_resolution_context()),
+            &claudine::composition::AnchoredOverlay::retry(retry.clone(), state.file_resolution_context()),
         )),
     }
+}
+
+/// The top-level keys the run layers over this document's next read: the
+/// caller's values, the active overlay (a pending `retry.with` included), and
+/// every runtime write. The document's line for one holds the value it
+/// displaced.
+pub(super) fn supplied_keys(state: &HarnessPromptState) -> std::collections::BTreeSet<String> {
+    let mut supplied = state.input_layers.supplied_keys();
+    supplied.extend(active_overlay(state).values().keys().cloned());
+    supplied.extend(state.runtime_state.mutation_keys());
+    supplied
 }
 
 /// Read `path` fresh from disk and merge `overlay` into its authored

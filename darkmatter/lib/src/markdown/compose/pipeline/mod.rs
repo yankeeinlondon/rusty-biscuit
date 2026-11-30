@@ -1168,7 +1168,7 @@ fn interpolate_frontmatter_pass(
     interpolated.map_err(|mut failure| {
         // The failed document keeps what the pass reported before failing.
         report.add_warnings(std::mem::take(&mut failure.warnings));
-        attribute_frontmatter_failure(failure, options, fm_authored_ctx, &fm_source_ctx)
+        attribute_frontmatter_failure(failure, markdown, options, fm_authored_ctx, &fm_source_ctx)
     })
 }
 
@@ -1200,6 +1200,7 @@ fn run_call_precheck(
             report.add_warnings(earlier);
             Err(attribute_frontmatter_failure(
                 failure,
+                markdown,
                 options,
                 markdown.loaded_source_context_for_errors(),
                 &markdown.full_source_context_for_errors(),
@@ -1243,11 +1244,12 @@ fn finish_document(
 }
 
 /// Attributes a frontmatter interpolation failure to where its value came
-/// from: a value inside a setter names that setter, a key a caller override
-/// supplied names the override (R5), and any other key is anchored to its
-/// authored span in the document.
+/// from: a value inside a setter names that setter, a value a supplier won (a
+/// caller override, `--state` filling it) names that supplier (R5), and any
+/// other is anchored to its authored span in the document.
 fn attribute_frontmatter_failure(
     failure: frontmatter_interpolation::LocatedFrontmatterError,
+    markdown: &Markdown,
     options: &crate::markdown::compose::ComposeRequest,
     authored: Option<biscuit_terminal::errors::SourceContext>,
     on_disk: &biscuit_terminal::errors::SourceContext,
@@ -1255,16 +1257,15 @@ fn attribute_frontmatter_failure(
     if let Some(argument) = failing_setter(&failure, options) {
         return (*failure.error).with_supplier(format!("the command-line setter `{argument}`"));
     }
-    let supplied_by_override = match failure.error.as_ref() {
-        crate::markdown::types::MarkdownError::Interpolation { key: Some(key), .. } => options
-            .set_overrides
+    if let crate::markdown::types::MarkdownError::Interpolation { key: Some(key), .. } = failure.error.as_ref()
+        && let Some(supplier) = failure
+            .location
             .as_ref()
-            .and_then(Value::as_object)
-            .is_some_and(|overrides| overrides.contains_key(key)),
-        _ => false,
-    };
-    if supplied_by_override {
-        return (*failure.error).with_supplier("a command-line override (`--set`)");
+            .and_then(|location| markdown.value_supplier_at(&location.path))
+            .or_else(|| markdown.value_supplier(key))
+    {
+        let supplier = supplier.noun().to_string();
+        return (*failure.error).with_supplier(supplier);
     }
     failure.into_anchored(authored).with_on_disk_source(on_disk)
 }

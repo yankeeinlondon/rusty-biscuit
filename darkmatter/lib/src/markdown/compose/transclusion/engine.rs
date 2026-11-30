@@ -1102,14 +1102,13 @@ impl<'a> TransclusionEngine<'a> {
         next_order: &mut usize,
     ) -> MarkdownResult<()> {
         // A target failure names the key, or the list entry, that wrote it.
-        let inclusion = || {
-            let (key, index) = match slot {
-                SectionSlot::Prologue(index) => ("prologue", index),
-                SectionSlot::Epilogue(index) => ("epilogue", index),
-            };
-            transclusion::InclusionSite::of_section_value(self.markdown, key, index, reference)
+        let (section, index) = match slot {
+            SectionSlot::Prologue(index) => (crate::findings::SectionKey::Prologue, index),
+            SectionSlot::Epilogue(index) => (crate::findings::SectionKey::Epilogue, index),
         };
-        let at_value = |error: transclusion::TransclusionError| error.at_inclusion(inclusion());
+        let inclusion = || transclusion::InclusionSite::of_section_value(self.markdown, slot.key(), index, reference);
+        let supplier = || transclusion::section_supplier(self.markdown, slot.key());
+        let at_value = |error: transclusion::TransclusionError| error.in_section(section, supplier()).at_inclusion(inclusion());
         // A dry run's value it could not produce (a missing input, a command
         // it did not run) names no target: the slot contributes nothing and
         // the session records why.
@@ -1182,7 +1181,7 @@ impl<'a> TransclusionEngine<'a> {
             Err(err) if skips_unresolved(options, self.markdown, &err) => {
                 let mut fixed_report = ComposeReport::new();
                 fixed_report.skip_unread_transclusion();
-                fixed_report.add_warning(skipped_transclusion_warning(self.markdown, err, inclusion()));
+                fixed_report.add_warning(skipped_transclusion_warning(self.markdown, err.in_section(section, supplier()), inclusion()));
                 prepared.push(PreparedTransclusion::FixedSection {
                     order: *next_order,
                     slot,
@@ -1393,7 +1392,7 @@ impl<'a> TransclusionEngine<'a> {
             } => {
                 let mut child_runtime = {
                     let runtime = runtime_mutex.lock().unwrap();
-                    runtime.clone_for_child()
+                    runtime.clone_for_included_child()
                 };
                 let mut child_report = ComposeReport::new();
                 let content = self.render_markdown_transclusion(
@@ -1408,8 +1407,10 @@ impl<'a> TransclusionEngine<'a> {
                     options,
                     &mut child_runtime,
                     &mut child_report,
-                )?;
-                record_recovery_inclusion(&mut child_report, inclusion.as_ref());
+                );
+                adopt_failed_child_warnings(runtime_mutex, &child_runtime, inclusion.as_ref());
+                let content = content.map_err(|error| placed_failure(error, inclusion.as_ref()))?;
+                record_recovery_inclusion(&mut child_report.warnings, inclusion.as_ref());
                 let content = crate::markdown::compose::indent::indent_text(&content, &indent, None);
                 child_report.transclusions_applied += 1;
                 {
@@ -1527,7 +1528,7 @@ impl<'a> TransclusionEngine<'a> {
 
                 let mut child_runtime = {
                     let runtime = runtime_mutex.lock().unwrap();
-                    runtime.clone_for_child()
+                    runtime.clone_for_included_child()
                 };
                 let child_context = child_runtime.context_epoch.context_for_source(
                     state.context(),
@@ -1548,8 +1549,9 @@ impl<'a> TransclusionEngine<'a> {
                         .or_else(|| graph.child_for_url(&url).cloned())
                 });
 
-                let child_report = child
-                    .run_compose_pipeline_internal(child_options, &mut child_runtime)?;
+                let child_report = child.run_compose_pipeline_internal(child_options, &mut child_runtime);
+                adopt_failed_child_warnings(runtime_mutex, &child_runtime, inclusion.as_ref());
+                let child_report = child_report.map_err(|error| placed_failure(error, inclusion.as_ref()))?;
                 {
                     let mut runtime = runtime_mutex.lock().unwrap();
                     runtime.merge_child(&child_runtime);
@@ -1557,7 +1559,7 @@ impl<'a> TransclusionEngine<'a> {
 
                 let mut content = child.content().to_string();
                 let mut merged_report = child_report;
-                record_recovery_inclusion(&mut merged_report, inclusion.as_ref());
+                record_recovery_inclusion(&mut merged_report.warnings, inclusion.as_ref());
                 merged_report.transclusions_applied += 1;
 
                 if let Some((offset, line)) = insertion_context
@@ -2435,27 +2437,58 @@ fn skipped_transclusion_warning(
     crate::markdown::compose::pipeline::phases::tolerated_failure_warning(&error, markdown.generated_identity(), None)
 }
 
+/// A child's failure, reached through the inclusion at `site`: the warnings a
+/// policy stop carries take the same identity the kept warnings do.
+fn placed_failure(
+    mut error: crate::markdown::MarkdownError,
+    site: Option<&transclusion::InclusionSite>,
+) -> crate::markdown::MarkdownError {
+    error.place_carried_warnings(&|warnings| record_recovery_inclusion(warnings, site));
+    error
+}
+
+/// The warnings a failed document under `child` kept for the root, reached
+/// through the inclusion at `site`: a failed composition reports them under
+/// the same identity a successful one does.
+fn adopt_failed_child_warnings(
+    runtime: &std::sync::Mutex<&mut shell_expansion::types::PipelineRuntime>,
+    child: &shell_expansion::types::PipelineRuntime,
+    site: Option<&transclusion::InclusionSite>,
+) {
+    runtime.lock().unwrap().adopt_failed_warnings(child, |warnings| record_recovery_inclusion(warnings, site));
+}
+
 /// The enclosing edge belongs to this use of the child, so it is added
 /// after the child report leaves the cache.
 /// The step is the inclusion's authored opener, or, for a `prologue:` or
-/// `epilogue:` value no authored position places (a supplied one), its
-/// section key: the slot the reference graph's trail step names too.
-fn record_recovery_inclusion(report: &mut ComposeReport, site: Option<&transclusion::InclusionSite>) {
+/// `epilogue:` value a supplier wrote or no authored position places, the
+/// including document's section key: the slot the reference graph's trail
+/// step names too.
+fn record_recovery_inclusion(warnings: &mut [ComposeWarning], site: Option<&transclusion::InclusionSite>) {
     let step = site.and_then(|site| {
-        let file = crate::markdown::compose::ComposeSource::File(site.file().to_path_buf());
+        let section_step = |document: &Path, section| crate::markdown::reference::ReferenceTrailStep {
+            file: crate::markdown::compose::ComposeSource::File(document.to_path_buf()),
+            line: None,
+            authored_offset: None,
+            section: Some(section),
+        };
+        if let Some((document, section)) = site.supplied_slot() {
+            return Some(section_step(document, section));
+        }
         match site.authored() {
             Some(span) => Some(crate::markdown::reference::ReferenceTrailStep {
-                file,
+                file: crate::markdown::compose::ComposeSource::File(site.file().to_path_buf()),
                 line: Some(span.line()),
                 authored_offset: Some(span.range().start),
                 section: None,
             }),
-            None => site.construct().and_then(crate::findings::AuthoredConstruct::section_key).map(|section| {
-                crate::markdown::reference::ReferenceTrailStep { file, line: None, authored_offset: None, section: Some(section) }
-            }),
+            None => site
+                .construct()
+                .and_then(crate::findings::AuthoredConstruct::section_key)
+                .map(|section| section_step(site.file(), section)),
         }
     });
-    for warning in &mut report.warnings {
+    for warning in warnings {
         if let Some(recovery) = &mut warning.recovered_inclusion {
             match (&mut recovery.enclosing, &step) {
                 (Some(enclosing), Some(step)) => enclosing.push(step.clone()),

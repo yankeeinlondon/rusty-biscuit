@@ -27,7 +27,7 @@ use crate::markdown::compose::ComposeSource;
 use crate::markdown::compose::DeferredCapabilities;
 use crate::markdown::compose::frontmatter_interpolation::interpolate_frontmatter_best_effort;
 use crate::markdown::compose::frontmatter_shell_expansion::{
-    directive_reachable_pipelines, parse_shell_value, scan_frontmatter,
+    directive_reachable_pipelines, parse_shell_value, scan_frontmatter, unplace_supplied, unplaced_supplied,
 };
 use crate::markdown::compose::prepare_frontmatter_for_compose;
 use crate::markdown::compose::value_origin::FrontmatterProvenance;
@@ -39,7 +39,7 @@ use simplified_schema::expression::ObjectEntry;
 use crate::markdown::compose::icmp::PlannedIcmpProbe;
 use crate::markdown::compose::shell_expansion::policy::normalize_command;
 use crate::markdown::compose::shell_expansion::types::{
-    ShellCommandEntry, ShellCommandOrigin, ShellDirective, ShellExpansionError, frontmatter_key_line,
+    ShellCommandEntry, ShellCommandOrigin, ShellDirective, ShellExpansionError, authored_key_line, frontmatter_key_line,
 };
 use crate::markdown::compose::shell_expansion::template::{ModeRequirement, ShellCandidate};
 use crate::markdown::compose::shell_expansion::template::candidate::{CandidateScope, derived_deferred_keys};
@@ -1230,7 +1230,12 @@ fn collect_document(
         // The prepared copy records who won the key, so a supplied value is
         // never placed at the document's displaced one.
         let inclusion = || transclusion::InclusionSite::of_section_value(&prepared, key, index, reference);
-        let at_value = |error: transclusion::TransclusionError| error.at_inclusion(inclusion());
+        let at_value = |error: transclusion::TransclusionError| match crate::findings::SectionKey::named(key) {
+            Some(section) => error
+                .in_section(section, transclusion::section_supplier(&prepared, key))
+                .at_inclusion(inclusion()),
+            None => error.at_inclusion(inclusion()),
+        };
         if let Some(pending) = pending_sections.iter().find(|entry| entry.key == key && entry.index == index) {
             let site = transclusion::InclusionSite::of_section_value(&prepared, key, index, &pending.authored);
             return Err(transclusion::TransclusionError::PendingSectionTarget {
@@ -1484,7 +1489,7 @@ fn scan_one_frontmatter(
     if let Err(error) =
         detect_dynamic_frontmatter_command_shape(fm_clone.frontmatter(), &provenance, &scan_ctx)
     {
-        return Err(best_effort_missing_context.unwrap_or(error));
+        return Err(best_effort_missing_context.unwrap_or_else(|| unplaced_supplied(error, &provenance)));
     }
 
     let candidates = scan_frontmatter(
@@ -1557,7 +1562,11 @@ fn scan_one_frontmatter(
             fm_clone.frontmatter(),
             options,
             &scan_ctx,
-        )?;
+        )
+        .map_err(|mut error| {
+            unplace_supplied(&mut error, &provenance);
+            error
+        })?;
 
         for pipeline in pipelines {
             let executable = pipeline
@@ -2347,7 +2356,7 @@ fn detect_unevaluated_dependency_shape(
         let Some(text) = value.as_str() else { continue };
         let origin = || ShellCommandOrigin::Frontmatter {
             key: key.clone(),
-            line: frontmatter_key_line(ctx, key),
+            line: authored_key_line(markdown, ctx, key),
         };
         for location in ExpressionFinder::find_all_plain(text) {
             let Ok(expression) = parse(&location.expression) else { continue };

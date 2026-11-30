@@ -232,6 +232,18 @@ pub struct PrepareOptions {
 }
 
 impl PrepareOptions {
+    /// The top-level keys these options layer over the document (caller
+    /// overrides and the `proxy.with` overlay), whose values the document did
+    /// not write.
+    pub fn supplied_keys(&self) -> std::collections::BTreeSet<String> {
+        let layered = self.set_overrides.as_ref().and_then(serde_json::Value::as_object);
+        layered
+            .into_iter()
+            .flat_map(|layered| layered.keys().cloned())
+            .chain(self.proxy_overlay.values().keys().cloned())
+            .collect()
+    }
+
     /// Where this preparation records the schema triggers discovery skipped:
     /// the invocation's record, or a record of this call alone without one.
     pub(crate) fn trigger_findings(&self) -> super::TriggerFindings {
@@ -533,7 +545,7 @@ fn canonical_compose_options(
         // altering the delivered text and defeating line-count-based report
         // truncation. Preserve the source line breaks for prompt delivery.
         .with_incidental_newline_mode(darkmatter::markdown::cleanup::IncidentalNewlineMode::Preserve);
-    let mut overrides = super::runtime_state::LayeredOverrides::proxy_overlay(options.proxy_overlay.values());
+    let mut overrides = super::runtime_state::LayeredOverrides::proxy_overlay(&options.proxy_overlay);
     overrides.extend(&options.layered_overrides());
     overrides.initialize_outputs();
     compose_opts = overrides.apply_to(compose_opts);
@@ -2331,7 +2343,7 @@ fn reject_removed_sequence_reads_in_source(
     options: &PrepareOptions,
     lifecycle: Option<&super::lifecycle::LifecycleConfig>,
 ) -> Result<(), CompositionError> {
-    let mut supplied = super::runtime_state::LayeredOverrides::proxy_overlay(options.proxy_overlay.values());
+    let mut supplied = super::runtime_state::LayeredOverrides::proxy_overlay(&options.proxy_overlay);
     supplied.extend(&options.layered_overrides());
     let mut authored = frontmatter_to_value(source.markdown.frontmatter());
     if let serde_json::Value::Object(values) = &mut authored {
@@ -2365,7 +2377,7 @@ pub(super) fn authored_lifecycle_values(
 ) -> serde_json::Value {
     let mut authored_values = frontmatter_to_value(source.markdown.frontmatter());
     if let serde_json::Value::Object(values) = &mut authored_values {
-        let mut overrides = super::runtime_state::LayeredOverrides::proxy_overlay(options.proxy_overlay.values());
+        let mut overrides = super::runtime_state::LayeredOverrides::proxy_overlay(&options.proxy_overlay);
         overrides.extend(&options.layered_overrides());
         values.extend(overrides.values().clone());
     }

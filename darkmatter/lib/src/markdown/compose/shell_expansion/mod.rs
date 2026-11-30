@@ -756,16 +756,28 @@ pub(crate) fn execute_prepared_directive(
     )?;
 
     if fresh && let Some(timeout) = execution.timeout_fallback {
-        let warning = ComposeWarning {
-            code: Some(crate::markdown::compose::policy::SHELL_TIMEOUT_CODE.to_string()),
-            ..ComposeWarning::new(
-                "shell_expansion",
-                format!(
-                    "Shell command timed out after {timeout:?} at {}: '{}'; replaced with an empty string",
-                    prepared.effective.origin, prepared.display_command
-                ),
-            )
+        let message = format!(
+            "Shell command timed out after {timeout:?} at {}: '{}'; replaced with an empty string",
+            prepared.effective.origin, prepared.display_command
+        );
+        let failure = ShellExpansionError::Timeout {
+            ctx: Box::new(prepared.effective.ctx.clone()),
+            command: prepared.effective.raw_command.clone(),
+            timeout,
+            origin: prepared.effective.origin.clone(),
         };
+        let warning = ComposeWarning::from_failure(
+            "shell_expansion",
+            crate::markdown::compose::policy::SHELL_TIMEOUT_CODE,
+            message,
+            &failure.into(),
+        )
+        // The timeout is already tolerated, so the failure's own advice to
+        // allow it does not apply.
+        .with_recovery_hint(
+            "raise the timeout so the command finishes: a `::timeout:<seconds>` suffix on a `::shell` line or `$(…)` \
+             value, `timeout=<seconds>` on a `::shell-block`, or the request's shell timeout",
+        );
         warnings.push(locate_warning(warning, &prepared.effective.origin));
     }
 
@@ -1409,6 +1421,11 @@ mod integration_tests {
         assert!(composed.content().contains("after"));
         assert_eq!(report.warnings.len(), 1);
         assert!(report.warnings[0].message.contains("timed out"));
+        let record = crate::markdown::compose::report_diagnostics::warning_diagnostic(&report.warnings[0]);
+        assert_eq!(record.severity, crate::findings::Severity::Warning);
+        let hint = record.hint.expect("a recovered timeout keeps its fix");
+        // The recovery already allows the timeout, so it is not advised.
+        assert!(hint.contains("`::timeout:<seconds>`") && !hint.contains("--allow"), "{hint}");
     }
 
     #[test]

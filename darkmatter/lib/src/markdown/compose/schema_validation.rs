@@ -686,7 +686,8 @@ pub(crate) fn run_with_registry(
         compose_report.add_schema_advisory(advisory, consumer);
     }
     for advice in &report.key_advice {
-        compose_report.add_warning(crate::markdown::compose::ComposeWarning::schema_key_advice(advice, &path));
+        let advice = attributed_to_supplier(advice.clone(), markdown, options);
+        compose_report.add_warning(crate::markdown::compose::ComposeWarning::schema_key_advice(&advice, &path));
     }
 
     // Defer only the problems on values a later stage resolves; `deferral`
@@ -781,7 +782,7 @@ pub(crate) fn run_with_registry(
             !deferral.defers_problem(p, &report.deferred, fm_map, data)
         })
         .cloned()
-        .map(|problem| attributed_to_setter(reported_from_caller_origin(problem, options), options))
+        .map(|problem| attributed_to_supplier(reported_from_caller_origin(problem, options), markdown, options))
         .collect();
 
     if !report.valid && !composition_independent.is_empty() {
@@ -800,7 +801,7 @@ pub(crate) fn run_with_registry(
     if let Some(problem) = projection.unprojected.as_deref() {
         return Err(MarkdownError::SchemaValidationFailed {
             path,
-            problems: vec![attributed_to_setter(problem.clone(), options)],
+            problems: vec![attributed_to_supplier(problem.clone(), markdown, options)],
             summary: "frontmatter did not satisfy the schema".to_string(),
             description,
             source: None,
@@ -1119,7 +1120,7 @@ pub(crate) fn validate_typed_shell_values(
         .filter(|problem| {
             top_level_pointer_segment(&problem.path).is_some_and(|name| keys.contains(&name))
         })
-        .map(|problem| attributed_to_setter(problem, options))
+        .map(|problem| attributed_to_supplier(problem, markdown, options))
         .collect();
     if problems.is_empty() {
         return Ok(());
@@ -1288,7 +1289,7 @@ pub(crate) fn prepare_caller_projection(
     .map_err(|failure| {
         MarkdownError::SchemaValidationFailed {
             path: source_path(markdown, options),
-            problems: vec![attributed_to_setter(*failure.problem, options)],
+            problems: vec![attributed_to_supplier(*failure.problem, markdown, options)],
             summary: "frontmatter did not satisfy the schema".to_string(),
             description: markdown
                 .frontmatter()
@@ -1426,17 +1427,43 @@ fn resolve_caller_file_overrides(
     Ok(resolved)
 }
 
-/// `problem`, named for the setter that supplied its value. A key a data override
-/// supplied never took the setter's value.
-fn attributed_to_setter(
+/// The steps of a JSON pointer from the frontmatter root, each a mapping key.
+fn pointer_segments(pointer: &str) -> Vec<ValuePathSegment> {
+    pointer
+        .split('/')
+        .skip(1)
+        .map(|segment| ValuePathSegment::Key(segment.replace("~1", "/").replace("~0", "~")))
+        .collect()
+}
+
+/// `problem`, named for whoever supplied its value: a setter covering it, else
+/// the supplier that won its value in `markdown`
+/// ([`Markdown::value_supplier_at`]). A supplied value has no position, because
+/// the document's line there holds the value it displaced, or none. A key a
+/// data override supplied never took a setter's value.
+fn attributed_to_supplier(
     mut problem: ValidationProblem,
+    markdown: &Markdown,
     options: &crate::markdown::compose::ComposeRequest,
 ) -> ValidationProblem {
     let data_owned = top_level_pointer_segment(&problem.path).is_some_and(|name| {
         options.data_overrides.as_ref().and_then(serde_json::Value::as_object).is_some_and(|data| data.contains_key(&name))
     });
-    if !data_owned {
-        options.setters.attribute_problem(&mut problem);
+    if !data_owned && options.setters.attribute_problem(&mut problem) {
+        return problem;
+    }
+    // A missing or unknown-key problem names its key apart from the mapping
+    // that holds it.
+    let mut path = pointer_segments(&problem.path);
+    let supplier = markdown.value_supplier_at(&path).or_else(|| {
+        let key = problem.property.as_ref().or_else(|| problem.offending_properties.first())?;
+        path.push(ValuePathSegment::Key(key.clone()));
+        markdown.value_supplier_at(&path)
+    });
+    if let Some(supplier) = supplier {
+        problem.message = format!("{} (the value came from {})", problem.message, supplier.noun());
+        problem.line = None;
+        problem.column = None;
     }
     problem
 }

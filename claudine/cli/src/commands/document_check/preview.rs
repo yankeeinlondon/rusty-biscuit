@@ -22,8 +22,7 @@ use std::borrow::Cow;
 
 use claudine::composition::{CallerInputLayers, InlinePromptInput};
 use darkmatter::markdown::compose::passive::{Deferral, DeferralReason, DeferredConstruct, PassiveSession};
-use darkmatter::markdown::compose::report_diagnostics::{error_diagnostics, reference_issue_diagnostic, warning_diagnostics};
-use darkmatter::markdown::reference::validate::ReferenceIssue;
+use darkmatter::markdown::compose::report_diagnostics::{error_diagnostics, reference_issue_row, warning_diagnostics};
 
 use super::*;
 
@@ -115,6 +114,7 @@ impl Check {
                 if !stopped_before {
                     self.warning_rows(task, &prepared, &references);
                 }
+                self.assigned_schema_rows(task, &prepared);
                 // A document's own lifecycle `shell` actions are audited
                 // before it launches; a sequence root's events are the
                 // walk's.
@@ -147,6 +147,7 @@ impl Check {
                         self.prepared_launch.insert(task.subject, launch);
                         self.deferral_rows(task, &retried, &deferrals);
                         self.warning_rows(task, &prepared, &references);
+                        self.assigned_schema_rows(task, &prepared);
                         self.previews.push(marked(&prepared.prompt, &retried));
                     }
                     Some((_, Err(CompositionError::ComposedBodyEmpty { .. }))) | None => {}
@@ -254,6 +255,24 @@ impl Check {
         ) && self.schema_reported.contains(&(task.subject, task.prompt.resolved_path.clone()))
     }
 
+    /// A `not checked` schema row for each property `prepared`'s schema
+    /// declares whose value the root's `initialize` assigns before this
+    /// composition. The preview judged the value held before that stack ran,
+    /// which passing proves nothing about the one the run judges.
+    fn assigned_schema_rows(&mut self, task: &PromptTask<'_>, prepared: &composition::PreparedComposition) {
+        let Some(launch) = &prepared.launch_schema else { return };
+        let assigned: std::collections::BTreeSet<String> = self
+            .root_initialize
+            .composed_assignments(self.mode == super::Mode::Sequence)
+            .filter(|key| launch.effective.declares_top_level_property(key))
+            .cloned()
+            .collect();
+        for name in assigned {
+            let reason = DeferralReason::WrittenAtLaunch { name };
+            self.not_checked(task.subject, "schema check", &reason.describe(), None);
+        }
+    }
+
     /// A warning row for each warning of `prepared` (a tolerated
     /// transclusion failure, for one) that a real run would print, whichever
     /// preparation, first or retried, produced it. Skipped triggers are
@@ -337,7 +356,7 @@ impl Check {
                 .collect();
             self.deferral_rows(task, &deferrals, &[]);
         }
-        let mut rows: Vec<Diagnostic> = issues.iter().map(reference_finding).collect();
+        let mut rows: Vec<Diagnostic> = issues.iter().map(reference_issue_row).collect();
         darkmatter::findings::number_occurrences(rows.iter_mut());
         // A failure governed by a rewritten `ignore_invalid` waits for the
         // reread's policy. Hold the observed rows to deduplicate the
@@ -434,12 +453,12 @@ impl Check {
                     Some(invocation.launch_cwd()),
                     reference,
                     &task.prompt.markdown,
+                    &self.approval_values(&invocation),
                 ) {
                     Ok(request) => composition::discover_prompt_document(
                         &task.prompt.markdown,
                         &task.prompt.resolved_path,
                         mode,
-                        &reference.with,
                         &request.map_options(|options| options.with_passive_session(session)),
                     )
                     .err(),
@@ -480,6 +499,17 @@ impl Check {
                 self.push_refusal(task, error, walked);
                 true
             }
+        }
+    }
+
+    /// The caller's values the real run's approval discovery layers over a
+    /// task's `with:` ([`ApprovalValues`](crate::commands::wrap::sequence::ApprovalValues)):
+    /// the setters, and, in a real run's report, its runtime writes.
+    fn approval_values(&self, invocation: &claudine::invocation_context::InvocationContext) -> crate::commands::wrap::sequence::ApprovalValues {
+        let layers = self.caller_layers(invocation.launch_file_resolution_context());
+        crate::commands::wrap::sequence::ApprovalValues {
+            overrides: layers.layered_overrides(),
+            records: layers.caller_input_records,
         }
     }
 
@@ -619,6 +649,9 @@ impl Check {
         // A caller's value stays for the composition to drop, which keeps the
         // caller records it was supplied with.
         dropped.retain(|drop| drop.source != composition::DroppedOptionalSource::Override);
+        // A value a looping root's `initialize` replaces is never the one the
+        // run judges, so its drop is not the run's.
+        dropped.retain(|drop| !self.root_initialize.replaces_caller_value(&drop.property));
         let (prepared, composed) = composition::prepare_passive_with_schema(&scrubbed, options, mode);
         dropped.extend(composed);
         self.dropped_rows(task, &dropped);
@@ -715,6 +748,12 @@ impl Check {
         // The task's `with:` won each of these keys, as at its turn.
         options.value_suppliers.extend(data_keys.iter().map(|key| (key.clone(), composition::task_with_supplier(key))));
         options.data_override_keys.extend(data_keys);
+        // A runtime write wins over every caller value, as at the task's turn.
+        for key in &self.assigned_at_run {
+            options.caller_input_records.remove(key);
+            options.data_override_keys.insert(key.clone());
+            options.value_suppliers.insert(key.clone(), composition::runtime_set_supplier());
+        }
         options.sequence_binding = task.seq.clone();
         // A looping container's pass binds `loop`; its values are declared
         // written at launch (`preview_session`), so this placeholder is never
@@ -863,23 +902,6 @@ fn preflight_session(session: PassiveSession, task: &PromptTask<'_>, missing: &[
         session.defer_absent(key, DeferralReason::DependsOn { name: key.clone() });
     }
     session
-}
-
-/// `issue` as a finding, worded as `md compose`'s reference rows are
-/// (`file not found in `::file``).
-fn reference_finding(issue: &ReferenceIssue) -> Diagnostic {
-    let mut finding = reference_issue_diagnostic(issue);
-    if let Some(details) = &finding.reference_details
-        && let (Some(reason), Some(construct)) = (&details.reason, &details.construct)
-    {
-        finding.message = darkmatter::findings::reference::reference_message(reason, construct);
-        // A supplied section value has no place in the document: the row
-        // names who supplied it.
-        if let Some(supplier) = &issue.supplier {
-            finding.message = format!("{} (the value came from {supplier})", finding.message);
-        }
-    }
-    finding
 }
 
 /// Whether every record of the preparation's `error` is a reference failure

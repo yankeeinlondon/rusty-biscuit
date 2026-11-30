@@ -136,3 +136,43 @@ fn every_route_shows_the_one_remedy_of_its_construct() {
         assert!(report.warnings.iter().all(|warning| warning_diagnostic(warning).hint.as_deref() != Some(hint.as_str())), "{}", case.name);
     }
 }
+
+/// The tolerated warning's hint of `doc` composed beside `notes.md`, `files`,
+/// and the directory `folder`.
+fn tolerated_hint(doc: &str, files: &[(&str, &[u8])]) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+    std::fs::write(dir.join("doc.md"), doc).unwrap();
+    std::fs::create_dir(dir.join("folder")).unwrap();
+    for (name, bytes) in files {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+    let (_, result) = compose(&dir, |options| options.with_ignore_invalid_references(Some(true)));
+    let (_, report) = result.unwrap_or_else(|failure| panic!("{doc}: tolerated: {:?}", failure.error));
+    let [warning] = report.warnings.as_slice() else { panic!("{doc}: {:?}", report.warnings) };
+    let record = warning_diagnostic(warning);
+    assert_eq!(record.severity, Severity::Warning, "{doc}");
+    record.hint.unwrap_or_else(|| panic!("{doc}: no hint"))
+}
+
+#[test]
+fn a_binary_target_is_never_offered_as_code() {
+    let binary: &[(&str, &[u8])] = &[("blob.bin", b"\x89PNG\r\n\x1a\n\xff")];
+    let hint = tolerated_hint("# Doc\n\n::file ./blob.bin\n", binary);
+    assert!(hint.contains("`.markdown`") && hint.contains("is not UTF-8 text"), "{hint}");
+    assert!(!hint.contains("as text with `::code`"), "{hint}");
+    let hint = tolerated_hint("---\nprologue: ./blob.bin\n---\n# Doc\n", binary);
+    assert_eq!(hint, "point `prologue:` at a Markdown file (`.md` or `.markdown`)");
+}
+
+#[test]
+fn a_directory_target_is_not_offered_for_creation() {
+    for (doc, construct) in [
+        ("# Doc\n\n::file ./folder\n", "`::file`"),
+        ("# Doc\n\n::code ./folder\n", "`::code`"),
+        ("---\nepilogue: ./folder\n---\n# Doc\n", "`epilogue:`"),
+    ] {
+        let hint = tolerated_hint(doc, &[]);
+        assert_eq!(hint, format!("correct the {construct} reference to name a file; folder is a directory"));
+    }
+}

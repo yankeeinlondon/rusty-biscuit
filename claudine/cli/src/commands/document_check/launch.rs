@@ -182,9 +182,10 @@ impl Check {
     }
 
     /// Why an earlier lifecycle or task write makes even an authored literal
-    /// stale. A caller value has higher precedence than a file rewrite.
+    /// stale. A caller value has higher precedence than a file rewrite, but
+    /// not than a `set` a looping root composes with.
     fn runtime_late_reason(&self, task: &PromptTask<'_>, session: &PassiveSession, key: &str) -> Option<String> {
-        if self.setters.contains_key(key) {
+        if self.setters.contains_key(key) && !self.root_initialize.replaces_caller_value(key) {
             return None;
         }
         if task.with_late.iter().any(|late| late == key) {
@@ -411,6 +412,23 @@ impl Check {
             finding = finding.with_note(format!("`{key}` was supplied by the caller"));
         }
         self.push_row(task.subject, finding);
+    }
+
+    /// Where a finding about the effective value of top-level `key` of `file`
+    /// is when the run supplied that value: a caller setter has no place in a
+    /// document (the file alone), and `task`'s `with:` value is at its own
+    /// token, else its task file. `None` when the document wrote the value,
+    /// whose position the caller may then read from `file`; reading it there
+    /// for a supplied key would cite the value the supplier displaced.
+    pub(super) fn supplied_value_source(
+        &self, file: &Path, key: &str, task: Option<&PromptTask<'_>>,
+    ) -> Option<DiagnosticSource> {
+        if self.setters.contains_key(key) {
+            return Some(DiagnosticSource::file_only(Some(file.to_path_buf())));
+        }
+        let task = task.filter(|task| task.with_evaluated.contains_key(key))?;
+        Some(self.with_field_source(task, key, true)
+            .unwrap_or_else(|| DiagnosticSource::file_only(Some(task.task_path.clone()))))
     }
 
     /// The token that supplied a task's `with:` setting, when the mapping

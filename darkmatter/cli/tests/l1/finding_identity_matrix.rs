@@ -2,9 +2,10 @@
 //! occurrences that render alike are two rows: routes × constructs × policy.
 //!
 //! The reference check and composition both meet a missing inclusion;
-//! composition recovers it under `--allow missing-transclusions`. Each
-//! construct declares how many occurrences it holds, and every route reports
-//! exactly that many reference rows under either policy. Two controls pin the
+//! composition recovers it under `--allow missing-transclusions`, and a later
+//! policy stop repeats what composition reported. Each construct declares how
+//! many occurrences it holds, and every route reports exactly that many
+//! reference rows under every policy. Two controls pin the
 //! count to the occurrences: creating the targets reports none, and removing
 //! one occurrence reports one fewer.
 
@@ -21,6 +22,9 @@ struct Shape {
     body: &'static str,
     state: Option<&'static str>,
     files: &'static [(&'static str, &'static str)],
+    /// Whether `md validate refs` can walk it: composition tolerates a
+    /// failing child the reference walk refuses.
+    walkable: bool,
 }
 
 /// A construct holding `occurrences` missing inclusions, the same construct
@@ -45,23 +49,46 @@ enum Route {
 }
 
 const ROUTES: [Route; 4] = [Route::Json, Route::Lifecycle, Route::Human, Route::ValidateRefs];
-const POLICIES: [&[&str]; 2] = [&[], &["--allow", "missing-transclusions"]];
+const POLICIES: [&[&str]; 3] = [
+    &[],
+    &["--allow", "missing-transclusions"],
+    &["--allow", "missing-transclusions", "--deny", "dm.transclusion.failure"],
+];
 
 const LIFECYCLE: &str = "composed:\n  - stdout: done\n";
 const MAP_BODY: &str = "::map items \"i => i\"\n::file ./{{ i }}.md\n::end-map\n";
 const CHILD: &[(&str, &str)] = &[("child.md", "::file ./missing.md\n")];
+/// A child whose composition fails (it includes itself) after composition
+/// recovered its missing inclusions.
+const FAILING_CHILD: &[(&str, &str)] =
+    &[("child.md", "---\nprologue: ./missing.md\n---\n::file ./missing.md\n\n::file ./child.md\n")];
+const FAILING_CHILD_FEWER: &[(&str, &str)] = &[("child.md", "::file ./missing.md\n\n::file ./child.md\n")];
+/// A child that tolerates a failing grandchild, which the deny policy then
+/// stops it on, after it recovered its missing inclusions.
+const STOPPING_CHILD: &[(&str, &str)] = &[
+    ("mid.md", "::file ./child.md\n"),
+    ("child.md", "---\nprologue: ./missing.md\n---\n::file ./missing.md\n\n::file ./failing.md\n"),
+    ("failing.md", "{{ 1 / 0 }}\n"),
+];
+const STOPPING_CHILD_FEWER: &[(&str, &str)] = &[
+    ("mid.md", "::file ./child.md\n"),
+    ("child.md", "::file ./missing.md\n\n::file ./failing.md\n"),
+    ("failing.md", "{{ 1 / 0 }}\n"),
+];
+const FAILING_GRANDCHILD: &[(&str, &str)] =
+    &[("mid.md", "::file ./child.md\n"), ("child.md", "::file ./missing.md\n\n::file ./child.md\n")];
 
 const fn shape(frontmatter: &'static str, body: &'static str) -> Shape {
-    Shape { frontmatter, body, state: None, files: &[] }
+    Shape { frontmatter, body, state: None, files: &[], walkable: true }
 }
 
 const fn supplied(state: &'static str, files: &'static [(&'static str, &'static str)]) -> Shape {
-    Shape { frontmatter: "", body: "Body.\n", state: Some(state), files }
+    Shape { frontmatter: "", body: "Body.\n", state: Some(state), files, walkable: true }
 }
 
 /// The reference rows `route` reports for `shape` under `policy`.
 fn rows(name: &str, shape: Shape, fixed: &[&str], route: Route, policy: &[&str]) -> Option<usize> {
-    if shape.state.is_some() && matches!(route, Route::ValidateRefs) {
+    if (shape.state.is_some() || !shape.walkable) && matches!(route, Route::ValidateRefs) {
         return None;
     }
     let fixture = CliProcessFixture::named(name);
@@ -96,7 +123,10 @@ fn rows(name: &str, shape: Shape, fixed: &[&str], route: Route, policy: &[&str])
     let stderr = String::from_utf8_lossy(&output.stderr);
     let json = || -> Value { serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{route:?}: {stdout}\n{stderr}")) };
     Some(match route {
-        Route::Human => stderr.lines().filter(|line| line.trim_start().starts_with("file not found in")).count(),
+        // The reference report's row, or the combined report's marked one.
+        Route::Human => stderr.lines()
+            .filter(|line| line.trim_start().trim_start_matches("✗ ").starts_with("file not found in"))
+            .count(),
         Route::ValidateRefs => json()["issues"].as_array().unwrap().iter()
             .filter(|issue| issue["code"] == "MissingLocalTarget").count(),
         Route::Json | Route::Lifecycle => json()["diagnostics"].as_array().unwrap().iter()
@@ -172,6 +202,24 @@ matrix! {
         full: supplied(r#"{"prologue":"./child.md"}"#, CHILD),
         occurrences: 1,
         fewer: supplied(r#"{"prologue":"./child.md"}"#, &[("child.md", "Child.\n")]),
+        fix: &["missing.md"],
+    };
+    recoveries_in_a_child_that_then_fails => Construct {
+        full: Shape { files: FAILING_CHILD, ..shape("", "::file ./child.md\n") },
+        occurrences: 2,
+        fewer: Shape { files: FAILING_CHILD_FEWER, ..shape("", "::file ./child.md\n") },
+        fix: &["missing.md"],
+    };
+    recoveries_in_a_grandchild_that_then_fails => Construct {
+        full: Shape { files: FAILING_GRANDCHILD, ..shape("", "::file ./mid.md\n") },
+        occurrences: 1,
+        fewer: Shape { files: &[("mid.md", "::file ./child.md\n"), ("child.md", "::file ./child.md\n")], ..shape("", "::file ./mid.md\n") },
+        fix: &["missing.md"],
+    };
+    recoveries_before_a_childs_own_policy_stop => Construct {
+        full: Shape { files: STOPPING_CHILD, walkable: false, ..shape("", "::file ./mid.md\n") },
+        occurrences: 2,
+        fewer: Shape { files: STOPPING_CHILD_FEWER, walkable: false, ..shape("", "::file ./mid.md\n") },
         fix: &["missing.md"],
     };
     map_copies => Construct {

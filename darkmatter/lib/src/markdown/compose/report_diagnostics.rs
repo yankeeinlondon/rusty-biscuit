@@ -232,6 +232,22 @@ pub fn reference_issue_diagnostic(issue: &ReferenceIssue) -> Diagnostic {
     record
 }
 
+/// [`reference_issue_diagnostic`] worded as a combined report words its row
+/// (``file not found in `::file` ``), naming the supplier of a section value
+/// the document did not write, whose row has no position in it.
+pub fn reference_issue_row(issue: &ReferenceIssue) -> Diagnostic {
+    let mut record = reference_issue_diagnostic(issue);
+    if let Some(details) = &record.reference_details
+        && let (Some(reason), Some(construct)) = (&details.reason, &details.construct)
+    {
+        record.message = crate::findings::reference::reference_message(reason, construct);
+        if let Some(supplier) = &issue.supplier {
+            record.message = format!("{} (the value came from {supplier})", record.message);
+        }
+    }
+    record
+}
+
 /// [`reference_issue_diagnostic`] without the resolver evidence and hint a
 /// missing target adds: the record `md validate refs` and
 /// `md graph --validate` publish, whose JSON bytes are a compatibility
@@ -307,22 +323,24 @@ fn reference_issue_key(issue: &ReferenceIssue, code: &str) -> crate::findings::F
 }
 
 /// The identity of a warning about an inclusion composition removed: the
-/// inclusion's slot (its authored opener, else its section key) in the
-/// document that wrote it, under the slots of the inclusions that reached
-/// that document, and the target it could not find. `None` for any other
-/// warning. An enclosing inclusion no slot places is one unplaced site.
+/// inclusion's slot (a supplied section's key in the document it fills,
+/// else its authored opener, else its section key in the document that wrote
+/// it), under the slots of the inclusions that reached that document, and the
+/// target it could not find. `None` for any other warning. An enclosing
+/// inclusion no slot places is one unplaced site.
 fn recovered_inclusion_key(warning: &ComposeWarning, code: &str) -> Option<crate::findings::FindingKey> {
     use crate::findings::{Cause, EnclosingSlot, FindingKey, Slot};
     let recovery = warning.recovered_inclusion.as_deref()?;
-    let slot = match warning.location.as_ref() {
-        Some(location) => location.span.as_ref().map_or(Slot::Unplaced, |span| Slot::Authored(span.start)),
-        None => recovery.section.map_or(Slot::Unplaced, Slot::Section),
+    let slot = match (&recovery.supplied_slot, warning.location.as_ref()) {
+        (Some((_, section)), _) => Slot::Section(*section),
+        (None, Some(location)) => location.span.as_ref().map_or(Slot::Unplaced, |span| Slot::Authored(span.start)),
+        (None, None) => recovery.section.map_or(Slot::Unplaced, Slot::Section),
     };
     let enclosing = match &recovery.enclosing {
         Some(steps) => steps.iter().rev().map(crate::markdown::reference::ReferenceTrailStep::enclosing_slot).collect(),
         None => vec![EnclosingSlot { file: super::ComposeSource::Unknown, slot: Slot::Unplaced }],
     };
-    let document = match warning.document() {
+    let document = match recovery.supplied_slot.as_ref().map(|(document, _)| document.as_path()).or(warning.document()) {
         Some(file) => super::ComposeSource::File(file.to_path_buf()),
         None => super::ComposeSource::Unknown,
     };
@@ -1263,7 +1281,7 @@ fn with_missing_target(record: Diagnostic, error: &TransclusionError) -> Diagnos
     };
     // A supplied section value has no place in the document: the message
     // names who supplied it (the JSON source has no supplier field).
-    let message = match error.inclusion_site().and_then(|site| site.supplier()) {
+    let message = match error.inclusion_site().and_then(|site| site.supplier()).or(missing.supplier.as_ref()) {
         Some(supplier) => format!("{} (the value came from {})", built.message, supplier.noun()),
         None => built.message,
     };
