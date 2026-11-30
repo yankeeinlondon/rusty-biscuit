@@ -27,6 +27,7 @@ use crate::report::{
 };
 use crate::side::{Findings, Snapshot, is_markdown_path};
 
+pub(crate) use frontmatter::{header_len, opens_closed_envelope};
 use frontmatter::{BLAST_RADIUS, DocFacts, Declarations, KIND, KindFact};
 
 /// Documentation candidates for the changed paths, matched on each side
@@ -181,7 +182,12 @@ impl<'a> Matcher<'a> {
     /// Read failures are not cached: they may be specific to the side.
     fn read(&self, snapshot: &dyn Snapshot, path: &[u8], findings: &mut Findings) -> Option<DocFacts> {
         match snapshot.read_header(path) {
-            Ok(Some(header)) => Some(frontmatter::read_document(&header.bytes, header.complete, self.repo_root)),
+            Ok(Some(header)) => {
+                // A document kept whole for a full reader is still read only
+                // through the prefix that decides its frontmatter.
+                let (prefix, complete) = header.prefix();
+                Some(frontmatter::read_document(prefix, complete, self.repo_root))
+            }
             Ok(None) => None,
             Err(error) => {
                 findings.read_failed(error, snapshot.side(), path);

@@ -11,7 +11,10 @@ use super::manifest::{Build, PackageDecl, TargetDecl, TargetDecls};
 use super::paths::{child, file_name, join, parent};
 use super::shape::{Doc, Got};
 use crate::report::{Analysis, Entry, GitPath, Limit, LimitCode, Side, TargetKind, TestTarget};
-use crate::side::{Findings, MAX_ANALYZED_FILE_BYTES, ModuleDecl, ReadOutcome, Snapshot, TargetUncertainty};
+use crate::documentation::opens_closed_envelope;
+use crate::side::{
+    Findings, MAX_ANALYZED_FILE_BYTES, ModuleDecl, ReadError, ReadOutcome, Snapshot, TargetUncertainty, is_markdown_path,
+};
 
 /// One established target identity and its captured root.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -284,7 +287,13 @@ pub(super) fn walk(
         }
         let Visit { file, route, mod_rs, ancestry } = visit;
         map.files.entry(file.clone()).or_default().insert(route.clone());
-        let bytes = match snapshot.read(&file, MAX_ANALYZED_FILE_BYTES) {
+        let read = snapshot.read(&file, MAX_ANALYZED_FILE_BYTES);
+        if is_markdown_path(&file) && opens_with_markdown_envelope(snapshot, &file, &read) {
+            findings.limit(limit(LimitCode::ModulePathUnknown, &file));
+            map.incomplete = true;
+            continue;
+        }
+        let bytes = match read {
             Ok(ReadOutcome::Bytes(bytes)) => bytes,
             Ok(ReadOutcome::TooLarge) => {
                 findings.limit(limit(LimitCode::AnalysisLimitReached, &file));
@@ -338,6 +347,25 @@ pub(super) fn walk(
         }
     }
     map
+}
+
+/// Whether the Markdown document at `path` opens with a frontmatter
+/// envelope closed within the header window
+/// ([`crate::side::MAX_DOCUMENT_HEADER_BYTES`]), which no Rust source can,
+/// so a code example quoted inside it never establishes a module route. A
+/// closer past the window is not recognized, and the route follows `read`. The header decides wherever the full
+/// `read` was unavailable (past a size bound, worktree bytes Git does not
+/// have, or a stored object that cannot be read), so every mode reaches the
+/// same decision; a failed read stays a failure when the header cannot
+/// decide either.
+fn opens_with_markdown_envelope(snapshot: &dyn Snapshot, path: &[u8], read: &Result<ReadOutcome, ReadError>) -> bool {
+    match read {
+        Ok(ReadOutcome::Bytes(bytes)) => opens_closed_envelope(bytes, true),
+        Ok(ReadOutcome::Absent) => false,
+        Ok(ReadOutcome::TooLarge) | Err(_) => {
+            matches!(snapshot.read_header(path), Ok(Some(header)) if opens_closed_envelope(&header.bytes, header.complete))
+        }
+    }
 }
 
 /// A flat conventional file defers its own name until the first conventional

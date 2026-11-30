@@ -140,10 +140,15 @@ pub mod testing {
         Config,
         /// A Markdown document's frontmatter.
         Documentation,
+        /// Choosing which leading bytes of a Markdown document to keep:
+        /// the bytes the structural scan examined. It parses nothing.
+        DocumentHeader,
     }
 
-    /// Every content parse and detailed Rust extraction, in order, with
-    /// the exact input bytes.
+    /// Every content parse, detailed Rust extraction, and Markdown header
+    /// scan, in order, with the exact input bytes. Capture work counts only
+    /// when it runs on the calling thread, which it does for fewer than 256
+    /// paths or blobs per step.
     pub type ParseLog = Vec<(Parser, Vec<u8>)>;
 
     thread_local! {
@@ -237,7 +242,7 @@ fn assemble(request: &AnalysisRequest, captured: capture::Captured) -> Report {
         // The analyzable bytes of each side: a blob within the size bound,
         // or a Markdown document's header, which is all its analyzer reads.
         let mut bytes: [Option<std::sync::Arc<[u8]>>; 2] = [None, None];
-        let mut unreadable = false;
+        let mut unreadable = [false; 2];
         for side in [Side::Old, Side::New] {
             let (Some(path), Some(report::Entry::Blob { .. })) = (file.path(side), file.entry(side)) else {
                 continue;
@@ -254,7 +259,7 @@ fn assemble(request: &AnalysisRequest, captured: capture::Captured) -> Report {
                 Ok(ReadOutcome::Bytes(data)) => bytes[side_index(side)] = Some(data),
                 Ok(ReadOutcome::Absent) => {}
                 Ok(ReadOutcome::TooLarge) => {
-                    unreadable = true;
+                    unreadable[side_index(side)] = true;
                     findings.limit(
                         Limit::new(LimitCode::AnalysisLimitReached, Analysis::Capture)
                             .side(side)
@@ -262,12 +267,21 @@ fn assemble(request: &AnalysisRequest, captured: capture::Captured) -> Report {
                     );
                 }
                 Err(error) => {
-                    unreadable = true;
+                    unreadable[side_index(side)] = true;
                     findings.read_failed(error, side, path.as_bytes());
                 }
             }
         }
-        if unreadable || (bytes[0].is_none() && bytes[1].is_none()) {
+        // An unreadable side keeps its limit or diagnostic and contributes
+        // nothing. Within one domain that leaves no comparison, since a
+        // one-sided diff would claim an addition or deletion; across domains
+        // each readable side is still analyzed alone.
+        let blob_domain = |side: Side| match (file.path(side), file.entry(side)) {
+            (Some(path), Some(report::Entry::Blob { .. })) => Some(classify_path(path.as_bytes())),
+            _ => None,
+        };
+        let same_domain = blob_domain(Side::Old).is_some() && blob_domain(Side::Old) == blob_domain(Side::New);
+        if (unreadable.contains(&true) && same_domain) || (bytes[0].is_none() && bytes[1].is_none()) {
             continue;
         }
         let path_of = |side: Side| file.path(side).cloned();

@@ -22,9 +22,9 @@ pub(crate) const MAX_FRONTMATTER_BYTES: usize = 1024 * 1024;
 /// Bytes beyond [`MAX_FRONTMATTER_BYTES`] scanned for the two fence lines.
 pub(crate) const FENCE_SLACK: usize = 4 * 1024;
 
-/// The leading bytes of a Markdown document that capture keeps and the
-/// documentation reader sees. The body past this point never affects a
-/// report, whatever the document's size.
+/// The most leading bytes of a Markdown document the documentation reader
+/// sees. The body past this point never affects a report, whatever the
+/// document's size.
 pub(crate) const MAX_DOCUMENT_HEADER_BYTES: usize = MAX_FRONTMATTER_BYTES + FENCE_SLACK;
 
 /// At most this many relationship records are emitted per origin endpoint,
@@ -42,28 +42,80 @@ pub(crate) enum ReadOutcome {
     TooLarge,
 }
 
-/// The first [`MAX_DOCUMENT_HEADER_BYTES`] of a Markdown blob.
+/// The leading bytes of a Markdown blob that the documentation reader needs.
 #[derive(Debug, Clone)]
 pub(crate) struct DocumentHeader {
     pub bytes: Arc<[u8]>,
     /// `bytes` is the whole document, so a missing closing fence is the end
-    /// of the file rather than the cut.
+    /// of the file rather than the cut, and a full read can be served from
+    /// `bytes`.
     pub complete: bool,
+    /// The [`crate::documentation::header_len`] of `bytes`, selected once
+    /// when the view was made. It is `bytes.len()` unless the whole document
+    /// is kept for a full reader past the prefix that decides its
+    /// frontmatter.
+    pub selected: usize,
 }
 
 impl DocumentHeader {
+    /// The documentation view of a pinned blob: only the
+    /// [`crate::documentation::header_len`] prefix, at any size. A full read
+    /// of the path (a `#[path]` module at a `.md` path) reloads the blob
+    /// instead.
     pub(crate) fn of(bytes: &Arc<[u8]>) -> Self {
-        if bytes.len() <= MAX_DOCUMENT_HEADER_BYTES {
-            Self { bytes: bytes.clone(), complete: true }
+        let kept = crate::documentation::header_len(bytes);
+        if kept == bytes.len() {
+            Self { bytes: bytes.clone(), complete: true, selected: kept }
         } else {
-            Self { bytes: Arc::from(&bytes[..MAX_DOCUMENT_HEADER_BYTES]), complete: false }
+            Self { bytes: Arc::from(&bytes[..kept]), complete: false, selected: kept }
         }
     }
 
+    /// [`DocumentHeader::of`] for owned bytes.
     pub(crate) fn of_vec(mut bytes: Vec<u8>) -> Self {
-        let complete = bytes.len() <= MAX_DOCUMENT_HEADER_BYTES;
-        bytes.truncate(MAX_DOCUMENT_HEADER_BYTES);
-        Self { bytes: Arc::from(bytes), complete }
+        let len = bytes.len();
+        let kept = crate::documentation::header_len(&bytes);
+        bytes.truncate(kept);
+        Self { complete: kept == len, bytes: Arc::from(bytes), selected: kept }
+    }
+
+    /// The leading bytes that decide the frontmatter, and whether they are
+    /// the whole document.
+    pub(crate) fn prefix(&self) -> (&[u8], bool) {
+        (&self.bytes[..self.selected], self.complete && self.selected == self.bytes.len())
+    }
+
+    /// The views of Markdown bytes captured from the worktree: the decisive
+    /// prefix, as [`DocumentHeader::of_vec`] keeps it, and the whole
+    /// document when it is within [`MAX_DOCUMENT_HEADER_BYTES`] and its
+    /// prefix is empty (no fence opens it) or already the whole document.
+    /// Such a document may be Rust source behind a `#[path]` attribute,
+    /// and the captured copy is the only one capture can rely on: a blob Git
+    /// names for the same bytes may be unavailable. A document opening with
+    /// a closed `---` or near-miss dash fence keeps only the prefix; Rust
+    /// source cannot open with either.
+    pub(crate) fn of_captured(mut bytes: Vec<u8>) -> (Self, Option<Arc<[u8]>>) {
+        let len = bytes.len();
+        let kept = crate::documentation::header_len(&bytes);
+        if kept == len {
+            let whole: Arc<[u8]> = Arc::from(bytes);
+            return (Self { bytes: whole.clone(), complete: true, selected: kept }, Some(whole));
+        }
+        if kept == 0 && len <= MAX_DOCUMENT_HEADER_BYTES {
+            return (Self { bytes: Arc::from(&[][..]), complete: false, selected: 0 }, Some(Arc::from(bytes)));
+        }
+        bytes.truncate(kept);
+        (Self { bytes: Arc::from(bytes), complete: false, selected: kept }, None)
+    }
+
+    /// The view of worktree bytes unknown to Git, which nothing can reload:
+    /// the whole document when [`DocumentHeader::of_captured`] keeps it,
+    /// otherwise only its decisive prefix.
+    pub(crate) fn of_unpinned(bytes: Vec<u8>) -> Self {
+        match Self::of_captured(bytes) {
+            (header, Some(whole)) => Self { bytes: whole, complete: true, selected: header.selected },
+            (header, None) => header,
+        }
     }
 }
 
@@ -95,9 +147,18 @@ pub(crate) trait Snapshot: Send + Sync {
 
     /// The bytes at `path`, if at most `limit` bytes long.
     ///
-    /// A worktree side may capture a Markdown path's header only; full
-    /// reads of such a path report [`ReadOutcome::TooLarge`]. Markdown is
-    /// read through [`Snapshot::read_header`].
+    /// Markdown documents are read through [`Snapshot::read_header`]; a
+    /// full read of a Markdown path exists for a `#[path]` module there.
+    /// Worktree bytes that [`DocumentHeader::of_captured`] keeps whole are
+    /// served from the captured copy, on every side that reads the same
+    /// blob id. Otherwise a pinned blob is reloaded, and worktree bytes
+    /// unknown to Git report [`ReadOutcome::TooLarge`]. Every source is held
+    /// to `limit`, so a pinned module past it is [`ReadOutcome::TooLarge`]
+    /// too. These bytes may be fenced Markdown; module discovery, not this
+    /// read, declines a Markdown path that opens with a frontmatter envelope
+    /// closed within [`MAX_DOCUMENT_HEADER_BYTES`]
+    /// (`crate::documentation::opens_closed_envelope`). An envelope closed
+    /// later is not recognized, and the path is held to this read's limits.
     fn read(&self, path: &[u8], limit: u64) -> Result<ReadOutcome, ReadError>;
 
     /// The header of the blob or symlink text at `path`, of any size;

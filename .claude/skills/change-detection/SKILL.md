@@ -104,12 +104,67 @@ Every module except `report` is private; the public surface is `lib.rs` plus
   the declaring manifest directory and that side's regular file paths. The
   impact join applies the changed-path and internal-prompt filters, sharing the
   prompt predicate with supplied fact binding.
-- **Markdown is header-only.** Capture keeps, and `Snapshot::read_header`
-  returns, at most `MAX_DOCUMENT_HEADER_BYTES` of a Markdown path with a
-  `complete` flag (end of file versus the cut); the body is hashed for
-  identity and dropped. `side::is_markdown_path` is the one predicate that
-  capture retention, changed-row dispatch, and documentation matching share.
-  No other analyzer may read a Markdown path in full.
+- **Markdown is header-only.** Capture reads every byte once for the Git
+  oid and BLAKE3 digest, then keeps, and `Snapshot::read_header` returns, a
+  `DocumentHeader` of `documentation::header_len` bytes (through the closing
+  `---` line or the line repeating a near-miss `----` opener, nothing
+  without a fence or with an unrepeated near-miss, the whole window when
+  undecided) at any size; `complete` means `bytes` is the whole document.
+  `header_len` is a structural byte scan that stops at the deciding line
+  and parses no YAML; the closing-line search finds each line with one
+  `memchr2` search that stops at the line's first CR or LF (one byte past
+  a CR, to tell CRLF from a lone CR) and one bulk UTF-8 check, never per
+  character, so each window byte is searched once. Never search for one
+  terminator past an earlier, different one: the next line re-reads those
+  bytes and an unclosed lone-CR header becomes quadratic. The
+  near-miss decision belongs to `read_document` behind the per-digest
+  cache, which reads a whole-kept document only through its
+  `DocumentHeader::selected` prefix: the view carries the length selected
+  when it was made, so no reader selects it again. `Parser::DocumentHeader`
+  logs the bytes each scan examined, through the furthest byte any line
+  search read (including the CRLF lookahead); `HeaderScan::searched` sums
+  every search, which unit tests bound by the window length. Pinned blobs (HEAD, index, commits) use
+  `DocumentHeader::of`/`of_vec`. Worktree bytes use `of_captured` (one
+  `header_len` call), which also keeps a document within
+  `MAX_DOCUMENT_HEADER_BYTES` whole when its prefix is empty. When Git
+  names the oid, the worktree seeds the shared cache with the whole
+  document and its selected view when kept (otherwise the prefix) and maps
+  the path to `Source::Object`; a `Cached::Full` entry memoizes its view,
+  and retaining the whole blob keeps a view already selected for its id; bytes unknown to Git use `of_unpinned`
+  and `Source::Header`. `side::is_markdown_path` is the one predicate that
+  capture retention, changed-row dispatch, and documentation matching
+  share. The only full reader of a Markdown path is Cargo module discovery
+  for a `#[path]` module, at the same `MAX_ANALYZED_FILE_BYTES` (8 MiB)
+  limit as any file: `Snapshot::read` serves a cached whole document, then
+  reloads a pinned blob, and is `TooLarge` past the limit or for worktree
+  bytes Git does not have beyond the `MAX_DOCUMENT_HEADER_BYTES` capture
+  bound. The documentation header has no such limit: it is read at any
+  size. Before parsing a Markdown path as Rust, `cargo::targets::walk`
+  applies `documentation::opens_closed_envelope` (the same `HeaderScan`
+  envelope decision as `header_len`) to the full bytes, or to
+  `read_header` when the full read is `TooLarge` or failed; a `---` or
+  near-miss envelope closed within `MAX_DOCUMENT_HEADER_BYTES` (1 MiB plus
+  4 KiB, the only bytes `HeaderScan` examines) ends that route with
+  `module_path_unknown` on that side, so every mode and body length decides
+  alike. A closer past the window is not recognized: the route follows the
+  full read (`TooLarge` for disk-only worktree bytes past the capture
+  bound, `analysis_limit_reached`; a pinned blob within 8 MiB parses as
+  Rust), and the documentation reader separately reports its frontmatter
+  size limit for a `---` opener. Never feed
+  a fenced Markdown file to `RustCache::module_declarations`.
+  Every other analyzer reads Markdown through `read_header`.
+- **A named oid is not a readable object.** Worktree capture drops bytes
+  only where no worktree reader needs them in full: a non-input path equal
+  to HEAD (same oid and kind) keeps nothing; a non-input path that differs
+  keeps `Kept::Local` bytes. Every kept form is seeded into the shared
+  `ObjectCache` by oid (the id names exactly those bytes), so an `old` read
+  of the same oid never touches the object store; only a side with no
+  captured copy reports `object_missing`/`object_unreadable`.
+- **Unreadable sides route per domain.** In `assemble`, a side over the size
+  bound or with a failed read keeps its limit or diagnostic and feeds no
+  analyzer. If its peer path is in the same domain the row is skipped (no
+  one-sided diff); a peer in another domain is still analyzed alone and may
+  label the row.
 - **Size bounds** live in `side.rs` (8 MiB per file per side, 1 MiB
   frontmatter, 10,000 relationships per origin) and surface as
   `analysis_limit_reached`.
@@ -158,7 +213,10 @@ Load the `rust-testing` skill before writing tests.
   `capture_failed` cases; never sleep or race.
   `analyze_recording_parses` returns the report plus every parse
   (`Parser::{Rust, Config, Documentation}`) and the separate detailed Rust
-  work (`Parser::RustAnalysis`), each with the exact bytes. The
+  work (`Parser::RustAnalysis`) and Markdown prefix selection
+  (`Parser::DocumentHeader`, the bytes each scan examined; capture work is
+  logged only when it runs inline, below 256 items per step), each with the
+  exact bytes. The
   `tests/l1/parse_sharing.rs` fixtures check the work done by the public
   pipeline and the report facts it establishes.
 

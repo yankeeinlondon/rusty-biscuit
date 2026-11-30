@@ -33,9 +33,12 @@ What each mode reads:
   store. A conflicted index (an unfinished merge) fails the comparison.
 - **`worktree`** additionally reads every tracked and nonignored untracked
   file from disk, byte for byte, without following symbolic links and
-  without running Git filters or end-of-line conversion. A path that was
-  staged but then restored on disk is reported as `unchanged_on_disk`, with
-  what was staged kept in its `staging` record.
+  without running Git filters or end-of-line conversion. The `new` side
+  analyzes changed files and Rust, TOML, JSON, YAML, and Cargo inputs from
+  those disk bytes, even when Git stores the same bytes. A `HEAD` file with
+  the same bytes is read from that copy too, so a missing or corrupt stored
+  object is reported only on a side that must read it from Git. A path that was staged but then restored on disk is reported as
+  `unchanged_on_disk`, with what was staged kept in its `staging` record.
 
 Nothing in any mode runs a `git` process, a hook, a filter, or code from the
 repository, and nothing is written to the repository.
@@ -183,8 +186,17 @@ will meet most often:
   `unsupported_language` or `unsupported_format`.
 - **Size bounds.** A file larger than 8 MiB on a side, Markdown frontmatter
   larger than 1 MiB, or more than 10,000 effects from one origin produces
-  `analysis_limit_reached`. A Markdown body of any length is never read, so
-  it cannot hide the document's `blast_radius` declarations.
+  `analysis_limit_reached`. A Markdown document's bytes are read once to
+  compute its identity, and only its frontmatter is kept and parsed, so a
+  body of any length cannot hide the document's `blast_radius` declarations.
+  A Rust module at a `.md` path is the one full reader. It is held to the
+  same 8 MiB bound as any other file, and a worktree copy Git does not have
+  can be read only when it is within 1 MiB plus 4 KiB. A `.md` file whose
+  frontmatter closes within its first 1 MiB plus 4 KiB is never read as
+  Rust: in every mode its module route ends with `module_path_unknown`,
+  however long its body. A fence that closes later is not recognized, so
+  the file goes through the full read above like any other `.md` module; see
+  [Limits and diagnostics](report.md#limits-and-diagnostics).
 
 [Limits and diagnostics](report.md#limits-and-diagnostics) and
 [Rust analysis limits](report.md#rust-analysis-limits) list every code.

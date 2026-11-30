@@ -283,6 +283,15 @@ fn loaders_markdown_frontmatter_duplicate_key_is_located() {
     invalid_case(&control(), "docs/guide.md", doc, "duplicate_key", 3);
 }
 
+/// A lone CR ends a line for JSON, YAML, and frontmatter, so plain stderr
+/// names the written line (R14-F3.3).
+#[test]
+fn loaders_lone_cr_diagnostics_are_located_on_their_written_lines() {
+    invalid_case(&control(), "conf.json", "{\r  \"name\": \"SENTINEL-A\",\r  \"name\": \"SENTINEL-B\"\r}\r", "duplicate_key", 3);
+    invalid_case(&control(), "conf.yaml", "name: ok\rsecret: !vault SENTINEL-TAGGED\r", "unsupported_tag", 2);
+    invalid_case(&control(), "docs/guide.md", "---\rtitle: SENTINEL-DOC\rkind: 42\r---\r", "kind_invalid", 3);
+}
+
 #[test]
 fn loaders_cargo_manifest_wrong_type_is_located() {
     let manifest = MANIFEST.replace("name = \"app\"", "name = [\"SENTINEL-NAME\"]");
@@ -547,4 +556,129 @@ fn reexport_alias_edit_reaches_json_and_plain_effects() {
     }
     let plain = text(&plain.stdout);
     assert!(plain.contains("Effects") && plain.contains("pub use before") && plain.contains("pub use after"), "{plain}");
+}
+
+/// A document whose body is larger than the whole-file bound keeps its
+/// candidate in both output modes, a body that is not UTF-8 after a closed
+/// fence is still read, and frontmatter past the header bound stays a limit
+/// located at the document's first line.
+#[test]
+fn loaders_markdown_body_size_never_hides_a_candidate_in_json_and_plain() {
+    const HEADER: &str = "---\nblast_radius:\n  - conf.toml\n---\n";
+    let large = format!("{HEADER}{}", "Generated guide text that no frontmatter reader needs.\n".repeat(9 * 1024 * 1024 / 55 + 1));
+    let overflow = format!("---\ntitle: {}\nblast_radius: [conf.toml]\n---\n", "x".repeat(1024 * 1024 + 4 * 1024));
+    let mut files = control();
+    files.push(("docs/large.md", &large));
+    files.push(("docs/overflow.md", &overflow));
+    let fixture = Fixture::new(&files);
+    let mut invalid_body = HEADER.as_bytes().to_vec();
+    invalid_body.extend_from_slice(b"# Body \xff\xfe\n");
+    std::fs::write(fixture.work.join("docs/binary.md"), invalid_body).expect("write binary body");
+    fixture.git(&["add", "docs/binary.md"]);
+    fixture.git(&["commit", "--quiet", "--no-verify", "-m", "binary"]);
+    fixture.write("conf.toml", "name = \"SENTINEL-TOML-2\"\n");
+
+    let (report, plain) = fixture.run();
+
+    let mut documents: Vec<(&str, &str)> = report["relationships"]
+        .as_array()
+        .expect("relationships")
+        .iter()
+        .filter(|rel| rel["origin"] == "documentation_declared")
+        .map(|rel| (rel["side"].as_str().unwrap(), rel["to"]["path"]["utf8"].as_str().unwrap()))
+        .collect();
+    documents.sort();
+    assert_eq!(
+        documents,
+        [
+            ("new", "docs/binary.md"),
+            ("new", "docs/guide.md"),
+            ("new", "docs/large.md"),
+            ("old", "docs/binary.md"),
+            ("old", "docs/guide.md"),
+            ("old", "docs/large.md"),
+        ],
+        "{report:#}"
+    );
+    let limits: Vec<(&str, u64, u64)> = report["limits"]
+        .as_array()
+        .expect("limits")
+        .iter()
+        .filter(|limit| limit["analysis"] == "documentation")
+        .map(|limit| {
+            (limit["path"]["utf8"].as_str().unwrap(), limit["location"]["start"]["line"].as_u64().unwrap(), limit["location"]["start"]["column"].as_u64().unwrap())
+        })
+        .collect();
+    assert_eq!(limits, [("docs/overflow.md", 1, 1)], "{report:#}");
+    let stdout = text(&plain.stdout);
+    for side in ["old", "new"] {
+        for document in ["docs/large.md", "docs/binary.md", "docs/guide.md"] {
+            let line = stdout.lines().find(|line| line.contains(document) && line.contains(&format!("(documentation_declared, {side}")));
+            assert!(line.is_some_and(|line| line.contains("conf.toml")), "{side} {document}: {stdout}");
+        }
+    }
+    assert!(!stdout.contains("docs/overflow.md (documentation_declared"), "{stdout}");
+    assert!(stdout.contains("analysis_limit_reached in documentation") && stdout.contains("docs/overflow.md:1:1"), "{stdout}");
+}
+
+/// An exact rename from a large guide to a path no analyzer reads in full:
+/// the JSON row keeps the Markdown label, and both outputs keep the guide's
+/// effect and the size limit on the oversized new path.
+#[test]
+fn loaders_large_markdown_rename_across_domains_keeps_its_label_in_json_and_plain() {
+    const HEADER: &str = "---\nblast_radius:\n  - conf.toml\n---\n";
+    let large = format!("{HEADER}{}", "Generated guide text that no frontmatter reader needs.\n".repeat(9 * 1024 * 1024 / 55 + 1));
+    let mut files = control();
+    files.push(("docs/large.md", &large));
+    let fixture = Fixture::new(&files);
+    std::fs::rename(fixture.work.join("docs/large.md"), fixture.work.join("docs/large.md.disabled")).expect("move guide");
+    fixture.write("conf.toml", "name = \"SENTINEL-TOML-2\"\n");
+
+    let (report, plain) = fixture.run();
+
+    let row = report["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .find(|row| row["old_path"]["utf8"] == "docs/large.md" && row["new_path"]["utf8"] == "docs/large.md.disabled")
+        .unwrap_or_else(|| panic!("rename row: {report:#}"));
+    assert_eq!(row["analysis"], "markdown_frontmatter", "{report:#}");
+    let limits: Vec<(&str, &str, &str)> = report["limits"]
+        .as_array()
+        .expect("limits")
+        .iter()
+        .filter(|limit| limit["code"] == "analysis_limit_reached")
+        .map(|limit| (limit["analysis"].as_str().unwrap(), limit["side"].as_str().unwrap(), limit["path"]["utf8"].as_str().unwrap()))
+        .collect();
+    assert_eq!(limits, [("capture", "new", "docs/large.md.disabled")], "{report:#}");
+    let stdout = text(&plain.stdout);
+    let effect = stdout.lines().find(|line| line.contains("docs/large.md") && line.contains("(documentation_declared, old"));
+    assert!(effect.is_some_and(|line| line.contains("conf.toml")), "{stdout}");
+    assert!(stdout.contains("analysis_limit_reached in capture") && stdout.contains("docs/large.md.disabled"), "{stdout}");
+}
+
+/// A guide whose lone-CR `---` opener is closed past the header bound is the
+/// documentation size limit at the guide in JSON and plain output, and the
+/// completed report still exits 0.
+#[test]
+fn loaders_lone_cr_frontmatter_past_the_header_bound_is_a_limit_in_json_and_plain() {
+    let oversized = format!("---\rtitle: {}\rblast_radius: [conf.toml]\r---\r", "x".repeat(1024 * 1024 + 4 * 1024));
+    let mut files = control();
+    files.push(("docs/cr.md", &oversized));
+    let fixture = Fixture::new(&files);
+    fixture.write("conf.toml", "name = \"SENTINEL-TOML-2\"\n");
+
+    let (report, plain) = fixture.run();
+
+    let limits: Vec<(&str, &str, u64)> = report["limits"]
+        .as_array()
+        .expect("limits")
+        .iter()
+        .filter(|limit| limit["analysis"] == "documentation")
+        .map(|limit| (limit["code"].as_str().unwrap(), limit["path"]["utf8"].as_str().unwrap(), limit["location"]["start"]["byte"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(limits, [("analysis_limit_reached", "docs/cr.md", 0)], "{report:#}");
+    let stdout = text(&plain.stdout);
+    assert!(stdout.contains("analysis_limit_reached in documentation") && stdout.contains("docs/cr.md"), "{stdout}");
+    assert!(!stdout.contains("docs/cr.md (documentation_declared"), "{stdout}");
 }

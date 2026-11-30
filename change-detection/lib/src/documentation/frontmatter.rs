@@ -154,6 +154,269 @@ pub(super) fn read_document(bytes: &[u8], complete: bool, repo_root: &std::path:
     }
 }
 
+/// How many leading bytes of a document [`read_document`] needs to reach
+/// the same result as it would on the whole document. A prefix shorter
+/// than the document is read with `complete: false`; one equal to it, which
+/// only a document within [`MAX_DOCUMENT_HEADER_BYTES`] can have, with
+/// `complete: true`.
+///
+/// That is through the terminator of the first closing line: the next `---`
+/// line after a `---` opener, or the next line repeating a near-miss opener
+/// (a dash run of four or more), whose YAML interior alone decides
+/// [`read_document`]'s near-miss diagnostic. It is nothing for a document
+/// whose first line cannot open a fence or whose near-miss opener is never
+/// repeated (either reads as having no frontmatter), and the whole window
+/// otherwise (an unclosed `---` fence, or a closing line that ends at the
+/// cut, the end of the file, or invalid UTF-8).
+///
+/// The decision is structural: lines split and trim exactly as
+/// `extract_frontmatter_block` and [`opens_with_fence`] see them, no YAML
+/// is parsed, and nothing past the deciding line is examined (or
+/// UTF-8-validated) except the byte after a lone-CR terminator, which tells
+/// it from CRLF; only the terminator search of a line holding an invalid
+/// byte reads on to that line's end. Each line's search stops at its first
+/// CR or LF, so the work is linear in the bytes examined. The per-content
+/// cache behind [`read_document`] holds the only semantic parse. A
+/// [`crate::side::DocumentHeader`] keeps this length as `selected`.
+pub(crate) fn header_len(bytes: &[u8]) -> usize {
+    let (kept, _scanned) = header_scan(bytes);
+    kept
+}
+
+/// [`header_len`] and how many leading bytes the decision examined.
+pub(super) fn header_scan(bytes: &[u8]) -> (usize, usize) {
+    let mut scan = HeaderScan::new(bytes);
+    let kept = match scan.envelope() {
+        Envelope::Absent => 0,
+        Envelope::Closed { end, terminated: true } => end,
+        Envelope::Closed { terminated: false, .. } | Envelope::Undecided => scan.window.len(),
+    };
+    scan.record();
+    (kept, scan.scanned)
+}
+
+/// Whether `bytes` open with a closed frontmatter envelope, by the same
+/// structural decision as [`header_len`]: a `---` line closed by the next
+/// `---` line, or a near-miss dash run closed by the next line repeating
+/// it. `complete` says `bytes` is the whole document, so a closing line
+/// ending at its last byte is the end of the file rather than a cut.
+///
+/// Rust source cannot open with either line, so Cargo module discovery
+/// takes this as proof that a Markdown path is not a Rust module. Only the
+/// first [`MAX_DOCUMENT_HEADER_BYTES`] are scanned: a closing line past them
+/// gives `false`, whatever `complete` says.
+pub(crate) fn opens_closed_envelope(bytes: &[u8], complete: bool) -> bool {
+    let mut scan = HeaderScan::new(bytes);
+    let closed = match scan.envelope() {
+        Envelope::Closed { terminated: true, .. } => true,
+        Envelope::Closed { end, terminated: false } => complete && end == bytes.len(),
+        Envelope::Absent | Envelope::Undecided => false,
+    };
+    scan.record();
+    closed
+}
+
+/// What the leading lines of a document's header window open with.
+enum Envelope {
+    /// No fence: the first line cannot open one, or a near-miss opener is
+    /// never repeated.
+    Absent,
+    /// The closing line ends at `end`, after its terminator when
+    /// `terminated`, otherwise at the cut, the end of the file, or invalid
+    /// UTF-8.
+    Closed { end: usize, terminated: bool },
+    /// A `---` opener with no closing line in the window.
+    Undecided,
+}
+
+/// One line of the window's valid UTF-8 prefix, as `line_spans` splits it
+/// (LF, CRLF, and lone-CR terminators).
+struct ScannedLine<'a> {
+    content: &'a str,
+    /// Just past the terminator, or past the content when unterminated.
+    end: usize,
+    terminated: bool,
+}
+
+struct HeaderScan<'a> {
+    window: &'a [u8],
+    /// The furthest byte any line search examined, including the byte after
+    /// a CR that tells CRLF from a lone CR.
+    scanned: usize,
+    /// The bytes every line search examined, summed: each search starts at
+    /// the previous line's end and stops at the first terminator, so this
+    /// stays within `scanned` plus one byte per lone CR.
+    searched: usize,
+}
+
+impl<'a> HeaderScan<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            window: &bytes[..bytes.len().min(MAX_DOCUMENT_HEADER_BYTES)],
+            scanned: 0,
+            searched: 0,
+        }
+    }
+
+    /// Count one line search that started at `start` and examined the bytes
+    /// before `end`.
+    fn examine(&mut self, start: usize, end: usize) {
+        self.scanned = self.scanned.max(end);
+        self.searched += end - start;
+    }
+
+    fn record(&self) {
+        #[cfg(feature = "test-fixtures")]
+        crate::testing::record(crate::testing::Parser::DocumentHeader, &self.window[..self.scanned]);
+    }
+
+    fn envelope(&mut self) -> Envelope {
+        let bom = if self.window.starts_with("\u{feff}".as_bytes()) { 3 } else { 0 };
+        // Any character other than a dash or whitespace rules out both
+        // `---` and a near-miss opener on this first line, which
+        // `extract_frontmatter_block` and `opens_with_fence` split alike.
+        let first = match self.line(bom, could_open) {
+            Some(Some(line)) => line,
+            Some(None) | None => return Envelope::Absent,
+        };
+        let run = first.content.trim();
+        let near_miss = run.len() >= 4 && run.bytes().all(|byte| byte == b'-');
+        if run == "---" || near_miss {
+            return match self.closing(first.end, run) {
+                Some(line) => Envelope::Closed { end: line.end, terminated: line.terminated },
+                // `detect_near_miss_fence` reads only the lines up to the
+                // first repetition; without one the document has no
+                // frontmatter.
+                None if near_miss => Envelope::Absent,
+                None => Envelope::Undecided,
+            };
+        }
+        Envelope::Absent
+    }
+
+    /// The first later line whose trimmed content is `fence`.
+    fn closing(&mut self, mut start: usize, fence: &str) -> Option<ScannedLine<'a>> {
+        while let Some(line) = self.any_line(start) {
+            if line.content.trim() == fence {
+                return Some(line);
+            }
+            start = line.end;
+        }
+        None
+    }
+
+    /// The line starting at `start` as [`HeaderScan::line`] reads it when
+    /// every character is allowed, or `None` when the decoded text ends
+    /// there. Each line is found with one terminator search, which stops at
+    /// the line's first CR or LF, and checked with one UTF-8 validation,
+    /// rather than decoded character by character, because an undecided
+    /// `---` opener searches the whole window. A line holding an invalid byte
+    /// is still searched to its terminator.
+    fn any_line(&mut self, start: usize) -> Option<ScannedLine<'a>> {
+        let rest = &self.window[start..];
+        let (terminator, examined) = line_end(rest);
+        self.examine(start, start + examined);
+        let (content_len, terminator) = match terminator {
+            Some((content_len, terminator)) => (content_len, Some(terminator)),
+            None => (rest.len(), None),
+        };
+        match std::str::from_utf8(&rest[..content_len]) {
+            Ok(_) if content_len == 0 && terminator.is_none() => None,
+            Ok(content) => Some(ScannedLine {
+                content,
+                end: start + content_len + terminator.unwrap_or(0),
+                terminated: terminator.is_some(),
+            }),
+            // An invalid or incomplete character ends the decoded text, and
+            // the line with it.
+            Err(error) => {
+                let valid = error.valid_up_to();
+                (valid > 0).then(|| ScannedLine {
+                    content: std::str::from_utf8(&rest[..valid]).unwrap_or_default(),
+                    end: start + valid,
+                    terminated: false,
+                })
+            }
+        }
+    }
+
+    /// The line starting at `start`: `Some(None)` when the decoded text ends
+    /// there, `None` as soon as a character fails `allowed`.
+    fn line(&mut self, start: usize, allowed: impl Fn(char) -> bool) -> Option<Option<ScannedLine<'a>>> {
+        let window = self.window;
+        let mut at = start;
+        let (terminator, examined) = loop {
+            let Some(&byte) = window.get(at) else { break (None, at) };
+            if byte == b'\n' || byte == b'\r' {
+                let next = window.get(at + 1);
+                let crlf = byte == b'\r' && next == Some(&b'\n');
+                let peeked = byte == b'\r' && next.is_some();
+                break (Some(1 + usize::from(crlf)), at + 1 + usize::from(peeked));
+            }
+            // An invalid or incomplete character ends the decoded text.
+            let Some(decoded) = decode(&window[at..]) else { break (None, at + 1) };
+            if !allowed(decoded) {
+                self.examine(start, at + decoded.len_utf8());
+                return None;
+            }
+            at += decoded.len_utf8();
+        };
+        self.examine(start, examined);
+        let content = std::str::from_utf8(&window[start..at]).unwrap_or_default();
+        Some(match terminator {
+            Some(len) => Some(ScannedLine {
+                content,
+                end: at + len,
+                terminated: true,
+            }),
+            None if at == start => None,
+            None => Some(ScannedLine {
+                content,
+                end: at,
+                terminated: false,
+            }),
+        })
+    }
+}
+
+/// Where the first line of `bytes` ends, as `line_spans` splits lines: the
+/// offset of its LF, CRLF, or lone-CR terminator and the terminator's
+/// length, then how many leading bytes the search examined (through the
+/// terminator, and one byte past a CR to tell CRLF from a lone CR). Neither
+/// byte occurs inside a multi-byte UTF-8 character.
+fn line_end(bytes: &[u8]) -> (Option<(usize, usize)>, usize) {
+    // One search for whichever terminator comes first: searching for LF
+    // alone would read past every lone CR before it, and the next line would
+    // read those bytes again. `memchr2` stays fast in unoptimized builds.
+    let Some(at) = memchr::memchr2(b'\n', b'\r', bytes) else {
+        return (None, bytes.len());
+    };
+    match (bytes[at], bytes.get(at + 1)) {
+        (b'\n', _) => (Some((at, 1)), at + 1),
+        (_, Some(b'\n')) => (Some((at, 2)), at + 2),
+        (_, Some(_)) => (Some((at, 1)), at + 2),
+        (_, None) => (Some((at, 1)), at + 1),
+    }
+}
+
+fn could_open(character: char) -> bool {
+    character == '-' || character.is_whitespace()
+}
+
+/// The character at the start of `bytes`, or `None` when it is not valid
+/// (or not complete) UTF-8.
+fn decode(bytes: &[u8]) -> Option<char> {
+    if let Some(&byte) = bytes.first().filter(|byte| byte.is_ascii()) {
+        return Some(char::from(byte));
+    }
+    let chunk = &bytes[..bytes.len().min(4)];
+    let valid = match std::str::from_utf8(chunk) {
+        Ok(text) => text,
+        Err(error) => std::str::from_utf8(&chunk[..error.valid_up_to()]).unwrap_or_default(),
+    };
+    valid.chars().next()
+}
+
 fn has_drive_prefix(path: &str) -> bool {
     let bytes = path.as_bytes();
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
@@ -176,8 +439,11 @@ fn is_context_sensitive_path(raw: &str, normalized: &std::path::Path) -> bool {
         || normalized.to_str().is_some_and(has_drive_prefix)
 }
 
+/// Whether the first line of `text`, split as `extract_frontmatter_block`
+/// splits it (LF, CRLF, or lone CR) and without a BOM, trims to `---`.
 fn opens_with_fence(text: &str) -> bool {
-    let first = text.lines().next().unwrap_or_default();
+    let (terminator, _) = line_end(text.as_bytes());
+    let first = &text[..terminator.map_or(text.len(), |(at, _)| at)];
     first.strip_prefix('\u{feff}').unwrap_or(first).trim() == "---"
 }
 
@@ -380,3 +646,6 @@ impl Payload<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

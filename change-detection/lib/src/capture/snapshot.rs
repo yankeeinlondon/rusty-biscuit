@@ -2,7 +2,7 @@
 //! makes each distinct blob load at most once per report.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use sniff::filesystem::git::{ObjectError, PinnedObjects};
 
@@ -38,7 +38,10 @@ pub(super) fn retention(path: &[u8], changed: bool, include_rust: bool) -> Retai
 
 /// Blob bytes kept by the shared cache.
 enum Cached {
-    Full(Arc<[u8]>),
+    /// The whole blob, and its documentation view once a Markdown path
+    /// has read it (or capture selected it, or a header entry it replaced
+    /// held it).
+    Full { bytes: Arc<[u8]>, header: OnceLock<DocumentHeader> },
     Header(DocumentHeader),
 }
 
@@ -57,11 +60,31 @@ impl ObjectCache {
     }
 
     pub(super) fn retain(&self, id: &str, bytes: Arc<[u8]>) {
-        self.lock().insert(id.to_owned(), Cached::Full(bytes));
+        self.retain_full(id, bytes, OnceLock::new());
+    }
+
+    /// Keep the whole blob together with the documentation view already
+    /// selected from it, so a Markdown read does not select it again.
+    pub(super) fn retain_document(&self, id: &str, bytes: Arc<[u8]>, header: DocumentHeader) {
+        self.retain_full(id, bytes, OnceLock::from(header));
+    }
+
+    fn retain_full(&self, id: &str, bytes: Arc<[u8]>, header: OnceLock<DocumentHeader>) {
+        let mut cached = self.lock();
+        // The id names exactly these bytes, so a view already selected from
+        // them (a Markdown path's header, before a full reader of the same
+        // blob) stays their view.
+        let header = match cached.get(id) {
+            _ if header.get().is_some() => header,
+            Some(Cached::Header(selected)) => OnceLock::from(selected.clone()),
+            Some(Cached::Full { header: selected, .. }) => selected.get().cloned().map_or(header, OnceLock::from),
+            None => header,
+        };
+        cached.insert(id.to_owned(), Cached::Full { bytes, header });
     }
 
     /// Keep `header` unless the whole blob is already kept.
-    fn retain_header(&self, id: &str, header: DocumentHeader) {
+    pub(super) fn retain_header(&self, id: &str, header: DocumentHeader) {
         self.lock().entry(id.to_owned()).or_insert(Cached::Header(header));
     }
 
@@ -73,7 +96,7 @@ impl ObjectCache {
         if size > limit {
             return Ok(ReadOutcome::TooLarge);
         }
-        if let Some(Cached::Full(bytes)) = self.lock().get(id) {
+        if let Some(Cached::Full { bytes, .. }) = self.lock().get(id) {
             return Ok(ReadOutcome::Bytes(bytes.clone()));
         }
         let bytes = self.load(id, size)?;
@@ -81,9 +104,12 @@ impl ObjectCache {
         Ok(ReadOutcome::Bytes(bytes))
     }
 
+    /// The documentation view of blob `id`, selected at most once per id
+    /// while the cache keeps it; the whole blob, when kept, stays available
+    /// to [`ObjectCache::read`].
     fn read_header(&self, id: &str, size: u64) -> Result<DocumentHeader, ReadError> {
         match self.lock().get(id) {
-            Some(Cached::Full(bytes)) => return Ok(DocumentHeader::of(bytes)),
+            Some(Cached::Full { bytes, header }) => return Ok(header.get_or_init(|| DocumentHeader::of(bytes)).clone()),
             Some(Cached::Header(header)) => return Ok(header.clone()),
             None => {}
         }
@@ -199,7 +225,8 @@ pub(super) enum Source {
     Object { id: String, size: u64 },
     /// Bytes captured from disk.
     Bytes(Arc<[u8]>),
-    /// The header of Markdown captured from disk; the body is not kept.
+    /// The documentation view of Markdown captured from disk and unknown to
+    /// Git; whole only when `complete`.
     Header(DocumentHeader),
     /// Captured bytes too large to keep for detailed analysis.
     TooLarge,
@@ -256,6 +283,16 @@ impl Snapshot for GitSnapshot {
             Some(Source::Object { id, size }) => self.cache.read(id, *size, limit),
             Some(Source::Bytes(bytes)) if bytes.len() as u64 > limit => Ok(ReadOutcome::TooLarge),
             Some(Source::Bytes(bytes)) => Ok(ReadOutcome::Bytes(bytes.clone())),
+            // A `#[path]` module can live at a Markdown path. Capture keeps
+            // such unpinned bytes whole when they are within the header
+            // window and either open with no fence or end at the closing
+            // line. Module discovery, not this read, declines Markdown whose
+            // fence closes within that window, so both extents reach the
+            // same decision; a fence closing past it is not recognized and
+            // these bytes are `TooLarge` like any other unpinned document.
+            Some(Source::Header(header)) if header.complete && header.bytes.len() as u64 <= limit => {
+                Ok(ReadOutcome::Bytes(header.bytes.clone()))
+            }
             Some(Source::Header(_) | Source::TooLarge) => Ok(ReadOutcome::TooLarge),
         }
     }
@@ -297,4 +334,46 @@ fn analysis_input(path: &[u8], include_rust: bool) -> bool {
         || ends_with(b".yaml")
         || ends_with(b".yml")
         || (include_rust && ends_with(b".rs"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GUIDE: &[u8] = b"---\nblast_radius: [src/lib.rs]\n---\n# Guide\n";
+    const PREFIX: usize = 35;
+
+    /// A blob kept whole for a full reader serves Markdown paths through
+    /// one documentation view, selected once, and stays fully readable.
+    #[test]
+    fn capture_full_blob_header_view_is_selected_once() {
+        let cache = ObjectCache::new(None);
+        let size = GUIDE.len() as u64;
+        cache.retain("guide", Arc::from(GUIDE));
+
+        let first = cache.read_header("guide", size).expect("cached header");
+        let second = cache.read_header("guide", size).expect("cached header");
+
+        assert_eq!((&*first.bytes, first.complete), (&GUIDE[..PREFIX], false));
+        assert!(Arc::ptr_eq(&first.bytes, &second.bytes));
+        let Ok(ReadOutcome::Bytes(full)) = cache.read("guide", size, MAX_ANALYZED_FILE_BYTES) else {
+            panic!("the whole blob stays readable");
+        };
+        assert_eq!(&*full, GUIDE);
+    }
+
+    /// Worktree capture hands over the view it already selected with the
+    /// whole document.
+    #[test]
+    fn capture_retained_document_reuses_the_selected_view() {
+        let cache = ObjectCache::new(None);
+        let whole: Arc<[u8]> = Arc::from(b"# Notes\n".as_slice());
+        let selected = DocumentHeader { bytes: whole.clone(), complete: true, selected: 0 };
+        cache.retain_document("notes", whole.clone(), selected);
+
+        let header = cache.read_header("notes", 8).expect("cached header");
+
+        assert!(header.complete && Arc::ptr_eq(&header.bytes, &whole));
+        assert!(matches!(cache.read("notes", 8, MAX_ANALYZED_FILE_BYTES), Ok(ReadOutcome::Bytes(bytes)) if Arc::ptr_eq(&bytes, &whole)));
+    }
 }

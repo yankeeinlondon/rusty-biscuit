@@ -55,7 +55,7 @@ an empty one is `[]`.
 | Key | Meaning |
 |---|---|
 | `schema_version` | Always `1` for this schema. |
-| `analyzer_version` | Currently `5`. Increases whenever what the analyzer reports changes. Compare reports only when both numbers match. |
+| `analyzer_version` | Currently `6`. Increases whenever what the analyzer reports changes. Compare reports only when both numbers match. |
 | `outcome` | `completed`, `partial`, or `failed` (see [Outcomes](#outcomes)). |
 | `comparison` | What was compared and the identities of both captured sides. |
 | `files` | One row per changed path. |
@@ -186,7 +186,19 @@ objects; in `worktree` mode it produces a path-scoped
 
 A location is a `span` of `position`s: one-based `line` and `column`, plus
 the zero-based UTF-8 `byte` offset. The `end` position is exclusive and is
-absent when the parser can only establish where a value starts.
+absent when the parser can only establish where a value starts. The column
+counts Unicode scalar values from the start of the line.
+
+What ends a line depends on the input:
+
+- In configuration files and Markdown frontmatter, LF, CRLF, and a lone CR
+  each end one line, as the YAML and JSON readers do. A guide whose
+  third line is `kind: 42` reports that value at line 3, column 7 whether
+  its lines end in LF, CRLF, or CR; only `byte` differs. TOML (including
+  `Cargo.toml` and `Cargo.lock`) rejects a lone CR as a malformed document,
+  and that diagnostic is located the same way.
+- In Rust source, only LF ends a line, matching rustc's line numbers. This
+  applies to declaration spans, Rust limits, and `changed_ranges`.
 
 ## Files
 
@@ -220,6 +232,14 @@ analyzes each supported side in its own domain (and records a side-scoped
 limit for any unsupported side). When both sides succeed in different detailed
 analyzers, `analysis` names the new side's analyzer; otherwise it names
 whichever side ran a detailed analysis.
+A side that cannot be read (over the size bound, or a failed read) keeps its
+own limit or diagnostic and contributes nothing. When the other side is in
+the same domain, the row stays `file_level`, because comparing the readable
+side alone would report every key or declaration as added or removed. When
+the other side is in a different domain, it is still analyzed alone: moving
+an over-8 MiB `guide.md` to `guide.md.disabled` gives an
+`analysis_limit_reached` limit on `guide.md.disabled`'s side and a
+`markdown_frontmatter` row.
 `unassigned_ranges` lists the lines of changed text that belongs to no
 extracted declaration, or to source the parser could only recover. Changed
 text is located within each changed line block, so an unchanged declaration
@@ -323,7 +343,7 @@ limits or `candidate` relationships rather than established facts:
 | `build_script` | A Cargo build-script source file changed. Any known ordinary target that shares the source retains its identity. |
 | `generated_code` | Code generated at build time, or included with `include!`. |
 | `runtime_input` | A path or value read at run time. |
-| `module_path_unknown` | Literal `mod` and `#[path]` declarations could not establish a module path, including paths that introduce a cycle. |
+| `module_path_unknown` | Literal `mod` and `#[path]` declarations could not establish a module path, including paths that introduce a cycle and routes that reach a `.md` file opening with a frontmatter fence that closes within its first 1 MiB plus 4 KiB, which is not Rust source. A fence that closes later is not recognized, and the file is read as for any other `.md` module. |
 | `target_unknown` | The Cargo target could not be established from captured declarations and roots. Rejected discovery settings and conflicting roots can leave an identity unknown on just one side. |
 | `invalid_utf8_source` | A `.rs` file that is not UTF-8 gets file-level reporting only. |
 
@@ -581,9 +601,91 @@ the `side`, `path`, `origin`, or `location` it applies to.
 1 MiB of Markdown frontmatter, or 10,000 relationships from one origin.
 A Markdown document is read only up to the end of its frontmatter (at most
 1 MiB plus 4 KiB for the fence lines), so a long body never hides its
-`blast_radius` declarations or makes the file row `file_level`; only the
+`blast_radius` declarations or makes the file row `file_level`, even when
+the other path of a rename is over the 8 MiB bound; only the
 frontmatter itself can exceed the bound, and that limit is located at the
-document's first line.
+document's first line. Every byte of a document is read once, to compute
+its Git object id and digest, but the documentation analyzer reads, and
+capture keeps, only the part through the closing fence, at any size. A
+document that opens with four or more dashes instead of `---` is kept
+through the first line that repeats them, which is all that decides
+whether it is a misspelled frontmatter fence (a located
+`malformed_document` diagnostic) or a Markdown divider. The
+one exception is a worktree file that may be Rust source, below.
+
+Rust module discovery can still read a `.md` file named by
+`#[path = "notes.md"]` (or used as a Cargo target root) in full, as long
+as the file is not recognized as fenced Markdown:
+
+```mermaid
+flowchart TD
+    A["Module route reaches a .md file"] --> B{"Opens with a --- block or a run of four or more dashes<br/>closed within the first 1 MiB plus 4 KiB?"}
+    B -- yes --> C["module_path_unknown at the .md file on that side;<br/>nothing below it is placed"]
+    B -- no --> D{"Full bytes readable within 8 MiB?"}
+    D -- yes --> E["Parsed as Rust; the modules it declares are placed"]
+    D -- "too large" --> F["analysis_limit_reached at the .md file"]
+    D -- "object missing or corrupt" --> G["object_missing or object_unreadable diagnostic"]
+```
+
+**Fenced Markdown is never Rust.** A `.md` file that opens with a closed
+`---` frontmatter block, or with a run of four or more dashes repeated on
+a later line, cannot be Rust source. Module discovery decides this with
+the same fence scan the documentation reader uses, which examines only
+the first 1 MiB plus 4 KiB of the file (the header window). When the
+closing line ends inside that window, the decision comes from the
+frontmatter alone, so it is the same in every mode, however long the body
+after the closing line is. Rust quoted in
+that frontmatter (for example `#[path = "deep.rs"]` under a `summary: |`
+value) places nothing. The route ends with a `module_path_unknown` limit
+for the `.md` file on that side; a side whose file is still Rust keeps its
+placement. Because only the frontmatter decides, an unreadable stored
+object is not reported when the captured frontmatter already shows the
+file is fenced Markdown.
+
+When the closing line lies past the header window, the scan cannot see
+that the fence closes, so the file is not recognized as fenced Markdown.
+It then follows the full-read rules below like any other `.md` file, and
+the result depends on where its bytes come from. The documentation reader
+judges the same document separately: a `---` fence that closes past the
+window is reported with the documentation frontmatter size limit, and a
+four-dash opener repeated only past the window reads as no frontmatter.
+
+For any other `.md` file, the full read works like this:
+
+| Where the file's bytes come from | Full read for module discovery |
+|---|---|
+| A commit or the index | Up to the 8 MiB bound, by reading the stored object again; a missing or corrupt object is an `object_missing` or `object_unreadable` diagnostic on that side |
+| A worktree file within 1 MiB plus 4 KiB | Yes, from the bytes captured from disk, even when a commit or the index names the same bytes and its stored object cannot be read |
+| A worktree file whose bytes match a commit or the index, longer than 1 MiB plus 4 KiB | Up to the 8 MiB bound, by reading the stored object again, as for a commit |
+| A worktree file Git does not have, longer than 1 MiB plus 4 KiB | No: `analysis_limit_reached` for that file on the `new` side |
+
+The 8 MiB bound applies to this read as to any other file: a `notes.md`
+module padded to 9 MiB gives `analysis_limit_reached` for `notes.md` on
+each side that has it, in every mode, and the modules below it are not
+placed. That limit belongs to module discovery only. The same document's
+frontmatter is still read for documentation matching, whatever its size.
+
+A Git object id names exact bytes, so a disk copy also serves the `old`
+side wherever `HEAD` names the same id. For example, when `HEAD` and the
+worktree both hold a short `notes.md` module whose stored object is
+missing, both sides place the modules below it and no diagnostic is
+reported. A side with no captured copy of those bytes still reads the
+stored object: a `--base`/`--head` comparison of the same commits, or a
+worktree where `notes.md` was deleted, reports `object_missing` for
+`notes.md` on that side.
+
+For example, replacing a `notes.md` module with
+`---\nsummary: |\n  #[path = "deep.rs"]\n  mod deep;\n---\n` gives a
+`module_path_unknown` limit for `notes.md` on the `new` side, and a test
+edited in `deep.rs` keeps only its `old` placement at `notes::deep`. The
+result is the same in a worktree, staged, or `--base`/`--head`
+comparison, with or without a body after the closing line, and with a
+four-dash fence. If about 1.2 MiB of YAML is placed before the closing
+line instead, the fence is past the header window: an unstaged worktree
+file gives `analysis_limit_reached` for `notes.md` on the `new` side,
+while once Git has the bytes (staged, committed, or a worktree file that
+matches the index) `notes.md` is read as Rust and can place `notes::deep`
+on the `new` side.
 
 A **diagnostic** says what was wrong with an input: `code`, `severity`,
 `operation`, and where (`side`, `path`, `location`, `field`, `index`). It
@@ -599,7 +701,7 @@ the same inputs produce byte-identical JSON.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 5,
+  "analyzer_version": 6,
   "outcome": "completed",
   "comparison": {
     "mode": "commits",
@@ -632,7 +734,7 @@ result.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 5,
+  "analyzer_version": 6,
   "outcome": "failed",
   "comparison": {
     "mode": "commits",
@@ -662,7 +764,7 @@ is still reported.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 5,
+  "analyzer_version": 6,
   "outcome": "partial",
   "comparison": {
     "mode": "worktree",
@@ -709,7 +811,7 @@ untracked, and `lib/src/lib.rs` was edited and staged, then restored on disk.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 5,
+  "analyzer_version": 6,
   "outcome": "completed",
   "comparison": {
     "mode": "worktree",
@@ -779,7 +881,7 @@ explains why `app` may have been affected.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 5,
+  "analyzer_version": 6,
   "outcome": "completed",
   "comparison": {
     "mode": "commits",

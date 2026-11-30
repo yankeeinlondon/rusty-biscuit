@@ -18,7 +18,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 
 /// Bumped for any change to what the analyzer reports, even when the wire
 /// schema stays compatible.
-pub const ANALYZER_VERSION: u32 = 5;
+pub const ANALYZER_VERSION: u32 = 6;
 
 /// How every digest in [`Comparison`] is computed (see `report.md`).
 pub const IDENTITY_GENERATION: u32 = 1;
@@ -264,6 +264,10 @@ impl From<Side> for SideOrBoth {
 
 /// One-based line and column (Unicode scalar values) plus the zero-based
 /// UTF-8 byte offset.
+///
+/// For structured text (configuration and Markdown frontmatter) LF, CRLF,
+/// and a lone CR each end one line ([`Position::at`]). Rust positions
+/// follow rustc and count LF only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Position {
@@ -273,16 +277,26 @@ pub struct Position {
 }
 
 impl Position {
-    /// The position of zero-based `byte` in `text`. A `byte` past the end or
+    /// The position of zero-based `byte` in `text`, where LF, CRLF (one
+    /// break), and a lone CR each end a line. A `byte` past the end or
     /// inside a character is clamped to the preceding character boundary.
+    /// A `byte` between the CR and LF of a CRLF is still on the CR's line,
+    /// one column past the CR.
     pub fn at(text: &str, byte: usize) -> Self {
         let mut byte = byte.min(text.len());
         while !text.is_char_boundary(byte) {
             byte -= 1;
         }
-        let before = &text[..byte];
-        let line = before.bytes().filter(|b| *b == b'\n').count() as u32 + 1;
-        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+        let bytes = text.as_bytes();
+        let (mut line, mut line_start) = (1u32, 0);
+        for at in memchr::memchr2_iter(b'\n', b'\r', &bytes[..byte]) {
+            // A CR followed by LF is not a break itself; the LF ends the line.
+            if bytes[at] == b'\r' && bytes.get(at + 1) == Some(&b'\n') {
+                continue;
+            }
+            line += 1;
+            line_start = at + 1;
+        }
         let column = text[line_start..byte].chars().count() as u32 + 1;
         Self {
             line,
@@ -1420,3 +1434,6 @@ impl Diagnostic {
         self
     }
 }
+
+#[cfg(test)]
+mod tests;

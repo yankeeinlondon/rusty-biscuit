@@ -2111,6 +2111,7 @@ dependencies = [
  "gix",
  "glob",
  "jsonschema",
+ "memchr",
  "serde",
  "serde_json",
  "similar",

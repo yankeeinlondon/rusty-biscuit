@@ -258,7 +258,8 @@ fn parse_json_change_does_not_walk_available_rust_roots() {
 #[test]
 fn parse_manifest_and_document_readers_share_one_parse_across_sides() {
     let bumped = MANIFEST.replace("0.1.0", "0.2.0");
-    let readme = "---\nblast_radius:\n  - Cargo.toml\n  - src/lib.rs\n---\n# Demo\n";
+    let header = "---\nblast_radius:\n  - Cargo.toml\n  - src/lib.rs\n---\n";
+    let readme = &format!("{header}# Demo\n");
     let (report, parses) = analyzed(
         &[("Cargo.toml", MANIFEST), ("src/lib.rs", "pub fn a() {}\n"), ("README.md", readme)],
         &[("Cargo.toml", &bumped)],
@@ -273,8 +274,8 @@ fn parse_manifest_and_document_readers_share_one_parse_across_sides() {
     assert_eq!(keys, vec![["package".to_owned(), "version".to_owned()].as_slice()]);
     // Cargo context and the configuration diff read each manifest text once.
     assert_eq!(parsed(&parses, Parser::Config), sorted(&[MANIFEST, &bumped]));
-    // The document is identical on both sides.
-    assert_eq!(parsed(&parses, Parser::Documentation), sorted(&[readme]));
+    // The document is identical on both sides; only its header is read.
+    assert_eq!(parsed(&parses, Parser::Documentation), sorted(&[header]));
     let matches: Vec<_> = report.relationships.iter()
         .filter(|rel| rel.origin == Origin::DocumentationDeclared)
         .map(|rel| (rel.side, rel.from.path.as_ref().and_then(GitPath::as_utf8), rel.to.path.as_ref().and_then(GitPath::as_utf8)))

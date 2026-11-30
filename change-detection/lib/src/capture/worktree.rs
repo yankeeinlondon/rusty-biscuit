@@ -53,11 +53,22 @@ impl Expect {
 /// What a worktree read keeps for later analysis.
 #[derive(Debug, Clone)]
 pub(super) enum Kept {
-    /// Nothing: unchanged content readable from Git, or beyond the bound.
+    /// Nothing: content that no worktree reader reads in full and Git names
+    /// (equal to HEAD at the same path), or beyond the bound.
     Nothing,
+    /// Whole bytes shared by blob id with the other sides.
     Bytes(Arc<[u8]>),
-    /// Markdown keeps its header only, at any size.
+    /// Whole bytes of a non-input path that differs from HEAD, so its row
+    /// reads it. Git names the blob, but it may be unavailable, so these
+    /// bytes serve every side that reads the same blob id.
+    Local(Arc<[u8]>),
+    /// Markdown unknown to Git keeps its documentation view
+    /// ([`DocumentHeader::of_unpinned`]).
     Header(DocumentHeader),
+    /// Markdown whose blob Git names: the whole captured document when
+    /// [`DocumentHeader::of_captured`] keeps it for a full read, otherwise
+    /// the decisive prefix. Either is shared by blob id with the other sides.
+    Pinned { header: DocumentHeader, whole: Option<Arc<[u8]>> },
 }
 
 /// The captured state of one inventory path.
@@ -84,9 +95,9 @@ pub(super) struct Worktree<'a> {
     pub caps: WorktreeCapabilities,
     pub hooks: &'a CaptureHooks,
     pub objects: &'a PinnedObjects,
-    /// Every blob id the pinned HEAD and index hold: disk content with one
-    /// of these ids can be read back from the object store, so its bytes
-    /// need not be retained.
+    /// Every blob id the pinned HEAD and index hold. Naming an id does not
+    /// prove its object is readable, so disk content with one of these ids
+    /// drops its bytes only where no worktree reader needs them in full.
     pub known: &'a HashSet<String>,
 }
 
@@ -415,9 +426,16 @@ fn read_one(
     // Content unknown to Git cannot be read back later, so it is kept
     // whether or not this path is an analysis input.
     let changed = !worktree.known.contains(&oid);
+    // Only a path equal to HEAD is in no row that reads it.
+    let as_head = item.expect.head.as_ref().is_some_and(|head| head.oid == oid && head.kind == kind);
     let kept = match retention(&item.path, changed, true) {
-        Retain::Header => Kept::Header(DocumentHeader::of_vec(bytes)),
+        Retain::Header if changed => Kept::Header(DocumentHeader::of_unpinned(bytes)),
+        Retain::Header => {
+            let (header, whole) = DocumentHeader::of_captured(bytes);
+            Kept::Pinned { header, whole }
+        }
         Retain::Full if size <= MAX_ANALYZED_FILE_BYTES => Kept::Bytes(Arc::from(bytes)),
+        Retain::No if !as_head && size <= MAX_ANALYZED_FILE_BYTES => Kept::Local(Arc::from(bytes)),
         Retain::Full | Retain::No => Kept::Nothing,
     };
     DiskResult::Leaf {

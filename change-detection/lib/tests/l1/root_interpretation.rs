@@ -61,6 +61,11 @@ impl Copies {
     /// identical; `docs/guide.md` declares `old` on the old side and `new` on
     /// the new side.
     fn new(mode: Mode, old: &[Entry], new: &[Entry]) -> Self {
+        Self::with_body(mode, old, new, "")
+    }
+
+    /// [`Copies::new`] with `body` after the guide's frontmatter on both sides.
+    fn with_body(mode: Mode, old: &[Entry], new: &[Entry], body: &str) -> Self {
         let repo = Repo::new();
         let root = GitRepo::discover(&repo.root).expect("discover").expect("repository").repo_root().to_path_buf();
         let captured_root = root.to_str().expect("UTF-8 temp path").to_owned();
@@ -77,7 +82,7 @@ impl Copies {
                 // Single-quoted: Windows separators stay literal.
                 doc.push_str(&format!("  - '{spelled}'\n"));
             }
-            doc + "---\n"
+            doc + "---\n" + body
         };
         repo.write("src/lib.rs", "pub fn f() -> u8 {\n    1\n}\n");
         repo.write("src/unchanged.rs", "pub fn steady() -> u8 {\n    0\n}\n");
@@ -380,7 +385,11 @@ fn expected_comparison_id(
 }
 
 fn assert_native_backslash(mode: Mode) {
-    let copies = Copies::new(mode, &[Entry::Relative(r"src\lib.rs")], &[Entry::Relative(r"src\lib.rs")]);
+    assert_native_backslash_after(mode, "");
+}
+
+fn assert_native_backslash_after(mode: Mode, body: &str) {
+    let copies = Copies::with_body(mode, &[Entry::Relative(r"src\lib.rs")], &[Entry::Relative(r"src\lib.rs")], body);
     let original = copies.original();
     let relocated = copies.relocated();
     assert_eq!(original, relocated, "{mode:?}: same host stays identical across checkouts");
@@ -473,6 +482,16 @@ fn assert_portable_relative_control(mode: Mode) {
     assert_eq!(copies.relocated(), original);
     if mode == Mode::Committed {
         assert_eq!(copies.bare(), original);
+    }
+}
+
+/// A body past the whole-file bound no longer hides the document, so its
+/// host-sensitive entry is bound into the comparison identity too.
+#[test]
+fn root_interpretation_native_backslash_after_large_body_binds_platform_outcome() {
+    let body = "Generated guide text that no frontmatter reader needs.\n".repeat(9 * 1024 * 1024 / 55 + 1);
+    for mode in [Mode::Committed, Mode::Worktree] {
+        assert_native_backslash_after(mode, &body);
     }
 }
 

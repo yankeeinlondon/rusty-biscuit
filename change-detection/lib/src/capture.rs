@@ -552,7 +552,24 @@ impl Run<'_> {
                             cache.retain(&leaf.oid, bytes.clone());
                             Source::Bytes(bytes)
                         }
+                        // A blob id names exactly these bytes, so every side
+                        // that reads the id is served the captured copy and
+                        // never depends on the object, which may be
+                        // unavailable.
+                        Kept::Local(bytes) => {
+                            cache.retain(&leaf.oid, bytes.clone());
+                            Source::Bytes(bytes)
+                        }
                         Kept::Header(header) => Source::Header(header),
+                        // Only the header is shared when the whole document
+                        // was not kept; a full read then reloads the blob.
+                        Kept::Pinned { header, whole } => {
+                            match whole {
+                                Some(whole) => cache.retain_document(&leaf.oid, whole, header),
+                                None => cache.retain_header(&leaf.oid, header),
+                            }
+                            Source::Object { id: leaf.oid.clone(), size }
+                        }
                         Kept::Nothing if known.contains(&leaf.oid) => Source::Object {
                             id: leaf.oid.clone(),
                             size,

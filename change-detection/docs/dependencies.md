@@ -16,6 +16,7 @@ crates brought a new crate into the workspace graph.
 | `biscuit-hash` (path; `blake3`, `json`; default features off) | BLAKE3 entry digests and key-order-insensitive canonical-JSON identities (identity generation 1) |
 | `gix` `=0.90.0` (`sha1`, `dirwalk`, `excludes`, `parallel`; default features off) | Object reads, the index, and the ignore-aware directory walk. Pinned with `sniff`, whose handles it shares; `parallel` makes a repository handle `Send + Sync` |
 | `cap-primitives` 4.0.3 | Anchored, no-follow worktree reads, so a symbolic link is never followed and a path cannot escape the worktree. Already in the graph through `cap-std` |
+| `memchr` 2.7 | Finds the first CR or LF of each Markdown header line in one forward search, fast even in unoptimized builds. Already in the graph through `tree-hugger` |
 | `similar` 2.7 | Myers line diff for the changed line ranges inside a declaration |
 | `glob` 0.3 | Cargo `workspace.members` and `exclude` patterns, matched the way Cargo matches them |
 | `serde` 1 (`derive`), `serde_json` 1 | The report types and the JSON report |

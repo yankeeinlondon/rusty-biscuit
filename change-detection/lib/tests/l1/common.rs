@@ -71,3 +71,26 @@ impl Repo {
         change_detection::analyze(&AnalysisRequest::new(&self.root, comparison))
     }
 }
+
+/// How [`Repo::damage_object`] makes a loose object unavailable.
+#[derive(Debug, Clone, Copy)]
+pub enum Damage {
+    Remove,
+    Corrupt,
+}
+
+impl Repo {
+    /// Make the loose object `id` unreadable: removed, or replaced by bytes
+    /// that are not a zlib stream.
+    pub fn damage_object(&self, id: &str, damage: Damage) {
+        let path = self.root.join(".git").join("objects").join(&id[..2]).join(&id[2..]);
+        let mut permissions = std::fs::metadata(&path).expect("loose object exists").permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        match damage {
+            Damage::Remove => std::fs::remove_file(path).unwrap(),
+            Damage::Corrupt => std::fs::write(path, b"not a zlib stream").unwrap(),
+        }
+    }
+}

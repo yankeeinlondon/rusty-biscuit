@@ -78,7 +78,7 @@
       ]
     },
     "position": {
-      "description": "One-based line and column (column counts Unicode scalar values) plus the zero-based UTF-8 byte offset.",
+      "description": "One-based line and column (column counts Unicode scalar values) plus the zero-based UTF-8 byte offset. In configuration and Markdown frontmatter, LF, CRLF, and a lone CR each end one line; in Rust source only LF ends a line, as in rustc.",
       "type": "object",
       "additionalProperties": false,
       "required": ["line", "column", "byte"],

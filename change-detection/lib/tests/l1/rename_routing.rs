@@ -9,7 +9,7 @@ use change_detection::report::{
 use change_detection::testing::{Parser, analyze_recording_parses};
 use change_detection::{AnalysisRequest, Comparison};
 
-use crate::common::{Repo, assert_schema_valid};
+use crate::common::{Damage, Repo, assert_schema_valid};
 
 const MANIFEST: &str = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
 
@@ -429,4 +429,88 @@ fn rename_markdown_and_unsupported_paths_classify_each_side_independently() {
     let json = assert_schema_valid(&reverse).to_string();
     assert!(reverse.limits.iter().any(|l| l.code == LimitCode::UnsupportedFormat && l.analysis == Analysis::Config && l.side == Some(SideOrBoth::Old) && utf8(&l.path) == Some("r.txt")), "{json}");
     assert!(reverse.limits.iter().any(|l| l.code == LimitCode::UnsupportedLanguage && l.analysis == Analysis::Source && l.side == Some(SideOrBoth::New) && utf8(&l.path) == Some("r.py")), "{json}");
+}
+
+/// Exact renames of full-read inputs to `.disabled` whose blob is
+/// unavailable. The worktree captured the moved bytes from disk, and the
+/// blob id names exactly those bytes, so both sides read that copy: the
+/// report matches the intact one, with no Git error. The Git-only modes have
+/// no other copy, fail, and report no detail from the unavailable bytes
+/// (R12-F1.5).
+#[test]
+fn rename_to_disabled_with_an_unavailable_blob_reads_the_disk_side() {
+    let lock = "version = 4\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+    let tools = "[package]\nname = \"tools\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    let cases = [
+        ("data/config.json", "{\"key\": 1}\n", FileAnalysis::Json),
+        ("src/extra.rs", "pub fn extra() {}\n", FileAnalysis::Rust),
+        ("tools/Cargo.toml", tools, FileAnalysis::Toml),
+        ("Cargo.lock", lock, FileAnalysis::Toml),
+        ("docs/guide.md", "---\nblast_radius: [Cargo.toml]\n---\n# Guide\n", FileAnalysis::MarkdownFrontmatter),
+    ];
+    for (from, content, label) in cases {
+        let to = format!("{from}.disabled");
+        for damage in [None, Some(Damage::Remove), Some(Damage::Corrupt)] {
+            let repo = Repo::new();
+            repo.write("Cargo.toml", MANIFEST);
+            repo.write("src/lib.rs", "pub fn ok() {}\n");
+            repo.write(from, content);
+            let base = repo.commit_all("base");
+            let id = repo.git(&["rev-parse", &format!("HEAD:{from}")]);
+            std::fs::rename(repo.root.join(from), repo.root.join(&to)).unwrap();
+            let head = repo.commit_all("disable");
+            repo.git(&["reset", "-q", "--soft", &base]);
+            if let Some(damage) = damage {
+                repo.damage_object(&id, damage);
+            }
+            let failures = |report: &change_detection::report::Report| -> Vec<(DiagnosticCode, Option<SideOrBoth>, Option<String>)> {
+                report
+                    .diagnostics
+                    .iter()
+                    .filter(|diagnostic| matches!(diagnostic.code, DiagnosticCode::ObjectMissing | DiagnosticCode::ObjectUnreadable))
+                    .map(|diagnostic| (diagnostic.code, diagnostic.side, utf8(&diagnostic.path).map(str::to_owned)))
+                    .collect()
+            };
+            let no_detail_from = |report: &change_detection::report::Report, json: &str| {
+                assert!(
+                    report.config_changes.iter().all(|change| utf8(&change.old_path) != Some(from)),
+                    "{from} {damage:?}: {json}"
+                );
+                assert!(report.declarations.iter().all(|decl| utf8(&decl.old_path) != Some(from)), "{from} {damage:?}: {json}");
+                assert!(report.relationships.iter().all(|rel| rel.side != Side::Old || rel.origin != Origin::DocumentationDeclared), "{from} {damage:?}: {json}");
+            };
+
+            let worktree = repo.analyze(Comparison::Worktree);
+            let json = assert_schema_valid(&worktree).to_string();
+            let row = worktree
+                .files
+                .iter()
+                .find(|row| utf8(&row.old_path) == Some(from) && utf8(&row.new_path) == Some(to.as_str()))
+                .unwrap_or_else(|| panic!("{from} {damage:?}: rename row: {json}"));
+            assert!(
+                worktree.limits.iter().any(|limit| limit.code == LimitCode::UnsupportedFormat
+                    && limit.side == Some(SideOrBoth::New)
+                    && utf8(&limit.path) == Some(to.as_str())),
+                "{from} {damage:?}: {json}"
+            );
+            assert_eq!(worktree.outcome, Outcome::Completed, "{from} {damage:?}: {json}");
+            assert!(failures(&worktree).is_empty(), "{from} {damage:?}: {json}");
+            assert_eq!(row.analysis, label, "{from} {damage:?}: {json}");
+            let Some(damage) = damage else {
+                continue;
+            };
+            let code = match damage {
+                Damage::Remove => DiagnosticCode::ObjectMissing,
+                Damage::Corrupt => DiagnosticCode::ObjectUnreadable,
+            };
+
+            for comparison in [Comparison::Staged, Comparison::Commits { base: base.clone(), head: head.clone() }] {
+                let report = repo.analyze(comparison);
+                let json = assert_schema_valid(&report).to_string();
+                assert_eq!(report.outcome, Outcome::Failed, "{from} {damage:?}: {json}");
+                assert!(!failures(&report).is_empty() && failures(&report).iter().all(|(found, _, _)| *found == code), "{from} {damage:?}: {json}");
+                no_detail_from(&report, &json);
+            }
+        }
+    }
 }

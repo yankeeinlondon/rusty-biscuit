@@ -30,6 +30,8 @@ biscuit-hash = { path = "../../biscuit-hash/lib", default-features = false, feat
 gix = { version = "=0.90.0", default-features = false, features = ["sha1", "dirwalk", "excludes", "parallel"] }
 # Anchored, no-follow worktree reads (already locked through `cap-std`).
 cap-primitives = "4.0.3"
+# The first CR or LF of a Markdown header line in one forward search.
+memchr = "2.7"
 # Myers line diff for changed declaration ranges.
 similar = "2.7"
 # Cargo `workspace.members` / `exclude` patterns, matched as Cargo does.

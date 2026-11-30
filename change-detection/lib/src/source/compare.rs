@@ -37,6 +37,8 @@ pub(super) struct SideView<'a> {
 
 impl<'a> SideView<'a> {
     pub(super) fn new(side: &RustSide<'a>, text: &'a str, facts: &'a FileFacts) -> Self {
+        // LF only, unlike `Position::at`: rustc treats a lone CR as no line
+        // break, so Rust positions and changed ranges keep rustc's lines.
         let line_starts = std::iter::once(0)
             .chain(text.bytes().enumerate().filter(|(_, byte)| *byte == b'\n').map(|(index, _)| index + 1))
             .collect();

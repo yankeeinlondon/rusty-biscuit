@@ -744,3 +744,182 @@ fn documentation_relationships_are_capped_per_origin() {
     assert_eq!(findings.limits[0].analysis, Analysis::Documentation);
     assert_eq!(findings.limits[0].origin, Some(Endpoint::path(GitPath::from("src/lib.rs"))));
 }
+
+/// Every document keeps only the prefix that decides its frontmatter, and
+/// that prefix reads exactly as the whole document does: as the window for
+/// one past the header bound, and as the complete file below it. Choosing
+/// the prefix examines nothing past the deciding line, except the byte after
+/// a lone CR that tells it from CRLF and the rest of a line holding an
+/// invalid byte.
+#[test]
+fn documentation_kept_header_reads_like_the_whole_window() {
+    struct Case {
+        name: &'static str,
+        bytes: Vec<u8>,
+        /// The kept length; `None` keeps the whole window.
+        kept: Option<usize>,
+        /// The most bytes prefix selection may examine; `None` allows the
+        /// whole window (an envelope undecided until its end).
+        scanned: Option<usize>,
+        /// The document reads as malformed: broken YAML, or a near-miss
+        /// fence around a mapping.
+        malformed: bool,
+    }
+    let case = |name, bytes: Vec<u8>, kept: Option<usize>, scanned: Option<usize>| Case { name, bytes, kept, scanned, malformed: false };
+    let header = |text: &str, body: &str| format!("{text}{body}").into_bytes();
+    let fence = "---\nblast_radius: [src/lib.rs]\n---\n";
+    let near_miss = |text: &'static str, body: &str| -> Case {
+        let scanned = text.len() + usize::from(text.ends_with('\r'));
+        Case { malformed: true, ..case(text, header(text, body), Some(text.len()), Some(scanned)) }
+    };
+    let cases = |body: &str| -> Vec<Case> {
+        let at = |text: &str| Some(text.len());
+        let crlf = "---\r\nblast_radius: [src/lib.rs]\r\n---\r\n";
+        let malformed_yaml = "---\nblast_radius: [\n---\n";
+        vec![
+            case("lf", header(fence, body), at(fence), at(fence)),
+            case("crlf", header(crlf, body), at(crlf), at(crlf)),
+            case("bom", header(&format!("\u{feff}{fence}"), body), Some(fence.len() + 3), Some(fence.len() + 3)),
+            case("lone cr", header("---\rblast_radius: [src/lib.rs]\r---\r", body), at(fence), Some(fence.len() + 1)),
+            Case { malformed: true, ..case("malformed yaml", header(malformed_yaml, body), at(malformed_yaml), at(malformed_yaml)) },
+            case("no frontmatter", header("# Guide\n", body), Some(0), Some(1)),
+            case("invalid utf-8 first", [b"\xff\xfe".as_slice(), body.as_bytes()].concat(), Some(0), Some(1)),
+            case("invalid utf-8 body", [fence.as_bytes(), b"\xff", body.as_bytes()].concat(), at(fence), at(fence)),
+            case("two-dash lines", header("--\nblast_radius: [src/lib.rs]\n--\n", body), Some(0), Some(3)),
+            case("unclosed fence", header("---\ntitle: x\n", body), None, None),
+            // A lone CR ends a blank first line, as it does for the
+            // extractor, so the `---` after it opens nothing; only the CR's
+            // lookahead byte is examined.
+            case("blank lone-cr line then fence", header("\r---\n", body), Some(0), Some(2)),
+            case("blank lone-cr lines then fence", header("\r\r---\nblast_radius: [src/lib.rs]\n", body), Some(0), Some(2)),
+            near_miss("----\nblast_radius: [src/lib.rs]\n----\n", body),
+            near_miss("----\r\nblast_radius: [src/lib.rs]\r\n----\r\n", body),
+            near_miss("----\rblast_radius: [src/lib.rs]\r----\r", body),
+            near_miss("-----\nblast_radius: [src/lib.rs]\n-----\n", body),
+            near_miss("  ----  \nblast_radius: [src/lib.rs]\n----\n", body),
+            near_miss("\u{feff}----\nblast_radius: [src/lib.rs]\n----\n", body),
+            // Not a mapping: a thematic break around prose reads as no
+            // frontmatter, from the same lines.
+            case("near-miss prose", header("----\nJust prose.\n----\n", body), Some(22), Some(22)),
+            // Never repeated: no frontmatter, decided only at the window's
+            // end (or the first invalid byte).
+            case("unclosed near-miss", header("----\nblast_radius: [src/lib.rs]\n", body), Some(0), None),
+            case("mismatched near-miss", header("----\nblast_radius: [src/lib.rs]\n-----\n", body), Some(0), None),
+            case(
+                "near-miss cut by invalid utf-8",
+                [b"----\nblast_radius: [src/lib.rs]\n\xff".as_slice(), b"----\n", body.as_bytes()].concat(),
+                Some(0),
+                Some(38),
+            ),
+        ]
+    };
+    let line = "Body text that no frontmatter reader needs.\n";
+    let long_body = line.repeat(MAX_DOCUMENT_HEADER_BYTES / line.len() + 2);
+    for Case { name, bytes, kept, scanned, malformed } in cases(&long_body) {
+        assert!(bytes.len() > MAX_DOCUMENT_HEADER_BYTES, "{name}");
+        let (kept_len, scanned_len) = frontmatter::header_scan(&bytes);
+        assert!(scanned_len <= scanned.unwrap_or(MAX_DOCUMENT_HEADER_BYTES), "{name}: scanned {scanned_len}");
+        assert_eq!(kept_len, kept.unwrap_or(MAX_DOCUMENT_HEADER_BYTES), "{name}");
+        let header = DocumentHeader::of_vec(bytes.clone());
+        let from_arc = DocumentHeader::of(&Arc::from(bytes.clone()));
+        let unpinned = DocumentHeader::of_unpinned(bytes.clone());
+        assert!(!header.complete && !from_arc.complete && !unpinned.complete, "{name}");
+        assert_eq!(header.bytes, from_arc.bytes, "{name}");
+        assert_eq!(header.bytes, unpinned.bytes, "{name}");
+        assert_eq!(header.bytes.len(), kept_len, "{name}");
+        let window = frontmatter::read_document(&bytes[..MAX_DOCUMENT_HEADER_BYTES], false, Path::new(""));
+        let kept_facts = frontmatter::read_document(&header.bytes, false, Path::new(""));
+        assert_eq!(kept_facts, window, "{name}");
+        assert_eq!(matches!(window, DocFacts::Malformed(_)), malformed, "{name}: {window:?}");
+    }
+
+    // Below the bound: an undecided envelope is the whole file, and only a
+    // document without a leading fence stays whole when Git cannot reload it.
+    let short_body = line.repeat(64);
+    for Case { name, bytes, kept, scanned, malformed } in cases(&short_body) {
+        assert!(bytes.len() <= MAX_DOCUMENT_HEADER_BYTES, "{name}");
+        let kept = kept.unwrap_or(bytes.len());
+        let (kept_len, scanned_len) = frontmatter::header_scan(&bytes);
+        assert_eq!(kept_len, kept, "{name}");
+        assert!(scanned_len <= scanned.unwrap_or(bytes.len()), "{name}: scanned {scanned_len}");
+        let whole = frontmatter::read_document(&bytes, true, Path::new(""));
+        assert_eq!(matches!(whole, DocFacts::Malformed(_)), malformed, "{name}: {whole:?}");
+        let header = DocumentHeader::of_vec(bytes.clone());
+        let from_arc = DocumentHeader::of(&Arc::from(bytes.clone()));
+        assert_eq!(header.bytes, from_arc.bytes, "{name}");
+        assert_eq!(header.bytes.len(), kept, "{name}");
+        assert_eq!((header.complete, from_arc.complete), (kept == bytes.len(), kept == bytes.len()), "{name}");
+        let kept_facts = frontmatter::read_document(&header.bytes, header.complete, Path::new(""));
+        assert_eq!(kept_facts, whole, "{name}");
+
+        let unpinned = DocumentHeader::of_unpinned(bytes.clone());
+        let unpinned_len = if kept == 0 { bytes.len() } else { kept };
+        assert_eq!(unpinned.bytes.len(), unpinned_len, "{name}");
+        assert_eq!(unpinned.complete, unpinned_len == bytes.len(), "{name}");
+        let unpinned_facts = frontmatter::read_document(&unpinned.bytes, unpinned.complete, Path::new(""));
+        assert_eq!(unpinned_facts, whole, "{name}");
+    }
+}
+
+/// Every short sequence of fence-shaped pieces keeps a prefix that reads as
+/// the whole document does, both as a complete file and as a window cut
+/// at its end.
+#[test]
+fn documentation_header_prefix_matches_the_whole_read_for_every_small_shape() {
+    let pieces: [&[u8]; 9] = [b"---", b"----", b"\n", b"\r", b" ", b"a: b", "\u{feff}".as_bytes(), b"\xff", b"x"];
+    let mut shapes: Vec<Vec<u8>> = vec![Vec::new()];
+    let mut frontier = shapes.clone();
+    for _ in 0..5 {
+        frontier = frontier
+            .iter()
+            .flat_map(|shape| pieces.iter().map(move |piece| [shape.as_slice(), piece].concat()))
+            .collect();
+        shapes.extend(frontier.iter().cloned());
+    }
+    for bytes in shapes {
+        let kept = header_len(&bytes);
+        let prefix = &bytes[..kept];
+        let complete = kept == bytes.len();
+        assert_eq!(
+            frontmatter::read_document(prefix, complete, Path::new("")),
+            frontmatter::read_document(&bytes, true, Path::new("")),
+            "{bytes:?} kept {kept}"
+        );
+        assert_eq!(
+            frontmatter::read_document(prefix, false, Path::new("")),
+            frontmatter::read_document(&bytes, false, Path::new("")),
+            "{bytes:?} cut, kept {kept}"
+        );
+    }
+}
+
+/// The Rust-placement check recognizes exactly the closed envelopes whose
+/// prefix `header_len` keeps, and a closing line at the last byte only
+/// when the bytes are the whole document.
+#[test]
+fn documentation_closed_envelope_matches_the_header_decision() {
+    let long = format!("---\ntitle: {}\n---\n", "x".repeat(MAX_DOCUMENT_HEADER_BYTES));
+    // `(name, bytes, closed when complete, closed when cut)`.
+    let cases: [(&str, &[u8], bool, bool); 13] = [
+        ("three dashes", b"---\na: 1\n---\n", true, true),
+        ("three dashes and body", b"---\na: 1\n---\n# Body\n", true, true),
+        ("four dashes", b"----\na: 1\n----\n", true, true),
+        ("crlf", b"---\r\na: 1\r\n---\r\n", true, true),
+        ("bom", "\u{feff}---\na: 1\n---\n".as_bytes(), true, true),
+        ("closing at the end of the file", b"---\na: 1\n---", true, false),
+        ("unclosed", b"---\na: 1\n", false, false),
+        ("unrepeated near miss", b"----\na: 1\n---\n", false, false),
+        ("mismatched near miss", b"----\na: 1\n-----\n", false, false),
+        ("rust", b"#[path = \"deep.rs\"]\nmod deep;\n", false, false),
+        ("rust after a blank line", b"\n---\na: 1\n---\n", false, false),
+        ("cargo script frontmatter", b"---cargo\n[dependencies]\n---\nfn main() {}\n", false, false),
+        ("closing past the window", long.as_bytes(), false, false),
+    ];
+    for (name, bytes, complete, cut) in cases {
+        assert_eq!(opens_closed_envelope(bytes, true), complete, "{name}");
+        assert_eq!(opens_closed_envelope(bytes, false), cut, "{name}");
+        if complete && cut {
+            assert!(header_len(bytes) > 0, "{name}");
+        }
+    }
+}
