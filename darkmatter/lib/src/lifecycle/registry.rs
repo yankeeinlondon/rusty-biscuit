@@ -299,7 +299,7 @@ impl EventDescriptor {
 pub fn generic_view(scope: &str, err: Availability) -> Arc<BindingView> {
     Arc::new(
         BindingView::builder(ScopeId::new(scope))
-            .declare("err", "The failure the run is handling.", err)
+            .declare(ERROR_GLOBAL, "The failure the run is handling.", err)
             .declare("timing", "Observed durations.", Availability::Available)
             .build()
             .expect("the generic view declares two unreserved roots once each"),
@@ -484,8 +484,11 @@ pub struct EventRegistry {
     inner: Arc<RegistryInner>,
 }
 
+/// The late global a stack reads its failure from (`err.code`, `err.detail`).
+pub const ERROR_GLOBAL: &str = "err";
+
 /// Darkmatter's generic late globals, readable by every host's events.
-const GENERIC_GLOBALS: [&str; 2] = ["err", "timing"];
+const GENERIC_GLOBALS: [&str; 2] = [ERROR_GLOBAL, "timing"];
 
 impl EventRegistry {
     /// Darkmatter's five events and nothing else, for `host`.
@@ -794,7 +797,7 @@ impl EventRegistry {
     /// Whether `id`'s stack may read `err`; `None` when its view does not
     /// declare `err`.
     pub fn err_availability(&self, id: EventId) -> Option<&Availability> {
-        self.globals(id).global("err").map(|declaration| declaration.availability())
+        self.globals(id).global(ERROR_GLOBAL).map(|declaration| declaration.availability())
     }
 
     /// The action types `id` admits.

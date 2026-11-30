@@ -29,6 +29,7 @@
 //! open object Darkmatter's `err` type declares. Passive: only the authored
 //! text is read.
 
+use darkmatter::lifecycle::registry::ERROR_GLOBAL;
 use darkmatter::markdown::compose::expression::{ComparisonOp, SpannedExpr, SpannedExprKind};
 use darkmatter::markdown::span::SourceSpan;
 
@@ -112,8 +113,8 @@ fn dotted(name: &str, start: usize) -> Vec<Step<'_>> {
 /// (`err.cause.detail.path` is [`Subject::Cause`] with `detail.path`).
 fn subject_of<'s, 'e>(steps: &'s [Step<'e>]) -> Option<(Subject, &'s [Step<'e>])> {
     match steps {
-        [root, cause, rest @ ..] if root.name == "err" && cause.name == "cause" => Some((Subject::Cause, rest)),
-        [root, rest @ ..] if root.name == "err" => Some((Subject::Error, rest)),
+        [root, cause, rest @ ..] if root.name == ERROR_GLOBAL && cause.name == "cause" => Some((Subject::Cause, rest)),
+        [root, rest @ ..] if root.name == ERROR_GLOBAL => Some((Subject::Error, rest)),
         _ => None,
     }
 }
