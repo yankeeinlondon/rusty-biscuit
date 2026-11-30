@@ -1,9 +1,13 @@
 ---
 kind: feature
 created: 2026-11-26
-status: draft-spec
+status: finalized-spec
 area: darkmatter
 needs-rulings: false
+reviewed: true
+reviewed-by: "codex/gpt-6.2-sol"
+reviewed-on: "2026-11-30"
+review-iterations: 0
 related:
     - 2026-11-26-markdown-sequence-states
     - 2026-11-18-ergonomic-sequences
@@ -20,62 +24,52 @@ $schema:
             on-hold,
             abandoned
         ) -> an indicator of progress for this specification
-    needs-rulings: boolean -> indicates whether open questions still need the author's ruling
+    reviewed: boolean -> indicates whether the specification file has been reviewed by another agent from the one which created the spec
+    reviewed-by: string -> the agent and model used in the spec review
+    reviewed-on: date -> the date the spec was reviewed
+    review-iterations: number -> the number of implementation reviews have taken place in the review/fix cycle
+    clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
+    implemented: boolean -> indicates whether this spec's plan has been implemented
+    implemented-by: string -> the agent who implemented the plan
 ---
 
 # List documents (`kind: list`) and loading them with `load_data`
 
 ## Problem
 
-A YAML file that holds a list of records with a `template:` and a `$state`
-can only be read correctly by Claudine's sequence runner. Everything else
-gets the raw file:
+Claudine can turn a YAML sequence into rows by expanding shorthand, filling template
+defaults, generating row identifiers, and checking each row against `$state`.
+Darkmatter's `load_data(file)` returns the authored YAML mapping. Selecting
+`load_data(file).sequence` returns the authored rows without those steps.
 
-- `load_data(file)` returns the whole mapping (`kind`, `$state`, `template`,
-  `sequence`). The loading-data docs make that a rule: "a YAML mapping with a
-  `kind` or `$schema` key selects no schema."
-- `load_data(file).sequence` returns the rows as authored: scalar shorthand
-  not expanded, no template fields, no generated fields, no `$state` check.
+The [ConEmu research document](^biscuit-terminal/docs/research/terminal-standards/osc/osc-9-conemu.md)
+illustrates both the need and a separate error. It loads
+[the terminal roster](^biscuit-terminal/docs/terminal-apps.yaml) into `apps`, an
+array property. The loader returns the `kind: sequence` mapping, so array
+validation fails. Returning rendered rows fixes the shape. The destination
+schema also requires `urls` and `support`, which the roster cannot supply. The
+same roster feeds [a Claudine research fleet](^biscuit-terminal/docs/research/terminals/_fleet.md),
+so changing the roster's kind affects a second caller.
 
-The repository already has a document broken by this.
-`biscuit-terminal/docs/research/terminal-standards/osc/osc-9-conemu.md`
-declares `apps` as an array of apps and writes
-`apps: "{{ load_data('biscuit-terminal/docs/terminal-apps.yaml') }}"`.
-`md compose` on it fails today with
-`type apps: {"kind":"sequence",…} is not of type "array"`, because
-`terminal-apps.yaml` is a `kind: sequence` file whose rows sit under
-`sequence:` and whose `slug`/`file`/`intro` fields come from its `template:`.
+## Summary
 
-The list rules (shorthand, template, generated fields, `$state`) live in
-Claudine's sequence code, and Darkmatter cannot depend on Claudine, so
-`load_data` cannot apply them today.
+- Darkmatter owns `kind: list` and the shared rules for turning authored
+  lists into rows. Claudine uses those rules for inline and referenced formal
+  lists and retains responsibility for sequence execution.
+- A local YAML file with `kind: list` or a recognized host list kind returns
+  rendered rows from `load_data`. Claudine registers `kind: sequence`, whose
+  rows live under `sequence:`.
+- Given the same list declaration, effective outer values, and read policy,
+  the shared renderer produces the same rows. Claudine adds invocation state
+  and dispatches actions after that boundary.
+- List declarations can supply types to the editor when it can safely read
+  them. The passive call checker consumes available declarations without
+  opening a file or evaluating templates.
 
-## Summary of the change
-
-- **Darkmatter owns lists.** A new document kind, `kind: list`, and the one
-  set of rules that turns a list document into rows (its **rendering**) move
-  into Darkmatter.
-- **One rendering everywhere.** `load_data`, Claudine's Markdown sequences,
-  and Claudine's YAML sequences all render a list through the same Darkmatter
-  function. Nothing is done differently for any one of them: given the same
-  file and the same outer values, every consumer gets the same rows.
-- **Hosts can register list kinds.** Claudine registers `kind: sequence`
-  (rows under `sequence:`) through the existing host registration, so
-  `load_data` renders a sequence file too, in `md` as well as in Claudine.
-  A registration names the kind, its rows property, and the row keys that are
-  not state (for Claudine: the action keys and task options). Rendering keeps
-  those keys in the row but `$state` never judges them, as a sequence's
-  `$state` ignores them today.
-- **Typed results.** When the file argument is a literal path and the file
-  exists, `load_data` takes its result type from the list's `$state` and
-  `template:`. A missing file gives today's untyped result.
-
-## Behavior
-
-### A list document
+## A list document
 
 ```yaml
-# terminal-apps.yaml
+# terminal-roster.yaml
 kind: list
 $state:
     name: string(required) -> name of the app
@@ -83,7 +77,7 @@ $state:
     os: enum(linux, macos, windows)[](required)
 template:
     slug: "{{ dasherize(name) }}"
-    file: "{{ slug }}.md"
+    file: "{{ dasherize(name) }}.md"
 list:
     - name: Wezterm
       url: https://wezterm.org/
@@ -92,35 +86,58 @@ list:
       os: [linux, macos]
 ```
 
-Root keys: `kind: list` (required), the rows (see
-[Decision 1](#decision-1-the-property-that-holds-a-lists-rows)),
-`template`, `$state`, `$schema`, and the documentation keys every document
-may carry (`description`, …). The root is closed: any other key, a lifecycle
-event or `loop:` included, is a schema error naming the key. A list has no
-values of its own and runs nothing.
+The root is closed. It requires `kind: list` and a `list:` array. It accepts
+`template:` as a mapping of defaults, `$state` as a row schema, `$schema` as
+a caller requirement, and the descriptive keys `title`, `description`,
+`tags`, and `metadata`. Those descriptive keys remain document metadata.
+The root has no authored input values or execution controls. A typo, a
+lifecycle event, or `loop:` is reported at the offending key. An empty array
+is valid. A missing or null array, a null declaration, and a declaration of
+the wrong kind are errors. An empty template or schema mapping is valid.
 
-### Rendering a list
+The built-in whole-YAML schema owns this root shape in `md schema validate`
+and in the editor. The same definition drives key completion and passive
+structural checks, including row shape and reserved names. Those checks can
+report a malformed declaration on an empty list. They leave requirements and
+finished row validation to a caller that can supply the actual inputs.
 
-Rendering turns a list document into rows. It runs in a fixed order, the
-order Claudine's sequences use today:
+## Rendering a list
 
-1. **Shorthand.** A scalar row `- claude` becomes `{ name: claude }`. An
-   object row must have `name`.
-2. **Template.** Each `template:` key the row does not already have is
-   added; the template acts as the row's default values. A row value that
-   is `null` counts as absent, by the repository's absent-equals-null rule.
-   A string template is interpolated; any other value (a number, a list, a
-   map) is a literal default.
-3. **Generated fields.** `id` (the dasherized `name`, suffixed `-2`, `-3`, …
-   on collision), `index` (one-based), `count`, `is_first`, `is_last`. They
-   are properties of the list, so every consumer gets them. A row that
-   authors one is an error, as it is in a sequence today.
-4. **`$state` check.** The finished row is checked against `$state`
-   passively: a failure is reported, but no default is applied and no value
-   is converted (a row holding `"3"` where `$state` says `number` passes and
-   keeps the text, as numeric text does for any schema).
+Prepare the list's declarations once, before processing the rows. Report
+invalid declarations even on an empty list. Check the list's caller
+requirements before evaluating any template. Then render in authored
+order:
 
-Given the file above, every consumer gets:
+1. **Shorthand.** A string row such as `- claude` becomes
+   `{ name: claude }`. The normalized row must have a nonblank string
+   `name` after defaults are applied. A template may supply a missing name
+   on an object. A row of any other type, including null, is invalid. Claudine's
+   separate rules for data selected from arbitrary files or produced by an
+   expression or shell source still apply to those sources.
+2. **Template defaults.** Fill a key only when the row omits it. An explicit
+   `null` is an authored value and remains visible to the template and
+   `$state`. Evaluate a top-level string default with Darkmatter's normal
+   interpolation rules. A whole expression returns its native value.
+   Interpolation inside a longer string produces text. Copy literal defaults
+   as written, including strings nested inside a list or mapping. Each
+   default sees the original row after shorthand expansion. Defaults cannot
+   read one another. In the
+   roster above, both expressions compute the slug from `name`.
+3. **Generated fields.** Add `id`, the one-based `index`, `count`,
+   `is_first`, and `is_last`. Allocate IDs in row order using the existing
+   sequence rule. Lowercase alphanumerics, join runs with a single hyphen,
+   use `state` when there are no alphanumerics, and take the first unused
+   suffix starting at `-2`. Names `[a, a-2, a]` get IDs `[a, a-2, a-3]`.
+   Reject an authored generated key in a row or template, including an
+   explicit null. Report a reserved template key even if the list is empty.
+4. **Row validation.** Check the finished state against `$state` with the
+   existing sequence schema rules on a working copy. Conversions and schema
+   defaults may make the copy pass. The returned row keeps its original
+   values and keys. For example, `rank: "3"` can pass a numeric declaration
+   and still return the string `"3"`. A default in `$state` never adds a
+   field to the returned row. Use `template:` to materialize it.
+
+For the example above, the result is:
 
 ```json5
 [
@@ -133,56 +150,60 @@ Given the file above, every consumer gets:
 ]
 ```
 
-What rendering does **not** include:
-
-- **`run_id`** and the other run values (`seq.previous`, `seq.next`,
-  `seq.outputs`). They describe one sequence run, not the list, and the
-  Claudine runner adds them as it does today.
-- **Children.** A row field that holds another list (in a `kind: sequence`
-  file, a nested `sequence: [ … ]`) is a row field like any other. The nested
-  list is rendered by whoever runs it.
-- **Action handling.** Rendering knows nothing of actions. A `kind: sequence`
-  row's `prompt:` or `shell:` is a field of the rendered row. A consumer may
-  then use the rows its own way: Claudine runs them as actions, in a YAML
-  sequence or in a Markdown sequence that names the whole file (today's
-  behavior, kept until the research fleets are redesigned). `load_data`
-  returns them as data.
+> **Reader's note.** Explicit nulls, typed whole expressions, independent
+> defaults, and checks on a working copy match the Claudine sequence behavior
+> this feature is extracting. Treating null as missing or reading defaults in
+> order would change existing sequences when they move to the shared renderer.
+> A bare blank name can currently slip through Claudine when there is no
+> template. The shared check rejects it in all authored lists and points to
+> the row, so adding an empty template cannot change whether a name is valid.
+> [Current template rules](^claudine/lib/src/composition/sequence/formal.rs),
+> [name normalization](^claudine/lib/src/composition/sequence/normalize.rs),
+> [current schema checking](^claudine/lib/src/composition/sequence/declarations.rs).
 
 ### What a template reads
 
-A template reads, lowest precedence first:
+The outer values come from the caller. A row's own top-level field shadows
+the corresponding outer field, including through `fm`. If a row supplies
+`config: {color: blue}`, an outer `config.theme` does not fill that
+object. Reserved namespaces keep their normal meanings and availability.
+Keep the caller's supplied value origins so, for example, a caller-provided
+file value still refers to the file already bound by its caller.
 
-1. the **outer values**: whatever the consumer is evaluating in;
-2. the row's own fields, which shadow the outer values.
-
-Only the outer values differ by consumer, and each consumer passes the values
-it already has. The rule is the same:
-
-| Consumer | Outer values |
+| Consumer | Values before the row's fields are added |
 | --- | --- |
-| `load_data(f)` in a document | the values the `load_data` call's own expression can read |
-| a Claudine Markdown sequence | the Markdown document's prepared values, invocation setters, and its `initialize` writes |
-| a Claudine YAML sequence run directly | the sequence document's own prepared values, setters, and `initialize` writes |
+| `load_data(f)` on `kind: list` | The calling expression's visible values, applying the normal `isolated` rule to inherited frontmatter |
+| Claudine Markdown inline states or a whole `kind: list` file | The same prepared Markdown values, including setters and writes from `initialize`. The same inheritance rule applies to both forms. |
+| Claudine running a YAML sequence | The sequence document's prepared values, with caller inputs admitted under the normal `isolated` rule, plus its setters and `initialize` writes |
+| `load_data(f)` on a registered sequence | The same as on `kind: list`: the calling expression's visible values under the normal `isolated` rule. The sequence's own root values, document `$schema` defaults, and `initialize` writes belong to its execution route and are not read. |
 
-So `load_data('terminal-apps.yaml')` in `osc-9-conemu.md` and a Markdown
-sequence over the same file give the same rows whenever the outer values the
-templates read are the same.
+Written references in templates and declarations use the list's source
+context and the ordinary file-reference rules. For example, `./other.yaml`
+names a sibling of the list file. Moving inline declarations to a file
+changes the place from which explicit relative paths resolve. With the
+same resolved inputs, moving the list preserves the rows, their order,
+and their generated fields.
 
-Template expressions are `{{ … }}` interpolation only. A `$( … )` shell
-expansion in a template is an error (`dm.list.template_shell`), because
-loading data never runs a command. Files a template reads join the call's
-recorded reads, and the `load_data` memo key includes the outer values the
-templates read, so two calls whose templates see different values never share
-a cached result.
+Rendering can use expression interpolation and the reads permitted by the
+caller. It runs without shell commands, lifecycle events, task dispatch,
+or effectful host functions, including through callbacks. Reject authored
+shell expansion in a string template at its declaration. A shell-looking
+string obtained from data or interpolation stays text. Preserve the
+calling request's read authority when deriving the list's context, including
+its network policy, editor restrictions, and schema-slot grants. Every
+nested read and schema import passes the applicable gate before probing,
+opening, fetching, or taking a cached answer. A list template evaluated
+from a schema slot has the same slot function and binding restrictions,
+with the row fields as local data. Opening a list cannot grant wider
+access to data or caller state.
 
-Relative paths in a list (a `$state` file, a named-type import, a template's
-file read) resolve from the list's own folder.
+### A list's caller requirements
 
-### A list's `$schema`
-
-A list has no values of its own, so its `$schema` is not a document schema.
-It states what the list needs from its outer values and is checked against
-them before rendering, passively (no default, no conversion):
+For `kind: list`, the optional `$schema` checks the effective inherited
+values before the first row template runs. It uses the ordinary object
+schema grammar, including supported file references and imports, and checks
+a working copy without writing defaults or conversions back into the
+caller's values. For example:
 
 ```yaml
 kind: list
@@ -191,127 +212,261 @@ $schema:
 list: [claude, codex]
 ```
 
-A missing or wrong-typed value is `dm.list.requirement`, naming the list and
-the consumer. There is no `$use`/`$with` form: a list reads the outer values
-like every other child, and a second way to pass state is not added.
+A missing or invalid requirement is `dm.list.requirement`, even if the rows
+array is empty. The diagnostic identifies the property and the calling
+document. Mark a property `isolated` through the shared inheritance rule
+where it must stay on its own side of the call. The list adds no separate
+input-passing syntax. Prepare `$state` and list requirements with the
+existing schema resolver and the request's read grants. Slot templates use
+existing schema-slot admission and deferral rules, so passive validation
+does not evaluate them.
 
-### `load_data` on a list
+## Host list kinds and sequence execution
 
-- `load_data(f)` on a file whose `kind` is `list`, or a kind a host
-  registered as a list kind (Claudine: `sequence`), returns the **rendered
-  rows**. Any other file is loaded as today.
-- `as` still applies, to the rendered rows: it converts and checks them, and
-  a mismatch is `dm.data.contract_mismatch` as today.
-- There is no option to read a list file as plain data. Rust callers that
-  need the authored file (generators, parity tests) read the YAML directly.
-- Rendering failures (`$state`, `$schema`, a template error) are reported by
-  `load_data` with their `dm.list.*` code and a position in the list file, as
-  other `load_data` failures point into the data file.
-- The loading-data docs' rule "a mapping with a `kind` or `$schema` key
-  selects no schema" changes to: it selects nothing **unless** `kind` is a
-  list kind.
+The built-in `list` kind is available without a host. A host list declaration
+names its YAML kind, the property containing the array, and the host's row
+key classifications. A host can classify keys as execution fields excluded
+from the `$state` view and as reserved keys authors cannot supply. Keep
+execution fields in the rendered data. For Claudine, use its existing
+action, task-option, and reserved-key catalog as the source of both metadata
+and execution checks. Structural fields such as `name` stay in the state
+view. This classification governs rows, while schema-driven isolation
+governs state inherited between documents.
+
+Use the verified registration available to the request, including the bundle
+Claudine embeds and the installed bundle used by `md` and the editor.
+Identify a registered list by its declared YAML kind, regardless of which
+host's Markdown trigger matches the calling document. Reject competing
+claims for one kind with a diagnostic naming the competing definitions.
+The built-in kind has priority, and the selected whole-YAML kind definition
+uses the existing built-in, schema-root, and registered precedence. A
+higher-tier definition that shadows a host kind cannot implicitly turn
+the document into a rendered host list. A kind with no available list
+registration remains ordinary data. See
+[how a host publishes list metadata](#how-a-host-publishes-list-metadata)
+for the bundle format.
+
+Claudine retains grammar checks, recovery for its passive sequence check,
+and task execution. Check any disallowed authored action keys in a
+Markdown state row or template before evaluating row defaults. When a YAML
+sequence runs, its root `$schema` continues
+to prepare the runnable document, and its lifecycle and loop retain their
+existing meaning. The shared renderer receives the values the runner
+prepared. Claudine adds run-scoped values such as `seq.run_id`,
+`seq.previous`, `seq.next`, and `seq.outputs` on the execution side of
+the shared renderer. Preserve the existing sequence validation view for
+legacy `$state` declarations that refer to `sequence_id`: the runner can
+supply it for execution-side validation. A data read has no run ID. A
+registered list read whose row contract requires execution-only state
+reports that requirement with a typed error.
+
+A nested `sequence:` field stays a row value until the runner reaches it.
+Claudine's Markdown state-only feature governs where row actions are
+allowed, and keeps its compatibility route for whole executable
+`kind: sequence` files. An unkinded formal file, or a selection such as
+`./tools.yaml -> list`, keeps its existing Claudine interpretation.
+`load_data` always uses the document's explicit kind to opt into rendering.
+See `2026-11-26-markdown-sequence-states`.
+
+## Loading a list with `load_data`
+
+Keep the existing order for options, `as` preparation, reference resolution,
+authorization, and parsing. Once a local source has parsed as YAML under the
+effective format, an explicitly recognized list kind selects the renderer.
+Only built-in and registered list-kind candidates require kind lookup.
+Check the host's list and row declarations on a registered list read.
+Preparation of the runnable document remains a separate host operation.
+Return the rendered array, applying the existing `as` conversion and
+validation if requested. An explicit `as` mismatch keeps
+`dm.data.contract_mismatch`. For both `as` and destination schema errors,
+retain the authored origin of a rendered value. An authored field points
+to its row field, a template default to its declaration, and a generated
+value to its row. An invalid recognized list fails the call. Other formats
+and remote data keep
+the existing literal-data interpretation, including mappings with `kind`
+or `$schema`. An allowed URL grants access to its bytes, so a YAML response
+from that URL cannot activate list templates.
+
+Reuse the existing per-request raw and parsed source caches, leaving
+ordinary data binding in place. Render recognized lists for each reached
+call, with that call's current values and read authority. Reusing parsed
+data keeps repeated reads inexpensive without storing a result tied to a
+different caller's state. Record the list, references and imports consulted
+for its declarations, and the reads its templates actually reach in the
+existing read set, on success and on failure. A missing dependency records
+the candidates the request was allowed to probe. Track active list sources
+by resolved identity along the current evaluation path. A cycle such as
+`a.yaml → b.yaml → a.yaml` fails with the inclusion trail and the originating
+template field. Apply a nesting limit before recursing and charge nested
+renders and rows to the existing evaluation budget. A deep chain of
+distinct lists must stop before exhausting the call stack.
+
+### Diagnostics
+
+Keep a typed `dm.list.*` failure through `load_data`, composition,
+Claudine, and editor diagnostics. Register codes and structured fields in
+the shared error catalog, including its DMLS completion and validation for
+`err.code` and the associated details. A `load_data` diagnostic retains
+the call location and the list's `data_location`, using the authored row or
+template pointer. For a missing field, point to the row or declaration
+that could supply it. For a generated value, point to its row. Carry a
+referenced declaration's source when the failure is there. Report only
+provable line and column information.
+
+| Code | What it identifies |
+| --- | --- |
+| `dm.list.invalid_root` | An unknown root key, or the missing, null, or wrong-shaped rows property |
+| `dm.list.invalid_declaration` | A malformed template or schema declaration, or an unresolved schema reference with its typed cause |
+| `dm.list.invalid_row` | A row of the wrong type |
+| `dm.list.invalid_name` | A missing, blank, or non-string name |
+| `dm.list.reserved_field` | A reserved key authored in a row or template |
+| `dm.list.requirement` | A caller input that does not satisfy the list requirements |
+| `dm.list.state` | A finished row that does not satisfy `$state`, including an execution-only requirement on a data read |
+| `dm.list.template_shell` | Authored shell expansion in a string template |
+| `dm.list.template_expression` | A template expression failure, with the original typed expression or read error |
+| `dm.list.cycle` | A recursive list load, with the resolved source trail |
+| `dm.list.depth` | A chain of nested list reads that exceeds the nesting limit, with the limit and source trail |
+
+Every record carries the list source and authored property pointer when
+available. Row-related records also carry the one-based authored row number
+and, once generated, its ID. Keep the specific validation, name, or shape
+reason and relevant key as structured detail. The `load_data` call produces
+an atomic result. Its existing `try` behavior covers ordinary data
+parse and `as` failures, and can recover from invalid list rows and row
+state in the same way. Invalid declarations, missing caller requirements,
+template failures, policy refusals, cycles, and limits propagate. An unapproved or
+unavailable read during passive work keeps the existing deferral and never
+becomes a partial list or a successful fallback.
+
+For example, a lifecycle `failure` event can use
+`when: "err.code == 'dm.list.requirement'"` to guide the author to supply the
+missing input. Document the typed detail the handler reads.
 
 ### Typing the result
 
-When the file argument is a literal path, the file exists, and it is a list,
-the design-time call check and DMLS type the result as an array of rows
-whose fields are:
+An explicit `as` continues to supply the call's declared type and controls
+conversion. For an omitted or null `as`, an approved editor background
+observation of a literal local list reference can publish declarations
+from the same parsed source. Reuse the existing observation worker and
+work budget. Publish facts only for the current document, file revision,
+and registration. Invalidate them when the file or buffer, an observed
+resolution candidate, or the registration changes. Loading, missing,
+denied, and stale observations remain untyped and add no list-specific
+warning. The call still follows its ordinary error rules when it executes.
 
-| Field | Type |
-| --- | --- |
-| each `$state` property | its declared type |
-| `name` | `string` |
-| each template key | `string` for a string template; the literal's type otherwise; a `$state` declaration of the same key wins |
-| generated fields | `id: string`, `index: number`, `count: number`, `is_first: boolean`, `is_last: boolean` |
+Any passive call check can use those declaration facts when its caller
+already holds them. The standalone check still reads authored text and
+available types only. In an ordinary CLI run, use an explicit `as` or the
+destination schema when an early type must be known. Dynamic paths, remote
+sources, and a whole external `$state` are provisional where no declaration
+fact is available. Inline declarations can still describe other fields when
+an imported member stays unknown. A live read always renders and validates
+the source it actually obtained.
 
-```md
----
-apps: "{{ load_data('terminal-apps.yaml') }}"
----
-{{ map(apps, a => a.slug) }}      <- `a.slug` is known; `a.slgu` is dm.expression.undeclared_member
+Use these facts conservatively, since `$state` validates a copy:
+
+- `name` and `id` are strings, `index` and `count` are numbers, and
+  `is_first` and `is_last` are booleans.
+- A declared field can be absent when a validation default supplies it only
+  to the copy. Preserve any raw types the schema accepts through conversion.
+  Use `unknown` where the pre-conversion type cannot be determined.
+- A template key is a completion candidate. Its default's type is not
+  proof of the return type when an authored row can override it. A whole
+  interpolation may return any value the expression permits.
+- An open row can have extra members. Offer known field names such as
+  `slug`, and reserve `dm.expression.undeclared_member` for names that
+  every possible closed row shape excludes. Include host execution keys
+  in the returned shape where applicable, without treating closure of the
+  state view as closure of those keys.
+
+In the example below, the editor can offer `slug` in a callback over `apps`
+even when `$state` leaves room for extra fields. An explicit closed `as`
+can make a misspelling provable in both the CLI check and the editor
+before evaluation.
+
+```yaml
+apps: "{{ load_data('./terminal-roster.yaml') }}"
 ```
-
-- **A missing file** gives today's untyped (provisional) result, with no
-  warning. It may be created later.
-- **An explicit `as`** types the result as `as` does today, whatever the file
-  holds.
-- **Limits:** a `$state` given as a file reference or `Name@file` import types
-  as `unknown` where the reference appears, as named references do for `as`
-  today; inline structure keeps its type. The type is read when the check
-  runs. The run renders the file again and checks it, so a file edited after
-  the check is never trusted on the strength of that check.
-- Reading the file at check time is a file read like any other: it needs
-  read permission, and DMLS reads it through its observation worker rather
-  than inside a completion request.
 
 ## Decisions
 
-### Decision 1: the property that holds a list's rows
+### The property that holds a list's rows
 
-Ruled 2026-11-30: **`list:`**.
+Ruled 2026-11-30. A built-in list uses `list:`, and a host specifies its
+own rows property:
 
 ```yaml
 kind: list
-list:
-    - claude
+list: [claude]
 ```
 
-The key matches the kind, so a reader can tell a list from a YAML sequence
-without checking `kind:`, and a file whose `kind:` is missing or misspelled
-is never mistaken for a sequence. Claudine's sequence trigger
-(`sequence-document.yaml`) matches any document with a non-null `sequence`,
-so a list never picks up the sequence contract (lifecycle events, `loop:`,
-row actions) in a run or in DMLS. A host that registers a list kind names
-its own rows property (Claudine: `sequence`).
+Claudine's [Markdown sequence trigger](^claudine/registration/sequence-document.yaml)
+matches a non-null `sequence` value. Exclude `kind: list` explicitly where
+Claudine identifies or dispatches runnable documents so an invalid list
+that contains `sequence:` still gets a list diagnostic. Apply the same
+decision in the editor. For the obsolete `kind: sequence` with `list:`
+form, advise renaming the key to `sequence:`, or changing the kind to
+`list` when the author wants a data list and its root meets that contract.
 
-`kind: sequence` with `list:` is the form Claudine retired on 2026-07-12;
-its error tells authors to rename `list:` to `sequence:`. That message
-changes to offer both fixes: rename the key, or declare `kind: list`.
+### Reading the authored file
 
-The alternative, `sequence:` everywhere, would have needed `kind: list`
-exceptions in Claudine's sequence trigger, its formal-sequence classifier,
-and DMLS, and a missing `kind:` would silently make a list a sequence.
+Ruled 2026-11-30. `load_data` returns rendered rows for a recognized list
+and has no `raw` option. Rust callers that need the original mapping can
+read the YAML directly.
 
-### Decision 2: no raw-file option
+### What `load_data` reads when it renders a registered sequence
 
-Ruled 2026-11-30: **`load_data` has no `raw` option.** On a list file it
-returns the rendered rows.
+Decided before this review: a template's outer values are whatever the
+consumer is evaluating in, and for `load_data` that is the calling
+expression's visible values. A registered `kind: sequence` file read through
+`load_data` follows the same rule as a `kind: list` file. Its root values,
+document `$schema`, and `initialize` keep their meaning on the execution
+route only. A roster whose template needs a value supplies it from the
+caller or in a row template.
 
-The review proposed `load_data(f, null, { raw: true })` to return the
-authored mapping. No expression in the repository needs it: the one
-`load_data` caller of a roster
-(`biscuit-terminal/docs/research/terminal-standards/osc/osc-9-conemu.md`)
-wants the rendered rows, and the readers that need the authored file are
-Rust code that reads the YAML directly. An option can be added when a
-caller needs one.
+### How a host publishes list metadata
 
-## Scope of the work
+A technical choice, settled in the plan's terms: version the host bundle
+with a compatible rollout. The current format 3 checks every member's
+fields, so an older reader refuses a registration with an unknown field and
+would lose the host's sequence schemas, triggers, and editor support. A new
+reader accepts format 3 bundles and the new format; a new bundle declares
+list metadata beside the YAML kind it describes. Upgrade Darkmatter and
+DMLS readers before Claudine republishes its bundle, keep a usable format 3
+bundle until republishing is requested, test the embedded and installed
+paths, and document what an older bundle and an older reader each do.
 
-- `schemas/kind.yaml`: add `list`.
-- `darkmatter/schemas/`: the `kind: list` definition, its DMLS schema, and
-  host registration of further list kinds (name, rows property).
-- A Darkmatter `list` module that renders a list (the four steps, the
-  template scope, `$schema`) with registered `dm.list.*` codes and typed
-  detail. The rules move from Claudine's
-  `claudine/lib/src/composition/sequence/` (`normalize`, `formal`) and
-  Claudine calls the Darkmatter function; no second copy stays behind.
-- `load_data`: list detection, rendering, typing from the
-  file, the memo key, and the read set.
-- Docs: `darkmatter/docs/topics/loading-data.md` (a "Loading a list" section
-  and the changed `kind` rule), a new `darkmatter/docs/topics/lists.md`
-  topic page, the `use-darkmatter` and `use-dmls` caller skills, and the
-  `darkmatter` repo skill.
-- `osc-9-conemu.md` keeps its `load_data` call unchanged and composes.
+## Scope and verification
 
-## Success criteria
-
-- With the same outer values, one test asserts identical rows from
-  `load_data` and a Claudine Markdown sequence over a `kind: list` file, and
-  from `load_data` and a Claudine YAML sequence over a `kind: sequence` file
-  with the same rows.
-- `md compose biscuit-terminal/docs/research/terminal-standards/osc/osc-9-conemu.md`
-  gets past the `apps` type error. Its other missing inputs are supplied by
-  the sequence that runs it.
-- `load_data` on a list file with an inline `$state` is typed in the call
-  check and in DMLS; with a missing file it is untyped and reports nothing.
-- Every `dm.list.*` failure points to a line in the list file.
+- Add `list` to [the repository kind schema](^schemas/kind.yaml) and
+  [kind catalog](^docs/kind-documents.md). Ship the built-in whole-YAML
+  definition and wire the same root and row checks into `md schema validate`
+  and DMLS.
+- Put the shared renderer in Darkmatter. Exercise it through `load_data`,
+  a Claudine Markdown inline list and whole `kind: list` file, and an
+  installed or embedded Claudine `kind: sequence`. With matching inputs,
+  compare complete rendered rows before any run state is added. Cover
+  string shorthand, explicit null, typed defaults, independent defaults,
+  ID collisions, an empty list with a malformed declaration, and source
+  origins after moving a list to a file. Keep existing runnable sequence
+  grammar, lifecycle, and dry-run recovery covered through their normal
+  entry points.
+- Test a held read with different outer values, a denied dependency,
+  and a nested cycle. Check the read set, diagnostic locations, and that
+  no action or shell runs during a data read. Include a schema-slot caller
+  so nested reads prove they cannot bypass its grants.
+- Test editor completion for a known field, a misspelled field in a closed
+  contract, an open row, and a missing, denied, or edited list file.
+  Verify the passive call checker performs no file I/O and can use
+  already-supplied facts. Use a headless language-server fixture.
+- Keep the ConEmu document's `load_data` call. Change its destination
+  `apps` declaration to describe the roster it consumes (`name`, optional
+  `url`, and `os`), leaving research-result requirements on the
+  properties that hold research results. Verify composition with the
+  remaining required inputs supplied and Claudine's list registration
+  available. Keep the fleet that consumes the same roster working.
+- Document list authoring, loading, read permissions, error handling,
+  registration and upgrade behavior, and editor typing in Darkmatter's
+  topic and CLI pages. Update the affected README overviews, the Claudine
+  sequence documentation, and the Darkmatter and Claudine repo and caller
+  skills. Publish the caller skills from their canonical sources.
