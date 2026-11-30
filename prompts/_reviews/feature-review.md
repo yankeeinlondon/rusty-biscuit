@@ -167,10 +167,6 @@ earlier reviews.
 - Use outcomes **verified fixed**, **partially fixed**, **regressed**, **still
   blocked**, **newly unblocked**, or **unresolved**. A finding is verified fixed
   when every required instance is checked; the ledger's child rows are that list.
-  For a repaired high or medium finding, also derive a probe from the underlying
-  rule independently of the ledger. Pick a plausible route or consumer its
-  examples could all pass while leaving broken. If the implementation has only
-  one decision path, explain how you verified that the other routes reach it.
 - Do not reopen accepted decisions. For a blocked finding, cite the decision or
   changed prerequisite that unblocked it; newly unblocked work that is already
   repaired can be verified fixed.
@@ -278,13 +274,7 @@ When no item meets the test, set `human-in-the-loop` to `null`.
 
 ## Spec Review
 
-Read the specification and any supplied design document. Before using failing
-examples to choose where to look, identify the observable promises that span
-multiple routes. For each, state what a caller should see, which supported
-changes of input or route should preserve it, and which should change it.
-Where separate paths implement the same promise, exercise them through a
-public entry point early, even when the existing tests pass. Also check for
-the following gaps.
+Read the specification and any supplied design document, then review the implementation:
 
 - look for gaps in functionality that were designed but not implemented
 - features who's implementation is broken or incomplete
@@ -293,9 +283,11 @@ the following gaps.
 
 ## What blocks readiness
 
-The review/fix cycle is complete when every finding, high, medium, and low,
-is fixed. Bring the defects supported by the spec or realistic use into the
-current review so they can be repaired together.
+A review's job is to find the defects that matter, not to find every defect
+it can construct. The review/fix cycle is complete only when every finding,
+high, medium, and low, is fixed, so every finding costs a fix cycle and adds
+code; a missed contrived edge case costs little in a repository with no
+external users.
 
 Every finding cites its **authority**, in its first paragraph:
 
@@ -333,18 +325,16 @@ harm; the implementation fixes it either way.
 
 ## Sweep the class before you write
 
-Start from the observable rule. Trace a realistic input from each distinct
-public route to the result. Find where the implementation selects or transforms
-the input, where it can suppress or merge a result, and which consumers decide
-what the caller sees or what action runs. Include independent paths that bypass
-the helper under review. Bound this work to the behavior the spec touches.
-A defect noticed outside that boundary is reported as a finding of its own.
+A review that reports one instance of a defect the code has in several places
+is an incomplete review, and it costs a full review/fix cycle for every
+sibling it leaves out. For example: five consecutive reviews each report that
+one more parser coerces a missing, null, or wrong-type field to a permissive
+default. One review that swept every parser for that class would have
+replaced all five.
 
-For example, a warning for a misspelled child key should survive moving its
-container. A test that locates an error on the moved child exercises only part
-of that promise. Check whether the warning is emitted, appears once at the
-active key, and produces the specified exit status. Correcting the active key
-should clear it. Correcting an overwritten copy should leave it in place.
+The sweep is bounded by the spec: siblings are sites this spec added or
+changed, and the call sites that reach them. A sibling you notice outside that
+boundary is reported as a finding of its own.
 
 For every high or medium finding:
 
@@ -353,27 +343,25 @@ For every high or medium finding:
   a newly found sibling of an earlier finding gets a new ID that names the earlier
   one. For a legacy review without IDs, use its filename plus the finding title
 - classify it in one sentence that names the defect class, not the file
-- state the invariant and the expected result before running the probe. Use
-  the same real fixture for an equivalent route and a one-edit control that
-  should change the outcome. Exercise the shipped CLI or public API and
-  compare the observable results, including anything unexpectedly absent
-- cover each independent decision that could break the rule. Where several
-  routes share the decision, show where they converge and use a representative
-  probe. Add combinations when the implementation makes their interaction
-  significant, such as a transformation followed by a filter on the original
-  input
+- state the invariant the finding violates. Where the contract permits,
+  pair a meaning-preserving rewrite with a small input change that must
+  produce a different result. Check both at each relevant decision
+- enumerate every sibling site within the boundary: each parser, reader,
+  detector, or projection that handles the same kind of input or makes the
+  same kind of decision
+- check each one using those probes. Start from the same real fixture where
+  possible, change only the input needed for each probe, and run the shipped
+  CLI or public API
 - report the class as **one finding** with an instance table: child ID
   (`R{{iteration}}-F1.1`, …), site, shape tested, observed result, expected
-  result. Group instances when the same broken rule explains them. Give
-  independent causes separate findings even if their symptoms look alike.
-  The repair's finding ledger uses these IDs row for row
+  result. The repair's finding ledger uses these IDs row for row
 - include the sites that were clean. A site is clean when its reproduction
   gives the expected result, or a stated contract or invariant in the code rules
   the defect out; agreement between two code paths alone does not show it
-- finish the sweep in this review once each distinct decision has evidence or
-  a code-backed reason the defect cannot reach it. Identify any path you could
-  not verify and why. When a later repair introduces a new decision, verify it
-  in the following review
+- when the defect is in a value a later decision reads (an identity, scope,
+  category, or count), follow that value to the decisions within the boundary
+  that accept, reject, or classify with it. Each one is a site; the reader
+  alone is not the sweep
 
 Low findings get an ID too, without a sweep.
 
