@@ -18,6 +18,7 @@ pub use darkmatter::lifecycle::authored_order;
 pub mod closure;
 pub mod completion;
 pub mod coordinator;
+pub mod document_class;
 mod error;
 pub mod file_detail;
 pub mod frontmatter_excerpt;
@@ -59,6 +60,7 @@ pub use ownership::{
 };
 pub use provider_tail::{ProviderTail, ProviderTailNotices, SwitchAssignment};
 
+pub use document_class::{DocumentClass, classify_document};
 pub use agent_message::{agent_message_prose, agent_state_breakdown, invalid_agent_message};
 pub use authored_order::AuthoredOrder;
 pub use closure::{

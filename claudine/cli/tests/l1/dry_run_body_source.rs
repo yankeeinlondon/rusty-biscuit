@@ -289,12 +289,23 @@ fn whole_list_keeps_the_invocation_timeout_verdict() {
     assert_live_refusal(&fixture);
 }
 
+/// A body step takes no `with:`: the row is refused where the list wrote it,
+/// never read as an overlay of the document it composes.
+fn assert_body_with_refused(fixture: &CliProcessFixture) {
+    let report = report(fixture, 2);
+    let errors = errors(&report);
+    assert_eq!(errors.len(), 1, "{report:#}");
+    assert_eq!(errors[0]["code"], "composition.task_option_invalid", "{report:#}");
+    assert_eq!(file(errors[0]), "list.md", "{report:#}");
+    assert_live_refusal(fixture);
+}
+
 #[test]
-fn whole_list_body_with_does_not_override_the_invocation() {
+fn whole_list_body_with_is_refused() {
     let rows = "---\nkind: sequence\nsequence: [{name: body, with: {topic: Overlay}}]\n---\n";
     let root = document(&format!("{WHOLE}topic: Invocation\n"), "{{ topic }}");
     let fixture = staged("whole-list-body-with", &root, &[("list.md", rows.into())]);
-    assert_prompt(&fixture, &[], "Invocation");
+    assert_body_with_refused(&fixture);
 }
 
 #[test]
@@ -322,11 +333,11 @@ fn nested_list_body_preserves_its_empty_agent_refusal() {
 }
 
 #[test]
-fn nested_list_body_with_does_not_override_the_enclosing_document() {
+fn nested_list_body_with_is_refused() {
     let root = document("sequence: [{name: nested, sequence: ./list.md}]\n", ROOT_BODY);
     let list = "---\nkind: sequence\nagent: goose\ntopic: Enclosing\nsequence: [{name: body, with: {topic: Overlay}}]\n---\n{{ topic }}";
     let fixture = staged("nested-body-with", &root, &[("list.md", list.into())]);
-    assert_prompt(&fixture, &[], "Enclosing");
+    assert_body_with_refused(&fixture);
 }
 
 #[test]

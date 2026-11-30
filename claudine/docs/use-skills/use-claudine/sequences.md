@@ -43,6 +43,8 @@ A task can name one executable.
 
 | Key | Runs |
 |---|---|
+| `compose: <file-ref>` | a compose document (no `prompt` or `sequence` in its frontmatter), composed whole |
+| `inline-compose: <file-ref>` | an inline-compose document (`prompt` and no `sequence`), run inline |
 | `prompt: <file-ref>` | a prompt document, through the full compose pipeline and lifecycle |
 | `shell: "cmd"` or `["cmd1", "cmd2"]` | shell commands (default `timeout:` 30s each) |
 | `side_effect: { verb: … }` | one lifecycle side-effect verb |
@@ -55,13 +57,23 @@ A top-level step keeps the invocation's prompt even when its row comes
 from a separate list such as `sequence: ./tasks.yaml`. A document's
 `prologue:` or `epilogue:` can supply the entire prompt.
 
-Other task keys:
+Other task keys (each executable accepts only its own, and any other is
+`composition.task_option_invalid`; see the options table in
+`claudine/docs/topics/flow-control/sequences.md`):
 - `name`;
 - `when` (false means the task is skipped, not failed);
-- `with` (overrides for prompt tasks only);
+- `with`, `default-values` (on `compose`, `inline-compose`, `prompt`, and
+  `sequence`; each must be a mapping; a `sequence:` child does not read
+  them yet, and `default-values` is not yet layered under the target's
+  own values);
 - `$schema`, `$state`, `template` (inline nested sequences only; see below);
-- `timeout`;
-- `operation`.
+- `timeout` (`shell` only);
+- `operation`, `flow` (`compose`, `inline-compose`, `prompt`).
+
+A `compose:` or `inline-compose:` target must be that class of document,
+or the task is `composition.operation_mismatch`. A `compose:`,
+`inline-compose:`, or `prompt:` target is a plain file reference: a `->` or
+`::` suffix is `composition.task_target_invalid`.
 
 A relative path in a task (`prompt: ./draft.md`, `task:`, `sequence:`,
 `group:`, and a `with:` value the prompt types as a file) resolves from the

@@ -1236,8 +1236,7 @@ impl Check {
                 Some(address(source_path, property, false))
             }
             CompositionError::SequenceDeclarationShape { source_path, property, .. }
-            | CompositionError::SequenceDeclarationLoad { source_path, property, .. }
-            | CompositionError::TaskLoopMisplaced { source_path, property, .. } => {
+            | CompositionError::SequenceDeclarationLoad { source_path, property, .. } => {
                 Some(address(source_path, property, true))
             }
             _ => None,
@@ -1275,7 +1274,6 @@ impl Check {
                 Some(format!("invalid loop definition: {message}"))
             }
             CompositionError::WhenMisplaced { property, hint, .. }
-            | CompositionError::TaskLoopMisplaced { property, hint, .. }
             | CompositionError::SequenceDeclarationMisplaced { property, hint, .. } => {
                 Some(format!("`{}` is not accepted here: {hint}", field_name(property)))
             }

@@ -989,8 +989,8 @@ mod group_schema {
         assert!(
             matches!(
                 &error,
-                CompositionError::SequenceReferenceInvalid { problem, .. }
-                    if problem.contains("meaningless for a `shell` task")
+                CompositionError::SequenceTaskOptionInvalid { option, executable: Some(ExecutableField::Shell), .. }
+                    if option == "with"
             ),
             "got: {error}",
         );
@@ -1895,8 +1895,8 @@ mod steps {
         assert!(
             matches!(
                 &error,
-                CompositionError::SequenceInvalidTaskField { field, executable, .. }
-                    if field == "with" && executable == "task"
+                CompositionError::SequenceTaskOptionInvalid { option, executable: Some(ExecutableField::Task), .. }
+                    if option == "with"
             ),
             "got: {error:?}",
         );

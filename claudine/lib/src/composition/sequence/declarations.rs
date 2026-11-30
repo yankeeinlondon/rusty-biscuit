@@ -78,7 +78,9 @@ pub(super) fn visit_root_declarations<'a>(
     report: &mut impl FnMut(CompositionError) -> Result<(), CompositionError>,
 ) -> Result<OwnerDeclarations<'a>, CompositionError> {
     if !matches!(root.get("sequence"), Some(Value::Array(_))) {
-        for key in reserved::SEQUENCE_DECLARATION_KEYS.iter().filter(|key| root.contains_key(**key)) {
+        // `default-values` is an owner's fallback values, not a declaration
+        // of its inline list, so a root written with a reference keeps it.
+        for key in [STATE_KEY, TEMPLATE_KEY].iter().filter(|key| root.contains_key(**key)) {
             report(CompositionError::SequenceDeclarationMisplaced {
                 source_path: source_path.to_path_buf(),
                 property: (*key).to_string(),

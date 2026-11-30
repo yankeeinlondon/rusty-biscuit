@@ -17,7 +17,10 @@
 # replacement as the hint); the task parser reads its replacements from here.
 # A sequence step's `task` is open: an undeclared key is authored step data,
 # read as `seq.<key>`, and it opts into near-miss advice for legal edits
-# (`wth` on a prompt step). `agent` and `model` have their own check. A group
+# (`wth` on a prompt step). `agent` and `model` have their own check. Which
+# options each executable takes is `$key-advice-scope`: `cases` for every
+# authored form, `inline-lists` added for an inline `sequence: [ … ]`; a step
+# with no executable takes none. The task parser reads the same table. A group
 # leg (`leg`) is the same fields closed, as the task parser reads a leg.
 # `$schema`, `$state`, and `template` are an inline sequence's own
 # declarations; the task parser refuses them on any other task. A group object
@@ -38,19 +41,24 @@ types:
     task-fields:
         $key-advice-scope:
             cases:
-                prompt: [with, operation, flow, when]
+                compose: [with, default-values, operation, flow, when]
+                inline-compose: [with, default-values, operation, flow, when]
+                prompt: [with, default-values, operation, flow, when]
                 shell: [timeout, when]
                 side_effect: [when]
                 group: [when]
                 task: [when]
-                sequence: [when]
+                sequence: [with, default-values, when]
             inline-lists:
                 sequence: [loop, initialize, start, success, failure, blocked, cancelled, finalize, $schema, $state, template]
             list-defaults:
                 sequence: template
         name: "string(not-empty) -> the step or leg name"
         when: "string(not-empty) -> the task's guard, a condition expression read at the task's turn; false skips the task"
-        with: "object -> a prompt task's frontmatter values for the document it runs"
+        with: "object -> the frontmatter values this task defines for what it runs, above the caller's"
+        default-values: "object -> fallback frontmatter values for what this task runs, used only where nothing higher sets the key"
+        compose: "string(no-coerce) -> a Markdown compose document, run with `compose`"
+        inline-compose: "string(no-coerce) -> a Markdown inline-compose document, run with `inline-compose`"
         prompt: "string(no-coerce) -> the prompt file reference"
         shell: "unknown -> a shell command; the task parser checks its form"
         side_effect: "unknown -> a side effect; the task parser checks its arguments"

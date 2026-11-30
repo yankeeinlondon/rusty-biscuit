@@ -279,6 +279,8 @@ A task declares **exactly one** executable field:
 
 | Field | Runs |
 |---|---|
+| `compose: <file-ref>` | The referenced compose document, composed and sent to the agent; any other [document class](#document-classes) is refused |
+| `inline-compose: <file-ref>` | The referenced inline-compose document, run inline; any other [document class](#document-classes) is refused |
 | `prompt: <file-ref>` | The referenced Markdown document (inline-compose if *that* document is configured for it, otherwise a normal compose) |
 | `shell: <string \| string[]>` | One or more shell commands |
 | `side_effect: <action>` | One Darkmatter side effect, written as a one-verb lifecycle dictionary in short or long form (`side_effect: { set_frontmatter: ["state.md", "status", "done"] }`) |
@@ -298,12 +300,54 @@ these same prompt and list boundaries. Body steps take caller setters and
 document state. Put `with:` on a `prompt:` task to supply that task's inputs.
 
 Optional task fields: `name`, `with:`
-(frontmatter values for a `prompt` document; see
-[Task inputs](#task-inputs-with)), `timeout:` (per shell command),
-`operation:`, `flow:`, and `when:` (any task with an executable; see
-[Task guards](#task-guards-when)). A field that cannot affect the
-chosen executable — say `with:` on a `shell:` task — is a typed error, not a
-silent no-op.
+(frontmatter values for the task's target; see
+[Task inputs](#task-inputs-with)), `default-values:` (fallback values for
+the target), `timeout:` (per shell command), `operation:`, `flow:`, and
+`when:` (any task with an executable; see [Task guards](#task-guards-when)).
+Which of them a task takes depends on its executable and on how that
+executable is written:
+
+| Executable or step form | `name` | `when` | `with` | `default-values` | `operation`, `flow` | `timeout` | `loop`, container events, `$schema`, `$state`, `template` |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `compose: <file-ref>` | yes | yes | yes | yes | yes | no | no |
+| `inline-compose: <file-ref>` | yes | yes | yes | yes | yes | no | no |
+| `prompt: <file-ref>` | yes | yes | yes | yes | yes | no | no |
+| `sequence: <file-ref>` | yes | yes | yes | yes | no | no | no |
+| `sequence: [ … ]` (inline list) | yes | yes | yes | yes | no | no | yes |
+| `shell: <cmd \| cmd[]>` | yes | yes | no | no | no | yes | no |
+| `side_effect: <action>` | yes | yes | no | no | no | no | no |
+| `group: <group-ref \| inline group>` | yes | yes | no | no | no | no | no |
+| `task: <file-ref>` | yes | yes | no | no | no | no | no |
+| no executable (runs the document body) | yes | no | no | no | no | no | no |
+
+A group leg follows the row of its own executable. A `task:` reference is
+fixed where it is written: put `with:`, `default-values:`, and the other
+options inside the `kind: task` file, beside its executable.
+
+Any other option is refused with `composition.task_option_invalid`, located
+at the option, before its value is judged. For example, this task file fails
+at `sequence[0].with`, not with a complaint that `5` is not a mapping:
+
+```yaml
+kind: sequence
+sequence:
+    - name: build
+      task: ./build-task.yaml
+      with: 5          # composition.task_option_invalid: a `task:` takes `name` and `when`
+```
+
+An option is refused by presence, so `with: null` on a `task:` is refused
+too. A retired task key (`setup:`, `teardown:`, `execution:`, `fail_fast:`)
+keeps its removed-key error, which names its replacement, and container
+events and declarations keep their own placement errors.
+
+`default-values:` must be a mapping (`null` is the same as leaving it out);
+another value, or a key that sequences reserve (`seq`, `group`, `loop`, a
+generated step field such as `index`, or a declaration such as `template`),
+is `composition.default_values_invalid`. **Planned:** applying
+`default-values:` beneath the target's own values, and passing `with:` and
+`default-values:` to a `sequence:` child, is not built yet; today both are
+checked and then not read.
 
 ```yaml
 ---
@@ -321,6 +365,59 @@ sequence:
 ---
 Work on {{ seq.topic }}.
 ```
+
+### Document classes
+
+A `compose:` or `inline-compose:` task runs only the kind of document it
+names. Claudine reads the class from the target's file format and its own
+authored frontmatter, never from values a caller passes; a key holding
+`null` counts as absent.
+
+| Class | How it is recognized | `compose:` | `inline-compose:` | `prompt:` |
+| --- | --- | --- | --- | --- |
+| Compose document | Markdown with neither `sequence` nor `prompt` | runs it | refused | composes it |
+| Inline-compose document | Markdown with `prompt` and no `sequence` | refused | runs it inline | runs it inline |
+| Compose sequence | Markdown with `sequence` and no `prompt` | refused | refused | refused; use `sequence:` |
+| Inline sequence | Markdown with `sequence` and `prompt` | refused | refused | refused; use `sequence:` |
+| Data file | YAML (`.yaml`, `.yml`, or no extension), JSON, JSON5, JSONL, NDJSON | refused | refused | refused |
+
+A file of any other format is refused by both. A refusal is
+`composition.operation_mismatch`, located at the executable, in the dry run
+and in the real run's pre-flight alike:
+
+```yaml
+# review.yaml
+kind: sequence
+sequence:
+    - name: review
+      compose: ./notes.md      # notes.md has `prompt:`, so it is an inline-compose document
+```
+
+```text
+$ claudine sequence review.yaml --dry-run
+Dry run of review.yaml (no commands run)
+
+task review (sequence[0])
+  ✗ `compose:` cannot run `./notes.md`: it is an inline-compose document
+      at review.yaml:5:16
+      hint: Run it with `inline-compose:`, or `prompt:` to dispatch by
+            class.
+```
+
+The `--json` report names the row's code, `composition.operation_mismatch`,
+and the error's `detail.class` names the class it found (`compose`,
+`inline-compose`, `compose-sequence`, `inline-sequence`, `data-sequence`, or
+`null` for an unsupported format).
+
+Change the key to `inline-compose:` (or `prompt:`, which follows the class).
+Only presence decides the class: `prompt: 5` still makes an inline-compose
+document, and the value's type is then judged where the document is
+prepared. A `sections:` key does not yet select inline-compose.
+
+The target of `compose:`, `inline-compose:`, and `prompt:` is a plain file
+reference. `sequence:`'s `-> offset` and `::operator` suffixes are refused
+there (`composition.task_target_invalid`), and so is a whole `$( … )`
+expansion; an `->` or `::` inside quotes or inside `{{ … }}` is ordinary text.
 
 ### Task inputs (`with:`)
 
@@ -353,10 +450,12 @@ sequence:
   document for an inline task, the `kind: task` or `kind: group` file for a
   task written there. Only values the document's schema types as `file` are
   resolved; other strings stay strings.
-- **Only on `prompt:` tasks.** On `shell:`, `side_effect:`, `group:`,
-  `task:`, or nested `sequence:` it is a typed error naming `with`. A
+- **Only where the target reads it.** `compose:`, `inline-compose:`, and
+  `prompt:` tasks pass it to their document; a `sequence:` task accepts it
+  (passing it to the child is planned). On `shell:`, `side_effect:`,
+  `group:`, or `task:` it is `composition.task_option_invalid`. A
   `task: file` reference cannot carry one beside it; put `with:` inside the
-  task file beside its `prompt:`. The dry-run report names that file when
+  task file beside its executable. The dry-run report names that file when
   it suggests supplying an input there.
 - **Shape.** `with:` must be a mapping of static keys: `null`, a list, or a
   scalar is `LifecycleWithNotMapping`, one whole-value
@@ -422,12 +521,13 @@ sequence:
 ```
 
 - **Where it goes.** On every sequence step and group leg that has an
-  executable (`prompt:`, `shell:`, `side_effect:`, `group:`, `sequence:`, or
-  `task:`), beside that executable. A step without an executable, which runs
-  the document body, takes no guard (`WhenMisplaced`: "`when` guards a task
+  executable (`compose:`, `inline-compose:`, `prompt:`, `shell:`,
+  `side_effect:`, `group:`, `sequence:`, or `task:`), beside that
+  executable. A step without an executable, which runs the document body,
+  takes no guard (`composition.task_option_invalid`: "`when` guards a task
   and goes beside its executable; a step that runs the document body takes no
   guard"). A `when:` at a sequence document's root, or on a group object, is
-  also an error; put it beside `group:` on the task.
+  also an error (`WhenMisplaced`); put it beside `group:` on the task.
 - **What it must be.** A non-empty string that parses as a condition
   expression, the same surface as a lifecycle item's `when`. `null`, a
   boolean, a number, a list, a map, `""`, or an unparsable expression is a
@@ -593,13 +693,15 @@ settles.
 
 Rejected with a typed error naming the offending key:
 
-- executable and task keys — `prompt`, `shell`, `side_effect`, `group`, `sequence`, `task`,
-  `setup`, `teardown`, `with`, `when`, `timeout`, `operation`, `flow`. A step key
+- executable and task keys — `compose`, `inline-compose`, `prompt`, `shell`,
+  `side_effect`, `group`, `sequence`, `task`, `setup`, `teardown`, `with`,
+  `default-values`, `when`, `timeout`, `operation`, `flow`. A step key
   named `with` or `when` is always read as the task option, never as step
   data; `params` is not on this list, so it is ordinary step data
 - generated state keys — `id`, `is_first`, `is_last`, `index`, `count`, `previous`, `next`, `outputs`, `run_id`
 - runtime roots — `seq`, `group`, `loop`
-- sequence declarations — `$state` and `template`, and `$schema` on any step
+- sequence declarations — `$state`, `template`, and `default-values`, and
+  `$schema` on any step
   but an inline container's task; they are a typed placement error (see
   [Where declarations may appear](#where-declarations-may-appear))
 

@@ -53,8 +53,8 @@ struct ParsedStep {
 /// Returns typed [`CompositionError`] variants for a
 /// non-scalar non-object item, a `null` item, an object missing a string `name`
 /// under [`Strictness::Strict`], more than one executable field, a task option
-/// meaningless for the chosen executable, or an authored state key colliding
-/// with the reserved catalog.
+/// its executable and authored form do not take, or an authored state key
+/// colliding with the reserved catalog.
 pub fn normalize_plan(
     items: &[Value],
     source: SequenceSource,
@@ -333,26 +333,13 @@ fn parse_object_step(
         }
     }
 
-    let executable = match executable_field {
-        Some(field) => {
-            for option_key in options.keys() {
-                if !reserved::allows_task_option(field, &map[field.key()], option_key) {
-                    return Err(CompositionError::SequenceInvalidTaskField {
-                        index,
-                        field: option_key.clone(),
-                        executable: field.key().to_string(),
-                        site: Box::new(SequenceSite::at(origin, &format!("{property}.{option_key}")).in_task(name.clone())),
-                    });
-                }
-            }
-            Some(StepExecutable {
-                field,
-                value: map.get(field.key()).cloned().unwrap_or(Value::Null),
-                options,
-            })
-        }
-        None => None,
-    };
+    // The task grammar already refused every option the executable and its
+    // authored form do not take.
+    let executable = executable_field.map(|field| StepExecutable {
+        field,
+        value: map.get(field.key()).cloned().unwrap_or(Value::Null),
+        options,
+    });
 
     Ok(ParsedStep {
         name,

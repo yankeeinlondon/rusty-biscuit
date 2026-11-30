@@ -1360,6 +1360,21 @@ The original walk supplies the candidates and the first graph refusal.
 
 ## Container grammar boundary
 
+There are eight executables (`ExecutableField::ALL`). `compose:` and
+`inline-compose:` are Markdown-only `prompt:` arms with a forced mode. Their
+targets, and `prompt:`'s, are plain file references
+(`grammar::plain_target`; a top-level `->`/`::` is
+`composition.task_target_invalid`). The loader checks the target with
+`composition::classify_document` (non-null key presence on the target's
+authored frontmatter; a mismatch is `composition.operation_mismatch`).
+Which options each executable and form takes comes only from the
+`$key-advice-scope` in `registration/sequence.yaml`, read by
+`reserved::allows_task_option`. One validator applies it to steps, group
+legs, and `kind: task` files, before any value shape is checked. A
+forbidden option is `composition.task_option_invalid`. `default-values` is
+a sequence declaration (`SEQUENCE_DECLARATION_KEYS`); a non-mapping value or
+a reserved key inside it is `composition.default_values_invalid`.
+
 Sequence tasks accept an exclusive `sequence:` list or file reference (source
 suffix grammar applies). Inline list tasks alone accept container lifecycle
 keys. Nested inline and referenced sequences execute recursively; group legs

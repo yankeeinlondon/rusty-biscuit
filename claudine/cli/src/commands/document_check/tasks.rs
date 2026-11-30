@@ -116,8 +116,9 @@ fn child_shape(task: &CheckedTask, error: &CompositionError) -> Option<(Vec<Stri
         Error::SequenceNullItem { .. } | Error::SequenceSourceShape { .. } | Error::SequenceStepNameWrongType { .. } => Type,
         Error::SequenceInvalid { .. } if tail.is_empty() && !task.item.is_object() && !task.item.is_string() => Type,
         Error::SequenceInvalid { .. } if last == Some("sequence") && value.is_some_and(|value| !value.is_array() && !value.is_string()) => Type,
-        Error::SequenceReferenceInvalid { .. } if last == Some("prompt") && value.is_some_and(|value| !value.is_string()) => Type,
+        Error::SequenceReferenceInvalid { .. } if matches!(last, Some("prompt" | "compose" | "inline-compose")) && value.is_some_and(|value| !value.is_string()) => Type,
         Error::TaskWhenInvalid { .. } if value.is_some_and(|value| !value.is_string()) => Type,
+        Error::SequenceDefaultValuesInvalid { key: None, .. } if last == Some("default-values") => Type,
         Error::LoopInvalid { .. } if last == Some("loop") && value.is_some_and(|value| !value.is_object()) => Type,
         Error::LoopInvalid { .. } if matches!(last, Some("while" | "until"))
             && value.is_some_and(|value| !value.is_string()) => Type,
@@ -1086,7 +1087,7 @@ impl Check {
 
         let executables: Vec<ExecutableField> = step.keys().filter_map(|key| ExecutableField::from_key(key)).collect();
         let referenced_prompt = match task.referenced_task.as_ref() {
-            Some((ExecutableField::Prompt, path)) => Some(path.as_path()),
+            Some((ExecutableField::Compose | ExecutableField::InlineCompose | ExecutableField::Prompt, path)) => Some(path.as_path()),
             _ => None,
         };
         if is_sequence_item(&site.property) {
@@ -1105,8 +1106,8 @@ impl Check {
                         format!("`{key}: {written}` is step data (read as `seq.{key}`), not the task's {noun}"),
                         match (executables.as_slice(), task.referenced_task.as_ref()) {
                             ([], _) => format!("to choose the {noun}, set `{key}:` in the frontmatter of the document this step composes"),
-                            ([ExecutableField::Prompt], _) => format!("to choose the {noun}, set `{key}:` in the task's `with:`"),
-                            ([ExecutableField::Task], Some((ExecutableField::Prompt, _))) => {
+                            ([ExecutableField::Compose | ExecutableField::InlineCompose | ExecutableField::Prompt], _) => format!("to choose the {noun}, set `{key}:` in the task's `with:`"),
+                            ([ExecutableField::Task], Some((ExecutableField::Compose | ExecutableField::InlineCompose | ExecutableField::Prompt, _))) => {
                                 let location = prompt_inputs_location(referenced_prompt, self.launch_dir.as_deref());
                                 format!("to choose the {noun}, set `{key}:` in {location}")
                             }
@@ -1165,7 +1166,7 @@ impl Check {
                 }
                 let unread = "the task could not be read";
                 match terminal {
-                    Some(ExecutableField::Prompt) => {
+                    Some(ExecutableField::Compose | ExecutableField::InlineCompose | ExecutableField::Prompt) => {
                         let unread = if failure.finding.is_some() { "the prompt file could not be read" } else { unread };
                         self.unchecked_prompt(subject, unread, blocker);
                     }
@@ -1328,7 +1329,16 @@ impl Check {
                     NO_EXECUTABLE,
                     Severity::Error,
                     format!("this task has no executable, so it would compose the body of {label}, {why}"),
-                    format!("add an executable such as `prompt: ./{}.md`", site.name),
+                    {
+                        let named: Vec<String> = [ExecutableField::Compose, ExecutableField::InlineCompose, ExecutableField::Prompt]
+                            .into_iter()
+                            .map(|field| {
+                                let article = if field.noun().starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+                                format!("{article} {} (`{}: ./{}.md`)", field.noun(), field.key(), site.name)
+                            })
+                            .collect();
+                        format!("add an executable that names a document: {}, or {}", named[..2].join(", "), named[2])
+                    },
                 )
                 .with_source(source)
                 .with_trail(trail),
@@ -1472,7 +1482,7 @@ impl Check {
             let selected = check.task_subjects.get(step.site.identity.as_str()).and_then(|subject| check.identities.get(subject));
             match (selected, step.executable) {
                 (Some(identity), _) => identity.clone(),
-                (None, Some(ExecutableField::Prompt)) => LaunchIdentity::AtLaunch,
+                (None, Some(ExecutableField::Compose | ExecutableField::InlineCompose | ExecutableField::Prompt)) => LaunchIdentity::AtLaunch,
                 (None, _) => LaunchIdentity::None,
             }
         };

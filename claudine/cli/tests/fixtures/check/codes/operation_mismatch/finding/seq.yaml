@@ -1,0 +1,5 @@
+kind: sequence
+sequence:
+  - name: review
+    compose: ./notes.md
+    with: { agent: claude }

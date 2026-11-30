@@ -1099,16 +1099,16 @@ fn object_step_rejects_two_executables() {
     );
 }
 
-/// `with` is a prompt task's option alone: every other executable rejects it
-/// by name, including a `task:` reference (put `with` inside the task file).
+/// `with` belongs to the executables whose target reads it: every other
+/// executable rejects it by name, including a `task:` reference (put `with`
+/// inside the task file).
 #[test]
-fn with_is_rejected_on_every_executable_but_prompt() {
+fn with_is_rejected_on_every_executable_that_does_not_read_it() {
     for (executable, step) in [
-        ("shell", json!({"name": "alpha", "shell": "just test", "with": {"x": 1}})),
-        ("side_effect", json!({"name": "alpha", "side_effect": {"stderr": "note"}, "with": {"x": 1}})),
-        ("group", json!({"name": "alpha", "group": {"name": "g", "tasks": [{"name": "leg", "shell": "true"}]}, "with": {"x": 1}})),
-        ("task", json!({"name": "alpha", "task": "./task.yaml", "with": {"x": 1}})),
-        ("sequence", json!({"name": "alpha", "sequence": [{"name": "inner", "shell": "true"}], "with": {"x": 1}})),
+        (ExecutableField::Shell, json!({"name": "alpha", "shell": "just test", "with": {"x": 1}})),
+        (ExecutableField::SideEffect, json!({"name": "alpha", "side_effect": {"stderr": "note"}, "with": {"x": 1}})),
+        (ExecutableField::Group, json!({"name": "alpha", "group": {"name": "g", "tasks": [{"name": "leg", "shell": "true"}]}, "with": {"x": 1}})),
+        (ExecutableField::Task, json!({"name": "alpha", "task": "./task.yaml", "with": {"x": 1}})),
     ] {
         let dir = TempDir::new().unwrap();
         let source = make_source(&dir, &[("sequence", json!([step]))], "Prompt");
@@ -1116,10 +1116,10 @@ fn with_is_rejected_on_every_executable_but_prompt() {
         assert!(
             matches!(
                 &err,
-                CompositionError::SequenceInvalidTaskField { index: 0, field, executable: got, .. }
-                    if field == "with" && got == executable
+                CompositionError::SequenceTaskOptionInvalid { option, executable: Some(got), site, .. }
+                    if option == "with" && *got == executable && site.property.as_deref() == Some("sequence[0].with")
             ),
-            "`with` on a {executable} task must be rejected, got: {err:?}"
+            "`with` on a {executable:?} task must be rejected, got: {err:?}"
         );
     }
 }
@@ -2630,8 +2630,8 @@ mod task_guards_and_container_loops {
             task["loop"] = json!({"until": "true"});
             let error = validate(task.clone()).unwrap_err();
             assert!(
-                matches!(&error, CompositionError::TaskLoopMisplaced { property, hint: said, .. }
-                    if property == "sequence[1].loop" && said.contains(hint)),
+                matches!(&error, CompositionError::SequenceTaskOptionInvalid { option, hint: said, site, .. }
+                    if option == "loop" && site.property.as_deref() == Some("sequence[1].loop") && said.contains(hint)),
                 "{task}: {error}"
             );
         }
@@ -2686,12 +2686,13 @@ mod task_guards_and_container_loops {
         // A step that runs the document body has no task to guard, so its
         // `when` is never read as step data.
         let error = normalize::normalize_plan(&[json!({"name": "a", "when": "true"})], SequenceSource::Inline, &origin(), true).unwrap_err();
-        assert!(matches!(&error, CompositionError::WhenMisplaced { property, .. } if property == "[0].when" || property.ends_with(".when")), "{error}");
-        for field in [ExecutableField::Prompt, ExecutableField::Shell, ExecutableField::SideEffect, ExecutableField::Group, ExecutableField::Task, ExecutableField::Sequence] {
+        assert!(matches!(&error, CompositionError::SequenceTaskOptionInvalid { option, executable: None, site, .. }
+            if option == "when" && site.property.as_deref().is_some_and(|property| property.ends_with(".when"))), "{error}");
+        for field in ExecutableField::ALL {
             assert!(reserved::allowed_task_options(field).contains(&"when"), "{field:?}");
         }
         assert_eq!(
-            [ExecutableField::Prompt, ExecutableField::Shell, ExecutableField::SideEffect, ExecutableField::Group, ExecutableField::Task, ExecutableField::Sequence]
+            ExecutableField::ALL
                 .into_iter().filter(|field| reserved::allowed_task_options(*field).contains(&"loop")).collect::<Vec<_>>(),
             vec![ExecutableField::Sequence],
         );

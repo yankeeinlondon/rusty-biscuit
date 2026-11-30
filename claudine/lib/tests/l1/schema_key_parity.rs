@@ -70,8 +70,8 @@ fn sequence_key_advice_follows_the_selected_executable_and_payload() {
         (json!({"side_effect": {"set": {"hello": true}}}), &["when"][..]),
         (json!({"group": {"tasks": [{"name": "leg", "prompt": "./ask.md"}]}}), &["when"][..]),
         (json!({"task": "./task.yaml"}), &["when"][..]),
-        (json!({"sequence": "./nested.md"}), &["when"][..]),
-        (json!({"sequence": []}), &["when", "inline"][..]),
+        (json!({"sequence": "./nested.md"}), &["with", "when"][..]),
+        (json!({"sequence": []}), &["with", "when", "inline"][..]),
     ];
     let corrections = [
         ("wth", "with", json!({})),

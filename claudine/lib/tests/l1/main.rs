@@ -48,6 +48,7 @@ mod semantic_fidelity;
 mod registration_inventory;
 mod embedded_inventory_preflight;
 mod sequence_schema;
+mod task_grammar;
 mod shell_permission_parity;
 mod shipped_artifacts;
 mod single_loop_engine;

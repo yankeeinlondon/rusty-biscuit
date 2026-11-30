@@ -2005,15 +2005,67 @@ pub enum CompositionError {
         site: Box<SequenceSite>,
     },
 
-    /// A task option is meaningless for the step's chosen executable.
-    #[error("step {} sets `{field}`, which is not valid for a `{executable}` task", index + 1)]
-    SequenceInvalidTaskField {
-        /// Zero-based step index; prose shows it one-based.
-        index: usize,
-        /// The offending task-option field.
-        field: String,
-        /// The executable the step declared.
-        executable: String,
+    /// A task option its executable and authored form do not take: `with:`
+    /// on a `task:` reference, `loop:` beside a `sequence:` reference, any
+    /// option on a step that runs the document body.
+    #[error("`{option}` is not accepted on {}: {hint}", task_form(*executable, *inline))]
+    SequenceTaskOptionInvalid {
+        /// The option as authored.
+        option: String,
+        /// The executable the task declared; `None` for a step that runs the
+        /// document body.
+        executable: Option<super::sequence::model::ExecutableField>,
+        /// Whether the executable is an inline `sequence: [ … ]` list.
+        inline: bool,
+        /// Where the option belongs instead, or what to do without it.
+        hint: String,
+        /// Where it was authored: the option's own property.
+        site: Box<SequenceSite>,
+    },
+
+    /// An explicit `compose:` or `inline-compose:` task names a document of
+    /// another class, or a file that is not Markdown.
+    #[error(
+        "`{}:` cannot run `{reference}`: it is {}",
+        executable.key(),
+        class.map_or("not a Markdown document", super::document_class::DocumentClass::noun)
+    )]
+    SequenceOperationMismatch {
+        /// The executable the task declared.
+        executable: super::sequence::model::ExecutableField,
+        /// The target reference as written.
+        reference: String,
+        /// The resolved target file.
+        target: PathBuf,
+        /// The target's class; `None` for a format no task can run.
+        class: Option<super::document_class::DocumentClass>,
+        /// Where the executable was authored.
+        site: Box<SequenceSite>,
+    },
+
+    /// A task's `default-values:` is not a mapping, or names a reserved
+    /// sequence key.
+    #[error("invalid `default-values`: {problem}")]
+    SequenceDefaultValuesInvalid {
+        /// What is wrong.
+        problem: String,
+        /// The reserved key it names, when that is the problem.
+        key: Option<String>,
+        /// Where it was authored.
+        site: Box<SequenceSite>,
+    },
+
+    /// A `compose:`, `inline-compose:`, or `prompt:` target that is not a
+    /// plain file reference: a `-> offset` or `::operator` suffix, or a whole
+    /// `$( … )` expansion.
+    #[error("invalid `{}:` target `{authored}`: {problem}", executable.key())]
+    SequenceTaskTargetInvalid {
+        /// The executable the task declared.
+        executable: super::sequence::model::ExecutableField,
+        /// The target text as authored or resolved.
+        authored: String,
+        /// What is wrong.
+        problem: String,
         /// Where it was authored.
         site: Box<SequenceSite>,
     },
@@ -2866,21 +2918,6 @@ pub enum CompositionError {
         owner: LoopOwner,
     },
 
-    /// `loop` on a task that cannot own one. Only an inline nested sequence's
-    /// task entry carries `loop:`; `hint` names where this loop belongs.
-    #[error(
-        "`{property}` is not accepted here ({source_path}): {hint}",
-        source_path = biscuit_file::to_forward_slash_string(source_path)
-    )]
-    TaskLoopMisplaced {
-        /// The file that holds the task.
-        source_path: PathBuf,
-        /// The authored path of the misplaced key (`sequence[0].loop`).
-        property: String,
-        /// Where the loop belongs instead.
-        hint: String,
-    },
-
     /// A task's `when:` guard is not a non-empty string holding a valid
     /// expression.
     #[error(
@@ -3530,6 +3567,17 @@ fn source_noun(field: Option<super::sequence::model::ExecutableField>) -> &'stat
     field.map_or("file", super::sequence::model::ExecutableField::noun)
 }
 
+/// The authored form a [`CompositionError::SequenceTaskOptionInvalid`] names.
+fn task_form(executable: Option<super::sequence::model::ExecutableField>, inline: bool) -> String {
+    use super::sequence::model::ExecutableField;
+    match executable {
+        None => "a step that runs the document body".into(),
+        Some(ExecutableField::Sequence) if inline => "an inline `sequence: [ … ]` task".into(),
+        Some(ExecutableField::Sequence) => "a `sequence:` reference task".into(),
+        Some(field) => format!("a `{}:` task", field.key()),
+    }
+}
+
 /// The operation a [`CompositionError::SequenceSourceParse`] failed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceParseStage {
@@ -4162,7 +4210,10 @@ impl CompositionError {
             | Self::SequenceReservedTemplateKey { site, .. }
             | Self::SequenceExclusiveExecutable { site, .. }
             | Self::SequenceReservedStateKey { site, .. }
-            | Self::SequenceInvalidTaskField { site, .. }
+            | Self::SequenceTaskOptionInvalid { site, .. }
+            | Self::SequenceOperationMismatch { site, .. }
+            | Self::SequenceDefaultValuesInvalid { site, .. }
+            | Self::SequenceTaskTargetInvalid { site, .. }
             | Self::SequenceSourceSyntax { site, .. }
             | Self::SequenceUnknownOperator { site, .. }
             | Self::SequenceOperatorArity { site, .. }
@@ -4224,7 +4275,10 @@ impl CompositionError {
             | Self::SequenceReservedTemplateKey { site, .. }
             | Self::SequenceExclusiveExecutable { site, .. }
             | Self::SequenceReservedStateKey { site, .. }
-            | Self::SequenceInvalidTaskField { site, .. }
+            | Self::SequenceTaskOptionInvalid { site, .. }
+            | Self::SequenceOperationMismatch { site, .. }
+            | Self::SequenceDefaultValuesInvalid { site, .. }
+            | Self::SequenceTaskTargetInvalid { site, .. }
             | Self::SequenceSourceSyntax { site, .. }
             | Self::SequenceUnknownOperator { site, .. }
             | Self::SequenceOperatorArity { site, .. }

@@ -1698,9 +1698,9 @@ impl<'a> Loader<'a> {
         let mut shell_sites = Vec::new();
         let mut provider = None;
         let action = match field {
-            ExecutableField::Prompt => {
+            ExecutableField::Compose | ExecutableField::InlineCompose | ExecutableField::Prompt => {
                 let reference = expect_reference(value, field, label, origin, &property_child(property, field.key()))?;
-                let document = self.load_prompt(&reference, origin)?;
+                let document = self.load_prompt(&reference, origin, field)?;
                 let with = option_map(options, "with");
                 let prepared = self.record_prompt_reference(&document, &with, origin, state, placement, guard.as_ref());
                 provider = Some(self.predict_provider(&document, &with, &prepared, origin, property)?);
@@ -2512,12 +2512,26 @@ impl<'a> Loader<'a> {
         Ok(())
     }
 
-    /// Load a `prompt:` document as a graph leaf.
+    /// Load a `prompt:`, `compose:`, or `inline-compose:` document as a
+    /// graph leaf.
     ///
     /// A prompt remains a leaf. A referenced document with `sequence:` needs
     /// the explicit `sequence:` executable so its container owns the lifecycle.
-    fn load_prompt(&mut self, reference: &str, origin: &Path) -> Result<PathBuf, CompositionError> {
-        let path = self.resolve_reference(reference, origin, ExecutableField::Prompt)?;
+    /// An explicit `compose:` or `inline-compose:` also requires its own
+    /// Markdown class ([`classify_document`](crate::composition::classify_document)),
+    /// which is what fixes the document's composition mode.
+    fn load_prompt(&mut self, reference: &str, origin: &Path, field: ExecutableField) -> Result<PathBuf, CompositionError> {
+        let path = self.resolve_reference(reference, origin, field)?;
+        let mismatch = |class| CompositionError::SequenceOperationMismatch {
+            executable: field, reference: reference.to_string(), target: path.clone(), class,
+            site: Box::new(SequenceSite::unlocated()),
+        };
+        if field != ExecutableField::Prompt
+            && let class @ (None | Some(crate::composition::DocumentClass::DataSequence)) =
+                crate::composition::classify_document(&path, None)
+        {
+            return Err(mismatch(class));
+        }
         self.check_cycle(&path)?;
         if self.graph.prompt_document(&path).is_none()
             && let Some(document) = self.memoized_prompt(&path)
@@ -2529,7 +2543,8 @@ impl<'a> Loader<'a> {
             }
             self.graph.push_prompt_document(document);
         }
-        if self.graph.prompt_document(&path).is_some() {
+        if let Some(document) = self.graph.prompt_document(&path) {
+            Self::judge_prompt_class(field, document, reference, &path)?;
             self.capture_source(&path);
             return Ok(path);
         }
@@ -2554,7 +2569,7 @@ impl<'a> Loader<'a> {
         })?;
 
         let frontmatter = markdown.frontmatter();
-        if frontmatter.as_map().contains_key("sequence") {
+        if field == ExecutableField::Prompt && frontmatter.as_map().contains_key("sequence") {
             return Err(CompositionError::SequenceNestedSequence {
                 path: path.clone(),
                 referenced_from: origin.to_path_buf(),
@@ -2565,11 +2580,32 @@ impl<'a> Loader<'a> {
         let has_schema = frontmatter.as_map().contains_key("$schema");
 
         let document = PromptDocument { path: path.clone(), markdown, inline_compose, has_schema };
+        Self::judge_prompt_class(field, &document, reference, &path)?;
         if let Some(memo) = &self.prompt_memo {
             memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.clone(), document.clone());
         }
         self.graph.push_prompt_document(document);
         Ok(path)
+    }
+
+    /// Refuse a loaded document whose class an explicit `compose:` or
+    /// `inline-compose:` does not run; `prompt:` takes any prompt document.
+    fn judge_prompt_class(field: ExecutableField, document: &PromptDocument, reference: &str, path: &Path) -> Result<(), CompositionError> {
+        use crate::composition::DocumentClass;
+
+        let expected = match field {
+            ExecutableField::Compose => DocumentClass::Compose,
+            ExecutableField::InlineCompose => DocumentClass::InlineCompose,
+            _ => return Ok(()),
+        };
+        let class = crate::composition::classify_document(path, Some(document.markdown.frontmatter()));
+        if class == Some(expected) {
+            return Ok(());
+        }
+        Err(CompositionError::SequenceOperationMismatch {
+            executable: field, reference: reference.to_string(), target: path.to_path_buf(), class,
+            site: Box::new(SequenceSite::unlocated()),
+        })
     }
 
     /// The prompt document at `path` another pass of this check read.
@@ -4010,12 +4046,8 @@ fn parse_task_object(
                 site: Box::new(SequenceSite::at(origin, &property_child(property, key))),
             });
         }
-        if !reserved::allows_task_option(field, payload, key) {
-            return Err(invalid(format!(
-                "`{key}` is meaningless for a `{}` task",
-                field.key()
-            )));
-        }
+        // The task grammar already refused an option this executable and
+        // its authored form do not take.
         options.insert(key.clone(), value.clone());
     }
 
@@ -4073,6 +4105,10 @@ fn expect_reference(
     property: &str,
 ) -> Result<String, CompositionError> {
     match value {
+        // A prompt target's resolved text is judged as its authored text is.
+        Value::String(s) if !s.trim().is_empty() && field.runs_prompt() => {
+            super::grammar::plain_target(field, value, origin, property).map_err(|error| error.locate_sequence(origin, property, Some(label)))
+        }
         Value::String(s) if !s.trim().is_empty() => Ok(s.trim().to_string()),
         other => Err(CompositionError::SequenceReferenceInvalid {
             context: format!("`{}:` in {label}", field.key()),

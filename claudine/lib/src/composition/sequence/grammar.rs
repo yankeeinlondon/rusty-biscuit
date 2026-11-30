@@ -522,10 +522,13 @@ fn validate_task_grammar_at(
             site: None,
         });
     }
+    task_options(map, origin, property)?;
     super::declarations::task_declarations(map, origin, property)?;
     validate_container_events(map, origin, property)?;
     task_when(map, origin, property)?;
     task_with(map, origin, property)?;
+    task_default_values(map, origin, property)?;
+    task_target(map, origin, property)?;
     task_loop(map, origin, property)?;
     if let Some(Value::Object(group)) = map.get("group") {
         let group_property = child_property(property, "group");
@@ -588,18 +591,12 @@ pub(crate) fn child_property(parent: &str, child: &str) -> String {
 ///
 /// ## Errors
 ///
-/// [`CompositionError::WhenMisplaced`] on a step without an executable, and
 /// [`CompositionError::TaskWhenInvalid`] for a non-string, empty, or
-/// unparsable guard.
+/// unparsable guard. A guard on a step without an executable is refused
+/// first, by [`task_options`].
 fn task_when(map: &serde_json::Map<String, Value>, origin: &std::path::Path, property: &str) -> Result<(), CompositionError> {
     let Some(value) = map.get("when") else { return Ok(()) };
     let property = child_property(property, "when");
-    if !super::reserved::EXECUTABLE_KEYS.iter().any(|key| map.contains_key(*key)) {
-        return Err(CompositionError::WhenMisplaced {
-            source_path: origin.to_path_buf(), property,
-            hint: "`when` guards a task and goes beside its executable; a step that runs the document body takes no guard".into(),
-        });
-    }
     let invalid = |message: String, source| CompositionError::TaskWhenInvalid {
         source_path: origin.to_path_buf(), property: property.clone(), message, source,
     };
@@ -617,47 +614,185 @@ fn task_when(map: &serde_json::Map<String, Value>, origin: &std::path::Path, pro
     Ok(())
 }
 
-/// Check a prompt task's `with:` against the shape every `with` shares.
+/// Refuse every task option the task's executable and authored form do not
+/// take (the shipped `$key-advice-scope` table, read through
+/// [`super::reserved::allows_task_option`]); a step with no executable takes
+/// none. Presence decides, `null` included. Run before any option's value is
+/// judged, so `with: 5` on a `task:` is a misplaced option, not a bad
+/// mapping.
 ///
-/// Only a `prompt:` task takes `with`; on any other step the option catalog
-/// rejects it by name, so its shape is not judged here. `with: {}` is valid
-/// and equals no `with`.
+/// Container events and declarations keep their own placement errors, and a
+/// task naming two executables is left to the exclusivity check.
+///
+/// ## Errors
+///
+/// [`CompositionError::SequenceTaskOptionInvalid`] at the first such option.
+fn task_options(map: &serde_json::Map<String, Value>, origin: &std::path::Path, property: &str) -> Result<(), CompositionError> {
+    use super::model::ExecutableField;
+    use super::reserved;
+
+    let mut executables = map.keys().filter_map(|key| ExecutableField::from_key(key));
+    let executable = executables.next();
+    if executables.next().is_some() {
+        return Ok(());
+    }
+    let inline = executable == Some(ExecutableField::Sequence) && map.get("sequence").is_some_and(Value::is_array);
+    let own_check = |key: &str| {
+        CONTAINER_EVENT_KEYS.contains(&key) || matches!(key, "$schema" | "$state" | "template")
+    };
+    for key in map.keys() {
+        if key == "name" || !reserved::is_task_option_key(key) || own_check(key) {
+            continue;
+        }
+        let allowed = executable.is_some_and(|field| reserved::allows_task_option(field, &map[field.key()], key));
+        if !allowed {
+            return Err(CompositionError::SequenceTaskOptionInvalid {
+                option: key.clone(),
+                executable,
+                inline,
+                hint: option_hint(map, executable, key).into(),
+                site: Box::new(SequenceSite::at(origin, &child_property(property, key))),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Where a refused option belongs, for the task that wrote it.
+fn option_hint(map: &serde_json::Map<String, Value>, executable: Option<super::model::ExecutableField>, key: &str) -> &'static str {
+    use super::model::ExecutableField as F;
+    match (key, executable) {
+        ("loop", Some(F::Group)) if map.get("group").is_some_and(Value::is_object) => {
+            "a group's loop goes on its group object, beside `tasks:` (`group: { loop: …, tasks: […] }`)"
+        }
+        ("loop", Some(F::Group)) => "this task references a group; put `loop:` in that group file's object, beside its `tasks:`",
+        ("loop", Some(F::Sequence)) => "this task references a sequence document; put `loop:` at that document's root, beside its `sequence:`",
+        ("loop", Some(F::Compose | F::InlineCompose | F::Prompt)) => {
+            "a prompt task repeats through its document's own frontmatter `loop:`; or wrap the task in an inline `sequence:` and put `loop:` beside that"
+        }
+        ("loop", Some(F::Task)) => "this task references a task file; wrap it in an inline `sequence:` and put `loop:` beside that",
+        ("loop", Some(_)) => "shell and side-effect tasks repeat only inside a looping container; wrap the task in an inline `sequence:` and put `loop:` beside that",
+        ("loop", None) => "a step that runs the document body has no loop of its own; put `loop:` at the sequence document's root, or on an inline `sequence:` or a `group:` object",
+        ("when", None) => "`when` guards a task and goes beside its executable; a step that runs the document body takes no guard",
+        (_, None) => "a step that runs the document body takes no task options; give it an executable, or move the value into the document",
+        (_, Some(F::Task)) => "a `task:` reference takes only `name` and `when`; write the other options inside the referenced task file",
+        (_, Some(_)) => "this executable does not read it; move it to a task whose executable does",
+    }
+}
+
+/// Check a task's `with:` against the shape every `with` shares, where the
+/// task's executable takes one ([`task_options`] refused it elsewhere).
+/// `with: {}` is valid and equals no `with`.
 ///
 /// ## Errors
 ///
 /// The `LifecycleWith*` shape errors, rooted at the task's `with`.
 fn task_with(map: &serde_json::Map<String, Value>, origin: &std::path::Path, property: &str) -> Result<(), CompositionError> {
     match map.get("with") {
-        Some(value) if map.contains_key("prompt") => {
-            super::super::lifecycle::with_mapping_shape(value, origin, property).map(drop)
-        }
-        _ => Ok(()),
+        Some(value) => super::super::lifecycle::with_mapping_shape(value, origin, property).map(drop),
+        None => Ok(()),
     }
 }
 
-/// Place a task-level `loop:`: an inline nested sequence's loop is a sequence
-/// loop and goes to [`container_loop`]; on any other task it is misplaced, and
-/// the error names where that task's loop belongs.
-fn task_loop(map: &serde_json::Map<String, Value>, origin: &std::path::Path, property: &str) -> Result<(), CompositionError> {
-    if !map.contains_key("loop") {
-        return Ok(());
+/// Check a task's `default-values:`: a mapping that names no reserved
+/// sequence key (a generated step field, `seq`/`group`/`loop`, or a sequence
+/// declaration, through a dotted or indexed path too). `null` is no
+/// `default-values`, as an absent key is.
+///
+/// ## Errors
+///
+/// [`CompositionError::SequenceDefaultValuesInvalid`] at the option, or at
+/// the reserved key inside it.
+fn task_default_values(map: &serde_json::Map<String, Value>, origin: &std::path::Path, property: &str) -> Result<(), CompositionError> {
+    let property = child_property(property, "default-values");
+    match map.get("default-values") {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::Object(values)) => match values.keys().find(|key| reserved_value_key(key)) {
+            Some(key) => Err(CompositionError::SequenceDefaultValuesInvalid {
+                problem: format!("`{key}` is reserved by sequences and cannot be given a fallback value"),
+                key: Some(key.clone()),
+                site: Box::new(SequenceSite::at(origin, &child_property(&property, key))),
+            }),
+            None => Ok(()),
+        },
+        Some(other) => Err(CompositionError::SequenceDefaultValuesInvalid {
+            problem: format!("`default-values` must be a mapping, got {}", json_type_name(other)),
+            key: None,
+            site: Box::new(SequenceSite::at(origin, &property)),
+        }),
     }
-    if matches!(map.get("sequence"), Some(Value::Array(_))) {
+}
+
+/// Whether a value key, or the root of its dotted or indexed path, is a
+/// reserved sequence key.
+fn reserved_value_key(key: &str) -> bool {
+    let root = key.split(['.', '[']).next().unwrap_or(key);
+    super::reserved::is_reserved_state_key(root) || super::reserved::is_declaration_write(key)
+}
+
+/// Judge an authored `compose:`/`inline-compose:`/`prompt:` text as a plain
+/// target ([`plain_target`]). A non-string or blank value is left to the
+/// reference check that reads the target, which has always refused it.
+fn task_target(map: &serde_json::Map<String, Value>, origin: &std::path::Path, property: &str) -> Result<(), CompositionError> {
+    use super::model::ExecutableField;
+    for field in ExecutableField::ALL.into_iter().filter(|field| field.runs_prompt()) {
+        if let Some(value @ Value::String(text)) = map.get(field.key()) && !text.trim().is_empty() {
+            plain_target(field, value, origin, &child_property(property, field.key()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Read `value` as the plain file reference a `compose:`, `inline-compose:`,
+/// or `prompt:` target must be, authored at `property` of `origin`.
+///
+/// A plain target takes none of `sequence:`'s suffixes: a top-level `->`
+/// offset or `::` operator is refused. An `->` or `::` inside quotes or a
+/// `{{ … }}` span is literal text, as the sequence reference scanner reads
+/// it. A whole `{{ … }}` value is a dynamic target and stays; a whole
+/// `$( … )` expansion is refused.
+///
+/// ## Errors
+///
+/// [`CompositionError::SequenceTaskTargetInvalid`] for a non-string, empty,
+/// suffixed, or shell-expansion target.
+pub fn plain_target(
+    field: super::model::ExecutableField,
+    value: &Value,
+    origin: &std::path::Path,
+    property: &str,
+) -> Result<String, CompositionError> {
+    let invalid = |authored: &str, problem: String| CompositionError::SequenceTaskTargetInvalid {
+        executable: field,
+        authored: authored.to_string(),
+        problem,
+        site: Box::new(SequenceSite::at(origin, property)),
+    };
+    let raw = match value {
+        Value::String(raw) => raw.trim(),
+        other => return Err(invalid(&other.to_string(), format!("must be a file reference, got {}", json_type_name(other)))),
+    };
+    if raw.is_empty() {
+        return Err(invalid(raw, "must not be empty".into()));
+    }
+    if whole_value_span(raw, "$(", ")").is_some() {
+        return Err(invalid(raw, "a shell expansion cannot name the target; write the file reference".into()));
+    }
+    for (suffix, what) in [("->", "an `->` offset"), ("::", "an `::` operator")] {
+        if find_span_aware(raw, suffix).is_some() {
+            return Err(invalid(raw, format!("takes no suffix, but has {what}; only `sequence:` selects from a file")));
+        }
+    }
+    Ok(raw.to_string())
+}
+
+/// Validate an inline nested sequence's `loop:` with the loop parser; on any
+/// other task [`task_options`] refused it.
+fn task_loop(map: &serde_json::Map<String, Value>, origin: &std::path::Path, property: &str) -> Result<(), CompositionError> {
+    if map.contains_key("loop") && matches!(map.get("sequence"), Some(Value::Array(_))) {
         return container_loop(map, LoopOwner::Sequence, &LoopLocation { source_path: origin.to_path_buf(), property: child_property(property, "loop") }).map(drop);
     }
-    let executable = super::reserved::EXECUTABLE_KEYS.iter().copied().find(|key| map.contains_key(*key));
-    let hint = match executable {
-        Some("group") if map.get("group").is_some_and(Value::is_object) => {
-            "a group's loop goes on its group object, beside `tasks:` (`group: { loop: …, tasks: […] }`)"
-        }
-        Some("group") => "this task references a group; put `loop:` in that group file's object, beside its `tasks:`",
-        Some("sequence") => "this task references a sequence document; put `loop:` at that document's root, beside its `sequence:`",
-        Some("prompt") => "a prompt task repeats through its document's own frontmatter `loop:`; or wrap the task in an inline `sequence:` and put `loop:` beside that",
-        Some("task") => "this task references a task file; wrap it in an inline `sequence:` and put `loop:` beside that",
-        Some(_) => "shell and side-effect tasks repeat only inside a looping container; wrap the task in an inline `sequence:` and put `loop:` beside that",
-        None => "a step that runs the document body has no loop of its own; put `loop:` at the sequence document's root, or on an inline `sequence:` or a `group:` object",
-    };
-    Err(CompositionError::TaskLoopMisplaced { source_path: origin.to_path_buf(), property: child_property(property, "loop"), hint: hint.into() })
+    Ok(())
 }
 
 /// Check a group object's own keys: `loop:` goes to [`container_loop`], and

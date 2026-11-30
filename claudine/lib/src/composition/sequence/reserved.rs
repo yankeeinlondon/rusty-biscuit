@@ -18,15 +18,17 @@ use simplified_schema::validation::{KEY_ADVICE_SCOPE_ANNOTATION, KeyAdviceScope}
 
 use super::model::ExecutableField;
 
-/// The six mutually-exclusive executable fields. Exactly one may appear on a
+/// The eight mutually-exclusive executable fields. Exactly one may appear on a
 /// task; a step may carry zero (it runs the document body) or one.
-pub const EXECUTABLE_KEYS: &[&str] = &["prompt", "shell", "side_effect", "group", "task", "sequence"];
+pub const EXECUTABLE_KEYS: &[&str] =
+    &["compose", "inline-compose", "prompt", "shell", "side_effect", "group", "task", "sequence"];
 
 /// Optional task fields that live alongside an executable and are consumed as
 /// task configuration, never as authored state.
 ///
-/// `with` carries a prompt task's document inputs and `when` is every task's
-/// guard; a step using either name gets the option, never step data. `params`
+/// `with` carries a callee's defined values, `default-values` its fallback
+/// values, and `when` is every task's guard; a step using any of those names
+/// gets the option, never step data. `params`
 /// is not an option, so a step's `params:` is ordinary data (`seq.params`).
 /// `loop` is an inline nested sequence's loop;
 /// [`super::grammar::validate_task_grammar`] rejects it on every other task
@@ -37,20 +39,21 @@ pub const EXECUTABLE_KEYS: &[&str] = &["prompt", "shell", "side_effect", "group"
 /// they are extracted as options so a parent never reads them as step data,
 /// and [`super::declarations`] refuses them beside any other source.
 pub const TASK_OPTION_KEYS: &[&str] = &[
-    "name", "with", "timeout", "operation", "flow", "when", "loop",
+    "name", "with", "default-values", "timeout", "operation", "flow", "when", "loop",
     "initialize", "start", "success", "failure", "blocked", "cancelled", "finalize",
     "$schema", "$state", "template",
 ];
 
 /// The declarations a sequence owner carries beside its inline list: the
-/// step-state schema and the template defaults.
+/// step-state schema, the template defaults, and the fallback values a task
+/// or container hands its callee (`default-values`).
 ///
 /// They describe the plan, never a value, so no value route may write them:
 /// not a step's state, a template default, a sequence setter, a prompt task's
 /// `with:`, or a runtime `set` during sequence execution
 /// ([`is_declaration_write`]). Root `$schema` is not one of them: it is the
 /// document schema and follows the ordinary document rules.
-pub const SEQUENCE_DECLARATION_KEYS: &[&str] = &["$state", "template"];
+pub const SEQUENCE_DECLARATION_KEYS: &[&str] = &["$state", "template", "default-values"];
 
 /// Fields generated onto every `step_state`. Authors may declare them in a
 /// `$state` schema with `generated`, but may never provide or override a
@@ -123,6 +126,13 @@ pub fn allowed_task_options(field: ExecutableField) -> &'static [&'static str] {
 /// Options the selected executable can consume at this site.
 pub(super) fn allows_task_option(field: ExecutableField, payload: &Value, key: &str) -> bool {
     key == "name" || task_advice_scope().options(field.key(), payload.is_array()).any(|name| name == key)
+}
+
+/// The options `field` takes in one authored form: `inline` for an inline
+/// `sequence: [ … ]` list, otherwise the executable's reference or value
+/// form. `name` is first; the rest follow the shipped table's order.
+pub fn allowed_task_options_for(field: ExecutableField, inline: bool) -> Vec<&'static str> {
+    std::iter::once("name").chain(task_advice_scope().options(field.key(), inline)).collect()
 }
 
 /// The same placement metadata the CLI and editor use for spelling advice.

@@ -3954,8 +3954,8 @@ mod outcome_contract {
             .err()
             .expect("a referencing-site patch must be rejected");
         assert!(
-            matches!(&error, CompositionError::SequenceReferenceInvalid { problem, .. }
-                if problem.contains("meaningless for a `task` task")),
+            matches!(&error, CompositionError::SequenceTaskOptionInvalid { option, executable: Some(field), .. }
+                if option == "timeout" && field.key() == "task"),
             "got: {error}",
         );
     }

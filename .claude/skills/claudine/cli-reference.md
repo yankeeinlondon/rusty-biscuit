@@ -332,8 +332,11 @@ first child. Just-in-time composition rereads each source at its turn, using its
 captured environment and the closed approval membership; a reread cannot grant
 new shell authority.
 
-**One executable per task.** Choose at most one of `prompt` (a file reference),
-`shell`, `side_effect`, `group`, `task`, or `sequence`. A step with none composes
+**One executable per task.** Choose at most one of `compose`, `inline-compose`,
+`prompt` (each a file reference), `shell`, `side_effect`, `group`, `task`, or
+`sequence`; each accepts only its own options (`ExecutableField`, `reserved.rs`
+`allowed_task_options_for`, the `$key-advice-scope` table in
+`registration/sequence.yaml`). A step with none composes
 the source body without repeating its root lifecycle. Nested sequences have their
 own `seq.outputs`; successful children publish one string, nested array, or named
 group dictionary after finalization. `{{ last(seq.outputs) }}` reads the previous

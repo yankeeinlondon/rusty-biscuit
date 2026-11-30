@@ -822,6 +822,33 @@ fn assert_code_fixture(code: &str, kind: &str) {
     insta::assert_snapshot!(format!("code_{code}_human"), human.stderr);
 }
 
+/// An explicit `compose:` checks its target's class through the real
+/// binary: an inline-compose document is one located error row and exit 2,
+/// and the same row written `inline-compose:` previews cleanly.
+#[test]
+fn a_compose_task_names_an_inline_compose_document_as_an_error() {
+    let fixture = CliProcessFixture::named("dry-run-operation-mismatch");
+    install_provider_binary(&fixture, "claude");
+    fs::write(fixture.cwd().join("notes.md"), "---\nprompt: Rewrite the notes.\n---\nNotes\n").unwrap();
+    let sequence = |executable: &str| {
+        format!("kind: sequence\nsequence:\n  - name: review\n    {executable}: ./notes.md\n    with: {{ agent: claude }}\n")
+    };
+    fs::write(fixture.cwd().join("seq.yaml"), sequence("compose")).unwrap();
+    let refused = run(&fixture, &["sequence", "seq.yaml", "--dry-run", "--json"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", refused.stdout);
+    let envelope: Value = serde_json::from_str(&refused.stdout).unwrap();
+    let rows: Vec<&Value> = envelope["diagnostics"].as_array().unwrap().iter()
+        .filter(|row| row["code"] == "composition.operation_mismatch").collect();
+    assert_eq!(rows.len(), 1, "{}", refused.stdout);
+    assert_eq!(rows[0]["severity"], "error");
+    assert!(rows[0]["message"].as_str().unwrap().contains("an inline-compose document"), "{}", rows[0]);
+
+    fs::write(fixture.cwd().join("seq.yaml"), sequence("inline-compose")).unwrap();
+    let accepted = run(&fixture, &["sequence", "seq.yaml", "--dry-run"]);
+    assert_eq!(accepted.status.code(), Some(0), "{}", accepted.stderr);
+    assert!(!accepted.stderr.contains("operation_mismatch"), "{}", accepted.stderr);
+}
+
 /// Two tests per code the registry marks `dry_run_report`, its finding and
 /// its control, plus guards that the list equals the registry's scope and
 /// that every fixture directory and snapshot has its code.
@@ -880,6 +907,10 @@ mod codes {
         file_choice_pending,
         optional_dropped,
         inline_sequence_mismatch,
+        operation_mismatch,
+        task_option_invalid,
+        default_values_invalid,
+        task_target_invalid,
     );
 
     /// The scope comes from the registry: every code it marks
@@ -1586,7 +1617,7 @@ fn a_real_run_stops_at_the_exclusive_executable_step() {
     assert!(
         prose(&real.stderr).contains(
             "The run stopped at: step 1 declares more than one executable field (prompt, sequence); \
-             a step declares at most one of prompt, shell, side_effect, group, task, sequence"
+             a step declares at most one of compose, inline-compose, prompt, shell, side_effect, group, task, sequence"
         ),
         "{}",
         real.stderr

@@ -572,7 +572,9 @@ task metadata (sequence[1])
   ✗ this task has no executable, so it would compose the body of
     renderers/_fleet.yaml, and a YAML file has no body
       at renderers/_fleet.yaml:10:7
-      hint: add an executable such as `prompt: ./metadata.md`
+      hint: add an executable that names a document: a compose file
+            (`compose: ./metadata.md`), an inline-compose file (`inline-
+            compose: ./metadata.md`), or a prompt file (`prompt: ./metadata.md`)
   ℹ not checked: provider, inputs (no executable)
 
 Dry run found 2 errors and 2 warnings; 3 checks not run. Previewed 1 of 2 tasks.

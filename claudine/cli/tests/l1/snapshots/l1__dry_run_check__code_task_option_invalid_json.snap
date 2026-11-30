@@ -1,0 +1,97 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: envelope
+---
+{
+  "file": "/work/seq.yaml",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "composition.task_option_invalid",
+      "severity": "error",
+      "message": "`timeout` is not accepted on a `compose:` task: this executable does not read it; move it to a task whose executable does",
+      "source": {
+        "file": "/work/seq.yaml",
+        "line": 6,
+        "column": 14,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "Remove `timeout`; a `compose:` task takes `name`, `with`, `default-values`, `operation`, `flow`, `when`.",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "review",
+          "property": "sequence[0].timeout"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (the task could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "`timeout` is not accepted on a `compose:` task: this executable does not read it; move it to a task whose executable does",
+          "source": {
+            "file": "/work/seq.yaml",
+            "line": 6,
+            "column": 14,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "review",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (the task could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "`timeout` is not accepted on a `compose:` task: this executable does not read it; move it to a task whose executable does",
+          "source": {
+            "file": "/work/seq.yaml",
+            "line": 6,
+            "column": 14,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "review",
+          "property": "sequence[0]"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 2
+  }
+}

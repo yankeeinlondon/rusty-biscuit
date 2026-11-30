@@ -216,7 +216,7 @@ dropped_optionals! {
         Dry::Dropped(&["topic"]), real: 0, launched: 1;
     a_prompt_task_refuses_its_documents_invalid_optional: prompt_task("prompt: doc.md", "doc.md", OPTIONAL), SEQUENCE,
         Dry::Refused("dm.schema.constraint", &[]), real: 1, launched: 0;
-    an_inline_prompt_task_refuses_its_documents_invalid_optional: prompt_task("prompt: inline.md\n    inline-compose: true", "inline.md", INLINE), SEQUENCE,
+    an_inline_prompt_task_refuses_its_documents_invalid_optional: prompt_task("prompt: inline.md", "inline.md", INLINE), SEQUENCE,
         Dry::Refused("dm.schema.constraint", &[]), real: 1, launched: 0;
     // The root drops it at the start, as the real run warns; the nested
     // step's barrier then rereads the file and refuses it.

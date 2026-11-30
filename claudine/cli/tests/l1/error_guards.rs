@@ -1192,6 +1192,46 @@ mod corpus {
                     site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("prompt.md"), "sequence")),
                 }),
             ),
+            // A task's grammar: an option its executable does not read, an
+            // executable whose target is the wrong class, a malformed
+            // `default-values`, and a target that is not a plain reference.
+            (
+                "CompositionError::SequenceTaskOptionInvalid",
+                Box::new(CompositionError::SequenceTaskOptionInvalid {
+                    option: "with".to_string(),
+                    executable: Some(claudine::composition::ExecutableField::Shell),
+                    inline: false,
+                    hint: "a shell command reads no values".to_string(),
+                    site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("seq.yaml"), "sequence[0].with")),
+                }),
+            ),
+            (
+                "CompositionError::SequenceOperationMismatch",
+                Box::new(CompositionError::SequenceOperationMismatch {
+                    executable: claudine::composition::ExecutableField::Compose,
+                    reference: "./ask.md".to_string(),
+                    target: PathBuf::from("ask.md"),
+                    class: Some(claudine::composition::DocumentClass::InlineCompose),
+                    site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("seq.yaml"), "sequence[0].compose")),
+                }),
+            ),
+            (
+                "CompositionError::SequenceDefaultValuesInvalid",
+                Box::new(CompositionError::SequenceDefaultValuesInvalid {
+                    problem: "`default-values` must be a mapping, got number".to_string(),
+                    key: None,
+                    site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("seq.yaml"), "sequence[0].default-values")),
+                }),
+            ),
+            (
+                "CompositionError::SequenceTaskTargetInvalid",
+                Box::new(CompositionError::SequenceTaskTargetInvalid {
+                    executable: claudine::composition::ExecutableField::Prompt,
+                    authored: "./ask.md -> rows".to_string(),
+                    problem: "takes no suffix".to_string(),
+                    site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("seq.yaml"), "sequence[0].prompt")),
+                }),
+            ),
             // The refusals of an interactive session.
             (
                 "CompositionError::InlineInteractiveUnsupported",

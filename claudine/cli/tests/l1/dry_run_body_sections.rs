@@ -287,10 +287,21 @@ empty_controls! {
     blank_yaml: "seq.yaml", [("seq.yaml", format!("kind: sequence\nagent: goose\n{ROW}"))], &[], NO_EXECUTABLE;
     whitespace_section: "seq.md", [("seq.md", root(ROW, PROLOGUE, "")), ("section.md", "  \n\n".into())], &[], EMPTY;
     caller_empty_prologue: "seq.md", [("seq.md", root(ROW, "", ""))], &["prologue=[]"], EMPTY;
-    task_with_prologue: "seq.md", [
+}
+
+/// A body step takes no `with:`, so a section written there is refused as a
+/// misplaced option rather than read as the body's section.
+#[test]
+fn task_with_prologue() {
+    let fixture = stage("task_with_prologue", &[
         ("seq.md", root("sequence: [{name: body, with: {prologue: ./section.md}}]\n", "", "")),
         ("section.md", SECTION.into()),
-    ], &[], NO_EXECUTABLE;
+    ]);
+    let report = dry_report(&fixture, "seq.md", &[], 2);
+    let rows = errors(&report);
+    assert_eq!(rows.len(), 1, "{report:#?}");
+    assert_eq!(rows[0]["code"], "composition.task_option_invalid", "{report:#?}");
+    assert_live_refusal(&fixture, "seq.md", &[], "is not accepted on a step that runs the document body");
 }
 
 #[test]

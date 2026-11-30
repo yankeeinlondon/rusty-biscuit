@@ -294,6 +294,10 @@ fn declaration_writes_are_detected_by_their_root() {
         ("templates", None),
         ("$schema", None),
         ("state", None),
+        ("default-values", Some("default-values")),
+        ("default-values.agent", Some("default-values")),
+        ("default-values[0]", Some("default-values")),
+        ("default-valuesx", None),
     ] {
         assert_eq!(reserved::declaration_written_by(key), expected, "{key}");
         assert_eq!(reserved::is_declaration_write(key), expected.is_some(), "{key}");

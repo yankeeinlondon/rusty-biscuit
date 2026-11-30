@@ -168,9 +168,42 @@ fn parts(err: &CompositionError) -> Option<(String, String)> {
             "reserved state key".into(),
             format!("Rename `{key}`; Claudine generates it for every step."),
         ),
-        E::SequenceInvalidTaskField { field, executable, .. } => (
-            "task field not valid here".into(),
-            format!("Remove `{field}`, or use an executable that accepts it instead of `{executable}`."),
+        E::SequenceTaskOptionInvalid { option, executable, inline, .. } => (
+            "task option not valid here".into(),
+            match executable {
+                None => format!("Remove `{option}`, or give the step an executable that takes it."),
+                Some(field) => {
+                    let allowed = crate::composition::sequence::reserved::allowed_task_options_for(*field, *inline);
+                    format!(
+                        "Remove `{option}`; {} takes {}.",
+                        if *inline { "an inline `sequence:` task".to_string() } else { format!("a `{}:` task", field.key()) },
+                        allowed.iter().map(|option| format!("`{option}`")).collect::<Vec<_>>().join(", "),
+                    )
+                }
+            },
+        ),
+        E::SequenceOperationMismatch { executable, class, .. } => (
+            "operation does not match its target".into(),
+            match class {
+                Some(crate::composition::DocumentClass::Compose) => "Run it with `compose:`, or `prompt:` to dispatch by class.".into(),
+                Some(crate::composition::DocumentClass::InlineCompose) => "Run it with `inline-compose:`, or `prompt:` to dispatch by class.".into(),
+                Some(_) => "Run a sequence document or data file with `sequence:`.".into(),
+                None => format!("Point `{}:` at a Markdown document.", executable.key()),
+            },
+        ),
+        E::SequenceDefaultValuesInvalid { key, .. } => (
+            "invalid default values".into(),
+            match key {
+                Some(key) => format!("Remove `{key}` from `default-values`; Claudine generates or reserves it."),
+                None => "Write `default-values` as a mapping of property names to values.".into(),
+            },
+        ),
+        E::SequenceTaskTargetInvalid { executable, .. } => (
+            "invalid task target".into(),
+            format!(
+                "Write `{}:` as a plain file reference; select rows with `sequence:` and its `-> offset` or `::operator`.",
+                executable.key()
+            ),
         ),
         E::SequenceUnknownTaskField { key, suggestion, .. } => (
             "unknown task field".into(),

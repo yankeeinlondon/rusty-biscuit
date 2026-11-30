@@ -586,12 +586,12 @@ impl Discovery<'_> {
         property: &str, action_property: &str, scope: &Scope<'_>,
     ) -> Result<(), CompositionError> {
         match field {
-            ExecutableField::Prompt => {
+            ExecutableField::Compose | ExecutableField::InlineCompose | ExecutableField::Prompt => {
                 let reference = expect_reference(value, field, property, origin, action_property)?;
                 if self.pending(&reference, scope, origin, action_property) {
                     return Ok(());
                 }
-                let path = self.loader.load_prompt(&reference, origin)?;
+                let path = self.loader.load_prompt(&reference, origin, field)?;
                 let prompt = InputPrompt {
                     path, source_path: origin.to_path_buf(), property: property.to_string(),
                     owner: scope.owner, with: option_map(options, "with"),

@@ -130,7 +130,10 @@ impl BlockError for CompositionError {
             | CompositionError::SequenceReservedTemplateKey { .. }
             | CompositionError::SequenceExclusiveExecutable { .. }
             | CompositionError::SequenceReservedStateKey { .. }
-            | CompositionError::SequenceInvalidTaskField { .. }
+            | CompositionError::SequenceTaskOptionInvalid { .. }
+            | CompositionError::SequenceOperationMismatch { .. }
+            | CompositionError::SequenceDefaultValuesInvalid { .. }
+            | CompositionError::SequenceTaskTargetInvalid { .. }
             | CompositionError::SequenceUnknownTaskField { .. }
             | CompositionError::SequenceSourceSyntax { .. }
             | CompositionError::SequenceUnknownOperator { .. }
@@ -286,6 +289,24 @@ pub(super) fn render_file_link(path: &std::path::Path) -> String {
 
 /// Project a 1-based line number, or `null` for the `0` sentinel the
 /// composition layer uses to mean "the source carried no line".
+/// A task-grammar error's located file and property, as its detail reads them.
+fn site_detail(base: &mut Value, site: &SequenceSite) {
+    base["source_path"] = json!(site.file.as_deref().map(biscuit_file::to_forward_slash_string));
+    base["property"] = json!(site.property);
+}
+
+/// The class a `composition.operation_mismatch` detail names.
+fn document_class_name(class: crate::composition::DocumentClass) -> &'static str {
+    use crate::composition::DocumentClass as C;
+    match class {
+        C::Compose => "compose",
+        C::InlineCompose => "inline-compose",
+        C::ComposeSequence => "compose-sequence",
+        C::InlineSequence => "inline-sequence",
+        C::DataSequence => "data-sequence",
+    }
+}
+
 fn optional_line(line: usize) -> Value {
     if line > 0 { json!(line) } else { Value::Null }
 }
@@ -514,6 +535,10 @@ impl Diagnostic for CompositionError {
             CompositionError::LifecycleEditFailed { .. } => "composition.lifecycle_edit_failed",
             CompositionError::SequenceUndefined { .. } => "composition.sequence_undefined",
             CompositionError::SequenceSourceShape { .. } => "composition.sequence_shape",
+            CompositionError::SequenceTaskOptionInvalid { .. } => "composition.task_option_invalid",
+            CompositionError::SequenceOperationMismatch { .. } => "composition.operation_mismatch",
+            CompositionError::SequenceDefaultValuesInvalid { .. } => "composition.default_values_invalid",
+            CompositionError::SequenceTaskTargetInvalid { .. } => "composition.task_target_invalid",
             CompositionError::InlineInteractiveUnsupported { .. } => {
                 "composition.inline_interactive_unsupported"
             }
@@ -647,6 +672,26 @@ impl Diagnostic for CompositionError {
             CompositionError::CheckFailed { cause, .. } => return checked_diagnostic(cause).detail(),
             CompositionError::SequenceSourceShape { actual_type, .. } => {
                 base["actual_type"] = json!(actual_type);
+            }
+            CompositionError::SequenceTaskOptionInvalid { option, executable, site, .. } => {
+                site_detail(&mut base, site);
+                base["option"] = json!(option);
+                base["executable"] = json!(executable.map(|field| field.key()));
+            }
+            CompositionError::SequenceOperationMismatch { executable, target, class, site, .. } => {
+                site_detail(&mut base, site);
+                base["executable"] = json!(executable.key());
+                base["target"] = json!(biscuit_file::to_forward_slash_string(target));
+                base["class"] = json!(class.map(document_class_name));
+            }
+            CompositionError::SequenceDefaultValuesInvalid { key, site, .. } => {
+                site_detail(&mut base, site);
+                base["key"] = json!(key);
+            }
+            CompositionError::SequenceTaskTargetInvalid { executable, authored, site, .. } => {
+                site_detail(&mut base, site);
+                base["executable"] = json!(executable.key());
+                base["authored"] = json!(authored);
             }
             CompositionError::ComposeFailed(MarkdownError::Interpolation {
                 cause,

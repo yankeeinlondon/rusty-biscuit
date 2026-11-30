@@ -151,7 +151,7 @@ fn a_task_field_meaningless_for_the_executable_is_rejected() {
 
     let stderr = run_and_flatten(&workspace, &doc, &[]);
     assert!(
-        stderr.contains("`with`") && stderr.contains("not valid for a `shell` task"),
+        stderr.contains("`with` is not accepted on a `shell:` task"),
         "expected the invalid-task-field rejection; stderr:\n{stderr}"
     );
 }
