@@ -223,3 +223,45 @@ I ran canonical, filtered Level 1 recipes in both areas on Linux. Their four com
 | Terminal presentation and width | Level 2 is appropriate for style, width and stream detection. Review 23 records seven detached tmux reference-report cases and one dry-run approval case. Its WezTerm-specific hyperlink case capability-skipped. I used that existing terminal evidence and reran the affected diagnostic content at Level 1. The feature has no input encoding requirement that needs Level 3. |
 
 The implementation log's historical test results and statements about the order of initialization and checking agree with the evidence reviewed here. The stale values in R24-F4 occur despite the stated order. I left the implementation record and the specification as written.
+
+## Repair
+
+> **started at:** 2026-11-30T00:02:45+00:00
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R24-F1 | **Supplied section targets are reported twice when recovery is allowed.** Class: two producers' records of one occurrence are matched by authored source coordinates alone, so an occurrence with no authored position is counted twice. | pending |  |
+| R24-F1.1 | Ordinary and lifecycle compose success, human and JSON, `--state` and `--set`, both section keys: one error-grade reference with its hint, broken count 1, same output, file-level location; target created or `[]` clears it. | pending |  |
+| R24-F1.2 | Repeated supplied slots, same target in both sections, setter reaching two inclusions of one child, root slot plus child occurrences: one row per slot per occurrence. | pending |  |
+| R24-F1.3 | JSON and plain policy refusal after composition began (`dm.compose.empty_body` denied; independent child failure denied), both modes: one missing-section row beside the denial, same stop and reference summary. | pending |  |
+| R24-F1.S1 | Single-stage stops (no allowance; pending epilogue dependency) and standalone reference command: unchanged. | pending |  |
+| R24-F1.S2 | Authored, computed, quoted-body, stdin, and tolerant Claudine routes: each genuine report preserved, one per producer. | pending |  |
+| R24-F2 | **Section overrides point to values the document did not use.** Class: a location is looked up by the destination field's name without checking that the file authored the effective value, so a displaced value is cited. | pending |  |
+| R24-F2.1 | Darkmatter graph and compose report, `--set` over an authored scalar (both keys, both modes, allowed and not, scalar replaced by two entries): supplier or file-only location, grade and refusal/recovery preserved. | pending |  |
+| R24-F2.2 | Claudine prompt graph, compose warning, live refusal, sequence task `with:`, with and without `ignore_invalid`: override or proven task-input position, else file-only; task trail and typed error preserved. | pending |  |
+| R24-F2.3 | Lifecycle `initialize` assigns a section over a declared one (compose warning and approval refusal): winning assignment position where proven, else file-only. | pending |  |
+| R24-F2.S1 | Controls: no setter, computed authored section, `--state` under a local declaration, no authored field, pending-command override: unchanged. | pending |  |
+| R24-F3 | **Compose-only inclusion warnings lose the corrective hint.** Class: a tolerated failure projected into a warning discards the typed remediation and resolution details its producer already holds. | pending |  |
+| R24-F3.1 | Claudine dry run (chained, inline, sequence task; included child) for missing `::file`, `::code`, `prologue:`, `epilogue:` with `ignore_invalid: true`: warning keeps occurrence and grade, names the authored construct and no-match detail, has an edit; creating the target clears it. | pending |  |
+| R24-F3.2 | Darkmatter stdin with missing absolute targets and allowance: one warning with the correction and typed reference detail; stdin location and publication policy kept. | pending |  |
+| R24-F3.3 | Tolerated unsupported local target (named `md compose` both modes, Claudine dry): specific cause and grade kept, hint suggests a compatible inclusion; supported target clears it. | pending |  |
+| R24-F3.4 | Lifecycle compose with a section first supplied by `initialize`: any recovery left to composition carries its edit; once the graph sees it, one actionable record. | pending |  |
+| R24-F3.S1 | Reference-report correction routes: record and policy unchanged. | pending |  |
+| R24-F4 | **Lifecycle reference checks use values that `initialize` replaced.** Class: a check after a lifecycle boundary reads frontmatter state from before the boundary while later stages read the newer state. | pending |  |
+| R24-F4.1 | `::file`, `::code`, and both sections with a new target selected by `initialize`: new content published with no broken reference; without `initialize` the old-path refusal stays. | pending |  |
+| R24-F4.2 | New target missing: graph checks it and counts it once as broken; refusal without allowance, recovery with it. | pending |  |
+| R24-F4.3 | Assigned `[]` section and assigned false block condition: the reference graph uses them; approval stays condition-blind. | pending |  |
+| R24-F4.S1 | Initializer-created file, stdin (no named-file graph), pre-compose shell collection: unchanged. | pending |  |
+| R24-F5 | **Invalid section shapes get advice for a body directive.** Class: a shared syntax-error variant attaches one construct's remedy to a different authoring construct that needs a different edit. | pending |  |
+| R24-F5.1 | Darkmatter standalone validation and both compose modes, bare `prologue:`/`epilogue:`, plain and JSON: same code, location, exit; section remedy (`[]` or a string). | pending |  |
+| R24-F5.2 | Claudine direct and task chained checks (dry JSON, direct live, live sequence preflight): same section remedy, same stop and severity. | pending |  |
+| R24-F5.S1 | Every other inadmissible section shape and the malformed body directive control: body and schema contracts kept. | pending |  |
+| R24-F6 | **Inline section shape failures lose their specific code and source.** Class: an error translator keyed on document identity treats a failure in authored frontmatter as a failure of a generated body, discarding its typed code and source. | pending |  |
+| R24-F6.1 | Direct inline compose, bare `prologue:`/`epilogue:` beside valid `prompt:`: dry run keeps `dm.directive.parse_failure` at the section line; live keeps identity and stop; `[]` clears it. | pending |  |
+| R24-F6.2 | Referenced inline sequence task and implicit YAML invocation prompt: original section finding and task trail, no different lifecycle error. | pending |  |
+| R24-F6.S1 | Chained document, included child, chained task: unchanged typed error and source. | pending |  |
+| R24-F7 | **The reference guide overstates section-shape parity with compose.** Class: a guide states that two commands share a verdict that their different preparation policies decide differently. | pending |  |
+| R24-F7.1 | `darkmatter/docs/cli/validate.md`: describe what the standalone validator checks before compose-time coercion; behavior unchanged. | pending |  |
+| R24-REC | **Recurrence sweep** named by the review: both section keys and every enclosing occurrence (F1); graph, compose-only warning, and live refusal (F2); Claudine and stdin warning routes and known unsupported target (F3); assigned value, old and new files, construct, and allowance (F4); shared reader, schema predecessor, and guide (F5, F7); direct inline, referred prompt, invocation prompt, included child (F6). | pending |  |
