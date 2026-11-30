@@ -77,7 +77,7 @@ $state:
     os: enum(linux, macos, windows)[](required)
 template:
     slug: "{{ dasherize(name) }}"
-    file: "{{ dasherize(name) }}.md"
+    file: "{{ slug }}.md"
 list:
     - name: Wezterm
       url: https://wezterm.org/
@@ -119,10 +119,13 @@ order:
    `$state`. Evaluate a top-level string default with Darkmatter's normal
    interpolation rules. A whole expression returns its native value.
    Interpolation inside a longer string produces text. Copy literal defaults
-   as written, including strings nested inside a list or mapping. Each
-   default sees the original row after shorthand expansion. Defaults cannot
-   read one another. In the
-   roster above, both expressions compute the slug from `name`.
+   as written, including strings nested inside a list or mapping. Fill
+   defaults in the template's authored order. Each default sees the row
+   after shorthand expansion plus the defaults filled before it. A field
+   the row authors is used instead of its default, and later defaults read
+   the authored value. A default that names a later default reads it as
+   unset. In the roster above, `file` reads the `slug` filled before it, so
+   a row that authors its own `slug` gets a matching `file`.
 3. **Generated fields.** Add `id`, the one-based `index`, `count`,
    `is_first`, and `is_last`. Allocate IDs in row order using the existing
    sequence rule. Lowercase alphanumerics, join runs with a single hyphen,
@@ -150,10 +153,14 @@ For the example above, the result is:
 ]
 ```
 
-> **Reader's note.** Explicit nulls, typed whole expressions, independent
-> defaults, and checks on a working copy match the Claudine sequence behavior
-> this feature is extracting. Treating null as missing or reading defaults in
-> order would change existing sequences when they move to the shared renderer.
+> **Reader's note.** Explicit nulls, typed whole expressions, and checks on a
+> working copy match the Claudine sequence behavior this feature is
+> extracting; treating null as missing would change existing sequences.
+> Ordered defaults are a deliberate change: Claudine evaluates each default
+> against the original row today, so `file: "{{ slug }}.md"` silently
+> renders `.md`. Rosters already author defaults that build on earlier ones
+> (`terminal-apps.yaml`, `multiplexers.yaml`), and a slug-based file name is
+> the intended pattern.
 > A bare blank name can currently slip through Claudine when there is no
 > template. The shared check rejects it in all authored lists and points to
 > the row, so adding an empty template cannot change whether a name is valid.
@@ -446,7 +453,9 @@ paths, and document what an older bundle and an older reader each do.
   a Claudine Markdown inline list and whole `kind: list` file, and an
   installed or embedded Claudine `kind: sequence`. With matching inputs,
   compare complete rendered rows before any run state is added. Cover
-  string shorthand, explicit null, typed defaults, independent defaults,
+  string shorthand, explicit null, typed defaults, ordered defaults (a
+  default reading an earlier default, an authored override, and a later
+  default read as unset),
   ID collisions, an empty list with a malformed declaration, and source
   origins after moving a list to a file. Keep existing runnable sequence
   grammar, lifecycle, and dry-run recovery covered through their normal

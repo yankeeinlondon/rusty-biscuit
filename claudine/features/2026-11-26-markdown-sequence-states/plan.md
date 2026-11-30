@@ -80,22 +80,20 @@ the existing fleet behavior.
    or non-null `prologue` or `epilogue`. Those declarations still go
    through normal validation and composition. An invalid `sequence` source
    declaration retains its own grammar diagnostic. For a bare whole-file
-   reference with no authored action, resolve and classify the root
-   envelope once before `initialize` to prove the compatibility exception.
-   That lookup can read the file's bytes and parse its envelope, since
-   legacy wrappers need no kind marker. Reuse its revision and do the
-   row selection, declaration preparation, and evaluation after admission.
-   A live lookup that fails to establish the exception reports the missing
-   action at the owner. A passive lookup withheld by the request stays
-   deferred until its kind is observable. Inline, explicit selection,
+   reference with no authored action, assume the compatibility exception
+   and read nothing early. When the file is read and classified at its
+   existing time, a whole `kind: sequence` or unkinded wrapper confirms
+   the exception; any other kind runs the check then and reports the
+   missing action at the owner through the post-initialize failure route.
+   A passive check classifies the file when it can observe it and
+   otherwise stays deferred. Inline, explicit selection,
    expression, and shell sources need no lookup to prove the missing
    action. Caller values and setters cannot create an authored source.
    Apply this check even for zero rows. Evidence comes from the spec's
    pre-initialize requirement and exception, `sequence.rs::run_sequence_inner`,
    `wrap/sequence/mod.rs::execute_sequence`, and
    `compose/mod.rs::authored_prompt`, which currently treats null as wrong
-   type. The envelope read is the narrow timing clarification to record in
-   the implementation log.
+   type.
 
 4. **Use the current action catalog.** Check every present key against
    `reserved::EXECUTABLE_KEYS` before value validation, including nulls and
@@ -349,14 +347,11 @@ the existing fleet behavior.
     use the authored null and prompt rules. Keep empty-render failures on
     the ordinary composed-body path.
   - Reuse request-owned parsed bytes and declaration preparation across
-    admission, owner discovery, and rendering. Consume the same parsed
-    revision used to choose the whole-file route. An initializer that
-    creates or changes a source is observed at the existing live
-    preflight boundary. Reuse the admission snapshot until the
-    observation reports a new revision, then reclassify before row
-    planning. A legacy target rewritten into a state source must pass
-    the authored-action check before consuming the new rows, through
-    the post-initialize failure route. File or expression inputs
+    owner discovery and rendering. Classify a whole-file source once, when
+    it is first read at the existing live preflight boundary (after any
+    `initialize` that creates or changes it), and use that same revision
+    for row planning. A non-exception kind with no authored action fails
+    there through the post-initialize failure route (Rule 3). File or expression inputs
     supplied by initialization are available to the row source at
     preflight. Supply the captured effective owner context, including
     setters and writes, to Markdown `expression_source_items` and

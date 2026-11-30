@@ -265,9 +265,17 @@ source. Null markers count as absent. A body made of whitespace has no text.
 This check also applies when a YAML task calls the Markdown document or the
 source is an empty list. A declaration that later yields an empty compose
 prompt still reports `dm.compose.empty_body`, and malformed prompt sources
-keep their existing typed errors. The check does not apply when the source
-is a whole `kind: sequence` file or an unkinded `sequence:` wrapper, whose
-rows keep today's dispatch.
+keep their existing typed errors.
+
+The check does not apply when the source is a whole `kind: sequence` file
+or an unkinded `sequence:` wrapper, whose rows keep today's dispatch. A
+whole-file reference therefore is not judged before `initialize`: Claudine
+assumes the exception and confirms it when it reads the file at its usual
+time. If the file turns out to be anything else (a `kind: list` or a plain
+array), the check runs then and a missing prompt source reports
+`composition.markdown_sequence_without_action` through the normal failure
+route. Inline, selected, and computed sources are checked before
+`initialize`.
 
 ### Diagnostic details and timing
 

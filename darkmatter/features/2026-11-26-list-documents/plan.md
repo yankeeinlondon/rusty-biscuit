@@ -154,8 +154,8 @@ their editor support.
    `schemas/resolve.rs::resolve_authored_schema_with_roots` and the existing slot
    resolution. Prepare schema rules independently of Markdown trigger selection.
    Validate on a copy with Simplified Schema's soft validator, preserving defaults and
-   raw return data. Normalize string shorthand, fill every omitted field from the same
-   original row, then validate the name and allocate metadata, then check the state.
+   raw return data. Normalize string shorthand, fill each omitted field in authored
+   template order against the row plus the defaults already filled, then validate the name and allocate metadata, then check the state.
    Reject null and non-string row types and blank names; accept an object with no name
    when its template supplies one. Use `RowKeyPolicy` for generated, reserved,
    state-excluded and execution-only names. Move the exact Unicode slug and ID
@@ -316,12 +316,11 @@ their editor support.
     return typing. Evidence comes from `expression/scope/{projection,raw,shape}.rs`,
     `PreparedSequenceSchema::validate_step`, and the spec's type guarantees.
 18. **Keep the two roster routes.** Leave `biscuit-terminal/docs/terminal-apps.yaml` as
-    `kind: sequence`. Change `template.file` to `"{{ dasherize(name) }}.md"`, so it
-    never reads another default. Change only the roster-facing type in ConEmu's `apps`
+    `kind: sequence` and leave its contents unchanged: ordered defaults make its
+    `file: "{{slug}}.md"` render as intended. Change only the roster-facing type in ConEmu's `apps`
     declaration to a list of objects with required string `name`, optional `url`, and
     the roster's required OS enum array. Preserve `description` and `apps-supporting` as
-    requirements and the existing `load_data` call. The `template.file` edit is the only
-    roster change and is needed because defaults cannot read one another. Do not edit
+    requirements and the existing `load_data` call. Do not edit
     `biscuit-terminal/docs/research/terminals/_fleet.md`: it already fails before this
     work (`Unknown function: dasherize` on `claudine sequence --dry-run`), and fixing
     the fleets is separate work. Replace the unbound map projection
@@ -461,7 +460,8 @@ two refused invocations per CLI loader route for wiring.
     and restore it on every return.
   - L1 renderer tests compare full arrays for collisions `[a, a-2, a]`, punctuation
     fallback, multilingual input, generated types, overwritten defaults, null, native
-    arrays/numbers, mixed text, independent defaults, open and closed state,
+    arrays/numbers, mixed text, ordered defaults (earlier, authored override, later
+    reads unset), open and closed state,
     coercion/defaults on a copy, and source provenance for inline and moved
     declarations. Verify both successful and failed checks leave the caller map intact.
 
