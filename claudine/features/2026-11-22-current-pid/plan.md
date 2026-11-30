@@ -4,7 +4,7 @@ area: claudine
 total-phases: 4
 created: 2026-11-23
 status: planned
-phase: 2
+phase: 3
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -37,12 +37,92 @@ docs_updated_during_phase_1: []
 docs_created_during_phase_1: []
 skills_files_updated_during_phase_1:
 - .claude/skills/claudine/SKILL.md
+source_files_during_phase_2:
+- darkmatter/lib/src/markdown/compose/context/current.rs
+- darkmatter/lib/src/markdown/compose/context/options.rs
+- darkmatter/lib/src/markdown/compose/call_precheck.rs
+- darkmatter/lib/src/markdown/compose/expression/scope/mod.rs
+- darkmatter/lib/src/markdown/compose/expression/scope/projection.rs
+- darkmatter/lib/src/markdown/compose/expression/call_check.rs
+- darkmatter/lib/src/markdown/compose/tests/lazy_roots.rs
+- darkmatter/lib/src/markdown/schemas/catalog.rs
+- darkmatter/lib/src/lifecycle/executor.rs
+- darkmatter/lib/src/lifecycle/executor/tests.rs
+- darkmatter/lib/src/lifecycle/registry.rs
+- darkmatter/lib/src/lifecycle/registry/tests.rs
+- darkmatter/lib/tests/l1/expression_type_scope.rs
+- darkmatter/lib/tests/l1/current_root_migration_guard.rs
+- darkmatter/cli/tests/l1/host_registration.rs
+- darkmatter/dmls/src/diagnostics/call_check.rs
+- darkmatter/dmls/src/overlay/expressions.rs
+- darkmatter/dmls/src/providers/dsl.rs
+- darkmatter/dmls/tests/l1/main.rs
+- darkmatter/dmls/tests/l1/current_members.rs
+- claudine/lib/src/composition/lifecycle/tests/call_check.rs
+docs_updated_during_phase_2: []
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+- .claude/skills/claudine/SKILL.md
+source_files_during_phase_3:
+- claudine/lib/src/invocation_context.rs
+- claudine/lib/src/invocation_context/tests.rs
+- claudine/lib/src/composition/prepare.rs
+- claudine/lib/src/composition/prepare/bootstrap.rs
+- claudine/lib/src/composition/prepare/service/tests.rs
+- claudine/lib/src/composition/types.rs
+- claudine/lib/src/composition/mod.rs
+- claudine/lib/src/composition/select/tests.rs
+- claudine/lib/src/composition/coordinator/tests.rs
+- claudine/lib/src/composition/error/tests.rs
+- claudine/lib/src/composition/looping/expression.rs
+- claudine/lib/src/composition/looping/expression/tests.rs
+- claudine/lib/src/composition/looping/types.rs
+- claudine/lib/src/composition/looping/engine.rs
+- claudine/lib/src/composition/looping/container.rs
+- claudine/lib/src/composition/sequence/task/mod.rs
+- claudine/cli/src/commands/compose/prep.rs
+- claudine/cli/src/commands/wrap/composition/runner.rs
+- claudine/cli/src/commands/wrap/exec/mod.rs
+- claudine/cli/src/commands/wrap/exec/spawn/mod.rs
+- claudine/cli/src/commands/wrap/exec/spawn/observation.rs
+- claudine/cli/src/commands/wrap/exec/spawn/captured.rs
+- claudine/cli/src/commands/wrap/exec/spawn/inherited.rs
+- claudine/cli/src/commands/wrap/exec/spawn/retained.rs
+- claudine/cli/src/commands/wrap/exec/spawn/semantic.rs
+- claudine/cli/src/commands/wrap/exec/spawn/tests/mod.rs
+- claudine/cli/src/commands/wrap/exec/spawn/tests/observation.rs
+- claudine/cli/src/commands/wrap/exec/spawn/tests/captured.rs
+- claudine/cli/src/commands/wrap/exec/spawn/tests/inherited.rs
+- claudine/cli/src/commands/wrap/exec/spawn/tests/semantic.rs
+- claudine/cli/src/commands/wrap/exec/wiring/session.rs
+- claudine/cli/src/commands/wrap/exec/wiring/tests.rs
+- claudine/cli/src/commands/wrap/harness_orch/attempt.rs
+- claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+- claudine/cli/src/commands/wrap/harness_orch/loop_control/lifecycle_events.rs
+- claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs
+- claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/mod.rs
+- claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/active_state_wiring.rs
+- claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/requeue.rs
+- claudine/cli/src/commands/wrap/harness_orch/prompt.rs
+- claudine/cli/src/commands/wrap/harness_orch/prompt/tests.rs
+- claudine/cli/src/commands/wrap/harness_orch/types.rs
+- claudine/cli/src/commands/wrap/overlay.rs
+- claudine/cli/src/commands/wrap/sequence/mod.rs
+- claudine/cli/src/commands/wrap/wrapper_exec.rs
+- claudine/cli/src/commands/wrap/wrapper_stages.rs
+- claudine/cli/tests/l1/main.rs
+- claudine/cli/tests/l1/current_pid.rs
+docs_updated_during_phase_3: []
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+- .claude/skills/claudine/SKILL.md
 packages:
 - simplified-schema
 - darkmatter
 - darkmatter-cli
 - darkmatter-lsp
 - claudine
+- claudine-cli
 ---
 
 # Implementation plan for wrapper and agent PIDs in `current`
@@ -95,12 +175,12 @@ Every invalid authored shape returns a located error through the public parser o
 
 ### Wave 1
 
-- [ ] Resolve selected members
+- [x] Resolve selected members
   - Add the catalog to the runtime authority and use it in `CurrentScope`, with the base-first member access from Phase 1. Carry it through `ComposeOptions` pipeline discovery and evaluation, `EffectiveStateBuilder`, and the shared lifecycle executor. Check the inline replacement and transclusion builder paths so nested runtime evaluation carries the same selection.
   - Prove runtime membership with a counting provider, an observed null, unsupported reads, default and second-host isolation, unknown paths, and zero provider calls for enumeration. Verify an event-local memo refreshes across events and request-owned built-ins keep their existing lookup.
   - Exercise `md compose` with an isolated installed registration through `darkmatter/cli/tests/l1/host_registration.rs`. Verify static acceptance alongside the runtime warning for a declared PID with absent evidence. Run the same fixture with `upper(current.claudine_pid)` and assert a string-argument diagnostic before effects. Cover an unselected document in the same fixture.
 
-- [ ] Project expression types
+- [x] Project expression types
   - Implement the shared typing and member checks with the Phase 1 accessor. Use `min(current.claudine_pid, 5)`, `min(current.agent_pid || 1, 5)`, and `upper(current.claudine_pid)` as positive and negative controls. The string function registers as `upper(text)` in `expression/functions/strings.rs`. Preserve lack of guard refinements for `current`.
   - Connect both Claudine launch-check routes via `lifecycle/validate.rs` and `composition/sequence/preflight/mod.rs`. In DMLS, give call and member diagnostics and expression completion/hover the selected catalog for body, frontmatter, collection, and lifecycle providers. Resolve installed extension and base member definition locations. Exercise the editor providers against installed-profile fixtures with identical Markdown under default and other-host selection.
   - Run focused expression projection and DMLS L1 suites. Confirm no refresh or provider launch from any passive query.
@@ -109,17 +189,17 @@ Every invalid authored shape returns a located error through the public parser o
 
 ### Wave 2
 
-- [ ] Publish spawn observations
+- [x] Publish spawn observations
   - Implement the shared spawn observation and thread it through `wrapper_exec.rs::run_structured_stream_session`, `harness_orch/attempt.rs::execute_harness_attempt`, `exec/spawn/{semantic,captured,inherited,retained}.rs`, and `exec/wiring/session.rs::run_kimi_wire_session`. Codex app-server and Pi RPC use the retained structured path. Retain the sticky launch signal and reuse the published PID in existing results, live dispatch, and log projections.
   - Add the portable PID observation cases at the existing spawn fixtures. Cover successful and refused spawn, a deterministic post-spawn setup error, retained failure with no fallback, a successful fallback, and an admitted fallback with a spawn error. Use a test-local spawn hook at the shared spawn boundary to return a deterministic I/O error for the fallback call, while the retained child is real. Use the same seam to inject the post-spawn setup failure immediately after the publication point. Check the sticky bit and visible PID independently. Use `fake_pi` and `fake_codex` for readiness and fallback, and `fake_goose`/`fake_echo` for subprocess PID and environment observations.
 
-- [ ] Build Claudine refresh
+- [x] Build Claudine refresh
   - Implement the Phase 1 `AttemptPid` API in `invocation_context.rs`. Install the compiled catalog and refresh provider in canonical preparation, including the provider-free dry-run path. Cover provider-declared null, wrapper identity despite spoofed environment, and the old behavior of unrelated context refreshes in the invocation and preparation tests.
   - This task owns the library refresh API and tests. The spawn task uses `AttemptPid::default()`, `get() -> Option<u32>`, and `set(Option<u32>)` as the agreed interface.
 
 ### After Wave 2
 
-- [ ] Route document attempts
+- [x] Route document attempts
   - propagate the entry cell and replace it on re-entry through `harness_orch/loop_control.rs::{run_harness_loop_inner,prepare_attempt_phase,bootstrap_adopted_document_phase,execute_attempt_phase,recovery_failure_view,publish_pass_preparation}`, `harness_orch/prompt.rs`, and `loop_control/lifecycle_events.rs::build_lifecycle_stack_context_for_materialized`. Use the original materialization for terminal and proxy cleanup and the new cell for re-entry. Include the initial staged lifecycle, pipeline initialization and catch, runner blocked/finalize fallback, and nested target setup in `compose/prep.rs`.
   - Extend `LoopPassPreparation`, its handoff in `wrap/composition/runner.rs`, `compose/prep.rs`, and `LoopIterationOutput`. Use the final attempt's authority for both the document gate stack and its condition in `looping/engine.rs`. Use the empty runtime lookup in sequence and group contexts. Wire prepared task setup/teardown, root/leg guards, and nested `prep` without propagating a parent's child into the target.
   - Add lifecycle integration assertions using `CliProcessFixture`, the existing lifecycle trace cases, and role-tagged outputs. Compare each PID to the fixture's own `std::process::id()` and the wrapper child's PID as returned to the test runner. Use event or fixture barriers for overlapping legs, cancellation, and post-spawn errors. Assert fresh null across ordinary retries, resumes, second loop passes, proxy, and `prep`, and a retained PID at each eligible terminal event and gate. Test sibling prompts, provider-free tasks, and container events before and after the children. Check that nested work returns to the parent's original authority.

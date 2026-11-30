@@ -33,24 +33,122 @@ docs_updated_during_phase_1: []
 docs_created_during_phase_1: []
 skills_files_updated_during_phase_1:
     - .claude/skills/claudine/SKILL.md
+source_files_during_phase_2:
+    - darkmatter/lib/src/markdown/compose/context/current.rs
+    - darkmatter/lib/src/markdown/compose/context/options.rs
+    - darkmatter/lib/src/markdown/compose/call_precheck.rs
+    - darkmatter/lib/src/markdown/compose/expression/scope/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/scope/projection.rs
+    - darkmatter/lib/src/markdown/compose/expression/call_check.rs
+    - darkmatter/lib/src/markdown/compose/tests/lazy_roots.rs
+    - darkmatter/lib/src/markdown/schemas/catalog.rs
+    - darkmatter/lib/src/lifecycle/executor.rs
+    - darkmatter/lib/src/lifecycle/executor/tests.rs
+    - darkmatter/lib/src/lifecycle/registry.rs
+    - darkmatter/lib/src/lifecycle/registry/tests.rs
+    - darkmatter/lib/tests/l1/expression_type_scope.rs
+    - darkmatter/lib/tests/l1/current_root_migration_guard.rs
+    - darkmatter/cli/tests/l1/host_registration.rs
+    - darkmatter/dmls/src/diagnostics/call_check.rs
+    - darkmatter/dmls/src/overlay/expressions.rs
+    - darkmatter/dmls/src/providers/dsl.rs
+    - darkmatter/dmls/tests/l1/main.rs
+    - darkmatter/dmls/tests/l1/current_members.rs
+    - claudine/lib/src/composition/lifecycle/tests/call_check.rs
+docs_updated_during_phase_2: []
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+    - .claude/skills/claudine/SKILL.md
+source_files_during_phase_3:
+    - claudine/lib/src/invocation_context.rs
+    - claudine/lib/src/invocation_context/tests.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/lib/src/composition/prepare/bootstrap.rs
+    - claudine/lib/src/composition/prepare/service/tests.rs
+    - claudine/lib/src/composition/types.rs
+    - claudine/lib/src/composition/mod.rs
+    - claudine/lib/src/composition/select/tests.rs
+    - claudine/lib/src/composition/coordinator/tests.rs
+    - claudine/lib/src/composition/error/tests.rs
+    - claudine/lib/src/composition/looping/expression.rs
+    - claudine/lib/src/composition/looping/expression/tests.rs
+    - claudine/lib/src/composition/looping/types.rs
+    - claudine/lib/src/composition/looping/engine.rs
+    - claudine/lib/src/composition/looping/container.rs
+    - claudine/lib/src/composition/sequence/task/mod.rs
+    - claudine/cli/src/commands/compose/prep.rs
+    - claudine/cli/src/commands/wrap/composition/runner.rs
+    - claudine/cli/src/commands/wrap/exec/mod.rs
+    - claudine/cli/src/commands/wrap/exec/spawn/mod.rs
+    - claudine/cli/src/commands/wrap/exec/spawn/observation.rs
+    - claudine/cli/src/commands/wrap/exec/spawn/captured.rs
+    - claudine/cli/src/commands/wrap/exec/spawn/inherited.rs
+    - claudine/cli/src/commands/wrap/exec/spawn/retained.rs
+    - claudine/cli/src/commands/wrap/exec/spawn/semantic.rs
+    - claudine/cli/src/commands/wrap/exec/spawn/tests/mod.rs
+    - claudine/cli/src/commands/wrap/exec/spawn/tests/observation.rs
+    - claudine/cli/src/commands/wrap/exec/spawn/tests/captured.rs
+    - claudine/cli/src/commands/wrap/exec/spawn/tests/inherited.rs
+    - claudine/cli/src/commands/wrap/exec/spawn/tests/semantic.rs
+    - claudine/cli/src/commands/wrap/exec/wiring/session.rs
+    - claudine/cli/src/commands/wrap/exec/wiring/tests.rs
+    - claudine/cli/src/commands/wrap/harness_orch/attempt.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/lifecycle_events.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/mod.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/active_state_wiring.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/requeue.rs
+    - claudine/cli/src/commands/wrap/harness_orch/prompt.rs
+    - claudine/cli/src/commands/wrap/harness_orch/prompt/tests.rs
+    - claudine/cli/src/commands/wrap/harness_orch/types.rs
+    - claudine/cli/src/commands/wrap/overlay.rs
+    - claudine/cli/src/commands/wrap/sequence/mod.rs
+    - claudine/cli/src/commands/wrap/wrapper_exec.rs
+    - claudine/cli/src/commands/wrap/wrapper_stages.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/l1/current_pid.rs
+docs_updated_during_phase_3: []
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+    - .claude/skills/claudine/SKILL.md
 packages:
     - simplified-schema
     - darkmatter
     - darkmatter-cli
     - darkmatter-lsp
     - claudine
+    - claudine-cli
 decisions-for-review:
     - |-
         A host with two or more extensions of `current` refuses every one of them at its `namespace` line. Each member written by more than one extension is also refused at its key, in every file that writes it. The plan said only "refuse each declaration in a duplicate extension". Alternatives: refuse only the later file in bundle-path order, which gives fewer messages but an arbitrary winner; or refuse only at the members, which says nothing when the extensions are disjoint. Changing this touches only `namespaces.rs::duplicate_extensions` and the expected locations in `host_namespaces.rs::a_second_extension_is_refused_on_every_extension_and_each_repeated_member`.
     - |-
         `GlobalCatalog::current_members()` / `current_member()` on a host catalog take the built-in members from Darkmatter's compiled catalog (`GlobalCatalog::darkmatter()`), then add the host's extension. On Darkmatter's own catalog they use its own `current`. The plan asked for a base-first accessor, but not where a host catalog finds its base. The alternative is to copy the base declaration into every host catalog record, which makes records larger and duplicates the base; a record would then need re-checking whenever Darkmatter's context type changes. Reversing this means adding the base to `GlobalCatalogRecord` and regenerating Claudine's artifact.
+    - |-
+        The plan's negative control was `upper(current.claudine_pid)`, but `upper` accepts a number: its text argument converts numbers, so `upper(2026)` is `"2026"`. The tests use `keys(current.claudine_pid)` and `first(current.agent_pid || 1)` instead, which do refuse a number. `upper(current.claudine_pid)` is a positive case. To refuse it, number-to-text conversion for function arguments would have to change for every function, which is out of scope here.
+    - |-
+        Go-to-definition of a built-in `current` member (such as `current.today`) only works when the document's repository holds `darkmatter/schemas/partials/context-variables.yaml`. Outside this repository there is no file to open, so the definition is empty and the hover names the shipped path. The alternative was to write the compiled partial to a cache file and point at that, which adds a file DMLS must keep in step with the binary.
+    - |-
+        `claudine_pid` is declared `required` and non-null, so the type check treats it as always present. `min(current.claudine_pid, 5)` then needs no `||` fallback. If the provider cannot observe it at run time, the value is `null` plus the partial-capture warning, not an error. The alternative is to type every `current` member as nullable whatever it declares, which would make every arithmetic use of a built-in member need a fallback.
+    - |-
+        Each loop pass after the first gets its own child-ID slot, made where the command line starts the pass, not inside the loop engine as the plan said. The first pass reuses the slot the document was entered with. The alternative was to make the slot inside the engine's per-pass context, which would make the engine know about provider launches. Moving it means changing the pass closure in the `compose` command's `prep` handling and adding a field to the engine's per-pass context.
+    - |-
+        The spawn tests check the readiness and fallback cases with a small scripted stand-in for the provider's control channel and an injectable spawn failure, not the fake Pi and fake Codex programs the plan named. The stand-in makes each outcome (ready, never ready, fallback that starts, fallback that cannot start) certain on every operating system. The alternative is to drive the fake programs, which needs a fake that can be told to never become ready. Redoing this means rewriting four tests in the new spawn observation test file.
+    - |-
+        Events that fire before any provider starts (the first setup event, a blocked launch, the final event when nothing started, and shell approval) read the run without an attempt, so the agent ID there is empty. The plan listed some of these as places to pass the new slot; they would read an empty slot anyway, so the result is the same. If a later change wants these events to name an attempt, each site has to be given the attempt's slot.
+    - |-
+        Loop conditions can now read the built-in `current` members (time, host, and so on), not only the two new IDs, and an unknown `current` member in a condition is an error instead of quietly not matching. The alternative was to admit only the two new IDs in loop conditions, which would treat `current` differently in a condition than everywhere else. Undoing it means narrowing the condition lookup back to the two IDs.
+    - |-
+        Resuming a provider session is not tested end to end: the fake provider used in the command-line tests has no sessions to resume. Resume makes a new attempt at the same place as a retry, which is tested. Adding the test needs a fake provider that keeps and resumes a session.
+    - |-
+        The plan's last group of checks for this step was not added: event-log (JSONL) omission, report null values, the real-terminal (L2) inherited-output run, and cancellation timing. This phase added no event-log or report field; the `current` values are only read by expressions, so those checks would prove an absence that no code here could break. The sentinel `AGENT_PID` environment check and the "only `CLAUDINE_PID` is injected" check were already covered by existing wrapper tests. If the reviewer wants these explicit, they are new tests only; no code changes.
 message-to-agent: |-
-    Phase 1 is in place, but nothing reads the new members at runtime yet.
-    - Use `GlobalCatalog::current_extension()`, `current_members()` (base first) and `current_member(name)` from `darkmatter/lib/src/markdown/schemas/catalog.rs`. A `CurrentMember` carries its own declaration's `definitions` table and a `CurrentMemberOrigin` (`Base` or `Extension`). Claudine's compiled catalog (`claudine_globals()`) carries the extension. `GlobalCatalog::darkmatter()` and other hosts have none.
-    - Installed provenance: `RegisteredHostProfile::namespace("current")` returns a `NamespaceMember` with `extend: true` and `members: Vec<(String, Option<SourcePosition>)>` (1-based key positions in `location`).
-    - Not done in Phase 1, needed by DMLS in Phase 2: definition locations for the built-in `current` members (the compiled base's path, `darkmatter/schemas/partials/context-variables.yaml`, and its key positions). Derive them from that partial passively.
-    - The `just test` run for `claudine` reports `claudine-cli::l1 doctor::a_changed_bundle_darkmatter_refuses_is_an_error_in_both_formats_and_is_left_without_fix` at about 5.0–5.1 s under load. It is 4.39 s alone, and it was already in the slow-test record on HEAD before this phase.
-    - Docs and caller skills are untouched; Phase 4 owns them. `darkmatter/docs/topics/host-registration.md` still says `current` cannot be declared, which is now true only without `extend: true`.
+    Phase 3 is done: `current.claudine_pid` and `current.agent_pid` have runtime answers in every Claudine path.
+    - The API: `invocation_context::{AttemptPid, claudine_current_authority, claudine_current_provider}`, `InvocationContext::attempt_current_authority`, `PrepareOptions::{attempt_pid, current_authority()}`, `looping::loop_current_state`. Canonical preparation now passes Claudine's catalog, so a composed body admits both members.
+    - `agent_pid` is null in sequence/group container events and before any provider starts; it is the attempt's own child (never a parent's or an earlier attempt's) everywhere else, including failure events after a post-spawn error. A fallback that cannot start leaves it null.
+    - New behavior to document: loop conditions read `current` (all members), and an unknown `current` member in a condition is an error. Dry runs render `claudine_pid` and a null `agent_pid`.
+    - Phase 4 owns all docs: `claudine/docs` (lifecycle, loops, the `current` reference), `darkmatter/docs/topics/host-registration.md` (still says `current` cannot be declared), and the use-claudine caller skill. Confirm approval eligibility is unchanged.
+    - Not tested end to end: session resume (no fake provider supports it), JSONL/report absence, L2 inherited output. See decisions-for-review.
 ---
 
 # Implementation Log for 2026-11-22-current-pid (4 phases)
@@ -200,3 +298,91 @@ updated:
   position, and the code is the one the file already uses for `namespace`.
 - The `claudine` repo skill now has a short note about `current.yaml` and the
   extension accessors.
+
+## Phase 2
+
+### What changed
+
+- **Runtime admission.** `CurrentAuthority` carries an optional `CatalogHandle` (`with_catalog`, `catalog()`). `CurrentScope` admits a path whose member is a host extension of the selected catalog, and reads it through the provider like any other observed member. Bare `current` lists the extension members as `null` with no provider call. `ComposeOptions::current_authority()` applies the selected host's catalog, and `ComposeOptions::with_global_catalog` lets a caller with no selected host (Claudine, in Phase 3) hand one over. The options identity encodes the extension member names. The lifecycle executor adds the registry's `global_catalog_handle()` when the inputs carry no catalog, so Claudine lifecycle events admit the PIDs. Inline replacement and transclusion inherit the authority from the options, so nested runs use the same selection (`a_transcluded_child_reads_under_the_selected_catalog`).
+- **Shared typing.** `projection.rs` types a `current` path from the selected catalog (Darkmatter's own when none), member-first with its own `definitions` table. `TypeScope::refine` does nothing for a `current` subject, so a guard never narrows a live value. `call_precheck.rs` passes `options.global_catalog()` to the check.
+- **Claudine launch checks.** Both routes (`lifecycle/validate.rs` and `composition/sequence/preflight/mod.rs`) already build their declared types from Claudine's registry catalog, so they type the PIDs with no source change. Tests prove both routes.
+- **DMLS.** `call_check::with_host_catalog` gives the selected host's catalog to the call diagnostics and to `with_site_scope`, which every provider site uses: body, frontmatter, collection and lifecycle. Completion of `current.` lists the built-in members, then the host's. Hover reads the site's catalog. Definition goes to an extension member's key in the installed namespace file. For a built-in member it goes to its key in `darkmatter/schemas/partials/context-variables.yaml`, if the document's repository holds that file. `catalog.rs::current_base_position` derives the built-in key positions from the compiled-in partial. DMLS takes the root name from Darkmatter's `CURRENT_ROOT`, because the no-separate-root-catalog guard forbids a local spelling.
+- **Existing tests updated by design.** `expression_type_scope::constant_paths_and_indices_are_subjects_and_computed_ones_are_not` listed `current.today` as untyped; it is now typed from the catalog, and the test asserts that a guard does not refine it. `current_root_migration_guard` allows 6 `current.ctx`/`current.env` spellings in `current.rs` (was 4), because the new negative test checks the removed nesting under an extended catalog too.
+
+### Requirement → test
+
+| Requirement | Test |
+| --- | --- |
+| Counting provider; observed null with no warning | `context::current::tests::an_extension_member_is_the_providers_and_an_observed_null_is_no_warning` |
+| Unsupported read is a partial capture | `context::current::tests::an_unsupported_extension_member_is_null_plus_a_partial_capture` |
+| Default and second-host isolation, unknown paths | `context::current::tests::only_the_selected_catalog_admits_its_members`, `compose::tests::lazy_roots::extended_current::without_the_catalog_an_extension_member_is_an_unknown_path`, `call_check::current_extension_tests::default_and_other_catalogs_gain_neither_member` |
+| Zero provider calls for enumeration | `context::current::tests::bare_current_lists_the_extension_members_without_observing_them`, `…::discovery_observes_no_extension_member`, `extended_current::bare_current_names_the_extension_members_and_observes_nothing` |
+| Event-local memo refreshes across events | `context::current::tests::an_event_memo_refreshes_extension_members_across_events`, `lifecycle::executor::tests::an_event_reads_current_extension_members_through_its_registry_catalog` |
+| Every compose surface, transclusion | `extended_current::every_surface_reads_an_extension_member_from_the_provider`, `…::a_transcluded_child_reads_under_the_selected_catalog`, `…::the_selected_catalog_is_the_options_catalog` |
+| `md compose` with an installed registration: static acceptance, runtime warning, misuse, unselected document | `darkmatter-cli::l1 host_registration::compose_admits_a_registered_current_member_only_for_an_identified_document` |
+| Shared typing with positive and negative controls; no guard refinement | `call_check::current_extension_tests::{extension_members_are_typed_by_the_selected_catalog, a_guard_on_a_current_member_refines_nothing}`, `extended_current::the_call_check_rejects_a_misused_member_before_any_read`, `expression_type_scope::constant_paths_and_indices_are_subjects_and_computed_ones_are_not` |
+| Claudine launch-check routes | `composition::lifecycle::tests::call_check::the_current_process_members_are_typed_on_lifecycle_sites`, `…::a_sequence_site_types_the_current_process_members` |
+| DMLS completion, hover, call diagnostic; identical Markdown under default and other host | `darkmatter-lsp::l1 current_members::an_identified_document_sees_the_hosts_current_members`, `…::another_host_without_the_extension_adds_no_member` |
+| DMLS frontmatter and lifecycle sites | `current_members::frontmatter_and_lifecycle_sites_check_the_selected_members` |
+| DMLS definitions, extension and built-in | `current_members::an_extension_member_defines_at_its_installed_namespace_key`, `…::a_base_member_defines_in_the_context_partial_of_the_checkout`, `catalog::current_base_position_tests::every_built_in_member_is_located_at_its_key` |
+| No refresh or launch from a passive query | DMLS gives no `CurrentAuthority` a provider; enumeration and discovery tests above show no provider call |
+
+The collection provider uses the same `with_site_scope` as the frontmatter and lifecycle sites, and no separate L1 case was added for it.
+
+### Gates
+
+- `just test` (claudine): 15788 passed, 16 skipped, no test over 5 s.
+- `just lint` (claudine): it failed once on `clippy::manual_map` in `options.rs::selected_catalog`, which was fixed, and then passed. `cargo clippy --all-targets -D warnings` over `darkmatter`, `darkmatter-lsp`, `darkmatter-cli` and `claudine` is clean.
+- `just check-tier-coverage claudine` (root): nothing stranded.
+- Full suites of the changed upstream packages: `darkmatter` 13160 passed; `darkmatter-lsp` 2198 passed; `darkmatter-cli` 2971 passed; `simplified-schema` 2647 passed.
+- The first full `darkmatter-lsp` run failed `undeclared_property::dmls_has_no_separate_root_catalog_or_evaluation_session`, because DMLS spelled `"current"` itself. DMLS now uses Darkmatter's `CURRENT_ROOT`, and the run is green.
+- No cross-OS check: the change adds no path comparison, process or `cfg` code. The one file-system read (does the context partial exist, for a definition) joins a fixed relative path onto the repository root.
+
+## Phase 3
+
+Phase 3 makes Claudine answer `current.claudine_pid` and `current.agent_pid`
+and scopes the child ID to one provider attempt.
+
+### Progress
+
+- Library: `AttemptPid` (`invocation_context.rs`), Claudine's refresh provider
+  (`claudine_current_authority`/`claudine_current_provider`), the catalog and
+  provider installed in `canonical_compose_options`, `PrepareOptions::attempt_pid`
+  and `current_authority()`, `PreparedComposition`/`BootstrapPreparation::attempt_pid`,
+  `LoopIterationOutput::attempt_pid`, and `current` reads in loop conditions
+  (`loop_current_state`, `LoopExpressionLookup::with_current`).
+- CLI: `SpawnObservation` + `spawn_observed` replace the `child_spawned` bool at
+  every spawn site; the harness carries the attempt cell on
+  `HarnessPromptState`, `MaterializedHarnessPrompt`, and `LoopPassPreparation`.
+- Every harness re-entry (retry, resume, proxy adoption) and every loop pass
+  after the first allocates a fresh cell; a materialized prompt keeps the cell
+  it was made with, so terminal and proxy cleanup read their own child.
+- Loop gates and conditions read the pass's final attempt; container
+  (sequence/group) events read no attempt (`agent_pid` is null).
+
+### Requirements → tests
+
+| Requirement | Test |
+| --- | --- |
+| Captured / inherited spawn publishes the returned child | `cli/.../spawn/tests/observation.rs::{a_captured_spawn_publishes_the_child_it_returns, an_inherited_spawn_publishes_the_child_it_returns}` |
+| Refused spawn publishes nothing | `observation.rs::a_refused_spawn_publishes_nothing` |
+| Post-spawn setup error keeps the child visible | `observation.rs::a_setup_failure_after_the_spawn_keeps_the_child_visible` |
+| Retained ready child / no fallback / successful fallback / failing fallback (sticky bit vs visible PID) | `observation.rs::{a_ready_retained_child_is_the_visible_child, a_retained_child_without_a_fallback_stays_visible, a_successful_fallback_is_the_visible_child, a_fallback_that_fails_to_spawn_leaves_no_visible_child_but_stays_launched}` |
+| Kimi wire session publishes its child | `cli/.../exec/wiring/tests.rs` (attempt cell equals `result.agent_pid`) |
+| Wrapper PID despite spoofed environment; null without a cell; unrelated refreshes unchanged | `lib/src/invocation_context/tests.rs` (three tests) |
+| Canonical preparation admits and answers both members | `lib/.../prepare/service/tests.rs::a_composition_reads_the_wrapper_and_its_attempts_child` |
+| Loop condition reads `current`; unknown member is an error | `lib/.../looping/expression/tests.rs::a_condition_reads_the_attempts_current_members` |
+| Terminal events, failure with retained child, spoofed env, composed body, retry, loop gate + condition, proxy, sequence steps + container events, overlapping group legs, `prep`, dry run | `cli/tests/l1/current_pid.rs` (eleven tests) |
+| Only `CLAUDINE_PID` injected; inherited `AGENT_PID` ignored | existing `cli/tests/l1/wrap_basics.rs` |
+
+### Departures
+
+- Loop-pass cells are allocated in the CLI pass closure (`compose/prep.rs`),
+  not in the engine's per-pass context.
+- Readiness/fallback cases use a test-local scripted control channel and the
+  `#[cfg(test)]` spawn-fault queue rather than `fake_pi`/`fake_codex`.
+- Pre-launch event sites (pipeline initialize, runner blocked/finalize, staged
+  boot, preflight blocked) keep the no-attempt authority; the value is null
+  either way.
+- Not added: session resume end to end, JSONL/report absence, L2 inherited
+  output, and cancellation timing. See decisions-for-review.
