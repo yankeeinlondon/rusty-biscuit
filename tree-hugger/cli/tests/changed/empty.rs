@@ -21,7 +21,7 @@ const MODES: &[(&str, &[&str])] = &[
 /// Runs one mode (plus cause-specific `extra`) and asserts the empty
 /// representation of that mode.
 fn assert_empty_mode(repo: &Repo, cause: &str, mode: &str, args: &[&str]) {
-    let mut all: Vec<&str> = vec!["--verbose", "symbols", "--changed"];
+    let mut all: Vec<&str> = vec!["--verbose", "symbols", "--changed-files"];
     all.extend_from_slice(args);
     let output = repo.hug(&all);
     assert!(crate::cache_stats(&output).starts_with("cache: 0 hits, 0 partial hits, 0 misses; parsed 0 files"), "{cause} / {mode}: no per-file cache work");
@@ -114,15 +114,15 @@ fn classes_renders_the_empty_selection_in_its_outline() {
     std::fs::remove_file(repo.dir.path().join("gone.rs")).unwrap();
     crate::stage_deletion(repo.dir.path(), "gone.rs");
 
-    let terminal = repo.hug(&["classes", "--changed"]);
+    let terminal = repo.hug(&["classes", "--changed-files"]);
     assert!(
         terminal.status.success(),
-        "classes --changed exits 0:\n{}",
+        "classes --changed-files exits 0:\n{}",
         String::from_utf8_lossy(&terminal.stderr)
     );
     assert_eq!(String::from_utf8(terminal.stdout).unwrap(), "");
 
-    let count = repo.stdout(&["classes", "--changed", "--count"]);
+    let count = repo.stdout(&["classes", "--changed-files", "--count"]);
     assert_eq!(count, "0\n");
 }
 
@@ -133,7 +133,7 @@ fn no_source_files_remains_an_error_without_changed() {
     let ordinary = repo.hug(&["--json", "symbols"]);
     assert_eq!(ordinary.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&ordinary.stderr).starts_with("error: No supported source files found in `"), "{}", String::from_utf8_lossy(&ordinary.stderr));
-    let changed = repo.json(&["--json", "symbols", "--changed"]);
+    let changed = repo.json(&["--json", "symbols", "--changed-files"]);
     assert_eq!(changed["files"], serde_json::json!([]));
     assert_eq!(changed["errors"], serde_json::json!([]));
 }

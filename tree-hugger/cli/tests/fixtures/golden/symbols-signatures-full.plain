@@ -5,15 +5,15 @@
   - build_target() bash.sh:6:1
   - function clean_target bash.sh:11:1
   - struct point c.c:3:1
-  - int x [in type point] c.c:4:9
-  - int y [in type point] c.c:5:9
+  - int x [in type point] c.c:4:5
+  - int y [in type point] c.c:5:5
   - typedef struct point point_t c.c:8:1
   - static int origin_count c.c:10:12
   - int point_sum(struct point p) c.c:12:5
   - void reset_origin(void) c.c:16:6
   - namespace Multi c_sharp.cs:3:1
   - public class Ledger c_sharp.cs:5:5
-  - private int total [in class Ledger] c_sharp.cs:7:21
+  - private int total [in class Ledger] c_sharp.cs:7:9
   - public int Total [in class Ledger] c_sharp.cs:9:9
   - public void Add(int amount) [in class Ledger] c_sharp.cs:11:9
   - public static Ledger Empty() [in class Ledger] c_sharp.cs:16:9
@@ -23,11 +23,11 @@
   - class Vector cpp.cpp:5:1
   - Vector(int x, int y) : x_(x), y_(y) [in class Vector] cpp.cpp:7:5
   - int length() const [in class Vector] cpp.cpp:9:5
-  - int x_ [in class Vector] cpp.cpp:12:9
-  - int y_ [in class Vector] cpp.cpp:13:9
+  - int x_ [in class Vector] cpp.cpp:12:5
+  - int y_ [in class Vector] cpp.cpp:13:5
   - int dot(const Vector &a, const Vector &b) [in namespace geometry] cpp.cpp:16:5
   - public class Counter java.java:3:1
-  - private int count [in class Counter] java.java:4:17
+  - private int count [in class Counter] java.java:4:5
   - public Counter(int start) [in class Counter] java.java:6:5
   - public void increment() [in class Counter] java.java:10:5
   - public static Counter zero() [in class Counter] java.java:14:5
@@ -48,12 +48,12 @@
   - sub new_queue [in module Multi::Queue] perl.pl:6:1
   - sub queue_size [in module Multi::Queue] perl.pl:11:1
   - class Account php.php:4:1
-  - private int $balance [in class Account] php.php:6:18
+  - private int $balance [in class Account] php.php:6:5
   - public function deposit(int $amount): void [in class Account] php.php:8:5
   - public static function open(): Account [in class Account] php.php:13:5
   - function open_account(): Account php.php:19:1
   - pub struct Widget rust.rs:4:1
-  - pub size: u32 [in type Widget] rust.rs:5:9
+  - pub size: u32 [in type Widget] rust.rs:5:5
   - pub fn new(size: u32) -> Self [in type Widget] rust.rs:9:5
   - pub fn grow(&mut self, amount: u32) [in type Widget] rust.rs:13:5
   - pub enum Shape rust.rs:18:1
@@ -68,7 +68,7 @@
   - object Tag scala.scala:13:1
   - def empty(): Tag [in module Tag] scala.scala:14:3
   - struct Meter swift.swift:3:1
-  - var reading: Int [in type Meter] swift.swift:4:9
+  - var reading: Int [in type Meter] swift.swift:4:5
   - func doubled() -> Int [in type Meter] swift.swift:6:5
   - protocol Readable swift.swift:11:1
   - func read() -> Int [in interface Readable] swift.swift:12:5

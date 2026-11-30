@@ -111,8 +111,8 @@ pub(crate) struct ExtractedSymbol<'tree> {
     /// The Swift extension whose body declares this symbol: its owner, as
     /// the relation resolver decides it, is the symbol's container.
     pub(crate) container_extension: Option<Node<'tree>>,
-    /// [`is_exported_definition`] of the finished symbol, decided once here
-    /// for every reader of exports and records.
+    /// [`is_exported_definition`] of the finished symbol (never for a local),
+    /// decided once here for every reader of exports and records.
     pub(crate) is_exported: bool,
 }
 
@@ -419,7 +419,10 @@ impl TreeFile {
             .map(|(entry, container_kind)| {
                 let mut extracted = entry.extracted;
                 extracted.symbol.container_kind = container_kind;
-                extracted.is_exported = is_exported_definition(&extracted.symbol, extracted.anchor, root);
+                // A local is never exported, even inside an exported
+                // callable (Rust's `pub` is found on an ancestor).
+                extracted.is_exported = extracted.symbol.scope != SymbolScope::Local
+                    && is_exported_definition(&extracted.symbol, extracted.anchor, root);
                 match entry.container.map(|container| container.lookup) {
                     Some(ContainerLookup::SameFileType { impl_item }) => extracted.container_impl = impl_item,
                     Some(ContainerLookup::Node { node, .. })

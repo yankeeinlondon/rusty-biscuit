@@ -118,8 +118,9 @@ entries in file order, with equal written expressions removed. The relation
 is a written conformance summary: a conditional extension's `where`
 requirements are not represented as edge conditions.
 
-Swift targets retain `source_span`, the written target's location in the
-same file. This evidence survives cache hits and distinguishes header
+Swift targets retain `source_span`, the location of the written target's
+last name in the same file (the whole expression for a target that is not a
+name path). This evidence survives cache hits and distinguishes header
 conformance from extension conformance. With `--signatures full`, an outline
 shows `struct Point: P implements Codable`, retaining the extension addition
 without repeating `P`.

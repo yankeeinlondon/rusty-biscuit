@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use tree_hugger::{
-    CodeRange, ImportRecord, ProgrammingLanguage, SymbolInfo, SymbolKind, SymbolKindData, SymbolScope,
+    Capability, CodeRange, ImportRecord, ProgrammingLanguage, SymbolInfo, SymbolKind, SymbolKindData, SymbolScope,
     SymbolQuery, SymbolRecord, TextSpan, TreeHuggerError, file_identity, has_package_manifest,
     stable_symbol_key, symbol_id_from_stable_key,
 };
@@ -41,7 +41,8 @@ pub(crate) struct PreludeFilter {
 ///
 /// Every file is analyzed with `query`, which must select every kind (a
 /// target is looked up among all of a module's declarations), and kept in
-/// `analyzed` for the scan to reuse. Merges any additional names from the
+/// `analyzed` for the scan to reuse; [`Capability::Imports`] is added to it,
+/// since a prelude's exports are its import records. Merges any additional names from the
 /// `PRELUDE` environment variable (comma-separated).
 pub(crate) fn resolve_prelude_symbols(
     root_dir: &Path,
@@ -49,6 +50,7 @@ pub(crate) fn resolve_prelude_symbols(
     query: &SymbolQuery,
     analyzed: &mut HashMap<PathBuf, Analyzed>,
 ) -> Result<PreludeFilter, TreeHuggerError> {
+    let query = &query.clone().capabilities(query.required_capabilities().into_iter().chain([Capability::Imports]));
     let mut names = HashSet::new();
     let mut exports_by_file: HashMap<PathBuf, Vec<SymbolRecord>> = HashMap::new();
 

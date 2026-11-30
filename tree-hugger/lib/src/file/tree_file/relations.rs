@@ -2537,3 +2537,37 @@ pub(super) fn impl_self_types<'tree>(
         .collect();
     (owners, walk)
 }
+
+/// The owner name-token start for each locally resolved Rust impl self-type
+/// token. Used when the package cannot place the file in its module graph.
+pub(crate) fn rust_local_impl_owners(
+    root: Node<'_>,
+    source: &str,
+    records: &[SymbolRecord],
+) -> HashMap<u32, u32> {
+    let entries = records.iter().filter_map(|record| {
+        let span = record.source.name_span.as_ref()?;
+        let range = span.start_byte as usize..span.end_byte as usize;
+        let name = root.descendant_for_byte_range(range.start, range.end)?;
+        if name.byte_range() != range {
+            return None;
+        }
+        let declaration = name.indexed_parent()?;
+        if declaration.child_by_field_name("name")? != name {
+            return None;
+        }
+        Some(Declared {
+            qualified_name: record.identity.qualified_name.as_str(),
+            kind: record.kind,
+            declaration,
+            anchor: declaration,
+            name,
+        })
+    }).collect();
+    let declarations = Declarations::new(entries, root, ProgrammingLanguage::Rust, source);
+    declarations.walk().impls.iter().filter_map(|&node| {
+        let owner = resolve_self_type(&declarations, node)?.self_type?;
+        let self_name = crate::file::extract::relations::terminal_name(node.child_by_field_name("type")?)?;
+        Some((self_name.start_byte() as u32, declarations.entries[owner].name.start_byte() as u32))
+    }).collect()
+}

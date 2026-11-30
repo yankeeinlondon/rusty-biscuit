@@ -4,15 +4,15 @@
 - function **build\_target()** bash.sh:6:1
 - function **clean\_target()** bash.sh:11:1
 - struct **point { x: int, y: int }** c.c:3:1
-- field **x \[in type point\]** c.c:4:9
-- field **y \[in type point\]** c.c:5:9
+- field **x \[in type point\]** c.c:4:5
+- field **y \[in type point\]** c.c:5:5
 - type alias **point\_t** c.c:8:1
 - *module-private* variable **origin\_count** c.c:10:12
 - *public* function **point\_sum(p: struct point) -\> int** c.c:12:5
 - *public* function **reset\_origin() -\> void** c.c:16:6
 - namespace **Multi** c\_sharp.cs:3:1
 - *public* class **Ledger { total: int, Total: int }** c\_sharp.cs:5:5
-- *private* field **total \[in class Ledger\]** c\_sharp.cs:7:21
+- *private* field **total \[in class Ledger\]** c\_sharp.cs:7:9
 - *public* property **Total \[in class Ledger\]** c\_sharp.cs:9:9
 - *public* method **Add(amount: int) -\> void \[in class Ledger\]** c\_sharp.cs:11:9
 - *public* method **Empty() -\> Ledger \[in class Ledger\]** c\_sharp.cs:16:9
@@ -22,11 +22,11 @@
 - class **Vector { x\_: int, y\_: int }** cpp.cpp:5:1
 - *public* constructor **Vector(x: int, y: int) \[in class Vector\]** cpp.cpp:7:5
 - *public* method **length() -\> int \[in class Vector\]** cpp.cpp:9:5
-- *private* field **x\_ \[in class Vector\]** cpp.cpp:12:9
-- *private* field **y\_ \[in class Vector\]** cpp.cpp:13:9
+- *private* field **x\_ \[in class Vector\]** cpp.cpp:12:5
+- *private* field **y\_ \[in class Vector\]** cpp.cpp:13:5
 - *public* function **dot(a: Vector, b: Vector) -\> int \[in namespace geometry\]** cpp.cpp:16:5
 - *public* class **Counter { count: int }** java.java:3:1
-- *private* field **count \[in class Counter\]** java.java:4:17
+- *private* field **count \[in class Counter\]** java.java:4:5
 - *public* constructor **Counter(start: int) \[in class Counter\]** java.java:6:5
 - *public* method **increment() -\> void \[in class Counter\]** java.java:10:5
 - *public* method **zero() -\> Counter \[in class Counter\]** java.java:14:5
@@ -47,12 +47,12 @@
 - function **new\_queue() \[in module Multi::Queue\]** perl.pl:6:1
 - function **queue\_size() \[in module Multi::Queue\]** perl.pl:11:1
 - *public* class **Account { balance: int }** php.php:4:1
-- *private* field **balance \[in class Account\]** php.php:6:18
+- *private* field **balance \[in class Account\]** php.php:6:5
 - *public* method **deposit(amount: int) -\> void \[in class Account\]** php.php:8:5
 - *public* method **open() -\> Account \[in class Account\]** php.php:13:5
 - *public* function **open\_account() -\> Account** php.php:19:1
 - *public* struct **Widget { size: u32 }** rust.rs:4:1
-- *public* field **size \[in type Widget\]** rust.rs:5:9
+- *public* field **size \[in type Widget\]** rust.rs:5:5
 - *public* method **new(size: u32) -\> Self \[in type Widget\]** rust.rs:9:5
 - *public* method **grow(self, amount: u32) \[in type Widget\]** rust.rs:13:5
 - *public* enum **Shape { Circle, Square }** rust.rs:18:1
@@ -67,7 +67,7 @@
 - *public* module **Tag** scala.scala:13:1
 - *public* method **empty() -\> Tag \[in module Tag\]** scala.scala:14:3
 - *internal* struct **Meter { reading: Int }** swift.swift:3:1
-- *internal* var **reading \[in type Meter\]** swift.swift:4:9
+- *internal* var **reading \[in type Meter\]** swift.swift:4:5
 - *internal* method **doubled() -\> Int \[in type Meter\]** swift.swift:6:5
 - *internal* interface **Readable** swift.swift:11:1
 - *internal* method **read() -\> Int \[in interface Readable\]** swift.swift:12:5

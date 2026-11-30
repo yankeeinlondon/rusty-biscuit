@@ -1,9 +1,14 @@
 pub mod api;
+pub mod changed_paths;
 #[cfg(test)]
 mod changed_paths_tests;
 pub mod commit_links;
 pub mod committed_tree;
 pub mod discovery;
+pub mod eol_reader;
+#[cfg(test)]
+mod eol_reader_tests;
+pub mod git_path;
 mod merge_conflicts;
 pub mod open;
 pub mod recent_commits;
@@ -45,7 +50,12 @@ pub use recent_commits::{
     RecentCommitFileKind, RecentCommitFileTypes, RecentCommitPackages, RecentCommits,
     RecentCommitsOptions, RecentCommitsProjection, RecentCommitsVerbosity, Selection,
 };
-pub use committed_tree::{CommittedEntry, CommittedTreeSnapshot};
+pub use changed_paths::{ChangedPaths, ResolvedChangedBase};
+pub use committed_tree::{
+    CommittedEntry, CommittedEntryKind, CommittedPathKind, CommittedTreeEntry, CommittedTreeSnapshot,
+};
+pub use eol_reader::{EolConversion, EolReader};
+pub use git_path::GitPath;
 pub use status::detect_merge_conflicts;
 pub use status_report::{GitStatusOptions, PreparedGitStatus};
 pub use types::{

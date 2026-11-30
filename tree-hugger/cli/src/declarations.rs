@@ -17,6 +17,7 @@ use tree_hugger::{
     SymbolQueryResult, SymbolRecord, SymbolScope, TreeHuggerError,
 };
 
+use crate::change_selection::ChangeSelection;
 use crate::classes::{self, ClassSelection, ClassSummary};
 use crate::order::{compare, portable_path_cmp, sort_file_records};
 use crate::prelude::{PreludeFilter, resolve_prelude_symbols};
@@ -118,19 +119,30 @@ pub(crate) enum ReportFormat {
 impl ReportFormat {
     /// The capabilities this format shows beyond the declarations: records
     /// written as JSON always carry computed `is_test` and `is_deprecated`
-    /// (so a `false` there means "not set", never "not computed"), `--stats`
-    /// needs `has_docs`, and `--tree` nests by containment, which ctags
-    /// also reads for its container fields.
+    /// (so a `false` there means "not set", never "not computed") and their
+    /// documentation, `--comments` shows the documentation, `--stats` needs
+    /// `has_docs`, and `--tree` nests by containment, which ctags also reads
+    /// for its container fields. A format that shows none of them (`--count`,
+    /// a listing without `--comments`) reads the declarations alone.
     fn capabilities(self) -> Vec<Capability> {
-        match self {
-            Self::Json | Self::JsonFull | Self::JsonLines => vec![Capability::Flags],
+        let mut capabilities = match self {
+            Self::Json | Self::JsonFull | Self::JsonLines => vec![Capability::Flags, Capability::Documentation],
             Self::Stats(_) => vec![Capability::Metrics],
             Self::Terminal { view: View::Tree, .. } => vec![Capability::Containment],
             Self::Export { tree: true, .. } | Self::Export { format: ExportFormat::Ctags, .. } => {
                 vec![Capability::Containment]
             }
             Self::Terminal { .. } | Self::Export { .. } | Self::Count => Vec::new(),
+        };
+        let comments = match self {
+            Self::Terminal { render, .. } => render.show_comments,
+            Self::Export { comments, .. } => comments,
+            _ => false,
+        };
+        if comments {
+            capabilities.push(Capability::Documentation);
         }
+        capabilities
     }
 }
 
@@ -150,6 +162,9 @@ pub(crate) struct DeclarationScan {
     pub(crate) listing: ListingOptions,
     pub(crate) format: ReportFormat,
     pub(crate) verbose: bool,
+    /// `--changed`: only the declarations the comparison reports as added
+    /// or modified, analyzed from the bytes it compared.
+    pub(crate) changes: Option<ChangeSelection>,
 }
 
 /// One file's records after filtering, ready to report.
@@ -238,7 +253,10 @@ pub(crate) fn run(scan: DeclarationScan, analyzer: &Analyzer) -> Result<i32, Tre
     let work = |file: &Path| -> FileOutcome {
         let display = portable_relative(file, &scan.scan_root);
         let reused = reusable.lock().unwrap_or_else(PoisonError::into_inner).remove(file);
-        let analyzed = match reused {
+        let compared = scan.changes.as_ref().and_then(|changes| changes.take_source(file));
+        let analyzed = match (reused, compared) {
+            (None, Some(source)) => analyzer.analyze_source(source, &query),
+            (reused, _) => match reused {
             Some(analyzed) => analyzed
                 .result
                 .narrowed(&query)
@@ -249,6 +267,7 @@ pub(crate) fn run(scan: DeclarationScan, analyzer: &Analyzer) -> Result<i32, Tre
                 .ok_or(())
                 .or_else(|()| analyzer.analyze(file, &query)),
             None => analyzer.analyze(file, &query),
+            },
         };
         match analyzed {
             Ok(analyzed) => FileOutcome {
@@ -266,7 +285,12 @@ pub(crate) fn run(scan: DeclarationScan, analyzer: &Analyzer) -> Result<i32, Tre
 
     let stdout = io::stdout();
     let mut out = BufWriter::new(stdout.lock());
-    let mut errors: Vec<ReportError> = Vec::new();
+    // Sources the comparison could not analyze are file errors of this
+    // report, written first on stderr and last in `--json`.
+    let mut errors: Vec<ReportError> = scan.changes.as_ref().map_or_else(Vec::new, |changes| changes.errors.clone());
+    for error in &errors {
+        let _ = writeln!(stderr, "error: {}: {}", neutralized(&error.file), neutralized(&error.message));
+    }
     let mut sink = Sink {
         out: &mut out,
         errors: &mut errors,
@@ -306,6 +330,7 @@ pub(crate) fn run(scan: DeclarationScan, analyzer: &Analyzer) -> Result<i32, Tre
         format @ ReportFormat::Export { .. } => write_export(&scan, &files, work, format, &mut sink),
     };
 
+    stats.record_unreported_fallback(analyzer.cache(), scan.verbose, &mut stderr);
     if scan.verbose {
         let _ = writeln!(stderr, "{}", stats.summary());
     }
@@ -453,10 +478,14 @@ fn write_json(
                 sort_file_records(&mut index.symbols, display, scan.listing.sort);
                 return serialized(&index).map(Some);
             }
+            let file = prepared.result.index.file.clone();
             let selected = selected_records(scan, display, prepared);
             if selected.records.is_empty() {
                 return Ok(None);
             }
+            let changes_by_id = scan.changes.as_ref().map(|changes| {
+                changes.by_id(&file, selected.records.iter().chain(selected.members.iter().flatten().flatten()))
+            });
             serialized(&FileEntry {
                 file: display,
                 language: selected.language,
@@ -464,6 +493,7 @@ fn write_json(
                 completed_capabilities: &selected.completed_capabilities,
                 symbols: &selected.records,
                 members: selected.members_by_id().as_ref(),
+                changes_by_id: changes_by_id.as_ref(),
             })
             .map(Some)
         })
@@ -565,6 +595,7 @@ fn write_json_lines(
     // Each file's lines are projected, ordered and serialized on its worker.
     let work = |file: &Path| {
         work(file).map(|display, prepared| -> io::Result<Vec<u8>> {
+            let file = prepared.result.index.file.clone();
             let selected = selected_records(scan, display, prepared);
             let mut lines = Vec::new();
             for (position, record) in selected.records.iter().enumerate() {
@@ -577,6 +608,7 @@ fn write_json_lines(
                     completed_capabilities: &selected.completed_capabilities,
                     record,
                     members: selected.members.as_ref().map(|members| members[position].as_slice()),
+                    change: scan.changes.as_ref().and_then(|changes| changes.change(&file, record)),
                 };
                 line.write(&mut lines)?;
             }
@@ -616,7 +648,17 @@ fn tally(
     let _ = in_file_order::<_, ()>(files, work, |file, outcome, flush| {
         let group = grouping.as_mut().map(|grouping| grouping.select_file(file));
         if let Some((_, prepared)) = sink.settle(outcome, scan.verbose) {
-            let records = prepared.classes.iter().flatten().map(|summary| &summary.container)
+            // Under `--changed` a `classes` report counts its changed
+            // members too, and never a container shown only as context.
+            let changed = scan.changes.is_some();
+            let records = prepared
+                .classes
+                .iter()
+                .flatten()
+                .flat_map(|summary| {
+                    let members = changed.then(|| summary.static_methods.iter().chain(&summary.instance_methods));
+                    (!summary.context_only).then_some(&summary.container).into_iter().chain(members.into_iter().flatten())
+                })
                 .chain(prepared.result.index.symbols.iter().filter(|_| prepared.classes.is_none()));
             let mut group = group;
             for record in records {
@@ -894,10 +936,18 @@ fn prepare(
     if let Declarations::Classes(selection) = &scan.command {
         let mut summaries = classes::summarize(&result.index.symbols, selection);
         summaries.retain(|summary| in_prelude(prelude, &summary.container));
+        if let Some(changes) = &scan.changes {
+            classes::retain_changed(&mut summaries, |record| changes.change(&result.index.file, record).is_some());
+        }
         return Prepared {
             result,
             classes: Some(summaries),
         };
+    }
+
+    if let Some(changes) = &scan.changes {
+        let file = result.index.file.clone();
+        result.index.symbols.retain(|record| changes.change(&file, record).is_some());
     }
 
     let Some(filter) = prelude else {

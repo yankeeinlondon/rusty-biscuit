@@ -50,6 +50,22 @@ pub enum SniffError {
         path: PathBuf,
     },
 
+    /// A Git configuration value that decides how data is converted cannot
+    /// be interpreted, so no conversion is guessed.
+    #[error(
+        "invalid value {value} for '{key}' in the configuration of {}",
+        path.display()
+    )]
+    InvalidGitConfig {
+        /// The configuration key, for example `core.autocrlf`.
+        key: &'static str,
+        /// The value Git configuration resolved to, quoted, or `(no value)`
+        /// for a key written without `=`.
+        value: String,
+        /// Repository root whose configuration holds the value.
+        path: PathBuf,
+    },
+
     /// The repository is bare, so it has no working tree or index to inspect.
     #[error("bare repository has no working tree: {}", path.display())]
     BareRepository {
@@ -97,6 +113,103 @@ pub enum SniffError {
         path: PathBuf,
         /// Every conflicted repository-relative path, deduplicated and sorted.
         paths: Vec<PathBuf>,
+    },
+
+    /// The `upstream` base was requested on a branch with no configured
+    /// upstream (`branch.<name>.remote` and `branch.<name>.merge`).
+    #[error("branch '{branch}' has no configured upstream in {path}", path = .path.display())]
+    NoUpstream {
+        /// Short name of the checked-out branch.
+        branch: String,
+        /// Repository root.
+        path: PathBuf,
+    },
+
+    /// A merge-base base (`upstream` or `default`) needs a commit, or
+    /// `upstream` needs a checked-out branch, and `HEAD` has neither.
+    #[error("the '{base}' base needs {needs}, but HEAD is {state} in {path}", path = .path.display())]
+    BaseNeedsBranch {
+        /// The requested keyword: `"upstream"` or `"default"`.
+        base: &'static str,
+        /// What the keyword needs: `"a checked-out branch"` or `"a HEAD commit"`.
+        needs: &'static str,
+        /// What `HEAD` is instead: `"detached"` or `"unborn"`.
+        state: &'static str,
+        /// Repository root.
+        path: PathBuf,
+    },
+
+    /// The ref a merge-base base selects does not exist locally: the
+    /// upstream's tracking ref, `refs/remotes/origin/HEAD`, or its target.
+    /// No fetch is attempted.
+    #[error("the '{base}' base needs '{reference}', which does not exist in {path}", path = .path.display())]
+    MissingBaseRef {
+        /// The requested keyword: `"upstream"` or `"default"`.
+        base: &'static str,
+        /// Full name of the missing ref.
+        reference: String,
+        /// Repository root.
+        path: PathBuf,
+    },
+
+    /// `refs/remotes/origin/HEAD` exists but points directly at an object
+    /// rather than at a branch, so it names no default branch.
+    #[error(
+        "the '{base}' base reads '{reference}', which is not a symbolic ref, so it names no default branch in {path}",
+        path = .path.display()
+    )]
+    BaseRefNotSymbolic {
+        /// The requested keyword: `"default"`.
+        base: &'static str,
+        /// Full name of the direct ref.
+        reference: String,
+        /// Repository root.
+        path: PathBuf,
+    },
+
+    /// `HEAD` and the selected tip share no commit (unrelated histories).
+    #[error("HEAD and '{tip}' have no common ancestor in {path}", path = .path.display())]
+    NoMergeBase {
+        /// The requested keyword: `"upstream"` or `"default"`.
+        base: &'static str,
+        /// Full name of the selected tip ref.
+        tip: String,
+        /// Repository root.
+        path: PathBuf,
+    },
+
+    /// A shallow repository lacks the history needed to find one reliable
+    /// merge base of `HEAD` and the selected tip.
+    #[error(
+        "shallow history in {path} is too short to find the merge base of HEAD and '{tip}'",
+        path = .path.display()
+    )]
+    IncompleteHistory {
+        /// The requested keyword: `"upstream"` or `"default"`.
+        base: &'static str,
+        /// Full name of the selected tip ref.
+        tip: String,
+        /// Repository root.
+        path: PathBuf,
+    },
+
+    /// `HEAD` and the selected tip have more than one best common ancestor
+    /// (a criss-cross merge), so no single base commit can be chosen.
+    #[error(
+        "HEAD and '{tip}' have {count} best common ancestors in {path}: {bases}",
+        count = bases.len(),
+        path = .path.display(),
+        bases = bases.join(", ")
+    )]
+    MultipleMergeBases {
+        /// The requested keyword: `"upstream"` or `"default"`.
+        base: &'static str,
+        /// Full name of the selected tip ref.
+        tip: String,
+        /// Full hex ids of every best common ancestor, sorted.
+        bases: Vec<String>,
+        /// Repository root.
+        path: PathBuf,
     },
 
     /// A path given as repository-relative is not one: empty, absolute, or

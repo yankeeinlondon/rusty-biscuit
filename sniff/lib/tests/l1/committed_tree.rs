@@ -14,7 +14,9 @@ use git2::{IndexEntry, IndexTime, Oid, Repository, Signature};
 use tempfile::TempDir;
 
 use sniff::SniffError;
-use sniff::filesystem::git::{CommittedEntry, CommittedTreeSnapshot, GitRepo};
+use sniff::filesystem::git::{
+    CommittedEntry, CommittedEntryKind, CommittedPathKind, CommittedTreeSnapshot, GitPath, GitRepo,
+};
 
 use crate::builder;
 
@@ -502,4 +504,165 @@ fn committed_tree_at_refuses_anything_but_a_full_commit_id() {
     // A tree id names an object that is not a commit.
     let tree = repo.find_commit(commit).unwrap().tree_id().to_string();
     assert_git_error(git_repo.committed_tree_at(&tree));
+}
+
+/// Stage `bytes` at a raw byte path with `mode` in the index only, for names
+/// that are not UTF-8 or that the host could not create on disk.
+fn stage_raw(repo: &Repository, path: &[u8], mode: u32, bytes: &[u8]) {
+    let id = repo.blob(bytes).expect("blob");
+    let mut raw = entry("placeholder", mode, id);
+    raw.path = path.to_vec();
+    raw.file_size = bytes.len() as u32;
+    let mut index = repo.index().expect("index");
+    index.add(&raw).expect("stage raw entry");
+    index.write().expect("write index");
+}
+
+fn git_path(bytes: &[u8]) -> GitPath {
+    GitPath::new(bytes).expect("valid git path")
+}
+
+#[test]
+fn entries_under_lists_metadata_in_byte_order_without_loading_blobs() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let repo = init(root);
+    stage_blob(&repo, "src/lib.rs", MODE_FILE, b"lib\n");
+    stage_blob(&repo, "src/bin/tool.sh", MODE_EXECUTABLE, b"#!/bin/sh\n");
+    stage_blob(&repo, "src/link", MODE_SYMLINK, b"lib.rs");
+    stage_blob(&repo, "src.rs", MODE_FILE, b"sibling\n");
+    stage_blob(&repo, "other/readme.md", MODE_FILE, b"other\n");
+    let pinned = Oid::from_str("0123456789abcdef0123456789abcdef01234567").unwrap();
+    let mut index = repo.index().unwrap();
+    index.add(&entry("src/vendor", MODE_GITLINK, pinned)).unwrap();
+    index.write().unwrap();
+    let commit = commit_index(&repo, "HEAD", "tree");
+    let snapshot = discover(root).committed_tree_at(&commit.to_string()).unwrap();
+
+    let collector = sniff::performance::PerformanceCollector::new_shared();
+    let listed = sniff::performance::with_current_collector(Some(collector.clone()), || {
+        snapshot.entries_under(Some(&git_path(b"src"))).unwrap()
+    });
+    let counters = collector.snapshot(std::time::Duration::ZERO).counters;
+    assert_eq!(
+        counters.get(sniff::performance::counters::GIT_BLOB_LOADS).copied().unwrap_or(0),
+        0,
+        "metadata only: {counters:?}"
+    );
+    let spelled: Vec<(String, CommittedEntryKind)> = listed
+        .iter()
+        .map(|entry| (entry.path.escaped(), entry.kind))
+        .collect();
+    assert_eq!(
+        spelled,
+        vec![
+            ("src/bin/tool.sh".to_owned(), CommittedEntryKind::File { executable: true }),
+            ("src/lib.rs".to_owned(), CommittedEntryKind::File { executable: false }),
+            ("src/link".to_owned(), CommittedEntryKind::Symlink),
+            ("src/vendor".to_owned(), CommittedEntryKind::Submodule),
+        ],
+        "the sibling src.rs and other/ are outside the prefix"
+    );
+    assert_eq!(listed[3].object_id, pinned.to_string());
+    let lib_blob = repo.revparse_single(&format!("{commit}:src/lib.rs")).unwrap().id();
+    assert_eq!(listed[1].object_id, lib_blob.to_string());
+
+    let whole: Vec<String> = snapshot.entries_under(None).unwrap().iter().map(|e| e.path.escaped()).collect();
+    assert_eq!(
+        whole,
+        ["other/readme.md", "src.rs", "src/bin/tool.sh", "src/lib.rs", "src/link", "src/vendor"],
+        "the whole tree in git ls-tree -r order"
+    );
+    // A prefix that is not a directory has nothing under it.
+    for prefix in [&b"src/lib.rs"[..], b"src/vendor", b"src/link", b"missing", b"src/missing/deeper"] {
+        assert!(snapshot.entries_under(Some(&git_path(prefix))).unwrap().is_empty(), "{prefix:?}");
+    }
+}
+
+#[test]
+fn entries_under_and_read_git_path_on_an_unborn_head_are_empty() {
+    let dir = TempDir::new().unwrap();
+    init(dir.path());
+    let snapshot = capture(dir.path());
+    assert!(snapshot.entries_under(None).unwrap().is_empty());
+    assert_eq!(snapshot.read_git_path(&git_path(b"a.rs")).unwrap(), CommittedEntry::Absent);
+}
+
+#[test]
+fn read_git_path_reads_names_read_file_cannot_spell() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let repo = init(root);
+    stage_raw(&repo, b"src/caf\xe9.rs", MODE_FILE, b"latin-1 name\n");
+    stage_raw(&repo, b"src/back\\slash.rs", MODE_FILE, b"backslash name\n");
+    stage_blob(&repo, "src/plain.rs", MODE_FILE, b"plain\n");
+    let commit = commit_index(&repo, "HEAD", "names");
+    let snapshot = discover(root).committed_tree_at(&commit.to_string()).unwrap();
+
+    assert_eq!(
+        snapshot.read_git_path(&git_path(b"src/caf\xe9.rs")).unwrap(),
+        CommittedEntry::Blob { bytes: b"latin-1 name\n".to_vec(), executable: false }
+    );
+    assert_eq!(
+        snapshot.read_git_path(&git_path(b"src/back\\slash.rs")).unwrap(),
+        CommittedEntry::Blob { bytes: b"backslash name\n".to_vec(), executable: false }
+    );
+    assert!(snapshot.read_file("src/back\\slash.rs").is_err(), "the string API rejects '\\'");
+    // The byte reader agrees with the string reader where both can spell the path.
+    assert_eq!(snapshot.read_git_path(&git_path(b"src/plain.rs")).unwrap(), read(&snapshot, "src/plain.rs"));
+    assert_eq!(snapshot.read_git_path(&git_path(b"src/plain.rs/below")).unwrap(), CommittedEntry::Absent);
+    assert_eq!(snapshot.read_git_path(&git_path(b"src")).unwrap(), CommittedEntry::Directory);
+    // Listing keeps the raw bytes, so each entry reads back exactly.
+    for listed in snapshot.entries_under(None).unwrap() {
+        assert!(matches!(snapshot.read_git_path(&listed.path).unwrap(), CommittedEntry::Blob { .. }), "{}", listed.path);
+    }
+    let escaped: Vec<String> = snapshot.entries_under(None).unwrap().iter().map(|e| e.path.escaped()).collect();
+    assert_eq!(escaped, ["src/back\\\\slash.rs", "src/caf\\xe9.rs", "src/plain.rs"]);
+}
+
+#[test]
+fn entries_under_a_missing_subtree_object_is_an_error() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let repo = init(root);
+    stage_blob(&repo, "src/lib.rs", MODE_FILE, b"lib\n");
+    let commit = commit_index(&repo, "HEAD", "tree");
+    let snapshot = discover(root).committed_tree_at(&commit.to_string()).unwrap();
+    let src_tree = repo.revparse_single(&format!("{commit}:src")).unwrap().id();
+    delete_object(&repo, src_tree);
+    assert_git_error(snapshot.entries_under(None));
+    assert_git_error(snapshot.entries_under(Some(&git_path(b"src"))));
+}
+
+#[test]
+fn entry_kind_reads_tree_entries_without_their_objects() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let repo = init(root);
+    stage_blob(&repo, "pkg/Cargo.toml", MODE_FILE, b"[package]\n");
+    stage_blob(&repo, "pkg/run.sh", MODE_EXECUTABLE, b"#!/bin/sh\n");
+    stage_blob(&repo, "pkg/link", MODE_SYMLINK, b"run.sh");
+    let pinned = Oid::from_str("0123456789abcdef0123456789abcdef01234567").unwrap();
+    let mut index = repo.index().unwrap();
+    index.add(&entry("pkg/vendor", MODE_GITLINK, pinned)).unwrap();
+    index.write().unwrap();
+    let commit = commit_index(&repo, "HEAD", "tree");
+    let snapshot = discover(root).committed_tree_at(&commit.to_string()).unwrap();
+    let manifest = repo.revparse_single(&format!("{commit}:pkg/Cargo.toml")).unwrap().id();
+    delete_object(&repo, manifest);
+
+    let kind = |path: &[u8]| snapshot.entry_kind(&git_path(path)).unwrap();
+    assert_eq!(kind(b"pkg/Cargo.toml"), Some(CommittedPathKind::File { executable: false }), "its blob is gone");
+    assert_eq!(kind(b"pkg/run.sh"), Some(CommittedPathKind::File { executable: true }));
+    assert_eq!(kind(b"pkg/link"), Some(CommittedPathKind::Symlink));
+    assert_eq!(kind(b"pkg/vendor"), Some(CommittedPathKind::Submodule));
+    assert_eq!(kind(b"pkg"), Some(CommittedPathKind::Directory));
+    assert_eq!(kind(b"pkg/missing"), None);
+    assert_eq!(kind(b"pkg/run.sh/below"), None);
+    assert_git_error(snapshot.read_git_path(&git_path(b"pkg/Cargo.toml")));
+
+    let pkg_tree = repo.revparse_single(&format!("{commit}:pkg")).unwrap().id();
+    delete_object(&repo, pkg_tree);
+    assert_git_error(snapshot.entry_kind(&git_path(b"pkg/Cargo.toml")));
+    assert_eq!(snapshot.entry_kind(&git_path(b"pkg")).unwrap(), Some(CommittedPathKind::Directory));
 }

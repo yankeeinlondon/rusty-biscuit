@@ -2,6 +2,8 @@ pub mod adapter;
 pub mod analysis;
 pub mod builtins;
 pub mod cache;
+pub mod blast_radius;
+pub mod change;
 pub mod corpus;
 pub mod dead_code;
 pub mod error;
@@ -22,6 +24,9 @@ pub use queries::{
     provenance::{QueryProvenance, TranslationStatus, all_query_provenance, query_provenance},
 };
 
+pub use blast_radius::{
+    BlastCoverage, BlastEntry, BlastRadiusReport, BlastRadiusRequest, DependentSearch, SymbolBlast, blast_radius,
+};
 pub use builtins::is_builtin;
 pub use dead_code::{find_dead_code_after, is_terminal_statement};
 pub use error::TreeHuggerError;
@@ -36,6 +41,7 @@ pub use ignore_directives::IgnoreDirectives;
 pub use package::tree_package::{
     TreePackage, TreePackageConfig, find_git_root, find_package_root, has_package_manifest,
 };
+pub use package::references::{PackageReferenceReport, PackageReferenceRequest, package_references};
 pub use rule_registry::{RuleRegistry, RuleSelector};
 pub use shared::*;
 

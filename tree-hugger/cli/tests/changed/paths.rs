@@ -12,7 +12,7 @@ fn spaced_and_non_ascii_paths_are_reported_once() {
     repo.write("日本語/新規.rs", "fn fresh() {}\n");
     repo.write("日本語/追跡.rs", "fn tracked() {}\nfn tracked_edit() {}\n");
 
-    let report = repo.json(&["--json", "symbols", "--changed"]);
+    let report = repo.json(&["--json", "symbols", "--changed-files"]);
     assert_eq!(
         crate::files_and_names(&report),
         vec![
@@ -53,7 +53,7 @@ fn non_utf8_paths_are_selected_where_the_filesystem_allows_them() {
         Err(error) => panic!("could not create non-UTF-8 fixture: {error}"),
     }
 
-    let stdout = repo.stdout(&["symbols", "--changed", "--count"]);
+    let stdout = repo.stdout(&["symbols", "--changed-files", "--count"]);
     assert_eq!(stdout, "1\n", "the non-UTF-8 named changed file is selected");
 }
 
@@ -79,7 +79,7 @@ fn case_insensitive_spelling_differences_resolve_to_one_identity() {
     std::fs::rename(repo.dir.path().join("SRC"), repo.dir.path().join("src")).unwrap();
     repo.write("src/lib.rs", "fn one() {}\nfn edited() {}\n");
 
-    let report = repo.json(&["--json", "symbols", "--changed"]);
+    let report = repo.json(&["--json", "symbols", "--changed-files"]);
     let files = crate::files_and_names(&report);
     assert_eq!(
         files.len(),

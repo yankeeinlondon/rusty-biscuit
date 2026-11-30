@@ -67,6 +67,12 @@ impl Analyzer {
         self.cache.is_some()
     }
 
+    /// The persistent cache, when enabled, for library requests of the same
+    /// run (a `--changed` comparison).
+    pub(crate) fn cache(&self) -> Option<&SymbolCache> {
+        self.cache.as_ref()
+    }
+
     /// Runs `query` over `file`, a file identity (see [`read`](Self::read)).
     /// The file is read and hashed once; it is
     /// parsed only when the cache cannot answer. A cache that cannot be read
@@ -82,6 +88,14 @@ impl Analyzer {
     /// scanner output is: it is used verbatim, not resolved again.
     pub(crate) fn read(&self, file: &Path) -> Result<SourceFile, TreeHuggerError> {
         Ok(SourceFile::read_identified(file, self.language)?.experimental_semantics(self.experimental_semantics))
+    }
+
+    /// The cache policy library searches use with this analyzer.
+    pub(crate) fn cache_policy(&self) -> tree_hugger::change::CachePolicy<'_> {
+        match &self.cache {
+            Some(cache) => tree_hugger::change::CachePolicy::Use(cache),
+            None => tree_hugger::change::CachePolicy::Disabled,
+        }
     }
 
     /// [`analyze`](Self::analyze) over a source already [`read`](Self::read).
@@ -298,6 +312,9 @@ pub(crate) struct CacheStats {
     partial_hits: usize,
     misses: usize,
     reused: usize,
+    /// Whether the database's unavailability was already reported; it is the
+    /// same for every file of a run.
+    reported_unavailable: bool,
     started: WorkCounters,
 }
 
@@ -328,8 +345,18 @@ impl CacheStats {
                     }
                     CacheLookup::Miss(miss) => {
                         self.misses += 1;
-                        if verbose && *miss != CacheMiss::Absent {
-                            let _ = writeln!(err, "{}", neutralized(&format!("cache: {display}: {miss}")));
+                        match miss {
+                            CacheMiss::Absent => {}
+                            CacheMiss::Unavailable(_) => {
+                                if verbose && !self.reported_unavailable {
+                                    self.reported_unavailable = true;
+                                    let _ = writeln!(err, "{}", neutralized(&format!("cache: {miss}")));
+                                }
+                            }
+                            _ if verbose => {
+                                let _ = writeln!(err, "{}", neutralized(&format!("cache: {display}: {miss}")));
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -337,6 +364,19 @@ impl CacheStats {
                     let _ = writeln!(err, "{}", neutralized(&format!("cache: {display}: write failed: {error}")));
                 }
             }
+        }
+    }
+
+    /// With `verbose`, writes the fallback reason of a lookup `cache` made
+    /// outside this scan (a `--changed` comparison of a file the scan never
+    /// reads), unless the scan already reported one.
+    pub(crate) fn record_unreported_fallback(&mut self, cache: Option<&SymbolCache>, verbose: bool, err: &mut dyn Write) {
+        if verbose
+            && !self.reported_unavailable
+            && let Some(reason) = cache.and_then(SymbolCache::unavailable_reason)
+        {
+            self.reported_unavailable = true;
+            let _ = writeln!(err, "{}", neutralized(&format!("cache: uncached fallback: {reason}")));
         }
     }
 

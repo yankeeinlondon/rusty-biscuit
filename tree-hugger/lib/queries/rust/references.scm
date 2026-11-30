@@ -4,6 +4,10 @@
 ; Simple identifier references in expressions
 (identifier) @reference
 
+; These contextual identifiers are anonymous in a macro token tree.
+; The capture reader checks that the token is used as a name.
+(token_tree ["default" "union" "gen"] @reference.contextual)
+
 ; Type references (type identifiers used in type annotations)
 (type_identifier) @reference
 

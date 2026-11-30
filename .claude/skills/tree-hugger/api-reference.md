@@ -65,7 +65,11 @@ pub struct Occurrence {
     pub span: TextSpan,
     pub kind: OccurrenceKind,      // Call | Usage
     pub confidence: Confidence,    // Scoped | NameOnly | Unresolved
+    pub field_use: Option<FieldUse>, // Rust/Go/C/C++ field uses only (never Scoped; NameOnly over in-file member fields)
 }
+pub struct FieldUse { pub access: FieldAccess, pub receiver: String, pub receiver_span: TextSpan }
+// FieldAccess: Read | Write | Initializer | Pattern; a Rust shorthand `P { x }` or a Go
+// named-type key `T{X: 1}` is a value occurrence then a field use at one span
 pub struct ReferenceCoverage { pub owner: Option<SymbolRef>, pub span: TextSpan, pub state: CoverageState, pub reasons: Vec<LimitReason> }
 // CoverageState: Complete | Limited
 // LimitReason: UnsupportedLanguage, UnsupportedBindingForm, MissingCallCapture,
@@ -73,7 +77,9 @@ pub struct ReferenceCoverage { pub owner: Option<SymbolRef>, pub span: TextSpan,
 ```
 
 The same lists sit on `FileSymbolIndex::{occurrences, reference_coverage}`
-under `Capability::Occurrences` (empty = not computed). Contract:
+under `Capability::Occurrences` (empty = not computed).
+`FileSymbolIndex::parsed_with_recovery` (never serialized) is the root's
+`has_error` for every query, stored in the Items section. Contract:
 `tree-hugger/docs/references.md`; language tables:
 `tree-hugger/docs/references/language-support.md`.
 
@@ -106,8 +112,8 @@ text `parse()` parses (the file is never reread). `TreeFile::new` /
 unreadable or non-UTF-8 files, `UnsupportedLanguage`, `ParseFailed`).
 `path()` is the file's `file_identity` (absolute, `.`/`..` and symlinks
 resolved via `canonicalize_simplified`), not the spelling read: every
-spelling of one file has the same path, records, IDs, cache key and entry,
-and a symlink is its target. Detection reads the identity; `Io` and
+spelling of one file has the same path, records and IDs (and the same bytes
+give the same cache key wherever they are), and a symlink is its target. Detection reads the identity; `Io` and
 `UnsupportedLanguage` name the spelling given. `scanner::collect_files` and
 `scanner::collect_selected_files` (plus caller-resolved explicit files, listed
 whatever `.gitignore`/fixture exclusions say, still subject to
@@ -116,15 +122,25 @@ match (Windows 8.3 short names). `tree-hugger/docs/cache-design/entry-format.md#
 
 ```rust
 let source = SourceFile::read("src/lib.rs")?;          // or read_with_language(path, Some(lang))
+// Bytes from elsewhere (a Git blob) under an absolute lexical path used
+// verbatim, never looked up; non-UTF-8 is `Io` (`InvalidData`) naming it.
+// The closure says which dirs held a Cargo.toml in the blob's own tree. For a
+// comparison's base, `BaseTree::holds_cargo_manifest(dir)` returns
+// `Result<bool, ChangeRequestError>`; the crate's `capture::historical_source`
+// adapts it and fails the request on a tree-read error:
+let old = SourceFile::from_historical_bytes(PathBuf::from("/repo/src/old.rs"), bytes, None, |dir| dir == Path::new("/repo"))?;
+source.is_test_file();                                  // file-wide test rule, captured at construction
 source.hash(); source.language(); source.source();
 source.forced_language();                               // Some(lang) only when given (a cache key input)
 let source = source.experimental_semantics(true);       // carried into the parsed TreeFile
 let tree_file: TreeFile = source.parse()?;              // consumes the SourceFile
 let result = SourceFile::read("src/lib.rs")?.query(&query)?;
-// Same result through the persistent cache (parses only when the entry lacks
-// a requested kind or capability):
-let cached = SymbolCache::new(PersistentCache::default_cache("project", true))
-    .query(SourceFile::read("src/lib.rs")?, &query)?;   // cached.result, cached.lookup, cached.write_error
+// Same result through the persistent cache (parses only when the stored
+// analysis lacks a requested kind or capability):
+let cache = SymbolCache::configured()?;                 // TREE_HUGGER_DB, else ~/.tree-hugger.db
+let cache = SymbolCache::open(dir.join("cache.db"));    // or an explicit path (tests); opened lazily
+let cached = cache.query(SourceFile::read("src/lib.rs")?, &query)?; // cached.result, cached.lookup, cached.write_error
+cache.key(&source)?;                                    // the analysis key, 64 lowercase hex
 // Both also come in a `_retaining` form that gives the SourceFile back
 // (its text moved through any parse, never copied), for a caller that keeps
 // the exact bytes only when the result calls for them (`hug refs`):
@@ -138,7 +154,7 @@ let (cached, source) = cache.query_retaining(source, &query)?;
 let query = SymbolQuery::new()                          // every kind, Declarations only
     .kinds([SymbolKindV2::Function, SymbolKindV2::Method])
     .capabilities([Capability::Containment]);
-SymbolQuery::complete_index();                          // what symbol_index_v2() runs
+SymbolQuery::complete_index();                          // what symbol_index_v2() runs: ALL but Comparison
 SymbolQuery::for_passes(&[AnalysisPass::Bind]);         // what symbol_index_with_passes runs
 
 // Predicates and naming inputs: applied after analysis and the cache
@@ -167,7 +183,7 @@ pub struct SymbolQueryResult {
     // private: the applied prefix and predicates
 }
 result.name_prefix();              // prefix on every name not namespace-rooted
-result.narrowed(&narrower_query);  // Some(= a fresh narrower query now) or None: analyze again
+result.narrowed(&narrower_query);  // Some(= a fresh narrower query over the same SourceFile) or None: analyze again
 ```
 
 Predicates push down only what they read (`file/filter.rs::RecordFilter`,
@@ -196,14 +212,17 @@ not valid Unicode, and `lossless_portable_relative` gives the same text or
 |---|---|---|
 | `Declarations` | (always on) | parse pass: records, cheap metadata, imports, exports |
 | `Containment` | Declarations | parent/container/members only, no reference query |
-| `References` | Containment | full bind pass: resolves occurrences, derives the edges, drops the evidence |
+| `References` | Containment, Imports | full bind pass: resolves occurrences, derives the edges, drops the evidence |
 | `Occurrences` | References | keeps `occurrences` + `reference_coverage` (whole file) in the index |
 | `Semantics` | Occurrences | semantic pass (recursion read from the occurrences) |
-| `StructuredDocs` | Declarations | docs pass |
+| `StructuredDocs` | Documentation | docs pass |
 | `Diagnostics` | Reexports | diagnostics pass (reads proven forwarding for the `unused-import` exemption) |
 | `Flags` | Declarations | `visibility.is_test` / `is_deprecated` while records are built (`extract/flags.rs`, `attributes.rs`) |
 | `Metrics` | Declarations | `metrics` facet while records are built (`extract/metrics.rs`) |
-| `Reexports` | Declarations | `FileSymbolIndex::reexports` + `imports[].reexported` (`analysis/reexports.rs`); whole file, no reference captures; `None` = not computed |
+| `Reexports` | Imports | `FileSymbolIndex::reexports` + `imports[].reexported` (`analysis/reexports.rs`); whole file, no reference captures; `None` = not computed |
+| `Comparison` | Declarations | `FileSymbolIndex::comparison` (`change::ComparisonFacts`: `Analyzable(FileFacts { declarations, file_atoms, file_text })` or `Unanalyzable { reason, byte }`); whole file, every kind; never serialized; `None` = not computed |
+| `Documentation` | Declarations | records' `docs` and `SymbolKindData::doc_slots`; always computed, stripped by `SymbolQueryResult::finish` when not required |
+| `Imports` | Declarations | `FileSymbolIndex::imports`/`exports`; always computed, stripped by `finish` when not required |
 
 Flags and metrics are filled in `TreeFile::records_from` (`RecordFacts`) for
 wanted kinds only; without the capability the flags are `false` and the facet
@@ -220,8 +239,33 @@ capabilities (`symbols_query::narrow_queries_equal_the_filtered_records_of_a_ful
 
 ### Caches
 
-`cache::SymbolCache` (persistent, one entry per file, computed key) is the
-only cache the CLI uses; see `tree-hugger/docs/cache-design.md`.
+`cache::SymbolCache` (persistent, one SQLite database, content-addressed
+key) is the only cache the CLI uses; see `tree-hugger/docs/cache-design.md`
+and [cache.md](./cache.md). `SymbolCache::configured() -> Result<Self,
+CacheError>` (`CacheError::Path` when `TREE_HUGGER_DB` is empty or there is
+no home), `SymbolCache::open(PathBuf) -> Self` (never fails; an unusable
+database makes every lookup `CacheMiss::Unavailable(reason)`),
+`SymbolCache::unavailable_reason() -> Option<&str>` (the first such reason
+over every lookup through the cache, including those `blast_radius` and
+`compare_changes` make internally; `None` when none was attempted or all
+reached the database).
+`CacheLookup::{Hit, WidenedCapabilities { parsed }, WidenedKinds,
+Miss(CacheMiss)}`; `CacheMiss::{Absent, Unavailable, Malformed,
+Mismatched, Inconsistent}`; `CachedQueryResult::write_error:
+Option<CacheError>` with `CacheError::{Path, Store(StoreError), Encode,
+Contended(u32)}`; `StoreError::{Unavailable, Foreign, UnknownLayout,
+Corrupt}`.
+
+`cache::database` (behind `hug cache`): `configured_db_path() ->
+Result<PathBuf, CacheError>` (never opens), `clear(&Path) ->
+Result<Cleared, CacheError>` (`Absent` | `Cleared`; never unlinks),
+`dump(&Path, &SourceFile) -> Result<CacheDump, DumpError>` (read-only;
+`DumpError::{Miss, Damaged(CacheMiss), Store, Source}`; `CacheDump` is
+`Serialize`: `database`, `source`, `analysis_key`, `language`,
+`generation`, `coverage`, `sections` of `DumpSection { kind, compressed_bytes,
+uncompressed_bytes, contents }`), plus `DATABASE_VARIABLE` and
+`DATABASE_FILE_NAME`. `cache::testing` is a hidden test API
+([testing.md](./testing.md#cache-tests)).
 `InProcessCache`, `InMemorySymbolCache`, `SymbolSnapshot` and
 `AnalyzerFingerprint` are still exported for library callers but are off the
 CLI path.
@@ -239,7 +283,31 @@ requested (v1 `SymbolInfo` has no recursion field, so nothing to map).
 `work_counters()` returns process-wide atomic counts (`diagnostics_runs`,
 `parser_constructions`, `definition_captures`, `shared_context_steps`,
 `relation_links`, `complexity_walks`, `reference_captures`,
-`occurrence_resolutions`); diff two snapshots with `WorkCounters::since`.
+`occurrence_resolutions`, `reexport_extractions`, `base_source_reads`,
+`base_inventory_walks`, `current_comparison_captures`, `inventory_source_reads`,
+`live_config_reads`, `manifest_reads`, `index_rebuilds`,
+`name_index_fallbacks`, `package_occurrence_loads`); diff two snapshots with
+`WorkCounters::since`. `index_rebuilds` counts cache name indexes rebuilt
+from a served analysis's sections (one per projection),
+`name_index_fallbacks` the package-search candidates whose use/import index
+could not answer (analyzed instead of excluded), `package_occurrence_loads`
+the files a package search loaded with occurrences (candidates and the file
+`package_targets` was asked about; never a judged target, hop or consulted
+file). `base_source_reads`, `base_inventory_walks` and
+`current_comparison_captures` count changed-source capture I/O:
+base entries read for candidate paths (ignore files excluded), base tree
+inventories (`PackageInventory::capture_base`, one per blast-radius run
+that searches a removal; each base blob it reads is a `base_source_reads`),
+and on-disk reads (one per identity). `inventory_source_reads` counts the
+sources `PackageInventory::capture` read itself (paths with no
+`CapturedSource`; a root configuration file it lists, `Package.swift`, is
+read there as bytes that also become its `PackageConfig` entry or
+unreadable limit). `live_config_reads` counts the configuration files
+`PackageConfig::read_live` opened by themselves (those the walk did not
+list), and `manifest_reads` the manifests `classify_package_root` read
+(only `Cargo.toml`/`package.json`; other markers are detected by
+metadata). A blast-radius run's disk content reads are the sum of those
+four, each file once (`lib/tests/l1/blast_radius_reads.rs`).
 `reference_captures` counts references-query runs (at most one per analysis,
 shared by occurrences and diagnostics; none for declaration/containment
 queries) and `occurrence_resolutions` the occurrence resolutions (one per
@@ -302,7 +370,115 @@ let package = TreePackage::with_config(".", config)?;
 let modules = package.modules();
 ```
 
+### Changed Checkout, Capture and Manifests (`lib/src/package/`)
+
+```rust
+use tree_hugger::package::checkout::{ChangedBase, ChangedCheckout, StatusPolicy, ChangeRequestError};
+use tree_hugger::package::capture::{capture_changed_sources, ChangedSource, CurrentSide, BaseSide};
+use tree_hugger::scanner::{SourceSelection, HistoricalIgnores};
+
+ChangedCheckout::preflight(start: &Path, base: ChangedBase, policy: StatusPolicy) -> Result<ChangedCheckout, ChangeRequestError>
+checkout.root() -> &Path                       // file_identity of the worktree root
+checkout.lexical_root() -> &Path               // as discovered
+checkout.base() -> Option<&ResolvedChangedBase> // None under FileOnly
+checkout.changed_paths() -> &[GitPath]         // Git byte order, deletions included
+checkout.present_owned_files() -> Result<HashSet<PathBuf>, ChangeRequestError>
+checkout.repo() -> &GitRepo
+checkout_owns_path(path, root) -> Result<bool, ChangeRequestError> // 40-hop ownership walk
+ChangeRequestError::observation(SniffError, root) -> ChangeRequestError // classifier
+
+capture_changed_sources(&checkout, &selection) -> Result<Vec<ChangedSource>, ChangeRequestError>
+SourceSelection { root, inputs, explicit_files, excluded_files, language }
+selection.collect() / collect_identities() / admits_deleted(&GitPath, &CommittedTreeSnapshot, &mut HistoricalIgnores)
+
+manifest::classify_package_root(dir) -> Result<Option<PackageBoundary>, ManifestError>
+manifest::classify_manifest(path, bytes) / load_cargo_manifest(path, bytes) / load_node_manifest(path, bytes)
+```
+
+`StatusPolicy::FileOnly` keeps Sniff's filtered `changed_paths` (one status
+walk, no base reported); `Symbols` uses `observe_changed_paths` (filters
+disabled, base pinned). Capture requires `Symbols`
+(`ChangeRequestError::BaseNotPinned` otherwise). Present paths are admitted by
+today's `collect_identities`, deleted ones by `admits_deleted` (base-tree
+`.gitignore`/`.ignore` compiled lazily per directory; `info/exclude` and global
+excludes captured once); nested checkouts and gitlinks are dropped; a link or
+non-regular entry replacing an eligible file, an explicit alias escaping the
+checkout, and a committed link are side errors; base object read failures are
+fatal. `collect_selected_files` is a thin wrapper over `SourceSelection::collect`.
+The manifest loaders are called by the package resolvers (`references::config::ConfigLimit::from_manifest_error`); the
+compatibility `has_package_manifest`/`find_package_root` are unchanged. Tests:
+`lib/tests/l1/{changed_capture,manifest_loaders}.rs` (the manifest cells are
+`macro_rules!`-generated with a guard test comparing them to the matrix table).
+
+### Changed Declarations (`lib/src/change/`)
+
+```rust
+use tree_hugger::change::{compare_changes, ChangeRequest, CachePolicy, ChangeReport, ChangeKind, ChangeClass};
+
+compare_changes(ChangeRequest { start, base, selection, cache: CachePolicy::Use(&cache) | CachePolicy::Disabled,
+    include_formatting, include_locals, scope: Option<PackageScope> }) -> Result<ChangeReport, ChangeRequestError>
+// capture_for_comparison captures without the file filters and makes a side outside `scope` Absent
+// before reading it (base side by the base tree's boundaries), pair_moves pairs exact moves (added bytes in Git EOL
+// form), then keeps a unit the file filters select (a move when either path is selected); a move
+// with a syntax error is an error on both sides
+report.changes() -> impl Iterator<Item = &SymbolChange>  // files sorted by path
+ChangeReport { base: ResolvedChangedBase, root, files: Vec<FileComparison>, errors: Vec<ChangeFileError>,
+    base_tree: Option<BaseTree>, captured: CapturedSides { current: HashMap<PathBuf, CapturedSource>, base: HashMap<PathBuf, Vec<u8>> } }
+// `captured`: every side the capture read, reported or not (current: raw disk bytes or read failure,
+// minus files whose `current_source` is set), handed to the inventories so nothing is read twice
+FileComparison { language, base_path, current_path, changes, file_level: Option<FileLevelChange>, current_source: Option<SourceFile> }
+SymbolChange { kind, classes, symbol_kind, scope, name, qualified_name, base, current: Option<ChangeSide>, record, likely_rename: Option<SymbolId> }
+ChangeSide { path, id, span: TextSpan }   // span: raw on-disk offsets
+FileLevelChange { base_path, current_path, base_ranges, current_ranges: Vec<TextSpan>, moved, formatting }
+ChangeFileError { path, side: ChangeSideKind::{Base, Current}, message }
+```
+
+`ChangeClass` is `Signature | Body | Docs | Formatting` (snake_case in
+serde). Modules: `facts.rs` (fingerprints), `matching.rs` (pairing, classes,
+rename hints, Histogram file hunks via `gix-imara-diff`), `compare.rs`
+(capture → EOL conversion → per-file analysis in parallel → ordering). IDs
+come from `stable_symbol_key(language, path, kind, qname, ordinal)`, the same
+as records. Tests: `lib/tests/l1/change_compare.rs`, unit tests in
+`matching.rs`/`compare.rs`.
+
 ## Symbol Types
+
+### Blast Radius and Package References (`lib/src/blast_radius/`, `lib/src/package/references/`)
+
+```rust
+use tree_hugger::{blast_radius, BlastRadiusRequest, DependentSearch, package_references, PackageReferenceRequest};
+use tree_hugger::package::references::{PackageScope, PackageInventory, ReferenceSeed, package_targets};
+
+blast_radius(BlastRadiusRequest { start, base, selection, cache, query, has_declaration_selectors, changes,
+    classes, include_formatting, dependents: DependentSearch::Search { depth: NonZeroUsize, include_name_only } })
+    -> Result<BlastRadiusReport, ChangeRequestError>   // coverage.config_limits; Dependent::{tier, distance, dangling}
+
+let scope = PackageScope::discover(start_dir, checkout_root)?;          // Package | Directory
+let current = PackageInventory::capture(scope, captured)?;  // HashMap<PathBuf, CapturedSource::{Source, Bytes, Unreadable}>; .config: PackageConfig
+let base = PackageInventory::capture_base(scope, &report.base_tree?, report.captured.base)?; // removed seeds only
+package_references(PackageReferenceRequest { inventory, seeds: &[ReferenceSeed { .., qualified_name /* in-file */ }],
+    cache, include_name_only, depth, base: Some(&base) }) -> Result<PackageReferenceReport, _>
+package_targets(&inventory, path, cache) -> PackageTargets { targets: Vec<(TextSpan, ResolvedTarget { path, id, qualified_name, kind, span, route })>,
+    files_searched, limits /* ResolverConfigLimited */, limited_files, inaccessible, config_limits }
+```
+
+`EvidenceSite { kind, written, span, route: Vec<RouteStep { kind: RouteKind, path, span }>, limit: Option<ResolutionLimit>, field_access: Option<FieldAccess> }`.
+Resolvers (`resolver.rs`: `PackageResolver`, `Lookup::{Unique, Missing,
+Limited}`, `UseSite`) are crate-private; a field use (Rust, Go, C, C++) is a
+`field_use` occurrence the search reads in its own loop and the family's
+`resolve` proves from the written type (`members::resolve_field` for Rust; the Go
+resolver's `evaluate` with `field` set, which also decides a named-type literal key;
+`NativeResolver::member` for C/C++). `analysis::field_uses::field_site` is the one
+reading of the forms; there is no package-only member path; every family module
+(`rust/`, `ecma/`, `python/`, `go/`, `swift/`, `scala/`, `c/` + `cpp.rs`,
+`java/`, `csharp/`, `php/`, `perl/`, `lua/`, `shell/` + `bash.rs`/`zsh.rs`)
+derives per-file facts with its own tree-sitter parse (memoized by source
+hash, never stored). `ChangeReport::base_tree`
+(`BaseTree`: the pinned `CommittedTreeSnapshot`) stays open for the base
+inventory. Tests: `lib/tests/l1/{blast_radius,blast_depth,tsconfig_loader}.rs` and
+one `resolution_<family>.rs` per family (`resolution_c.rs`/`resolution_cpp.rs`
+for `Native`, `resolution_shell.rs` for Bash and Zsh; helpers in
+`resolution_support.rs`).
 
 ### SymbolInfo
 
@@ -349,8 +525,8 @@ nor does it carry `type_info.generic_params`/`constraints`,
 `relations.extends`/`implements`, `attributes` or modifiers other than
 `Static`/`StaticStorage`/`Async`
 (`symbols_adapter::record_only_declaration_facts_are_lost_through_the_older_model`). The
-cache refuses a stored facet or a `true` flag whose capability the entry does
-not list, and a record without the facet under `metrics`. Every kind/visibility conversion is a
+cache refuses a stored facet or a `true` flag whose capability the stored
+coverage does not list, and a record without the facet under `metrics`. Every kind/visibility conversion is a
 wildcard-free `match`: adding a variant on one side is a compile error until
 the other side handles it. A converted record is never `is_exported` (export
 comes from declaration syntax, set by `symbol_records()` and the bind pass),
@@ -378,7 +554,8 @@ one eligible same-file declaration; a Rust trait impl adds its trait as written
 to each member and to the resolved self type; see
 `tree-hugger/docs/type-relations.md`; C#/Swift/Scala retain unknown categories
 in `relations.unclassified_bases`, and Swift local-owner extensions add
-conformance with `SymbolRef::source_span` evidence). A lookup made inside one
+conformance with `SymbolRef::source_span` evidence; every base written as a
+name path carries `source_span`, the token of its terminal name). A lookup made inside one
 of several same-named owners (two Rust modules, Scala objects, C# types that
 are not fragments of one type) reads only that owner's members, imports,
 wildcard/unrecorded bindings, bases and Swift raw-type shadowing; reopened

@@ -38,7 +38,7 @@ pub use identity::{
     Cause, EnclosingSlot, FindingIdentity, FindingKey, Occurrence, SectionKey, Slot, number_occurrences, number_rendered,
 };
 pub use presentation::{FindingPresentation, ReferencePresentation, ReferenceReportVisibility};
-pub use report::{FindingCounts, FindingReport, HumanLayout, ReportEntry};
+pub use report::{FindingCounts, FindingReport, HumanLayout, ReportEntry, launch_relative};
 pub(crate) use report::finding_details;
 pub use sink::{FindingId, FindingSink, Subject, SubjectId};
 pub use trail::{Trail, TrailFrame};

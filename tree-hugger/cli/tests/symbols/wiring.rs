@@ -745,7 +745,7 @@ fn json_symbols_carry_visibility_and_current_schema() {
     // `--all-scopes`: the local `localValue` is asserted below.
     let json = json_of(&scratch.stdout(&["--json", "symbols", "--all-scopes", "typescript.ts"]));
 
-    let schema = serde_json::json!({ "major": 5, "minor": 2 });
+    let schema = serde_json::json!({ "major": 5, "minor": 3 });
     assert_eq!(json["report_schema_version"], 1, "TypeScript: report_schema_version");
     assert_eq!(json["schema_version"], schema, "TypeScript: envelope schema_version");
     let records = report_records(&json);

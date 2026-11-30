@@ -141,7 +141,9 @@ The `.context` capture provides the full AST node for extracting:
 - Function signatures (parameters, return type)
 - Type metadata (fields, variants, generics)
 - Doc comments
-- The record's `declaration_span`
+- The record's `declaration_span` (a `Field` or `EnumVariant` captured
+  without one spans its declaration node instead of the name:
+  `member_declaration` in `file/tree_file.rs`)
 
 Without a context capture, the declaration is found by walking up from the
 name (`resolve_declaration_node`, `file/extract/declaration.rs`) to the
@@ -235,11 +237,20 @@ the `exec-call` pattern matches the whole callee text with
 
 ## References Query
 
-Three capture names, one query run (`TreeFile::reference_captures`, one
+One query run (`TreeFile::reference_captures`, one
 capture per node span):
 
 - `@reference`: identifier usages. Reference occurrences read them, and so
   does `references_from` (diagnostics and `referenced_symbols()`).
+- `@reference.contextual` (Rust): anonymous grammar tokens `default`,
+  `union` and `gen` inside macro argument token trees. The capture reader
+  uses `analysis::rust_macro::contextual_reference` to check the token's
+  role before passing it through as a reference. Qualified paths and the
+  package resolver share that module's qualifier reader. Both analysis
+  walks collect `ArgumentScopes` for syntax that can introduce bindings
+  inside an argument. The file-local resolver withholds target IDs and
+  import spans, and package lookup returns `UnmodeledScopeRule`. The
+  qualifier stays available as evidence, including in legacy references.
 - `@reference.member` (Rust, TypeScript, JavaScript, Go, C, C++, Perl):
   method-call and `new` member names (`x.f()`, `obj.run()`, `new ns.W()`,
   Go `pkg.F()`, C `s.cb()`, C++ `obj.template m<T>()`, Perl `$x->m()`) that
