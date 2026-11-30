@@ -85,6 +85,15 @@ every log entry has the same anatomy:
 | Timestamp | when it happened, right-aligned | `9:34am` |
 | Body | Markdown: paragraphs, lists, links, code blocks | "While interpolating variables into…" |
 
+Who owns which part:
+
+![event sections](./event-sections.png)
+
+The code draws the marker, the title line (title and classification), and the
+block quote. The template supplies only the **message**, which the code wraps
+in the block quote. The title's text comes from the template's `title`
+property; the code decides where and how it is drawn.
+
 Levels, each with its own color: **info**, **warn**, **error**,
 **tool call**, **thinking**, and **handler** (what a lifecycle handler did in
 response to an earlier entry; the reference shows a `Handler` entry answering
@@ -160,6 +169,40 @@ claudine/lib/events/error/sequence_unnamed-step.md
 The type and subtype are joined by `_`; each is kebab-case. Whether the level
 belongs in the path is open: see [Q1](#q1-severity-in-the-path-or-in-the-template).
 
+**The classification list is a Rust enum, and the schema is generated from
+it.** The list is enumerated and agreed first, before any template is
+written (first draft: `./classification.md`). It is then a Rust enum, nested
+so that the type and subtype are structural:
+
+```rust
+pub enum Classification {
+    Interpolate(Interpolate),
+    Provider(Provider),
+    // …
+}
+pub enum Interpolate { UndefinedValue, WrongType /* … */ }
+```
+
+`Classification::as_schema()` produces a SimplifiedSchema type library, and
+that output is committed so that DMLS and `md` can read it without the
+binary:
+
+```yaml
+kind: schema
+types:
+    classification: |-
+        enum(
+            interpolate/undefined-value, interpolate/wrong-type,
+            provider/weekly-cap, provider/not-authenticated
+        ; required)
+```
+
+The event schema's `classification` property uses this type, so templates and
+lifecycle handlers (`when: "err.code == '…'"`) are completed and checked
+against the real list. A test fails when the committed file differs from
+`as_schema()`, and the build checks that every enum variant has exactly one
+template file and every template file names a variant.
+
 **A template**, using the undefined-value warning:
 
 ```markdown
@@ -204,6 +247,16 @@ What each part does:
 - **The body** is the message. It is composed with the same rules as any
   document, with undeclared names denied, so a template cannot reference
   detail it does not declare.
+
+**Two schemas: the event and its detail.** Every event shares one envelope:
+its severity, classification (and its `type` and `subtype` halves), source
+location, origin, and disposition. That envelope is declared once, in a shared
+event schema (first draft: `./event.md`), and every template extends it. A
+template's own `$schema` declares only the detail particular to its
+classification, so the undefined-value template above declares `name`,
+`file`, and `suggestion` and nothing else. A message may branch on envelope
+values, for example wording a warning and an error differently in one
+template.
 
 Claudine's catalog rows today (`claudine/lib/src/diagnostics/registry/codes.rs`)
 carry category, disposition, origin, severity, and detail names. Those move
@@ -357,6 +410,23 @@ and a `failure` handler reads these same entries through `err.*`.
 `events/` reads naturally for that reason, but `entries/` or `messages/` would
 avoid the overloaded word. Recommendation: keep `events/` unless the author
 finds it confusing.
+
+### Q7. Is `handler` a severity?
+
+Every error can be handled, so a handler entry follows its error: in the
+reference, an error `Plan Cap [provider/plan-cap]` is followed by
+`Handler [provider/plan-cap]`. The error keeps its own severity; the handler
+entry is a second entry that names what it handled.
+
+| Option | The handler entry | Cost |
+|---|---|---|
+| **A. One field for every entry (recommended)** | `level: handler`, beside `info`, `warn`, `error`, `tool-call`, `thinking` | Problem templates must restrict themselves to `error`, `warn`, `info`; one field to filter and color by |
+| B. `handler` as a value of `severity` | `severity: handler` | Then `tool-call` and `thinking` need to be severities too, and `severity == 'error'` no longer means only problems |
+| C. Two fields | `severity` for problems, `level` for the entry kind | Two fields that must agree; the most explicit |
+
+Recommendation: A. It is the draft's single field, named for what it holds:
+the kind of entry, which for a problem is its severity. The handler entry also
+records which entry it answered, so a report can link the two.
 
 ## Scope boundary for review
 

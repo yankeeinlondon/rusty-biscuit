@@ -1,0 +1,154 @@
+parameters:
+    - missing
+    - invalid-type
+schema:
+    # the schema definition is not parsable and/or
+    # has invalid types/constraints in it
+    - malformed
+    # reference to a file
+    - missing-file
+    - file-reference-malformed
+
+interpolate:
+    # properties with no schema definition but which are _undefined_ at runtime
+    - undefined-untyped-parameter:
+          - body
+          - frontmatter
+    # the runtime value does not match the type required by the schema
+    - invalid-value
+    # the interpolation used an expression but that expression
+    - invalid-expression:
+          # for instance something like `{{ done ? 'yup' }}` which is missing the `:` operator
+          - missing-operator
+          # we can detect the shape of functions in an expression and
+          # recognize that the user intended to use a function but that
+          # function doesn't exist (e.g., "{{ do_it('hi') }}"
+          - unknown-function
+          # parameters
+          - invalid-function-parameters
+          - missing-required-parameters
+
+transclude:
+    - missing-file:
+          - file-directive
+          - code-directive
+    # the file exists but Claudine doesn't have permission to read it
+    - file-not-readable
+
+    # the value was not a valid filepath for any supported OS
+    - malformed-filepath
+    - malformed-url
+    - invalid-parameters
+map:
+    - invalid-map-expression:
+          - directive
+          - expression
+    # map operations require that the iterable have a schema defined for it
+    - data-missing-schema:
+          - directive
+          - expression
+filter:
+    - invalid-filter-expression:
+          - directive
+          - expression
+    - data-missing-schema:
+          - directive
+          - expression
+
+hyperlink:
+    # the source section of the hyperlink was empty
+    - empty-source
+    # the source section of the hyperlink was
+    - missing-file
+    # the URL reference is invalid structurally
+    - malformed-url
+
+image-ref:
+    - empty-uri
+    - malformed-uri
+    - invalid-file-extension
+    - invalid-mime-type
+
+host:
+    - storage:
+          - limited-space
+          - out-of-space
+    - cpu:
+          - critical
+          - high
+          # load fluctuation/std-dev is high
+          - unstable
+    - network:
+          - host-unreachable
+          - slow-connection
+          - error-response
+
+session:
+    - timed-out:
+          - wall-clock
+          - step-time
+    - loop-detection
+
+loop:
+    - invalid-condition:
+          # for instance something like `{{ done ? 'yup' }}` which is missing the `:` operator
+          - missing-operator
+          # we can detect the shape of functions in an expression and
+          # recognize that the user intended to use a function but that
+          # function doesn't exist (e.g., "{{ do_it('hi') }}"
+          - unknown-function
+          # parameters
+          - invalid-function-parameters
+          - missing-required-parameters
+          # the condition always evaluates to `true` resulting in an infinite loop
+          - condition-always-true
+          # the condition always evaluates to `false` resulting in a loop that will never loop
+          - condition-always-false
+
+shell:
+    - not-approved:
+          - user-rejected
+          - non-interactive-shell
+    - whitelist:
+          - malformed
+          - missing
+
+lifecycle:
+    # a lifecycle event property has been assigned an invalid type
+    - invalid-type
+    - invalid-condition:
+          - when-claude
+          - always-true
+          - always-false
+    # a block item in the queue is
+    - invalid-item-type
+
+# CLAUDINE SPECIFIC
+# -----------------
+
+agent:
+    # the suggested agent is not installed on the host
+    - not-installed
+    # a temporary blocking on a give agent platform
+    - plan-capped:
+          - 5-hour
+          - weekly
+          - daily
+    # a blocking that requires re-authorization and possible user action
+    - not-authorized:
+          - invalid-key
+          - missing-key
+          - logged-out
+
+sequence:
+    - missing-step-file
+    # the root properties of a YAML sequence are not valid based on $schema
+    - invalid-schema:
+          - missing-prop
+          - invalid-type
+          - invalid-constraint
+          - mixed
+          - unparsable
+    - invalid-state:
+          - task-uses-wrong-type
+          - task-missing-required-state
