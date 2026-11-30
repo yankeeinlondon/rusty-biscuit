@@ -5,7 +5,7 @@ status: finalized-spec
 reviewed: true
 reviewed-by: codex/gpt-6.2-sol
 reviewed-on: 2026-11-23
-review-iterations: 4
+review-iterations: 5
 needs-rulings: false
 $schema:
   status: |-
@@ -33,7 +33,7 @@ related:
 - 2026-11-22-host-registration-v2
 implemented: true
 implemented-by: claude/opus
-ready: false
+ready: true
 human-review: false
 ---
 

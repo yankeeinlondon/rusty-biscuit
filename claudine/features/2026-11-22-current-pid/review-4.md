@@ -5,9 +5,11 @@ findings:
   - id: R4-F1
     priority: high
     description: Sequence evaluation rejects declared PID fields
+    result: fixed
   - id: R4-F2
     priority: high
     description: Unknown PID members lose their structured error at runtime boundaries
+    result: fixed
 human-review: false
 human-in-the-loop: null
 has-blocked-findings: false
@@ -16,10 +18,13 @@ reviewed-by: codex/gpt-6.2-sol
 recurrence: true
 created: "2026-11-30T18:51:31+00:00"
 spec: 2026-11-22-current-pid/spec.md
-implemented: false
+implemented: true
+implemented-by: claude/opus
+repaired-on: "2026-11-30T19:04:11+00:00"
 description: "A **feature** review of `2026-11-22-current-pid/spec.md`"
 feature: "2026-11-22-current-pid/review-4.md"
 previous: "2026-11-22-current-pid/review-3.md"
+next: "2026-11-22-current-pid/review-5.md"
 ---
 
 # Review 4 — Process IDs in `current`
@@ -133,14 +138,33 @@ The focused Level 1 runs passed 325 Claudine tests, 184 Darkmatter tests, and 19
 | R4-F1.5 | Working controls (direct body/metadata, root body, task `when`, `prep.with`, loops) stay working | clean | Existing `current_pid` (terminal events, body, retry, loop, proxy, sequence, group, prep, dry run, launch boundaries), `task_guards`, `current_boundaries` pass unchanged (503/503 in the focused run). |
 | R4-F1.6 | Shell approval keeps refusing PID reads as command bytes; typed templates and guards unchanged | clean | Existing `current_pid::shell_approval_boundary::*` (incl. `yolo_does_not_admit_a_pid_read`) pass; new `sequence_values::shell_timeout::the_command_bytes_still_refuse_a_pid_read` proves a PID read in the command is refused with nothing run while the same task's `timeout:` reads it. |
 | R4-F1.7 | Sweep: discovered `system-prompt.md` composed for a sequence launch admits PID reads | fixed | Same class; `SYS pid={{ current.claudine_pid }}` was refused as unknown. Fix `lib/src/system_prompt/prepare.rs` (helper). Tests `sequence_values::system_prompt::*` (4). |
-| R4-F1.8 | Sweep: direct-wrapper memory-file harness (`.goosehints` frontmatter) admits PID reads | pending | |
+| R4-F1.8 | Sweep: direct-wrapper memory-file harness (`.goosehints` frontmatter) admits PID reads | fixed | `cli/src/commands/wrap/overlay.rs` builds the memory-file harness request with `with_claudine_current`. Verification was blocked by R4-F1.10, now fixed. `cli/tests/l1/wrapper_memory_harness.rs::{a_timeout_reading_the_wrapper_pid_is_delivered_and_launches, the_pid_template_branch_that_yields_no_duration_is_refused, a_misspelled_current_member_is_refused_before_launch}`. |
 | R4-F1.9 | Sweep: `current_pid::selectors::a_member_step_loop_gate_is_refused_before_launch` passed `(current.claudine_pid)` (a valid parenthesized dotted read) where its name and sibling test mean the placeholder step `(current).claudine_pid` | fixed | Test input corrected; with dotted and parenthesized reads now agreeing, the old input correctly ran. `current_pid::selectors` 7/7 pass. |
-| R4-F2 | Unknown PID members lose their structured error at runtime boundaries | pending | |
-| R4-F2.1 | Task `when:` and nested loop gate keep code and path | pending | |
-| R4-F2.2 | Lifecycle `start[].when` and `start` action failures reach `failure` with code and path; event order kept | pending | |
-| R4-F2.3 | `prep.with`, task `with`, group variables, task timeout keep code and path | pending | |
-| R4-F2.4 | Loop `while`/`until`/`max`/staged action keep code and path through loop wrappers; no extra event | pending | |
-| R4-F2.5 | Composition errors (prep body, referenced sequence prompt) carry `err.detail.path` | pending | |
-| R4-F2.6 | Directive conditions and transclusion carry the typed cause through Claudine's failure wrapper | pending | |
-| R4-F2.7 | `::map`/`::filter` callback failures keep the unknown-member identity in reports and handlers | pending | |
-| R4-F2.8 | DMLS completes and validates `composition.unknown_current_member` and `err.detail.path` in `failure` handlers | pending | |
+| R4-F1.10 | Sweep: a memory-file harness run with any harness key (`timeout:`) failed before launch with "did not record the inputs needed to rebuild one" whenever `MODEL` or a provider model variable was set; this predates the feature | fixed | Root cause: `wrapper_stages.rs::passthrough_launch_intent` recorded only `--model`, while each rebuild also resolves the environment model, so the plan always looked changed and a direct wrapper has no replay. The intent now records `harness_orch::hintless_launch_model`, which uses the same `resolve_launch_model` (rejected: a special case in the shared rebuild, and refusing the run, which contradicts the docs). Tests: `wrapper_memory_harness::{a_memory_file_without_harness_keys_launches_once, a_literal_timeout_in_the_memory_file_launches_once, a_harness_memory_file_launches_under_an_ambient_model}`, `wrapper_stages::tests::passthrough_launch_intent_records_the_model_the_rebuild_resolves`. `docs/providers/dispatch-inventory.json` regenerated for the one new test reference. |
+| R4-F2 | Unknown PID members lose their structured error at runtime boundaries | fixed | Defect class: a typed fault survives evaluation, but each wrapper or envelope that publishes `err.code`/`err.detail` decides them with its own arm, and some hide or stringify the cause; the editor separately has no registered code→detail metadata. Shared rule now: Darkmatter `expression::unknown_current_member_in` walks the source chain (`unknown_current_member_at` reads every Darkmatter error type holding an expression error). Claudine `error/render/mod.rs::unknown_current_member_in` wraps it and also reads `LoopExpressionCause` and `TaskGuardFailure`. Every Claudine error and `DiagnosticSnapshot::select` (envelope fallback) take code and path from it; the per-site arms are removed. `CollectionError::code` keeps the code for a callback. The editor reads the same registry through the lifecycle artifact's new `errors` section (R4-F2.8). All children verified. |
+| R4-F2.1 | Task `when:` and nested loop gate keep code and path | already fixed | Regression controls `cli/tests/l1/unknown_member_identity.rs::{task_when, nested_loop_gate}` pass. |
+| R4-F2.2 | Lifecycle `start[].when` and `start` action failures reach `failure` with code and path; event order kept | fixed | `unknown_member_identity::{direct_start_when, direct_start_action, sequence_start_when, sequence_start_action}`: `failure` then `finalize` with `composition.unknown_current_member current.claudine_pidd`. `direct_success_action`: only `finalize` runs, with code and path; event order unchanged. |
+| R4-F2.3 | `prep.with`, task `with`, group variables, task timeout keep code and path | fixed | `unknown_member_identity::{prep_with, task_with, group_variables, task_timeout}` (formerly `lifecycle_invalid`/`composition.failed`/no handler event); valid controls pass after R4-F1. |
+| R4-F2.4 | Loop `while`/`until`/`max`/staged action keep code and path through loop wrappers; no extra event | fixed | `unknown_member_identity::{inline_*, group_*}` × `while`/`until`/`max`/action reach `failure` with code and path. `root_*` assert that no second event fires. The library test `composition::error::tests::every_wrapper_of_an_unknown_current_member_keeps_its_code_and_path` pins the loop condition, action, templated `max`, task value, `with:`, preflight discovery, `prep` snapshot and envelope fallback; it fails with the lookup disabled. |
+| R4-F2.5 | Composition errors (prep body, referenced sequence prompt) carry `err.detail.path` | fixed | `unknown_member_identity::{prep_body, referenced_prompt}` (the `blocked` handler) now carry `err.detail.path`. |
+| R4-F2.6 | Directive conditions and transclusion carry the typed cause through Claudine's failure wrapper | fixed | `unknown_member_identity::{prep_block_when, prep_file_when, prep_code_when, prep_collection_when, prep_transcluded}`. The `md`/JSON report code was already correct and is unchanged. |
+| R4-F2.7 | `::map`/`::filter` callback failures keep the unknown-member identity in reports and handlers | fixed | `darkmatter/lib/src/markdown/compose/collection_blocks/error.rs` `CollectionError::code` keeps `dm.expression.unknown_current_member` for a callback, with the entry still in the iteration trail. Darkmatter `collection_execution::callback_unknown_current_member::*` (5; the identity tests fail with the fix reverted; a non-member callback failure keeps `dm.collection.callback_failed`). CLI `unknown_member_identity::{prep_map_callback, prep_filter_callback}`. |
+| R4-F2.8 | DMLS completes and validates `composition.unknown_current_member` and `err.detail.path` in `failure` handlers | fixed | Decision: the editor learns codes from registered metadata (lifecycle artifact format 2 → 3, new required `errors: [{code, detail}]` generated from `diagnostics::CODES`, 74 codes). Rejected alternative: a host-extended `err` union type, which needs a second extension point and type-checker narrowing. Neither package is released, so formats 1–2 are refused with no shim. DMLS `darkmatter/dmls/src/overlay/error_codes.rs`: completes codes in strings compared with `err.code`, warns `dm.expression.unknown_error_code`, and under a proving guard (`&&`, ternary then-branch, `then:` body) completes and checks `err.detail.<field>` (`dm.expression.undeclared_member`). Tests: `darkmatter/dmls/tests/l1/registered_error_codes.rs` (7 cases plus controls; 5 failed before), `claudine/lib/tests/l1/host_catalog.rs::the_artifact_publishes_every_registered_code_with_its_detail`. `just shipped-schemas` regenerated `globals.lifecycle.json` and both `shipped.json`. |
+| R4-F2.9 | Sweep: a document's own loop (`loop.until` after a pass) | fixed | Same shared lookup; `unknown_member_identity::document_until`. |
+| R4-F2.10 | Sweep: an interpolation failure inside a repeated `::map`/`::filter` copy had the code but no path | fixed | The old detail arm did not look past the iteration wrapper; the shared chain walk does (covered by the library wrapper test's chain walk). |
+| R4-F2.11 | Sweep: editor sites for the same rule: operand `{{ … }}` spans, `err.cause.code`/`err.cause.detail`, literal bracket keys (`err['code']`, `err.detail['pathh']`) | fixed | The spans already worked; tests `registered_error_codes::{an_interpolated_operand_is_checked_like_a_guard, an_interpolated_operand_completes_codes_and_fields, a_then_body_operand_span_is_narrowed_by_its_guard}`. Cause comparisons carry a `Subject` so a proof narrows only its own subject: `the_cause_code_and_detail_are_checked_like_the_errors_own`, `the_cause_code_and_detail_complete`. Bracket keys follow the ordinary-value rule (`x["k"]` = `x.k`): `a_literal_bracket_key_reads_like_the_dotted_name`, `a_bracket_keyed_comparison_completes_codes`. Darkmatter's own `md` host projects no `err.code` at runtime, so it gets no editor checks; the editor and runtime agree. |
+| R4-F2.12 | Sweep: `claudine/docs/topics/flow-control/lifecycle.md` documented `err.cause.msg`, but `DiagnosticCause` serializes `message` | fixed | The doc now says `err.cause.message` (`darkmatter/lib/src/lifecycle/context.rs` serializes the cause with serde; `envelope.rs` field `message`). |
+| R4-F2.13 | Phase gate: DMLS guard `undeclared_property::dmls_has_no_separate_root_catalog_or_evaluation_session` refused the new module's `"err"` literal | fixed | Darkmatter now exports `lifecycle::registry::ERROR_GLOBAL`, which the registry's own declaration, `GENERIC_GLOBALS` and `err_availability` use; `dmls/src/overlay/error_codes.rs` reads it. DMLS L1 2247/2247 pass. |
+
+### Outcome
+
+**Complete.** Elapsed: 1 h 50 min (19:04–20:54 UTC).
+
+Parent findings: 2 total = 2 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed. No finding or child row remains open.
+
+Unrelated failure: the Darkmatter suite's `shipped_schema_corpus::shipped_markdown_inline_schemas_parse_passively::darkmatter_features` fails on `darkmatter/features/2026-11-30-log-entries/event.md` ("expected enum member, found `Semicolon`" for `classification`). That spec belongs to another feature and was committed during this session (`bec4ff83d`). This repair touched neither the spec nor its parser. It still has to be fixed in that feature's own work.
+
+Final verification (Linux; no cross-OS check, because nothing changed paths, processes or OS APIs):
+
+- `claudine`: `just test` 15994/15994 passed, none at or above 5 s (after regenerating `dispatch-inventory.json` with `CLAUDINE_UPDATE_INVENTORY=1 just test-cli dispatch_inventory::`); `just lint` passed; `just check-tier-coverage claudine` reported 0 stranded.
+- `darkmatter`: `just test` stopped only on the unrelated corpus test above. A canonical-filter rerun excluding just that test: `darkmatter` 13639/13639, `darkmatter-cli` 2972/2972, `darkmatter-lsp` 2247/2247 (after R4-F2.13), `zed-dmls-cli` 27/27; none slow. `just lint` passed; `just check-tier-coverage darkmatter` reported 0 stranded.
