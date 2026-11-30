@@ -509,7 +509,10 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
 > stop. Do not start Phase 4, 5, 6, or 7, in whole or in part, even if Phase 3
 > leaves time. If you are asked to continue, stop and report this hold
 > instead. `stop-before-phase: 4` in this plan's frontmatter makes the
-> `implement-plan` prompt refuse to launch Phase 4.
+> `implement-plan` prompt end the run successfully after Phase 3's commit
+> (leaving `phase: 4` in this frontmatter) and refuse any later run that would
+> start Phase 4. The spec stays without `implemented: true`, so `just fix`
+> refuses it until Phase 7 finishes.
 
 **Why.** On 2026-11-26 the author ruled that a Markdown sequence document is
 an action run once per row and has no children: its rows are states only, and
@@ -522,11 +525,35 @@ new model is specified in `2026-11-26-list-documents` (Darkmatter: list
 documents and their rendering) and `2026-11-26-markdown-sequence-states`
 (Claudine: Markdown rows are states).
 
-**Lifting the hold.** The author lifts it after those two specs are
-implemented and this spec and plan are amended as
-`2026-11-26-markdown-sequence-states` lists under "Required corrections to
-`2026-11-18-ergonomic-sequences`". Remove `stop-before-phase` and this section
-in the same change.
+**Order of work.**
+
+1. This plan, Phases 1–3. The run stops at this hold.
+2. `2026-11-26-list-documents`: implement, then its `just fix` cycle.
+3. `2026-11-26-markdown-sequence-states`: implement, then its `just fix`
+   cycle. Its implementation applies the three "Required corrections to
+   `2026-11-18-ergonomic-sequences`" to this spec and plan, leaves this hold in
+   place, and lists those edits in its implementation log.
+4. The author lifts this hold (below) and resumes this plan at Phase 4.
+
+**Lifting the hold.** The author does this, in one change, once both review
+cycles in steps 2 and 3 have closed:
+
+- review the correction edits listed in the Markdown-states implementation log
+- check the Phase 4 tasks against what `2026-11-26-markdown-sequence-states`
+  built, since it already classifies whole-file Markdown sources when they are
+  read; trim or reword a task that would rebuild or contradict that work
+- replace any stale `message-to-agent` that Phase 3 left on
+  `./implementation-log.md`, because the Phase 4 agent reads it
+- remove `stop-before-phase` from this frontmatter and delete this section
+  (including the paragraph below)
+
+Then resume with the usual command; `phase: 4` makes it start at Phase 4:
+
+```sh
+claudine compose @prompts/implement.md spec=claudine/features/2026-11-18-ergonomic-sequences/spec.md
+```
+
+After Phase 7 sets `implemented: true`, run `just fix` on this spec as usual.
 
 **Phases 1–3 under the new model.** Phase 1's "Define Task Grammar" adds
 `compose:` and `inline-compose:` to the shared task properties. Add them as
