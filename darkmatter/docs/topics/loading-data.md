@@ -1081,6 +1081,55 @@ failure on a directly loaded value carries the same `data_location`. The record 
 on [Data Contracts](../cli/data-contracts.md#data-errors) and
 [Data location](../cli/data-contracts.md#data-location).
 
+### List errors
+
+**Planned:** a local YAML file whose `kind` is `list` (or a registered
+host's list kind, see
+[Format 4: list kinds](./host-registration.md#format-4-list-kinds)) will
+return its rendered rows from `load_data`. A list that cannot be rendered
+fails the call with one of these codes. The codes and their detail fields
+already exist: `md compose --deny` accepts each code, and a lifecycle
+`failure` handler reads a list failure's code and detail.
+
+| Code | What it identifies | `err.detail` fields |
+| --- | --- | --- |
+| `dm.list.invalid_root` | an unknown root key, or a missing, null, or wrong-shaped rows property | `source`, `property`, `key`, `reason` |
+| `dm.list.invalid_declaration` | a malformed `template` or schema declaration, or a schema reference that does not resolve | `source`, `property`, `key`, `reason` |
+| `dm.list.invalid_row` | a row of the wrong type | `source`, `property`, `row`, `id`, `key`, `reason` |
+| `dm.list.invalid_name` | a missing, blank, or non-string row `name` | `source`, `property`, `row`, `id`, `key`, `reason` |
+| `dm.list.reserved_field` | a reserved key written in a row or `template` | `source`, `property`, `row`, `id`, `key`, `reason` |
+| `dm.list.requirement` | a caller value that does not satisfy the list's `$schema` | `source`, `property`, `document`, `key`, `reason` |
+| `dm.list.state` | a finished row that does not satisfy `$state` | `source`, `property`, `row`, `id`, `key`, `reason` |
+| `dm.list.template_shell` | shell expansion (`$( … )`) written in a string template | `source`, `property`, `key`, `reason` |
+| `dm.list.template_expression` | a template expression that failed | `source`, `property`, `row`, `id`, `key`, `reason` |
+| `dm.list.cycle` | a list that reads itself, directly or through other lists | `source`, `property`, `key`, `trail` |
+| `dm.list.depth` | nested list reads deeper than the nesting limit | `source`, `property`, `key`, `trail`, `limit` |
+
+What each field holds:
+
+- `source` is the list file; `property` the
+  [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) of the authored
+  value (`/list/1/name`, `/template/slug`).
+- `row` is the one-based row number as written, and `id` the row's
+  generated ID once it has one.
+- `key` is the field the problem is about, and `reason` why it was
+  refused: `missing`, `null`, `wrong_type`, `blank`, `unknown_key`,
+  `reserved`, `generated`, `execution_only`, `unresolved`, or `invalid`.
+- `document` is the calling document whose values a requirement judged.
+- `trail` lists the list files from the outermost read to the one
+  attempted, and `limit` is the nesting limit.
+
+Every field a code lists is always present; one that is not known is
+`null` (`trail` is then `[]`). A handler can therefore test a field without
+checking that it exists:
+
+```yaml
+failed:
+    - when: "err.code == 'dm.list.requirement'"
+      then:
+          - say: "the roster needs `{{ err.detail.key }}`; set it before composing"
+```
+
 ### How positions are counted
 
 - Lines are 1-based. LF and CRLF end a line; a lone CR (not followed by LF)

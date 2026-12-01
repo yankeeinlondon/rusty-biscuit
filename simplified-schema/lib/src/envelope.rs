@@ -233,22 +233,42 @@ pub(crate) fn admit_recognized_with_mode(
     path: &Path,
     mode: PreparationMode<'_>,
 ) -> Result<EnvelopeAdmission, SchemaError> {
-    let definitions = crate::shipped::registry::envelopes(mode).map_err(|message| document_error(path, message))?;
-    admit_with(definitions, recognized, source, path)
+    admit_recognized_setting_aside(recognized, source, path, mode, &[])
 }
 
-/// Judges `recognized` against `definitions`.
+/// [`admit_recognized_with_mode`] judging the document without its
+/// top-level keys `aside`: keys a host admitted itself, which the compiled
+/// definition does not declare.
+pub(crate) fn admit_recognized_setting_aside(
+    recognized: &RecognizedStandalone,
+    source: &str,
+    path: &Path,
+    mode: PreparationMode<'_>,
+    aside: &[&str],
+) -> Result<EnvelopeAdmission, SchemaError> {
+    let definitions = crate::shipped::registry::envelopes(mode).map_err(|message| document_error(path, message))?;
+    admit_with(definitions, recognized, source, path, aside)
+}
+
+/// Judges `recognized`, without its top-level keys `aside`, against
+/// `definitions`.
 fn admit_with(
     definitions: &EnvelopeDefinitions,
     recognized: &RecognizedStandalone,
     source: &str,
     path: &Path,
+    aside: &[&str],
 ) -> Result<EnvelopeAdmission, SchemaError> {
     let (lowered, definition) = definitions.for_envelope(recognized.envelope);
     let prepared = lowered
         .prepared()
         .map_err(|error| document_error(path, format!("`{definition}` could not be prepared: {error}")))?;
     let mut document = document_json(recognized, path).map_err(|error| slot_key_error(source, path).unwrap_or(error))?;
+    if let Value::Object(map) = &mut document {
+        for key in aside {
+            map.shift_remove(*key);
+        }
+    }
     let informal = recognized.envelope == StandaloneSchemaEnvelope::Pure;
     if informal && let Value::Object(map) = &mut document {
         map.shift_insert(0, "kind".into(), Value::String("schema".into()));
@@ -402,7 +422,7 @@ impl EnvelopeDefinitions {
         let Some(recognized) = recognize_standalone(text).map_err(|undecoded| undecoded_error(path, undecoded))? else {
             return Ok(None);
         };
-        admit_with(self, &recognized, text, path).map(Some)
+        admit_with(self, &recognized, text, path, &[]).map(Some)
     }
 
     /// The lowered definitions, in [`ENVELOPE_DEFINITION_PATHS`] order.
@@ -438,7 +458,7 @@ impl EnvelopeDefinitions {
             let recognized = recognize_standalone(document.text)
                 .map_err(|undecoded| undecoded_error(path, undecoded))?
                 .ok_or_else(|| document_error(path, "not a standalone schema document"))?;
-            let admission = admit_with(self, &recognized, document.text, path)?;
+            let admission = admit_with(self, &recognized, document.text, path, &[])?;
             if !admission.is_admitted() {
                 return Err(admission.to_error(path, document.text));
             }

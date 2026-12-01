@@ -42,6 +42,7 @@ pub(crate) fn host_extended_by(current: Option<&str>) -> Bundle {
         files.push(("schemas/current.yaml".to_string(), current.to_string()));
     }
     let mut bundle = Bundle {
+        format_version: 3,
         host: "claudine".to_string(),
         version: "0.0.1".to_string(),
         files: Vec::new(),

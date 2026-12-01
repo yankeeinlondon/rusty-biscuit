@@ -41,6 +41,7 @@ pub mod highlighting;
 pub mod inline;
 mod inline_html;
 pub mod language_grammar;
+pub mod lists;
 pub mod literal_token;
 pub mod normalize;
 pub mod output;

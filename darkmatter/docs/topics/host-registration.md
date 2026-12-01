@@ -10,8 +10,8 @@ running the host.
 This page covers:
 
 - [registering a host](#registering-a-host) in `.darkmatter.yaml`,
-- [the manifest format](#the-manifest), format 3, which lists every file of
-  the host's bundle with its digest,
+- [the manifest format](#the-manifest), format 3 or 4, which lists every
+  file of the host's bundle with its digest,
 - [the files a bundle holds](#the-files-of-a-bundle): triggers, YAML kinds,
   namespaces, type libraries, and expression catalogs,
 - [which documents belong to the host](#which-documents-belong-to-the-host),
@@ -182,7 +182,7 @@ digests:
 | Field | What it holds |
 | --- | --- |
 | `kind` | always `darkmatter-host` |
-| `format_version` | the integer `3` (not `"3"`, not `3.0`) |
+| `format_version` | the integer `3` or `4` (not `"3"`, not `4.0`); see [format 4](#format-4-list-kinds) |
 | `host` | the host's identifier, a nonempty string; its lifecycle artifact must record the same name |
 | `version` | the host release that wrote the manifest, a nonempty string |
 | `files` | the bundle's schema files and expression catalogs ([below](#the-files-of-a-bundle)); their order has no effect; may be `[]` |
@@ -190,8 +190,8 @@ digests:
 | `digests` | one entry per `files` item and for `lifecycle`, keyed by the reference exactly as written, plus one for each expression catalog's [facts companion](#expression-catalogs-and-their-facts-companions), keyed by its derived spelling |
 
 These seven fields are all required and no other field is allowed: `files:
-null` is refused (write `[]`), and so is a `functions` field, which format 3
-does not have. A member without a digest, or a digest for no member, refuses
+null` is refused (write `[]`), and so is a `functions` field, which formats 3
+and 4 do not have. A member without a digest, or a digest for no member, refuses
 the manifest at that entry. A digest is the BLAKE3 hash of the file's bytes
 as 64 lowercase hexadecimal digits (`biscuit_hash::blake3_hash_bytes`);
 `ABC…` or a short digest is refused.
@@ -221,9 +221,9 @@ The schema of the envelope ships with Darkmatter
 `darkmatter-host@darkmatter:host`.
 
 **A manifest of another format is refused, not guessed at.** Darkmatter
-reads `format_version` before it checks anything else. Any other integer
-(1, 2, or a later version) refuses the manifest with one
-`dm.host.registration` warning at its `format_version`:
+reads `format_version` before it checks anything else. Any integer other
+than 3 or 4 (1, 2, or a later version such as 5) refuses the manifest with
+one `dm.host.registration` warning at its `format_version`:
 
 ```text
 unsupported host registration format version 2; update Darkmatter and the host tool, then republish the registration
@@ -232,7 +232,7 @@ unsupported host registration format version 2; update Darkmatter and the host t
 A manifest without `format_version` that writes one of the removed format 1
 fields (`identify`, `triggers`, or `globals`) is format 1 and gets the same
 warning at that field. A `format_version` that is not an integer (`"3"`,
-`3.0`) is an ordinary shape error. Nothing else about a refused manifest is
+`3.0`, `4.0`, `null`) is an ordinary shape error. Nothing else about a refused manifest is
 judged, and nothing of it is used, so documents the host would have typed are
 analyzed as `md` documents until it is repaired.
 
@@ -278,6 +278,68 @@ case-insensitive file system would merge them. The same checks apply to a
 derived facts companion as to a listed member. A symbolic link, or on
 Windows a junction or other reparse point, anywhere between the bundle root
 and a member is refused; it is never followed.
+
+### Format 4: list kinds
+
+Formats 3 and 4 have the same manifest fields and the same rules. The only
+difference is what a member may declare: in a format 4 bundle, a
+`kind: yaml-schema` member may also declare `list-rendering`, which says
+that documents of its kind are **lists** and how the host classifies the
+keys of their rows. Use format 4 only when a member declares it; a format 3
+bundle keeps loading unchanged.
+
+```yaml
+# ./schemas/crew.yaml (a member of a format 4 bundle)
+kind: yaml-schema
+$schema:
+    kind: literal(crew; required)
+    members: "(string | { name: string(required) })[](required)"
+list-rendering:
+    rows-property: members        # the top-level key whose array holds the rows
+    execution-keys: [prompt]      # keys a row may write that the host runs; kept in the row
+    reserved-keys: [run_id]       # keys no row or template may write
+    execution-only-keys: [run_id] # reserved keys only the host's runner supplies
+    reserved-template-keys: []    # further keys a template may not write
+```
+
+Every field is required; write `[]` for an empty key list. The member is
+refused, at the field that breaks the rule, when:
+
+- `list-rendering` is `null`, not a mapping, or has a field not listed above;
+- `rows-property` is blank or not a string, names a key the member's
+  `$schema` does not declare, or names one declared without a list arm
+  (`members: string` is refused; `members: "string | string[]"` is not);
+- a key list is not a list of nonblank strings, or lists one key twice;
+- an `execution-only-keys` entry is missing from `reserved-keys`, or a key is
+  in both `execution-keys` and `reserved-keys` (a row may write an execution
+  key; it may also be a reserved template key);
+- the member's `$schema` claims more than one kind (`enum(crew, team)`).
+
+`list-rendering` in a format 3 bundle is refused with `` `list-rendering`
+needs registration format 4 ``, and on any other member kind with
+`` only a `yaml-schema` declares list metadata ``. A member file outside a
+registration (a `kind: yaml-schema` in a schema root) cannot declare it.
+
+**Rolling out format 4.** An older Darkmatter or DMLS reads only format 3:
+it refuses a format 4 manifest as an unsupported format version, and then
+analyzes the host's documents as `md` documents until it is updated. So
+update every reader first, then republish the host's bundle in format 4.
+A reader that knows format 4 still loads a format 3 bundle, which simply
+declares no list kinds.
+
+From Rust, `VerifiedSnapshot::format_version()` is the admitted format,
+which is also part of the bundle's revision. Each loaded profile lists its
+list kinds (`RegisteredHostProfile::list_kinds()`, one `RegisteredList`
+with the claimed `kind`, its `RegisteredSource`, and the `ListRendering`).
+The request's `RegisteredHosts` indexes them: `list_kind_names()` is the
+set of kinds any registered member declares as a list, and
+`list_kind(&source)` is the metadata of the definition
+[whole-YAML kind selection](#whole-yaml-documents) chose for a document. A
+definition from a higher tier (a built-in kind, or one in a schema root)
+that claims the same kind has no list metadata, so the document is not a
+registered list. **Planned:** `load_data` will render the rows of a
+registered list document; until then the metadata is loaded and indexed but
+not yet used.
 
 ### Expression catalogs and their facts companions
 
@@ -351,9 +413,9 @@ once its catalog is known to be one, and only verified bytes decide that:
 
 ```mermaid
 flowchart TD
-    M[read the manifest] --> V{format_version is 3?}
+    M[read the manifest] --> V{format_version is 3 or 4?}
     V -- no --> U[refuse: unsupported format version]
-    V -- yes --> C{closed format 3 shape?}
+    V -- yes --> C{closed manifest shape?}
     C -- no --> R[refuse]
     C -- yes --> E[verify each files item and<br/>lifecycle against its digest]
     E --> K[classify each files item by its kind]
@@ -372,7 +434,7 @@ reads the manifest once more:
 
 ```mermaid
 flowchart TD
-    A[read manifest] --> B{valid format 3?}
+    A[read manifest] --> B{valid format 3 or 4?}
     B -- no --> R[refuse]
     B -- yes --> C[read and hash every member<br/>and companion, in the order above]
     C --> D{all present and matching?}
@@ -464,8 +526,8 @@ context)` instead. It applies the same rules but resolves each member the
 way `load_snapshot` does: from the manifest's folder, and confined to it.
 For a bundle installed in `host/`, `../host/schemas/b.yaml` is admitted as
 `schemas/b.yaml`, and `../schemas/b.yaml`, which ends outside `host/`, is
-refused. It admits a format 3 manifest only, since an installed manifest of
-any other format is one the loader refuses. It reads no member and checks no
+refused. It admits a format 3 or 4 manifest only, since an installed
+manifest of any other format is one the loader refuses. It reads no member and checks no
 link, so the caller still decides how each `members()` entry is read. `claudine doctor` uses it this way before
 reading the bundle without following links.
 
@@ -549,7 +611,7 @@ when it builds, so a file the build accepts is one registration accepts:
 | `kind` | Allowed keys | Rules |
 | --- | --- | --- |
 | `schema-trigger` | `kind`, `name`, `description`, `match`, `$schema`, `types` | `match` is required; a missing or `null` `$schema` makes a matcher-only trigger |
-| `yaml-schema` | `kind`, `description`, `categories`, `$schema`, `types` | `$schema` is a required mapping |
+| `yaml-schema` | `kind`, `description`, `categories`, `$schema`, `types`, and in a format 4 bundle `list-rendering` | `$schema` is a required mapping; `list-rendering` follows [format 4](#format-4-list-kinds) |
 | `namespace-schema` | `kind`, `namespace`, `extend`, `description`, `$schema`, `types` | `namespace` is a required string; `$schema` a required mapping, `{}` allowed; `extend`, when written, a YAML boolean |
 | `schema` (types-only) | `kind`, `name`, `description`, `categories`, `$schema`, `types` | `types` is a required nonempty mapping; `$schema` absent or `null` |
 | `expression-schema` | `kind`, `description`, `categories`, `types` | `categories` is a required nonempty list and `types` a required nonempty mapping; `description` may be left out or empty, but not `null` |
@@ -875,7 +937,7 @@ flowchart TD
     R -- no --> W[dm.host.registration warning]
     R -- yes --> D{same canonical manifest<br/>already loaded?}
     D -- yes --> J[add the entry to that profile]
-    D -- no --> V{format 3, every member and<br/>companion matches its digest?}
+    D -- no --> V{format 3 or 4, every member and<br/>companion matches its digest?}
     V -- no --> W
     V -- yes --> K[classify and prepare every file<br/>from the verified bytes]
     K --> I{every trigger admitted?}

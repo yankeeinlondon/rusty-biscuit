@@ -27,6 +27,7 @@ mod foundations;
 mod identifying_triggers;
 mod input_robustness;
 mod kind_envelopes;
+mod list_rendering_envelope;
 mod located_failures;
 mod located_schema_errors;
 mod member_envelope;

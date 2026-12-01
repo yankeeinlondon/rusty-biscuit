@@ -37,6 +37,7 @@ fn repository(process: &CliProcessFixture, bundle: &[(&str, &str)], documents: &
     let root = process.cwd();
     initialize_repository(root);
     let mut registration = Bundle {
+        format_version: 3,
         host: "claudine".to_string(),
         version: "0.0.1".to_string(),
         files: Vec::new(),

@@ -1,7 +1,12 @@
 //! The `darkmatter-host` manifest envelope: its shipped schema, the
-//! validation a manifest passes before any member is read, and (for format
-//! 3) the normalized member specification a verified snapshot reads,
+//! validation a manifest passes before any member is read, and (for formats
+//! 3 and 4) the normalized member specification a verified snapshot reads,
 //! including the facts companion each expression catalog derives.
+//!
+//! Formats 3 and 4 share every manifest field and rule; format 4 lets a
+//! `yaml-schema` member declare `list-rendering`
+//! ([`simplified_schema::member_envelope::ListRendering`]), which a format 3
+//! bundle refuses.
 //!
 //! The format 2 decoder is kept for one reader only: a publisher deciding
 //! which files its previous, format 2 manifest lets it retire
@@ -29,14 +34,19 @@ use crate::config::load::{SourcePosition, line_column};
 /// The virtual path of the shipped manifest schema.
 pub const HOST_MANIFEST_SCHEMA_PATH: &str = crate::markdown::schemas::embedded::HOST_MANIFEST_SCHEMA_PATH;
 
-/// The manifest schema's text, as shipped: the format 3 contract.
+/// The manifest schema's text, as shipped: the format 3 and 4 contract.
 pub const HOST_MANIFEST_SCHEMA_SOURCE: &str = include_str!("../../../../schemas/darkmatter-host.yaml");
 
 /// The named type a whole manifest satisfies.
 pub const HOST_MANIFEST_TYPE: &str = "darkmatter-host";
 
-/// The manifest format the shipped contract describes.
-pub const HOST_MANIFEST_FORMAT_VERSION: u64 = 3;
+/// The latest manifest format the shipped contract describes.
+pub const HOST_MANIFEST_FORMAT_VERSION: u64 = 4;
+
+/// Every manifest format this reader loads, oldest first. Each loads with
+/// the same manifest contract; the format decides which member fields a
+/// bundle may use.
+pub const HOST_MANIFEST_FORMAT_VERSIONS: [u64; 2] = [3, HOST_MANIFEST_FORMAT_VERSION];
 
 /// The format a publisher's previous manifest may still have, read only to
 /// learn which files it published ([`read_for_cleanup`]).
@@ -149,17 +159,16 @@ fn describe(problem: &ValidationProblem) -> String {
     if at.is_empty() { problem.message.clone() } else { format!("`{at}`: {}", problem.message) }
 }
 
-// ── format 3 ────────────────────────────────────────────────────────────────
+// ── formats 3 and 4 ─────────────────────────────────────────────────────────
 
-/// A format 3 manifest the shipped contract accepted. Every field is
+/// A format 3 or 4 manifest the shipped contract accepted. Every field is
 /// required by the schema, so none is defaulted here.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ManifestV3 {
+struct ManifestCurrent {
     #[serde(rename = "kind")]
     _kind: String,
-    #[serde(rename = "format_version")]
-    _format_version: u64,
+    format_version: u64,
     host: String,
     version: String,
     files: Vec<String>,
@@ -199,7 +208,8 @@ pub(super) struct Manifest {
     pub files: Vec<String>,
     pub lifecycle: String,
     /// A format 2 manifest's `functions` pairs (catalog, facts); empty for
-    /// format 3, whose catalogs are `files` and whose companions are derived.
+    /// formats 3 and 4, whose catalogs are `files` and whose companions are
+    /// derived.
     pub previous_pairs: Vec<(String, String)>,
     pub digests: BTreeMap<String, String>,
 }
@@ -220,7 +230,7 @@ pub(super) struct ReadManifest {
     pub manifest: Manifest,
 }
 
-/// Validates the format 3 manifest `bytes` read from `path`.
+/// Validates the format 3 or 4 manifest `bytes` read from `path`.
 ///
 /// The integer `format_version` is checked before the closed contract, so a
 /// manifest of any other format (1, 2, or a later one) is refused with one
@@ -229,14 +239,14 @@ pub(super) struct ReadManifest {
 pub(super) fn read(path: &Path, bytes: Vec<u8>) -> Result<ReadManifest, ManifestRefusal> {
     let (text, loaded) = load_mapping(path, bytes).map_err(ManifestRefusal::Invalid)?;
     if let Some((version, at)) = declared_version(&loaded, &text)
-        && version != i128::from(HOST_MANIFEST_FORMAT_VERSION)
+        && !HOST_MANIFEST_FORMAT_VERSIONS.iter().any(|supported| i128::from(*supported) == version)
     {
         return Err(ManifestRefusal::Unsupported { version, refusal: unsupported_refusal(path, version, at) });
     }
     judge(contract(), path, &text, &loaded).map_err(ManifestRefusal::Invalid)?;
     // The contract admitted the shape; this typed read refuses only what a
     // JSON Schema `const` cannot (a `format_version` written `3.0`).
-    let accepted: ManifestV3 = serde_json::from_value(loaded.json.clone()).map_err(|error| {
+    let accepted: ManifestCurrent = serde_json::from_value(loaded.json.clone()).map_err(|error| {
         ManifestRefusal::Invalid(refusal(
             path,
             locate(&loaded, &text, &["format_version"]),
@@ -244,7 +254,7 @@ pub(super) fn read(path: &Path, bytes: Vec<u8>) -> Result<ReadManifest, Manifest
         ))
     })?;
     let manifest = Manifest {
-        format_version: HOST_MANIFEST_FORMAT_VERSION,
+        format_version: accepted.format_version,
         host: accepted.host,
         version: accepted.version,
         files: accepted.files,

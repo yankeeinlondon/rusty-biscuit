@@ -60,7 +60,7 @@ pub(crate) use source::{LocatedSchemaValue, parse_keyed_declaration, project_key
 pub use standalone::{
     NamespaceSchemaDocument, SchemaCategory, StandaloneSchemaDocument, StandaloneSchemaEnvelope,
     parse_namespace_schema_document, parse_selected_standalone_schema_document, parse_standalone_schema_document,
-    parse_standalone_schema_document_with_mode,
+    parse_standalone_schema_document_with_mode, parse_standalone_schema_document_setting_aside,
 };
 pub use types::{
     CallExample, CompositionOperand, Constraint, DynamicElement, DynamicKind, DynamicList, ExampleOutcome, Extends, FunctionParameter,

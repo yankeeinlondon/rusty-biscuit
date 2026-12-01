@@ -333,6 +333,24 @@ pub fn parse_standalone_schema_document_with_mode(
     parse_standalone(source, path.as_ref(), Admission::Required(mode))
 }
 
+/// [`parse_standalone_schema_document`] admitted without its top-level keys
+/// `aside`, which the caller admitted itself and the compiled envelope
+/// definition does not declare: a format 4 registration member's
+/// `list-rendering`, whose shape `member_envelope` judges. The keys set
+/// aside take no part in the document's meaning; every other key is
+/// admitted as written.
+///
+/// ## Errors
+///
+/// As [`parse_standalone_schema_document`].
+pub fn parse_standalone_schema_document_setting_aside(
+    source: &str,
+    path: impl AsRef<Path>,
+    aside: &[&str],
+) -> Result<Option<StandaloneSchemaDocument>, SchemaError> {
+    parse_standalone(source, path.as_ref(), Admission::SettingAside(crate::shipped::PreparationMode::Runtime, aside))
+}
+
 /// [`parse_standalone_schema_document`] for a document whose shape a selected
 /// definition already accepted, so it is not admitted again: `accepted` is
 /// that document as the definition accepted it (softly converted), and the
@@ -375,6 +393,8 @@ pub(crate) fn parse_standalone_unadmitted(source: &str, path: &Path) -> Result<O
 enum Admission<'a> {
     /// Admitted against the compiled definition, as `mode` prepares it.
     Required(crate::shipped::PreparationMode<'a>),
+    /// [`Self::Required`] without the listed top-level keys.
+    SettingAside(crate::shipped::PreparationMode<'a>, &'a [&'a str]),
     /// Already accepted by a selected definition, as this value.
     Selected(&'a serde_json::Value),
     /// Read as written: the bootstrap of the compiled definitions.
@@ -399,8 +419,12 @@ fn parse_standalone(
     // carriers (`$schema`, `types`) are never converted, so reading them from
     // the original is reading the admitted value.
     let metadata = match admission {
-        Admission::Required(mode) => {
-            let admitted = crate::envelope::admit_recognized_with_mode(&recognized, source, path, mode)?;
+        Admission::Required(mode) | Admission::SettingAside(mode, _) => {
+            let aside = match admission {
+                Admission::SettingAside(_, aside) => aside,
+                _ => &[],
+            };
+            let admitted = crate::envelope::admit_recognized_setting_aside(&recognized, source, path, mode, aside)?;
             if !admitted.problems.is_empty() {
                 return Err(rejected_envelope(&recognized, source, path, &admitted));
             }

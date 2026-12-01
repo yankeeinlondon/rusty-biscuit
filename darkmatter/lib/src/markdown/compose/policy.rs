@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 
 use super::context::report::ComposeWarning;
 use super::expression::Severity;
+use crate::markdown::lists::ListErrorCode;
 use crate::markdown::reference::types::ReferenceKind;
 
 /// A missing hyperlink target, kept in the output under its recovery.
@@ -125,6 +126,17 @@ pub const COMPOSE_DIAGNOSTIC_CODES: &[(&str, &str)] = &[
     (super::collection_blocks::diagnostics::VISIT_LIMIT_CODE, "a collection iteration that exceeded the visit limit"),
     (super::collection_blocks::diagnostics::EXPANSION_LIMIT_CODE, "a collection expansion that exceeded the byte limit"),
     (simplified_schema::SCHEMA_NEAR_MISS_KEY_CODE, "a key an open object accepts as data that closely resembles a declared field"),
+    (ListErrorCode::InvalidRoot.as_str(), "a list root with an unknown key, or a missing, null, or wrong-shaped rows property (always an error)"),
+    (ListErrorCode::InvalidDeclaration.as_str(), "a malformed list template or schema declaration, or an unresolved schema reference (always an error)"),
+    (ListErrorCode::InvalidRow.as_str(), "a list row of the wrong type (always an error)"),
+    (ListErrorCode::InvalidName.as_str(), "a list row with a missing, blank, or non-string name (always an error)"),
+    (ListErrorCode::ReservedField.as_str(), "a reserved key authored in a list row or template (always an error)"),
+    (ListErrorCode::Requirement.as_str(), "a caller input that does not satisfy a list's requirements (always an error)"),
+    (ListErrorCode::State.as_str(), "a finished list row that does not satisfy `$state` (always an error)"),
+    (ListErrorCode::TemplateShell.as_str(), "authored shell expansion in a list template (always an error)"),
+    (ListErrorCode::TemplateExpression.as_str(), "a list template expression that failed (always an error)"),
+    (ListErrorCode::Cycle.as_str(), "a list that reads itself through `load_data` (always an error)"),
+    (ListErrorCode::Depth.as_str(), "a chain of nested list reads deeper than the nesting limit (always an error)"),
     (crate::findings::EMPTY_BODY_CODE, "a composed body that is proven empty"),
     (crate::findings::NOT_CHECKED_CODE, "a check that could not run, with the finding that blocked it (always info)"),
 ];
@@ -251,6 +263,14 @@ mod tests {
         codes.dedup();
         assert_eq!(codes.len(), count);
         assert!(codes.iter().all(|code| code.starts_with("dm.")));
+    }
+
+    #[test]
+    fn the_catalog_names_every_list_code() {
+        for (code, summary) in crate::markdown::lists::LIST_DIAGNOSTIC_CODES {
+            let registered = COMPOSE_DIAGNOSTIC_CODES.iter().find(|(registered, _)| *registered == code);
+            assert_eq!(registered.map(|(_, what)| *what), Some(format!("{summary} (always an error)").as_str()), "{code}");
+        }
     }
 
     /// Every warning a composition reports under its own code is nameable by

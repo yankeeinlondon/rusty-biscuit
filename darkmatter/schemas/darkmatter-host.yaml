@@ -1,4 +1,4 @@
-# A host registration manifest (`darkmatter-host`, format version 3): the one
+# A host registration manifest (`darkmatter-host`, format version 3 or 4): the one
 # file a host program publishes that lists every file of its registration
 # bundle and the BLAKE3 digest of each. A `register` entry of
 # `.darkmatter.yaml` points at it.
@@ -15,7 +15,8 @@
 # `./schemas/project.facts.json`). Darkmatter checks `format_version` first
 # and refuses any other integer version with a request to update and
 # republish; it then validates the manifest against `darkmatter-host` before
-# it reads any member.
+# it reads any member. Formats 3 and 4 have the same fields; only format 4
+# lets a `kind: yaml-schema` member declare `list-rendering`.
 kind: schema
 description: Darkmatter's host registration manifest.
 types:
@@ -23,7 +24,7 @@ types:
     digest: "string(pattern(^[0-9a-f]{64}$)) -> The BLAKE3 hash of a member's exact bytes: 64 lowercase hexadecimal digits."
     darkmatter-host:
         kind: "literal(darkmatter-host; required) -> The manifest envelope."
-        format_version: "literal(3; required) -> The manifest format; this reader understands 3."
+        format_version: "literal(3; required) | literal(4) -> The manifest format; this reader understands 3 and 4."
         host: "string(not-empty; required) -> The host's identifier; its lifecycle artifact must record the same host."
         version: "string(not-empty; required) -> The host release that wrote the manifest (not the format)."
         files: "member-reference[](required) -> The bundle's schema files and expression catalogs; their order has no effect."

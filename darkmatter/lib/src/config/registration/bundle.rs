@@ -1,4 +1,4 @@
-//! A format 3 host registration as one verified snapshot: the manifest and
+//! A format 3 or 4 host registration as one verified snapshot: the manifest and
 //! the exact bytes of every member it lists or derives, each matched against
 //! its manifest digest before anything parses it.
 //!
@@ -68,10 +68,11 @@ pub struct BundleCompanion {
     pub facts: BundleMember,
 }
 
-/// A format 3 registration whose every member matched its digest. Holds the
-/// only bytes later preparation may read.
+/// A format 3 or 4 registration whose every member matched its digest.
+/// Holds the only bytes later preparation may read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedSnapshot {
+    format_version: u64,
     host: String,
     host_at: Option<SourcePosition>,
     version: String,
@@ -93,7 +94,7 @@ pub struct VerifiedSnapshot {
 #[allow(missing_docs)]
 impl VerifiedSnapshot {
     /// The snapshot of a bundle compiled into a host program: the format 3
-    /// manifest `manifest` (file name `manifest_name`) and every member's
+    /// or 4 manifest `manifest` (file name `manifest_name`) and every member's
     /// bytes in `members` (each catalog's facts companion included), keyed by
     /// bundle-relative path, verified by the same steps [`load_snapshot`]
     /// applies to an installed one. Nothing is read from, or probed on, the
@@ -163,6 +164,14 @@ impl VerifiedSnapshot {
         &self.host
     }
 
+    /// The manifest's admitted format: 3 or 4. It decides which member
+    /// fields the bundle may use (format 4 adds a `yaml-schema` member's
+    /// `list-rendering`).
+    #[must_use]
+    pub const fn format_version(&self) -> u64 {
+        self.format_version
+    }
+
     /// Where the manifest's `host` value is written.
     #[must_use]
     pub const fn host_position(&self) -> Option<&SourcePosition> {
@@ -189,7 +198,7 @@ impl VerifiedSnapshot {
     }
 
     /// The content revision: a canonical JSON digest of the host, version,
-    /// format, the sorted file paths, the lifecycle path, each catalog's
+    /// admitted format, the sorted file paths, the lifecycle path, each catalog's
     /// derived companion sorted by catalog path, and every member's digest
     /// (companions included), all by bundle-relative path. The order of `files`, the manifest's layout,
     /// and where the bundle is installed do not change it; any member byte
@@ -378,21 +387,21 @@ impl AdmittedManifest {
         &self.version
     }
 
-    /// The manifest's format: 3, or 2 for a previous manifest
+    /// The manifest's format: 3 or 4, or 2 for a previous manifest
     /// [`admit_manifest`] admitted for cleanup.
     pub const fn format_version(&self) -> u64 {
         self.format_version
     }
 
     /// Every member in authored order: each `files` item, `lifecycle`, then
-    /// each companion `digests` lists (format 3) or each function pair's
+    /// each companion `digests` lists (formats 3 and 4) or each function pair's
     /// `catalog` and `facts` (format 2).
     pub fn members(&self) -> impl Iterator<Item = &BundleMember> {
         members(&self.files, &self.lifecycle, self.extra.iter())
     }
 }
 
-/// Admits the manifest `bytes` read from `manifest`, format 3 or (for a
+/// Admits the manifest `bytes` read from `manifest`, format 3 or 4 or (for a
 /// publisher retiring what it published before) a well-formed format 2,
 /// without reading or probing any member. Nothing it admits is loadable: a
 /// format 2 manifest only names the files it listed.
@@ -407,7 +416,7 @@ impl AdmittedManifest {
 ///
 /// ## Errors
 ///
-/// The first reason the manifest is not a valid format 3 (or format 2)
+/// The first reason the manifest is not a valid format 3 or 4 (or format 2)
 /// manifest, located as [`load_snapshot`] locates it;
 /// [`SnapshotRefusal::unsupported_format`] for any other format.
 pub fn admit_manifest(manifest: &Path, bytes: &[u8]) -> Result<AdmittedManifest, Box<SnapshotRefusal>> {
@@ -425,8 +434,8 @@ pub fn admit_manifest(manifest: &Path, bytes: &[u8]) -> Result<AdmittedManifest,
 /// itself (`claudine doctor`) gets the paths and locations the loader
 /// would check, then reads them its own way.
 ///
-/// Only a format 3 manifest is admitted: an installed manifest of any other
-/// format is what the loader refuses.
+/// Only a format 3 or 4 manifest is admitted: an installed manifest of any
+/// other format is what the loader refuses.
 ///
 /// ## Errors
 ///
@@ -452,7 +461,7 @@ fn admit_with(
     })?;
     let MemberSpec { files, lifecycle, previous } = read.members(manifest, roots).map_err(|refusal| refuse(refusal, None))?;
     let mut extra = previous;
-    if read.manifest.format_version == manifest::HOST_MANIFEST_FORMAT_VERSION {
+    if manifest::HOST_MANIFEST_FORMAT_VERSIONS.contains(&read.manifest.format_version) {
         extra = read.lexical_companions(manifest, roots, &files).map_err(|refusal| refuse(refusal, None))?;
     }
     let all: Vec<&BundleMember> = members(&files, &lifecycle, extra.iter()).collect();
@@ -468,8 +477,8 @@ fn admit_with(
     })
 }
 
-/// The verified snapshot of the format 3 manifest at `manifest`, reading
-/// from disk.
+/// The verified snapshot of the format 3 or 4 manifest at `manifest`,
+/// reading from disk.
 ///
 /// `context` is the request's captured context; members resolve in a
 /// context derived from it and anchored at the manifest.
@@ -518,7 +527,7 @@ pub fn load_snapshot_with(
     }
 }
 
-/// The verified snapshot of the format 3 manifest `bytes` at `manifest`
+/// The verified snapshot of the format 3 or 4 manifest `bytes` at `manifest`
 /// whose members' bytes (companions included) the caller has already read, keyed by bundle path
 /// ([`BundleMember::path`]): the manifest's admission, member resolution,
 /// and digest checks of [`load_snapshot`], with nothing read from or probed
@@ -708,6 +717,7 @@ fn attempt(
     let root = path.parent().unwrap_or(path).to_path_buf();
     let ReadManifest { manifest: accepted, .. } = manifest;
     Ok(VerifiedSnapshot {
+        format_version: accepted.format_version,
         host: accepted.host,
         host_at,
         version: accepted.version,
@@ -884,7 +894,7 @@ fn revision(manifest: &ReadManifest, files: &[BundleMember], lifecycle: &BundleM
     biscuit_hash::blake3_hash_json(&json!({
         "host": manifest.manifest.host,
         "version": manifest.manifest.version,
-        "format": manifest::HOST_MANIFEST_FORMAT_VERSION,
+        "format": manifest.manifest.format_version,
         "files": sorted_files,
         "lifecycle": lifecycle.path,
         "companions": pairs.iter().map(|(catalog, facts)| json!({ "catalog": catalog, "facts": facts })).collect::<Vec<_>>(),

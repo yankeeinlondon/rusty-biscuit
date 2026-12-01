@@ -447,13 +447,16 @@ impl<'a> ComposeHost<'a> {
         }
     }
 
-    /// Renders `report` in full and returns the error the run selects.
+    /// Renders `report` in full and returns the error the run selects: the
+    /// typed diagnostic `md` registers when one is in the report's chain (a
+    /// `dm.list.*` failure), else an action failure labeled `verb`.
     fn fail(&mut self, verb: &str, report: Report) -> LifecycleErrorInfo {
         match self.document.sink {
             Some(sink) => sink.failure(&report),
             None => eprintln!("{}", render_report(&report)),
         }
-        let error = LifecycleErrorInfo::from_action_failure_with(&md_host::MdDiagnostics, verb, report.to_string());
+        let chain: &(dyn std::error::Error + 'static) = report.as_ref();
+        let error = LifecycleErrorInfo::from_error_or_action_with(&md_host::MdDiagnostics, verb, chain);
         self.reported = Some(error.msg.clone());
         error
     }

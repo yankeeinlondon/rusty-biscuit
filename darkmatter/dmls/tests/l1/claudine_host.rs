@@ -110,6 +110,7 @@ pub(crate) fn bundle_with_seq(seq: &str) -> Bundle {
 /// `seq` namespace file.
 pub(crate) fn bundle_with(trigger: &str, seq: &str) -> Bundle {
     let mut bundle = Bundle {
+        format_version: 3,
         host: "claudine".to_string(),
         version: "0.0.1".to_string(),
         files: Vec::new(),

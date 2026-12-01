@@ -13,13 +13,14 @@
 //! ("Selection").
 
 use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
 use biscuit_file::FileResolutionContext;
 use serde_json::Value;
 use simplified_schema::triggers::PathSubject;
-use simplified_schema::yaml_documents::{RegisteredDefinition, RegisteredKinds};
+use simplified_schema::yaml_documents::{RegisteredDefinition, RegisteredKinds, RegisteredSource};
 
 use super::{
     HOST_AMBIGUOUS_CODE, HostClaim, LoadedRegistrations, RegisteredHostProfile, RegistrationDiagnostic, agreement,
@@ -94,6 +95,12 @@ pub struct RegisteredHosts {
     loaded: Arc<LoadedRegistrations>,
     claims: Vec<HostClaim>,
     kinds: RegisteredKinds,
+    /// Each indexed definition's verified list metadata, by its source.
+    lists: BTreeMap<RegisteredSource, super::RegisteredList>,
+    /// The kinds some indexed definition declares list metadata for: the
+    /// only kinds whose documents need kind selection to learn whether they
+    /// are a registered list.
+    list_kind_names: BTreeSet<String>,
 }
 
 impl RegisteredHosts {
@@ -112,7 +119,17 @@ impl RegisteredHosts {
             })
             .flat_map(|profile| profile.yaml_kinds().iter().cloned())
             .collect();
-        Self { loaded, claims, kinds: RegisteredKinds::new(definitions) }
+        let lists: BTreeMap<RegisteredSource, super::RegisteredList> = claims
+            .iter()
+            .flat_map(|claim| match claim {
+                HostClaim::Agreed { profile, .. } => std::slice::from_ref(profile),
+                HostClaim::Conflict { claims, .. } => claims.as_slice(),
+            })
+            .flat_map(|profile| profile.list_kinds().iter().cloned())
+            .map(|list| (list.source.clone(), list))
+            .collect();
+        let list_kind_names = lists.values().map(|list| list.kind.clone()).collect();
+        Self { loaded, claims, kinds: RegisteredKinds::new(definitions), lists, list_kind_names }
     }
 
     /// Loads `snapshot`'s registrations in `context` ([`load_registrations`]
@@ -135,6 +152,24 @@ impl RegisteredHosts {
     #[must_use]
     pub const fn yaml_kinds(&self) -> &RegisteredKinds {
         &self.kinds
+    }
+
+    /// The kinds a registered definition declares list metadata for. A
+    /// document whose `kind` is not one of them (nor the built-in `list`)
+    /// is never a registered list, so it needs no kind selection.
+    #[must_use]
+    pub const fn list_kind_names(&self) -> &BTreeSet<String> {
+        &self.list_kind_names
+    }
+
+    /// The verified list metadata of the registered definition `source`:
+    /// the definition kind selection chose for a document, when it chose a
+    /// registered one. A built-in or schema-root definition has none, so a
+    /// higher tier that shadows a registered list kind leaves its documents
+    /// ordinary data.
+    #[must_use]
+    pub fn list_kind(&self, source: &RegisteredSource) -> Option<&super::RegisteredList> {
+        self.lists.get(source)
     }
 
     /// The per-host claims, in first-claim order.
