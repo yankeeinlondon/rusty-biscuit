@@ -219,7 +219,7 @@ $state:                      # optional: each finished row must satisfy it
 $schema:                     # optional: what the calling document must supply
     owner: string(required)
 template:                    # optional: defaults, filled in this order
-    slug: "{{ kebab_case(name) }}"
+    slug: "{{ dasherize(name) }}"
     file: "{{ slug }}.md"    # reads the slug filled just before it
 list:
     - Ghostty                # shorthand for { name: Ghostty }

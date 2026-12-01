@@ -1039,7 +1039,7 @@ $state:
     name: string(required)
     url: url
 template:
-    slug: "{{ kebab_case(name) }}"
+    slug: "{{ dasherize(name) }}"
     file: "{{ slug }}.md"
 list:
     - name: WezTerm

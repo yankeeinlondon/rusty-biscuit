@@ -22,7 +22,7 @@ use crate::markdown::compose::context::options::{source_derivation_for, source_f
 use crate::markdown::compose::context::request::SourceRepositories;
 
 /// How many lists one evaluation path may be rendering at once. The ninth
-/// distinct list fails with `dm.list.depth` before it is read.
+/// distinct list fails with `dm.list.depth` before it renders; its source has already been read.
 pub const MAX_ACTIVE_LISTS: usize = 8;
 
 /// A schema-root scope: the repository root and the roots searched.

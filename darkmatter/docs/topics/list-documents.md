@@ -37,7 +37,7 @@ $state:
     url: url -> primary URL for the app
     os: enum(linux, macos, windows)[](required)
 template:
-    slug: "{{ kebab_case(name) }}"
+    slug: "{{ dasherize(name) }}"
     file: "{{ slug }}.md"
 list:
     - name: WezTerm
@@ -336,7 +336,7 @@ tracked by its resolved file:
 - a list that reads itself, directly or through other lists
   (`a.yaml → b.yaml → a.yaml`), fails with `dm.list.cycle`;
 - a chain of more than eight lists rendering inside one another fails with
-  `dm.list.depth` before the ninth is read.
+  `dm.list.depth` before the ninth renders (its file has already been read, so it appears in the read set).
 
 Both errors are reported by the innermost list whose template made the
 read: `source` is that list, `property` and `key` name the template field
