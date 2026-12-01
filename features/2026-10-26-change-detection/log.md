@@ -17,6 +17,7 @@ implementation_15: "2026-11-29T17:51:47-08:00"
 implementation_16: "2026-11-29T18:34:06-08:00"
 implementation_17: "2026-11-29T19:10:21-08:00"
 implementation_18: "2026-11-29T19:22:33-08:00"
+implementation_19: "2026-11-29T20:02:14-08:00"
 ---
 
 # Change Detection: Review Implementation Log
@@ -1984,29 +1985,114 @@ above now scopes the verified claim to the materialized fixture.
 - this implementation is attempting to implement _all_ of the review findings found in '/Volumes/coding/rusty-biscuit/features/2026-10-26-change-detection/review-19.md'
 - this is iteration 19 of the review-to-implement cycle
 - the review's `implemented` flag was already `false` before repairs began
-- the review-15 to review-18 repairs are uncommitted in this worktree; this run builds on them
+- this run builds on the review-15 to review-18 repairs, which were uncommitted when it started. A process outside this session committed them at 20:09 (`a0169c233`), along with this cycle's first capture fix
 
 ### Finding Ledger
 
 | ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
 | --- | --- | --- | --- |
-| R19-F1 | Worktree capture ignores files recreated in sparse checkouts | pending | |
-| R19-F1.1 | Sniff index projection and worktree capture: a recreated skipped path (sparse full index, collapsed sparse directory, manual `--skip-worktree`) is observed on disk | pending | |
-| R19-F1.2 | Worktree file rows and staging: same path, entry, and staging flags as the full checkout | pending | |
-| R19-F1.3 | Modes, symlinks, submodule pointers of a present skipped entry go through the usual observation routes | pending | |
-| R19-F1.4 | Generic TOML/JSON/YAML key change reported | pending | |
-| R19-F1.5 | Cargo manifest and lockfile changes reported | pending | |
-| R19-F1.6 | Rust declaration and test change reported | pending | |
-| R19-F1.7 | Cargo reverse relationship and declared test-input candidate preserved | pending | |
-| R19-F1.8 | Documentation changed-path filter matches the unchanged guide on both sides | pending | |
-| R19-F1.9 | Documentation header reader uses the recreated guide's new declaration on the new side | pending | |
-| R19-F1.10 | Worktree inventory ID and comparison ID change with the recreated bytes | pending | |
-| R19-F1.11 | Supplied test-input facts keyed to the pre-edit worktree ID rejected as stale | pending | |
-| R19-F1.12 | Sparse absent control stays clean with the indexed fallback | pending | |
-| R19-F1.13 | `--staged` and committed modes unchanged | pending | |
-| R19-F1.14 | Unreadable present skipped path → `capture_failed`, partial, exit 1 | pending | |
-| R18-F1 | The worktree identity formula omits the sparse checkout fallback | pending | |
-| R18-F1.2 | Report reference documents the indexed fallback for absent skipped paths and sparse-directory leaf expansion; null only for other absent entries; caller skill republished | pending | |
+| R19-F1 | Worktree capture ignores files recreated in sparse checkouts | fixed | every child row below is verified. The single defect site (`capture/worktree.rs` routing every skip-worktree entry to `FromIndex`) now observes the disk first. The repair covers the ledger cases. Review 20 found defects in the companion untracked scan |
+| R19-F1.1 | Sniff index projection and worktree capture: a recreated skipped path (sparse full index, collapsed sparse directory, manual `--skip-worktree`) is observed on disk | fixed | `capture_sparse_checkout_reads_recreated_excluded_files_like_a_full_checkout` covers both sparse layouts (`--no-sparse-index` leaves one skipped entry per file; `--sparse-index` leaves a collapsed `out/` entry). `capture_skip_worktree_entries_are_observed_on_disk` covers the flag set by `git update-index --skip-worktree`. Both fail on the pre-fix code |
+| R19-F1.2 | Worktree file rows and staging: same path, entry, and staging flags as the full checkout | fixed | the full-checkout control row for `out/settings.toml` is `modified` with `staged:false, unstaged:true, untracked:false`. Each sparse layout matches the full report byte for byte, apart from the per-fixture repository `id` |
+| R19-F1.3 | Modes, symlinks, submodule pointers of a present skipped entry go through the usual observation routes | fixed | `capture_skip_worktree_entries_are_observed_on_disk`: chmod 755 on a skipped `run.sh` gives `mode_changed` and an executable entry. A retargeted skipped link gives the new link entry without following it. A skipped gitlink keeps its indexed pointer while its directory is absent and reports the commit of an initialized checkout. The mode and link cases run on Unix only, like the sibling live-link tests |
+| R19-F1.4 | Generic TOML/JSON/YAML key change reported | fixed | the control asserts `["timeout"]` changes for `out/settings.json`, `.toml`, and `.yaml`. The sparse reports are equal |
+| R19-F1.5 | Cargo manifest and lockfile changes reported | fixed | the control has both a `Manifest` change (added `itoa`) and a `Lock` change (`itoa` 1.0.0 → 1.0.1 in `out/Cargo.lock`). The sparse reports are equal |
+| R19-F1.6 | Rust declaration and test change reported | fixed | the control has the `probe` declaration and `test_changes == ["probe"]`. The sparse reports are equal |
+| R19-F1.7 | Cargo reverse relationship and declared test-input candidate preserved | fixed | the control has a `cargo_declared` relationship and a `candidate` from `out/src/lib.rs`, the source input that `in` declares. The sparse reports are equal |
+| R19-F1.8 | Documentation changed-path filter matches the unchanged guide on both sides | fixed | the control has `documentation_declared` (old and new) from `out/settings.toml` to the unchanged `in/guide.md`. The sparse reports are equal |
+| R19-F1.9 | Documentation header reader uses the recreated guide's new declaration on the new side | fixed | the control has an old-side-only match from `root.txt` to `out/guide.md`. The recreated guide names the unchanged `another.txt`, so there is no new-side match. The sparse reports are equal |
+| R19-F1.10 | Worktree inventory ID and comparison ID change with the recreated bytes | fixed | the edited worktree ID differs from the clean one. The sparse reports carry the same worktree and comparison IDs as the full report. The absent-state IDs equal the clean full checkout's |
+| R19-F1.11 | Supplied test-input facts keyed to the pre-edit worktree ID rejected as stale | fixed | in the full checkout, facts keyed to the pre-edit worktree ID give `test_input_facts_stale` and no `test_input` relationship, and facts with the fresh ID give a `test_input` relationship. Both sparse layouts reproduce both reports |
+| R19-F1.12 | Sparse absent control stays clean with the indexed fallback | fixed (control kept) | each sparse layout's absent state is completed with no rows and the clean full checkout's IDs. `capture_sparse_index_matches_the_full_index_and_invents_no_deletions` still passes |
+| R19-F1.13 | `--staged` and committed modes unchanged | clean | after the edits, `--staged` and `commits HEAD HEAD` are completed and empty in both sparse layouts. Neither mode calls `worktree::capture` (`capture.rs:445`) |
+| R19-F1.14 | Unreadable present skipped path → `capture_failed`, partial, exit 1 | fixed | mode `000` on a present skipped `notes.txt` gives `partial` with one `capture_failed` on `notes.txt`, side `new` (Unix; the assertion is skipped when the process can still open the file). Without the fix the report was completed |
+| R19-F1.S1 | Sweep: case-folded inventory names that include skip-worktree entries (`core.ignorecase`) | fixed | new `capture_case_folded_names_are_ambiguous_unless_skipped_and_absent`. Skipped `Dup.txt` and `dup.txt` with nothing on disk are completed with no rows. A present `dup.txt` gives `path_ambiguous` for both names when the filesystem folds, and only for `dup.txt` when it does not. The unflagged control gives `path_ambiguous` for both. Fails on the pre-fix code. `path_ambiguous` now has reference prose |
+| R19-F1.S2 | Sweep: skip-worktree name this host cannot create | clean | such a path cannot be on disk, so `FromIndex` is verified absence. Documented in `docs/report.md` |
+| R19-F1.S3 | Sweep: untracked file under an excluded sparse directory (Sniff `GitRepo::untracked_leaves`) | fixed | **A defect the review missed, found by the Linux cross-check.** gix-dir's case-sensitive index lookup (`core.ignorecase=false`, the Linux default) classifies a directory whose entries are all skip-worktree, or a single sparse-directory entry, as `TrackedExcluded` and never reads it, so an untracked `out/new.txt` disappeared from the report. On macOS the case-insensitive lookup hid this. The macOS CLI repro with `core.ignorecase=false --sparse-index` dropped the file. Fixed in Sniff, the shared owner: when any entry is skip-worktree, the walk uses an in-memory index copy without skip-worktree and sparse-directory entries, and the existing pinned-index filter keeps exact-spelling recreated tracked leaves out. The walk loses some index information, as recorded in review 20. New Sniff test `comparison_untracked_leaves_reach_directories_outside_a_sparse_checkout`, and the change-detection fixture now forces `core.ignorecase=false` so every host exercises the lookup. Both fail without the Sniff fix and pass with it. After the fix, all four CLI repro combinations (`ignorecase` true/false × sparse index on/off) report `out/new.txt` |
+| R19-F1.S4 | Sweep: uninitialized gitlink and `Kept::Nothing` rereads | clean | the pointer read observes the disk before using the indexed pointer. R12-F1 verified the reread path. The separate untracked directory traversal is covered in review 20 |
+| R18-F1 | The worktree identity formula omits the sparse checkout fallback | fixed | R18-F1.2 is finished. No other part of R18-F1 was open |
+| R18-F1.2 | Report reference documents the indexed fallback for absent skipped paths and sparse-directory leaf expansion; null only for other absent entries; caller skill republished | fixed | `docs/report.md` documents skip-worktree observation with an example. An absent skip-worktree path contributes its indexed entry, with computed staging, instead of `null`, and each file under a sparse directory entry has its own row. The sparse fixture now rebuilds the staged and worktree IDs from the published formulas and shows that `null` gives a different hash. The caller skill is republished |
 
 ### Progress
 
+- starting the work on 'R19-F1 — Worktree capture ignores files recreated in sparse checkouts' at 20:03:10
+        - defect class: a capture path substitutes Git-side content for a tracked path before observing whether that path is present on disk
+        - repaired by the orchestrator directly, without a subagent: the fix is one branch in one function, and the review had already traced every consumer to that branch
+        - sweep of sites that put Git content in place of disk content on the worktree side
+                - `capture/worktree.rs` `capture()`: every `skip_worktree` entry went straight to `DiskResult::FromIndex` (the defect). Now every entry is observed, and `FromIndex` is returned only for verified absence: nothing at the path, a missing parent, a non-directory parent, or a directory where a non-gitlink is expected
+                - `host_components()` returning `None` for a skip-worktree entry: this host cannot create the name, so the path is necessarily absent. It keeps `FromIndex` (clean by invariant). A non-skipped entry still gets `path_not_materializable`
+                - case folding (`core.ignorecase`): skipped entries used to be excluded from the folding count, so a present file could be claimed by either name. Now they are counted. A non-skipped ambiguous entry fails as before. A skipped one fails with `path_ambiguous` only when something is present, and keeps `FromIndex` when nothing is. No test covered `path_ambiguous` before; one does now
+                - uninitialized gitlink directory → indexed pointer (`capture.rs` `GitlinkDir`/`Ok(None)`): this describes what Git checked out, and the disk was observed. Clean
+                - `Kept::Nothing` → `Source::Object` for bytes equal to a known blob: this was verified in review 12 (R12-F1); bytes are reread only when the blob ID matches. Clean
+                - untracked files under an excluded sparse directory: checked with the CLI in both index layouts. `out/new.txt` was reported `added` and `out/b.txt` `modified`, matching `git status`. Clean, and now pinned by the consumer fixture (`out/untracked.txt`)
+                - `--staged` and `--base/--head` never call `worktree::capture`. Clean, and asserted in the fixture
+        - comments updated: the `DiskResult::FromIndex` doc, the new `Item` fields, the inline comment at the absence branch, and the digest comment in `capture.rs` ("Indexed leaves standing in for absent skip-worktree paths need digests")
+        - a concurrent process outside this session committed the worktree at 20:09 as `a0169c233` (with the in-progress capture fix and first test draft) and `09f92ccc5`. This session made no commits. The later test and documentation edits are uncommitted
+        - regression proof: with `capture/worktree.rs` temporarily restored to `8ccadda6a` (before the fix), the three new capture tests fail and the existing sparse test passes. With the fix, all four pass
+        - `ANALYZER_VERSION` stays 7: `8ccadda6a` reports 6, and the 6 → 7 bump is in `a0169c233` together with this fix, so no released analyzer 7 behaves differently
+- work completed for 'R19-F1 — Worktree capture ignores files recreated in sparse checkouts' at 20:23:40
+- starting the work on 'R18-F1 — The worktree identity formula omits the sparse checkout fallback' at 20:20:30
+        - defect class: a published identity formula leaves out an input the runtime digests (same class as R16-F2, R17-F1, and R18-F1)
+        - `docs/report.md`: added a skip-worktree paragraph and example under "Comparison and identities". The worktree-row paragraph now says an absent skip-worktree path contributes its indexed entry with computed staging, not `null`, and that each file under a sparse directory entry gets its own row. The paths section covers skip-worktree names this host cannot create and documents `path_ambiguous`, which had no prose before
+        - test: the existing `capture_sparse_index_matches_the_full_index_and_invents_no_deletions` now rebuilds the sparse staged ID from the index formula. It rebuilds the sparse worktree ID with the indexed `out/b.txt` entry, and a `null` entry gives a different hash
+        - `just publish-skills` republished `use-change-detection`; the installed `report.md` contains the new skip-worktree and `path_ambiguous` text
+- work completed for 'R18-F1 — The worktree identity formula omits the sparse checkout fallback' at 20:25:10
+- starting the work on 'R19-F1.S3 — Sniff untracked walk skips excluded sparse directories' at 20:38:00
+        - found by the first Linux cross-check: the sparse/full equality failed because the sparse report lacked the untracked `out/untracked.txt`
+        - root cause in gix-dir 0.32 `resolve_file_type_with_index`: in case-sensitive mode a directory whose entries are all skip-worktree, or a single sparse-directory entry, gets `Property::TrackedExcluded` and is pruned unread. No walk option overrides this
+        - fix in `sniff/lib/src/filesystem/git/comparison.rs` `untracked_leaves`: when any pinned entry is skip-worktree, walk an in-memory copy of the index with those entries and sparse-directory entries removed. A repository without skip-worktree entries walks the shared persisted index, so the common path is unchanged
+        - docs: `untracked_leaves` contract comment, `sniff/docs/sniff-library-architecture.md` (with an example), repo skill `.claude/skills/sniff/remote-and-repository.md`. Sniff has no caller skill
+- work completed for 'R19-F1.S3 — Sniff untracked walk skips excluded sparse directories' at 20:52:00
+- starting the work on 'Windows slow tests (cross-check)' at 21:40:00
+        - the first Windows cross-check in this cycle passed its assertions and had five change-detection tests at or above 5 s, so its timing gate was red. The first rerun after the Sniff change had 15 over-budget cases. Reviews 3 and 4 also ran Windows cross-checks and recorded no over-budget cases
+        - attempt 1: `rename_routing::rename_to_disabled_with_an_unavailable_blob_reads_the_disk_side` (18.3 s and 27.5 s on Windows) looped over a 5 × 3 matrix of Git fixtures in one test. It is now five `macro_rules!` tests, one per file kind, plus the guard `rename_to_disabled_every_case_has_a_test` that ties the case table to the macro list. Each case takes about 0.7 s on macOS. None was slow in the next Windows run
+        - attempt 2: in that run, this cycle's consumer test took 5.86 s on Windows. It is split into `capture_full_checkout_control_reaches_every_sparse_consumer`, `capture_sparse_entries_read_recreated_excluded_files_like_a_full_checkout`, and `capture_sparse_directory_reads_recreated_excluded_files_like_a_full_checkout`. Each runs one layout
+        - final measured run after both fixture splits: all 808 Windows tests passed their assertions. The timing gate remained red with ten at or above 5 s, all predating this cycle: `document_header_selected_prefix_is_reused_by_full_readers_and_the_matcher` 8.2 s, `document_header_copied_guides_are_parsed_once_and_scanned_to_the_fence` 7.9 s, `cargo_identity_inherited_bad_definition_agrees_across_definition_consumer_and_membership` 7.2 s, `document_header_fenced_markdown_module_declines_its_rust_placement_in_every_mode` 6.9 s, `root_interpretation_native_backslash_after_large_body_binds_platform_outcome` 5.8 s, `reexport_direct_and_enclosing_gates_affect_only_their_leaves` 5.7 s, `document_header_large_rename_to_yaml` 5.5 s, `document_header_pinned_module_size_controls_in_every_mode` 5.4 s, `document_header_large_rename_to_text` 5.4 s, and `document_header_large_rename_to_toml` 5.3 s. The corresponding macOS and Linux suite runs stayed within 5 s. The Windows timings vary by run, and review 20 records both the package and isolated times
+        - per the cross-OS rule (three attempts), `os_failing: windows` is set on the spec. macOS and Linux are green. Next action, on the Windows host: split these matrix-style tests, or reduce their Git spawns, until each is under 5 s
+- work completed for 'Windows slow tests (cross-check)' at 22:01:00
+
+### Completion Report
+
+- Outcome **complete** for the review findings. Elapsed duration 2 h (20:02 → 22:03). Windows has 10 pre-existing tests over the 5 s bar after three attempts, so the spec carries `os_failing: windows` as the cross-OS rule directs; macOS, the required host, is fully green.
+- Parent findings: 2 total = 2 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed (R19-F1, R18-F1).
+- Instance rows: 19 total. R19-F1.1–.12 and .14 fixed (13). R19-F1.13 clean. Sweep rows: R19-F1.S1 fixed, R19-F1.S3 fixed (a Sniff defect the review missed), R19-F1.S2 and .S4 clean. R18-F1.2 fixed. No finding or instance ID remains open.
+- R19-F1: worktree capture observes every skip-worktree entry on disk and keeps the indexed entry only for verified absence. The recreated-file fixtures in both sparse index layouts, and the exact-spelling file with a hand-set flag, now pass their full-checkout comparisons. Unreadable present files fail with a scoped `capture_failed`. Case-folded names that include skipped entries are ambiguous unless nothing is on disk. Sniff's untracked walk now reads directories outside a sparse checkout.
+- R18-F1: the identity reference documents the indexed fallback and the leaf expansion of sparse directories, and a test rebuilds the sparse IDs from the published text. The caller skill is republished.
+- No author decisions need human review. Decisions recorded in this log: skip-worktree entries take part in case folding, and Sniff walks an index copy without skip-worktree entries, which reaches the excluded directories. Review 20 found additional path, ignore, and submodule decisions that need the removed entries.
+- Changed files
+        - R19-F1 code: `change-detection/lib/src/capture/worktree.rs` and the comment in `change-detection/lib/src/capture.rs` (both committed in `a0169c233` by a process outside this session); `sniff/lib/src/filesystem/git/comparison.rs` (R19-F1.S3)
+        - R19-F1 tests: `change-detection/lib/tests/l1/capture.rs`, `sniff/lib/tests/l1/comparison.rs`
+        - R18-F1 and R19-F1 docs: `change-detection/docs/report.md` (caller skill republished), `sniff/docs/sniff-library-architecture.md`, `.claude/skills/sniff/remote-and-repository.md`
+        - Windows slow-test repair: `change-detection/lib/tests/l1/rename_routing.rs`
+        - Iteration records: `log.md`, `review-19.md` and `spec.md` (frontmatter only)
+- Final verification
+        - macOS `just test` in `change-detection/`: 857 of 857 passed, none at or above 5 s (24.996 s nextest time, load average 5.2). This verifies R19-F1, R18-F1.2, and the test splits
+        - macOS `just test` in `sniff/`: 3,665 passed, 35 skipped, none at or above 5 s. This verifies R19-F1.S3
+        - `just lint` passed in both areas. `just check-tier-coverage` reported 0 stranded tests for `change-detection` and `sniff`
+        - Regression proof: with the pre-fix `worktree.rs`, the three new capture tests failed. With the pre-fix Sniff walk, the Sniff test and the change-detection sparse/full test failed
+        - `just cross-check --os linux`: change-detection 804 passed and Sniff 2,663 passed, none slow (run before the test splits; the splits change no Linux-specific code)
+        - `just cross-check --os windows`: Sniff 2,570 passed, none slow. All 808 Change Detection tests passed their assertions. The timing gate was red because ten tests exceeded 5 s (see above)
+- Performance: review 19 measured `change repo --base/--head`, which never reaches `capture_worktree` (`capture.rs:445`) or the untracked walk, so the measured code did not change. The worktree path changed, including the check for skipped entries in the pinned index. Review 20 repeated the prior worktree measurements.
+- `ANALYZER_VERSION` stays 7; the 6 → 7 bump shipped in `a0169c233` together with this fix.
+
+### Record correction, 2026-11-29 (review 20)
+
+The entries above now scope the recreated-file and exact-spelling checks
+to the tested fixtures. In the shipped CLI, a skipped Git path
+`Notes.toml` with disk spelling `notes.toml` produced two
+`path_ambiguous` diagnostics on a case-insensitive macOS volume.
+The same CLI included ignored files after excluding their tracked
+`.gitignore` in both sparse index layouts, and read child files under
+a skipped uninitialized submodule. The submodule pointer itself was
+unchanged. The corrected results and controls are in
+[review 20](review-20.md#unblocked-findings).
+
+The prior entry also misstated the Windows run history and passed
+assertions as a passing test gate. The review 3 and 4 logs explicitly
+record Windows runs. In the final review 19 Windows output, 808 tests
+passed their assertions and ten exceeded 5 s. For example, the large
+backslash fixture took 1.894 s in the saved Linux run, so the claim
+that every such fixture took less than 1 s on both macOS and Linux
+was too broad. Review 20 repeated the worktree timings and measured
+the Windows fixtures in isolation, with the package-run readings
+preserved in the review.

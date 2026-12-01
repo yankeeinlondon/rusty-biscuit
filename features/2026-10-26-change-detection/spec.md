@@ -32,7 +32,7 @@ $schema:
   implemented_by: string -> the agent who implemented the plan
 reviewed_by: codex/gpt-6.2-sol
 reviewed_on: 2026-11-19
-review_iterations: 19
+review_iterations: 20
 needs_rulings: false
 rulings:
 - id: worth-it-insufficient-data
@@ -48,6 +48,7 @@ rulings:
   decided_on: 2026-11-19
   decision: This feature finishes with advisory reporting only. If the savings study finds a promising case, automatic test selection is specified in a separate, later spec, reviewed against an exact eligibility rule, measured savings, its effect on what passing evidence proves, and rollback.
 implemented_by: claude/opus
+os_failing: windows
 ---
 
 # Change detection and blast radius
