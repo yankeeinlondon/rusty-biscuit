@@ -638,7 +638,7 @@ two refused invocations per CLI loader route for wiring.
 
 ### Wave 4
 
-- [ ] Encode Claudine metadata
+- [x] Encode Claudine metadata
   - Implement both inventories in `composition/registration/published.rs` and select
     them in `composition/schema/bundle.rs`, `cli/src/commands/registrations.rs`,
     `config/setup.rs`, and `doctor/registration.rs`. Build rows property `sequence` and
@@ -649,7 +649,7 @@ two refused invocations per CLI loader route for wiring.
     verification. Test setup from a fresh home, a retained format 3 installation,
     explicit publication, setup and doctor after format 4, and the previous reader's
     manifest-version refusal. Preserve unrelated published files.
-- [ ] Classify list routes
+- [x] Classify list routes
   - Implement Rule 15 at `sequence/source.rs` and direct `resolve_sequence_plan_with`.
     For an authored whole list reference run the shared shape checks against the
     referenced file before templating. Keep the whole executable sequence and unkinded
