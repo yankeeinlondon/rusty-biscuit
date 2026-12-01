@@ -376,22 +376,50 @@ fn missing_schema(path: Option<&Path>, reason: &str) -> SimplifiedSchemaError {
 ///
 /// A lowering failure (a function-typed property) is kept on the layer, so
 /// the schema can still be inspected and exported; expansion failures are
-/// malformed definitions and fail construction.
+/// malformed definitions and fail construction. Either is reported in
+/// authored order ([`resolve::presentation::in_authored_order`]).
 fn resolve_authored(
     authored: AuthoredSchema,
     site: Site<'_>,
     path: Option<PathBuf>,
     binding: Option<Binding>,
 ) -> Result<Layer, SimplifiedSchemaError> {
-    let mut provenance = SchemaProvenance { path: path.clone(), ..SchemaProvenance::default() };
+    let Resolution { typed, lowered, provenance } = resolve::presentation::in_authored_order(
+        || resolve_authored_once(&authored, &site, path.as_deref(), binding.as_ref()),
+        |outcome| outcome.as_ref().map_or(true, |resolution| is_reported(&resolution.lowered)),
+    )?;
+    Ok(Layer { authored: Authored::Simplified(Box::new(authored)), typed, lowered, binding, provenance, rebuild: None })
+}
+
+/// What resolving an authored schema produced, apart from its inputs.
+struct Resolution {
+    typed: Option<Typed>,
+    lowered: Result<Arc<Value>, Arc<SchemaError>>,
+    provenance: SchemaProvenance,
+}
+
+/// Whether `lowered` keeps a failure to report: any but a template's, which
+/// is resolved, not reported.
+fn is_reported(lowered: &Result<Arc<Value>, Arc<SchemaError>>) -> bool {
+    lowered.as_ref().is_err_and(|error| !matches!(error.as_ref(), SchemaError::UnresolvedSlots(_)))
+}
+
+/// [`resolve_authored`] without the authored-order replay.
+fn resolve_authored_once(
+    authored: &AuthoredSchema,
+    site: &Site<'_>,
+    path: Option<&Path>,
+    binding: Option<&Binding>,
+) -> Result<Resolution, SimplifiedSchemaError> {
+    let mut provenance = SchemaProvenance { path: path.map(Path::to_path_buf), ..SchemaProvenance::default() };
     let shipped = ShippedSources::NONE;
     let defining_file = match site {
-        Site::File => path.as_deref(),
+        Site::File => path,
         Site::Document { .. } => None,
     };
 
     let Some(binding) = binding else {
-        if let Some(reference) = external_reference(&authored) {
+        if let Some(reference) = external_reference(authored) {
             let unavailable = SchemaError::Unresolved {
                 reference: reference.clone(),
                 source: FileReferenceError::ResolutionUnavailable { reference },
@@ -401,14 +429,7 @@ fn resolve_authored(
                 root: root.clone(),
                 definitions: Arc::default(),
             });
-            return Ok(Layer {
-                authored: Authored::Simplified(Box::new(authored)),
-                typed,
-                lowered: Err(Arc::new(unavailable)),
-                binding: None,
-                provenance,
-                rebuild: None,
-            });
+            return Ok(Resolution { typed, lowered: Err(Arc::new(unavailable)), provenance });
         }
         let root = authored.schema().expect("a declaration with no external reference is inline");
         let context = content_context();
@@ -429,13 +450,10 @@ fn resolve_authored(
             shipped,
         };
         let lowered = lower_expanded(&mut expansion.schema, &mut expansion.definitions, &site, &mut provenance);
-        return Ok(Layer {
-            authored: Authored::Simplified(Box::new(authored)),
+        return Ok(Resolution {
             typed: Some(Typed { root: expansion.schema, definitions: expansion.definitions }),
             lowered,
-            binding: None,
             provenance,
-            rebuild: None,
         });
     };
 
@@ -474,7 +492,7 @@ fn resolve_authored(
                     arms.clone(),
                     authored.local_types.as_ref(),
                     base_dir,
-                    path.as_deref().expect("a standalone schema file has a path"),
+                    path.expect("a standalone schema file has a path"),
                     &[],
                     context,
                     &mut stack,
@@ -489,14 +507,7 @@ fn resolve_authored(
     let whole = match whole {
         Some(Err(unresolved @ SchemaError::UnresolvedSlots(_))) => {
             let typed = authored.schema().map(|root| Typed { root: root.clone(), definitions: Arc::default() });
-            return Ok(Layer {
-                authored: Authored::Simplified(Box::new(authored)),
-                typed,
-                lowered: Err(Arc::new(unresolved)),
-                binding: Some(binding),
-                provenance,
-                rebuild: None,
-            });
+            return Ok(Resolution { typed, lowered: Err(Arc::new(unresolved)), provenance });
         }
         whole => whole.transpose()?,
     };
@@ -517,13 +528,10 @@ fn resolve_authored(
         provenance.referenced_files = referenced_files;
         provenance.searched = searched;
         provenance.advisories = advisories;
-        return Ok(Layer {
-            authored: Authored::Simplified(Box::new(authored)),
+        return Ok(Resolution {
             typed: simplified.map(|root| Typed { root, definitions }),
             lowered: Ok(Arc::new(json_schema)),
-            binding: Some(binding),
             provenance,
-            rebuild: None,
         });
     }
 
@@ -560,13 +568,10 @@ fn resolve_authored(
     };
     searched.extend(std::mem::take(&mut provenance.searched));
     provenance.searched = searched.into_iter().collect();
-    Ok(Layer {
-        authored: Authored::Simplified(Box::new(authored)),
+    Ok(Resolution {
         typed: Some(Typed { root: expansion.schema, definitions: expansion.definitions }),
         lowered,
-        binding: Some(binding),
         provenance,
-        rebuild: None,
     })
 }
 
@@ -702,8 +707,18 @@ impl Layer {
     /// The object named type `name` of this layer as a schema of its own:
     /// the expanded type for validation and queries, and, for export, the
     /// authored type with the whole authored table beside it, so the
-    /// type's references to its siblings still resolve.
+    /// type's references to its siblings still resolve. A failure is
+    /// reported in authored order
+    /// ([`resolve::presentation::in_authored_order`]).
     pub(super) fn select(&self, name: &str) -> Result<Self, SimplifiedSchemaError> {
+        resolve::presentation::in_authored_order(
+            || self.select_once(name),
+            |outcome| outcome.as_ref().map_or(true, |layer| is_reported(&layer.lowered)),
+        )
+    }
+
+    /// [`Self::select`] without the authored-order replay.
+    fn select_once(&self, name: &str) -> Result<Self, SimplifiedSchemaError> {
         let selection = |reason: &str| SimplifiedSchemaError::Selection { name: name.to_string(), reason: reason.to_string() };
         let (Authored::Simplified(authored), Some(typed)) = (&self.authored, &self.typed) else {
             return Err(selection("the schema has no SimplifiedSchema types"));

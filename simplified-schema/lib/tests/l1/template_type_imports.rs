@@ -227,7 +227,6 @@ fn slot_inside_an_imported_named_type_imports_from_that_files_directory() {
     write(dir.path(), "types.yaml", "kind: schema\ntypes:\n  Person:\n    from_top_dir: string\n");
     write(dir.path(), "nested/types.yaml", "kind: schema\ntypes:\n  Person:\n    from_nested_dir: boolean\n");
     write(dir.path(), "nested/defs.yaml", "kind: schema\ntypes:\n  State: \"{{ t }}\"\n");
-    write(dir.path(), "nested/static_defs.yaml", "kind: schema\ntypes:\n  State: Person@./types.yaml\n");
     let host = Host::new(Gate::denying(&[]), &[("t", "Person@./types.yaml")]);
 
     let (result, _) = resolve_template(dir.path(), "x: State@./nested/defs.yaml\n", &host);
@@ -236,7 +235,10 @@ fn slot_inside_an_imported_named_type_imports_from_that_files_directory() {
     let text = json_text(&resolved);
     assert!(text.contains("from_nested_dir") && !text.contains("from_top_dir"), "{text}");
     assert_eq!(*host.defining_files.borrow(), vec![Some(normalize(&dir.path().join("nested/defs.yaml")))]);
-    let expected = resolve_static(dir.path(), "x: State@./nested/static_defs.yaml\n").expect("static resolves");
+    // A static alias is a structured definition and is stored by its own
+    // name; the template type's body is unknown until it resolves, so its
+    // use takes the returned type's reference directly.
+    let expected = resolve_static(dir.path(), "x: Person@./nested/types.yaml\n").expect("static resolves");
     assert_eq!(resolved.json_schema, expected.json_schema);
     assert!(resolved.imports.contains(&normalize(&dir.path().join("nested/types.yaml"))), "{:?}", resolved.imports);
     assert!(!resolved.imports.contains(&normalize(&dir.path().join("types.yaml"))), "{:?}", resolved.imports);

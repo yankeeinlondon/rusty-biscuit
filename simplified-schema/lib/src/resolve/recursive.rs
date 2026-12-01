@@ -1,8 +1,8 @@
 //! Expansion of stored named types into references.
 //!
 //! A definition is stored when it takes part in a reference cycle, or when
-//! discovery selected it for sharing (an acyclic structured value referenced
-//! from two or more authored sites). Every use of a cyclic definition, and
+//! discovery selected it for sharing (an acyclic structured value a value
+//! reaches, however often it is used). Every use of a cyclic definition, and
 //! every use of a shared one a reference can represent, is a
 //! [`TypeExpr::Ref`] whose atom holds what the use site's property needs:
 //! the definition's presence markers and annotations merged with the use
@@ -30,6 +30,9 @@
 //! the same merge rules, and the same provenance, an inlined reference uses.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+
+mod substitute;
+pub use substitute::{same_resolved_value, substitute_acyclic_definitions};
 
 use super::{
     AtomProvenance, CountedBound, ExpandedDef, ImportEngine, MergeSite, Namespace, NamedReference,

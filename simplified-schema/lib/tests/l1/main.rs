@@ -53,6 +53,8 @@ mod schema_target_classification;
 mod schema_target_inspection;
 mod semantic_declaration_locations;
 mod setter_values;
+mod shared_error_order;
+mod shared_selection_projection;
 mod shipped_artifacts;
 mod shipped_sections;
 mod slot_spans;
