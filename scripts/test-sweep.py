@@ -20,6 +20,8 @@ sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("sweep_report", SCRIPTS / "sweep-report.py")
 report = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(report)
+sys.path.insert(0, str(SCRIPTS))
+import sweep_scope as scope  # noqa: E402
 
 
 class EstimateTests(unittest.TestCase):
@@ -302,6 +304,288 @@ exec "$REAL_RM" "$@"
         self.assertIn("Incremental caches", expected_savings)
         self.assertIn("Stale external targets", expected_savings)
         self.assertTrue(artifact.exists() and marker.exists())
+
+
+FIXTURE_GIT = ("-c", "user.name=Sweep Fixture", "-c", "user.email=sweep-fixture@example.invalid",
+               "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false")
+
+
+def git(cwd, *args):
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    subprocess.run(["git", *FIXTURE_GIT, "-C", str(cwd), *args], check=True, capture_output=True, env=env)
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def crate(directory, name, *, workspace=False):
+    write(directory / "Cargo.toml", f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n'
+          + ("\n[workspace]\n" if workspace else ""))
+    write(directory / "src" / "lib.rs", "")
+
+
+class ScopeFixture(unittest.TestCase):
+    """A primary checkout, two linked worktrees, a stale registration, and a nested clone."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+        self.primary = self.root / "repo"
+        self.primary.mkdir()
+        git(self.primary, "init", "-q")
+        crate(self.primary, "fixture")
+        # Deliberately invalid and without output: discovery must never ask Cargo about it.
+        write(self.primary / "tests" / "fixtures" / "bad" / "Cargo.toml", "[package\n")
+        git(self.primary, "add", "-A")
+        git(self.primary, "commit", "-q", "-m", "fixture")
+        self.linked = self.root / "linked one"
+        self.locked = self.root / "locked two"
+        stale = self.root / "stale"
+        git(self.primary, "worktree", "add", "-q", "-b", "one", str(self.linked))
+        git(self.primary, "worktree", "add", "-q", "--detach", "--lock", "--reason", "held for\n a test",
+            str(self.locked))
+        git(self.primary, "worktree", "add", "-q", "-b", "stale", str(stale))
+        shutil.rmtree(stale)
+        self.clone = self.primary / "vendor" / "clone"
+        self.clone.mkdir(parents=True)
+        git(self.clone, "init", "-q")
+        crate(self.clone, "clone")
+        (self.clone / "target").mkdir()
+
+    def configure(self, checkout, target):
+        write(checkout / ".cargo" / "config.toml", f"[build]\ntarget-dir = {str(target)!r}\n")
+
+    def selected(self, selection):
+        return [Path(root.resolved) for root in selection.roots]
+
+
+class WorktreeScopeTests(ScopeFixture):
+    def test_every_live_worktree_selects_the_same_roots_and_targets(self):
+        results = []
+        for launch in (self.primary, self.linked, self.locked / "src"):
+            selection = scope.select_roots(launch_dir=launch)
+            targets = scope.collect_targets(selection)
+            results.append((self.selected(selection), [(t.path, [u.path for u in t.users]) for t in targets.targets],
+                            [(s.path, s.reason) for s in selection.skipped]))
+            self.assertTrue(targets.complete, targets.issues)
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0], results[2])
+        roots, targets, skipped = results[0]
+        self.assertEqual(roots, [self.primary, self.linked, self.locked])
+        self.assertEqual([path for path, _ in targets],
+                         [str(self.primary / "target"), str(self.linked / "target"), str(self.locked / "target")])
+        self.assertEqual(skipped, [(str(self.root / "stale"), "prunable")])
+
+        selection = scope.select_default(self.linked)
+        self.assertEqual([(root.origin, root.locked, root.detached) for root in selection.roots],
+                         [("primary", False, False), ("linked", False, False), ("linked", True, True)])
+        self.assertEqual(selection.roots[1].path, str(self.linked))
+        self.assertFalse(any(str(self.clone) in path for path, _ in targets))
+
+    def test_a_shared_configured_target_is_one_target_with_every_user(self):
+        shared = self.root / "shared out"
+        shared.mkdir()
+        for checkout in (self.primary, self.linked, self.locked):
+            self.configure(checkout, shared)
+        # A nested project whose output is reached through a symlink is resolved
+        # to the physical directory before scope checks.
+        aliased = self.root / "aliased out"
+        aliased.mkdir()
+        crate(self.primary / "tools" / "helper", "helper", workspace=True)
+        (self.primary / "tools" / "helper" / "target").symlink_to(aliased, target_is_directory=True)
+
+        result = scope.collect_targets(scope.select_default(self.locked))
+        self.assertTrue(result.complete, result.issues)
+        self.assertEqual([(Path(t.path), [Path(u.resolved) for u in t.users]) for t in result.targets],
+                         [(shared, [self.primary, self.linked, self.locked])])
+        self.assertEqual(result.targets[0].manifest, str(self.primary / "Cargo.toml"))
+        self.assertEqual(result.targets[0].owner.cwd, str(self.primary))
+
+        for checkout in (self.primary, self.linked, self.locked):
+            (checkout / ".cargo" / "config.toml").unlink()
+        result = scope.collect_targets(scope.select_default(self.locked))
+        self.assertTrue(result.complete, result.issues)
+        self.assertEqual([Path(t.path) for t in result.targets][:2], [self.primary / "target", aliased])
+        self.assertEqual(result.targets[1].manifest, str(self.primary / "tools" / "helper" / "Cargo.toml"))
+
+    def test_explicit_roots_change_only_the_selected_artifact_scope(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.linked, target_is_directory=True)
+        outside = self.root / "plain"
+        crate(outside, "plain")
+        selection = scope.select_explicit(["linked one", "alias", str(self.primary / "src"), "plain"], self.root)
+        self.assertEqual([(Path(r.scope), Path(r.cwd)) for r in selection.roots],
+                         [(self.linked, self.linked), (self.primary / "src", self.primary), (outside, outside)])
+        self.assertEqual([Path(c.resolved) for c in selection.protected], [self.primary, self.linked, self.locked])
+        self.assertIsNone(selection.roots[2].checkout)
+        result = scope.collect_targets(selection)
+        self.assertTrue(result.complete, result.issues)
+        self.assertEqual([Path(t.path) for t in result.targets], [self.linked / "target", outside / "target"])
+
+        for given, code in (("missing", "root-missing"), ("plain/Cargo.toml", "root-not-directory")):
+            with self.assertRaises(scope.ScopeError) as raised:
+                scope.select_explicit([given], self.root)
+            self.assertEqual((raised.exception.location, raised.exception.code), (given, code))
+        with self.assertRaises(scope.ScopeError) as raised:
+            scope.select_roots(launch_dir=outside)
+        self.assertEqual(raised.exception.code, "outside-git")
+
+    def test_targets_outside_the_selected_checkouts_are_skipped_and_named(self):
+        selection = scope.select_explicit([str(self.linked)], self.root)
+        for target, reason in ((self.primary / "out", "unselected-checkout"),
+                               (self.locked, "checkout-root"),
+                               (self.root, "contains-checkout"),
+                               (self.clone / "target", "unselected-checkout")):
+            with self.subTest(target=target):
+                self.configure(self.linked, target)
+                result = scope.collect_targets(selection)
+                self.assertEqual(result.targets, [])
+                self.assertEqual([(Path(s.path), s.reason, s.users) for s in result.skipped],
+                                 [(target, reason, (str(self.linked),))])
+        external = self.root / "external" / "not yet built"
+        self.configure(self.linked, external)
+        result = scope.collect_targets(selection)
+        self.assertEqual([(Path(t.path), t.present) for t in result.targets], [(external, False)])
+
+    def test_reused_deleted_and_denied_paths_have_located_outcomes(self):
+        reused = self.root / "reused"
+        git(self.primary, "worktree", "add", "-q", "-b", "reused", str(reused))
+        shutil.rmtree(reused)
+        git(reused.parent, "init", "-q", str(reused))
+        selection = scope.select_default(self.primary)
+        self.assertNotIn(reused, self.selected(selection))
+        self.assertIn((str(reused), "foreign"), [(s.path, s.reason) for s in selection.skipped])
+
+        denied = self.primary / "crates" / "private"
+        denied.mkdir(parents=True)
+        denied.chmod(0)
+        self.addCleanup(denied.chmod, 0o755)
+        result = scope.collect_targets(selection)
+        self.assertFalse(result.complete)
+        self.assertEqual([(i.location, i.code) for i in result.issues], [(str(denied), "directory-unreadable")])
+        self.assertEqual(len(result.targets), 3)
+
+        guarded = self.root / "guarded"
+        git(self.primary, "worktree", "add", "-q", "-b", "guarded", str(guarded / "worktree"))
+        guarded.chmod(0)
+        self.addCleanup(guarded.chmod, 0o755)
+        with self.assertRaises(scope.ScopeError) as raised:
+            scope.select_default(self.primary)
+        self.assertEqual((raised.exception.location, raised.exception.code),
+                         (str(guarded / "worktree"), "worktree-unreadable"))
+        guarded.chmod(0o755)
+
+        linked_target = next(t for t in result.targets if t.owner.resolved == str(self.linked))
+        self.assertIsNone(scope.revalidate(linked_target))
+        shutil.rmtree(self.linked)
+        self.assertEqual(scope.revalidate(linked_target).code, "owner-missing")
+
+    def test_schedules_anchor_only_to_a_current_primary_checkout(self):
+        with self.assertRaises(scope.ScopeError) as raised:
+            scope.check_primary_anchor(self.linked, "linux-cargo-sweep.sh")
+        self.assertEqual((raised.exception.location, raised.exception.code), (str(self.primary), "primary-outdated"))
+        self.assertIn("scripts/linux-cargo-sweep.sh", str(raised.exception))
+        self.assertIn("just install-sweep", str(raised.exception))
+        for name in ("linux-cargo-sweep.sh", *scope.UNIX_CONTRACT_FILES):
+            write(self.primary / "scripts" / name, f"#!/bin/sh\n{scope.CONTRACT_MARKER}\n")
+        self.assertEqual(Path(scope.check_primary_anchor(self.linked, "linux-cargo-sweep.sh").resolved),
+                         self.primary)
+
+        bare = self.root / "bare.git"
+        git(self.root, "clone", "-q", "--bare", str(self.primary), str(bare))
+        git(bare, "worktree", "add", "-q", "-b", "from-bare", str(self.root / "from bare"))
+        self.assertEqual(self.selected(scope.select_default(self.root / "from bare")), [self.root / "from bare"])
+        with self.assertRaises(scope.ScopeError) as raised:
+            scope.check_primary_anchor(self.root / "from bare", "linux-cargo-sweep.sh")
+        self.assertEqual((raised.exception.location, raised.exception.code), (str(bare), "primary-unusable"))
+
+
+class WorktreeListShapeTests(unittest.TestCase):
+    def test_records_keep_verbatim_values_and_ignore_unknown_attributes(self):
+        records = scope.parse_worktree_list(
+            b"worktree /a b\nc\0HEAD 1\0branch refs/heads/x\0\0"
+            b"worktree /d\0detached\0locked held for\n a test\0future-flag\0\0", "anchor")
+        self.assertEqual(records, [
+            {"worktree": "/a b\nc", "HEAD": "1", "branch": "refs/heads/x"},
+            {"worktree": "/d", "detached": None, "locked": "held for\n a test", "future-flag": None},
+        ])
+
+    def test_invalid_streams_are_located_errors(self):
+        for data in (b"", b"worktree /a\0", b"worktree /a\0\0worktree /b\0", b"HEAD 1\0\0",
+                     b"worktree \0\0", b"worktree\0\0", b"worktree /a\0worktree /b\0\0",
+                     b"worktree /a\0\0\0worktree /b\0\0"):
+            with self.subTest(data=data), self.assertRaises(scope.ScopeError) as raised:
+                scope.parse_worktree_list(data, "anchor")
+            self.assertEqual((raised.exception.location, raised.exception.code), ("anchor", "worktree-list-invalid"))
+
+
+class CargoMetadataShapeTests(ScopeFixture):
+    """Field and document shapes of `cargo metadata`, derived from a genuine result."""
+
+    def setUp(self):
+        super().setUp()
+        self.control = subprocess.run(
+            ["cargo", "metadata", "--offline", "--no-deps", "--format-version", "1",
+             "--manifest-path", str(self.primary / "Cargo.toml")],
+            check=True, capture_output=True, text=True, cwd=self.primary).stdout
+        self.document = scope.json.loads(self.control)
+        self.selection = scope.select_explicit([str(self.primary)], self.root)
+
+    def collect(self, text):
+        # Cargo's reply is injected in-process: exec'ing a freshly written
+        # script stalls on some macOS hosts, and the validator is the subject.
+        def run(command, **options):
+            self.assertEqual(command[:2], ["fixture-cargo", "metadata"])
+            self.assertEqual(options["cwd"], str(self.primary))
+            return subprocess.CompletedProcess(command, 0, text.encode(), b"")
+
+        with patch.object(scope.subprocess, "run", run):
+            return scope.collect_targets(self.selection, cargo="fixture-cargo")
+
+    def edited(self, **changes):
+        document = dict(self.document)
+        for key, value in changes.items():
+            if value is KeyError:
+                document.pop(key)
+            else:
+                document[key] = value
+        return scope.json.dumps(document)
+
+    def test_the_genuine_result_and_an_empty_package_list_are_accepted(self):
+        for text in (self.control, self.edited(packages=[])):
+            result = self.collect(text)
+            self.assertTrue(result.complete, result.issues)
+            self.assertEqual([Path(t.path) for t in result.targets], [self.primary / "target"])
+
+    def test_invalid_shapes_leave_no_target_and_name_the_field(self):
+        package = self.document["packages"][0]
+        manifest = str(self.primary / "Cargo.toml")
+        cases = {
+            "target_directory": [KeyError, None, 123, "", "relative/target"],
+            "packages": [KeyError, None, {"0": package}],
+            "packages[1].manifest_path": [[package, dict(package, manifest_path=7)]],
+            "packages[0].manifest_path": [[dict(package, manifest_path=None)], [dict(package, manifest_path="")],
+                                          [dict(package, manifest_path="x/Cargo.toml"), 5]],
+        }
+        for location, values in cases.items():
+            for value in values:
+                field_name = location.split("[")[0]
+                with self.subTest(field=location, value=value):
+                    result = self.collect(self.edited(**{field_name: value}))
+                    self.assertEqual(result.targets, [])
+                    self.assertEqual([(i.location, i.code) for i in result.issues],
+                                     [(f"{manifest} (cargo metadata: {location})", "cargo-metadata-invalid")])
+
+        duplicate = self.control.replace('"target_directory":', '"target_directory":"/elsewhere","target_directory":', 1)
+        for text in (duplicate, self.control + "{}", self.control[:-5], "[]"):
+            with self.subTest(text=text[-40:]):
+                result = self.collect(text)
+                self.assertEqual(result.targets, [])
+                self.assertEqual([(i.location, i.code) for i in result.issues],
+                                 [(f"{manifest} (cargo metadata)", "cargo-metadata-invalid")])
 
 
 if __name__ == "__main__":

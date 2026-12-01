@@ -476,6 +476,36 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   passed in-process with `pre_approved_commands`. Use the recorder for a CLI
   sentinel command too. Do not add an interpreter fallback.
 
+## Windows PowerShell 5.1 scripts
+
+The repository's Windows sweep scripts target `powershell.exe` (5.1, .NET
+Framework), but an SSH session to `BUILD_WIN` opens PowerShell 7. Run a 5.1
+script there as `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy
+Bypass -File <script>`, or a 7-only construct passes and 5.1 fails later.
+Traps 5.1 sets that 7 does not (found 2026-12-01 writing
+`scripts/windows-sweep-scope.ps1`):
+
+- `@($list)` over an empty `System.Collections.Generic.List[object]`, and
+  `@($ordered.Values)` over an `OrderedDictionary`, throw "Argument types do
+  not match"; so does `@($listA) + @($listB)`. Use `$list.ToArray()`, copy
+  `Values` with `CopyTo`, or loop over each collection.
+- Raw `System.IO.FileSystemInfo` objects (from `GetFileSystemInfos()`) have
+  no `PSIsContainer`; that property is added by the FileSystem provider. Test
+  `-is [System.IO.DirectoryInfo]`. Under `Set-StrictMode` the missing property
+  throws.
+- `JsonReaderWriterFactory.CreateJsonReader` ignores content after the first
+  JSON value, so trailing garbage loads cleanly; check what follows the
+  document yourself.
+- A static .NET method that throws reaches PowerShell as a
+  `MethodInvocationException`; `catch [System.ComponentModel.Win32Exception]`
+  does not match it. Catch the wrapper and inspect `InnerException`.
+- `$error` is an automatic variable; assigning a result to it in a test hides
+  the failure history instead of holding your value.
+- An elevated SSH session lists a directory carrying an explicit
+  `icacls /deny (RX)` ACE for its own user, so a fixture cannot produce an
+  unreadable directory that way on this rig. Probe whether the deny took
+  effect before asserting on it.
+
 ## POSIX tools shadowed on PATH inside recipes
 
 **Symptom.** `just init` on native Windows prints `Missing build dependencies

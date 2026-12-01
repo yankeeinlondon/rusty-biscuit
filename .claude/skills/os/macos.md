@@ -326,6 +326,14 @@ no longer watches files, so its user docs no longer describe fseventsd.
   `claudine compose --dry-run` takes about 5 s, alone or in parallel
   (`context_command::*` too), while the same command outside the fixture
   takes 1 s. The cause is not diagnosed yet.
+- **Exec'ing a newly written script over SSH can stall forever (seen
+  2026-12-01 on `bolt`).** A `#!/bin/sh` file created and `chmod +x`'d in the
+  same SSH session never starts when run by path, in `$TMPDIR` or under
+  `$HOME`, and still stalls on a second attempt; `/bin/sh <file>` runs it at
+  once. A Python fixture that writes fake tools on `PATH` therefore hangs
+  there, not fails. Inject a fake tool's reply in-process
+  (`patch.object(module.subprocess, "run", …)`, as `scripts/test-sweep.py`'s
+  `CargoMetadataShapeTests` does), or invoke the fake through its interpreter.
 - **A GUI backend over SSH has no window server.** A process started over
   SSH (a push or `just test-l2` on `BUILD_MACOS`) runs in launchd's
   `Background` session (`launchctl managername`); only the desktop login's
