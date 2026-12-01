@@ -70,11 +70,11 @@ The table and estimates use the checked-in artifacts at commit
   whole definitions across records.
 - **Within records.** Both artifacts repeat false flags, empty
   constraint lists, and absent descriptions on individual type
-  declarations. Some authored union alternatives also expand into near
-  copies of large named types. The Simplified Schema resolver
-  [keeps those uses inline](simplified-schema/lib/src/resolve/recursive.rs)
-  where a reference would lose information the union needs, such as
-  presence markers on an alternative.
+  declarations. Some large named types are also written out in full
+  more than once. The Simplified Schema resolver
+  [stores a type once](simplified-schema/lib/src/resolve/graph.rs) only
+  when it is written in two or more places, and union flattening and
+  `$extends` can expand a single written place several times.
 
 ## What the proposed encoding saves
 
@@ -211,8 +211,9 @@ keywords such as `default` untouched.
 
 ## Out of scope
 
-- Changing how the resolver handles union alternatives. That changes
-  the prepared schema seen by every consumer and needs its own design.
+- Changing which named types the resolver stores once. That changes
+  the prepared schema seen by every consumer and is
+  `2026-12-01-shared-type-copies`.
 - Dropping the lowered JSON Schema from each trigger payload. It is the
   schema the validator will use and would otherwise have to be rebuilt in
   each process.
@@ -272,9 +273,10 @@ estimated 2.42 MB, about 80% smaller, and keeps the format close to the
 prepared data.
 
 The rest of the original 1.2 MB goal is left to the resolver. Most of the
-remaining bytes are near-copies of large named types, such as `expression`
-in `item`, `stack`, and `loop`, which the resolver writes out each time
-one appears as a union alternative. Removing them at the source helps every
+remaining bytes are full copies of large named types, `loop` in the
+composition roots and `bundle` in `item` and `stack`, which the resolver
+writes out because each is written in only one place. Removing them at the
+source helps every
 consumer. Adding fragment references to the artifact format instead would
 add a second representation that rebuilds values on first read and would
 become unnecessary once the resolver changes.
