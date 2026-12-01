@@ -70,6 +70,10 @@ enum Class {
     EnvelopeRejected,
     /// A definition does not parse; `error` is part of the expected message.
     Draft { error: &'static str },
+    /// The standalone loader rejects the header and every definition parses,
+    /// but the inline `$schema` names a type the document does not declare;
+    /// `error` is part of the expected resolution message.
+    Unresolved { error: &'static str },
     /// A `kind: schema-trigger` envelope: never a standalone schema, and its
     /// `$schema` payload parses and resolves inline from its own directory.
     Trigger,
@@ -326,10 +330,10 @@ const EXCEPTIONS: &[Exception] = &[
     exception(
         "claudine/docs/schemas",
         "action.yaml",
-        Class::Draft {
-            error: "found `Ident(\"action\")`",
+        Class::Unresolved {
+            error: "unknown named type `shell_command`",
         },
-        "prose inside a `$description` expression",
+        "draft listing its types under `library:`, not `types:`",
     ),
     exception(
         "claudine/docs/schemas",
@@ -880,10 +884,10 @@ fn shipped_schema_artifacts_parse_passively() {
                 definitions += parsed.len();
                 record_core_types(&mut core_type_users, &label, &parsed);
             }
-            Class::EnvelopeRejected => {
+            Class::EnvelopeRejected | Class::Unresolved { .. } => {
                 let message =
                     outcome.expect_err(&format!("{label} now loads; remove its exception"));
-                assert!(message.contains("was unexpected"), "{label}: {message}");
+                assert!(message.contains(" unexpected)"), "{label}: {message}");
                 let parsed = bodies.unwrap_or_else(|failures| panic!("{label}: {failures:#?}"));
                 definitions += parsed.len();
                 record_core_types(&mut core_type_users, &label, &parsed);
@@ -1037,6 +1041,16 @@ fn loadable_shipped_schemas_resolve_and_lower() {
                 inline_bodies += imports;
                 types_only_files += 1;
                 with_definitions += usize::from(stores_definitions);
+            }
+            Class::Unresolved { error } => {
+                let rejected = resolve_schema_with_roots(&reference, dir, &[], &context)
+                    .expect_err(&format!("{label} now loads; remove its exception"));
+                assert!(matches!(rejected, SchemaError::SchemaDocument { .. }), "{label}: {rejected}");
+                let body = yaml_key(&document, "$schema").unwrap_or_else(|| panic!("{label} declares `$schema`"));
+                let failure = resolve_yaml_schema(body, dir, &context)
+                    .expect_err(&format!("{label} `$schema` now resolves; reclassify it"));
+                assert!(failure.to_string().contains(error), "{label}: expected `{error}`, got {failure}");
+                inline_bodies += 1;
             }
             Class::EnvelopeRejected | Class::NotASchema | Class::Trigger | Class::GlobalCatalog => {
                 if artifact.class == Class::EnvelopeRejected {
@@ -2167,7 +2181,10 @@ fn every_kinded_schema_artifact_passes_its_definition_through_the_registry() {
         EXCEPTIONS.iter().any(|exception| {
             exception.dir == dir
                 && exception.file == file
-                && matches!(exception.class, Class::Draft { .. } | Class::EnvelopeRejected | Class::Placeholder)
+                && matches!(
+                    exception.class,
+                    Class::Draft { .. } | Class::EnvelopeRejected | Class::Unresolved { .. } | Class::Placeholder
+                )
         })
     };
     // Every folder is in this one checkout, so one repository discovery serves
