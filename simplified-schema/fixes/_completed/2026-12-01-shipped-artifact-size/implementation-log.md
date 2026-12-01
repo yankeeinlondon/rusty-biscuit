@@ -66,6 +66,20 @@ decisions-for-review:
     typed cause on the shared `RecordError`. That would change all three
     artifact owners and the shared library, which is out of this fix's scope.
     Choosing it would mean removing the entries and adding those types.
+  - |-
+    Claudine's placement guard fails any production source file over 800
+    lines. Phase 2's pooling code made `composition/schema/shipped.rs` 941
+    lines. The plan put all pooling code in that one file and did not
+    foresee the limit. I moved the pool writing and reading code unchanged
+    into a child module, `composition/schema/shipped/pool.rs`. `shipped.rs`
+    keeps its path, which the docs link to, and its inline tests, which
+    reach the pool items through test-only imports. Other options: split
+    reading and writing into two modules (more files, no gain at this size);
+    turn `shipped.rs` into `shipped/mod.rs` (breaks the doc and skill links
+    to that path); or add a placement exception (the guard's exception list
+    is empty, and this file has no reason to be the first). Choosing another
+    option means moving the same functions again and updating the six
+    error-transport allowlist entries, which now name `shipped/pool.rs`.
 source_files_during_phase_2:
   - claudine/lib/src/composition/schema/shipped.rs
   - claudine/lib/tests/l1/shipped_artifacts.rs
@@ -80,24 +94,48 @@ source_files_during_phase_3:
 docs_updated_during_phase_3: []
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3: []
-message-to-agent: |-
-  Phase 3 changed only tests: `claudine/lib/tests/l1/shipped_artifacts.rs`
-  (77 tests, all passing with `--features work-counters`, slowest 3.0 s) and
-  one version-1 fallback test in `darkmatter/lib/tests/l1/shipped_artifacts.rs`.
-  No production code or artifact changed; the confirming `just shipped-schemas`
-  run left all three artifacts byte-identical (Claudine 2,418,904 B, Darkmatter
-  1,212,723 B, Simplified Schema 7,003 B) and the lifecycle file unchanged.
-  The timing probe `claudine/lib/examples/shipped_read_timing.rs` is still
-  tracked; Phase 4 runs it with the Phase 1 command and then deletes it.
-  Observed refusal pointers worth reusing in the docs examples: broken JSON
-  inside a pool is located at the pool (`/payload/typed_definitions`, with
-  line/column); an unknown field on a trigger record is located at the field
-  itself (`/payload/registered/0/extra`); a digest mismatch is
-  `UnusableRecord` at `/payload/typed_definitions/<digest>` without
-  coordinates; a view naming a refused pool reports the pool's refusal
-  verbatim. The worktree also carries an edit to
-  `simplified-schema/fixes/2026-12-01-shared-type-copies/spec.md` that no
-  phase of this fix made; leave it alone.
+source_files_during_phase_4:
+  - claudine/lib/src/composition/schema/shipped.rs
+  - claudine/lib/src/composition/schema/shipped/pool.rs
+  - claudine/cli/tests/l1/error_guards/transport-allow.toml
+  - claudine/lib/examples/shipped_read_timing.rs
+docs_updated_during_phase_4:
+  - simplified-schema/docs/topics/shipped-artifacts.md
+  - simplified-schema/README.md
+  - claudine/docs/topics/schemas.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+  - .claude/skills/simplified-schema/SKILL.md
+  - .claude/skills/simplified-schema/shipped-and-identities.md
+  - .claude/skills/darkmatter/SKILL.md
+  - .claude/skills/darkmatter/schema.md
+  - .claude/skills/claudine/SKILL.md
+  - .claude/skills/claudine/cli-commands.md
+source-code:
+  - simplified-schema/lib/src/simplified/types.rs
+  - simplified-schema/lib/src/simplified/definitions.rs
+  - simplified-schema/lib/src/simplified/mod.rs
+  - simplified-schema/lib/src/lib.rs
+  - simplified-schema/lib/src/shipped/mod.rs
+  - simplified-schema/lib/src/shipped/wire_support.rs
+  - simplified-schema/lib/tests/l1/shipped_artifacts.rs
+  - simplified-schema/lib/tests/l1/shipped_sections.rs
+  - simplified-schema/lib/generated/shipped.json
+  - darkmatter/lib/src/markdown/schemas/shipped.rs
+  - darkmatter/lib/generated/shipped.json
+  - darkmatter/lib/tests/l1/shipped_artifacts.rs
+  - claudine/lib/generated/shipped.json
+  - claudine/lib/src/composition/schema/shipped.rs
+  - claudine/lib/src/composition/schema/shipped/pool.rs
+  - claudine/lib/tests/l1/shipped_artifacts.rs
+  - claudine/cli/tests/l1/error_guards/transport-allow.toml
+  - claudine/lib/examples/shipped_read_timing.rs
+documentation:
+  - simplified-schema/docs/topics/shipped-artifacts.md
+  - simplified-schema/README.md
+  - claudine/docs/topics/schemas.md
+completed-phase: 4
+implemented: true
 ---
 
 # Implementation Log for 2026-12-01-shipped-artifact-size (4 phases)
@@ -162,7 +200,7 @@ Sizes after Phase 1:
 
 | Requirement | Tests |
 | --- | --- |
-| Compact atom: control keeps every non-default field, exact member order | `shipped_artifacts::compact_atom_control_keeps_every_non_default_field` |
+| Compact atom: control keeps every non-default field through decode and re-encode | `shipped_artifacts::compact_atom_control_keeps_every_non_default_field` |
 | Compact atom: all-default atom is only `{"ty":…}` | `shipped_artifacts::compact_atom_with_every_default_is_only_its_type` |
 | `ty` required: absent / null / wrong type refused | `compact_atom_absent_type`, `compact_atom_null_type`, `compact_atom_wrong_type_type` |
 | `is_array`: omitted, `false` → false and omitted; `true` survives; null, wrong type refused | `compact_atom_{absent,false,true,null,wrong_type}_is_array` |
@@ -347,11 +385,12 @@ Claudine's payload member lines, in order: `registered`, `globals`,
 
 Inspection against Rules 3 and 6–7:
 
-- omitted atom fields: zero `"required":false`, `"isolated":false`,
-  `"array_constraints":[]`. The one `"description":null` is the host
-  catalog record's (`globals`), a `present` field outside Rule 3. The 915
-  `"constraints":[]` are `SchemaShape::constraints` (an object shape's
-  root constraints), which Rule 3 does not compact.
+- omitted atom fields: no atom writes `"is_array":false`,
+  `"constraints":[]`, `"array_constraints":[]`, or `"description":null`.
+  The one `"description":null` is the host catalog record's (`globals`),
+  a `present` field outside Rule 3. The 915 `"constraints":[]` are
+  `SchemaShape::constraints` (an object shape's root constraints), which
+  Rule 3 does not compact.
 - interning: 96 entries per pool, 96 distinct byte strings per pool, every
   record's `definitions` and root `$defs` a digest list; no pool body holds
   an inline `$defs` object (no accidental inline copy).
@@ -392,17 +431,25 @@ process and clones it.
 | Generation safety: repeated pool key (raw) and digest mismatch reach stderr in emit, check, and write; emit prints nothing and stages no lifecycle candidate; write leaves the prior artifact and lifecycle bytes | `a_refused_pool_stops_every_mode_and_publishes_nothing` |
 
 Every matrix row asserts the reason, the exact pointer, whether parser
-coordinates are present, and that a second `check_all` returns the cached
-refusal. Two expected pointers were corrected after the first run to what the
+coordinates are present, and that a second `check_all` returns the same
+refusal. Separate work-counter tests verify caching on the fallback paths.
+Two expected pointers were corrected after the first run to what the
 decoder reports, both more precise than my first guess: broken JSON inside a
 pool is located at `/payload/typed_definitions` (line 114), and an unknown
 trigger-record field at the field itself (`/payload/registered/0/extra`).
 
-In the isolation tests, `ShippedRuntimePreparation` is counted only across
-the view reads (before the trigger fallback is prepared), so the count shows
-exactly which of kinds and globals fell back. The refusal counter is the
-pool's reason: 2 for the typed pool (pool + registered), 3 for the JSON pool
-(pool + registered + kinds).
+The original isolation tests counted `ShippedRuntimePreparation` across
+the kind and global reads together, before triggering the registration
+fallback. The total shows how many of those two views prepared from text.
+The refusal counter is the pool's reason: 2 for the typed pool (pool +
+registered), 3 for the JSON pool (pool + registered + kinds).
+
+**2026-12-01 iteration 4 review correction.** This paragraph previously
+credited the Phase 3 count with identifying the view that fell back. In
+the Phase 3 commit (`84b558d95`), `assert_pool_isolated` took one snapshot
+for both reads. The current `assert_views` takes a separate snapshot for
+each view. The review compared both helpers and reran the Claudine L1
+fallback tests with `work-counters` enabled.
 
 Rule 11 check: the three freshness tests and both higher owners'
 `source-inputs` still spell `shipped/{mod,wire,wire_support}.rs`,
@@ -442,3 +489,144 @@ only; no path, process, or OS-specific code changed, so I did not run
 runs cover these tests.
 
 No decision items this phase.
+
+## Phase 4
+
+### Release timing
+
+- host `build-linux`, `rustc 1.98.1 (48a229cea 2026-09-01)`, load average
+  0.99 at the start and nothing else building or testing
+- command, the same as Phase 1:
+  `cargo run --locked --release -p claudine --example shipped_read_timing`
+  (no `work-counters`; the same probe file and timing boundary)
+- **result: first registered read = 44,929,322 ns (≈44.9 ms)**, against the
+  Phase 1 baseline of 67,465,687 ns (≈67.5 ms) from the version 1 artifact.
+  It is faster, so no profiling or repair was needed. The sample includes
+  both pool reads, per-entry fingerprinting, and the reconstruction of all
+  six registered records.
+- `claudine/lib/examples/shipped_read_timing.rs` was then deleted (no
+  manifest entry or doc named it outside this fix's spec, plan, and log).
+  I briefly staged the deletion by mistake with `git rm --cached` and
+  unstaged it at once with `git reset -- <path>`; the index is unchanged.
+
+### Documentation (Wave 3)
+
+- `simplified-schema/docs/topics/shipped-artifacts.md`: version 1 refusal
+  and the four omitted atom fields; an owner table with the final version 2
+  sizes beside the version 1 sizes; a new "Pooled definitions" section
+  (Claudine's five payload members, the two pools' pair shapes and digest
+  keys, first-use order, an absent / `[]` / filled `$defs` example, and the
+  section dependency diagram); a new "Field, reference, and pool refusals"
+  section with the pointers the Phase 3 tests observe, and the difference
+  between a missing pool section (whole artifact refused) and a refused pool
+  entry (only its readers fall back); the cross-owner fallback diagram now
+  shows pools; the old Apple M4 Max timing is labeled as version 1 and the
+  Linux release pair is added.
+- `simplified-schema/README.md`: the shipped-artifacts link text names
+  version 2 and pooling.
+- `claudine/docs/topics/schemas.md`, "How the built-in copy is prepared":
+  all four YAML kinds, a table of which sections each view reads, the two
+  pool refusal cases, a diagram where the header check precedes per-view
+  section and pool checks, and the link now goes to the shared guide's
+  pooled-definitions section, written as a repository-root path.
+
+### Repository skills
+
+Updated `.claude/skills/simplified-schema/{SKILL.md,shipped-and-identities.md}`,
+`.claude/skills/darkmatter/{SKILL.md,schema.md}`, and
+`.claude/skills/claudine/{SKILL.md,cli-commands.md}` with the version 2 wire,
+revisions, Claudine's pool layout, view dependencies, and fallback. No
+caller skill describes artifacts, so nothing was published.
+
+### Verification
+
+| Command (from the package directory) | Result |
+| --- | --- |
+| `just test` (simplified-schema) | 2,729 + 2,301 passed, 0 failed |
+| `just lint` (simplified-schema) | exit 0 |
+| `just test` (darkmatter) | 19,082 passed, 10 skipped; "none at or above 5.0s" |
+| `just lint` (darkmatter) | exit 0 |
+| `just test` (claudine), first run | **failed**: `claudine-cli::l1 test_placement::repository_test_placement` (fail-fast stopped at 13,290 of 16,133) |
+| `just test-slice 'test(/^test_placement::/) \| test(/^error_guards::/) \| test(/^composition::schema::shipped::/) \| test(/^shipped_artifacts::/)'` (claudine), after the fix | 112 passed |
+| `just test` (claudine), after the fix | 16,133 passed, 16 skipped; "none at or above 5.0s" (host load average about 18 from other work on the host) |
+| `just lint` (claudine) | exit 0 |
+| `just check-tier-coverage` (all three areas) | stranded 0 each |
+| root `just shipped-schemas` | "every shipped artifact is current" |
+| `git diff --check` | clean |
+
+**The placement failure, and its fix.** Claudine's placement guard limits a
+production source file to 800 lines. Phase 2's pooling code had grown
+`claudine/lib/src/composition/schema/shipped.rs` to 941 production lines
+(plus 230 lines of inline tests). Phases 2 and 3 ran Claudine's library
+slices, which do not include this `claudine-cli` guard, so it first showed up
+in this phase's full gate. I moved the pool code unchanged into a child module,
+`claudine/lib/src/composition/schema/shipped/pool.rs`: the two pool type
+aliases, the reader (`PoolAccess`, `FingerprintedEntry`, `accept_pool`,
+`accept_typed_pool`, `accept_json_pool`, `check_lowered_bodies`,
+`dependency`, `restore_json_schema`, `restore_definitions`), and the writer
+(`PooledPayload`, `PoolBuilder`, `pool_json_schema`, `pool_definitions`,
+`pool`). A diff of the moved text against the original, ignoring the added
+`pub(super)`, is empty. `shipped.rs` keeps its path, which the docs and
+skills link to; Rust allows `shipped.rs` and a `shipped/` directory side by
+side. The inline tests stay in `shipped.rs` and reach the pool items through a
+`#[cfg(test)]` import. Imports that only the tests use moved into the test
+module. The six error-transport allowlist entries for the moved functions
+now name `lib/src/composition/schema/shipped/pool.rs`. Nothing changed
+behavior, and the artifact is still byte-identical.
+
+**Final state.** The artifacts are wire version 2: Simplified Schema 7,003 B,
+Darkmatter 1,212,723 B (cap 1,250,000), Claudine 2,418,904 B (cap 2,500,000).
+`claudine/lib/generated/globals.lifecycle.json` and the published
+registration files do not appear in `git status`, so they keep their
+committed bytes. The timing example is gone.
+
+**Definition of done.** All items have evidence:
+- version 2 artifacts and both caps: the sizes above
+- freshness tests pass: in all three `just test` runs
+- deferred parity, provenance, digests, order, root unions, and recursive
+  references: Phase 3's `shipped_artifacts` tests, rerun green here
+- no runtime preparation on accepted lookups:
+  `cold_accepted_lookups_prepare_nothing`
+- located refusals with isolated fallback: the refusal-row and pool-isolation
+  tests
+- release timing: 44.9 ms against the 67.5 ms baseline
+- docs and skills: updated as listed above
+
+**Scope calculator.** Run after the docs and skills edits, before the module
+split: `packages` `[claudine, darkmatter]`, `change_class` `package`. The
+gates were required, and they ran.
+
+**Dependent packages and OS coverage.** The split is private to the
+`claudine` crate. Both direct dependents, `claudine-cli` and
+`claudine-contract`, are included in Claudine's `just test`. This phase
+changed no Simplified Schema or Darkmatter code. The
+change has no path, process, or OS-specific code, so I did not run
+`just cross-check`. Not observed locally: macOS (PR CI), and native Windows
+and WSL2 (nightly CI), through the three freshness tests and the suites
+above.
+
+**2026-12-01 review correction.** This log previously named `claudine-cli`
+as the only direct dependent. Both packages declare `claudine` in their
+Cargo manifests and are selected by the area's `just test`. The review
+verified the manifests and recipe and ran the CI planner with the new
+pool module as its sole change. The planner listed both direct dependents.
+
+**2026-12-01 iteration 2 review correction.** The Phase 1 coverage table
+credited the compact-atom control with checking the order of the re-encoded
+fields. The ordered keys come from the input fixture. The output assertion
+compares JSON values and verifies field preservation. The review inspected
+the assertions and reran the test. The Phase 3 byte audit also cited absence
+of `required: false` and `isolated: false` as evidence of atom compaction.
+Neither is an atom field. Walking the 12,180 atom objects in Claudine's
+checked-in JSON found zero explicit defaults for each of the four compact
+fields. The single null description is in `globals`.
+
+**2026-12-01 iteration 3 review correction.** The Phase 3 matrix description
+credited each refusal row with proving caching. The rows compare the results
+of two `check_all` calls. The separate fallback tests verify caching with
+work counters. The review checked the row helper and the counter assertions
+and reran the Claudine and Simplified Schema L1 suites for these paths.
+
+The worktree also holds `simplified-schema/fixes/2026-12-01-shared-type-copies/`
+edits (`spec.md`, a new `plan.md`) that this fix did not make. I left them
+alone.

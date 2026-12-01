@@ -3,7 +3,7 @@ kind: plan
 total-phases: 4
 created: 2026-12-01
 status: planned
-phase: 4
+phase: 5
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -44,6 +44,48 @@ source_files_during_phase_3:
 docs_updated_during_phase_3: []
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3: []
+source_files_during_phase_4:
+- claudine/lib/src/composition/schema/shipped.rs
+- claudine/lib/src/composition/schema/shipped/pool.rs
+- claudine/cli/tests/l1/error_guards/transport-allow.toml
+- claudine/lib/examples/shipped_read_timing.rs
+docs_updated_during_phase_4:
+- simplified-schema/docs/topics/shipped-artifacts.md
+- simplified-schema/README.md
+- claudine/docs/topics/schemas.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+- .claude/skills/simplified-schema/SKILL.md
+- .claude/skills/simplified-schema/shipped-and-identities.md
+- .claude/skills/darkmatter/SKILL.md
+- .claude/skills/darkmatter/schema.md
+- .claude/skills/claudine/SKILL.md
+- .claude/skills/claudine/cli-commands.md
+source-code:
+- simplified-schema/lib/src/simplified/types.rs
+- simplified-schema/lib/src/simplified/definitions.rs
+- simplified-schema/lib/src/simplified/mod.rs
+- simplified-schema/lib/src/lib.rs
+- simplified-schema/lib/src/shipped/mod.rs
+- simplified-schema/lib/src/shipped/wire_support.rs
+- simplified-schema/lib/tests/l1/shipped_artifacts.rs
+- simplified-schema/lib/tests/l1/shipped_sections.rs
+- simplified-schema/lib/generated/shipped.json
+- darkmatter/lib/src/markdown/schemas/shipped.rs
+- darkmatter/lib/generated/shipped.json
+- darkmatter/lib/tests/l1/shipped_artifacts.rs
+- claudine/lib/generated/shipped.json
+- claudine/lib/src/composition/schema/shipped.rs
+- claudine/lib/src/composition/schema/shipped/pool.rs
+- claudine/lib/tests/l1/shipped_artifacts.rs
+- claudine/cli/tests/l1/error_guards/transport-allow.toml
+- claudine/lib/examples/shipped_read_timing.rs
+documentation:
+- simplified-schema/docs/topics/shipped-artifacts.md
+- simplified-schema/README.md
+- claudine/docs/topics/schemas.md
+completed-phase: 4
+implemented: true
 ---
 
 # Implementation plan for smaller shipped schema artifacts
@@ -510,7 +552,7 @@ unexpected generated or published-format changes.
 
 ## Phase 4 — Release check and documentation
 
-- [ ] Verify release timing
+- [x] Verify release timing
   - Re-run the Phase 1 example once on the same host with exactly the
     same release command, Rust toolchain, features, and timing boundary.
     Balance execution conditions by running both samples outside other
@@ -534,7 +576,7 @@ unexpected generated or published-format changes.
 
 ### Wave 3
 
-- [ ] Document wire behavior
+- [x] Document wire behavior
   - In `simplified-schema/docs/topics/shipped-artifacts.md`, document
     version 2 and version 1 refusal, the four omitted fields, the final
     three measured sizes, the required pools and dependency graph,
@@ -551,7 +593,7 @@ unexpected generated or published-format changes.
     agree with the reader. Explain the two pool refusal cases and point
     to the shared guide for generation and wire details.
 
-- [ ] Refresh repository skills
+- [x] Refresh repository skills
   - Update `.claude/skills/simplified-schema/SKILL.md` and
     `shipped-and-identities.md`, `.claude/skills/darkmatter/SKILL.md`
     and `schema.md`, and `.claude/skills/claudine/SKILL.md` and
@@ -560,7 +602,7 @@ unexpected generated or published-format changes.
     The change has no caller-facing syntax, CLI, or API usage change,
     so it requires no caller-skill publication.
 
-- [ ] Run final verification
+- [x] Run final verification
   - Run `just test` and `just lint` from the Simplified Schema,
     Darkmatter, and Claudine package areas. Use their normal L1 recipes.
     Record actual results by environment and the standard PR/nightly
