@@ -8,6 +8,7 @@ reviewed: false
 review-iterations: 0
 related:
     - 2026-11-22-better-errors-and-dry-run
+    - 2026-11-30-log-entries
 $schema:
     status: |-
         enum(
@@ -31,6 +32,7 @@ $schema:
 ---
 
 # One renderer for author-facing errors
+
 
 ## Problem
 
@@ -63,33 +65,39 @@ Darkmatter and necessary to fix in Claudine:
   A fix to one message leaves the other copy unchanged.
 
 `2026-11-22-better-errors-and-dry-run` set a goal that "terminal commands
-share report rendering" and, in its message standard, also kept
-"`StatusBlock` with a `Vec<Prose>` body" as the rendering convention. Its
-"never the standard error report" rule applied only under `--dry-run`. This
-spec replaces that convention: a real run and a dry run render a document
-problem the same way.
+share report rendering", but its "never the standard error report" rule
+applied only under `--dry-run`, so a real run and a dry run still draw the
+same problem differently. This spec makes them the same.
 
 ## Summary
 
-Every author-facing problem — an error or a warning about a document — is
-rendered by one renderer, Darkmatter's `FindingReport::render_human`, from
-one projection of the error into `Diagnostic` records. Plain output renders
-those records and JSON serializes them, so the two forms cannot disagree.
+Every author-facing problem, an error or a warning about a document, is drawn
+by one renderer as one **log entry**, from one projection of the error into
+`Diagnostic` records. Plain output renders those records and JSON serializes
+them, so the two forms cannot disagree.
+
+A log entry is the frame `2026-11-30-log-entries` designs: a colored
+rectangle, a title line, and a body beside a bar of the same color, built on
+biscuit-terminal's `StatusBlock`. This spec is that design's first step
+(slice 0): it puts every document problem through one route, in the final
+frame, **with today's words**. The log-entries slices then change what the
+entry says (classification, record, templates) behind the same route.
 
 ```mermaid
 flowchart LR
     E[typed error or warning] --> P[one projection<br/>Vec&lt;Diagnostic&gt;]
-    P --> H[FindingReport::render_human<br/>plain text]
+    P --> H[log entry<br/>StatusBlock, rectangle marker]
     P --> J[serde<br/>JSON]
 ```
 
-This spec changes **where messages are rendered, not what they say.** Each
-message keeps its current text, code, severity, location, and hint. Better
-wording is the next spec's work (see [What comes next](#what-comes-next)).
+This spec changes **where and how problems are drawn, not what they say.**
+Each record keeps its current code, severity, message, location, and hint.
 
 ## Before and after
 
-The examples use the files shown and are run from their directory.
+The examples use the files shown and are run from their directory. The
+entries are shown without color; on a color terminal the rectangle and bar are
+red for an error and orange for a warning.
 
 ### A broken expression in `md compose`
 
@@ -120,17 +128,19 @@ Before (excerpt):
 After:
 
 ```text
-e.md
-  ✗ interpolation of `upper(name` failed: parse error: Expected ')', found
-    '<EOF>' at position 10
-      at e.md:4:7
-      4 │ Hello {{ upper(name }}.
-        │       ^
-      hint: review the expression and the values it references
+■ Error (dm.expression.parse_failure)
+┃ interpolation of `upper(name` failed: parse error: Expected ')', found
+┃ '<EOF>' at position 10
+┃
+┃ e.md:4:7
+┃ 4 │ Hello {{ upper(name }}.
+┃   │       ^
+┃
+┃ hint: review the expression and the values it references
 ```
 
-The message and hint are the record `--output json` already reports for
-this file (`dm.expression.parse_failure`). Only the presentation changes.
+The message and hint are the record `--output json` already reports for this
+file. Only the presentation changes.
 
 ### A warning on a successful `md compose`
 
@@ -147,29 +157,56 @@ Before, on one line:
 ⚠ `nmae` at /home/me/notes/d.md:4 is an undeclared document property (…)
 ```
 
-After: the composed document on stdout as today, and on stderr the
-`dm.expression.undeclared_property` record as a `⚠` finding row under
-`d.md`, with `at d.md:4` and the excerpt line. The message text still
-names the absolute path; correcting that is wording, not rendering.
+After: the composed document on stdout as today, and on stderr:
+
+```text
+■ Warning (dm.expression.undeclared_property)
+┃ `nmae` at /home/me/notes/d.md:4 is an undeclared document property (…)
+┃
+┃ d.md:4
+┃ 4 │ Hello {{ nmae }}.
+```
+
+The message text still names the absolute path; correcting that is wording,
+not rendering.
 
 ### The same parse error in a real Claudine run
 
 Today `claudine compose e.md` renders the failure with a `⤫ CompositionError`
 box, and `claudine compose e.md --dry-run` renders it as a finding row with
-different surrounding text. After Phase 2, the real run prints the same
-finding rows the dry run prints for that failure, followed by the exit
-status a real run uses today.
+different surrounding text. After Phase 2, both print the same entry as `md`
+does above, and a real run then exits with the status it uses today.
 
 ## Rules
 
-### R1. One renderer
+### R1. One renderer, one frame
 
-`FindingReport::render_human` is the only human renderer for a document
-problem in `md` and `claudine`. That covers:
+One Darkmatter function draws a `Diagnostic` as a log entry. It is the only
+human renderer for a document problem in `md` and `claudine`, covering:
 
 - a failure that stops a real run,
 - warnings printed on a successful run,
-- a preflight report and a dry-run report (already the case).
+- each finding in a preflight report and a dry-run report. The report keeps
+  its heading, preview, and summary lines; only the findings change from rows
+  to entries.
+
+The entry is a `StatusBlock`:
+
+- **Marker:** a colored rectangle and a bar of the same color down the body,
+  never an icon. `StatusBlock` draws a state icon in its header today
+  (`⤫`, `⚠`), so this spec adds a rectangle-marker form to it. Other
+  `StatusBlock` users keep their current header.
+- **Title line:** the severity as a word (`Error`, `Warning`), then the code
+  in parentheses. This is the slot where the log-entries design later puts
+  the template's title and the classification.
+- **Body**, in order: the message; the location (`file:line:column`, as much
+  as is known); the excerpt (R3); the hint.
+- **Plain output** (`NO_COLOR`, or not a terminal) keeps the same text and
+  layout without color, so the severity word still tells an error from a
+  warning.
+
+Each problem is one entry, in the report's existing order. In `md compose`,
+entries go to stderr so stdout holds only the composed document.
 
 A problem with no document subject keeps its current rendering. That means
 command-line usage errors (clap), provider runtime errors (`provider.*`), and
@@ -194,9 +231,9 @@ separately for plain output.
 ### R3. The excerpt
 
 When a record's position is proven, meaning its source is on disk at a known
-line, the row shows that one source line and a caret under the column,
-between `at …` and `hint:`. When the position is not proven, the row shows
-no excerpt, as the current message standard requires.
+line, the entry shows that one source line and a caret under the column,
+after the location. When the position is not proven, the entry shows no
+excerpt, as the current message standard requires.
 
 The renderer never reads a file. The projection attaches the excerpt line
 from the source text the error already holds; the box's `SourceContext`
@@ -211,7 +248,7 @@ In this spec the excerpt is not serialized, so JSON output is unchanged.
   and what a lifecycle `failure` handler reads from `err.*`.
 - **JSON output**, field for field.
 - **Message text, location, and hint** of every record. A record whose
-  message is weak today renders the same weak message as a row.
+  message is weak today renders the same weak message in its entry.
 - **Which problems are detected.** No check is added or removed, and no
   stop point moves.
 
@@ -220,41 +257,45 @@ In this spec the excerpt is not serialized, so JSON output is unchanged.
 - `md`'s top-level box rendering for document errors (`main.rs` handling
   through `as_darkmatter_block_error`) and the `⚠` single-line warning path
   in `md compose` (`warning_rows`, `render_reference_warnings`).
-- Claudine's `StatusBlock` bodies for every `CompositionError` variant that
-  the Phase 2 projection covers, and `document_check`'s per-variant message
-  rewrites.
+- The finding-row drawing in `FindingReport::render_human` for document
+  problems; it draws entries instead.
+- Claudine's per-variant `StatusBlock` bodies for every `CompositionError`
+  variant that the Phase 2 projection covers, and `document_check`'s
+  per-variant message rewrites. `StatusBlock` itself stays: it is the frame.
 - A `BlockError` implementation in either crate that no longer has a caller.
 
 Nothing is deprecated or kept for compatibility. There are no external users.
 
 ## Phases
 
-### Phase 1 — Darkmatter (`md`)
+### Phase 1 — Darkmatter (`md`) and the frame
 
-1. Add the excerpt (R3) to `Diagnostic` and to `FindingReport::render_human`,
-   attached by the projections that hold source text.
-2. Plain-output failures of `md` commands render `failure_diagnostics(error)`
-   through `FindingReport` under a subject for the document.
-3. `md compose` warnings on a successful run render as finding rows.
-4. Remove the box and `⚠` paths for document problems (R5). Update the
-   snapshots that recorded them.
-5. Add the `md` half of the [acceptance corpus](#acceptance-corpus).
+1. Add the rectangle-marker form to `StatusBlock` in biscuit-terminal.
+2. Add the excerpt (R3) to `Diagnostic`, attached by the projections that
+   hold source text.
+3. Add the Darkmatter function that draws a `Diagnostic` as a log entry (R1),
+   and use it in `FindingReport::render_human`.
+4. Plain-output failures of `md` commands and `md compose` warnings on a
+   successful run render through it.
+5. Remove the box, `⚠`, and finding-row paths for document problems (R5).
+   Update the snapshots that recorded them.
+6. Add the `md` half of the [acceptance corpus](#acceptance-corpus).
 
-Phase 1 is complete and useful on its own: `md` output no longer has a
-second style.
+Phase 1 is complete and useful on its own: `md` output has one style.
 
 ### Phase 2 — Claudine
 
 1. Add the single `CompositionError` projection (R2) to the Claudine library.
 2. Switch `document_check` to it, deleting the per-variant rewrites.
 3. A real `claudine compose`, `inline-compose`, or `sequence` failure about a
-   document renders the projection through `FindingReport`. Its typed error
-   and exit status are unchanged.
-4. Delete the `StatusBlock` bodies the projection replaced, and any
-   `BlockError` implementations left without a caller.
+   document renders the projection through the same entry renderer. Its typed
+   error and exit status are unchanged.
+4. Delete the per-variant `StatusBlock` bodies the projection replaced, and
+   any `BlockError` implementations left without a caller.
 5. Add the Claudine half of the acceptance corpus.
 
 ## Acceptance corpus
+
 
 A fixed set of common authoring mistakes, each a small fixture with a
 plain-text snapshot. It is the acceptance test for this spec and the baseline
@@ -278,35 +319,37 @@ the wording spec improves.
 Each snapshot records what the author sees today through the new renderer,
 including weak wording. The corpus asserts:
 
-1. **One style.** No snapshot contains a `⤫` box or a single-line `⚠`
-   status for a document problem.
+1. **One style.** Every document problem is a log entry. No snapshot
+   contains a `⤫` box, a single-line `⚠` status, or a finding row for a
+   document problem, and no entry contains an icon.
 2. **Real equals dry.** For each problem a real Claudine run reports, its
-   finding rows are identical to the dry run's rows for the same problem.
+   entry is identical to the dry run's entry for the same problem.
    The dry run's heading, preview, and summary lines are excluded from the
    comparison. Where a real run does not report the problem at all (cases 1
    and 9 today: it launches the provider), the snapshot records that, and the
    difference belongs to the follow-up on agreement between `md` and Claudine.
-3. **Plain equals JSON.** Each row's code, message, location, and hint equal
-   the JSON record for the same fixture.
+3. **Plain equals JSON.** Each entry's code, severity, message, location,
+   and hint equal the JSON record for the same fixture.
 
 The corpus is Level 1 and uses the fake provider for real Claudine runs.
 
 The fixtures are in `./corpus/`. `./corpus/gallery.py` runs every case
 through every route and writes `./corpus/gallery.md`, one page with a grid of
 the style and exit status per route followed by every output, so a change
-to any of the three specs shows as a diff of that page. Phase 1 moves the
+to any of the follow-up specs shows as a diff of that page. Phase 1 moves the
 fixtures into the test suites; the gallery stays as the author's view.
 
 ## Documentation to update
 
 - `darkmatter/docs/errors/README.md` and
-  `darkmatter/docs/errors/message-standard.md`: author-facing problems are
-  rendered as finding rows with the excerpt rule. The `StatusBlock` guidance
-  remains for non-document errors only.
-- `claudine/docs/topics/error-architecture.md`: one projection, rendered by
-  `FindingReport` for real and dry runs; `StatusBlock` for the R1 exceptions.
+  `darkmatter/docs/errors/message-standard.md`: an author-facing problem is
+  one log entry (marker, title line, body order, excerpt rule, no icons).
+- `claudine/docs/topics/error-architecture.md`: one projection, drawn by the
+  shared entry renderer for real and dry runs; `StatusBlock` with its current
+  header for the R1 exceptions.
+- biscuit-terminal's `StatusBlock` documentation: the rectangle-marker form.
 - Any `docs/` page or caller skill (`use-darkmatter`, `use-claudine`) that
-  shows a `⤫` box as the output of a document error.
+  shows a `⤫` box or a finding row as the output of a document error.
 
 ## Scope boundary for review
 
@@ -315,7 +358,8 @@ dry-run change into a sweep of every diagnostic route. A review of this spec
 judges:
 
 - whether each document problem on the corpus and on the paths this spec
-  changes renders through the one renderer from the one projection,
+  changes is drawn as one entry, by the one renderer, from the one
+  projection,
 - whether real and dry output, and plain and JSON output, agree,
 - whether R4's invariants hold.
 
@@ -323,22 +367,21 @@ The following are **not** findings against this spec. A review records them
 for the follow-up specs:
 
 - the wording, accuracy, or helpfulness of a message, hint, or location that
-  this spec renders unchanged,
+  this spec renders unchanged, and the title line's temporary content
+  (severity and code),
+- classifications, templates, timestamps, and log levels, which belong to
+  `2026-11-30-log-entries`,
 - which supplier or value a record attributes (provenance),
 - duplicate or missing records that the projection produced before this spec,
 - checks that do not exist yet ("did you mean", typo detection).
 
 ## What comes next
 
-These are expected to follow. Each is its own small spec, created when this
-one closes; the order of the second and third is the author's call:
-
-1. **Wording for the corpus.** Improve the message, location, and hint of each
-   corpus mistake, for example a "did you mean `name`?" suggestion for an
-   undeclared property, the `topc` typo for a missing required input, a
-   launch-relative path in place of an absolute one, and a parse error in the
-   author's terms instead of the parser's position. The corpus snapshots
-   become the before and after.
+1. **`2026-11-30-log-entries`, slice 1 onward.** The classification, the
+   user-event record, and Markdown templates replace each entry's code and
+   words behind this spec's renderer: the title line gains the template's
+   title and the classification, and the body becomes the template's message.
+   The corpus snapshots become the before and after for each migrated type.
 2. **Effective values recorded once.** After every supplier, including
    `initialize`, has run, build one record per frontmatter key: the value,
    who supplied it, and where it was written. Pass it to reference checking,
@@ -359,7 +402,9 @@ one closes; the order of the second and third is the author's call:
       `composition.failed` in dry-run JSON.
 
    This changes severity, codes, and exit status, so it is neither rendering
-   nor wording, and it is its own spec.
+   nor wording, and it is its own spec. The log-entries classification gives
+   each of these one code (`parameters/invalid-type`, `parameters/missing`,
+   `sequence/missing`), which is where the two packages converge.
 
 ## Decisions
 
@@ -368,4 +413,9 @@ one closes; the order of the second and third is the author's call:
 - **The excerpt is one line and a caret** (2026-11-30, author), shown only
   for a proven position.
 - **The renderer swap does not change wording** (2026-11-30). This keeps the
-  change reviewable and gives the wording spec a clean baseline.
+  change reviewable and gives the wording work a clean baseline.
+- **Draw log entries, not finding rows** (2026-12-01, author). The draft
+  moved every document problem to finding rows with icons; the
+  `2026-11-30-log-entries` design rejects icons and builds on `StatusBlock`.
+  Drawing the final frame now means each snapshot changes once, and the
+  log-entries slices change only what an entry says.

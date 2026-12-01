@@ -508,12 +508,13 @@ over what:
 
 ## Relationship to other specs
 
-- **`2026-11-30-one-error-renderer`** gives document problems one projection
-  and one rendering route while preserving their existing codes and facts.
-  Coordinate that work with the log entry component so the shared route can
-  gain the final frame without requiring another route or a separate rewrite
-  of each producer. Its example mistakes provide the comparison set for the
-  first message and rendering slices.
+- **`2026-11-30-one-error-renderer`** is slice 0, implemented before slice 1.
+  It gives document problems one projection and one renderer that draws each
+  as a log entry in this spec's frame (rectangle marker, title line, body),
+  with today's codes and words. The later slices change what an entry says
+  behind that renderer, so each snapshot changes frame once. Its twelve
+  example mistakes are the comparison set for the message and rendering
+  slices.
 - **`2026-12-01-event-handling`** designs the handlers that respond to user
   events. It depends on this spec's classification (handlers match at any
   level) and record (`err.*`), and its examples should use this tree's names.
@@ -528,6 +529,10 @@ over what:
 
 Each slice is its own spec, created when the previous one closes. Each one
 shows its effect in the gallery. The public switch follows the ruling below.
+
+0. **One renderer** (`2026-11-30-one-error-renderer`). Every document problem
+   in `md` and Claudine is drawn as a log entry, from one projection, with
+   today's codes and words.
 
 1. **Classification, record, and templates, proved on one type.** The
    `Classification` enum and `as_schema()`, the `user_event` schema, the
