@@ -33,6 +33,11 @@
 //! snapshot is served ([`DeclaredTypes::for_template`]): a
 //! frontmatter value is a runtime value (setters, caller inputs, and
 //! interpolation can replace it), so it never narrows a design-time type.
+//! The one fact the slot worker's current observation adds is a list's
+//! declaration ([`PropertyView::list_facts`](crate::slot_jobs::PropertyView::list_facts)):
+//! it types an uncontracted literal read of a list by what its declaration
+//! guarantees, never by observed data, so a closed row proves a misspelled
+//! member. A missing, refused, pending, or stale observation adds nothing.
 //! Guards narrow it through the library alone: body `::block when`
 //! conditions through `BodyGuards`, and lifecycle `when` items through
 //! [`darkmatter::lifecycle::lifecycle_call_checks`].
@@ -77,7 +82,8 @@ pub(crate) fn lsp_diagnostic(range: Range, source: &str, found: CallDiagnostic) 
 /// the bundle's effective schema (fresh or last-good,
 /// [`DeclaredTypes::for_schema`]), else the document template of a schema
 /// whose slots are unresolved ([`DeclaredTypes::for_template`]); without
-/// either every variable is `unknown`.
+/// either every variable is `unknown`. A current observation's list
+/// declaration facts type the list reads it saw.
 pub(crate) fn declared_types<'a>(ctx: &DocumentContext<'a>) -> DeclaredTypes<'a> {
     let Some(overlay) = ctx.overlay else {
         return DeclaredTypes::for_schema(None);
@@ -85,6 +91,10 @@ pub(crate) fn declared_types<'a>(ctx: &DocumentContext<'a>) -> DeclaredTypes<'a>
     let declared = match overlay.bundle() {
         Some(bundle) => DeclaredTypes::for_schema(Some(&bundle.effective)),
         None => DeclaredTypes::for_template(overlay.slots.as_ref().and_then(|slots| slots.template.as_deref())),
+    };
+    let declared = match overlay.properties.as_deref() {
+        Some(view) => declared.with_list_facts(&view.list_facts),
+        None => declared,
     };
     with_host_catalog(declared, ctx)
 }

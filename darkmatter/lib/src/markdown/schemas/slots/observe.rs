@@ -30,6 +30,11 @@
 //! - an executed, unrecovered read of a provably missing local file is
 //!   [`PropertyOutcome::Missing`]; a refused or unavailable read is pending,
 //!   which `try` cannot turn into its fallback;
+//! - a `load_data` read of a recognized list document reads and parses the
+//!   declaration through the same guarded path but never renders a row: the
+//!   call stays pending ([`PendingReason::ListRows`]), and when it names a
+//!   literal file with no contract its declaration types it
+//!   ([`ObservedCall::list_rows`]);
 //! - a `load_data` call that ran with no contract and bound a CSV or TSV
 //!   read with `header: false` is marked headerless and uncontracted
 //!   ([`ObservedCall::headerless_uncontracted`]), judged from the arguments
@@ -157,6 +162,12 @@ pub struct ObservedCall {
     /// value that converts to it, through a variable, or by a spread): that
     /// execution's type is `unknown[][]`, never its observed cells.
     pub headerless_uncontracted: bool,
+    /// The declaration-only type of the rows of the list it read, when it
+    /// read one and names a literal file with no contract
+    /// ([`crate::markdown::lists::rows_shape`]). A list read stops pending
+    /// ([`PendingReason::ListRows`]), so it has no [`Self::values`]; this is
+    /// its only type.
+    pub list_rows: Option<crate::markdown::compose::expression::scope::Shape>,
 }
 
 /// What evaluating one property produced.
@@ -258,6 +269,7 @@ impl SlotSession {
         base.slot_gate = Some(Arc::new(EditorGate { grants, reading: request.context.clone() }));
         base.editor = Some(Arc::clone(&editor));
         base.iteration = IterationBudget::new(limits);
+        base.lists = self.list_authority();
         let mark = data.read_mark();
         let pass = Pass {
             request,
@@ -520,6 +532,7 @@ fn observed_calls(
                     values: values.values,
                     overflow: values.overflow,
                     headerless_uncontracted: values.headerless_uncontracted,
+                    list_rows: values.list_rows,
                 },
             ))
         })

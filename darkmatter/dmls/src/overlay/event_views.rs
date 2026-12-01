@@ -30,6 +30,7 @@ use darkmatter::markdown::compose::expression::{
 use darkmatter::markdown::schemas::catalog::GlobalCatalog;
 use darkmatter::markdown::span::SourceSpan;
 
+use crate::overlay::error_codes::KnownCodes;
 use crate::overlay::expressions::{self, ScalarProjection};
 use crate::overlay::{FmEntry, FmPathSegment, FmValueKind, FrontmatterAst};
 
@@ -38,12 +39,13 @@ use crate::overlay::{FmEntry, FmPathSegment, FmValueKind, FrontmatterAst};
 pub struct LifecycleHost {
     registry: Arc<EventRegistry>,
     profile: Option<Arc<HostLifecycleProfile>>,
+    error_codes: Arc<KnownCodes>,
 }
 
 impl LifecycleHost {
     /// The `md` host.
     pub fn md() -> Self {
-        Self { registry: md_host::registry().clone(), profile: None }
+        Self { registry: md_host::registry().clone(), profile: None, error_codes: KnownCodes::open() }
     }
 
     /// The lifecycle host of the document's selected host view
@@ -56,18 +58,13 @@ impl LifecycleHost {
 
     /// The host of a registered host's lifecycle `profile`.
     pub(crate) fn of(profile: Arc<HostLifecycleProfile>) -> Self {
-        Self { registry: profile.registry().clone(), profile: Some(profile) }
+        let error_codes = KnownCodes::for_host(profile.error_codes());
+        Self { registry: profile.registry().clone(), profile: Some(profile), error_codes }
     }
 
     /// The host's event registry.
     pub fn registry(&self) -> &Arc<EventRegistry> {
         &self.registry
-    }
-
-    /// Whether the host's lifecycle artifact publishes error codes
-    /// ([`StackEvent::error_codes`]).
-    pub fn publishes_error_codes(&self) -> bool {
-        self.profile.as_ref().is_some_and(|profile| !profile.error_codes().is_empty())
     }
 
     /// Parses and statically validates the document's lifecycle under this
@@ -100,7 +97,11 @@ impl LifecycleHost {
     /// The event a root frontmatter key holds the stack of.
     pub fn event_of_key(&self, key: &str) -> Option<StackEvent> {
         match self.registry.resolve_key(key) {
-            KeyResolution::Event(id) => Some(StackEvent { registry: self.registry.clone(), id, profile: self.profile.clone() }),
+            KeyResolution::Event(id) => Some(StackEvent {
+                registry: self.registry.clone(),
+                id,
+                error_codes: Arc::clone(&self.error_codes),
+            }),
             KeyResolution::Renamed { .. } | KeyResolution::Data => None,
         }
     }
@@ -111,7 +112,7 @@ impl LifecycleHost {
 pub struct StackEvent {
     registry: Arc<EventRegistry>,
     id: EventId,
-    profile: Option<Arc<HostLifecycleProfile>>,
+    error_codes: Arc<KnownCodes>,
 }
 
 impl StackEvent {
@@ -130,11 +131,10 @@ impl StackEvent {
         self.registry.globals(self.id)
     }
 
-    /// The error codes the host's lifecycle artifact publishes, each with its
-    /// declared `err.detail` field names; `None` for the `md` host and for a
-    /// host that publishes none, whose `err.code` is open text.
-    pub fn error_codes(&self) -> Option<&std::collections::BTreeMap<String, Vec<String>>> {
-        self.profile.as_deref().map(HostLifecycleProfile::error_codes).filter(|codes| !codes.is_empty())
+    /// The error codes the host's stacks know: the shared `dm.list.*` codes
+    /// for every host, plus those its lifecycle artifact publishes.
+    pub fn error_codes(&self) -> &KnownCodes {
+        &self.error_codes
     }
 
     /// Whether this is the host's iteration gate, whose root key holds the

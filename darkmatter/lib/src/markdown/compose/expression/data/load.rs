@@ -275,6 +275,16 @@ pub(crate) fn load_data_with_caller(
     // A recognized list renders for this call, with this call's values and
     // authority, so its result never enters the bind memo.
     if let Some((kind, path, root)) = recognized_list(&identity, source.value(), ctx)? {
+        // An editor observation reads a list's declaration and never runs
+        // its templates: the call stays pending, typed by the declaration.
+        if ctx.editor.is_some() {
+            if super::super::editor_reads::is_collecting_calls()
+                && let Ok(declaration) = ListDeclaration::from_document(root, path, &kind)
+            {
+                super::super::editor_reads::note_list_rows(crate::markdown::lists::rows_shape(&declaration));
+            }
+            return Err(super::super::editor_reads::pending(FUNCTION, super::super::editor_reads::PendingReason::ListRows));
+        }
         return render_list(&kind, path, root, source.value(), contract, &identity, caller, ctx);
     }
 

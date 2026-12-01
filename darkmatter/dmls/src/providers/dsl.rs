@@ -505,7 +505,7 @@ pub(crate) fn with_site_scope<R>(
     // by its value; diagnostics keep the declared types, so no member
     // finding rests on which optional fields the data happens to hold.
     let declared = match ctx.overlay.and_then(|overlay| overlay.properties.as_deref()) {
-        Some(view) => declared.with_observed(&view.shapes).with_observed_calls(&view.calls),
+        Some(view) => declared.with_observed(&view.shapes).with_observed_calls(&view.calls).with_list_facts(&view.list_facts),
         None => declared,
     };
     let unguarded = TypeScope::unguarded(&declared);

@@ -119,6 +119,10 @@ pub struct ComposeReport {
     /// "raw because composition failed". Empty when no keys were deferred.
     pub deferred_frontmatter_keys: std::collections::HashSet<String>,
 
+    /// The caller file values this document's schema projected, with the
+    /// caller's spelling of each. Never merged from a child report.
+    pub caller_file_origins: super::super::expression::CallerFileOrigins,
+
     /// The authored section targets still waiting on command output in an
     /// early reference or approval walk. Never merged from a child report.
     pub(crate) pending_sections: Vec<super::super::frontmatter_interpolation::PendingSectionTarget>,

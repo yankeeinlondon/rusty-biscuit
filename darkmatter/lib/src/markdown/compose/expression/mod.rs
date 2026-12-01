@@ -160,7 +160,7 @@ pub use file_suggestions::{collect_sibling_candidates, suggest_sibling_files};
 pub(crate) use path_projection::{
     make_portable_relative_in_context,
 };
-pub use resolve_ctx::ResolutionContext;
+pub use resolve_ctx::{CallerFileOrigins, ResolutionContext};
 pub use spread::{SpreadSite, spread_operand_span};
 pub use scope::{
     BindingId, DeclaredType, DeclaredTypes, GuardOrigin, Member, Polarity, PresenceEvidence, RawDeclarations,
@@ -657,6 +657,18 @@ fn lookup_index<L: EvaluationLookup>(base: &Expr, index: &Expr, lookup: &L) -> O
     }
 }
 
+/// Whether the `load_data` call `expr` may be typed by the declaration of
+/// the list it reads: its file is a string literal and its contract is
+/// omitted or a literal `null`. A dynamic file or contract stays
+/// provisional.
+fn declaration_typed_call(expr: &Expr) -> bool {
+    let Expr::FunctionCall { args, .. } = expr else {
+        return false;
+    };
+    let literal_null = |contract: &Expr| matches!(contract, Expr::Variable(name) if name == binding::NULL_ROOT);
+    matches!(args.first(), Some(Expr::StringLiteral(_))) && args.get(1).is_none_or(literal_null)
+}
+
 /// Recursive evaluation inside one already-open expression scope. `scope`
 /// says whether this position handles absence; see [`absence`].
 ///
@@ -684,6 +696,13 @@ fn evaluate_expr<L: EvaluationLookup, O: MissingRootObserver>(
         let headerless = editor_reads::take_read_mode();
         if let Ok(returned) = &value {
             editor_reads::note_call(expr, returned, headerless);
+        }
+        // A recognized list stops the call; its declaration types the call
+        // only when the call names a literal file and binds no contract.
+        if let Some(rows) = editor_reads::take_list_rows()
+            && declaration_typed_call(expr)
+        {
+            editor_reads::note_list_call(expr, rows);
         }
     }
     if trace::is_active() {

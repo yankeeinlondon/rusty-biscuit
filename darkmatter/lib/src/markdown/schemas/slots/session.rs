@@ -536,6 +536,11 @@ impl SlotSession {
         (self.run_grants(), self.cancel.clone(), self.limits.unwrap_or_default(), self.data.clone())
     }
 
+    /// The list kinds this session's reads recognize.
+    pub(crate) fn list_authority(&self) -> crate::markdown::lists::ListAuthority {
+        self.lists.clone()
+    }
+
     /// The run's grants, built on first use.
     fn run_grants(&self) -> Arc<SlotGrants> {
         Arc::clone(self.grants.get_or_init(|| {

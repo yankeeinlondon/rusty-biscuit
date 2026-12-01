@@ -487,6 +487,8 @@ impl Markdown {
         )?;
         caller_projection.install(self);
         caller_projection.install_provenance(options);
+        report.caller_file_origins =
+            super::expression::CallerFileOrigins(options.caller_file_provenance.clone());
         prepared_schemas.adopt_supplied_values(&caller_projection);
         options.list_isolated_keys = Some(prepared_schemas.list_isolated_keys(self));
 

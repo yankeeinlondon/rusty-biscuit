@@ -781,6 +781,9 @@ pub struct ComposeOptions {
     /// its schemas are prepared: a list its expressions read never inherits
     /// them. Derived from the document, so it is no identity input.
     pub(crate) list_isolated_keys: Option<crate::markdown::lists::IsolatedKeys>,
+    /// Declaration facts a caller already holds for the document's
+    /// uncontracted `load_data` reads of lists ([`Self::with_list_facts`]).
+    pub(crate) list_facts: Option<Arc<crate::markdown::lists::ListFacts>>,
     /// The registered host the root document belongs to, when a caller that
     /// is not that host composes it ([`Self::with_selected_host`]). Its
     /// analysis globals are [`Self::host_globals`]; unlike a caller's own
@@ -1206,6 +1209,7 @@ impl ComposeOptions {
             config_snapshot: None,
             registered_hosts: None,
             list_isolated_keys: None,
+            list_facts: None,
             selected_host: None,
             exclude_keys: std::collections::HashSet::new(),
             host_globals: None,
@@ -2203,6 +2207,21 @@ impl ComposeOptions {
         context.passive = self.passive.clone();
         context.lists = self.list_authority();
         context
+    }
+
+    /// Types the document's uncontracted `load_data` reads of lists by
+    /// `facts` in the passive call check, as an editor that already observed
+    /// their declarations does. The check reads `facts` as supplied and opens
+    /// nothing; composition still renders and validates every list it reads.
+    #[must_use]
+    pub fn with_list_facts(mut self, facts: Arc<crate::markdown::lists::ListFacts>) -> Self {
+        self.list_facts = Some(facts);
+        self
+    }
+
+    /// The declaration facts [`Self::with_list_facts`] supplied.
+    pub(crate) fn list_facts(&self) -> Option<&crate::markdown::lists::ListFacts> {
+        self.list_facts.as_deref()
     }
 
     /// The list authority every expression context of this request starts
@@ -3776,6 +3795,9 @@ impl ComposeOptions {
             // resolves, and the resolved schema is judged by its content.
             slot_session: _,
             list_isolated_keys: _,
+            // Passive typing facts: they change which advisory warnings the
+            // call check finds, never a composed result.
+            list_facts: _,
             // Its `network` decision and its `shell-commands` rules shape a
             // composed result (encoded as `network_permission` and
             // `shell_permissions` below): one decides which URLs a run

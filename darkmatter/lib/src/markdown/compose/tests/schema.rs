@@ -961,13 +961,15 @@ mod schema_validation_integration {
                         ]), origin.for_source(prompt)),
                 )
                 .unwrap()
-                .0
         };
 
-        let routed = compose(&router);
+        let (routed, _) = compose(&router);
         assert_eq!(routed.frontmatter().as_map()["implemented"], serde_json::json!(2));
-        let prepared_target = compose(&target);
+        let (prepared_target, report) = compose(&target);
         assert_eq!(prepared_target.frontmatter().as_map()["iteration"], serde_json::json!(2));
+        // The report keeps the caller's spelling of the projected value, for
+        // a host that reads the composed values outside the pipeline.
+        assert_eq!(report.caller_file_origins.0["/spec"].reference, raw);
         assert_eq!(
             prepared_target.frontmatter().as_map()["spec"],
             serde_json::json!(native(&spec)),

@@ -6,7 +6,8 @@
 //! ([`declaration`]: rows, `template`, `$state`, caller requirements, and
 //! the row-key [`policy`] of its kind), its preparation for one caller, and
 //! its rendering into rows ([`render`]), whose generated fields come from
-//! [`ids`]. The [`authority`] an evaluation path carries knows the
+//! [`ids`]. Without rendering, [`shape`] types the rows a declaration
+//! can produce, for a passive call check. The [`authority`] an evaluation path carries knows the
 //! registrations that declare host list kinds and the lists it is rendering.
 //!
 //! User documentation: `darkmatter/docs/topics/loading-data.md`.
@@ -17,6 +18,7 @@ pub mod error;
 pub mod ids;
 pub mod policy;
 pub mod render;
+pub mod shape;
 
 pub use authority::{IsolatedKeys, ListAuthority, MAX_ACTIVE_LISTS};
 pub use declaration::{ListDeclaration, ListKind, ListParts, ListSource, structural_findings};
@@ -25,6 +27,7 @@ pub use error::{
 };
 pub use ids::{GENERATED_KEYS, RowMetadata, allocate_ids, allocate_row_metadata, dasherize};
 pub use policy::RowKeyPolicy;
+pub use shape::{ListFacts, row_shape, rows_shape};
 pub use render::{
     FieldOrigin, ListCaller, ListFailure, OriginKind, PreparedList, RecoveredList, RenderOptions, RenderedList, RenderedRow,
 };

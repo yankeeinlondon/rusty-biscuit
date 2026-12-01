@@ -134,7 +134,9 @@ pub struct PropertyView {
     /// The destination schema's verdict on each eligible observed value;
     /// empty when no schema was assembled.
     pub verdicts: std::collections::BTreeMap<String, ObservedVerdict>,
-    /// The shape of each observed value, for completion and hover.
+    /// The shape of each observed value, for completion and hover, and of
+    /// each eligible property that is one uncontracted read of a list, typed
+    /// by its declaration ([`Self::list_facts`]).
     pub shapes: std::collections::BTreeMap<String, darkmatter::markdown::compose::expression::scope::Shape>,
     /// Each observed value with its direct-load source, for data positions.
     pub origins: std::collections::BTreeMap<String, darkmatter::markdown::ExpressionMetadata>,
@@ -143,6 +145,11 @@ pub struct PropertyView {
     /// that returned more distinct values than are kept is left out, so it
     /// stays provisional.
     pub calls: Vec<(simplified_schema::expression::ast::Expr, darkmatter::markdown::compose::expression::scope::Shape)>,
+    /// The declaration-only rows type of each uncontracted literal-file
+    /// `load_data` call that read a list. A list is never rendered here, so
+    /// such a call has no entry in [`Self::calls`]; unlike observed values,
+    /// these facts also type diagnostics.
+    pub list_facts: darkmatter::markdown::lists::ListFacts,
 }
 
 impl PropertyView {
@@ -716,12 +723,16 @@ pub(crate) fn spawn_slot_worker(
 pub(crate) fn run_job(job: SlotJob) -> SlotResult {
     let started = std::time::Instant::now();
     let data = DataRuntime::new();
-    let session = Arc::new(
-        SlotSession::for_context(data.clone(), &job.context)
-            .with_run_grants(job.once_grants.iter().cloned())
-            .with_cancel(Arc::clone(&job.cancel))
-            .with_slot_limits(DMLS_SLOT_LIMITS),
-    );
+    let mut session = SlotSession::for_context(data.clone(), &job.context)
+        .with_run_grants(job.once_grants.iter().cloned())
+        .with_cancel(Arc::clone(&job.cancel))
+        .with_slot_limits(DMLS_SLOT_LIMITS);
+    // A registered host's list kind is a list for every read this job makes,
+    // as it is for a composition of the same document.
+    if let Some(hosts) = &job.registered_hosts {
+        session = session.with_registered_hosts(Arc::clone(hosts));
+    }
+    let session = Arc::new(session);
     // A job that does not resolve slots must never read a slot's inputs:
     // it serves the installed session's pins, which evaluate nothing.
     let slot_use = match (&job.pinned, job.templated, job.slot_demand) {
@@ -851,14 +862,45 @@ fn observe(job: &SlotJob, session: &Arc<SlotSession>, bundle: Option<&crate::ove
         _ => std::collections::BTreeMap::new(),
     };
     let calls = observed_call_shapes(&observations);
-    PropertyView { observations, eligible, verdicts, shapes, origins, calls }
+    let mut list_facts = darkmatter::markdown::lists::ListFacts::new();
+    for call in observations.properties.iter().flat_map(|property| &property.calls) {
+        if let Some(rows) = &call.list_rows {
+            list_facts.insert(call.call.clone(), rows.clone());
+        }
+    }
+    // A property that is one such read is pending (a list is never rendered
+    // here), so its declaration is the only type a reference to it can get.
+    for site in job.property_sites.iter().filter(|site| site.eligible) {
+        if let Some(rows) = direct_list_read(&site.expression, &list_facts) {
+            shapes.insert(site.key.clone(), rows.clone());
+        }
+    }
+    PropertyView { observations, eligible, verdicts, shapes, origins, calls, list_facts }
+}
+
+/// The rows type of `expression` when it is, inside any parentheses, one
+/// `load_data` call `facts` types.
+fn direct_list_read<'f>(
+    expression: &str,
+    facts: &'f darkmatter::markdown::lists::ListFacts,
+) -> Option<&'f darkmatter::markdown::compose::expression::scope::Shape> {
+    use simplified_schema::expression::ast::Expr;
+    if facts.is_empty() {
+        return None;
+    }
+    let mut expr = simplified_schema::expression::parse_spanned(expression).ok()?.erase();
+    while let Expr::Paren(inner) = expr {
+        expr = *inner;
+    }
+    matches!(expr, Expr::FunctionCall { .. }).then(|| facts.get(&expr)).flatten()
 }
 
 /// The shape each `load_data` call (as written) returned across every
 /// observed property: the union of its distinct values' shapes, with
 /// `unknown[][]` for any execution that was a headerless uncontracted read
 /// (whose cells are never typed from what it loaded), or nothing when,
-/// together, more than eight distinct values were returned.
+/// together, more than eight distinct values were returned, or when it read
+/// a list (its declaration types it instead: [`PropertyView::list_facts`]).
 fn observed_call_shapes(
     observations: &darkmatter::markdown::schemas::slots::observe::PropertyObservations,
 ) -> Vec<(simplified_schema::expression::ast::Expr, darkmatter::markdown::compose::expression::scope::Shape)> {
@@ -869,19 +911,27 @@ fn observed_call_shapes(
         values: Vec<serde_json::Value>,
         overflow: bool,
         headerless: bool,
+        list: bool,
     }
     let mut grouped: Vec<Group> = Vec::new();
     for call in observations.properties.iter().flat_map(|property| &property.calls) {
         let index = match grouped.iter().position(|group| group.call == call.call) {
             Some(index) => index,
             None => {
-                grouped.push(Group { call: call.call.clone(), values: Vec::new(), overflow: false, headerless: false });
+                grouped.push(Group {
+                    call: call.call.clone(),
+                    values: Vec::new(),
+                    overflow: false,
+                    headerless: false,
+                    list: false,
+                });
                 grouped.len() - 1
             }
         };
         let group = &mut grouped[index];
         group.overflow |= call.overflow;
         group.headerless |= call.headerless_uncontracted;
+        group.list |= call.list_rows.is_some();
         for value in &call.values {
             if !group.values.contains(value) {
                 group.values.push(value.clone());
@@ -892,7 +942,7 @@ fn observed_call_shapes(
     let unknown_rows = Shape::array_of(&Shape::array_of(&Shape::Unknown { non_null: false }));
     grouped
         .into_iter()
-        .filter(|group| !group.overflow)
+        .filter(|group| !group.overflow && !group.list)
         .filter_map(|group| {
             let headerless = group.headerless.then(|| unknown_rows.clone());
             let shape = group.values.iter().map(Shape::observed).chain(headerless).reduce(|left, right| left.union(&right))?;

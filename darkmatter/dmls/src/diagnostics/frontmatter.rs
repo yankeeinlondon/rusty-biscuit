@@ -1305,17 +1305,17 @@ fn stack_expression_diagnostics<'a>(
 /// [`stack_expressions`]: crate::overlay::event_views::stack_expressions
 type StackWalk<'a> = std::cell::OnceCell<Vec<crate::overlay::event_views::StackExpression<'a>>>;
 
-/// Checks of a handler's error matching, in the stacks of a host whose
-/// lifecycle artifact publishes its error codes
+/// Checks of a handler's error matching against the codes its stack knows
 /// ([`crate::overlay::error_codes`]): a string compared with `err.code` (or
-/// `err.cause.code`) that is no registered code is
+/// `err.cause.code`) that is no known code, where the set checks it (any code
+/// for a host publishing its codes, only a `dm.list` code otherwise), is
 /// `dm.expression.unknown_error_code`, and an `err.detail.<field>` (or
 /// `err.cause.detail.<field>`) read where a guard proves that subject's code,
-/// of a field no proven code declares, is `dm.expression.undeclared_member`.
-/// Both are warnings ranged on the string's text or the field (a bracket key
-/// with its quotes). Every stack
-/// expression is read, schema-typed or not; one that does not parse, a `md`
-/// host, and a stale tree report nothing.
+/// of a field no known proven code declares, is
+/// `dm.expression.undeclared_member`. Both are warnings ranged on the
+/// string's text or the field (a bracket key with its quotes). Every stack
+/// expression is read, schema-typed or not; one that does not parse and a
+/// stale tree report nothing.
 fn error_code_diagnostics<'a>(
     ctx: &DocumentContext,
     ast: &'a FrontmatterAst,
@@ -1323,12 +1323,12 @@ fn error_code_diagnostics<'a>(
     out: &mut Vec<Diagnostic>,
 ) {
     use crate::overlay::error_codes;
-    if ctx.overlay.is_some_and(|overlay| overlay.stale) || !lifecycle.publishes_error_codes() {
+    if ctx.overlay.is_some_and(|overlay| overlay.stale) {
         return;
     }
     let stacks = stacks.get_or_init(|| crate::overlay::event_views::stack_expressions(lifecycle, ctx.text, ast, |_| false));
     for expression in stacks {
-        let Some(codes) = expression.event.error_codes() else { continue };
+        let codes = expression.event.error_codes();
         let Ok(parsed) = expression.parse() else { continue };
         let mut push = |span: std::ops::Range<usize>, code_value: &str, message: String| {
             if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(span)) {
@@ -1336,24 +1336,25 @@ fn error_code_diagnostics<'a>(
             }
         };
         for (code, span) in error_codes::compared_codes(&parsed) {
-            if codes.contains_key(&code) {
+            if codes.detail(&code).is_some() || !codes.checks(&code) {
                 continue;
             }
-            let known: Vec<String> = codes.keys().cloned().collect();
+            let known: Vec<String> = codes.iter().map(|(known, _)| known.to_string()).collect();
+            let what = if codes.is_closed() { "an error code this host registers" } else { "a Darkmatter list error code" };
             let message = match darkmatter::catalog::suggest_strings(&known, &code, 1).first() {
-                Some(near) => format!("`{code}` is not an error code this host registers; did you mean `{near}`?"),
-                None => format!("`{code}` is not an error code this host registers, so the comparison never holds"),
+                Some(near) => format!("`{code}` is not {what}; did you mean `{near}`?"),
+                None => format!("`{code}` is not {what}, so the comparison never holds"),
             };
             push(span, code::EXPRESSION_UNKNOWN_ERROR_CODE, message);
         }
         let outer = error_codes::guard_codes(ast, expression.index);
         for read in error_codes::detail_reads(&parsed, &outer) {
-            let declared: Vec<&Vec<String>> = read.codes.iter().filter_map(|code| codes.get(code)).collect();
-            if declared.is_empty() || declared.iter().any(|detail| detail.contains(&read.field)) {
+            let declared: Vec<&[error_codes::DetailField]> = read.codes.iter().filter_map(|code| codes.detail(code)).collect();
+            if declared.is_empty() || declared.iter().any(|detail| detail.iter().any(|field| field.name == read.field)) {
                 continue;
             }
             let proven = read.codes.iter().map(|code| format!("`{code}`")).collect::<Vec<_>>().join(", ");
-            let fields: Vec<&str> = declared.iter().flat_map(|detail| detail.iter().map(String::as_str)).collect();
+            let fields: Vec<&str> = declared.iter().flat_map(|detail| detail.iter().map(|field| field.name.as_str())).collect();
             let spelling = read.spelling();
             let message = match fields.as_slice() {
                 [] => format!("`{spelling}` is not declared by {proven}, which carries no detail, so it reads `null`"),

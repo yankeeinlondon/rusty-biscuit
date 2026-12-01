@@ -1,13 +1,19 @@
-//! Registered error codes in a lifecycle handler.
+//! Error codes in a lifecycle handler.
 //!
-//! A host's lifecycle artifact publishes the error codes it registers, each
-//! with the `err.detail` fields that code declares
-//! ([`StackEvent::error_codes`](crate::overlay::event_views::StackEvent::error_codes)).
-//! Inside a stack of such a host, a string compared with `err.code` (`==` or
-//! `!=`, either side) names a code, so it can be completed and checked
-//! against the list; and a read of `err.detail.<field>` that a comparison
-//! `err.code == '<code>'` proves the code of can be completed and checked
-//! against that code's detail.
+//! Every lifecycle stack knows a set of error codes, each with the
+//! `err.detail` fields it declares ([`KnownCodes`], read through
+//! [`StackEvent::error_codes`](crate::overlay::event_views::StackEvent::error_codes)):
+//! Darkmatter's shared `dm.list.*` codes, which any host's composition can
+//! report, plus the codes a registered host's lifecycle artifact publishes.
+//! A string compared with `err.code` (`==` or `!=`, either side) names a
+//! code, so it can be completed and checked against that set; and a read of
+//! `err.detail.<field>` that a comparison `err.code == '<code>'` proves the
+//! code of can be completed and checked against that code's detail.
+//!
+//! A host that publishes codes closes the set: any other compared code is
+//! unknown. The `md` host and a host publishing none leave it open: only a
+//! code in the reserved `dm.list` category is checked, and any other code is
+//! the host's own text.
 //!
 //! `err.cause` is the next registered diagnostic below the selected one,
 //! projected from the same catalog, so `err.cause.code` and
@@ -29,11 +35,105 @@
 //! open object Darkmatter's `err` type declares. Passive: only the authored
 //! text is read.
 
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
+
 use darkmatter::lifecycle::registry::ERROR_GLOBAL;
 use darkmatter::markdown::compose::expression::{ComparisonOp, SpannedExpr, SpannedExprKind};
+use darkmatter::markdown::lists::{LIST_CATEGORY, ListErrorCode};
 use darkmatter::markdown::span::SourceSpan;
 
 use crate::overlay::FrontmatterAst;
+
+/// One `err.detail` field a code declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetailField {
+    /// The field name.
+    pub name: String,
+    /// Its type (`file`, `number`, …); `None` where the declaring catalog
+    /// names fields only, as a host's lifecycle artifact does.
+    pub kind: Option<&'static str>,
+}
+
+/// The error codes a host's lifecycle stacks know, with their detail.
+#[derive(Debug)]
+pub struct KnownCodes {
+    codes: BTreeMap<String, Vec<DetailField>>,
+    closed: bool,
+}
+
+impl KnownCodes {
+    /// The codes of a host whose lifecycle artifact publishes `published`:
+    /// those plus the shared list codes. A list code is always the shared
+    /// catalog's definition, whose detail carries types, even when the host
+    /// also publishes it. Open when `published` is empty.
+    pub fn for_host(published: &BTreeMap<String, Vec<String>>) -> Arc<Self> {
+        if published.is_empty() {
+            return Self::open();
+        }
+        let mut codes = list_codes();
+        for (code, fields) in published {
+            if codes.contains_key(code) {
+                continue;
+            }
+            let fields = fields.iter().map(|name| DetailField { name: name.clone(), kind: None }).collect();
+            codes.insert(code.clone(), fields);
+        }
+        Arc::new(Self { codes, closed: true })
+    }
+
+    /// The codes of the `md` host and of a host publishing none: the shared
+    /// list codes, in an open set.
+    pub fn open() -> Arc<Self> {
+        static OPEN: OnceLock<Arc<KnownCodes>> = OnceLock::new();
+        Arc::clone(OPEN.get_or_init(|| Arc::new(Self { codes: list_codes(), closed: false })))
+    }
+
+    /// The detail `code` declares, when it is known.
+    pub fn detail(&self, code: &str) -> Option<&[DetailField]> {
+        self.codes.get(code).map(Vec::as_slice)
+    }
+
+    /// Every known code with its detail, sorted by code.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &[DetailField])> {
+        self.codes.iter().map(|(code, detail)| (code.as_str(), detail.as_slice()))
+    }
+
+    /// Whether the set is closed: the host published its codes.
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    /// Whether a compared `code` that is not known is an error: any code in
+    /// a closed set, only a `dm.list` code in an open one.
+    pub fn checks(&self, code: &str) -> bool {
+        self.closed || code.strip_prefix(LIST_CATEGORY).is_some_and(|rest| rest.starts_with('.'))
+    }
+
+    /// Every detail field some shared list code declares, once each, in
+    /// catalog order: what `err.detail` may hold when no code is proven.
+    pub fn shared_fields() -> &'static [DetailField] {
+        static SHARED: OnceLock<Vec<DetailField>> = OnceLock::new();
+        SHARED.get_or_init(|| {
+            let mut fields: Vec<DetailField> = Vec::new();
+            for field in ListErrorCode::ALL.into_iter().flat_map(list_detail) {
+                if !fields.iter().any(|known| known.name == field.name) {
+                    fields.push(field);
+                }
+            }
+            fields
+        })
+    }
+}
+
+/// The shared `dm.list.*` codes, from Darkmatter's catalog.
+fn list_codes() -> BTreeMap<String, Vec<DetailField>> {
+    ListErrorCode::ALL.into_iter().map(|code| (code.as_str().to_string(), list_detail(code))).collect()
+}
+
+fn list_detail(code: ListErrorCode) -> Vec<DetailField> {
+    code.detail().iter().map(|(name, kind)| DetailField { name: (*name).to_string(), kind: Some(kind.as_str()) }).collect()
+}
 
 /// Whose registered code a comparison or detail read concerns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,6 +494,26 @@ mod tests {
 
     fn parsed(text: &str) -> SpannedExpr {
         crate::overlay::expressions::parse(text).expect("parses")
+    }
+
+    #[test]
+    fn every_host_knows_the_list_codes_and_only_a_closed_set_checks_any_code() {
+        let open = KnownCodes::open();
+        assert_eq!(open.iter().count(), ListErrorCode::ALL.len());
+        assert!(open.checks("dm.list.requirment") && !open.checks("my.custom.code") && !open.checks("dm.listx"));
+        let published = BTreeMap::from([
+            ("cap.plan_limit".to_string(), vec!["scope".to_string()]),
+            ("dm.list.cycle".to_string(), vec!["own".to_string()]),
+        ]);
+        let closed = KnownCodes::for_host(&published);
+        assert!(closed.is_closed() && closed.checks("my.custom.code"));
+        assert!(closed.detail("dm.list.state").is_some_and(|detail| detail.iter().any(|field| field.name == "row")));
+        let cycle = closed.detail("dm.list.cycle").expect("the shared entry");
+        assert!(cycle.iter().all(|field| field.name != "own" && field.kind.is_some()), "the shared catalog's entry wins");
+        assert!(cycle.iter().any(|field| field.name == "trail"));
+        assert!(!KnownCodes::for_host(&BTreeMap::new()).is_closed());
+        let shared: Vec<&str> = KnownCodes::shared_fields().iter().map(|field| field.name.as_str()).collect();
+        assert_eq!(shared, ["source", "property", "key", "reason", "row", "id", "document", "trail", "limit"]);
     }
 
     #[test]

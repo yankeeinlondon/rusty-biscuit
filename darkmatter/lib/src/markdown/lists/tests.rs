@@ -322,3 +322,33 @@ fn validation_fields_never_reach_a_template() {
     let options = RenderOptions::default().with_validation_fields(Map::from_iter([("sequence_id".to_string(), json!("run-1"))]));
     assert_eq!(prepared.render(&caller, &options).unwrap().to_value()[0]["seen"], Value::Null);
 }
+
+/// `fill_default` answers one key as the render would fill it: a row's own
+/// value wins, an earlier default is visible to a later one, a default that
+/// reads its own key reads it unset, and a key no template names is `None`.
+#[test]
+fn fill_default_matches_the_rendered_value_of_one_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let context = context(dir.path());
+    let caller = ListCaller::standalone(&context);
+    let prepared = PreparedList::prepare(
+        declare(
+            &dir.path().join("list.yaml"),
+            "kind: list\ntemplate:\n    slug: '{{ name }}-x'\n    file: '{{ slug }}.md'\n    own: '{{ own ? own : \"unset\" }}'\nlist: [a]\n",
+        ),
+        &caller,
+    )
+    .unwrap();
+    let row = Map::from_iter([("name".to_string(), json!("a"))]);
+
+    assert_eq!(prepared.fill_default(&row, 0, "file", &caller).unwrap(), Some(json!("a-x.md")));
+    assert_eq!(prepared.fill_default(&row, 0, "own", &caller).unwrap(), Some(json!("unset")));
+    assert_eq!(prepared.fill_default(&row, 0, "absent", &caller).unwrap(), None);
+
+    let authored = Map::from_iter([("name".to_string(), json!("a")), ("slug".to_string(), json!("mine"))]);
+    assert_eq!(prepared.fill_default(&authored, 0, "slug", &caller).unwrap(), Some(json!("mine")));
+    assert_eq!(prepared.fill_default(&authored, 0, "file", &caller).unwrap(), Some(json!("mine.md")));
+
+    let rendered = prepared.render(&caller, &RenderOptions::default()).unwrap().to_value();
+    assert_eq!(rendered[0]["file"], "a-x.md");
+}

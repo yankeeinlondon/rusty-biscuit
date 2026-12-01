@@ -5,7 +5,9 @@
 //! (`dm.expression.unknown_error_code`), and, under a guard that proves the
 //! code, completes `err.detail.<field>` from that code's declared detail and
 //! warns on a field it does not declare (`dm.expression.undeclared_member`).
-//! Outside such a guard `err.detail` is an open object, as before.
+//! Outside such a guard `err.detail` is an open object, as before. The
+//! shared `dm.list.*` codes are known beside the host's own; their `md`-host
+//! side is [`crate::lifecycle_list_errors`].
 //!
 //! Documents live in the [`Fixture`] repository of
 //! [`crate::claudine_schema_discovery`], which installs Claudine's
@@ -313,4 +315,21 @@ fn a_bracket_keyed_comparison_completes_codes() {
     let labels = session.labels("bracket-codes.md", &text, "'composition.unknown_cur");
     session.lsp.shutdown();
     assert!(labels.iter().any(|label| label == "composition.unknown_current_member"), "{labels:?}");
+}
+
+/// Darkmatter's shared `dm.list.*` codes are known beside the host's own: a
+/// compared string completes them, a list code compares cleanly, and a
+/// misspelled one is flagged like any unregistered code.
+#[test]
+fn the_shared_list_codes_are_known_beside_the_hosts_own() {
+    let workspace = LspWorkspace::new();
+    let mut session = Session::start(&workspace);
+    let labels = session.labels("list-codes.md", &handler("err.code == 'dm.list.requirement'", "err.msg"), "'dm.list.req");
+    let (_, clean) = session.open("list-code.md", &handler("err.code == 'dm.list.requirement'", "err.msg"));
+    let text = handler("err.code == 'dm.list.requirment'", "err.msg");
+    let (_, diagnostics) = session.open("list-misspelled.md", &text);
+    session.lsp.shutdown();
+    assert!(labels.iter().any(|label| label == "dm.list.requirement"), "{labels:?}");
+    assert!(ranges(&clean, UNKNOWN_CODE).is_empty(), "{clean:#?}");
+    assert_eq!(ranges(&diagnostics, UNKNOWN_CODE), [range_of(&text, "dm.list.requirment")], "{diagnostics:#?}");
 }

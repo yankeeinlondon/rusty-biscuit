@@ -293,6 +293,11 @@ pub(crate) fn check_document(
         Some(catalog) => declared.with_global_catalog(catalog),
         None => declared,
     };
+    // Declaration facts a caller already holds type its list reads.
+    let declared = match options.list_facts() {
+        Some(facts) => declared.with_list_facts(facts),
+        None => declared,
+    };
     let site = TypeScope::unguarded(&declared);
     let mut advisories = Advisories::default();
     let mut rejected = None;

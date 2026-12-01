@@ -1500,15 +1500,15 @@ fn expression_completion(ctx: &DocumentContext, offset: usize) -> Option<Vec<Com
     Some(expression_candidates(ctx, (token_start, offset, token), event.as_ref(), (&ctx.text[body_start..offset], offset - body_start)))
 }
 
-/// The registered error codes, when the cursor is inside a string compared
-/// with `err.code` in a stack of a host that publishes its codes: each code
-/// starting with what is typed, replacing it. `None` anywhere else.
+/// The error codes the stack knows ([`crate::overlay::error_codes`]), when
+/// the cursor is inside a string compared with `err.code` in a stack: each
+/// code starting with what is typed, replacing it. `None` anywhere else.
 fn error_code_completions(
     ctx: &DocumentContext,
     site: &cursor_expression::CursorExpression,
     offset: usize,
 ) -> Option<Vec<CompletionItem>> {
-    let codes = site.event.as_ref()?.error_codes()?;
+    let codes = site.event.as_ref()?.error_codes();
     let (start, typed) = site.code_literal.as_ref()?;
     let partial = site.text.get(*start..site.at)?;
     let typed = typed.clone().filter(|typed| typed.end == offset && ctx.text.get(typed.clone()) == Some(partial))?;
@@ -1517,9 +1517,18 @@ fn error_code_completions(
             .iter()
             .filter(|(code, _)| code.starts_with(partial))
             .filter_map(|(code, detail)| {
-                let fields = match detail.as_slice() {
+                let fields = match detail {
                     [] => "no detail".to_string(),
-                    fields => format!("detail: {}", fields.join(", ")),
+                    fields => {
+                        let fields: Vec<String> = fields
+                            .iter()
+                            .map(|field| match field.kind {
+                                Some(kind) => format!("{} ({kind})", field.name),
+                                None => field.name.clone(),
+                            })
+                            .collect();
+                        format!("detail: {}", fields.join(", "))
+                    }
                 };
                 item(ctx, typed.start, offset, code, code, CompletionItemKind::ENUM_MEMBER, Some(format!("error code · {fields}")))
             })
@@ -1528,17 +1537,18 @@ fn error_code_completions(
 }
 
 /// `err.detail.<field>` (or `err.cause.detail.<field>`) candidates for a
-/// `token` starting with that root in a stack of a host that publishes its
-/// codes, where a guard proves the subject's code
-/// ([`crate::overlay::error_codes`]): each field a proven code declares.
-/// Empty elsewhere, where the detail is an open object.
+/// `token` starting with that root in a stack
+/// ([`crate::overlay::error_codes`]): where a guard proves the subject's
+/// code, each field a known proven code declares; where none is proven,
+/// every field a shared list code declares, since any host may report one.
+/// Empty outside a stack.
 fn detail_field_completions(
     ctx: &DocumentContext,
     site: &cursor_expression::CursorExpression,
     (token_start, offset, token): (usize, usize, &str),
 ) -> Vec<CompletionItem> {
     use crate::overlay::error_codes;
-    let (Some(codes), Some(ast)) = (site.event.as_ref().and_then(|event| event.error_codes()), overlay_ast(ctx)) else {
+    let (Some(codes), Some(ast)) = (site.event.as_ref().map(|event| event.error_codes()), overlay_ast(ctx)) else {
         return Vec::new();
     };
     let Some((subject, member)) = [error_codes::Subject::Cause, error_codes::Subject::Error]
@@ -1557,23 +1567,34 @@ fn detail_field_completions(
         Err(_) => outer,
     };
     let proven = error_codes::codes_for(&proofs, subject);
-    let mut fields: Vec<(&str, &str)> = Vec::new();
+    let mut fields: Vec<(&error_codes::DetailField, Option<&str>)> = Vec::new();
+    if proven.is_empty() {
+        fields.extend(error_codes::KnownCodes::shared_fields().iter().map(|field| (field, None)));
+    }
     for code in &proven {
-        for field in codes.get(code).into_iter().flatten() {
-            if field.starts_with(member) && !fields.iter().any(|(known, _)| known == field) {
-                fields.push((field, code));
+        for field in codes.detail(code).into_iter().flatten() {
+            if !fields.iter().any(|(known, _)| known.name == field.name) {
+                fields.push((field, Some(code.as_str())));
             }
         }
     }
     fields
         .into_iter()
+        .filter(|(field, _)| field.name.starts_with(member))
         .filter_map(|(field, code)| {
-            let label = format!("{}.{field}", subject.detail_root());
+            let label = format!("{}.{}", subject.detail_root(), field.name);
+            let of = match code {
+                Some(code) => format!("detail of `{code}`"),
+                None => "detail of a `dm.list` error".to_string(),
+            };
             let candidate = expressions::ExprCompletion {
                 label: label.clone(),
                 insert_text: label,
                 kind: expressions::ExprCompletionKind::ContextVariable,
-                detail: Some(format!("detail of `{code}`")),
+                detail: Some(match field.kind {
+                    Some(kind) => format!("{kind} · {of}"),
+                    None => of,
+                }),
                 documentation: None,
             };
             expr_completion_item(ctx, token_start, offset, candidate)

@@ -257,6 +257,14 @@ pub fn expression_type(expr: &SpannedExpr, scope: &TypeScope<'_>) -> ScopeShape 
                 .unwrap_or(ScopeShape::Unknown { non_null: false }),
         ),
         SpannedExprKind::FunctionCall { name, args } => {
+            // A list's declaration facts type an uncontracted read of it; an
+            // explicit `as` keeps typing its call.
+            if is_load_data(name)
+                && args.get(1).is_none_or(|contract| literal_value(contract).is_some_and(|value| value.is_null()))
+                && let Some(rows) = scope.declared().list_fact(expr)
+            {
+                return rows.clone();
+            }
             // An editor's observation of this very call types it by what it
             // returned.
             if is_load_data(name)

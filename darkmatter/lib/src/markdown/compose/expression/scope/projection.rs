@@ -48,6 +48,9 @@ pub struct DeclaredTypes<'s> {
     /// spans (an editor's evaluation); each replaces a matching call's
     /// provisional type wherever it is typed.
     observed_calls: Option<&'s [(simplified_schema::expression::ast::Expr, Shape)]>,
+    /// Declaration facts of `load_data` calls of lists, supplied by a caller
+    /// that already holds them; each types a matching uncontracted call.
+    list_facts: Option<&'s crate::markdown::lists::ListFacts>,
 }
 
 /// The schema a [`DeclaredTypes`] projects on first read.
@@ -235,6 +238,7 @@ impl<'s> DeclaredTypes<'s> {
             host_catalog: None,
             observed: None,
             observed_calls: None,
+            list_facts: None,
         }
     }
 
@@ -260,6 +264,22 @@ impl<'s> DeclaredTypes<'s> {
         let calls = self.observed_calls.filter(|calls| !calls.is_empty())?;
         let erased = call.erase();
         calls.iter().find(|(known, _)| *known == erased).map(|(_, shape)| shape)
+    }
+
+    /// Types each uncontracted (`as` omitted or a literal `null`)
+    /// `load_data` call written as one of `facts`' calls by the rows its
+    /// list declaration describes ([`crate::markdown::lists::shape`]). The
+    /// facts are read as supplied: nothing is opened to check them.
+    pub fn with_list_facts(mut self, facts: &'s crate::markdown::lists::ListFacts) -> Self {
+        self.list_facts = Some(facts);
+        self
+    }
+
+    /// The declaration facts of a `load_data` call written as `call`, when
+    /// [`Self::with_list_facts`] supplied them.
+    pub(crate) fn list_fact(&self, call: &simplified_schema::expression::SpannedExpr) -> Option<&'s Shape> {
+        let facts = self.list_facts.filter(|facts| !facts.is_empty())?;
+        facts.get(&call.erase())
     }
 
     /// The declared layer of every layer of `schema`, after resolution and

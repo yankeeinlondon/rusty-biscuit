@@ -335,6 +335,27 @@ fn a_list_documents_structural_findings_carry_their_list_codes() {
     assert_eq!(start(&missing), (0, 0), "{missing:#?}");
 }
 
+/// A `kind: list` document that carries a host sequence's `sequence:` key is
+/// judged as a list (an unknown root key) and offered list keys, never a
+/// sequence's task actions.
+#[test]
+fn an_invalid_list_carrying_sequence_gets_list_diagnostics_not_sequence_actions() {
+    let probe = Probe::new();
+    let control = "kind: list\nlist:\n    - a\n";
+    assert_eq!(probe.schema_diagnostics("roster.yaml", control), Vec::new());
+    let text = "kind: list\nlist:\n    - a\nsequence:\n    - prompt: hello\n";
+    let diagnostic = only(&probe.schema_diagnostics("roster.yaml", text)).clone();
+    assert_eq!(code_of(&diagnostic), "dm.list.invalid_root", "{diagnostic:#?}");
+    assert_eq!(start(&diagnostic), position_of(text, "sequence"), "{diagnostic:#?}");
+    let root = probe.completion_labels("roster.yaml", "kind: list\n", "kind: list\n".len());
+    assert!(root.iter().any(|label| label == "template"), "list keys are offered: {root:?}");
+    let row = "kind: list\nsequence:\n    - ";
+    let labels = probe.completion_labels("roster.yaml", row, row.len());
+    for action in ["prompt", "agent", "parallel", "shell"] {
+        assert!(labels.iter().all(|label| label != action), "no sequence action `{action}`: {labels:?}");
+    }
+}
+
 /// A namespace file gets the check a host's registration runs: the
 /// unedited published namespace is clean, and a `description:` its
 /// definition reads as absent is the registration's refusal, on the field.

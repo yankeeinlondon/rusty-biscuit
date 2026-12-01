@@ -28,6 +28,7 @@ mod list_error_catalog;
 mod list_rendering;
 mod list_data;
 mod list_yaml_validation;
+mod list_row_shapes;
 mod load_data_execution;
 mod load_data_passive;
 mod load_data_destination;
