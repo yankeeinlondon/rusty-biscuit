@@ -694,9 +694,13 @@ DMLS projects Darkmatter's typed surfaces into LSP:
 - Registered error codes in handlers: a profile's `error_codes()` (the
   lifecycle artifact's `errors`, format 3; Claudine writes every
   `diagnostics::CODES` row with its `detail`) reaches a stack through
-  `StackEvent::error_codes()` (`None` for `md` and a host publishing none;
-  `LifecycleHost::publishes_error_codes`). `overlay/error_codes.rs` reads the
-  authored text only. A member is what `selected` resolves (a constant
+  `StackEvent::error_codes()`, a `KnownCodes` (`overlay/error_codes.rs`)
+  each `LifecycleHost` builds once: the shared `dm.list.*` codes from
+  `darkmatter::markdown::lists::ListErrorCode` (typed `DetailField`s) plus
+  the published ones, which win. Published codes make it closed (any
+  unknown compared code warns); `md` and a host publishing none share one
+  open `OnceLock` set, where `KnownCodes::checks` admits only `dm.list.`
+  strings. `overlay/error_codes.rs` reads the authored text only. A member is what `selected` resolves (a constant
   chain of `Variable`/`MemberAccess`/literal-key `Index`/`Paren` steps, each
   with its span, a bracket key one step with its quotes, a computed key
   `None`), and `subject_of` splits it into `Subject::Error` (`err.*`) or
@@ -718,9 +722,11 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   found by `chain_start`, through `selected`); `providers/frontmatter.rs::error_code_completions`
   answers inside a compared string, `detail_field_completions` adds
   `err.detail.<field>` or `err.cause.detail.<field>` (the typed read
-  replaced by `null` to parse the rest). Operand `{{ … }}` spans need nothing
+  replaced by `null` to parse the rest; with no proof,
+  `KnownCodes::shared_fields`). Operand `{{ … }}` spans need nothing
   extra: `stack_expressions` already yields them beside `when` guards.
-  Tests: `tests/l1/registered_error_codes.rs`; user docs
+  Tests: `tests/l1/registered_error_codes.rs` (registered host),
+  `tests/l1/lifecycle_list_errors.rs` (`md` host); user docs
   `docs/topics/lifecycle/host-artifact.md#error-codes-in-a-handler`.
 - Matching trigger payloads feed completion and hover as well as
   diagnostics. The editor's property shape is

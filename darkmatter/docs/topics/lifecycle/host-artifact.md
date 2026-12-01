@@ -234,9 +234,13 @@ Claudine's generator does this.
 ## Error codes in a handler
 
 A `failure` (or other error-handling) stack usually matches the error by its
-code and then reads that code's detail. When the host's artifact publishes
-`errors`, DMLS checks both against it, inside the stacks of every document
-the host's triggers match:
+code and then reads that code's detail. DMLS checks both against the codes
+the stack knows. Every host, the `md` host included, knows Darkmatter's
+shared list codes (`dm.list.requirement`, `dm.list.state`, … with their
+typed detail), because composing a list can fail under any host. When the
+host's artifact publishes `errors`, those codes are known too, inside the
+stacks of every document the host's triggers match (a published code with
+the same name as a list code replaces it):
 
 ```yaml
 failure:
@@ -246,11 +250,25 @@ failure:
 ```
 
 - **Codes.** Inside a string compared with `err.code` (`==` or `!=`, on
-  either side), completion offers the registered codes. A compared string
-  that is none of them is a `dm.expression.unknown_error_code` warning on
-  the string's text, with the nearest code when one is close
-  (`'composition.unknown_current_membr'` suggests
-  `composition.unknown_current_member`).
+  either side), completion offers the known codes; a list code's item shows
+  its detail fields and their types. Under a host that publishes codes, a
+  compared string that is none of them is a
+  `dm.expression.unknown_error_code` warning on the string's text, with the
+  nearest code when one is close (`'composition.unknown_current_membr'`
+  suggests `composition.unknown_current_member`). Under `md`, or a host
+  that publishes no codes, a host's own codes are unknown to the editor, so
+  only a string in the reserved `dm.list` category is checked:
+  `'dm.list.requirment'` warns (suggesting `dm.list.requirement`), while
+  `'my.custom.code'` does not.
+
+  ```yaml
+  failed:                      # the md host
+    - when: "err.code == 'dm.list.state'"
+      then:
+        - info: "row {{ err.detail.row }}"     # completed: number
+        - info: "{{ err.detail.limit }}"       # warning: not declared by dm.list.state
+  ```
+
 - **Detail.** Where a comparison `err.code == '<code>'` proves the code,
   `err.detail.` completes the fields that code declares (`err.detail.path`
   here), and a field it does not declare is a
@@ -291,8 +309,9 @@ failure:
   member, because `err` is an ordinary object value, not a key listing.
 - **Elsewhere.** Without such a guard, `err.detail` (and `err.cause.detail`)
   stays the open object Darkmatter's `err` type declares: any field is
-  accepted and none is completed. A host that publishes no codes (the `md`
-  host included) gets none of these checks.
+  accepted and never flagged. Completion offers every field a list code
+  declares (`err.detail.row`, `err.detail.source`, …), since any stack may
+  handle a list error.
 
 ## What the editor does without a usable artifact
 

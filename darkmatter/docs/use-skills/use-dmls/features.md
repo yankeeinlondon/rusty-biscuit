@@ -99,10 +99,14 @@ DMLS checks everything in this layer without running any of it.
     `current.claudine_pidd` (a typo) is flagged and `current.claudine_pid`
     is not; under `md`, both are flagged. Bare `current`, `(current).x`, and
     `current['x']` are never flagged.
-- **Error codes in a handler.** Under a host that publishes its error codes
-  (Claudine does), a string compared with `err.code` in a lifecycle stack
-  completes the registered codes, and one that is not registered is a
-  `dm.expression.unknown_error_code` warning naming the nearest code. Where
+- **Error codes in a handler.** Every host, `md` included, knows
+  Darkmatter's shared list codes (`dm.list.requirement`, `dm.list.state`, …)
+  and their typed detail; a host that publishes its error codes (Claudine
+  does) adds its own. A string compared with `err.code` in a lifecycle stack
+  completes the known codes. Under a publishing host, one that is not known
+  is a `dm.expression.unknown_error_code` warning naming the nearest code;
+  under `md` or a host publishing none, only an unknown `dm.list.*` string
+  warns (`'dm.list.requirment'`), and any other code is left alone. Where
   a guard such as `when: "err.code == 'composition.unknown_current_member'"`
   proves the code (in the guard after `&&`, and in its `then:` body),
   `err.detail.` completes that code's fields (`err.detail.path`) and a field
@@ -112,7 +116,7 @@ DMLS checks everything in this layer without running any of it.
   condition), for `err.cause.code`/`err.cause.detail` under a guard on
   `err.cause.code`, and for bracket spellings (`err['code']`,
   `err.detail['pathh']`). Without such a guard, `err.detail` accepts any
-  field.
+  field, and completion offers every list code's detail fields.
 - **Function-call checks** agree with `md compose`. A call that can never
   work is an error, for example `min(flag, 5)` with `flag` declared
   `boolean`. A call that might fail is a warning; set

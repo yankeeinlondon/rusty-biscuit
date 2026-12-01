@@ -1149,6 +1149,49 @@ For example, Claudine's `kind: sequence` reserves the retired task key
 rather than a reserved-key error.
 In `--output json`, a list problem carries its `code` and `detail`.
 
+### Typing a list read in the editor
+
+An explicit `as` always decides the type of a call. Without one, DMLS can
+still type `load_data('./terminal-roster.yaml')` from the list's
+declaration, so in
+
+```yaml
+apps: "{{ load_data('./terminal-roster.yaml') }}"
+names: "{{ map(load_data('./terminal-roster.yaml'), app => app.slug) }}"
+```
+
+typing `app.` offers `slug`, `file`, `name`, `url`, and the generated fields.
+The editor reads and parses the list in the background, with the same read
+permissions as any editor read, but never renders it: no template runs, no
+`$state` reference or import is resolved, and the property that holds the
+call shows no value and gets no schema verdict until the document is
+composed. Only a call that names its file as a string literal and has no
+`as` (or `as: null`) is typed this way; a computed path or a URL stays
+untyped.
+
+The type is conservative, because a row may override any template default
+and `$state` only validates a copy:
+
+| Field | Type in the editor |
+| --- | --- |
+| `name`, `id` | `string` |
+| `index`, `count` | `number` |
+| `is_first`, `is_last` | `boolean` |
+| a `template` key, a field an inline `$state` declares, a host's execution key | `unknown`, possibly absent |
+
+A misspelled member (`app.slugg`) is reported as
+`dm.expression.undeclared_member` only when the row is closed: `$state` is
+an inline mapping with `$constraints: { closed: true }` (and no pattern key
+or `$extends`), or, for a `$state` that is a list of alternatives, every
+alternative is such a mapping and none declares the name. A `$state` that
+names a file, or a list with no `$state`, leaves the row open.
+
+The type is withdrawn while the list file, an open buffer of it, a
+permission, or the installed registrations change, and comes back when the
+editor has read the new version. A list the editor may not read, cannot
+find, or has not read yet adds no warning; the call is simply untyped. When
+the document is composed, the list is rendered and checked as usual.
+
 ## When loading fails
 
 A `load_data` failure is an error, never a warning, and it stops the
