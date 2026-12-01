@@ -1,7 +1,7 @@
 ---
 kind: fix
 created: 2026-12-01
-status: human-in-the-loop
+status: finalized-spec
 area: simplified-schema
 $schema:
     status: |-
@@ -27,9 +27,7 @@ reviewed: true
 reviewed-by: "codex/gpt-6.2-sol"
 reviewed-on: "2026-12-01"
 review-iterations: 0
-needs-rulings: true
-required-rulings:
-    - Choose the 2.5 MB Claudine target or keep the 1.2 MB target and broaden the encoding.
+needs-rulings: false
 implemented: false
 ---
 
@@ -222,9 +220,9 @@ keywords such as `default` untouched.
 
 ## Verification
 
-- Record the regenerated sizes in bytes. The recommended caps are
-  2,500,000 bytes for Claudine and 1,250,000 bytes for Darkmatter. The
-  Claudine cap depends on the ruling below.
+- Record the regenerated sizes in bytes. Claudine's artifact is at most
+  2,500,000 bytes and Darkmatter's at most 1,250,000 bytes (see
+  [Decisions](#decisions)).
 - Pass all three owners' existing `shipped_artifact_is_fresh` tests.
   Use those checks under the repository's normal OS coverage as the
   byte-for-byte proof against the same checked-in files. Cover Linux,
@@ -263,25 +261,19 @@ keywords such as `default` untouched.
   and the Simplified Schema, Darkmatter, and Claudine repository skills
   where they describe the artifact layout.
 
-## Open Questions
+## Decisions
 
-### What size should Claudine's artifact reach in this fix?
+### What size Claudine's artifact reaches in this fix
 
-The proposed encoding takes Claudine from 12.20 MB to an estimated
-2.42 MB while preserving the existing prepared values. The original
-1.2 MB goal requires changing how the large inline fragments are stored.
+Ruled 2026-12-01: cap Claudine's artifact at 2.5 MB. Share whole
+definitions only. The proposed encoding takes Claudine from 12.20 MB to an
+estimated 2.42 MB, about 80% smaller, and keeps the format close to the
+prepared data.
 
-- **Set the cap at 2.5 MB (recommended).** For example, the six trigger
-  records still hold their own roots and share the whole definitions
-  they reach. This saves about 80% of the checked-in and embedded JSON
-  and keeps the format close to the prepared data. It leaves about
-  1.2 MB above the original cap, mostly in roots and repeated fragments
-  inside definitions.
-- **Keep the 1.2 MB cap and broaden the encoding.** For example, let a
-  record refer to repeated fragments inside its root shape and definition
-  bodies. The original arbitrary-subtree simulation estimated 0.56 MB,
-  so the size headroom is plausible. This adds a representation and
-  reconstruction step inside schema values. The expanded result still
-  needs to preserve order, and rebuilding those values on first use
-  could cost much of the decode time the fix aims to save. Choose that
-  representation and its fallback rules before implementation.
+The rest of the original 1.2 MB goal is left to the resolver. Most of the
+remaining bytes are near-copies of large named types, such as `expression`
+in `item`, `stack`, and `loop`, which the resolver writes out each time
+one appears as a union alternative. Removing them at the source helps every
+consumer. Adding fragment references to the artifact format instead would
+add a second representation that rebuilds values on first read and would
+become unnecessary once the resolver changes.
