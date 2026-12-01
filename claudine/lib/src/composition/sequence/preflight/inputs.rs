@@ -67,8 +67,9 @@ pub struct InputOwner {
     /// The document's prepared values (its own properties under the caller's
     /// setters, coerced and defaulted, verdict withheld), which its
     /// `template:` reads. The caller's setters and their recorded origins are
-    /// not changed by preparing them.
-    pub values: Arc<Map<String, Value>>,
+    /// not changed by preparing them, and a caller file value among them
+    /// keeps its caller's origin.
+    pub values: Arc<super::super::document::OwnerValues>,
 }
 
 /// A prompt document a task references, with the context it was reached in.
@@ -341,7 +342,7 @@ pub(super) fn discover_inputs(
 struct Scope<'s> {
     owner: usize,
     template: Option<&'s Map<String, Value>>,
-    values: Arc<Map<String, Value>>,
+    values: Arc<super::super::document::OwnerValues>,
 }
 
 struct Discovery<'a> {
@@ -398,11 +399,11 @@ impl Discovery<'_> {
             super::super::document::prepare_sequence_document_values(source, options_for(defer), CompositionMode::ChainedDocument)
         };
         let (values, missing) = match prepare(false) {
-            Ok(prepared) => (prepared.values, None),
+            Ok(prepared) => (prepared.into(), None),
             Err(CompositionError::MissingProperties { source_path, missing, frontmatter_description, pointer_paths }) => {
                 // The values the rest of discovery reads: everything but the
                 // missing inputs, converted as the verdict would convert them.
-                let values = prepare(true)?.values;
+                let values = prepare(true)?.into();
                 let entry = SequenceMissingPropertiesEntry {
                     subject: SequenceMissingSubject::Document { property: property.clone() },
                     source_path, missing, frontmatter_description, pointer_paths,
@@ -434,7 +435,7 @@ impl Discovery<'_> {
                 let authored = source.markdown.frontmatter().as_map().iter()
                     .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value)))
                     .collect();
-                (authored, missing)
+                (super::super::document::OwnerValues::authored(authored), missing)
             }
             Err(other) => return Err(other),
         };
@@ -550,7 +551,7 @@ impl Discovery<'_> {
         }
         let render = formal::FormalRender {
             file_resolution_context: self.options.file_resolution_context,
-            compose_context: Some(&self.options.compose_context),
+            compose_context: Some(self.options.compose_context),
             recover: false,
         };
         let filled = formal::fill_template_default(

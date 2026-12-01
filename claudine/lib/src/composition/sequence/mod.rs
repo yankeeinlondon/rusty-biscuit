@@ -341,7 +341,7 @@ fn resolve_root_plan(
                 &loaded.value,
                 Arc::new(loaded.orders),
                 &source.resolved_path,
-                caller.as_ref().unwrap_or(&frontmatter),
+                caller.as_ref().map_or(&frontmatter as &dyn expr::DocumentFrontmatter, |caller| caller),
                 fail_fast,
                 &options,
             )?
@@ -388,11 +388,11 @@ pub(crate) fn direct_list_findings(
 /// caller: the root's prepared values under the caller's layers when
 /// `options` carries the invocation's captured context; `None` otherwise,
 /// for its authored frontmatter under the setters.
-fn list_caller_values(
+pub(super) fn list_caller_values(
     source: &ResolvedCompositionSource,
     frontmatter: &Map<String, Value>,
     options: &SequenceSourceOptions<'_>,
-) -> Result<Option<Map<String, Value>>, CompositionError> {
+) -> Result<Option<document::OwnerValues>, CompositionError> {
     if let Some(values) = document::prepared_owner_values(options, None, || Ok(std::borrow::Cow::Borrowed(source)))? {
         return Ok(Some(values));
     }
@@ -401,7 +401,7 @@ fn list_caller_values(
     };
     let mut values = frontmatter.clone();
     values.extend(setters.iter().map(|(key, value)| (key.clone(), value.clone())));
-    Ok(Some(values))
+    Ok(Some(document::OwnerValues::authored(values)))
 }
 
 /// Resolve a whole-value `{{ … }}` source.

@@ -136,7 +136,7 @@ fn a_supplied_input_clears_only_the_owner_that_declares_it() {
     let partial = discover(&root, dir.path(), json!({"spec": "s.md"})).unwrap();
     let missing: Vec<Vec<String>> = partial.owners.iter().map(missing_names).collect();
     assert_eq!(missing, [vec!["reviewer"], vec![], vec!["leg_input"], vec![]]);
-    assert_eq!(partial.owners[1].values["spec"], json!("s.md"), "the setter reaches the referenced owner's values");
+    assert_eq!(partial.owners[1].values.values["spec"], json!("s.md"), "the setter reaches the referenced owner's values");
 }
 
 #[test]
@@ -371,11 +371,11 @@ fn a_referenced_owners_authored_file_value_keeps_its_text_and_a_setter_its_origi
 
     let inventory = discover_invoked(&root, &caller, json!({})).unwrap();
     assert!(inventory.missing_error().is_none());
-    assert_eq!(inventory.owners[1].values["spec"], json!("work/spec.md"), "the authored text is kept");
+    assert_eq!(inventory.owners[1].values.values["spec"], json!("work/spec.md"), "the authored text is kept");
 
     write(&caller, "elsewhere/spec.md", "# supplied by the caller\n");
     let inventory = discover_invoked(&root, &caller, json!({ "spec": "elsewhere/spec.md" })).unwrap();
-    let supplied = Path::new(inventory.owners[1].values["spec"].as_str().unwrap()).to_path_buf();
+    let supplied = Path::new(inventory.owners[1].values.values["spec"].as_str().unwrap()).to_path_buf();
     assert_eq!(
         biscuit_file::canonicalize_simplified(&supplied).unwrap(),
         biscuit_file::canonicalize_simplified(&caller.join("elsewhere/spec.md")).unwrap(),

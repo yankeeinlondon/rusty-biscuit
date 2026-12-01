@@ -1256,7 +1256,7 @@ struct Loader<'a> {
     /// owner.
     ///
     /// [`document::owner_values`]: super::document::owner_values
-    owner_values: HashMap<PathBuf, Arc<Map<String, Value>>>,
+    owner_values: HashMap<PathBuf, Arc<super::document::OwnerValues>>,
     /// Set for a check ([`check_sequence_tree`]): each task's failure is
     /// recorded at it and the walk continues with its siblings. `None` for
     /// the live graph, where only the first failure determines the stop point.
@@ -3573,7 +3573,7 @@ impl<'a> Loader<'a> {
     /// ## Errors
     ///
     /// The owner's load error and its preparation's composition errors.
-    fn owner_template_values(&mut self, keys: &super::formal::FormalKeys<'_>) -> Result<Arc<Map<String, Value>>, CompositionError> {
+    fn owner_template_values(&mut self, keys: &super::formal::FormalKeys<'_>) -> Result<Arc<super::document::OwnerValues>, CompositionError> {
         if !super::formal::template_reads_values(keys) {
             return Ok(Arc::default());
         }
@@ -3590,7 +3590,7 @@ impl<'a> Loader<'a> {
     /// The owner's load error and its preparation's composition errors.
     ///
     /// [`document::prepared_owner_values`]: super::document::prepared_owner_values
-    fn prepared_owner_values(&mut self, owner: &Path) -> Result<Arc<Map<String, Value>>, CompositionError> {
+    fn prepared_owner_values(&mut self, owner: &Path) -> Result<Arc<super::document::OwnerValues>, CompositionError> {
         let owner = canonical(owner);
         if let Some(values) = self.owner_values.get(&owner) {
             return Ok(Arc::clone(values));
@@ -3660,7 +3660,7 @@ impl<'a> Loader<'a> {
         providers::collect_written_keys(
             &crate::composition::prepare::frontmatter_to_value(self.source.markdown.frontmatter()), &mut written,
         );
-        let layered = layer_prepared_values(view, &prepared, &written);
+        let layered = layer_prepared_values(view, &prepared.values, &written);
         (layered.values, layered.late, layered.replaced)
     }
 

@@ -415,6 +415,7 @@ mod sequence_schema;
 #[cfg(feature = "test-fixtures")]
 mod sequence_shell_templates;
 mod sequence_sources_cli;
+mod sequence_list_parity;
 #[cfg(unix)]
 mod sequence_task_providers;
 mod shipped_prompts;

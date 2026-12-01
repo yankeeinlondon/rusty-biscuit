@@ -225,6 +225,13 @@ frozen_graph!(a_retry_that_changes_a_document_input_keeps_the_planned_ids_and_te
     ],
     expected: r#"[["a:own/changed",[]]]"#);
 
+// The same at the root: the root's rows are filled once, after its
+// `initialize`, and its retry runs them as planned.
+frozen_graph!(a_root_retry_that_changes_an_input_keeps_the_planned_template_state,
+    root: "root.md",
+    files: [("root.md", "---\nreviewer: own\nready: false\nfailure: [{ retry: { max_attempts: 1, with: { reviewer: changed, ready: true } } }]\nsuccess: [{ stdout: \"{{ seq.outputs }}\" }]\ntemplate:\n  who: \"{{ reviewer }}\"\nsequence:\n  - { name: a, shell: \"echo {{ seq.id }}:{{ seq.who }}/{{ reviewer }}\" }\n  - name: gate\n    sequence: []\n    start: [{ when: \"!ready\", then: [{ error: not-ready }] }]\n---\n")],
+    expected: r#"["a:own/changed",[]]"#);
+
 /// A root whose first container fails its inline `$schema` check, and whose
 /// `failure` prints the refusal, runs the `edit` actions, and then retries
 /// with the missing value.

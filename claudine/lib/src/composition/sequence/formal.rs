@@ -82,7 +82,8 @@ pub struct FormalOwner<'a> {
     pub list_property: &'a str,
     /// The owner's values, which `template:` expressions read below each
     /// row's own fields. The keys the owner's schema isolates never reach a
-    /// template.
+    /// template, and a caller file value among them keeps its caller's
+    /// origin ([`DocumentFrontmatter::caller_file_origins`]).
     pub values: &'a dyn DocumentFrontmatter,
 }
 
@@ -170,7 +171,7 @@ pub fn render_formal_plan(
     }
 
     let declaration = declaration(declaring_path, list_property, keys, Some(Value::Array(items.clone())))?;
-    let resolution = resolution(declaring_path, &render)?;
+    let resolution = resolution(declaring_path, &render, values)?;
     let lookup = SourceExpressionLookup::new(values, render.file_resolution_context, declaring_path);
     let caller = ListCaller::new(&lookup, &resolution)
         .with_isolated(isolated_keys(&keys, declaring_path, render.file_resolution_context))
@@ -241,7 +242,7 @@ pub(crate) fn fill_template_default(
 ) -> Result<Option<Value>, CompositionError> {
     let keys = FormalKeys { template: Some(template), state_schema: None };
     let declaration = declaration(declaring_path, list_property, keys, Some(Value::Array(Vec::new())))?;
-    let resolution = resolution(declaring_path, &render)?;
+    let resolution = resolution(declaring_path, &render, values)?;
     let lookup = SourceExpressionLookup::new(values, render.file_resolution_context, declaring_path);
     let caller = ListCaller::new(&lookup, &resolution)
         .with_isolated(isolated_keys(&keys, declaring_path, render.file_resolution_context))
@@ -289,14 +290,21 @@ fn declaration(
     .map_err(super::source::list_error)
 }
 
-/// The expression context a list declared in `declaring_path` renders under.
+/// The expression context a list declared in `declaring_path` renders under,
+/// attributing a read of one of the owner's caller file `values` to its
+/// caller.
 fn resolution(
     declaring_path: &Path,
     render: &FormalRender<'_>,
+    values: &dyn DocumentFrontmatter,
 ) -> Result<darkmatter::markdown::compose::expression::ResolutionContext, CompositionError> {
-    Ok(crate::composition::document_expression_resolution_context(
+    let context = crate::composition::document_expression_resolution_context(
         declaring_path, render.compose_context, render.file_resolution_context, None,
-    )?)
+    )?;
+    Ok(match values.caller_file_origins() {
+        Some(origins) => context.with_caller_file_origins(origins),
+        None => context,
+    })
 }
 
 /// The keys the owner's schema isolates. Only a template with an expression
@@ -382,3 +390,6 @@ fn authored_row_refusal(
         }),
     })
 }
+
+#[cfg(test)]
+mod tests;

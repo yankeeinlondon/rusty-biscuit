@@ -515,7 +515,8 @@ fn assert_primary_code(fixture: &CliProcessFixture, code: &str, primary: &str) -
         .unwrap_or_else(|error| panic!("missing finalize cause ({error}): {output:?}"));
     let lines: Vec<_> = cause.lines().collect();
     assert_eq!(lines.len(), 2, "{cause}");
-    assert_eq!(lines[0], format!("{code} composition correctable author"), "{cause}");
+    let category = code.rsplit_once('.').map_or(code, |(category, _)| category);
+    assert_eq!(lines[0], format!("{code} {category} correctable author"), "{cause}");
     assert!(lines[1].contains(primary), "expected {primary} in {cause}");
     assert_no_launch(fixture, 1);
     output
@@ -881,8 +882,23 @@ fn registration_admission(
     primary: &str,
     has_first: bool,
 ) {
+    registration_admission_coded(name, rows, files, "composition.failed", refusal, refusal_trail, primary, has_first);
+}
+
+/// [`registration_admission`] whose primary failure carries `code`.
+#[allow(clippy::too_many_arguments)]
+fn registration_admission_coded(
+    name: &str,
+    rows: &str,
+    files: &[(&str, String)],
+    code: &str,
+    refusal: &str,
+    refusal_trail: &[&str],
+    primary: &str,
+    has_first: bool,
+) {
     let fixture = competing_writers(name, rows, true, files);
-    assert_primary(&fixture, primary);
+    assert_primary_code(&fixture, code, primary);
     let report = assert_registration_report(&fixture, refusal, has_first);
     if !refusal.is_empty() {
         let row = errors(&report).into_iter()
@@ -1017,18 +1033,36 @@ registration_admission_cases! {
         format!("{PARALLEL}  - name: registering\n    $schema: ./broken.yaml\n    sequence: [{{name: writer, prompt: ./child.md}}]\n{SECOND_PARALLEL}"),
         [("broken.yaml", "required-key: 'string(invalid('".into())]
         => "schema", &["registering"], "schema", false;
-    inline_sequence_without_its_state_cannot_register:
-        format!("{PARALLEL}  - name: registering\n    $state: ./missing.yaml\n    sequence: [{{name: writer, prompt: ./child.md}}]\n{SECOND_PARALLEL}"), []
-        => "missing.yaml", &["registering"], "missing.yaml", false;
-    inline_sequence_state_rejects_only_the_invalid_rows_registration:
-        format!("{PARALLEL}  - name: registering\n    $state: {{needed: 'string(required)'}}\n    sequence:\n      - {{name: writer, prompt: ./child.md}}\n      - {{name: sibling, prompt: ./second.md, needed: yes}}\n{SECOND_PARALLEL}"), []
-        => "needed", &["registering", "writer"], "needed", false;
     inline_sequence_state_admits_valid_registration_beside_a_refused_row:
         format!("{PARALLEL}  - name: registering\n    $state: {{needed: 'string(required)'}}\n    sequence:\n      - {{name: writer, prompt: ./child.md, needed: yes}}\n      - {{name: sibling, prompt: ./second.md}}\n{SECOND_PARALLEL}"), []
         => "needed", &["registering", "sibling"], "child.md", true;
     inline_sequence_schema_and_state_admit_valid_registration:
         format!("{PARALLEL}  - name: registering\n    $schema: {{tag: 'string'}}\n    $state: {{needed: 'string(required)'}}\n    sequence: [{{name: writer, prompt: ./child.md, needed: yes}}]\n{SECOND_PARALLEL}"), []
         => "", &[], "child.md", true;
+}
+
+/// An inline container's `$state` is the shared list renderer's: an
+/// unloadable declaration and a row it refuses carry `dm.list.*` codes.
+#[test]
+fn inline_sequence_without_its_state_cannot_register() {
+    registration_admission_coded(
+        "inline_sequence_without_its_state_cannot_register",
+        &format!("{PARALLEL}  - name: registering\n    $state: ./missing.yaml\n    sequence: [{{name: writer, prompt: ./child.md}}]\n{SECOND_PARALLEL}"),
+        &[],
+        "dm.list.invalid_declaration",
+        "missing.yaml", &["registering"], "missing.yaml", false,
+    );
+}
+
+#[test]
+fn inline_sequence_state_rejects_only_the_invalid_rows_registration() {
+    registration_admission_coded(
+        "inline_sequence_state_rejects_only_the_invalid_rows_registration",
+        &format!("{PARALLEL}  - name: registering\n    $state: {{needed: 'string(required)'}}\n    sequence:\n      - {{name: writer, prompt: ./child.md}}\n      - {{name: sibling, prompt: ./second.md, needed: yes}}\n{SECOND_PARALLEL}"),
+        &[],
+        "dm.list.state",
+        "needed", &["registering", "writer"], "needed", false,
+    );
 }
 
 #[test]

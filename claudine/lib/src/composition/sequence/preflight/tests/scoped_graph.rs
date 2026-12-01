@@ -109,12 +109,12 @@ fn each_state_contract_judges_only_its_immediate_rows() {
 
     let path = write(dir.path(), "d.md", "---\nsequence:\n  - name: fan\n    group:\n      tasks:\n        - name: leg\n          $state:\n            rank: number(required)\n          sequence:\n            - name: one\n              shell: echo one\n---\nBody.\n");
     let (_, at, _) = violation(build(&path).unwrap_err());
-    assert_eq!(at, "tasks[0].group.tasks[0].sequence");
+    assert_eq!(at, "/tasks/0/group/tasks/0/sequence/0");
 
     write(dir.path(), "task.yaml", "kind: task\n$state:\n  rank: number(required)\nsequence:\n  - name: one\n    shell: echo one\n");
     let path = write(dir.path(), "e.md", "---\nsequence:\n  - name: external\n    task: task.yaml\n---\nBody.\n");
     let (file, at, _) = violation(build(&path).unwrap_err());
-    assert_eq!((file.file_name().unwrap().to_str().unwrap(), at.as_str()), ("task.yaml", "sequence"));
+    assert_eq!((file.file_name().unwrap().to_str().unwrap(), at.as_str()), ("task.yaml", "/sequence/0"));
 }
 
 /// An inline container's `$schema` is prepared beside its container and
@@ -361,4 +361,43 @@ fn a_parents_declarations_stop_at_a_referenced_child() {
 
     let error = build(&parent("")).unwrap_err();
     assert_eq!(crate::test_support::list_failure(&error, ListErrorCode::State).key(), Some("color"));
+}
+
+/// An inline container renders its rows with its own template, in authored
+/// order, and judges the finished rows with its own `$state`: a default that
+/// reads an earlier one satisfies the contract, and a row the contract
+/// refuses is reported at the container's list.
+#[test]
+fn an_inline_container_renders_with_its_own_ordered_template_and_state() {
+    let dir = TempDir::new().unwrap();
+    let text = |rank: &str| format!(r#"---
+sequence:
+  - name: outer
+    template:
+      slug: "{{{{ name }}}}-s"
+      file: "{{{{ slug }}}}.md"
+    $state:
+      file: string(required)
+      rank: number(required)
+    sequence:
+      - name: blue
+        rank: 1
+        shell: echo blue
+      - name: red
+        slug: own
+        {rank}
+        shell: echo red
+---
+Body.
+"#);
+    let path = write(dir.path(), "seq.md", &text("rank: 2"));
+    let (graph, _) = build(&path).unwrap();
+    let rows = states(root_container(&graph, 0));
+    assert_eq!((rows[0]["file"].clone(), rows[1]["file"].clone()), (json!("blue-s.md"), json!("own.md")));
+
+    let path = write(dir.path(), "seq.md", &text("rank: high"));
+    let error = build(&path).unwrap_err();
+    let state = crate::test_support::list_failure(&error, ListErrorCode::State);
+    assert_eq!((state.row(), state.id()), (Some(2), Some("red")));
+    assert_eq!(state.property(), "/tasks/0/sequence/1/rank");
 }

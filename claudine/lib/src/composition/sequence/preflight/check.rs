@@ -1625,9 +1625,19 @@ fn root_plan(
                     fail(state, error);
                 }
                 let orders = Arc::clone(&loaded.orders);
+                // As the run reads it: a list document's templates read the
+                // root's prepared values, a data operator its authored
+                // frontmatter. A root whose values do not prepare is its
+                // owner row's failure; its list then reads it as authored.
+                let list_caller = match super::super::source::is_list_document(&loaded.value, &reference, &path) {
+                    true => super::super::list_caller_values(source, &frontmatter, options).ok().flatten(),
+                    false => None,
+                };
+                let caller: &dyn super::super::expr::DocumentFrontmatter =
+                    list_caller.as_ref().map_or(&frontmatter, |caller| caller);
                 let plan = super::super::source::plan_referenced_sequence_recovering(
                     &reference, &path, &loaded.value, Arc::clone(&orders), &source.resolved_path,
-                    &frontmatter, true, options,
+                    caller, true, options,
                 );
                 if plan.is_err() && super::super::source::is_formal_sequence(&loaded.value, &reference) {
                     state.unread_root_owner = match markdown {

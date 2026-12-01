@@ -171,6 +171,12 @@ impl EvaluationLookup for SourceExpressionLookup<'_> {
 pub trait DocumentFrontmatter: std::fmt::Debug {
     fn top_level(&self, key: &str) -> Option<&Value>;
     fn to_object(&self) -> Map<String, Value>;
+
+    /// The caller file values the preparation of these values projected,
+    /// with each caller's spelling; `None` for values no preparation made.
+    fn caller_file_origins(&self) -> Option<&darkmatter::markdown::compose::expression::CallerFileOrigins> {
+        None
+    }
 }
 
 impl DocumentFrontmatter for Map<String, Value> {

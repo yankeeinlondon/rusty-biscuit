@@ -49,6 +49,7 @@ mod registration_formats;
 mod registration_inventory;
 mod embedded_inventory_preflight;
 mod list_sequence_routes;
+mod sequence_list_parity;
 mod sequence_schema;
 mod task_grammar;
 mod shell_permission_parity;

@@ -927,6 +927,11 @@ pub struct PreparedComposition {
     /// instead would silently answer `ctx.area` from wherever the process CWD
     /// had drifted to by the time it asked.
     pub compose_context: darkmatter::markdown::compose::ComposeContext,
+    /// The caller file values the document's schema projected into
+    /// [`Self::effective_frontmatter`], with each caller's spelling, so an
+    /// expression read outside composition (a sequence `template:`) still
+    /// names the caller's file when it fails.
+    pub caller_file_origins: darkmatter::markdown::compose::expression::CallerFileOrigins,
     /// Claudine-local recorder that attributes work to this exact epoch.
     ///
     /// This remains outside Darkmatter's context value: it observes Claudine

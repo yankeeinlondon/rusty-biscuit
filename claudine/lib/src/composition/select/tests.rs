@@ -36,6 +36,7 @@ fn make_prepared_composition(
             std::path::Path::new("."),
             "",
         ),
+        caller_file_origins: Default::default(),
         document_epoch: None,
         attempt_pid: None,
     }

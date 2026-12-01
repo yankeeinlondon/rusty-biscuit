@@ -669,6 +669,7 @@ fn prepared_composition() -> crate::composition::types::PreparedComposition {
         input_layers: crate::composition::CallerInputLayers::new(crate::test_support::context()),
         entry: crate::composition::DocumentEntryReason::Direct,
         compose_context: darkmatter::markdown::compose::ComposeContext::capture_for_content(std::path::Path::new("."), ""),
+        caller_file_origins: Default::default(),
         document_epoch: None,
         attempt_pid: None,
     }

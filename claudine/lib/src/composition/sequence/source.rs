@@ -467,9 +467,14 @@ fn plan_list_document(
         return Err(list_error(finding));
     }
     let declaration = ListDeclaration::from_document(root, path, &ListKind::Builtin).map_err(list_error)?;
-    let resolution = crate::composition::document_expression_resolution_context(
+    let mut resolution = crate::composition::document_expression_resolution_context(
         invocation_path, options.compose_context, file_resolution_context, None,
     )?;
+    // A caller file value the invoking document prepared keeps its caller's
+    // origin, as the document's own composition reads it.
+    if let Some(origins) = caller.caller_file_origins() {
+        resolution = resolution.with_caller_file_origins(origins);
+    }
     let lookup = SourceExpressionLookup::new(caller, file_resolution_context, invocation_path);
     let caller = ListCaller::new(&lookup, &resolution)
         .with_isolated(caller_isolated_keys(invocation_path, file_resolution_context))

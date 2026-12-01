@@ -304,7 +304,7 @@ fn invalid_root_items_keep_their_positions() {
         "tasks[5] seq-pair sequence[5] seq.md ! composition.failed",
         "tasks[6] empty-ref sequence[6] seq.md ! composition.failed",
         "tasks[7] null-exec sequence[7] seq.md ! composition.failed",
-        "tasks[8] step-9 sequence[8] seq.md ! composition.failed",
+        "tasks[8] step-9 sequence[8] seq.md ! dm.list.invalid_name",
         "tasks[9] step-10 sequence[9] seq.md ! composition.failed",
         "tasks[10] last sequence[10] seq.md",
     ]);

@@ -664,9 +664,11 @@ fn a_referenced_formal_documents_state_declaration_validates_the_step_state() {
     assert_eq!(code, 2, "{report:#}");
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
+    assert_eq!(errors[0]["code"], "dm.list.state", "{report:#}");
     assert!(
-        errors[0]["message"].as_str().unwrap().contains("step 1 (`blue`) failed schema validation at `/rank`"),
-        "the violation must name the step index, its id, and the failing property: {report:#}"
+        errors[0]["message"].as_str().unwrap().contains("row 1 does not satisfy `$state`: \"not-a-number\" is not of type \"number\"")
+            && errors[0]["message"].as_str().unwrap().contains("at `/sequence/0/rank`"),
+        "the violation must name the row and the failing property: {report:#}"
     );
 }
 
@@ -733,8 +735,10 @@ fn a_directly_invoked_documents_state_declaration_validates_the_step_state() {
     assert_eq!(code, 2, "{report:#}");
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
+    assert_eq!(errors[0]["code"], "dm.list.state", "{report:#}");
     assert!(
-        errors[0]["message"].as_str().unwrap().contains("step 1 (`blue`) failed schema validation at `/rank`"),
+        errors[0]["message"].as_str().unwrap().contains("row 1 does not satisfy `$state`: \"not-a-number\" is not of type \"number\"")
+            && errors[0]["message"].as_str().unwrap().contains("at `/sequence/0/rank`"),
         "the direct mode must report the same step-state violation the referenced mode does: {report:#}"
     );
 }
@@ -1160,7 +1164,7 @@ mod document_inputs {
         );
 
         let stderr = run(&workspace, &["sequence", "--dry-run", root.to_str().unwrap()], false);
-        assert!(stderr.contains("step 1 (`blue`) failed schema validation at `color`"), "{stderr}");
+        assert!(stderr.contains("row 1 does not satisfy `$state`: \"color\" is a required property"), "{stderr}");
         assert!(!stderr.contains("missing properties"), "{stderr}");
     }
 
@@ -1239,6 +1243,42 @@ mod document_inputs {
         let launched = launch(&workspace, &root, &[], false);
         assert_eq!(launched.prompts.len(), 1, "stderr: {}", launched.stderr);
         assert!(launched.prompts[0].contains("the nested spec text"), "prompt: {}", launched.prompts[0]);
+    }
+
+    /// A list document in `lists/` whose template reads the caller's
+    /// `file(…)` value `data`; a decoy `data.json` sits beside the list.
+    fn caller_file_list(workspace: &CliProcessFixture) -> std::path::PathBuf {
+        write(workspace, "data.json", r#"{ "who": "caller" }"#);
+        write(workspace, "lists/data.json", r#"{ "who": "decoy" }"#);
+        write(
+            workspace,
+            "lists/rows.yaml",
+            "kind: list\ntemplate:\n  who: \"{{ load_data(data).who }}\"\nlist:\n  - name: sign\n    side_effect:\n      append_line: ['events.log', '{{ seq.who }}']\n",
+        );
+        write(workspace, "flow.yaml", "kind: sequence\n$schema:\n  data: file(required)\nsequence: lists/rows.yaml\n")
+    }
+
+    /// The template reads the file the caller bound, not the one beside the
+    /// list.
+    #[test]
+    fn a_list_template_reads_the_callers_file_value_from_the_caller() {
+        let workspace = CliProcessFixture::named("sequence-sources-cli");
+        let root = caller_file_list(&workspace);
+
+        run(&workspace, &["sequence", "--yolo", root.to_str().unwrap(), "data=data.json"], true);
+        assert_eq!(fs::read_to_string(workspace.cwd().join("events.log")).unwrap().trim(), "caller");
+    }
+
+    /// The dry run reads the list with the root's prepared values, as the
+    /// run does, so a missing caller file is refused by the caller's
+    /// spelling, not the projected path.
+    #[test]
+    fn a_dry_run_refuses_a_missing_caller_file_a_list_template_reads() {
+        let workspace = CliProcessFixture::named("sequence-sources-cli");
+        let root = caller_file_list(&workspace);
+
+        let stderr = run(&workspace, &["sequence", "--dry-run", root.to_str().unwrap(), "data=missing.json"], false);
+        assert!(stderr.contains("invalid file path: missing.json"), "{stderr}");
     }
 }
 

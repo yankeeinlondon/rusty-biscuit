@@ -1721,6 +1721,7 @@ pub(super) fn prepare_values_on(
         warnings: report.warnings.clone(),
         input_layers,
         compose_context: ctx,
+        caller_file_origins: report.caller_file_origins,
         attempt_pid: options.attempt_pid.clone(),
         document_epoch: options.document_epoch,
     })
@@ -1875,6 +1876,7 @@ fn prepare_direct_on(
         warnings: lifecycle_warnings.into_iter().chain(report.warnings.iter().cloned()).collect(),
         input_layers,
         compose_context: ctx,
+        caller_file_origins: report.caller_file_origins,
         attempt_pid: options.attempt_pid.clone(),
         document_epoch: options.document_epoch,
     })
@@ -2106,6 +2108,7 @@ fn prepare_inline_on(
         warnings,
         input_layers,
         compose_context: ctx,
+        caller_file_origins: report.caller_file_origins,
         attempt_pid: options.attempt_pid.clone(),
         document_epoch: options.document_epoch,
     })

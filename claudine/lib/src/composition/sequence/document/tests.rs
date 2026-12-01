@@ -395,7 +395,7 @@ fn a_referenced_template_never_reads_a_value_only_its_referrer_defines() {
     let plan = plan_with(&referrer, dir.path(), json!({})).unwrap();
     assert_eq!(plan.steps[0].state.extra["who"], json!("none"), "the referrer's `reviewer` never reaches the child");
     assert_eq!(plan.steps[0].state.extra["echoed"], json!("own"));
-    assert_eq!(plan.document_scope.as_ref().unwrap().values.get("reviewer"), None, "the owner's values hold no referrer key");
+    assert_eq!(plan.document_scope.as_ref().unwrap().values.values.get("reviewer"), None, "the owner's values hold no referrer key");
 
     let plan = plan_with(&referrer, dir.path(), json!({"reviewer": "caller", "shared": "caller"})).unwrap();
     assert_eq!(plan.steps[0].state.extra["who"], json!("caller"), "a setter supplies the key");
@@ -485,3 +485,50 @@ fn a_referrers_property_never_satisfies_a_referenced_documents_input() {
     assert!(inventory.owners[0].missing.is_none(), "the referrer itself needs nothing");
 }
 
+
+/// A caller's file value read by a `template:` is the file the caller bound,
+/// never one beside the list, on every route a template reads the owner's
+/// prepared values: the invoked document's own list, a whole referenced
+/// document's list, and a list document the invoked one references. A read
+/// that fails names the reference as the caller wrote it, with its caller's
+/// origin, not the projected absolute path.
+mod caller_file_values_read_by_a_template {
+    use super::*;
+
+    /// The three routes, each with its list declared under `lists/`, where a
+    /// decoy `data.json` sits; the caller's `data.json` is in `caller/`.
+    fn routes(dir: &Path) -> [(&'static str, PathBuf); 3] {
+        write(dir, "caller/data.json", r#"{ "who": "caller" }"#);
+        write(dir, "lists/data.json", r#"{ "who": "decoy" }"#);
+        let schema = "$schema:\n  data: file(required)\n";
+        let template = "template:\n  who: \"{{ load_data(data).who }}\"\n";
+        let own = write(dir, "lists/own.yaml", &format!("kind: sequence\n{schema}{template}sequence:\n  - one\n"));
+        write(dir, "lists/child.yaml", &format!("kind: sequence\n{schema}{template}sequence:\n  - one\n"));
+        let whole = write(dir, "run/whole.yaml", "kind: sequence\nsequence: ../lists/child.yaml\n");
+        write(dir, "lists/rows.yaml", &format!("kind: list\n{template}list:\n  - one\n"));
+        let list = write(dir, "run/list.yaml", &format!("kind: sequence\n{schema}sequence: ../lists/rows.yaml\n"));
+        [("own list", own), ("whole referenced document", whole), ("list document", list)]
+    }
+
+    #[test]
+    fn resolves_from_the_caller() {
+        let dir = TempDir::new().unwrap();
+        let caller = dir.path().join("caller");
+        for (route, path) in routes(dir.path()) {
+            let plan = plan_with(&path, &caller, json!({ "data": "data.json" }))
+                .unwrap_or_else(|error| panic!("{route}: {error}"));
+            assert_eq!(plan.steps[0].state.extra["who"], json!("caller"), "{route}");
+        }
+    }
+
+    #[test]
+    fn a_failed_read_names_the_callers_reference() {
+        let dir = TempDir::new().unwrap();
+        let caller = dir.path().join("caller");
+        for (route, path) in routes(dir.path()) {
+            let error = plan_with(&path, &caller, json!({ "data": "missing.json" })).unwrap_err().to_string();
+            assert!(error.contains("invalid file path: missing.json "), "{route}: {error}");
+            assert!(!error.contains("caller/missing.json"), "{route}: the projected path is not the caller's spelling: {error}");
+        }
+    }
+}
