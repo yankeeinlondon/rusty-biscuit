@@ -1,7 +1,7 @@
 ---
 kind: fix
 created: 2026-12-01
-status: human-in-the-loop
+status: finalized-spec
 area: simplified-schema
 related:
     - 2026-12-01-shipped-artifact-size
@@ -29,9 +29,7 @@ reviewed: true
 reviewed-by: "codex/gpt-6.2-sol"
 reviewed-on: "2026-12-01"
 review-iterations: 0
-needs-rulings: true
-required-rulings:
-    - Choose how newly shared definitions work when a receiving JSON Schema union arm declares its own `$id`.
+needs-rulings: false
 implemented: false
 ---
 
@@ -178,8 +176,9 @@ alternative, coerce a value, or describe it in the editor must see the
 same ordered alternatives through the reference and optional wrapper. Keep
 launch and completion presence rules, file matching and suggestions in
 root unions, and the existing whole-property precedence of layered
-schemas. The scope of a reference when a raw JSON Schema arm declares an
-`$id` needs the [author's ruling](#open-questions).
+schemas. A lower layer that gains `$defs` keeps the existing refusal when
+it merges into a raw JSON Schema arm that declares an `$id` (see
+[Decisions](#decisions)).
 
 ### 3. Keep diagnostics and defaults tied to their source
 
@@ -245,8 +244,10 @@ fix uses the existing artifact wire format.
   chosen alternatives, diagnostic codes and details, and authored locations.
   Compare generated pointers by what they identify. Cover a nested default
   from a shared body used at two document paths, markers across a property
-  override, and same-name definitions from different schema files. Add the
-  scoped-layering case selected under [Open Questions](#open-questions).
+  override, and same-name definitions from different schema files. Add a
+  merge in which a lower layer with a single-use structured type now
+  returns `UnsupportedMergeReference` for a root-union arm with its own
+  `$id`, as the Darkmatter baseline already does.
 - **Resolver regressions.** Add cases for a type used once, an object used
   through a named union flattened into two unions, and a composed property
   used in two root arms that keeps its `isolated` marker and description.
@@ -281,7 +282,9 @@ fix uses the existing artifact wire format.
   with a single-use example, the eligibility rules, optional references,
   and the difference between ordered alternatives and the emitted `$ref`.
   Remove the obsolete counting rule. Link to the guide from the README
-  overview and document the chosen behavior for `$id`-scoped layers.
+  overview. In the layering docs, state that a lower layer with stored
+  types cannot merge into an arm with its own `$id`, and give the
+  workaround.
 - Update the [shipped-artifact guide](simplified-schema/docs/topics/shipped-artifacts.md)
   with the measured sizes.
 
@@ -307,65 +310,36 @@ reference without saving a copy. A schema that previously needed only
 one expansion may now take the resolver's existing two passes. Treat the
 artifact byte limit as the performance target for this fix.
 
-## Open Questions
+### Merging stored types into an arm with its own `$id`
 
-### How should a newly shared definition cross into a union arm with its own `$id`?
+Ruled 2026-12-01: keep the existing refusal. When a lower layer with
+`$defs` merges into a document whose root union has a raw JSON Schema arm
+that declares its own `$id`, the merge returns
+`UnsupportedMergeReference`. Inside that arm, `#/$defs/…` would resolve
+against the arm rather than the merged root.
 
-Consider a lower layer with one use of the named type `Contact`.
+This fix extends that refusal to lower layers that gain `$defs` only
+because single-use types are now stored. The common path is unchanged.
+Darkmatter's shipped baseline already stores ten definitions, so a Markdown
+document with such an arm is refused today:
 
-```yaml
-$schema:
-    contact: Contact@this
-types:
-    Contact: '{ name: string(required) }'
+```text
+the baseline at /anyOf/1: the document arm's `$id` would change the scope the baseline's definitions resolve in
 ```
 
-A raw JSON Schema above it has an `anyOf` arm with
-`"$id": "urn:example:contact-form"` and no `contact` property. Today that
-arm can inherit the inline `contact` schema. After this fix the lower
-layer can contain `"$ref": "#/$defs/Contact"`. Inside that arm this pointer
-looks for the arm's own definition table. Simplified Schema's
-layering function adds lower-layer properties to a receiving schema. It
-currently refuses a lower layer with `$defs` in this situation to prevent
-a reference from binding to the wrong type.
-[`merge_baseline` in Simplified Schema](simplified-schema/lib/src/resolve.rs)
+The newly refused case is a library caller merging over its own lower
+layer that previously had no `$defs`. That is an accepted exception to the
+equivalence goal in [Fix](#fix). Whether a merge succeeds now depends on
+whether the lower layer has structured named types, not on whether it
+happens to repeat one. The workaround is unchanged: write the property
+inline in the arm, or drop an unnecessary `$id`.
 
-1. **Recommended. Inline the inherited bodies at that merge boundary.**
-   Resolve the reachable acyclic bodies against the lower schema's own
-   definitions before adding a property to the identified arm. For example,
-   the arm inherits the `contact` object and its optional `null` alternative
-   as it does today. Limit expansion to the properties the arm inherits.
-   Keep the existing typed refusal when a needed reference cannot be
-   resolved safely, including cyclic definitions and scope-changing
-   keywords. Ordinary merges keep sharing at the root.
-   - **Pros.** The example stays valid even for callers that pass only
-     exported JSON Schema to the merge. Validation, defaults, and the editor
-     can keep using the existing schema-reading rules for this arm.
-   - **Cons.** The merge must preserve both the referenced body's keywords
-     and any siblings of `$ref`. It needs a bounded expansion and tests
-     for nested references and scoped refusals. The identified arm may
-     hold several copies, and the merge revision must advance.
-2. **Keep the references and put their definitions in the arm.** If the
-   arm already defines `Contact`, the inherited `contact` property can
-   point to a new arm-local `#/$defs/Contact-2`.
-   - **Pros.** Several inherited properties in the same arm can use one
-     stored body. Callers can pass exported JSON Schema to the merge.
-   - **Cons.** This extends support for arm-local definitions across the
-     merge, validation, default preparation, and editor lookup. In
-     particular, the current validator can replace an arm's definitions
-     with the root's when it checks that arm on its own. Readers must agree
-     on scope before this design can preserve diagnostics and defaults.
-     [Simplified Schema's per-arm validation](simplified-schema/lib/src/validate.rs)
-3. **Keep the existing refusal for all such merges.** The same example
-   returns `UnsupportedMergeReference`. A caller can write the contact
-   property inline or remove the arm's `$id` if it is unnecessary.
-   - **Pros.** Keeps the merge implementation and its scope rule intact.
-   - **Cons.** A previously accepted schema can fail after regeneration
-     even when the author changes no schema text. That is a compatibility
-     change and would need an explicit exception to the equivalence goal,
-     documentation, and a regression test for the existing typed error.
+Two alternatives were rejected:
 
-Prefer inlining at the boundary because it preserves the author's named
-type and arm identity while keeping the special handling in the merge.
-The extra copies are limited to properties inherited by an arm with its
-own reference scope.
+- Expanding inherited bodies inside the arm. It adds bounded-expansion
+  logic to the merge that would protect only the rare library case.
+  Making `$id` arms work over the Darkmatter baseline would be a separate
+  improvement.
+- Arm-local definition tables. Validation, defaults, and editor lookup
+  would all have to agree on per-arm scope, and today's per-arm validation
+  replaces an arm's definitions with the root's.
