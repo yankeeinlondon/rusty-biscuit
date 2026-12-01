@@ -1015,6 +1015,88 @@ _run_all recipe specs *args="":
         exit 1
     fi
 
+# Run a narrow slice of this package area's L1 tests while work is in progress:
+#
+#   just test-slice 'test(/^dry_run_check::/)'
+#   just test-slice 'package(claudine) & test(=composition::sequence::tests::list_rows)'
+#
+# The slice is built exactly as `just test` builds the area (same packages, same
+# features), because it *is* `just test` narrowed by `BISCUIT_TEST_NARROW`. Ad
+# hoc `cargo nextest run -p <pkg> --features …` runs resolve different features
+# (`claudine-cli/test-fixtures` turns on `claudine/test-fixtures`), so each one
+# is a separate build that every edit invalidates again.
+#
+# One slice runs per host at a time; others wait for the lock. A selection over
+# `BISCUIT_SLICE_MAX_TESTS` (default 200), or of no tests, is refused before
+# anything runs. `--no-fail-fast` and build-changing flags are refused. Slow
+# tests are not recorded: a slice is not the tree's slow-test scope.
+#
+# Run a filtered slice of this area's L1 tests on the `just test` build, one per host at a time
+test-slice filter *args="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    filter={{ quote(filter) }}
+    max_tests="${BISCUIT_SLICE_MAX_TESTS:-200}"
+    lock_dir="${BISCUIT_TEST_LOCK_DIR:-${TMPDIR:-/tmp}}/biscuit-test-slice.lock"
+    max_wait="${BISCUIT_SLICE_LOCK_WAIT:-1800}"
+
+    fail() { echo -e "{{ red }}test-slice:{{ reset }} $*" >&2; exit 2; }
+
+    [[ -n "${filter// /}" ]] || fail "give a nextest filter expression, e.g. 'test(/^dry_run_check::/)'"
+    [[ -d just && -f justfile ]] && fail "run it from a package area (e.g. claudine/), not the repository root"
+    if ! just --show test 2>/dev/null | grep -Eq '_test_local_all|_test_all '; then
+        fail "this area's \`just test\` does not run through _test_local_all, so a slice cannot reuse its build"
+    fi
+    for arg in {{ args }}; do
+        case "${arg}" in
+            --no-fail-fast) fail "--no-fail-fast is refused: stop at the first failure and rerun that test alone" ;;
+            -E|-E*|--filterset*|--filter-expr*) fail "pass the filter as the first argument; another -E would widen the run, not narrow it" ;;
+            -p|-p*|--package*|--workspace|-F|-F*|--features*|--all-features|--no-default-features|--release|--cargo-profile*)
+                fail "'${arg}' changes what is built; a slice always builds what \`just test\` builds" ;;
+        esac
+    done
+
+    # Host-wide lock. `mkdir` is atomic on every supported OS; a holder whose
+    # pid is gone (killed outright) leaves a stale lock that the next caller clears.
+    waited=0
+    announced=0
+    while ! mkdir "${lock_dir}" 2>/dev/null; do
+        holder="$(cat "${lock_dir}/owner" 2>/dev/null || true)"
+        holder_pid="${holder%% *}"
+        if [[ -n "${holder_pid}" && "${holder_pid}" =~ ^[0-9]+$ ]] && ! kill -0 "${holder_pid}" 2>/dev/null; then
+            # Clear it only if it is still the dead holder's lock, not one a
+            # concurrent waiter has just taken.
+            [[ "$(cat "${lock_dir}/owner" 2>/dev/null || true)" == "${holder}" ]] && rm -rf "${lock_dir}"
+            continue
+        fi
+        if (( announced == 0 || waited % 60 == 0 )); then
+            echo -e "⏳ {{ yellow }}waiting for another test slice{{ reset }}: ${holder:-unknown holder} (${waited}s)" >&2
+            announced=1
+        fi
+        (( waited >= max_wait )) && fail "gave up after ${waited}s waiting for the slice lock (${lock_dir})"
+        sleep 5
+        waited=$((waited + 5))
+    done
+    trap 'rm -rf "${lock_dir}"' EXIT
+    printf '%s %s %s\n' "$$" "$(pwd)" "${filter}" > "${lock_dir}/owner"
+
+    list_file="$(mktemp)"
+    trap 'rm -rf "${lock_dir}"; rm -f "${list_file}"' EXIT
+    # Compile errors stay visible on stderr; the banner and timing are noise here.
+    BISCUIT_TEST_NARROW="${filter}" BISCUIT_TEST_LIST_FILE="${list_file}" just test > /dev/null
+    count="$(grep -c . "${list_file}" || true)"
+    if (( count == 0 )); then
+        fail "the filter selects no L1 tests: ${filter}"
+    fi
+    if (( count > max_tests )); then
+        echo -e "{{ red }}test-slice:{{ reset }} the filter selects ${count} tests (limit ${max_tests}); by test binary:" >&2
+        awk '{print "  " $1}' "${list_file}" | sort | uniq -c | sort -rn | head -15 >&2
+        echo "Narrow it to the modules you changed (test(/^module::/)), or name failing tests exactly (test(=path::name))." >&2
+        exit 2
+    fi
+    echo -e "🔬 {{ bold }}test-slice{{ reset }}: ${count} test(s) — ${filter}"
+    BISCUIT_TEST_NARROW="${filter}" BISCUIT_SLOW_TESTS=off just test {{ args }}
+
 # Level-1 tests across several packages. Local development uses one Nextest
 # scheduler across the area; CI retains the per-package loop for independent
 # JUnit staging and package-level summaries.
@@ -1122,6 +1204,14 @@ _test_local_all specs *args="": _storage_preflight
         filter="$(just _tier_filter L1)"
         if [[ -z "${BISCUIT_TEST_FILTER:-}" ]] && printf '%s\n' "${package_names[@]}" | grep -Fxq git-wt-cli; then
             filter="(${filter}) & !(package(git-wt-cli) & test(/(^|::)perf_/))"
+        fi
+        # `test-slice` sizes its selection here before running it: the same
+        # packages, features, and filter as the run, so the build it pays for
+        # is the one the run reuses.
+        if [[ -n "${BISCUIT_TEST_LIST_FILE:-}" ]]; then
+            "${nextest_bin[@]}" list "${selected[@]}" -E "${filter}" \
+                --message-format oneline > "${BISCUIT_TEST_LIST_FILE}"
+            exit 0
         fi
         just _stage_junit_reset
         exit_code=0

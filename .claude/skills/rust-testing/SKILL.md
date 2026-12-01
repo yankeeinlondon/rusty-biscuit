@@ -153,6 +153,15 @@ and in 2026-09 stopped resolving, failing every nightly fuzz run.
 To narrow a recipe to one module, pass a positional filter:
 `just test-cli context_command::` — see [tier-filters.md](tier-filters.md).
 
+While iterating, especially from a subagent, use `just test-slice '<filterset>'`
+(shared, from `just/devops.just`) instead of an ad hoc `cargo nextest run -p …
+--features …`. It is the area's `just test` narrowed by `BISCUIT_TEST_NARROW`,
+so it reuses the full suite's build instead of compiling another feature set. It
+holds a host-wide lock, so only one slice runs at a time, and it refuses an
+empty selection, one over 200 tests, and `--no-fail-fast`. Anchor filters
+(`test(/^module::/)`, `test(=path::name)`): `test(word)` matches module names too
+([testing-strategy](../../../docs/testing-strategy.md#running-a-slice-while-you-work)).
+
 ## Key Crates
 
 | Crate                     | Purpose |

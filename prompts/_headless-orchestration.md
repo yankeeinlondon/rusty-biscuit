@@ -26,15 +26,28 @@ tests. Three subagents each running it at once pushed the host's load average to
 rerun, which added more load. A 30–40 minute phase took over three hours that way, and
 every timeout passed when it was rerun on its own.
 
+- a subagent runs tests **only** with `just test-slice '<filterset>'` from the package
+  area, never with `cargo nextest run`, `cargo test`, or `cargo build -p … --features …`.
+  The slice is the area's `just test` build narrowed to the filter, so every subagent and
+  your final gate share one build. A hand-picked `-p`/`--features` combination is a
+  different build that every edit forces Cargo to redo. The slice also queues behind any
+  other slice on the host, so parallel subagents cannot overload it
 - a subagent's verification is **scoped to what it changed**: the test files it added or
-  edited, plus the modules and tests that exercise the code it touched, run with a nextest
-  filter (`-E 'test(...)'`) or the area recipe's positional filter. Write those exact
-  commands into the subagent's prompt
+  edited, plus the modules that exercise the code it touched. Anchor each filter to a
+  module or a test: `test(/^dry_run_check::/)`, `test(=list_sequence_routes::name)`.
+  `test(word)` matches module names too: `test(sequence) | test(dry_r)` selected 4,847
+  claudine tests, about half the area. Write the exact `just test-slice` commands into
+  the subagent's prompt
+- when `just test-slice` refuses a filter as too wide (over 200 tests), narrow the filter.
+  Never raise `BISCUIT_SLICE_MAX_TESTS`; only you may raise it, and only for a reason you
+  record in the log
+- iterate on the failures, not the slice: after an edit, rerun the failing tests by exact
+  name (`test(=…)`), and run the subagent's whole slice once, when its work is done
 - never give a subagent the phase's completion gates. The area's full `just test`,
   `just lint`, and `just check-tier-coverage` run **once per phase**, by you, after every
   subagent's work is merged, and while no subagent is running
 - a subagent may run `just lint` (it is cheap) but not a full `just test`, and never
-  `--no-fail-fast`
+  `--no-fail-fast` (`just test-slice` refuses it)
 - when a test fails, rerun **that test alone** before rerunning anything wider. If it passes
   alone, record it as load-sensitive in the log rather than rerunning the suite
 - wait on long commands with a background task and its completion notice, never with
