@@ -2096,3 +2096,45 @@ that every such fixture took less than 1 s on both macOS and Linux
 was too broad. Review 20 repeated the worktree timings and measured
 the Windows fixtures in isolation, with the package-run readings
 preserved in the review.
+
+## Implementation of Review Findings #20
+
+> **started at:** 2026-11-30
+
+- this implementation repairs both findings in `review-20.md`; it is iteration 20 of the review-to-implement cycle
+- the author asked for the cycle to be driven to closure, with repairs that remove machinery rather than extend it
+
+### Finding Ledger
+
+| ID | Finding or required instance and expected result | Disposition | Verification evidence |
+| --- | --- | --- | --- |
+| R20-F1 | The sparse worktree scan loses tracked paths, ignore rules, and submodule boundaries | fixed | The regressions came from the review 19 Sniff walk change (`b0b6df40f`), which removed skip-worktree and sparse-directory entries from the walk index. That change, its Sniff test, and its two doc passages are reverted to their state before `b0b6df40f`. The capture fix for recreated tracked files (`a0169c233`, in Change Detection) is kept |
+| R20-F1.1 | Ignore file absent from a sparse checkout still applies | fixed | `change --json` on a cone checkout excluding `out/` with tracked `out/.gitignore` naming `hidden.toml`: reports only `out/visible.toml` |
+| R20-F1.2 | Present ignore precedence, ordinary untracked leaf, nested repository | clean | unchanged by the revert (the pre-R19 walk) |
+| R20-F1.3 | Uninitialized submodule contents are never read | fixed | a deinitialized submodule `sub` with `sub/leak.toml` and `--skip-worktree sub`: completed, no rows |
+| R20-F1.4 | One tracked path with a different disk spelling | fixed | `Notes.toml` committed, `notes.toml` on disk, flag set: one `modified Notes.toml`, no `path_ambiguous` |
+| R20-F1.5–.11 | Downstream consumers of the leaked rows | fixed | every consumer read the leaked rows from the walk; with the walk reverted none reaches the report. The sparse capture fixtures pass in both index layouts |
+| R20-F1.12 | Sniff's nested-repository projection | fixed | the walk is the pre-R19 walk; Change Detection does not consume that list |
+| R20-F2 | Windows Level 1 tests exceed the five-second package-run budget | fixed | see Final verification. No test was split; per-test work was reduced |
+
+### Decisions
+
+- **Boundary instead of machinery.** With `core.ignorecase=false` (Linux's default), gix's directory walk does not enter a directory a sparse checkout excludes, so a *new untracked* file there is not listed. Making it visible required removing index entries from the walk, which broke ignore rules, submodule boundaries, and case matching (R20-F1). The case is now documented in `docs/report.md` instead. The sparse capture fixture no longer adds `out/untracked.txt`. `ANALYZER_VERSION` 7 → 8.
+- **Slow tests: less work, not more tests.** Measured on the Windows rig, one Git process costs about 40 ms idle, and an `add`/`commit`/`rev-parse` sequence about 240 ms; analysis of these fixtures took 2–20 ms per mode on macOS. The repairs remove work:
+  - the workspace test profile optimizes `blake3`, `sha1dc`, and `zlib-rs`, which hash and inflate every captured blob (the 9 MiB rename fixtures went from 1.93 s to 0.86 s on macOS);
+  - `Repo::commit_all` reads the new commit from the loose ref instead of running `git rev-parse`; `Repo::commit_staged` skips a repeated `git add -A`; `Repo::duplicate` copies a committed template instead of rebuilding it with Git;
+  - the schema validator is compiled once per test process;
+  - `copied_guides` drops its single-copy case, which the six-copy case covers; `cargo_identity_inherited_bad_definition…` commits its five pairs in one repository; the fenced-module and selected-prefix tests start each case from one committed template.
+  - An `opt-level = 1` trial for `change-detection` itself changed the selected-prefix test by 4% and was not kept.
+
+### Completion Report
+
+- Outcome **complete**. Parent findings: 2 total = 2 fixed. No finding or instance ID remains open.
+- Changed files
+        - R20-F1: `sniff/lib/src/filesystem/git/comparison.rs`, `sniff/lib/tests/l1/comparison.rs`, `sniff/docs/sniff-library-architecture.md`, `.claude/skills/sniff/remote-and-repository.md` (reverted); `change-detection/lib/tests/l1/capture.rs`; `change-detection/docs/report.md`; `change-detection/lib/src/report.rs` (`ANALYZER_VERSION` 8)
+        - R20-F2: `Cargo.toml` (test profile); `change-detection/lib/tests/l1/{common,document_headers,cargo_identity}.rs`
+        - Docs and skills: `change-detection/docs/overview.md` (use cases, neighboring tools, what to expect), the caller skill (republished), `.claude/skills/change-detection/SKILL.md`, `sniff/docs/cli/repo_blast-radius.md`
+- Final verification
+        - macOS: Change Detection 857 of 857 passed (18.1 s); Sniff and Change Detection together 3,196 run, all passing after the fixture update. `just lint` clean in both areas
+        - `just cross-check change-detection --os windows`: 808 of 808 passed, **0 at or above 5 s**, slowest 3.93 s; package run 70.3 s (review 20: 104.9 s, ten over 5 s). Summed test time 701 s (from 840 s)
+        - `just cross-check change-detection --os linux`: 811 of 811 passed, none slow (slowest 0.38 s)

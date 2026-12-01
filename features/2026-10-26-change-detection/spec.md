@@ -48,7 +48,6 @@ rulings:
   decided_on: 2026-11-19
   decision: This feature finishes with advisory reporting only. If the savings study finds a promising case, automatic test selection is specified in a separate, later spec, reviewed against an exact eligibility rule, measured savings, its effect on what passing evidence proves, and rollback.
 implemented_by: claude/opus
-os_failing: windows
 ---
 
 # Change detection and blast radius

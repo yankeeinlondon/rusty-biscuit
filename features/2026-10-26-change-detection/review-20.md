@@ -12,7 +12,7 @@ recurrence: true
 reviewed_by: codex/gpt-6.2-sol
 created: '2026-11-29T22:02:45-08:00'
 spec: 2026-10-26-change-detection/spec.md
-implemented: false
+implemented: true
 description: A **feature** review of `2026-10-26-change-detection/spec.md`
 feature: 2026-10-26-change-detection/review-20.md
 previous: 2026-10-26-change-detection/review-19.md
