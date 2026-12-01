@@ -1127,7 +1127,7 @@ checking that it exists:
 failed:
     - when: "err.code == 'dm.list.requirement'"
       then:
-          - say: "the roster needs `{{ err.detail.key }}`; set it before composing"
+          - warn: "the roster needs `{{ err.detail.key }}`; set it before composing"
 ```
 
 ### How positions are counted
