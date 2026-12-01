@@ -18,7 +18,10 @@
 //! never written back, and whole-value `{{ … }}` / `$(…)` strings are
 //! ordinary data. The language's own kinds (`schema`, `schema-trigger`,
 //! `yaml-schema`) then get the checks their definitions cannot state, in the
-//! same report.
+//! same report. A list document (the built-in `kind: list`, or a registered
+//! host's list kind) also gets the shared structural list checks
+//! ([`structural_findings`]) over its original values, as typed `dm.list.*`
+//! findings ([`YamlValidation::list_findings`]).
 //!
 //! A configuration file has no mandatory `kind`, so a caller that knows a
 //! document is one (DMLS, by its exact location) prepares the configuration
@@ -37,7 +40,10 @@ use simplified_schema::yaml_documents::{
     RegistryScope, Selection, select_with_registered,
 };
 use simplified_schema::triggers::assemble;
-use simplified_schema::{SchemaError, ValidationProblem};
+use simplified_schema::{JsonPointer, SchemaError, ValidationProblem, ValidationProblemCode};
+
+use crate::markdown::lists::declaration::pointer_token;
+use crate::markdown::lists::{ListError, ListErrorCode, ListKind, ListReason, RowKeyPolicy, structural_findings};
 
 use super::embedded::SHIPPED_SOURCES;
 use super::{DarkmatterSchemas, EffectiveSchema, ValidationReport, base_dir_for};
@@ -99,6 +105,10 @@ pub struct YamlValidation {
     pub report: ValidationReport,
     /// What validated it: the definition's label, or the `$schema` it named.
     pub definition: String,
+    /// A list document's structural findings, in source order. A generic
+    /// problem of [`Self::report`] at the same pointer is not repeated
+    /// there, and any finding makes the report invalid.
+    pub list_findings: Vec<ListError>,
     effective: Arc<EffectiveSchema>,
     loaded: Arc<LoadedYaml>,
 }
@@ -119,6 +129,24 @@ impl YamlValidation {
     #[must_use]
     pub fn byte_range(&self, problem: &ValidationProblem) -> Option<Range<usize>> {
         self.loaded.byte_range(problem)
+    }
+
+    /// The byte range, in the validated text, of the token a list finding
+    /// is reported at: the key of an unknown or reserved key, the mapping
+    /// that lacks a missing value, and otherwise the value at its pointer.
+    #[must_use]
+    pub fn list_finding_range(&self, finding: &ListError) -> Option<Range<usize>> {
+        self.loaded.byte_range(&list_locator(finding))
+    }
+
+    /// The 1-based line and column of [`Self::list_finding_range`]'s token,
+    /// counted as a [`ValidationProblem`]'s are.
+    #[must_use]
+    pub fn list_finding_position(&self, finding: &ListError) -> Option<(u32, u32)> {
+        let mut problem = [list_locator(finding)];
+        self.loaded.positions.locate_all(&mut problem);
+        let [problem] = problem;
+        problem.line.zip(problem.column)
     }
 
     /// The selected schema the document was judged against: the definition
@@ -279,6 +307,7 @@ impl DarkmatterSchemas {
             crate::note_work!(YamlContractPreparation);
         }
         let mut registered = None;
+        let mut list = None;
         let (route, definition, effective) = match selection {
             Selection::NoSchema => return Ok(None),
             Selection::Kind { kind, definition } => {
@@ -291,8 +320,22 @@ impl DarkmatterSchemas {
                     return Err(error);
                 }
                 let effective = EffectiveSchema::for_yaml_document(definition.resolved().clone(), base_dir, self)?;
-                if let DefinitionSource::Registered(source) = definition.source() {
-                    registered = Some(source.clone());
+                match definition.source() {
+                    DefinitionSource::Registered(source) => {
+                        // Only the selected registered definition's metadata
+                        // applies: a higher tier that shadows it leaves the
+                        // document an ordinary kind.
+                        list = self
+                            .registered_hosts
+                            .as_deref()
+                            .and_then(|hosts| hosts.list_kind(source))
+                            .map(|list| ListKind::Registered(Arc::new(RowKeyPolicy::from_rendering(&list.rendering))));
+                        registered = Some(source.clone());
+                    }
+                    DefinitionSource::Shipped(path) if *path == super::embedded::LIST_SCHEMA_PATH => {
+                        list = Some(ListKind::Builtin);
+                    }
+                    _ => {}
                 }
                 (Route::Kind(kind), definition.source().label(), effective)
             }
@@ -337,6 +380,7 @@ impl DarkmatterSchemas {
             route,
             definition,
             registered,
+            list,
             effective: Arc::new(effective),
             schema_roots,
             context: context.clone(),
@@ -433,6 +477,7 @@ impl DarkmatterSchemas {
             route: Route::Configuration,
             definition: definition.into(),
             registered: None,
+            list: None,
             effective: Arc::new(effective),
             schema_roots: Vec::new(),
             context: context.clone(),
@@ -457,6 +502,8 @@ pub struct YamlContract {
     /// The registered host definition that was selected, when the kind came
     /// from the registered tier.
     registered: Option<RegisteredSource>,
+    /// The list kind the selected definition declares, when it is one.
+    list: Option<ListKind>,
     effective: Arc<EffectiveSchema>,
     schema_roots: Vec<PathBuf>,
     context: biscuit_file::FileResolutionContext,
@@ -468,6 +515,7 @@ impl std::fmt::Debug for YamlContract {
             .field("route", &self.route)
             .field("definition", &self.definition)
             .field("registered", &self.registered)
+            .field("list", &self.list)
             .finish_non_exhaustive()
     }
 }
@@ -493,6 +541,13 @@ impl YamlContract {
         &self.effective
     }
 
+    /// The list kind the document was selected as: the built-in `kind:
+    /// list`, or the list kind of the selected registered definition.
+    #[must_use]
+    pub fn list_kind(&self) -> Option<&ListKind> {
+        self.list.as_ref()
+    }
+
     /// Whether [`Self::validate`] reads files: the kind checks of a
     /// `schema` or `yaml-schema` document resolve what the document itself
     /// imports, so they depend on its whole text. Every other judgment is
@@ -509,7 +564,9 @@ impl YamlContract {
     /// checks over the copy the schema accepted; when it reports a problem
     /// at a kind's `$schema` or `types` carrier whose declaration does not
     /// parse, the problem is narrowed to the failing declaration
-    /// ([`LoadedYamlDocument::locate_declaration_problems`]). Passive unless
+    /// ([`LoadedYamlDocument::locate_declaration_problems`]). A list document
+    /// also gets its structural list findings over the original values
+    /// ([`YamlValidation::list_findings`]). Passive unless
     /// [`Self::checks_read_files`].
     #[must_use]
     pub fn validate(&self, document: &LoadedYamlDocument) -> YamlValidation {
@@ -536,12 +593,63 @@ impl YamlContract {
                 document.locate_declaration_problems(kind, &mut report.problems);
             }
         }
+        let list_findings = match (&self.list, &loaded.json) {
+            (Some(kind), serde_json::Value::Object(root)) => structural_findings(root, document.path(), kind),
+            _ => Vec::new(),
+        };
+        if !list_findings.is_empty() {
+            let pointers: std::collections::HashSet<&str> = list_findings.iter().map(ListError::property).collect();
+            report.problems.retain(|problem| !subject_pointers(problem).iter().all(|pointer| pointers.contains(pointer.as_str())));
+            report.valid = false;
+        }
         YamlValidation {
             route: self.route.clone(),
             report,
+            list_findings,
             definition: self.definition.clone(),
             effective: Arc::clone(&self.effective),
             loaded: Arc::clone(loaded),
         }
+    }
+}
+
+/// The pointers of the values `problem` is about: a missing property's
+/// own pointer (its `path` is the parent), each undeclared key's, or its
+/// `path`.
+fn subject_pointers(problem: &ValidationProblem) -> Vec<String> {
+    let child = |key: &str| format!("{}/{}", problem.path, pointer_token(key));
+    if problem.code == ValidationProblemCode::MissingRequired
+        && let Some(property) = &problem.property
+    {
+        return vec![child(property)];
+    }
+    if !problem.offending_properties.is_empty() {
+        return problem.offending_properties.iter().map(|key| child(key)).collect();
+    }
+    if let Some(key) = &problem.offending_property {
+        return vec![child(key)];
+    }
+    vec![problem.path.clone()]
+}
+
+/// A problem that locates `finding`'s token: a refused key's key, the
+/// mapping that lacks a missing value, or the value at its pointer.
+fn list_locator(finding: &ListError) -> ValidationProblem {
+    let pointer = JsonPointer::parse(finding.property());
+    let segments = pointer.segments();
+    let keyed = matches!(finding.reason(), Some(ListReason::UnknownKey | ListReason::Reserved | ListReason::Generated));
+    // An empty `$state` union is "missing" an arm, but its value is written.
+    let missing = finding.reason() == Some(ListReason::Missing) && finding.code() != ListErrorCode::InvalidDeclaration;
+    match segments.split_last() {
+        Some((last, parent)) if keyed || missing => {
+            let mut problem = simplified_schema::yaml_documents::locating_problem(parent);
+            if missing {
+                problem.code = ValidationProblemCode::MissingRequired;
+            } else {
+                problem.offending_property = Some(last.clone());
+            }
+            problem
+        }
+        _ => simplified_schema::yaml_documents::locating_problem(segments),
     }
 }

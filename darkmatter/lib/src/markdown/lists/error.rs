@@ -234,6 +234,12 @@ impl ListReason {
 /// projects exactly the fields [`ListErrorCode::detail`] declares.
 #[derive(Debug, Clone)]
 pub struct ListError {
+    /// Boxed: a list error travels in many `Result`s, which stay small.
+    inner: Box<Fields>,
+}
+
+#[derive(Debug, Clone)]
+struct Fields {
     code: ListErrorCode,
     message: String,
     source_file: Option<PathBuf>,
@@ -252,7 +258,7 @@ pub struct ListError {
 impl ListError {
     /// A `code` failure described by `message`, at the list root (`""`).
     pub fn new(code: ListErrorCode, message: impl Into<String>) -> Self {
-        Self {
+        Self { inner: Box::new(Fields {
             code,
             message: message.into(),
             source_file: None,
@@ -265,53 +271,53 @@ impl ListError {
             trail: Vec::new(),
             limit: None,
             cause: None,
-        }
+        }) }
     }
 
     /// The file that declares the list.
     #[must_use]
     pub fn with_source(mut self, source: impl Into<PathBuf>) -> Self {
-        self.source_file = Some(source.into());
+        self.inner.source_file = Some(source.into());
         self
     }
 
     /// The RFC 6901 pointer of the authored property in the list source.
     #[must_use]
     pub fn at(mut self, property: impl Into<String>) -> Self {
-        self.property = property.into();
+        self.inner.property = property.into();
         self
     }
 
     /// The one-based authored row number.
     #[must_use]
-    pub const fn with_row(mut self, row: usize) -> Self {
-        self.row = Some(row);
+    pub fn with_row(mut self, row: usize) -> Self {
+        self.inner.row = Some(row);
         self
     }
 
     /// The row's generated ID, once allocated.
     #[must_use]
     pub fn with_id(mut self, id: impl Into<String>) -> Self {
-        self.id = Some(id.into());
+        self.inner.id = Some(id.into());
         self
     }
 
     #[must_use]
     pub fn with_key(mut self, key: impl Into<String>) -> Self {
-        self.key = Some(key.into());
+        self.inner.key = Some(key.into());
         self
     }
 
     #[must_use]
-    pub const fn with_reason(mut self, reason: ListReason) -> Self {
-        self.reason = Some(reason);
+    pub fn with_reason(mut self, reason: ListReason) -> Self {
+        self.inner.reason = Some(reason);
         self
     }
 
     /// The calling document whose values a requirement judged.
     #[must_use]
     pub fn with_document(mut self, document: impl Into<PathBuf>) -> Self {
-        self.document = Some(document.into());
+        self.inner.document = Some(document.into());
         self
     }
 
@@ -319,76 +325,76 @@ impl ListError {
     /// one.
     #[must_use]
     pub fn with_trail(mut self, trail: Vec<PathBuf>) -> Self {
-        self.trail = trail;
+        self.inner.trail = trail;
         self
     }
 
     #[must_use]
-    pub const fn with_limit(mut self, limit: usize) -> Self {
-        self.limit = Some(limit);
+    pub fn with_limit(mut self, limit: usize) -> Self {
+        self.inner.limit = Some(limit);
         self
     }
 
     /// The typed failure beneath this one (a schema or expression error).
     #[must_use]
     pub fn with_cause(mut self, cause: impl StdError + Send + Sync + 'static) -> Self {
-        self.cause = Some(Arc::new(cause));
+        self.inner.cause = Some(Arc::new(cause));
         self
     }
 
     #[must_use]
-    pub const fn code(&self) -> ListErrorCode {
-        self.code
+    pub fn code(&self) -> ListErrorCode {
+        self.inner.code
     }
 
     #[must_use]
     pub fn message(&self) -> &str {
-        &self.message
+        &self.inner.message
     }
 
     #[must_use]
     pub fn source_file(&self) -> Option<&Path> {
-        self.source_file.as_deref()
+        self.inner.source_file.as_deref()
     }
 
     #[must_use]
     pub fn property(&self) -> &str {
-        &self.property
+        &self.inner.property
     }
 
     #[must_use]
-    pub const fn row(&self) -> Option<usize> {
-        self.row
+    pub fn row(&self) -> Option<usize> {
+        self.inner.row
     }
 
     #[must_use]
     pub fn id(&self) -> Option<&str> {
-        self.id.as_deref()
+        self.inner.id.as_deref()
     }
 
     #[must_use]
     pub fn key(&self) -> Option<&str> {
-        self.key.as_deref()
+        self.inner.key.as_deref()
     }
 
     #[must_use]
-    pub const fn reason(&self) -> Option<ListReason> {
-        self.reason
+    pub fn reason(&self) -> Option<ListReason> {
+        self.inner.reason
     }
 
     #[must_use]
     pub fn document(&self) -> Option<&Path> {
-        self.document.as_deref()
+        self.inner.document.as_deref()
     }
 
     #[must_use]
     pub fn trail(&self) -> &[PathBuf] {
-        &self.trail
+        &self.inner.trail
     }
 
     #[must_use]
-    pub const fn limit(&self) -> Option<usize> {
-        self.limit
+    pub fn limit(&self) -> Option<usize> {
+        self.inner.limit
     }
 
     /// Whether `try` may recover from this failure: a row of the wrong
@@ -396,10 +402,10 @@ impl ListError {
     /// row's state. A reserved template key, and every declaration, root,
     /// requirement, template, and recursion failure, propagates.
     #[must_use]
-    pub const fn is_recoverable(&self) -> bool {
-        match self.code {
+    pub fn is_recoverable(&self) -> bool {
+        match self.inner.code {
             ListErrorCode::InvalidRow | ListErrorCode::InvalidName | ListErrorCode::State => true,
-            ListErrorCode::ReservedField => self.row.is_some(),
+            ListErrorCode::ReservedField => self.inner.row.is_some(),
             _ => false,
         }
     }
@@ -410,17 +416,17 @@ impl ListError {
     pub fn detail(&self) -> Value {
         let path = |path: &Path| Value::String(path.to_string_lossy().into_owned());
         let mut detail = Map::new();
-        for (name, _) in self.code.detail() {
+        for (name, _) in self.inner.code.detail() {
             let value = match *name {
-                "source" => self.source_file.as_deref().map_or(Value::Null, path),
-                "property" => Value::String(self.property.clone()),
-                "row" => self.row.map_or(Value::Null, Value::from),
-                "id" => self.id.clone().map_or(Value::Null, Value::String),
-                "key" => self.key.clone().map_or(Value::Null, Value::String),
-                "reason" => self.reason.map_or(Value::Null, |reason| Value::from(reason.as_str())),
-                "document" => self.document.as_deref().map_or(Value::Null, path),
-                "trail" => Value::Array(self.trail.iter().map(|file| path(file)).collect()),
-                "limit" => self.limit.map_or(Value::Null, Value::from),
+                "source" => self.inner.source_file.as_deref().map_or(Value::Null, path),
+                "property" => Value::String(self.inner.property.clone()),
+                "row" => self.inner.row.map_or(Value::Null, Value::from),
+                "id" => self.inner.id.clone().map_or(Value::Null, Value::String),
+                "key" => self.inner.key.clone().map_or(Value::Null, Value::String),
+                "reason" => self.inner.reason.map_or(Value::Null, |reason| Value::from(reason.as_str())),
+                "document" => self.inner.document.as_deref().map_or(Value::Null, path),
+                "trail" => Value::Array(self.inner.trail.iter().map(|file| path(file)).collect()),
+                "limit" => self.inner.limit.map_or(Value::Null, Value::from),
                 other => unreachable!("`{other}` is not a list detail field"),
             };
             detail.insert((*name).to_string(), value);
@@ -435,7 +441,7 @@ impl ListError {
         DiagnosticSnapshot {
             schema_version: DIAGNOSTIC_SNAPSHOT_SCHEMA_VERSION,
             category: LIST_CATEGORY.to_string(),
-            code: self.code.as_str().to_string(),
+            code: self.inner.code.as_str().to_string(),
             disposition: "correctable".to_string(),
             origin: "author".to_string(),
             severity: "error".to_string(),
@@ -458,13 +464,22 @@ impl ListError {
         snapshot
     }
 
-    /// The first [`ListError`] in `error`'s source chain, `error` included.
+    /// The first [`ListError`] in `error`'s source chain, `error` included,
+    /// including one an expression failure carries
+    /// ([`ExpressionError::List`](crate::markdown::compose::expression::ExpressionError::List)).
     #[must_use]
     pub fn find_in<'e>(error: &'e (dyn StdError + 'static)) -> Option<&'e Self> {
+        use crate::markdown::compose::expression::ExpressionError;
         let mut current = Some(error);
         while let Some(error) = current {
             if let Some(found) = error.downcast_ref::<Self>() {
                 return Some(found);
+            }
+            let expression = error
+                .downcast_ref::<ExpressionError>()
+                .or_else(|| error.downcast_ref::<Box<ExpressionError>>().map(AsRef::as_ref));
+            if let Some(list) = expression.and_then(ExpressionError::list_failure) {
+                return Some(&list.error);
             }
             current = error.source();
         }
@@ -474,11 +489,11 @@ impl ListError {
 
 impl fmt::Display for ListError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)?;
-        if let Some(source) = &self.source_file {
+        f.write_str(&self.inner.message)?;
+        if let Some(source) = &self.inner.source_file {
             write!(f, " ({}", source.display())?;
-            if !self.property.is_empty() {
-                write!(f, " at `{}`", self.property)?;
+            if !self.inner.property.is_empty() {
+                write!(f, " at `{}`", self.inner.property)?;
             }
             f.write_str(")")?;
         }
@@ -488,7 +503,7 @@ impl fmt::Display for ListError {
 
 impl StdError for ListError {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        self.cause.as_deref().map(|cause| cause as &(dyn StdError + 'static))
+        self.inner.cause.as_deref().map(|cause| cause as &(dyn StdError + 'static))
     }
 }
 
@@ -496,18 +511,18 @@ impl StdError for ListError {
 /// cause is compared by its rendering.
 impl PartialEq for ListError {
     fn eq(&self, other: &Self) -> bool {
-        self.code == other.code
-            && self.message == other.message
-            && self.source_file == other.source_file
-            && self.property == other.property
-            && self.row == other.row
-            && self.id == other.id
-            && self.key == other.key
-            && self.reason == other.reason
-            && self.document == other.document
-            && self.trail == other.trail
-            && self.limit == other.limit
-            && self.cause.as_ref().map(ToString::to_string) == other.cause.as_ref().map(ToString::to_string)
+        self.inner.code == other.inner.code
+            && self.inner.message == other.inner.message
+            && self.inner.source_file == other.inner.source_file
+            && self.inner.property == other.inner.property
+            && self.inner.row == other.inner.row
+            && self.inner.id == other.inner.id
+            && self.inner.key == other.inner.key
+            && self.inner.reason == other.inner.reason
+            && self.inner.document == other.inner.document
+            && self.inner.trail == other.inner.trail
+            && self.inner.limit == other.inner.limit
+            && self.inner.cause.as_ref().map(ToString::to_string) == other.inner.cause.as_ref().map(ToString::to_string)
     }
 }
 

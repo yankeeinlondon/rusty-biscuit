@@ -212,7 +212,7 @@ record this output prints.
 | `actual_type` | for a call argument, the argument's type; for a contract mismatch, the kind of value found; otherwise `null` |
 | `span` | `{ "start", "end" }`, the byte range of the failing construct in `source.file`; otherwise `null` |
 | `iteration_path` | for a failure while a `::map` or `::filter` body was being processed, the position of each item, outermost first, as `{ "collection", "position" }` (a number for an index, a string for a key), one per iteration frame of the [trail](#trail); otherwise `[]` |
-| `data_location` | for `dm.data.malformed` and `dm.data.contract_mismatch`, and for a `dm.schema.*` problem on a frontmatter property whose value one `load_data` call returned directly, where in the loaded data file the problem is; see [Data location](#data-location). Absent, not `null`, on every other diagnostic |
+| `data_location` | for `dm.data.malformed`, `dm.data.contract_mismatch`, and a `dm.list.*` failure of a rendered list, and for a `dm.schema.*` problem on a frontmatter property whose value one `load_data` call returned directly, where in the loaded data file the problem is; see [Data location](#data-location). Absent, not `null`, on every other diagnostic |
 | `grants_needed` | for `dm.schema.slot_approval_required`, the approvals any one of which would allow the schema slot's read, in prompt order, as `{ "kind", "target", "scope" }` (`kind` is `file` or `url`; `target` is the file's path or the exact URL; `scope` is `once`, allow for this run, or `persisted`, "always allow" a file by saving it to `permissions.file-read`); see [Schema Slots](../topics/schemas/schema-slots.md#failures). Absent, not `null`, on every other diagnostic |
 | `schema_default` | for a `dm.schema.*` problem with a value a schema default supplied (a required property the document left out, filled from its `default(...)`), where that default is declared, as `{ "path", "schema_location", "schema_file" }`: `path` is the dotted property path, `schema_location` the JSON Pointer of the `default` keyword (for example `/properties/doc/default`), and `schema_file` the schema file that declares the default (for a default inside a type imported with `Name@file`, that import's file, not the importing schema), omitted for the document's inline schema or a compiled-in one. No authored text holds such a value, so `source` names the document with a `null` line and column. Absent, not `null`, on every other diagnostic |
 | `related` | other locations involved in the problem, as `{ "message", "source" }`: the other declarations of a host registration conflict, or the finding that stopped a `dm.check.not_checked` record's check. Each `source` carries its own file and coordinates. Omitted when the diagnostic has no related location |
@@ -416,6 +416,7 @@ classified by what failed:
 | `dm.expression.unknown_function` | an expression calls a function that does not exist |
 | `dm.expression.unknown_current_member` | an expression reads a `current` member the document's host does not have, such as `current.claudine_pidd` or the removed `current.ctx.cwd`, in a body span, a `when=` condition, frontmatter, or a `::map`/`::filter` callback (which keeps its `iteration_path`); DMLS reports the same code as you type |
 | `dm.data.*` | a `load_data` call fails on its data or its contract (`malformed`, `contract_mismatch`, `not_a_container`, `row_shape_conflict`, `unsupported_format`, `this_import_rejected`, `invalid_options`); a missing or unreadable data file is `dm.expression.evaluation_failure`, as for any read-side function; see [Data errors](#data-errors) |
+| `dm.list.*` | a `load_data` call read a [list](../topics/loading-data.md#lists) that cannot be rendered; see [List errors](../topics/loading-data.md#list-errors) |
 | `dm.directive.parse_failure` | a `::` directive does not parse (located at its opener in the file as written; a `::shell-block`'s own option or command is `dm.shell.failure`), a block marker has no partner (located at the marker), or a `prologue`/`epilogue` is not a string or a list of strings (located at its key's line) |
 | `dm.toc_linking.invalid_level`, `dm.toc_linking.invalid_cleanup`, `dm.toc_linking.invalid_filter` | a `::toc-linking` `level=` names no level from `h1` to `h6`, a `cleanup=` names an unknown service, or a `keep=`/`filter=` pattern does not compile; a target chain that resolves nothing is `dm.reference.failure`, and a target that cannot be read `dm.input.read_failure` |
 | `dm.file_links.invalid_depth`, `dm.file_links.missing_source`, `dm.file_links.not_a_directory`, `dm.file_links.invalid_glob` | a `::file-links` `--depth` is not a non-negative integer, the directive is in a document with no source file, a `--dir` target is not a directory, or its glob is invalid, leaves the file tree, or cannot be rooted; a `--dir` target that does not exist is `dm.reference.failure`, and a directory that cannot be read `dm.input.read_failure` |
@@ -696,6 +697,15 @@ flowchart TD
 | `dm.data.invalid_options` | an [option](../topics/loading-data.md#options) value cannot be used (a `delimiter` that is not one ASCII character other than a double quote, CR, or LF), a TSV read is given a delimiter other than a tab, a `header` list is empty or holds an empty or repeated name, or `delimiter` or `header` is given for a format other than CSV and TSV. The message names the key | no |
 | `dm.data.malformed` | the content does not parse under its format's rules: invalid syntax, trailing text, an empty JSON or JSON5 file, a number the format cannot hold exactly, several YAML documents, a YAML duplicate key, non-string key, or tag, a TOML duplicate key, a CSV or TSV quote error or ragged row, CSV or TSV header names that collide or convert to nothing as camelCase keys, a `header` list whose length is not the first record's width, or a local file that is not valid UTF-8 | yes |
 | `dm.data.contract_mismatch` | the data parsed but does not fit `as` | yes, on each record but the overflow record |
+
+A [list](../topics/loading-data.md#lists) that cannot be rendered fails with
+a `dm.list.*` code (listed on
+[List errors](../topics/loading-data.md#list-errors)). Its record's
+`data_location` names the list file and the authored property's pointer
+(`/list/1`, `/template/slug`), with a `line` and `column` when the pointer
+names a value written in that file. A `dm.data.contract_mismatch` on a
+rendered list points at what produced each value: the row field as written,
+the template key, or the row of a generated field.
 
 ### Contract errors
 

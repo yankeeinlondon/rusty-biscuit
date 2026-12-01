@@ -37,7 +37,7 @@ use super::ShellExpansionError;
 use super::TransclusionError;
 use super::conditions::ConditionError;
 use super::context::report::ComposeWarning;
-use super::expression::data::locate::SourceLocator;
+use super::expression::data::locate::{SourceLocator, rendered_source_path};
 use super::expression::data::{DataError, DataSourceLocation, TabularSource};
 use super::expression::{
     DataLocation, Diagnostic, DiagnosticRelated, DiagnosticSource, ExpressionError, FileRefFailure, FileReferenceDiagnostic,
@@ -773,6 +773,7 @@ fn with_expression_cause(record: Diagnostic, cause: Option<&ExpressionError>) ->
         };
     }
     match cause {
+        Some(ExpressionError::List(list)) => vec![list_record(record, list)],
         Some(ExpressionError::FileReference(diagnostic)) => vec![with_file_reference(record, diagnostic)],
         Some(ExpressionError::RemoteRead { function, reference, .. }) => {
             vec![with_failed_fetch(record, function, reference)]
@@ -857,6 +858,32 @@ fn file_reference_details(diagnostic: &FileReferenceDiagnostic) -> ReferenceDeta
     }
 }
 
+/// `record`, a `load_data` call whose list did not render, with the list
+/// failure's code and its authored place in the list source as the
+/// `data_location`: positioned only when the call held that file's text and
+/// the pointer names a value written there.
+fn list_record(record: Diagnostic, list: &crate::markdown::compose::expression::ListLoadError) -> Diagnostic {
+    let error = &list.error;
+    let data_location = error.source_file().map(|file| {
+        let position = list.text.as_deref().and_then(|text| {
+            let segments: Vec<String> =
+                error.property().split('/').skip(1).map(|token| token.replace("~1", "/").replace("~0", "~")).collect();
+            let loaded = simplified_schema::yaml_documents::load_yaml_document(text, file).ok()?;
+            let range = loaded.positions.byte_range(&simplified_schema::yaml_documents::locating_problem(&segments))?;
+            biscuit_file::source_position(text, range.start)
+        });
+        DataLocation {
+            file: biscuit_file::to_forward_slash_string(file),
+            pointer: Some(error.property().to_string()),
+            line: position.map(|(line, _)| line),
+            column: position.map(|(_, column)| column),
+            byte_offset: None,
+        }
+    });
+    let notes = error.row().map(|row| vec![format!("row {row} of the list")]).unwrap_or_default();
+    Diagnostic { code: error.code().as_str().to_string(), data_location, notes, ..record }
+}
+
 /// The records of a `load_data` failure reported at `record`'s site.
 fn data_records(record: Diagnostic, error: &DataError) -> Vec<Diagnostic> {
     let Some(code) = error.code() else {
@@ -874,9 +901,15 @@ fn data_records(record: Diagnostic, error: &DataError) -> Vec<Diagnostic> {
             let data_location = DataLocation { file: identity.read_set_entry(), pointer, line, column, byte_offset };
             vec![Diagnostic { data_location: Some(data_location), ..record }]
         }
-        DataError::ContractMismatch { identity, format, written, failure, text, table, wrapped } => {
-            let mismatch =
-                Mismatch { file: identity.read_set_entry(), written, text, table: table.as_ref(), wrapped: *wrapped };
+        DataError::ContractMismatch { identity, format, written, failure, text, table, wrapped, list } => {
+            let mismatch = Mismatch {
+                file: identity.read_set_entry(),
+                written,
+                text,
+                table: table.as_ref(),
+                wrapped: *wrapped,
+                list: list.as_deref(),
+            };
             contract_records(record, &mismatch, *format, failure)
         }
         _ => vec![record],
@@ -891,6 +924,8 @@ struct Mismatch<'a> {
     table: Option<&'a TabularSource>,
     /// The root was a scalar wrapped in a one-element array.
     wrapped: bool,
+    /// The rendered list the value was, whose rows place each path.
+    list: Option<&'a crate::markdown::lists::RenderedList>,
 }
 
 impl Mismatch<'_> {
@@ -920,8 +955,8 @@ fn contract_records(
         .located_failures()
         .into_iter()
         .map(|violation| {
-            let source = source_path(&violation.failure.path, mismatch.wrapped);
-            let place = locator.place(source, violation.actual == ActualKind::Missing);
+            let (source, exact) = located_path(&violation.failure.path, mismatch.wrapped, mismatch.list);
+            let place = locator.place(&source, exact && violation.actual == ActualKind::Missing);
             let detail = violation.failure.to_string();
             let detail = match violation.failure.reason {
                 FailureReason::NoOptionAccepts { .. } => cut_union_detail(&detail),
@@ -938,9 +973,21 @@ fn contract_records(
             } else {
                 violation.expected.to_string()
             };
-            // A wrapped scalar's pointers name the document, not the array.
-            let pointer =
-                if mismatch.wrapped { simplified_schema::coercion::json_pointer(source) } else { violation.pointer };
+            // A wrapped scalar's pointers name the document, not the array,
+            // and a rendered list's name the authored values in its source.
+            let pointer = if mismatch.wrapped || mismatch.list.is_some() {
+                simplified_schema::coercion::json_pointer(&source)
+            } else {
+                violation.pointer
+            };
+            let notes = match (mismatch.list, violation.failure.path.first()) {
+                (Some(list), Some(PathSegment::Index(row))) => list
+                    .rows()
+                    .get(*row)
+                    .map(|rendered| vec![format!("rendered from row {} of the list", rendered.ordinal() + 1)])
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
             let data_location = DataLocation {
                 file: mismatch.file.clone(),
                 pointer: Some(pointer),
@@ -953,6 +1000,7 @@ fn contract_records(
                 expected_type: Some(expected),
                 actual_type: Some(violation.actual.as_str().to_string()),
                 data_location: Some(data_location),
+                notes,
                 ..record.clone()
             };
             (place.order, diagnostic)
@@ -1028,15 +1076,15 @@ impl<'a> ExpressionProjector<'a> {
                 (true, None, _) => return None,
                 (false, _, None) => {}
             }
-            let source = source_path(&segments, load.wrapped);
+            let (source, exact) = located_path(&segments, load.wrapped, load.list.as_deref());
             let locator = self
                 .locators
                 .entry(key.as_str())
                 .or_insert_with(|| SourceLocator::new(load.format, &load.text, load.table.as_ref()));
-            let place = locator.place(source, missing);
+            let place = locator.place(&source, exact && missing);
             Some(DataLocation {
                 file: load.identity.read_set_entry(),
-                pointer: Some(json_pointer(source)),
+                pointer: Some(json_pointer(&source)),
                 line: place.position.map(|(line, _)| line),
                 column: place.position.map(|(_, column)| column),
                 byte_offset: None,
@@ -1067,6 +1115,22 @@ fn typed_segments(value: &serde_json::Value, pointer: &[String]) -> Option<Vec<s
         }
     }
     Some(segments)
+}
+
+/// The path in the parsed document of the value at `path` of the loaded
+/// value, and whether it names that value itself (so a missing one is
+/// positioned at its parent): a rendered list's rows are placed through
+/// their origins ([`rendered_source_path`]), every other value as
+/// [`source_path`] places it.
+fn located_path(
+    path: &[simplified_schema::coercion::PathSegment],
+    wrapped: bool,
+    list: Option<&crate::markdown::lists::RenderedList>,
+) -> (Vec<simplified_schema::coercion::PathSegment>, bool) {
+    match list {
+        Some(list) => rendered_source_path(list, path),
+        None => (source_path(path, wrapped).to_vec(), true),
+    }
 }
 
 /// The path in the parsed document of the value at `path` of the loaded

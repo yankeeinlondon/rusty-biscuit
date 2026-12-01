@@ -322,9 +322,14 @@ pub fn unguarded<T>(resolve: impl FnOnce() -> T) -> T {
     resolve()
 }
 
+/// Whether any [`guarded`] scope is running on this thread.
+pub(crate) fn has_guards() -> bool {
+    GUARDS.with_borrow(|guards| !guards.is_empty())
+}
+
 /// Whether every running guard lets `path` be read. The guards are cloned
 /// out first, so a guard may itself read through this module.
-fn permitted(path: &Path) -> bool {
+pub(crate) fn permitted(path: &Path) -> bool {
     let guards = GUARDS.with_borrow(Clone::clone);
     guards.iter().all(|guard| guard(path))
 }

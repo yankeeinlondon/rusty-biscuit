@@ -108,6 +108,7 @@ pub(crate) struct SlotEvaluator {
     gates: Arc<dyn SlotGates>,
     remote: Option<RemoteFetchRuntime>,
     limits: IterationLimits,
+    lists: crate::markdown::lists::ListAuthority,
 }
 
 // The slot session builds evaluators; until it lands only tests do.
@@ -121,7 +122,15 @@ impl SlotEvaluator {
             gates: Arc::new(SameGate(Arc::new(DenyAllReads))),
             remote: None,
             limits: IterationLimits::default(),
+            lists: Default::default(),
         }
+    }
+
+    /// Recognizes the list kinds `lists` knows when a slot reads a list.
+    #[must_use]
+    pub(crate) fn with_lists(mut self, lists: crate::markdown::lists::ListAuthority) -> Self {
+        self.lists = lists;
+        self
     }
 
     /// Asks `gate` about every read instead.
@@ -202,6 +211,7 @@ impl SlotEvaluator {
         resolution.slot_gate = Some(self.gates.gate_for(defining));
         resolution.remote_fetch = self.remote.clone();
         resolution.iteration = IterationBudget::new(self.limits);
+        resolution.lists = self.lists.clone();
         let erased = parsed.erase();
         let lookup = ShortcutLookup::in_context(&Value::Null, &resolution);
         let (value, observations) =

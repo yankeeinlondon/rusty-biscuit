@@ -153,7 +153,7 @@ pub use fm_namespace::{
     FRONTMATTER_ROOT, FmPath, fm_namespace_path, resolve_fm_namespace_in_object,
 };
 pub use error::{
-    CallerFileDiagnosticProvenance, ExpressionError, FileRefFailure,
+    CallerFileDiagnosticProvenance, ExpressionError, FileRefFailure, ListLoadError,
     FileReferenceDiagnostic, ProviderFailureKind, RemoteReadKind,
 };
 pub use file_suggestions::{collect_sibling_candidates, suggest_sibling_files};
@@ -1133,6 +1133,7 @@ fn evaluate_function<L: EvaluationLookup, O: MissingRootObserver>(
     };
     let name = name.to_ascii_lowercase();
     admit_editor_call(&name, lookup)?;
+    admit_list_call(&name, lookup)?;
     if let Some((registration, kind)) = functions::lazy_function(&name) {
         return match kind {
             functions::LazyKind::All | functions::LazyKind::Any => {
@@ -1165,7 +1166,7 @@ fn evaluate_function<L: EvaluationLookup, O: MissingRootObserver>(
     // dispatched here does not deep-clone the lookup's context.
     let owned_ctx = owned_call_context(lookup, caller_occurrence);
     let ctx = owned_ctx.as_deref().or_else(|| lookup.resolution_context_ref());
-    match functions::call_function(&name, &evaluated, ctx) {
+    match functions::call_function_with_caller(&name, &evaluated, ctx, Some(lookup)) {
         Some(result) => result,
         None => Err(unknown_function_error(&name)),
     }
@@ -1177,6 +1178,26 @@ fn evaluate_function<L: EvaluationLookup, O: MissingRootObserver>(
 fn admit_editor_call<L: EvaluationLookup>(name: &str, lookup: &L) -> Result<(), ExpressionError> {
     match lookup.resolution_context_ref() {
         Some(context) if context.editor.is_some() => editor_reads::admit_call(name),
+        _ => Ok(()),
+    }
+}
+
+/// While a list renders ([`ListAuthority::is_rendering`]), refuses a call
+/// with an effect (nested composition, a login shell, a provider API, a
+/// network probe: [`functions::SlotClass::Rejected`]) before any argument or
+/// callback is evaluated. Every other surface is unaffected.
+///
+/// [`ListAuthority::is_rendering`]: crate::markdown::lists::ListAuthority::is_rendering
+fn admit_list_call<L: EvaluationLookup>(name: &str, lookup: &L) -> Result<(), ExpressionError> {
+    match lookup.resolution_context_ref() {
+        Some(context)
+            if context.lists.is_rendering() && functions::slot_class(name) == Some(functions::SlotClass::Rejected) =>
+        {
+            Err(ExpressionError::ContractViolation {
+                function: name.to_string(),
+                message: "a list template may not call a function with an effect".to_string(),
+            })
+        }
         _ => Ok(()),
     }
 }

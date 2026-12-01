@@ -488,6 +488,7 @@ impl Markdown {
         caller_projection.install(self);
         caller_projection.install_provenance(options);
         prepared_schemas.adopt_supplied_values(&caller_projection);
+        options.list_isolated_keys = Some(prepared_schemas.list_isolated_keys(self));
 
         if let Some(inherited) = inherited_pending {
             let (outputs, sections) = frontmatter_interpolation::pending_section_targets(

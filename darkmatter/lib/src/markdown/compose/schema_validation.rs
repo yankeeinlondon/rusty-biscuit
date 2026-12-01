@@ -271,19 +271,46 @@ impl PreparedSchemas {
     }
 
     fn compute_isolated_keys(&self, markdown: &Markdown) -> std::sync::Arc<std::collections::BTreeSet<String>> {
-        let baseline = crate::markdown::schemas::darkmatter_baseline_isolated_keys();
-        let Some(schemas) = self.schemas.as_ref() else {
-            return std::sync::Arc::clone(baseline);
-        };
-        let keys = schemas.isolated_keys_for(markdown);
-        if baseline.is_subset(&keys) {
-            return keys;
-        }
-        let mut union = keys.as_ref().clone();
-        union.extend(baseline.iter().cloned());
-        std::sync::Arc::new(union)
+        isolated_keys_with_baseline(self.schemas.as_ref(), markdown)
     }
 
+    /// [`Self::isolated_keys_for`] as the lists `markdown`'s expressions read
+    /// see them: the set already taken, else one computed from the document
+    /// as it is now when a list first asks, so a document that reads no list
+    /// resolves nothing for it.
+    pub(crate) fn list_isolated_keys(&self, markdown: &Markdown) -> crate::markdown::lists::IsolatedKeys {
+        use crate::markdown::lists::IsolatedKeys;
+        if let Some(keys) = self.isolated_keys.get() {
+            return IsolatedKeys::known(std::sync::Arc::clone(keys));
+        }
+        let Some(schemas) = self.schemas.clone() else {
+            return IsolatedKeys::known(std::sync::Arc::clone(crate::markdown::schemas::darkmatter_baseline_isolated_keys()));
+        };
+        let markdown = markdown.clone();
+        IsolatedKeys::deferred(move || isolated_keys_with_baseline(Some(&schemas), &markdown))
+    }
+}
+
+/// `schemas`' isolated keys for `markdown` joined with Darkmatter's baseline
+/// ones (the baseline's alone without `schemas`).
+fn isolated_keys_with_baseline(
+    schemas: Option<&DarkmatterSchemas>,
+    markdown: &Markdown,
+) -> std::sync::Arc<std::collections::BTreeSet<String>> {
+    let baseline = crate::markdown::schemas::darkmatter_baseline_isolated_keys();
+    let Some(schemas) = schemas else {
+        return std::sync::Arc::clone(baseline);
+    };
+    let keys = schemas.isolated_keys_for(markdown);
+    if baseline.is_subset(&keys) {
+        return keys;
+    }
+    let mut union = keys.as_ref().clone();
+    union.extend(baseline.iter().cloned());
+    std::sync::Arc::new(union)
+}
+
+impl PreparedSchemas {
     /// The schema triggers discovery skipped as invalid, in discovery order;
     /// empty when discovery did not run.
     pub(crate) fn discovery_findings(&self) -> &[simplified_schema::triggers::InvalidTriggerFinding] {

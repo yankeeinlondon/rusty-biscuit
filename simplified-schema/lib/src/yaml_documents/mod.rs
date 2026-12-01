@@ -35,6 +35,7 @@ pub use load::{DuplicateKey, LoadedYaml, duplicate_key, first_tag_start, load_ya
 pub use registry::{
     Claim, DefinitionSource, Incomplete, KindDefinition, KindHost, KindRegistry, RegisteredDefinition, RegisteredKinds,
     RegisteredSource, RegistryScope, ShippedDefinition, prepare_shipped, prepare_shipped_definitions,
+    prepare_shipped_definitions_from,
 };
 pub use select::{Selection, select, select_with_registered};
 pub use semantic::{CHECKED_KINDS, FILE_READING_KINDS};
@@ -169,8 +170,9 @@ impl LoadedYamlDocument {
     }
 }
 
-/// The repository-relative paths of the shipped kind definitions every YAML
-/// document kind registry starts from.
+/// The repository-relative paths of this library's shipped kind definitions
+/// ([`crate::envelope::ENVELOPE_DEFINITIONS`]); a host's registry starts from
+/// these and any definitions the host ships itself.
 #[must_use]
 pub fn shipped_kind_definition_paths() -> Vec<PathBuf> {
     crate::envelope::ENVELOPE_DEFINITIONS.iter().map(|document| PathBuf::from(document.path)).collect()

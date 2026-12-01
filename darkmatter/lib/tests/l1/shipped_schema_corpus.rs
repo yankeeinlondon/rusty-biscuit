@@ -135,6 +135,14 @@ const EXCEPTIONS: &[Exception] = &[
         Class::GlobalCatalog,
         "Darkmatter's global catalog, registered explicitly",
     ),
+    // darkmatter/schemas: Darkmatter's own shipped `kind: yaml-schema`
+    // definition, shipped after the library's.
+    exception(
+        "darkmatter/schemas",
+        "list.yaml",
+        Class::YamlSchemaDefinition,
+        "the definition of a `kind: list` YAML file, applied by `kind`",
+    ),
     // simplified-schema/schemas: the shipped `kind: yaml-schema` definitions
     // (the five envelope definitions and the trigger definition). The
     // library's corpus admits them; here Darkmatter's resolver must refuse
@@ -372,6 +380,8 @@ const CORE_TYPE_USERS: &[(&str, &[&str])] = &[
     ("darkmatter/schemas/partials/lifecycle.yaml", &["null", "shell", "unknown"]),
     // The md profile's open keys and loose bodies.
     ("darkmatter/schemas/partials/md-lifecycle.yaml", &["unknown"]),
+    // A list's rows are open here; the list checker judges each one.
+    ("darkmatter/schemas/list.yaml", &["unknown"]),
     // `cancelled-stop`'s short forms; the rest is referenced from Darkmatter.
     ("claudine/registration/action.yaml", &["null", "unknown"]),
     // Loose bodies and loop-action values.
@@ -2143,7 +2153,11 @@ fn every_shipped_yaml_schema_definition_is_in_the_shipped_table() {
         }
     }
     on_disk.sort();
-    let mut shipped = simplified_schema::yaml_documents::shipped_kind_definition_paths();
+    let mut shipped: Vec<PathBuf> = darkmatter::markdown::schemas::kind_host()
+        .shipped
+        .iter()
+        .map(|definition| PathBuf::from(definition.path()))
+        .collect();
     shipped.sort();
     assert_eq!(on_disk, shipped);
 }

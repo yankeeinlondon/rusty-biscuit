@@ -126,6 +126,53 @@ impl<'a> SourceLocator<'a> {
     }
 }
 
+/// The path, in a rendered list's source, of the value at `path` of the
+/// returned rows, and whether it names that value itself: an authored field
+/// descends into its row's value, while a template default, a generated
+/// field, and a member the row does not hold stop at the declaration or row
+/// behind it (`false`). The returned array itself is the rows property.
+pub(crate) fn rendered_source_path(list: &crate::markdown::lists::RenderedList, path: &[PathSegment]) -> (Vec<PathSegment>, bool) {
+    let rows = || pointer_segments(&list.source().rows());
+    let Some((PathSegment::Index(row), rest)) = path.split_first() else {
+        return (rows(), path.is_empty());
+    };
+    let Some(row_pointer) = list.origin_pointer(*row, &[]) else {
+        return (rows(), false);
+    };
+    let rest_text: Vec<String> = rest.iter().map(segment_text).collect();
+    match list.origin_pointer(*row, &rest_text) {
+        Some(pointer) => {
+            let segments = pointer_segments(&pointer);
+            let exact = segments.len() == pointer_segments(&row_pointer).len() + rest.len()
+                && (rest.is_empty() || pointer != row_pointer);
+            (segments, exact)
+        }
+        // A member the row does not hold: named below its row, so a missing
+        // one is positioned at the row.
+        None => {
+            let mut segments = pointer_segments(&row_pointer);
+            segments.extend(rest.iter().cloned());
+            (segments, rest.len() == 1)
+        }
+    }
+}
+
+/// The segments of the RFC 6901 `pointer`, an all-digit token read as an
+/// index.
+fn pointer_segments(pointer: &str) -> Vec<PathSegment> {
+    pointer
+        .split('/')
+        .skip(1)
+        .map(|token| {
+            let token = token.replace("~1", "/").replace("~0", "~");
+            match token.parse::<usize>() {
+                Ok(index) if !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_digit()) => PathSegment::Index(index),
+                _ => PathSegment::Key(token),
+            }
+        })
+        .collect()
+}
+
 fn segment_text(segment: &PathSegment) -> String {
     match segment {
         PathSegment::Index(index) => index.to_string(),

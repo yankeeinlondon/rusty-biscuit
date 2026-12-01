@@ -307,6 +307,34 @@ fn a_kind_check_is_published_once_on_the_node_it_judges() {
     assert_eq!(diagnostic.range.start.line, 2, "{diagnostic:#?}");
 }
 
+/// A list document's structural findings are published under their own
+/// `dm.list.*` codes, at the token the library located, and the closed
+/// definition's problem at the same pointer is not published beside them.
+#[test]
+fn a_list_documents_structural_findings_carry_their_list_codes() {
+    let probe = Probe::new();
+    let valid = "kind: list\nlist:\n    - WezTerm\n    - name: Kitty\n";
+    assert_eq!(probe.schema_diagnostics("roster.yaml", valid), Vec::new());
+
+    let text = "kind: list\ncolour: red\nlist:\n    - ada\n    - 5\n    - name: bo\n      id: custom\n";
+    let diagnostics = probe.schema_diagnostics("roster.yaml", text);
+    assert_eq!(
+        codes(&diagnostics),
+        ["dm.list.invalid_root", "dm.list.invalid_row", "dm.list.reserved_field"],
+        "{diagnostics:#?}"
+    );
+    assert!(diagnostics.iter().all(|diagnostic| diagnostic.severity == Some(lsp_types::DiagnosticSeverity::ERROR)));
+    let starts: Vec<_> = diagnostics.iter().map(start).collect();
+    assert_eq!(starts, [position_of(text, "colour"), position_of(text, "5"), position_of(text, "id:")], "{diagnostics:#?}");
+    let (line, character) = position_of(text, "colour");
+    assert_eq!((diagnostics[0].range.end.line, diagnostics[0].range.end.character), (line, character + 6));
+
+    // A missing rows property ranges the mapping that lacks it.
+    let missing = only(&probe.schema_diagnostics("roster.yaml", "kind: list\ntitle: none\n")).clone();
+    assert_eq!(code_of(&missing), "dm.list.invalid_root", "{missing:#?}");
+    assert_eq!(start(&missing), (0, 0), "{missing:#?}");
+}
+
 /// A namespace file gets the check a host's registration runs: the
 /// unedited published namespace is clean, and a `description:` its
 /// definition reads as absent is the registration's refusal, on the field.

@@ -37,6 +37,9 @@ enum Coverage {
     /// tests (`a_selected_ctx_arm_is_pending`,
     /// `a_selected_absent_property_is_pending`).
     Observation,
+    /// Answers nothing at all (a standalone list's caller), so it has no
+    /// namespace logic to fall back through.
+    Empty,
 }
 
 /// `(type, file relative to src/, coverage)`.
@@ -50,7 +53,9 @@ const INVENTORY: &[(&str, &str, Coverage)] = &[
     ("DeferrableLookup", "markdown/compose/inline/interpolation.rs", Coverage::Probed),
     ("ScopedLookup", "markdown/compose/expression/binding.rs", Coverage::Probed),
     ("SiteLookup", "markdown/compose/site_scope.rs", Coverage::Probed),
+    ("RowLookup", "markdown/lists/render.rs", Coverage::Probed),
     ("PassLookup", "markdown/schemas/slots/observe.rs", Coverage::Observation),
+    ("NoValues", "markdown/lists/render.rs", Coverage::Empty),
     ("Doc", "markdown/compose/expression/binding.rs", Coverage::Fixture),
     ("TestLookup", "markdown/compose/expression/mod.rs", Coverage::Fixture),
     ("Nothing", "markdown/compose/expression/absence.rs", Coverage::Fixture),
@@ -251,6 +256,19 @@ fn every_production_lookup_keeps_bare_names_out_of_ctx() {
                 let lookup = CtxLookup::new(Path::new("."), &environment);
                 assert_bare_name_is_a_document_property(name, &lookup);
                 assert_eq!(lookup.resolve("local.x").unwrap().into_value(), None);
+            }
+            "RowLookup" => {
+                // The row authors `env` and `local`; neither shadows the
+                // reserved root, and `fm.` reads the row.
+                let row = serde_json::Map::from_iter([
+                    ("env".to_string(), json!(DOCUMENT_ENV)),
+                    ("local".to_string(), json!(DOCUMENT_ENV)),
+                ]);
+                crate::markdown::lists::render::with_row_lookup_for_tests(&state, &row, &resolution, |lookup| {
+                    assert_bare_name_is_a_document_property(name, lookup);
+                    assert_reserved_roots_win(name, lookup);
+                    assert_local_root_is_not_the_document(name, lookup);
+                });
             }
             other => panic!("{other} is marked Probed but has no probe"),
         }

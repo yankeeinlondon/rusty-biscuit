@@ -1024,6 +1024,125 @@ see [Read set](../cli/data-contracts.md#read-set). A library caller reads it
 from the compose report; see
 [Compose Requests](./compose-requests.md#one-data-runtime-per-command).
 
+## Lists
+
+A local YAML file whose `kind` is `list` is a list document: `load_data`
+returns its rendered rows instead of the mapping as written. Given
+`terminal-roster.yaml`:
+
+```yaml
+kind: list
+$state:
+    name: string(required)
+    url: url
+template:
+    slug: "{{ kebab_case(name) }}"
+    file: "{{ slug }}.md"
+list:
+    - name: WezTerm
+      url: https://wezterm.org/
+    - Ghostty
+```
+
+`load_data('./terminal-roster.yaml')` returns:
+
+```json5
+[
+    { name: "WezTerm", url: "https://wezterm.org/", slug: "wezterm", file: "wezterm.md",
+      id: "wezterm", index: 1, count: 2, is_first: true, is_last: false },
+    { name: "Ghostty", slug: "ghostty", file: "ghostty.md",
+      id: "ghostty", index: 2, count: 2, is_first: false, is_last: true },
+]
+```
+
+Each row is rendered in the order it is written:
+
+```mermaid
+flowchart LR
+    A[string row → name] --> B[fill missing template keys, in template order]
+    B --> C[generate id, index, count, is_first, is_last]
+    C --> D[check the row against $state on a copy]
+```
+
+- A string row such as `- Ghostty` is the row `{ name: Ghostty }`.
+- A `template` key fills only a row that does not write it; a written
+  `null` stays. A template string is interpolated with the row (its own
+  fields, and the template keys filled before this one) over the calling
+  document's values; a row field hides the caller's field of the same
+  name, and a key the caller's schema marks `isolated` never reaches the
+  list. A relative path in a template is relative to the list file.
+- `$state` judges a copy of each finished row: a conversion or a schema
+  default helps the copy pass but never changes the returned row.
+- An optional `$schema` states what the caller must supply, and is checked
+  against the caller's values before any row is rendered.
+
+The `kind` alone decides: a YAML file with no `kind`, a `null` or
+non-string `kind`, or any other kind is ordinary data. A `format: "yaml"`
+option makes a file of any extension a candidate. A URL is never rendered,
+whatever its `kind`, so a fetched file cannot run templates. A registered
+host's list kind (see
+[Format 4: list kinds](./host-registration.md#format-4-list-kinds)), such as
+Claudine's `kind: sequence`, renders the same way when kind selection picks
+the host's definition; a schema-root definition of the same kind shadows it
+and the file stays data.
+
+What a template may do:
+
+- read values and files the call itself may read: the same grants, network
+  policy, editor restrictions, and schema-slot restrictions apply to every
+  read a template makes, and every read lands in the [read set](#the-read-set),
+  even when rendering fails;
+- call pure functions. A function with an effect (`as_markdown`, a shell
+  probe, a provider call, a network probe) is refused before its arguments
+  run, also inside a callback, and a template string that starts with
+  `$(` is refused as `dm.list.template_shell`.
+
+A list's template may read another list. A list that reads itself through
+any chain fails with `dm.list.cycle`, and more than eight lists rendering
+inside one another fail with `dm.list.depth`; both name the template field
+that made the read and the files involved. Each list and each row also
+counts against the expression iteration budget.
+
+An explicit `as` converts the rendered rows; a mismatch is
+`dm.data.contract_mismatch` and its `data_location` points at what produced
+the value: the row field as written (`/list/0/url`), the template key
+(`/template/slug`), or the row for a generated field. A destination schema
+failure is located the same way. An inline object in `as` is closed, so it
+must also allow the generated fields (`id`, `index`, `count`, `is_first`,
+`is_last`) and every template key, for example with a
+`<string>: unknown` entry.
+
+`try` recovers a list failure only when one row is wrong (a row of the
+wrong type, a bad name, a reserved key in a row, or a row that fails
+`$state`). A broken declaration, an unmet `$schema` requirement, a failed
+template, a cycle, or the nesting limit always stops the composition.
+
+A list is parsed once per command, like any data file, but rendered at
+every call, because each call can supply different values.
+
+### Checking a list without rendering it
+
+`md schema validate roster.yaml` and the editor (DMLS) check a list's
+structure without rendering it: they read no file a declaration names and
+run no template. Each problem is reported under the same `dm.list.*` code
+and pointer a call would fail with, at the line and column of the token it
+is about (the key of an unknown or reserved key, the mapping that lacks a
+missing value, otherwise the value):
+
+```text
+- ✗ the document roster.yaml failed schema validation:
+    - list/1 [dm.list.invalid_row] row 2 must be a name or a mapping, got a number (at line 4, column 7)
+```
+
+The check covers the root keys, the rows property, each row's type, its
+reserved keys and `name` (a missing `name` only when `template` supplies
+none), and the shape of `template`, `$state`, and `$schema`, even for an
+empty list. What only a call can judge (a `$schema` requirement, a row
+against `$state`, a template expression's result, what a referenced schema
+file holds) is left to the call. A registered host's list kind gets the same
+checks for its rows and declarations, beside its own definition's verdict.
+In `--output json`, a list problem carries its `code` and `detail`.
+
 ## When loading fails
 
 A `load_data` failure is an error, never a warning, and it stops the
@@ -1083,13 +1202,13 @@ on [Data Contracts](../cli/data-contracts.md#data-errors) and
 
 ### List errors
 
-**Planned:** a local YAML file whose `kind` is `list` (or a registered
-host's list kind, see
-[Format 4: list kinds](./host-registration.md#format-4-list-kinds)) will
-return its rendered rows from `load_data`. A list that cannot be rendered
-fails the call with one of these codes. The codes and their detail fields
-already exist: `md compose --deny` accepts each code, and a lifecycle
-`failure` handler reads a list failure's code and detail.
+A [list](#lists) that cannot be rendered fails the call with one of these
+codes. `md compose --deny` accepts each code (they are always errors), and
+a lifecycle `failure` handler reads a list failure's code and detail. The
+record's `source` is the `load_data` call; its `data_location` names the
+list file and the `property` pointer, with a line and column when the
+pointer names a value written in that file, and a note gives the row
+number of a row failure.
 
 | Code | What it identifies | `err.detail` fields |
 | --- | --- | --- |

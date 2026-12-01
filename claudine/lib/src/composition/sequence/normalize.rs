@@ -13,7 +13,6 @@
 //! coerces number/boolean scalars to string names and gives nameless objects
 //! their one-based ordinal. A `null` item is a typed error either way.
 
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -172,7 +171,7 @@ fn assemble_plan(
     invocation_path: &Path,
     document_fail_fast: bool,
 ) -> SequencePlan {
-    let ids = generate_ids(parsed.iter().map(|p| p.name.as_str()));
+    let ids = darkmatter::markdown::lists::allocate_ids(parsed.iter().map(|p| p.name.as_str()));
     let sequence_id = generate_sequence_id(invocation_path, &ids);
     let count = parsed.len();
 
@@ -347,49 +346,6 @@ fn parse_object_step(
         extra,
         executable,
     })
-}
-
-/// Dasherize a display name into an id token: lowercase alphanumerics, other
-/// runs collapse to a single `-`, and leading/trailing dashes are trimmed. A
-/// name with no alphanumerics falls back to `state` so an id is never empty.
-fn dasherize(name: &str) -> String {
-    let mut out = String::new();
-    let mut pending_dash = false;
-    for ch in name.chars() {
-        if ch.is_alphanumeric() {
-            if pending_dash && !out.is_empty() {
-                out.push('-');
-            }
-            pending_dash = false;
-            out.extend(ch.to_lowercase());
-        } else {
-            pending_dash = true;
-        }
-    }
-    if out.is_empty() {
-        "state".to_string()
-    } else {
-        out
-    }
-}
-
-/// Generate collision-free ids: the first use of a dasherized base keeps it,
-/// each later collision takes the lowest free `<base>-<n>` starting at `-2`.
-fn generate_ids<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
-    let mut used: HashSet<String> = HashSet::new();
-    let mut ids = Vec::new();
-    for name in names {
-        let base = dasherize(name);
-        let mut candidate = base.clone();
-        let mut n = 2u64;
-        while used.contains(&candidate) {
-            candidate = format!("{base}-{n}");
-            n += 1;
-        }
-        used.insert(candidate.clone());
-        ids.push(candidate);
-    }
-    ids
 }
 
 /// Allocate an invocation token for the sequence `source_path` before its

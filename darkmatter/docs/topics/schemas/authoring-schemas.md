@@ -469,8 +469,9 @@ Place the file directly in one of the five
 follows the root: a package's `schemas/` covers that package's documents, the
 repository's `schemas/` covers the whole repository, and `~/schemas` or the
 `SCHEMAS_DIR` folder covers every repository you work in. Definitions are only
-read for documents inside a repository; elsewhere only the shipped `schema`,
-`yaml-schema`, and `schema-trigger` kinds exist.
+read for documents inside a repository; elsewhere only the
+[shipped kinds](./schema-discovery.md) (`schema`, `yaml-schema`,
+`schema-trigger`, `list`, …) exist.
 
 Unlike triggers, file names never shadow each other: what matters is the kinds
 a file claims. Two definitions that claim one kind, in any roots and under any

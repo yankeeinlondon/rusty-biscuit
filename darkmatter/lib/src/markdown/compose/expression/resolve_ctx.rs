@@ -119,6 +119,10 @@ pub struct ResolutionContext {
     /// [`ExpressionError::Unavailable`](super::ExpressionError::Unavailable)
     /// under it (see [`passive`](crate::markdown::compose::passive)).
     pub(crate) passive: Option<crate::markdown::compose::passive::PassiveSession>,
+    /// The registrations list reads select host list kinds from, and the
+    /// list sources this evaluation path is rendering (see
+    /// [`lists::authority`](crate::markdown::lists::authority)).
+    pub(crate) lists: crate::markdown::lists::ListAuthority,
 }
 
 /// Unit tests that never resolve a file use an empty `cwd`.
@@ -157,6 +161,7 @@ impl ResolutionContext {
             slot_gate: None,
             editor: None,
             passive: None,
+            lists: Default::default(),
         }
     }
 

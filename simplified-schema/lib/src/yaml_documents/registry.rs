@@ -2,8 +2,8 @@
 //!
 //! A registry holds every `kind: yaml-schema` definition that claims a kind
 //! for documents in one [`FileResolutionContext`]: the shipped definitions
-//! ([`ENVELOPE_DEFINITIONS`], prepared by the host and supplied as a
-//! [`KindHost`]) and, for [`RegistryScope::WithRoots`], the
+//! ([`ENVELOPE_DEFINITIONS`] and any a host ships itself, prepared by the
+//! host and supplied as a [`KindHost`]) and, for [`RegistryScope::WithRoots`], the
 //! definitions found directly inside the context's five schema roots (the
 //! roots triggers use, [`SchemaRoots::for_document`]). Filenames never decide
 //! anything: two definitions claiming one kind are a [`Claim::Duplicate`],
@@ -57,8 +57,8 @@ use super::load::{load_yaml_document, locating_problem};
 /// What a host supplies to a registry: the reserved namespace its kind
 /// definitions resolve `Name@<namespace><stem>` imports through, and the
 /// prepared shipped definitions (one per [`ENVELOPE_DEFINITIONS`] entry, in
-/// that order), from the host's shipped artifact or
-/// [`prepare_shipped_definitions`].
+/// that order, then any the host ships itself), from the host's shipped
+/// artifact or [`prepare_shipped_definitions_from`].
 #[derive(Clone, Copy)]
 pub struct KindHost<'a> {
     /// The host's shipped sources.
@@ -612,13 +612,24 @@ impl std::fmt::Debug for ShippedDefinition {
 /// process.
 #[must_use]
 pub fn prepare_shipped_definitions(sources: ShippedSources) -> Vec<ShippedDefinition> {
-    ENVELOPE_DEFINITIONS
+    prepare_shipped_definitions_from(ENVELOPE_DEFINITIONS, sources)
+}
+
+/// [`prepare_shipped_definitions`] over a host's own definition table, for a
+/// host that ships kind definitions beyond [`ENVELOPE_DEFINITIONS`]. Each
+/// document is prepared with `documents` as its embedded table.
+#[must_use]
+pub fn prepare_shipped_definitions_from(
+    documents: &[EmbeddedDocument<'static>],
+    sources: ShippedSources,
+) -> Vec<ShippedDefinition> {
+    documents
         .iter()
         .map(|document| {
             crate::note_work!(ShippedRuntimePreparation);
             ShippedDefinition {
                 path: document.path,
-                prepared: prepare_shipped(document.path, ENVELOPE_DEFINITIONS, sources, PreparationMode::Runtime)
+                prepared: prepare_shipped(document.path, documents, sources, PreparationMode::Runtime)
                     .map(Arc::new)
                     .map_err(Arc::new),
             }

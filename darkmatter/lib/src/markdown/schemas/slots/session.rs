@@ -111,6 +111,8 @@ pub struct SlotSession {
     /// URLs a reference check left unread because they needed an approval
     /// it never asks for, not yet taken by [`Self::take_unapproved_urls`].
     unapproved_urls: Mutex<Vec<String>>,
+    /// The list kinds a slot's `load_data` recognizes.
+    lists: crate::markdown::lists::ListAuthority,
 }
 
 /// Where a session's permissions come from.
@@ -183,6 +185,13 @@ fn active() -> Option<(Arc<SlotSession>, FileResolutionContext)> {
     RESOLVING.with_borrow(|stack| stack.last().map(|(session, _, context)| (Arc::clone(session), context.clone())))
 }
 
+/// The session whose slot is evaluating on this thread, if any: a schema a
+/// slot's evaluation prepares (a list's `$state`) resolves its own
+/// templates through it.
+pub(crate) fn active_session() -> Option<Arc<SlotSession>> {
+    active().map(|(session, _)| session)
+}
+
 /// The id of the session whose slot is evaluating on this thread; the data
 /// memo keys a contract prepared there apart from one prepared outside.
 pub(crate) fn active_session_id() -> Option<u64> {
@@ -231,6 +240,7 @@ impl SlotSession {
             grants: OnceLock::new(),
             pinned: Mutex::new(HashMap::new()),
             unapproved_urls: Mutex::new(Vec::new()),
+            lists: Default::default(),
         }
     }
 
@@ -279,6 +289,7 @@ impl SlotSession {
             SessionObservations::for_request_in_checkout(options.context(), options.context_authority(), checkout)
         });
         session.remote = options.remote_fetch.clone();
+        session.lists = options.list_authority();
         session.shared = options.passive_session().map(|passive| passive.observations().clone());
         session.configuration = Configuration::CapturedFor(
             Arc::clone(request.config_snapshot()),
@@ -447,6 +458,14 @@ impl SlotSession {
     #[must_use]
     pub fn with_slot_limits(mut self, limits: IterationLimits) -> Self {
         self.limits = Some(limits);
+        self
+    }
+
+    /// Recognizes the host list kinds `hosts` registers when a slot reads a
+    /// list with `load_data`, as a document's own reads do.
+    #[must_use]
+    pub fn with_registered_hosts(mut self, hosts: Arc<crate::config::registration::RegisteredHosts>) -> Self {
+        self.lists = self.lists.with_registered_hosts(Some(hosts));
         self
     }
 
@@ -675,7 +694,8 @@ impl SlotSession {
         let evaluator = SlotEvaluator::new(self.data.clone())
             .with_gates(gates)
             .with_remote(self.slot_remote(grants))
-            .with_session_observations(Arc::clone(&self.observations));
+            .with_session_observations(Arc::clone(&self.observations))
+            .with_lists(self.lists.clone());
         match self.limits {
             Some(limits) => evaluator.with_limits(limits),
             None => evaluator,

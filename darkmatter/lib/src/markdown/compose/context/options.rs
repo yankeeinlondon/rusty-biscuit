@@ -777,6 +777,10 @@ pub struct ComposeOptions {
     /// triggers into the document's schema; without them (Claudine's
     /// embedded runtime) composition analyzes no registered host.
     pub(crate) registered_hosts: Option<Arc<crate::config::registration::RegisteredHosts>>,
+    /// The top-level keys the document's effective schema isolates, once
+    /// its schemas are prepared: a list its expressions read never inherits
+    /// them. Derived from the document, so it is no identity input.
+    pub(crate) list_isolated_keys: Option<crate::markdown::lists::IsolatedKeys>,
     /// The registered host the root document belongs to, when a caller that
     /// is not that host composes it ([`Self::with_selected_host`]). Its
     /// analysis globals are [`Self::host_globals`]; unlike a caller's own
@@ -1201,6 +1205,7 @@ impl ComposeOptions {
             slot_session: None,
             config_snapshot: None,
             registered_hosts: None,
+            list_isolated_keys: None,
             selected_host: None,
             exclude_keys: std::collections::HashSet::new(),
             host_globals: None,
@@ -2146,6 +2151,7 @@ impl ComposeOptions {
         context.host_globals = self.host_globals.clone();
         context.iteration = self.expression_iteration_budget();
         context.passive = self.passive.clone();
+        context.lists = self.list_authority();
         context
     }
 
@@ -2195,7 +2201,18 @@ impl ComposeOptions {
         context.host_globals = self.host_globals.clone();
         context.iteration = self.expression_iteration_budget();
         context.passive = self.passive.clone();
+        context.lists = self.list_authority();
         context
+    }
+
+    /// The list authority every expression context of this request starts
+    /// with: the request's registered hosts, whichever host (if any) the
+    /// document belongs to, so a host's list kind is recognized under any
+    /// trigger selection.
+    pub(crate) fn list_authority(&self) -> crate::markdown::lists::ListAuthority {
+        crate::markdown::lists::ListAuthority::default()
+            .with_registered_hosts(self.registered_hosts.clone())
+            .with_isolated_keys(self.list_isolated_keys.clone())
     }
 
     fn expression_iteration_budget(&self) -> super::super::expression::iteration::IterationBudget {
@@ -3758,6 +3775,7 @@ impl ComposeOptions {
             // Grants and pinned snapshots: they decide whether a template
             // resolves, and the resolved schema is judged by its content.
             slot_session: _,
+            list_isolated_keys: _,
             // Its `network` decision and its `shell-commands` rules shape a
             // composed result (encoded as `network_permission` and
             // `shell_permissions` below): one decides which URLs a run

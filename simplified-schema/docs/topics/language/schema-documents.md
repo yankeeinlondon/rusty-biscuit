@@ -830,7 +830,10 @@ trigger file when that file is opened as a YAML document, while trigger
 discovery (`simplified_schema::triggers`) reads triggers with its own parser.
 A host prepares all six for its registry with its own `ShippedSources`
 (`yaml_documents::prepare_shipped_definitions`) and may record the prepared
-form in its own shipped artifact; Darkmatter does. This is the definition
+form in its own shipped artifact; Darkmatter does. A host that ships kind
+definitions of its own appends them to the six and prepares the whole table
+with `yaml_documents::prepare_shipped_definitions_from` (Darkmatter ships
+`darkmatter/schemas/list.yaml` this way). This is the definition
 of a `yaml-schema`:
 
 ```yaml

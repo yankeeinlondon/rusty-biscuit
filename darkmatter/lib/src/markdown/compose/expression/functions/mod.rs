@@ -1002,6 +1002,19 @@ pub(crate) fn call_function(
     args: &[Value],
     ctx: Option<&ResolutionContext>,
 ) -> Option<Result<Value, ExpressionError>> {
+    call_function_with_caller(name, args, ctx, None)
+}
+
+/// [`call_function`] from an evaluation whose visible values `caller`
+/// answers: `load_data` renders a list it reads with them as the list's
+/// outer values (every other function ignores `caller`). Without one, a
+/// list renders with no document values.
+pub(crate) fn call_function_with_caller(
+    name: &str,
+    args: &[Value],
+    ctx: Option<&ResolutionContext>,
+    caller: Option<&dyn super::EvaluationLookup>,
+) -> Option<Result<Value, ExpressionError>> {
     let name = name.to_ascii_lowercase();
     #[cfg(any(test, feature = "effects-instrumentation"))]
     if let Some(function) = test_hooks::lookup(&name) {
@@ -1014,7 +1027,7 @@ pub(crate) fn call_function(
     if let Some(reason) = passive_refusal(entry.binding.slot_class, entry.binding.canonical, ctx) {
         return Some(Err(ExpressionError::Unavailable(Box::new(reason))));
     }
-    let answer = call_entry(entry, &name, args, ctx);
+    let answer = call_entry(entry, &name, args, ctx, caller);
     // A schema slot's cached resolution must be re-checked against what a
     // captured or volatile call answered (`schemas::slots::dependencies`).
     crate::markdown::schemas::slots::dependencies::note_call(
@@ -1089,8 +1102,16 @@ fn call_entry(
     name: &str,
     args: &[Value],
     ctx: Option<&ResolutionContext>,
+    caller: Option<&dyn super::EvaluationLookup>,
 ) -> Result<Value, ExpressionError> {
     let canonical = entry.binding.canonical;
+    // `load_data` alone reads the calling values, for a list it renders.
+    let invoke = |handler: ContextFn, call: &BoundCall<'_>, context: &ResolutionContext| match caller {
+        Some(caller) if canonical == super::data::load::FUNCTION => {
+            super::data::load::load_data_with_caller(call, context, Some(caller))
+        }
+        _ => handler(call, context),
+    };
     // Supplied values cannot stand in for unevaluated operands or a callback
     // body, so this is a broken call contract, never a handler failure that
     // a lenient surface could demote or `try` could recover.
@@ -1136,7 +1157,7 @@ fn call_entry(
         && context.slot_gate.is_some()
         && entry.binding.reads.is_some()
     {
-        let (value, observed) = super::data::runtime::capture_observations(|| handler(&call, context));
+        let (value, observed) = super::data::runtime::capture_observations(|| invoke(handler, &call, context));
         context.authorize_slot_observations(canonical, &observed)?;
         let value = value?;
         registration.check_return(&call, &value).map_err(call_error)?;
@@ -1148,7 +1169,7 @@ fn call_entry(
             let reading = ctx.map_or_else(ClockReading::now, |context| context.observations.clock().reading());
             handler(&call, &reading).map_err(domain)?
         }
-        (FunctionHandler::Context(handler), Some(context)) => handler(&call, context)?,
+        (FunctionHandler::Context(handler), Some(context)) => invoke(handler, &call, context)?,
         (FunctionHandler::Context(_), None) => {
             unreachable!("a context handler without a context returned above")
         }

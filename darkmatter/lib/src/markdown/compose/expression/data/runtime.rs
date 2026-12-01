@@ -819,6 +819,35 @@ impl DataRuntime {
         prepared.map_err(Into::into)
     }
 
+    /// Runs `prepare`, a schema resolution a list declaration makes on
+    /// behalf of `function`, with `ctx`'s slot gate asked before each schema
+    /// file is opened ([`ResolutionContext::gate_schema_reads`]), and observes
+    /// every schema file it read and every import it probed, success or
+    /// failure, as a contract preparation does. Nothing is memoized: a list
+    /// declaration is prepared once per render.
+    ///
+    /// ## Errors
+    ///
+    /// The gate's first refusal, in place of whatever `prepare` made of the
+    /// refused read.
+    ///
+    /// [`ResolutionContext::gate_schema_reads`]: crate::markdown::compose::expression::ResolutionContext::gate_schema_reads
+    pub(crate) fn observe_schema_preparation<T>(
+        &self,
+        ctx: &crate::markdown::compose::expression::ResolutionContext,
+        function: &str,
+        prepare: impl FnOnce() -> T,
+    ) -> Result<T, crate::markdown::compose::expression::ExpressionError> {
+        let (((prepared, refusal), texts), observed) = simplified_schema::resolve::observed::collect(|| {
+            simplified_schema::resolve::buffers::recording(|| ctx.gate_schema_reads(function, prepare))
+        });
+        contract_observations(&observed, &texts).into_iter().for_each(|observation| self.observe(observation));
+        match refusal {
+            Some(refusal) => Err(refusal),
+            None => Ok(prepared),
+        }
+    }
+
     fn contract_observations_guard(&self) -> MutexGuard<'_, HashMap<String, Arc<Vec<Observation>>>> {
         self.inner.contract_observations.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }

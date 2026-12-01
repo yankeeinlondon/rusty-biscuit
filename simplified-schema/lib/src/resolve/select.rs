@@ -29,7 +29,6 @@ use std::path::{Component, Path, PathBuf};
 
 use biscuit_file::{FileReference, FileReferenceError, FileReferenceKind, FileResolutionContext};
 
-#[cfg(feature = "file")]
 use super::buffers;
 use super::observed;
 use crate::errors::SchemaError;
@@ -192,7 +191,45 @@ pub(crate) struct Refused {
 /// everything.
 type Admit<'a> = Option<&'a dyn Fn(&Path) -> Result<(), SchemaError>>;
 
+/// [`select_admitted`] with every running [`buffers::guarded`] scope's
+/// guard asked about each location after `admit`, before it is probed: a
+/// host that judges schema reads judges the probes that find them too. A
+/// location a guard refuses is neither probed nor recorded, nothing after it
+/// is probed, and the selection fails as that location being unreadable
+/// (the guard's host reports its own refusal in its place).
 fn select(
+    trimmed: &str,
+    base_dir: &Path,
+    schema_roots: &[PathBuf],
+    request_context: &FileResolutionContext,
+    admit: Admit<'_>,
+    probes: &mut Probes,
+) -> Result<SelectionOutcome, SchemaError> {
+    if !buffers::has_guards() {
+        return select_admitted(trimmed, base_dir, schema_roots, request_context, admit, probes);
+    }
+    let refused: std::cell::RefCell<Option<PathBuf>> = std::cell::RefCell::new(None);
+    let guarded = |path: &Path| -> Result<(), SchemaError> {
+        if let Some(admit) = admit {
+            admit(path)?;
+        }
+        if buffers::permitted(path) {
+            return Ok(());
+        }
+        *refused.borrow_mut() = Some(path.to_path_buf());
+        Err(SchemaError::Convert { property: String::new(), message: "the host refused the probe".to_string() })
+    };
+    let selected = select_admitted(trimmed, base_dir, schema_roots, request_context, Some(&guarded), probes);
+    match (selected, refused.into_inner()) {
+        (Err(_), Some(path)) => Ok(SelectionOutcome::Failed(SelectionFailure::Resolution(FileReferenceError::Io {
+            path,
+            source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the host refused the probe"),
+        }))),
+        (selected, _) => selected,
+    }
+}
+
+fn select_admitted(
     trimmed: &str,
     base_dir: &Path,
     schema_roots: &[PathBuf],

@@ -154,6 +154,10 @@ pub enum DataError {
         /// Whether the parsed root was a scalar wrapped in a one-element
         /// array: a pointer under `/0` then names the document's root.
         wrapped: bool,
+        /// For a rendered list, the rows the contract judged and where each
+        /// of their values was authored: a pointer `/i/...` names the
+        /// rendered row `i`, placed through its origins in the list source.
+        list: Option<Arc<crate::markdown::lists::RenderedList>>,
     },
 
     /// An option of the options object cannot apply to this call. It names no

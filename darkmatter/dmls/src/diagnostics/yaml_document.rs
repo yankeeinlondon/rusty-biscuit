@@ -19,6 +19,11 @@
 //!   failure involves (an earlier declaration, a built-in function) as
 //!   related information. The kind keeps its claim: no root `$schema`
 //!   fallback is judged.
+//! - A list document (`kind: list`, or a registered host's list kind) adds
+//!   one error per structural list finding, under its `dm.list.*` code,
+//!   ranged at the token the library located (a refused key's key, the
+//!   mapping that lacks a missing value, otherwise the value). The report
+//!   no longer holds a generic problem at the same pointer.
 //! - Each problem of the selected schema's report is coded and ranged as a
 //!   frontmatter problem is (a missing key ranges its parent mapping, an
 //!   unknown key the key, a value problem the value), except that a missing
@@ -49,7 +54,7 @@
 
 use std::sync::Arc;
 
-use darkmatter::markdown::schemas::{CALLABLE_CATALOG_CODE, ValidationReport};
+use darkmatter::markdown::schemas::{CALLABLE_CATALOG_CODE, ValidationReport, YamlValidation};
 use lsp_types::{Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, Location, Range};
 use simplified_schema::errors::CatalogRelated;
 use simplified_schema::yaml_documents::duplicate_key;
@@ -99,7 +104,20 @@ pub(crate) fn diagnostics(ctx: &DocumentContext, yaml: &YamlDocumentOverlay, out
                 );
             let report = reported_problems(&validation.report, envelope_reported, standalone_reported);
             schema_problem_diagnostics(ctx, ast, bundle, &report, &[], ProblemGrading::YamlDocument(validation), out);
+            list_diagnostics(ctx, validation, out);
         }
+    }
+}
+
+/// A list document's structural findings, each an error under its own
+/// `dm.list.*` code, ranged where the library located it.
+fn list_diagnostics(ctx: &DocumentContext, validation: &YamlValidation, out: &mut Vec<Diagnostic>) {
+    for finding in &validation.list_findings {
+        let range = validation
+            .list_finding_range(finding)
+            .and_then(|span| ctx.source_map.byte_range_to_lsp(span))
+            .unwrap_or_default();
+        out.push(diagnostic(range, DiagnosticSeverity::ERROR, source::SCHEMA, finding.code().as_str(), finding.message().to_string()));
     }
 }
 

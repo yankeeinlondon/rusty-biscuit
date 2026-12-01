@@ -519,6 +519,14 @@ pub enum ExpressionError {
     #[error("{0}")]
     NestedData(Arc<super::data::DataError>),
 
+    /// A recognized list a `load_data` call read did not render: a typed
+    /// `dm.list.*` failure, with the text of the file it names when that
+    /// file is the list the call read (so its records can be positioned).
+    /// Authoring-fatal on every surface; `try` recovers only a row failure
+    /// ([`ListError::is_recoverable`](crate::markdown::lists::ListError::is_recoverable)).
+    #[error("load_data(): {}", .0.error)]
+    List(Box<ListLoadError>),
+
     /// A read-side function's fetch from an allowed host failed: the request
     /// failed (a network error, an HTTP error status) or the response was not
     /// UTF-8 text. Worded and graded like [`Other`](Self::Other), so it is not
@@ -561,6 +569,17 @@ pub enum ExpressionError {
         /// The builtin's raw error message.
         message: String,
     },
+}
+
+/// A `dm.list.*` failure reached through `load_data`.
+#[derive(Debug, Clone)]
+pub struct ListLoadError {
+    /// The typed failure.
+    pub error: crate::markdown::lists::ListError,
+    /// The BOM-stripped text of the error's source file, when that file is
+    /// the list the call read; `None` for a failure in a referenced
+    /// declaration or a list nested deeper, whose text the call never held.
+    pub text: Option<Arc<str>>,
 }
 
 fn display_file_reference(diagnostic: &FileReferenceDiagnostic) -> String {
@@ -768,6 +787,7 @@ impl ExpressionError {
                 super::data::DataError::ContractImport(diagnostic) => file_reference_is_fatal(diagnostic),
                 _ => true,
             },
+            ExpressionError::List(_) => true,
             // A broken return contract is a Darkmatter defect; a call that
             // does not bind keeps the old arity/arg-type severity.
             ExpressionError::Call(error) => {
@@ -855,6 +875,7 @@ impl ExpressionError {
                 | DataError::ContractSchema { .. } => false,
             },
             Self::RemoteRead { kind, .. } => *kind == RemoteReadKind::Transport,
+            Self::List(list) => list.error.is_recoverable(),
             Self::NestedData(_)
             | Self::GlobReference { .. }
             | Self::UnknownFunction { .. }
@@ -889,6 +910,14 @@ impl ExpressionError {
     pub fn data_failure(&self) -> Option<&Arc<super::data::DataError>> {
         match self.without_callbacks() {
             Self::Data(data) | Self::NestedData(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The typed list failure this error carries, after callback wrappers.
+    pub fn list_failure(&self) -> Option<&ListLoadError> {
+        match self.without_callbacks() {
+            Self::List(list) => Some(list),
             _ => None,
         }
     }
@@ -1244,6 +1273,10 @@ mod tests {
             ExpressionError::Data(Arc::new(error))
         }
 
+        fn list(error: crate::markdown::lists::ListError) -> ExpressionError {
+            ExpressionError::List(Box::new(ListLoadError { error, text: None }))
+        }
+
         fn callback(error: ExpressionError) -> ExpressionError {
             ExpressionError::Callback {
                 function: "map".to_string(),
@@ -1452,8 +1485,34 @@ mod tests {
                         text: Arc::from("[1]"),
                         table: None,
                         wrapped: false,
+                        list: None,
                     }),
                     true,
+                ),
+                (
+                    "List(InvalidRow)",
+                    list(crate::markdown::lists::ListError::new(crate::markdown::lists::ListErrorCode::InvalidRow, "x").with_row(1)),
+                    true,
+                ),
+                (
+                    "List(State)",
+                    list(crate::markdown::lists::ListError::new(crate::markdown::lists::ListErrorCode::State, "x").with_row(1)),
+                    true,
+                ),
+                (
+                    "List(ReservedField) in the template",
+                    list(crate::markdown::lists::ListError::new(crate::markdown::lists::ListErrorCode::ReservedField, "x")),
+                    false,
+                ),
+                (
+                    "List(Requirement)",
+                    list(crate::markdown::lists::ListError::new(crate::markdown::lists::ListErrorCode::Requirement, "x")),
+                    false,
+                ),
+                (
+                    "List(Cycle)",
+                    list(crate::markdown::lists::ListError::new(crate::markdown::lists::ListErrorCode::Cycle, "x")),
+                    false,
                 ),
                 ("Data(InvalidOptions)", data(DataError::InvalidOptions { key: "delimiter", reason: "x".into() }), false),
                 (

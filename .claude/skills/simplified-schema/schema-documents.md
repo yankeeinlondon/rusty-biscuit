@@ -107,8 +107,12 @@ discovery and matching (`triggers/`), the schema roots (`roots.rs`), and whole
 YAML documents (`yaml_documents/`: `load.rs`, `select.rs`, `registry.rs`'s
 `KindRegistry`, `semantic.rs`'s kind checks). A host supplies only its inputs:
 its `ShippedSources` and its prepared shipped definitions (`KindHost`;
-`prepare_shipped_definitions(sources)` when it records none). Darkmatter
-passes `kind_host()`, records the prepared definitions in its own shipped
+`prepare_shipped_definitions(sources)` when it records none, or
+`prepare_shipped_definitions_from(documents, sources)` over a table that
+appends its own definitions). Darkmatter passes `kind_host()`, ships
+`ENVELOPE_DEFINITIONS` then its own `list.yaml`
+(`shipped::kind_definition_documents`, the one table generation, acceptance,
+and the fallback read), records the prepared definitions in its own shipped
 artifact (`kind_definitions`), and keeps the adaptation of a selected schema
 into its `EffectiveSchema`/`ValidationReport` (`YamlContract`, `YamlValidation`,
 `Route`). Its user docs: the "YAML documents" section of
