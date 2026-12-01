@@ -177,3 +177,6 @@ the validator is exercised through the public `collect_targets` / `Get-SweepTarg
   runs nextest for Rust packages and does not run these fixtures) it ran on macOS (`bolt`)
   and native Windows (`build-win`) as described under "Runs". WSL2 has not run it yet;
   Phase 5 covers that leg.
+
+## Phase 2
+
