@@ -3,7 +3,7 @@ kind: plan
 total-phases: 6
 created: 2026-11-30
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -47,12 +47,90 @@ skills_files_updated_during_phase_1:
 - .claude/skills/darkmatter/SKILL.md
 - .claude/skills/darkmatter/lifecycle.md
 - .claude/skills/simplified-schema/schema-documents.md
+source_files_during_phase_2:
+- claudine/lib/generated/shipped.json
+- claudine/lib/src/composition/sequence/normalize.rs
+- darkmatter/lib/generated/shipped.json
+- darkmatter/lib/src/markdown/compose/context/options.rs
+- darkmatter/lib/src/markdown/compose/expression/data/runtime.rs
+- darkmatter/lib/src/markdown/compose/expression/mod.rs
+- darkmatter/lib/src/markdown/compose/expression/resolve_ctx.rs
+- darkmatter/lib/src/markdown/compose/tests/lookup_parity.rs
+- darkmatter/lib/src/markdown/lists/error.rs
+- darkmatter/lib/src/markdown/lists/mod.rs
+- darkmatter/lib/src/markdown/schemas/embedded.rs
+- darkmatter/lib/src/markdown/schemas/shipped.rs
+- darkmatter/lib/src/markdown/schemas/slots/evaluator.rs
+- darkmatter/lib/src/markdown/schemas/slots/session.rs
+- darkmatter/lib/tests/l1/main.rs
+- darkmatter/lib/tests/l1/shipped_schema_corpus.rs
+- darkmatter/lib/tests/l1/yaml_kind_registry.rs
+- simplified-schema/lib/src/resolve/buffers.rs
+- simplified-schema/lib/src/resolve/select.rs
+- simplified-schema/lib/src/yaml_documents/mod.rs
+- simplified-schema/lib/src/yaml_documents/registry.rs
+- simplified-schema/lib/tests/l1/schema_file_selection.rs
+- darkmatter/lib/src/markdown/lists/authority.rs
+- darkmatter/lib/src/markdown/lists/declaration.rs
+- darkmatter/lib/src/markdown/lists/ids.rs
+- darkmatter/lib/src/markdown/lists/policy.rs
+- darkmatter/lib/src/markdown/lists/render.rs
+- darkmatter/lib/src/markdown/lists/tests.rs
+- darkmatter/lib/tests/l1/list_rendering.rs
+- darkmatter/schemas/list.yaml
+docs_updated_during_phase_2:
+- darkmatter/docs/topics/schemas/schema-discovery.md
+- darkmatter/docs/topics/schemas/authoring-schemas.md
+- darkmatter/docs/topics/schemas/definition.md
+- simplified-schema/docs/topics/language/schema-documents.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+- .claude/skills/darkmatter/SKILL.md
+- .claude/skills/simplified-schema/schema-documents.md
 packages:
 - darkmatter
 - darkmatter-cli
 - darkmatter-lsp
 - simplified-schema
 - claudine
+source_files_during_phase_3:
+- darkmatter/lib/src/markdown/compose/context/options.rs
+- darkmatter/lib/src/markdown/compose/expression/data/error.rs
+- darkmatter/lib/src/markdown/compose/expression/data/load.rs
+- darkmatter/lib/src/markdown/compose/expression/data/locate.rs
+- darkmatter/lib/src/markdown/compose/expression/error.rs
+- darkmatter/lib/src/markdown/compose/expression/functions/mod.rs
+- darkmatter/lib/src/markdown/compose/expression/mod.rs
+- darkmatter/lib/src/markdown/compose/expression/trace.rs
+- darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+- darkmatter/lib/src/markdown/compose/report_diagnostics.rs
+- darkmatter/lib/src/markdown/compose/schema_validation.rs
+- darkmatter/lib/src/markdown/lists/authority.rs
+- darkmatter/lib/src/markdown/lists/error.rs
+- darkmatter/lib/src/markdown/lists/mod.rs
+- darkmatter/lib/src/markdown/lists/render.rs
+- darkmatter/lib/src/markdown/schemas/yaml_documents/mod.rs
+- darkmatter/lib/tests/l1/list_data.rs
+- darkmatter/lib/tests/l1/list_yaml_validation.rs
+- darkmatter/lib/tests/l1/main.rs
+- darkmatter/lib/tests/l1/yaml_kind_registry.rs
+- darkmatter/cli/src/commands/schema/validate.rs
+- darkmatter/cli/schemas/output/schema-validate.yaml
+- darkmatter/cli/tests/l1/list_data.rs
+- darkmatter/cli/tests/l1/main.rs
+- darkmatter/cli/tests/l1/schema_validate_yaml.rs
+- darkmatter/dmls/src/diagnostics/yaml_document.rs
+- darkmatter/dmls/tests/l1/yaml_document_editor.rs
+- schemas/kind.yaml
+docs_updated_during_phase_3:
+- darkmatter/docs/topics/loading-data.md
+- darkmatter/docs/cli/data-contracts.md
+- darkmatter/docs/topics/schemas/definition.md
+- darkmatter/docs/topics/schemas/dmls-schema-support.md
+- docs/kind-documents.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+- .claude/skills/darkmatter/SKILL.md
 ---
 
 # Implement list documents
@@ -463,7 +541,7 @@ two refused invocations per CLI loader route for wiring.
 
 ### Wave 2
 
-- [ ] Define list declarations
+- [x] Define list declarations
   - Implement the source/owner types, policies, and shared structural checker. Add the
     shipped kind and embed it. Keep the built-in scope independent of host selection.
     For structural validation, collect all independently provable findings in source
@@ -474,7 +552,7 @@ two refused invocations per CLI loader route for wiring.
   - Export the shared raw and prepared types from the new module. Tests cover an empty
     list with a malformed declaration, a requirement that fails on an empty list, a
     reserved template key, and a valid empty template and state object.
-- [ ] Preserve read authority
+- [x] Preserve read authority
   - Implement source-derived expression context, shared ordered guarded resolution, and
     schema import observations from Rules 5–7. Wire the existing `RegisteredHosts` and
     captured kind registry to the list resolution context builders in
@@ -490,7 +568,7 @@ two refused invocations per CLI loader route for wiring.
 
 ### Row rendering
 
-- [ ] Render formal rows
+- [x] Render formal rows
   - With both wave tasks complete, implement `PreparedList::render` in
     `markdown/lists/render.rs`. Accept a source-bound caller scope, row policy, and
     optional validation-only fields. Return ordered row maps with original ordinals and
@@ -516,7 +594,7 @@ two refused invocations per CLI loader route for wiring.
 
 ### Wave 3
 
-- [ ] Wire data loading
+- [x] Wire data loading
   - Add the list branch in `expression/data/load.rs::load_data_fn` after the existing
     parse observation, and retain the existing bind memo for the ordinary path. Use raw
     YAML provenance from `data/parse.rs`. Keep request, policy, and `as` preparation
@@ -536,7 +614,7 @@ two refused invocations per CLI loader route for wiring.
     callback, guarded reads, read sets after failure, and deferral without fallback.
     Assert a two-file cycle, an eight-file success, a nine-file refusal, and shared
     visit exhaustion.
-- [ ] Wire YAML validation
+- [x] Wire YAML validation
   - Call the shared structural checker in
     `markdown/schemas/yaml_documents/mod.rs::YamlContract::validate` for the built-in
     list and selected registered list definitions. Keep the registered kind schema's
@@ -550,7 +628,7 @@ two refused invocations per CLI loader route for wiring.
 
 ### Darkmatter checkpoint
 
-- [ ] Verify Darkmatter
+- [x] Verify Darkmatter
   - Join the wave, register the test modules in each existing `tests/l1/main.rs`,
     regenerate `just shipped-schemas`, and run focused L1 for both new routes, all
     `load_data_*` library suites, schema-slot grants, YAML validation, and DMLS YAML
