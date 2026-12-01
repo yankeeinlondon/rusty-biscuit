@@ -339,7 +339,7 @@ surface. Preserve the baselines across all implementation sessions.
 
 ### Wave 2
 
-- [ ] Select definitions
+- [x] Select definitions
   - Update `Graph::shared` and `expand_imports` as in Rules 1 and 2.
     Keep the ordinary graph independent of the compatibility projection.
     Place the opt-in selector and scope in `resolve/presentation.rs`.
@@ -352,7 +352,7 @@ surface. Preserve the baselines across all implementation sessions.
     the structural comparison in Rule 7 and keep cycle detection local
     to each side's definition scope.
 
-- [ ] Repair diagnostics
+- [x] Repair diagnostics
   - Change `schema_validation_remedy` using Rule 8. Add a public
     composition regression next to
     `darkmatter/lib/tests/l1/composition_defaults.rs`'s imported
@@ -369,7 +369,7 @@ surface. Preserve the baselines across all implementation sessions.
 
 ### Wave 3
 
-- [ ] Prove resolver
+- [x] Prove resolver
   - Update `darkmatter/lib/tests/l1/shared_acyclic_selection.rs` for
     one-use objects, dictionaries, tuples, structured lists and unions,
     parent and child references, aliases, two same-named files, callable
@@ -394,7 +394,7 @@ surface. Preserve the baselines across all implementation sessions.
     the existing generated and eager presence fixtures to a newly
     referenced body in both phases.
 
-- [ ] Preserve error order
+- [x] Preserve error order
   - Wire Rule 4 into the resolver's preparation boundaries for ordinary
     file and embedded preparation and the `SimplifiedSchema` facade.
     Reuse error decoration for the typed failing declaration and its
@@ -402,7 +402,7 @@ surface. Preserve the baselines across all implementation sessions.
     fixture and cover a constrained alias that reports the inherited
     bound before the use-site bound.
 
-- [ ] Preserve layers
+- [x] Preserve layers
   - Switch both catalog `same_shape` callers to Rule 7 and update the
     shared catalog tests to expect the new outer definition and the
     same resolved baseline properties. Cover backed and inline
