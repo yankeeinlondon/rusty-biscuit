@@ -3,9 +3,56 @@ kind: plan
 total-phases: 6
 created: 2026-11-30
 status: planned
-phase: 1
+phase: 2
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1:
+- darkmatter/cli/src/commands/compose/lifecycle.rs
+- darkmatter/cli/tests/l1/claudine_schema_bundle.rs
+- darkmatter/dmls/tests/l1/claudine_host.rs
+- darkmatter/dmls/tests/l1/claudine_schema_discovery.rs
+- darkmatter/dmls/tests/l1/current_members.rs
+- darkmatter/lib/generated/shipped.json
+- darkmatter/lib/src/config/registration.rs
+- darkmatter/lib/src/config/registration/bundle.rs
+- darkmatter/lib/src/config/registration/manifest.rs
+- darkmatter/lib/src/config/registration/selection.rs
+- darkmatter/lib/src/lifecycle/md_host.rs
+- darkmatter/lib/src/markdown/compose/policy.rs
+- darkmatter/lib/src/markdown/lists/error.rs
+- darkmatter/lib/src/markdown/lists/mod.rs
+- darkmatter/lib/src/markdown/mod.rs
+- darkmatter/lib/tests/host_fixtures/mod.rs
+- darkmatter/lib/tests/l1/base_schema_end_to_end.rs
+- darkmatter/lib/tests/l1/host_registration_snapshot.rs
+- darkmatter/lib/tests/l1/list_error_catalog.rs
+- darkmatter/lib/tests/l1/main.rs
+- darkmatter/lib/tests/l1/registered_list_kinds.rs
+- darkmatter/lib/tests/l1/shipped_schema_corpus.rs
+- darkmatter/schemas/darkmatter-host.yaml
+- simplified-schema/lib/src/envelope.rs
+- simplified-schema/lib/src/lib.rs
+- simplified-schema/lib/src/member_envelope.rs
+- simplified-schema/lib/src/simplified/mod.rs
+- simplified-schema/lib/src/simplified/standalone.rs
+- simplified-schema/lib/tests/l1/list_rendering_envelope.rs
+- simplified-schema/lib/tests/l1/main.rs
+- claudine/lib/generated/shipped.json
+- claudine/lib/tests/l1/host_publication.rs
+docs_updated_during_phase_1:
+- darkmatter/docs/topics/host-registration.md
+- darkmatter/docs/topics/loading-data.md
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1:
+- .claude/skills/darkmatter/SKILL.md
+- .claude/skills/darkmatter/lifecycle.md
+- .claude/skills/simplified-schema/schema-documents.md
+packages:
+- darkmatter
+- darkmatter-cli
+- darkmatter-lsp
+- simplified-schema
+- claudine
 ---
 
 # Implement list documents
@@ -407,7 +454,7 @@ two refused invocations per CLI loader route for wiring.
 
 ### Foundation checkpoint
 
-- [ ] Verify foundations
+- [x] Verify foundations
   - Regenerate shipped schemas from the root with `just shipped-schemas` after the wave
     joins. Run focused L1 filters for YAML kinds, member envelopes, and registration. Verify supported versions and typed fields through the public
     contracts before renderer work starts.
