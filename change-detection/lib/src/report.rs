@@ -18,7 +18,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 
 /// Bumped for any change to what the analyzer reports, even when the wire
 /// schema stays compatible.
-pub const ANALYZER_VERSION: u32 = 7;
+pub const ANALYZER_VERSION: u32 = 8;
 
 /// How every digest in [`Comparison`] is computed (see `report.md`).
 pub const IDENTITY_GENERATION: u32 = 1;

@@ -20,6 +20,13 @@ fn workspace_commits(
     new_app: &str,
 ) -> (Repo, String, String) {
     let repo = Repo::new();
+    let (first, second) = commit_pair(&repo, old_root, new_root, old_app, new_app);
+    (repo, first, second)
+}
+
+/// Commit the old workspace, then the new one, on top of whatever `repo`
+/// already holds, and return both commit IDs.
+fn commit_pair(repo: &Repo, old_root: &str, new_root: &str, old_app: &str, new_app: &str) -> (String, String) {
     repo.write("Cargo.toml", old_root);
     repo.write("app/Cargo.toml", old_app);
     repo.write("app/src/lib.rs", APP_LIB);
@@ -31,7 +38,7 @@ fn workspace_commits(
     repo.write("app/Cargo.toml", new_app);
     repo.write("core/src/lib.rs", "pub fn core_fn() -> u32 { 2 }\n");
     let second = repo.commit_all("second");
-    (repo, first, second)
+    (first, second)
 }
 
 fn core_membership(report: &change_detection::Report, side: Side) -> Option<Membership> {
@@ -177,10 +184,13 @@ fn cargo_identity_inherited_bad_definition_agrees_across_definition_consumer_and
         "[build-dependencies]",
         "[target.'cfg(unix)'.dependencies]",
     ];
+    // One repository holds every clean/bad commit pair; a commit comparison
+    // reads only its two commits.
+    let repo = Repo::new();
     for (idx, (label, bad_root)) in bad_defs.iter().enumerate() {
         let table = tables[idx % tables.len()];
         let app = format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{table}\ncore = {{ workspace = true }}\n");
-        let (repo, first, second) = workspace_commits(clean_root, bad_root, &app, &app);
+        let (first, second) = commit_pair(&repo, clean_root, bad_root, &app, &app);
         let report = repo.analyze(Comparison::Commits { base: first, head: second });
         let json = assert_schema_valid(&report).to_string();
         assert_eq!(core_membership(&report, Side::Old), Some(Membership::Member), "{label}:\n{json}");

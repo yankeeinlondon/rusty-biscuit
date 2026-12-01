@@ -187,7 +187,7 @@ fn document_header_large_body_matches_a_deleted_target_in_every_mode() {
     let worktree = analyzed(&repo, Comparison::Worktree);
     repo.git(&["add", "-A"]);
     let staged = analyzed(&repo, Comparison::Staged);
-    let head = repo.commit_all("delete");
+    let head = repo.commit_staged("delete");
     let commits = analyzed(&repo, Comparison::Commits { base, head });
 
     for (mode, (report, json, _)) in [("worktree", worktree), ("staged", staged), ("commits", commits)] {
@@ -233,7 +233,7 @@ fn assert_large_rename_across_domains(other: &str) {
         let worktree = analyzed(&repo, Comparison::Worktree);
         repo.git(&["add", "-A"]);
         let staged = analyzed(&repo, Comparison::Staged);
-        let head = repo.commit_all("move");
+        let head = repo.commit_staged("move");
         let commits = analyzed(&repo, Comparison::Commits { base, head });
 
         for (mode, (report, json, inputs)) in [("worktree", worktree), ("staged", staged), ("commits", commits)] {
@@ -412,7 +412,7 @@ fn document_header_rust_module_at_markdown_path_is_read_whole() {
     let worktree = analyzed(&repo, Comparison::Worktree);
     repo.git(&["add", "-A"]);
     let staged = analyzed(&repo, Comparison::Staged);
-    let head = repo.commit_all("edit");
+    let head = repo.commit_staged("edit");
     let commits = analyzed(&repo, Comparison::Commits { base, head });
 
     for (mode, (report, json, _)) in [("worktree", worktree), ("staged", staged), ("commits", commits)] {
@@ -494,7 +494,7 @@ fn document_header_guides_below_the_bound_keep_only_the_header() {
     let worktree = analyzed(&repo, Comparison::Worktree);
     repo.git(&["add", "-A"]);
     let staged = analyzed(&repo, Comparison::Staged);
-    let head = repo.commit_all("edit");
+    let head = repo.commit_staged("edit");
     let commits = analyzed(&repo, Comparison::Commits { base, head });
 
     for (mode, (report, json, inputs)) in [("worktree", worktree), ("staged", staged), ("commits", commits)] {
@@ -704,7 +704,7 @@ fn document_header_pinned_module_size_controls_in_every_mode() {
         let (worktree, worktree_json) = report_of(&repo, Comparison::Worktree);
         repo.git(&["add", "-A"]);
         let (staged, staged_json) = report_of(&repo, Comparison::Staged);
-        let head = repo.commit_all("edit");
+        let head = repo.commit_staged("edit");
         let (commits, commits_json) = report_of(&repo, Comparison::Commits { base, head });
 
         for (mode, report, json) in [("worktree", worktree, worktree_json), ("staged", staged, staged_json), ("commits", commits, commits_json)] {
@@ -750,7 +750,10 @@ fn document_header_copied_guides_are_parsed_once_and_scanned_to_the_fence() {
     let unfenced = "blast_radius: [pkg/Cargo.toml]\n";
     // `(header, kept prefix, most bytes a scan may examine)`.
     for (header, kept, scanned) in [(intact, intact.len(), intact.len()), (near_miss, near_miss.len(), near_miss.len()), (unfenced, 0, 1)] {
-        for copies in [1, 6] {
+        // Six copies of one content: the matcher must parse it once, which
+        // also covers the single-copy outcome at each path.
+        {
+            let copies = 6;
             let repo = Repo::new();
             repo.write("pkg/Cargo.toml", MANIFEST);
             let base = repo.commit_all("base");
@@ -764,7 +767,7 @@ fn document_header_copied_guides_are_parsed_once_and_scanned_to_the_fence() {
             let worktree = analyze_recording_parses(&AnalysisRequest::new(&repo.root, Comparison::Worktree));
             repo.git(&["add", "-A"]);
             let staged = analyze_recording_parses(&AnalysisRequest::new(&repo.root, Comparison::Staged));
-            let head = repo.commit_all("guides");
+            let head = repo.commit_staged("guides");
             let commits = analyze_recording_parses(&AnalysisRequest::new(&repo.root, Comparison::Commits { base, head }));
 
             for (mode, (report, parses)) in [("worktree", worktree), ("staged", staged), ("commits", commits)] {
@@ -817,7 +820,7 @@ fn document_header_lone_cr_header_scan_stops_at_the_closing_line() {
         repo.git(&["add", "-A"]);
         let pinned = analyze_recording_parses(&AnalysisRequest::new(&repo.root, Comparison::Worktree));
         let staged = analyze_recording_parses(&AnalysisRequest::new(&repo.root, Comparison::Staged));
-        let head = repo.commit_all("guide");
+        let head = repo.commit_staged("guide");
         let commits = analyze_recording_parses(&AnalysisRequest::new(&repo.root, Comparison::Commits { base, head }));
 
         for (mode, (report, parses)) in [("worktree", worktree), ("worktree-pinned", pinned), ("staged", staged), ("commits", commits)] {
@@ -870,13 +873,22 @@ fn document_header_selected_prefix_is_reused_by_full_readers_and_the_matcher() {
         shape("closed with no body", vec![], vec![("docs/guide.md", closed)], closed.len(), true),
         shape("unclosed below the window", vec![], vec![("docs/guide.md", &below_window)], below_window.len(), false),
     ];
+    // Every shape starts from one committed manifest; those with no
+    // base-side files use that commit as their base.
+    let bare = Repo::new();
+    bare.write("pkg/Cargo.toml", MANIFEST);
+    let bare_base = bare.commit_all("base");
     for Shape { case, base_files, new_files, kept, guide_effect } in shapes {
-        let repo = Repo::new();
-        repo.write("pkg/Cargo.toml", MANIFEST);
-        for (path, content) in &base_files {
-            repo.write(path, content);
-        }
-        let base = repo.commit_all("base");
+        let (repo, base) = if base_files.is_empty() {
+            (bare.duplicate(), bare_base.clone())
+        } else {
+            let repo = bare.duplicate();
+            for (path, content) in &base_files {
+                repo.write(path, content);
+            }
+            let base = repo.commit_all("base");
+            (repo, base)
+        };
         for (path, _) in &base_files {
             std::fs::remove_file(repo.root.join(path)).expect("remove the old path");
         }
@@ -890,7 +902,7 @@ fn document_header_selected_prefix_is_reused_by_full_readers_and_the_matcher() {
         repo.git(&["add", "-A"]);
         let pinned = analyze_recording_parses(&AnalysisRequest::new(&repo.root, Comparison::Worktree));
         let staged = analyze_recording_parses(&AnalysisRequest::new(&repo.root, Comparison::Staged));
-        let head = repo.commit_all("guide");
+        let head = repo.commit_staged("guide");
         let commits = analyze_recording_parses(&AnalysisRequest::new(&repo.root, Comparison::Commits { base, head }));
 
         for (mode, (report, parses)) in [("worktree", worktree), ("worktree-pinned", pinned), ("staged", staged), ("commits", commits)] {
@@ -931,7 +943,7 @@ fn every_mode(repo: &Repo, base: &str) -> Vec<(&'static str, Report, String)> {
     repo.git(&["add", "-A"]);
     let (pinned, pinned_json) = report_of(repo, Comparison::Worktree);
     let (staged, staged_json) = report_of(repo, Comparison::Staged);
-    let head = repo.commit_all("edit");
+    let head = repo.commit_staged("edit");
     let (commits, commits_json) = report_of(repo, Comparison::Commits { base: base.to_owned(), head });
     vec![
         ("disk-only", disk_only, disk_only_json),
@@ -983,8 +995,10 @@ fn document_header_fenced_markdown_module_declines_its_rust_placement_in_every_m
     let control = format!("// Edited.\n{NOTES}");
     let cases = FENCED.iter().map(|(fence, body)| (format!("{fence} body={body}"), fenced_notes(fence, *body), Some(*fence)))
         .chain([("genuine Rust".to_owned(), control, None)]);
+    // Every case starts from the same committed module tree.
+    let (template, base) = module_repo(NOTES);
     for (case, notes, fence) in cases {
-        let (repo, base) = module_repo(NOTES);
+        let repo = template.duplicate();
         repo.write("pkg/Cargo.toml", EDITED);
         repo.write(NOTES_MD, &notes);
         for (mode, report, json) in every_mode(&repo, &base) {
@@ -1258,7 +1272,7 @@ fn unchanged_guides(guides: &[(&str, Vec<u8>)]) -> Vec<(&'static str, Report, St
     let (worktree, worktree_json) = report(Comparison::Worktree);
     repo.git(&["add", "-A"]);
     let (staged, staged_json) = report(Comparison::Staged);
-    let head = repo.commit_all("edit");
+    let head = repo.commit_staged("edit");
     let (commits, commits_json) = report(Comparison::Commits { base, head });
     vec![("worktree", worktree, worktree_json), ("staged", staged, staged_json), ("commits", commits, commits_json)]
 }

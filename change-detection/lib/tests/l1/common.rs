@@ -10,8 +10,12 @@ const SCHEMA: &str = include_str!("../../../docs/change-report-v1.schema.json");
 
 /// Every serialized report must satisfy the published schema.
 pub fn assert_schema_valid(report: &Report) -> serde_json::Value {
-    let schema: serde_json::Value = serde_json::from_str(SCHEMA).expect("schema parses");
-    let validator = jsonschema::draft202012::new(&schema).expect("schema compiles");
+    // Compiled once per test process; many tests validate several reports.
+    static VALIDATOR: std::sync::OnceLock<jsonschema::Validator> = std::sync::OnceLock::new();
+    let validator = VALIDATOR.get_or_init(|| {
+        let schema: serde_json::Value = serde_json::from_str(SCHEMA).expect("schema parses");
+        jsonschema::draft202012::new(&schema).expect("schema compiles")
+    });
     let instance = serde_json::to_value(report).expect("report serializes");
     let errors: Vec<String> = validator.iter_errors(&instance).map(|error| format!("{error} at {}", error.instance_path())).collect();
     assert!(errors.is_empty(), "report violates the v1 schema:\n{}\n{instance:#}", errors.join("\n"));
@@ -36,6 +40,31 @@ impl Repo {
         let repo = Self { _dir: dir, root, home };
         repo.git(&["init", "-q", "-b", "main"]);
         repo
+    }
+
+    /// An independent copy of this fixture, worktree and `.git` included,
+    /// made with file copies instead of the Git processes that built it.
+    /// Symbolic links are copied as the files they point at, so use it only
+    /// for fixtures without links.
+    pub fn duplicate(&self) -> Self {
+        fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for entry in std::fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let target = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    copy_tree(&entry.path(), &target);
+                } else {
+                    std::fs::copy(entry.path(), &target).unwrap();
+                }
+            }
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("repo");
+        let home = dir.path().join("home");
+        copy_tree(&self.root, &root);
+        copy_tree(&self.home, &home);
+        Self { _dir: dir, root, home }
     }
 
     pub fn git(&self, args: &[&str]) -> String {
@@ -63,8 +92,30 @@ impl Repo {
 
     pub fn commit_all(&self, message: &str) -> String {
         self.git(&["add", "-A"]);
+        self.commit_staged(message)
+    }
+
+    /// Commit what is already staged, without another `git add`.
+    pub fn commit_staged(&self, message: &str) -> String {
         self.git(&["commit", "-q", "-m", message]);
-        self.git(&["rev-parse", "HEAD"])
+        self.head_commit()
+    }
+
+    /// The commit `HEAD` names, read from the loose ref a fresh fixture
+    /// writes. A Git process costs about 40 ms on an idle Windows host and
+    /// several times that in a package run, so this avoids one per commit.
+    pub fn head_commit(&self) -> String {
+        let git_dir = self.root.join(".git");
+        let head = std::fs::read_to_string(git_dir.join("HEAD")).expect("read HEAD");
+        let head = head.trim();
+        match head.strip_prefix("ref: ") {
+            Some(name) => match std::fs::read_to_string(git_dir.join(name)) {
+                Ok(id) => id.trim().to_owned(),
+                // A packed ref has no loose file.
+                Err(_) => self.git(&["rev-parse", "HEAD"]),
+            },
+            None => head.to_owned(),
+        }
     }
 
     pub fn analyze(&self, comparison: Comparison) -> Report {

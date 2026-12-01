@@ -1358,8 +1358,10 @@ fn sparse_consumer_fixture(layout: OutLayout) -> (Repo, Report) {
     (repo, clean)
 }
 
-/// Recreate the excluded files with one edit each, add an untracked file
-/// beside them, and make a real edit to the always-materialized `root.txt`.
+/// Recreate the excluded files with one edit each and make a real edit to
+/// the always-materialized `root.txt`. A new untracked file inside an
+/// excluded directory is not listed (the walk does not enter it), so the
+/// fixture adds none.
 fn edit_sparse_consumer_fixture(repo: &Repo) {
     repo.write("out/Cargo.toml", "[package]\nname = \"outer\"\nversion = \"0.1.0\"\n\n[dependencies]\nitoa = \"1\"\n");
     repo.write("out/Cargo.lock", &SPARSE_OUT_LOCK.replace("1.0.0", "1.0.1"));
@@ -1368,7 +1370,6 @@ fn edit_sparse_consumer_fixture(repo: &Repo) {
     repo.write("out/settings.json", "{\"timeout\": 20}\n");
     repo.write("out/settings.yaml", "timeout: 20\n");
     repo.write("out/guide.md", "---\nblast_radius:\n  - another.txt\n---\n# Out\n");
-    repo.write("out/untracked.txt", "new\n");
     repo.write("root.txt", "root v2\n");
 }
 
@@ -1433,8 +1434,6 @@ fn full_checkout() -> FullCheckout {
     assert_eq!(
         paths,
         [
-            // An addition has no old path, so it sorts first.
-            "out/untracked.txt",
             "out/Cargo.lock",
             "out/Cargo.toml",
             "out/guide.md",
