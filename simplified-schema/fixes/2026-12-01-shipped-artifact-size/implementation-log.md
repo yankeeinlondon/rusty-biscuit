@@ -26,6 +26,7 @@ packages:
   - simplified-schema
   - darkmatter
   - claudine
+  - claudine-cli
 decisions-for-review:
   - |-
     The plan regenerates the three shipped artifacts in Phase 3. I ran the
@@ -42,20 +43,61 @@ decisions-for-review:
     If the reviewer prefers the plan's order, nothing needs redoing:
     Phase 3 regenerates all three again, and only this phase's commit
     carries the intermediate Claudine bytes.
+  - |-
+    The plan regenerates the artifacts in Phase 3. I regenerated at the end
+    of Phase 2, as Phase 1 did, because bumping Claudine's preparation
+    revision to 8 makes the checked-in artifact stale: without regenerating,
+    Claudine's freshness test fails and every process falls back to preparing
+    from text until Phase 3. Regenerating also checked the new reader against
+    the real pooled artifact. Two Claudine tests that decoded the artifact
+    directly as the unpooled payload then failed, so I rewrote them the way
+    the plan's Phase 3 describes (registry lookups compared with fresh
+    preparation). The alternative was to leave the artifact stale and those
+    tests red between phases. If the reviewer prefers the plan's order,
+    nothing needs redoing: Phase 3 regenerates again and extends the same tests.
+  - |-
+    Claudine's error-transport guard (run by its `just lint`) rejects
+    interpolating an error into a message. The new pooling and reading code
+    does this in seven places, so I added seven allowlist entries in
+    `claudine/cli/tests/l1/error_guards/transport-allow.toml`, with the same
+    reasoning as the existing entries for this file. Generation errors use the
+    shared String contract, and a section refusal is a pointer plus a message
+    with no typed source. The alternative is a typed generation error and a
+    typed cause on the shared `RecordError`. That would change all three
+    artifact owners and the shared library, which is out of this fix's scope.
+    Choosing it would mean removing the entries and adding those types.
+source_files_during_phase_2:
+  - claudine/lib/src/composition/schema/shipped.rs
+  - claudine/lib/tests/l1/shipped_artifacts.rs
+  - claudine/cli/tests/l1/error_guards/transport-allow.toml
+  - claudine/lib/generated/shipped.json
+docs_updated_during_phase_2: []
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2: []
+source_files_during_phase_3:
+  - claudine/lib/tests/l1/shipped_artifacts.rs
+  - darkmatter/lib/tests/l1/shipped_artifacts.rs
+docs_updated_during_phase_3: []
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3: []
 message-to-agent: |-
-  Phase 1 already regenerated all three shipped artifacts (root
-  `just shipped-schemas`) after the wire-version bump, so the tree is
-  consistent and every freshness test passes at the end of Phase 1.
-  Darkmatter's artifact is final (1,212,723 B, revision 6). Claudine's is
-  version 2 but unpooled, still at PREPARATION_REVISION 7 (9,750,112 B):
-  Phase 2 must bump it to 8 (Rule 2) alongside the pooling code, which will
-  make Claudine's freshness test stale until Phase 3 regenerates. New shared
-  APIs available: `simplified_schema::DefinitionTable::try_from_ordered_entries`
-  / `DefinitionTableError::index()`, and
-  `simplified_schema::shipped::{Section::get_with_dependencies, SectionError}`
-  (`From<RecordError>` so `?` works). The release baseline is 67,465,687 ns
-  (see the log); the temporary probe `claudine/lib/examples/shipped_read_timing.rs`
-  is untracked and must stay until Phase 4.
+  Phase 3 changed only tests: `claudine/lib/tests/l1/shipped_artifacts.rs`
+  (77 tests, all passing with `--features work-counters`, slowest 3.0 s) and
+  one version-1 fallback test in `darkmatter/lib/tests/l1/shipped_artifacts.rs`.
+  No production code or artifact changed; the confirming `just shipped-schemas`
+  run left all three artifacts byte-identical (Claudine 2,418,904 B, Darkmatter
+  1,212,723 B, Simplified Schema 7,003 B) and the lifecycle file unchanged.
+  The timing probe `claudine/lib/examples/shipped_read_timing.rs` is still
+  tracked; Phase 4 runs it with the Phase 1 command and then deletes it.
+  Observed refusal pointers worth reusing in the docs examples: broken JSON
+  inside a pool is located at the pool (`/payload/typed_definitions`, with
+  line/column); an unknown field on a trigger record is located at the field
+  itself (`/payload/registered/0/extra`); a digest mismatch is
+  `UnusableRecord` at `/payload/typed_definitions/<digest>` without
+  coordinates; a view naming a refused pool reports the pool's refusal
+  verbatim. The worktree also carries an edit to
+  `simplified-schema/fixes/2026-12-01-shared-type-copies/spec.md` that no
+  phase of this fix made; leave it alone.
 ---
 
 # Implementation Log for 2026-12-01-shipped-artifact-size (4 phases)
@@ -176,3 +218,227 @@ or `.ok()` was added on a parse path.
 - `.claude/skills/simplified-schema/shipped-and-identities.md`: wire version
   2 atom contract, `get_with_dependencies` / `SectionError`,
   `try_from_ordered_entries`
+
+## Phase 2
+
+Implemented by claude/opus on Linux (rustc 1.98.1), without subagents: the
+whole phase is one source file plus its tests, so splitting it would only
+have added hand-off cost.
+
+### Encoding (Rules 6 and 7)
+
+- `claudine/lib/src/composition/schema/shipped.rs`:
+  `PREPARATION_REVISION` 7 → 8. `RegisteredTriggerRecord<D = DefinitionTable>`
+  and `RegisteredPayloadRecord<D = DefinitionTable>` (explicit
+  `D: Deserialize<'de>` bound on the trigger record because `payload` uses
+  `present`). `prepare_registered`, `prepare_kinds`, and `prepare_payload`
+  still return the complete records, so the fallbacks and `bundle.rs` /
+  `sequence/removed.rs` consumers are unchanged.
+- Private, serialize-only `PooledPayload` (`registered`, `globals`,
+  `kind_definitions`, `typed_definitions`, `json_schema_definitions`).
+  `pool()` visits registered records then kinds in inventory order;
+  `PoolBuilder` keeps `IndexMap<Digest, (Value, Vec<u8>)>`, compares bytes
+  on a reused digest, and fails with the pool name and digest on a
+  collision. `intern` computes the digest and calls `insert(digest, …)`, the
+  seam the collision test uses. A root `$defs` object becomes its digest
+  array in place (`{}` → `[]`, absent stays absent).
+  `FreshClaudine::prepare` pools before `mechanism::generate`.
+
+### Reading (Rules 8–10)
+
+- `Prepared` holds five sections; `accept_sections` takes all five (a
+  missing pool is `UnusableRecord` at `/payload/<pool>` through
+  `Sections::take`). Accessors `registered()`, `globals()`, `kinds()`,
+  `typed_definitions()`, `json_schema_definitions()`; the first and third use
+  `get_with_dependencies` and receive the pool accessors as closures, so a
+  pool is read only when a record names an entry.
+- `FingerprintedEntry<T>` decodes a borrowed `&RawValue`, hashes its exact
+  bytes, then decodes `T`. A shape error is `MalformedArtifact` at
+  `/payload/<pool>/<digest>` with parser coordinates (checked through the
+  shared decoder's path-tracking retry, which still supports the borrowed
+  raw value). Digest mismatch → `UnusableRecord` at `/<digest>`; non-object,
+  non-boolean lowered body → `UnusableRecord` at `/<digest>/1`
+  (`check_lowered_bodies`).
+- `restore_json_schema` (both record types) and `restore_definitions`
+  (via `DefinitionTable::try_from_ordered_entries`, index mapped to the
+  reference) locate each failure at the reference index; a wrong whole
+  `$defs` value at the field; a refused pool propagates as
+  `SectionError::Dependency` unchanged.
+- `Registry::registered_payload(&self, path)` added; the free function
+  delegates. `check_all` forces all five sections in wire order through the
+  same accessors as the views. `generate()` reads the candidate back with
+  `Registry::load_over(fresh lowers).check_all()` (Rule 11).
+- Module and record docs updated for the pooled wire, `D`, the dependency
+  graph, and the generation read-back.
+
+### Regeneration and sizes (done early, see decisions)
+
+Root `just shipped-schemas` after the code: Claudine
+`lib/generated/shipped.json` = **2,418,904 B** (cap 2,500,000), wire 2,
+revision 8, member lines in Rule 6 order, 96 entries in each pool, every
+registered/kind root names its 90–96 entries by digest. Darkmatter
+1,212,723 B and Simplified Schema 7,003 B unchanged.
+`globals.lifecycle.json` byte-identical (`cmp` against a pre-run copy).
+
+### Tests
+
+| Requirement | Test |
+| --- | --- |
+| exact pair reused; same identity, different body → new key; reorder/unrelated insert keep digests; first-use order; stored bytes are the entry's compact encoding (typed) | `composition::schema::shipped::tests::an_exact_typed_pair_is_stored_once_and_a_changed_body_is_not` |
+| equal lowered bodies in different member order → separate keys; reuse across roots; `{}` → `[]`; absent stays absent; `$defs` keeps its position | `…::a_lowered_pair_is_keyed_by_its_exact_member_order` |
+| production collision branch, both pool encodings | `…::a_reused_digest_with_other_bytes_is_refused` |
+| restore in place and in order; `[]` and absent need no pool; nonempty list propagates pool refusal verbatim | `…::a_pooled_root_restores_in_place_and_in_order` |
+| fingerprint over exact bytes; missing/surplus member, null, wrong member type refused | `…::a_pool_entry_is_fingerprinted_over_its_exact_bytes` |
+| digest mismatch at `/<digest>`; non-schema body at `/<digest>/1` | `…::a_pool_refuses_a_wrong_key_or_body_at_its_entry` |
+| root `$defs` null / wrong type / bad element / missing digest / repeated emitted key, each at its pointer | `…::a_bad_root_reference_is_refused_at_its_index` |
+| typed missing digest, duplicate identity, duplicate generated key at reference index; order kept; `[]` reads no pool | `…::a_bad_typed_reference_is_refused_at_its_index` |
+| real artifact: wrong-shape typed pool entry → `MalformedArtifact` with pointer and coordinates; `registered` refused, kinds still served | `shipped_artifacts::a_pool_entry_of_the_wrong_shape_is_refused_where_it_is_written` |
+| served views equal the complete prepared records (compact JSON, typed tables, shapes, arms, native default paths, digests, kind order) | `shipped_artifacts::the_checked_in_artifact_round_trips_to_uncached_preparation_in_order` (rewritten, see decisions) |
+
+The rest of the plan's input matrix and fallback-isolation work (work
+counters, per-pool repeat counts, generator `run` cases, version-1 header,
+inline-composition arms, ordered fixtures) is Phase 3's, as the plan
+assigns it.
+
+### Verification
+
+- plan checkpoint: `BISCUIT_TEST_NARROW='test(composition::schema::shipped::tests)' just test-library` → 8 passed
+- Claudine `BISCUIT_TEST_NARROW='test(shipped_artifacts::) | test(composition::schema::shipped::tests)' just test-library --features work-counters` → 35 passed (36 with the probe added later, run alone)
+- Claudine `just test-slice 'test(/shipped/) | test(/schema::bundle::/) | test(/sequence::removed/) | test(/formal_sequence/)'` → 176 passed, slowest 3.0 s, including `shipped_artifact_is_fresh` and `cold_accepted_lookups_prepare_nothing`
+- Claudine `just lint` → exit 0 (after the error-guard allowlist entries)
+- Darkmatter `just test-slice 'test(shipped_)'` → 169 passed (sources unchanged this phase; it is in the scope output as a test-input cell)
+- `simplified-schema` `just test` → 2729 + 2301 passed, none ≥ 5.0 s; `just lint` → exit 0
+- `affected_scope.py` over the working tree: `packages`
+  `[claudine, test-toolkit, claudine-cli, darkmatter]`, `change_class: package`, so both gates were required and run
+- `git diff --check` clean
+- cross-OS: no path, process, or OS-specific code (in-memory Serde and
+  hashing; `native_path` untouched); `just cross-check` not run. CI's
+  freshness tests on each leg are the OS evidence.
+
+### Notes
+
+- `claudine/lib/examples/shipped_read_timing.rs` is tracked (Phase 1's
+  commit included it), not untracked as Phase 1's message said; it is still
+  in place for Phase 4.
+- Docs (`claudine/docs/topics/schemas.md`, the shared guide's pooled
+  section) are Phase 4 Wave 3 and were not edited here.
+
+## Phase 3
+
+Phase 2's changes were still uncommitted when this phase started; they stay
+in the working tree beside this phase's (nothing is committed here).
+
+### Regeneration (confirming run)
+
+Root `just shipped-schemas` (load average 2.5): "Every shipped artifact is
+current". All three artifacts are byte-identical to the Phase 2 bytes (sha256
+compared before and after), and `claudine/lib/generated/globals.lifecycle.json`
+is byte-identical to its pre-run copy. No file under `claudine/registration/`
+or any lower artifact changed (`git diff HEAD` empty for them).
+
+| Artifact | `Path.stat().st_size` | wire | owner | preparation revision | Cap |
+| --- | ---: | :-: | --- | :-: | ---: |
+| `simplified-schema/lib/generated/shipped.json` | 7,003 | 2 | simplified-schema | 6 | — |
+| `darkmatter/lib/generated/shipped.json` | 1,212,723 | 2 | darkmatter | 6 | 1,250,000 |
+| `claudine/lib/generated/shipped.json` | 2,418,904 | 2 | claudine | 8 | 2,500,000 |
+
+Claudine's payload member lines, in order: `registered`, `globals`,
+`kind_definitions`, `typed_definitions`, `json_schema_definitions` (Rule 6).
+
+Inspection against Rules 3 and 6–7:
+
+- omitted atom fields: zero `"required":false`, `"isolated":false`,
+  `"array_constraints":[]`. The one `"description":null` is the host
+  catalog record's (`globals`), a `present` field outside Rule 3. The 915
+  `"constraints":[]` are `SchemaShape::constraints` (an object shape's
+  root constraints), which Rule 3 does not compact.
+- interning: 96 entries per pool, 96 distinct byte strings per pool, every
+  record's `definitions` and root `$defs` a digest list; no pool body holds
+  an inline `$defs` object (no accidental inline copy).
+- the version 2 candidate is accepted over the staged lower bytes (the
+  root script's staged acceptance passed; Claudine's freshness test below
+  covers the in-process `generate` check).
+
+### Tests added (implemented directly, no subagents)
+
+Every task in this phase is test coverage over the regenerated artifact, and
+Wave 2 and the refusal tasks all write the same Claudine test file, so I wrote
+them in sequence myself rather than splitting one file across subagents.
+
+Boundary: Claudine's `Registry` (crate public API) over the shared
+`simplified_schema::shipped` decoder, in process (F2, L1). The generator is
+driven through its in-process `run` hook. Fixtures are one-edit mutations of
+the checked-in artifact: `encode` for semantic edits, raw text replacement for
+broken syntax and repeated keys. Shape rows rekey an edited pool entry under
+the digest of its new bytes, so a fingerprint mismatch cannot hide the rule
+under test. `checked_in_value()` now parses the 2.4 MB artifact once per test
+process and clones it.
+
+| Requirement (plan) | Test(s) in `claudine/lib/tests/l1/shipped_artifacts.rs` unless noted |
+| --- | --- |
+| Served views equal `prepare_payload` records: compact schema, typed table, shape, arms, root key order, allocation order, `key_for_json` per definition, `$defs` emitted in allocation order, native default paths, digests, kind path/claims order, globals, inventory | `the_checked_in_artifact_round_trips_to_uncached_preparation_in_order` (extended) |
+| Inline-composition's two arms; recursive `stack`/`item` by `$ref` within the root and by typed `DefKey` within the table | `the_inline_composition_union_keeps_its_arms_and_recursive_definitions` |
+| Ordered fixture: two records share an identity with different bodies, and a `$defs` key with a reordered body; absent/empty root `$defs`, empty typed list, for records and kinds; encode/read/re-encode stable | `records_sharing_an_identity_keep_their_own_bodies_and_member_orders` |
+| All lists empty or absent: empty pools are the accepted control; malformed pools leave every view served with no pool read and no preparation, and `check_all` still refuses the first pool | `views_naming_no_pool_entry_serve_without_reading_a_pool` |
+| Cold accepted lookups including the formal sequence kind prepare nothing | `cold_accepted_lookups_prepare_nothing` (extended) |
+| Pool section/map rows: missing typed/JSON section (artifact refused at load), null, wrong whole type, one wrong entry, all wrong entries, non-digest key, JSON pair of the wrong shape | `a_missing_typed_pool_section`, `a_missing_json_pool_section`, `a_null_typed_pool`, `a_typed_pool_of_the_wrong_type`, `a_typed_pool_with_one_wrong_entry`, `a_typed_pool_of_wrong_entries`, `a_typed_pool_key_that_is_not_a_digest`, `a_json_pool_pair_of_the_wrong_shape` |
+| Pool entry pair rows: null, key/definition of wrong type, missing and surplus members, unknown atom field, lowered body neither object nor boolean | `a_null_typed_pair`, `a_typed_pair_whose_key_is_a_number`, `a_typed_pair_whose_definition_is_a_number`, `a_typed_pair_without_its_definition`, `a_typed_pair_with_a_third_member`, `a_typed_atom_with_an_unknown_field`, `a_lowered_body_that_is_not_a_schema` (plus Phase 2's `a_pool_entry_of_the_wrong_shape_is_refused_where_it_is_written`) |
+| Wrong pool fingerprint; repeated pool key and broken JSON (raw) | `an_entry_under_another_digest`, `a_repeated_pool_key`, `a_pool_that_is_not_json` |
+| Typed references: absent, null, wrong type, one wrong element, all wrong; missing digest; two digests to one identity; two digests to one generated key (each at the reference index) | `absent_typed_references`, `null_typed_references`, `typed_references_of_the_wrong_type`, `one_wrong_typed_reference`, `only_wrong_typed_references`, `a_typed_reference_to_no_entry`, `two_typed_references_to_one_identity`, `two_typed_references_to_one_generated_key` |
+| Root `$defs` references (registered and kind callers): null, wrong type, mixed, all wrong, missing digest, distinct digests restoring one key | `a_null_root_defs`, `a_root_defs_of_the_wrong_type`, `one_wrong_root_reference`, `only_wrong_root_references`, `a_root_reference_to_no_entry`, `two_root_references_to_one_key`, `a_kind_reference_to_no_entry` |
+| Host fields: absent payload, null payload accepted as matcher-only, absent `shape`, absent `union_arms`, unknown trigger-record field (exclusivity already covered) | `an_absent_trigger_payload`, `a_null_trigger_payload_is_a_matcher_only_record`, `an_absent_payload_shape`, `absent_payload_union_arms`, `an_unknown_trigger_record_field` |
+| Fallback isolation with work counters: a bad typed pool falls back for triggers only (kinds and globals served, zero preparation); a bad JSON pool falls back for triggers and kinds (one `ShippedRuntimePreparation`), globals served; trigger fallback via `profile_of_with` equals the accepted profile and runs `PayloadMergeCheck`/`PayloadCompileCheck`; repeated reads count the pool refusal and each dependent refusal once | `a_refused_typed_pool_falls_back_for_triggers_alone`, `a_refused_json_pool_falls_back_for_triggers_and_kinds` (shared `assert_pool_isolated`) |
+| A version-1 header falls back for every view with the accepted results | `a_version_1_artifact_falls_back_for_every_view`; Darkmatter: `a_version_1_artifact_falls_back_to_the_compiled_baseline` in `darkmatter/lib/tests/l1/shipped_artifacts.rs` |
+| Generation safety: repeated pool key (raw) and digest mismatch reach stderr in emit, check, and write; emit prints nothing and stages no lifecycle candidate; write leaves the prior artifact and lifecycle bytes | `a_refused_pool_stops_every_mode_and_publishes_nothing` |
+
+Every matrix row asserts the reason, the exact pointer, whether parser
+coordinates are present, and that a second `check_all` returns the cached
+refusal. Two expected pointers were corrected after the first run to what the
+decoder reports, both more precise than my first guess: broken JSON inside a
+pool is located at `/payload/typed_definitions` (line 114), and an unknown
+trigger-record field at the field itself (`/payload/registered/0/extra`).
+
+In the isolation tests, `ShippedRuntimePreparation` is counted only across
+the view reads (before the trigger fallback is prepared), so the count shows
+exactly which of kinds and globals fell back. The refusal counter is the
+pool's reason: 2 for the typed pool (pool + registered), 3 for the JSON pool
+(pool + registered + kinds).
+
+Rule 11 check: the three freshness tests and both higher owners'
+`source-inputs` still spell `shipped/{mod,wire,wire_support}.rs`,
+`simplified/{definitions,types}.rs`, and `biscuit-hash/lib/src/xx.rs`;
+Claudine's also spells Darkmatter's `shipped.rs`. No edits needed.
+
+### Verification
+
+Host: Linux (this worktree), load average 2.5–5.7 during runs.
+
+| Command (from the package directory) | Result |
+| --- | --- |
+| root `just shipped-schemas` (start, and again after the slices) | "every shipped artifact is current"; artifacts byte-identical by sha256 |
+| `BISCUIT_TEST_NARROW='test(shipped_)' just _test simplified-schema --features work-counters,terminal` | 153 passed |
+| `just test-slice 'test(shipped_) \| test(schema_language_ownership_guard) \| test(effective_schema_layering)'` (darkmatter) | 177 passed |
+| `BISCUIT_TEST_NARROW='test(/^shipped_artifacts::/)' just test-library --features work-counters` (claudine) | 77 passed, slowest 3.0 s |
+| `BISCUIT_TEST_NARROW='test(claudine_schema_shipped_corpus)' just test-library --features work-counters` (claudine) | 69 passed, slowest 1.8 s |
+| `just test` (simplified-schema) | 2,729 + 2,301 passed; "none at or above 5.0s" |
+| `just lint` (simplified-schema, claudine, darkmatter) | all exit 0 |
+| `just check-tier-coverage` (simplified-schema, darkmatter, claudine) | stranded 0 each |
+
+The first Claudine slice runs failed on a borrow error in my fixture and then
+on the two pointer expectations above; both were fixed and the slice was
+rerun clean. No test was load-sensitive.
+
+Scope calculator (`git status --porcelain --untracked-files=all | awk
+'{print $NF}' | xargs python3 scripts/ci/affected_scope.py`): `packages`
+`[claudine, darkmatter, test-toolkit, claudine-cli]`, `change_class`
+`package`, so the gates were required and ran. The working tree still holds
+Phase 2's uncommitted changes, so this covers both phases.
+
+Dependent packages: this phase changed no production code (only test files
+of Claudine and Darkmatter), so there is no new downstream surface to test.
+Cross-OS: the new tests mutate in-memory JSON and use temporary directories
+only; no path, process, or OS-specific code changed, so I did not run
+`just cross-check`. CI's normal PR (Linux, macOS) and nightly (Windows, WSL2)
+runs cover these tests.
+
+No decision items this phase.

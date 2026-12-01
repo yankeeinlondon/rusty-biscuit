@@ -3,7 +3,7 @@ kind: plan
 total-phases: 4
 created: 2026-12-01
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -29,6 +29,21 @@ packages:
 - simplified-schema
 - darkmatter
 - claudine
+- claudine-cli
+source_files_during_phase_2:
+- claudine/lib/src/composition/schema/shipped.rs
+- claudine/lib/tests/l1/shipped_artifacts.rs
+- claudine/cli/tests/l1/error_guards/transport-allow.toml
+- claudine/lib/generated/shipped.json
+docs_updated_during_phase_2: []
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2: []
+source_files_during_phase_3:
+- claudine/lib/tests/l1/shipped_artifacts.rs
+- darkmatter/lib/tests/l1/shipped_artifacts.rs
+docs_updated_during_phase_3: []
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3: []
 ---
 
 # Implementation plan for smaller shipped schema artifacts
@@ -345,7 +360,7 @@ BISCUIT_TEST_NARROW='test(shipped_sections) | test(shipped_artifacts::a_definiti
 
 ## Phase 2 — Claudine pooling and deferred reconstruction
 
-- [ ] Encode pooled payload
+- [x] Encode pooled payload
   - Implement Rules 6 and 7 in the existing
     `claudine/lib/src/composition/schema/shipped.rs`. Keep the pre-pool
     source records as the comparison and fallback inputs. Keep exact
@@ -359,7 +374,7 @@ BISCUIT_TEST_NARROW='test(shipped_sections) | test(shipped_artifacts::a_definiti
     unrelated insertion or reorder changes neither existing digest.
     Assert first-use order.
 
-- [ ] Restore prepared records
+- [x] Restore prepared records
   - In the same file, wire the pooled data through `accept_sections`,
     the new `Prepared` accessors, `accept_registered`, `accept_kinds`,
     and `Registry::check_all` as specified in Rules 8–10. Keep the
@@ -388,7 +403,7 @@ checked-in artifact and follow regeneration.
 
 ## Phase 3 — Regeneration and regression coverage
 
-- [ ] Regenerate three artifacts
+- [x] Regenerate three artifacts
   - From the repository root run `just shipped-schemas`. Confirm all
     three `lib/generated/shipped.json` headers, the preparation revisions
     in Rule 2, Claudine's five member lines in Rule 6 order, and version 2
@@ -404,7 +419,7 @@ checked-in artifact and follow regeneration.
 
 ### Wave 2
 
-- [ ] Prove prepared parity
+- [x] Prove prepared parity
   - Own `claudine/lib/tests/l1/shipped_artifacts.rs` in this wave.
     Replace the direct `mechanism::accept::<ClaudinePayload, _>`
     comparison in
@@ -436,7 +451,7 @@ checked-in artifact and follow regeneration.
     with the already decoded `Value` payload when generating its
     changed-source header. The v2 payload is pooled data.
 
-- [ ] Prove lower fallback
+- [x] Prove lower fallback
   - Use the existing simplified-schema registry version-1 matrix from
     Wave 1. Add a version-1 case to
     `darkmatter/lib/tests/l1/shipped_artifacts.rs` using
@@ -450,7 +465,7 @@ checked-in artifact and follow regeneration.
 
 ### Refusal tasks
 
-- [ ] Prove fallback isolation
+- [x] Prove fallback isolation
   - Extend `claudine/lib/tests/l1/shipped_artifacts.rs` with the Phase 1 matrix,
     a wrong pool fingerprint, a valid version-1 header, and two
     well-formed digests pointing to one repeated identity or generated
@@ -470,7 +485,7 @@ checked-in artifact and follow regeneration.
     still serves globals. Repeat the reads for each bad pool and
     check that the first pool and dependent refusals count once apiece.
 
-- [ ] Prove generation safety
+- [x] Prove generation safety
   - Add a malformed pool and a digest mismatch to the generator's
     existing in-process `run` tests. Assert the original pool
     diagnostic reaches stderr through emit and check. Verify a refused
