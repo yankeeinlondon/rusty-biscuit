@@ -55,7 +55,7 @@ an empty one is `[]`.
 | Key | Meaning |
 |---|---|
 | `schema_version` | Always `1` for this schema. |
-| `analyzer_version` | Currently `7`. Increases whenever what the analyzer reports changes. Compare reports only when both numbers match. |
+| `analyzer_version` | Currently `8`. Increases whenever what the analyzer reports changes. Compare reports only when both numbers match. |
 | `outcome` | `completed`, `partial`, or `failed` (see [Outcomes](#outcomes)). |
 | `comparison` | What was compared and the identities of both captured sides. |
 | `files` | One row per changed path. |
@@ -96,6 +96,14 @@ reported. When a file, link, or initialized submodule is there, it is
 captured exactly like any other tracked path, even though `git status` may
 not show it. A sparse index stores an excluded directory as one entry; it is
 expanded into one path per file it holds.
+
+One case is not covered. When `core.ignorecase` is `false` (the default on
+Linux), the walk for untracked files does not enter a directory the sparse
+checkout excludes. So a **new, untracked** file created there is not
+listed. For example, after `git sparse-checkout set --cone in`, a new
+`out/notes.txt` produces no row, while a recreated tracked `out/settings.toml`
+is still reported. Ignore rules, submodule boundaries, and tracked paths
+are handled as in a full checkout.
 
 For example, after `git sparse-checkout set --cone in`, the excluded
 `out/settings.toml` is removed from disk and `change` reports nothing. If
@@ -761,7 +769,7 @@ the same inputs produce byte-identical JSON.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 7,
+  "analyzer_version": 8,
   "outcome": "completed",
   "comparison": {
     "mode": "commits",
@@ -794,7 +802,7 @@ result.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 7,
+  "analyzer_version": 8,
   "outcome": "failed",
   "comparison": {
     "mode": "commits",
@@ -824,7 +832,7 @@ is still reported.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 7,
+  "analyzer_version": 8,
   "outcome": "partial",
   "comparison": {
     "mode": "worktree",
@@ -871,7 +879,7 @@ untracked, and `lib/src/lib.rs` was edited and staged, then restored on disk.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 7,
+  "analyzer_version": 8,
   "outcome": "completed",
   "comparison": {
     "mode": "worktree",
@@ -941,7 +949,7 @@ explains why `app` may have been affected.
 ```json
 {
   "schema_version": 1,
-  "analyzer_version": 7,
+  "analyzer_version": 8,
   "outcome": "completed",
   "comparison": {
     "mode": "commits",

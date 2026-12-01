@@ -42,6 +42,17 @@ can do changes, then `just publish-skills`).
 Every module except `report` is private; the public surface is `lib.rs` plus
 `report`.
 
+## Neighbors
+
+Three questions this package answers also have narrower answers elsewhere:
+`sniff blast-radius` (documents whose `blast_radius` names a changed file),
+`sniff repo package-dependencies` (the workspace graph), and
+`hug functions --changed` (current declarations of changed files). What only
+this package adds is the side-by-side comparison: declaration, test,
+configuration-key, and Cargo-record changes, and the dependents of one
+change. Check those tools before growing an analyzer here, and keep
+`docs/overview.md`'s comparison table current when either side changes.
+
 ## Invariants
 
 - **Side-bound facts.** Capture pins each side once; every analyzer reads
@@ -205,6 +216,18 @@ Load the `rust-testing` skill before writing tests.
   `loaders.rs` (one valid and one invalid case per loader through the
   binary), each spawned with a hermetic Git environment.
 - Unit tests sit beside modules as `<module>/tests.rs`.
+- **Fixture cost.** On Windows each Git process costs about 40 ms idle and
+  several times that in a package run, a large share of the time
+  in a multi-case fixture. Start each case from a committed template with
+  `Repo::duplicate` (a file copy, no Git), chain commit pairs in one
+  repository when the comparison reads only commits, and use
+  `Repo::commit_all`, which reads the new commit from the ref file.
+- **Size-bound fixtures.** The bounds in `side.rs` are constants, so a test
+  that crosses the 8 MiB file bound writes a 9 MiB file through Git. The
+  workspace test profile optimizes the crates that hash and inflate those
+  bytes (`blake3`, `sha1dc`, `zlib-rs`); do not add another such fixture.
+  Extend an existing one, and keep one case per bound, not one per mode,
+  file extension, and rename direction.
 - The `test-fixtures` feature (enabled only through the self dev-dependency)
   exposes `change_detection::testing::{analyze_with_hooks, CaptureHooks}`.
   `CaptureHooks` injects worktree mutations after inventory

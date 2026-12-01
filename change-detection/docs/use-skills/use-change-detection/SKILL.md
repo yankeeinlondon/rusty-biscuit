@@ -24,6 +24,17 @@ source inside rusty-biscuit, load the repo's `change-detection` skill.
 | Understand modes, outcomes, and how much an effect proves | [overview.md](overview.md) |
 | Read or script against a JSON report, field by field | [report.md](report.md) |
 
+## Is `change` the right tool?
+
+| Question | Narrower tool | Use `change` when you also need |
+|---|---|---|
+| Which docs list a changed file in `blast_radius`? | `sniff blast-radius` | Any two commits, old-side matches for deletions and moves |
+| Which workspace packages depend on which? | `sniff repo package-dependencies` | Only the dependents of *this* change, with the path (`via`) |
+| What does a changed file declare now? | `hug functions --changed` | Added, removed, and modified declarations and tests between two sides |
+
+Worked examples (a CLI change, a dependency bump, a config edit, your
+uncommitted work) are in [overview.md](overview.md#what-you-can-use-it-for).
+
 ## Rules that answer most questions
 
 1. **Pick the mode for your question.** `change`: everything not yet
@@ -51,7 +62,13 @@ source inside rusty-biscuit, load the repo's `change-detection` skill.
    [relationship rules](report.md#relationships).
 6. **Values never appear.** Config changes name the key, type, and location,
    never the value; no source text or parser message is ever included.
-7. **Read Rust roles and placement limits together.** A helper can have
+   Arrays are compared in order and reported whole, so an edit inside an
+   array names only the key that holds it.
+7. **Filter before you read.** A report on a large monorepo routinely has
+   more than a hundred limits, and `declarations` lists every declaration of
+   a changed file, including `"change": "unchanged"` ones. Filter limits by
+   `path` and declarations by `change`.
+8. **Read Rust roles and placement limits together.** A helper can have
    both roles when its source is loaded in production and test contexts.
    A known test target can share source with a build script and appear
    alongside a `build_script` limit. A test placement names its consuming

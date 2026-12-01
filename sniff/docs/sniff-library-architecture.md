@@ -636,10 +636,8 @@ let untracked = repo.untracked_leaves(&index)?;     // nonignored, directories e
 - **Untracked files.** `untracked_leaves(&index)` walks the worktree with gix's index-aware
   directory walk using ignore rules only: untracked directories are expanded to their files and
   symbolic links, ignored entries are skipped, and an untracked directory holding its own
-  repository is listed in `nested_repositories` instead of being entered. A directory outside a
-  sparse checkout is read too: after `git sparse-checkout set in`, a new `out/notes.txt` is
-  listed, while a recreated tracked `out/b.txt` is not, because the index names it. It never
-  runs the status pipeline, whose index/worktree comparison can run clean filters.
+  repository is listed in `nested_repositories` instead of being entered. It never runs the
+  status pipeline, whose index/worktree comparison can run clean filters.
 - **Worktree settings and submodules.** `worktree_capabilities()` reports `core.fileMode`,
   `core.symlinks`, `core.ignoreCase`, and `core.precomposeUnicode`. `gitlink_checkout(path)`
   reads only the `HEAD` of the checkout at a gitlink path: `None` when it has no `.git` (not

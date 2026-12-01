@@ -10,6 +10,78 @@ This page explains the ideas behind that report: which two sides are
 compared, how a report is built, what its outcome and exit code mean, and
 how much weight each piece of evidence can bear.
 
+## What you can use it for
+
+Each example below is a common question, the command that answers it, and
+what the report tells you. The repository paths come from this monorepo.
+
+**"I added a CLI subcommand. What did I change, and which docs need a
+review?"** Run `change repo --base HEAD~1 --head HEAD` after committing.
+For a commit that adds `sniff repo language`, the report lists:
+
+- the 8 modified files;
+- the 13 declarations that changed (functions such as `run` and
+  `render_text` modified, six test functions added);
+- 6 added tests, under `test_changes`;
+- about 36 `sniff/docs/cli/*.md` pages, as `documentation_declared`
+  effects, because their `blast_radius` lists `sniff/cli/src/args.rs` or
+  `sniff/cli/src/commands.rs`.
+
+**"I bumped a dependency. Who is affected?"** Run the same command on a
+commit that raises `resvg` from `0.45` to `0.47` in two manifests and
+updates `Cargo.lock`. The report lists:
+
+- each manifest record that changed, with old and new requirements, for
+  example `biscuit-terminal/lib/Cargo.toml` `resvg` `0.45 → 0.47`;
+- each `Cargo.lock` record that changed, for example `kurbo` `0.11.3 →
+  0.13.1`, or `gif` removed;
+- every workspace package that depends on the edited packages, directly
+  or through other packages, as `cargo_declared` effects. For this commit,
+  that is 31 packages.
+
+**"I edited CI configuration. What changed?"** For a commit that removes
+`"schedule"` from two `events` arrays in `.github/ci/environments.json`, the
+report says that key `environments` changed value, that it was an array
+before and after, and where it starts. Arrays are compared in order and
+reported whole, and values never appear in a report. So the report says
+which top-level key changed, not which item inside it. Use `git diff` to
+see the value.
+
+**"What does my uncommitted work touch?"** Run `change`. It reads every
+tracked and nonignored untracked file from disk, so it takes longer than the
+two-commit mode. On this monorepo a run takes tens of seconds. The report
+covers staged, unstaged, and new files together: changed declarations, added
+and removed tests, and every package that depends on a package you edited.
+
+### When a simpler tool is enough
+
+Some questions have a faster, narrower answer elsewhere in this monorepo:
+
+| Question | Narrower tool | Use `change` when you also need |
+|---|---|---|
+| Which documents list a changed file in `blast_radius`? | `sniff blast-radius` (dirty, staged, or last commit) | Any two commits, matches on the old side of a deletion or move, and the reason for each match |
+| Which workspace packages depend on which? | `sniff repo package-dependencies` | Only the packages that depend on *this* change, with the path between them |
+| What does a changed file declare now? | `hug functions --changed` (Tree Hugger) | What changed between the two sides: added, removed, or modified declarations and tests |
+| Which files changed? | `git diff --name-status` | Configuration keys, Cargo records, and declarations inside those files |
+
+### What to expect in a report
+
+- **Many limits.** On a large monorepo a report commonly carries more than
+  a hundred limits: macros, trait dispatch, unresolved references, and
+  packages whose ownership is ambiguous. The limits apply to the whole
+  analysis, so filter them by `path` to the files you care about. In JSON,
+  for example:
+
+  ```sh
+  change repo --base HEAD~1 --head HEAD --json \
+    | jq '.limits[] | select((.path.utf8 // "") | startswith("sniff/"))'
+  ```
+
+- **Unchanged declarations are listed too.** `declarations` holds every
+  declaration in a changed file. Filter on `change` for those that changed.
+- **Effects are possibilities, not facts.** See
+  [What the evidence means](#what-the-evidence-means).
+
 ## Comparison modes
 
 Every report compares an **old side** with a **new side**. Pick the mode
