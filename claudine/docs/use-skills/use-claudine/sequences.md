@@ -127,6 +127,18 @@ sequence:
 - A template, a root's or an inline container's, reads its document's
   prepared values: `$schema` defaults (for an absent or `null` value),
   derived properties, and converted values, never the raw file text.
+- Template defaults fill in the order written: a later default reads an
+  earlier one (`file: "{{ slug }}.md"` after `slug`), a default reading its
+  own key or a later one reads it unset, and a step's explicit `null` is
+  kept. A key the document's schema marks `isolated` never reaches a
+  template, and a template may not run `$( … )` or call a function with an
+  effect.
+- Claudine refuses a bad step (null, wrong type, missing name, a reserved or
+  removed key) with its own error before any template runs. After that the
+  list renderer's codes apply: `dm.list.invalid_name` (blank name),
+  `dm.list.template_expression`, `dm.list.template_shell`,
+  `dm.list.invalid_declaration` (a `$state` that does not resolve), and
+  `dm.list.state` (a finished step `$state` refuses).
 - Templates are filled once, when the task graph is built. Writes from the
   root's `initialize` are seen, later writes and on-disk edits are not.
 - A referenced sequence document's `template:` reads its own properties,
@@ -186,7 +198,8 @@ its schema isolates. The list is data: it brings no lifecycle events and no
 - An offset or operator (`./roster.yaml -> list`, `::map(…)`) reads the same
   file as plain data, with no template filled.
 - A failure keeps its `dm.list.*` code (`dm.list.requirement`,
-  `dm.list.reserved_field`, …), so a `failure` handler matches
+  `dm.list.reserved_field`, …). The list is rendered before any task
+  starts, so the root's `blocked` handler (never `failure`) matches
   `err.code == 'dm.list.requirement'`. A dry run reports every bad row at
   its row.
 - `claudine sequence ./roster.yaml` runs nothing: it reports the list's

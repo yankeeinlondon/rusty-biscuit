@@ -1076,7 +1076,7 @@ reached a container's children. A standalone task supplies its unique
 terminal executable as soon as its kind and field are known. The CLI uses
 those facts to describe passive work or link unchecked checks to their
 blocker. Lists normalize through
-`normalize_plan_recovering_at` / `formal::normalize_formal_plan_recovering` /
+`normalize_plan_recovering_at` / `formal::render_formal_plan` with `FormalRender::recover` /
 `source::plan_referenced_sequence_recovering` (an unreadable item keeps its
 authored position); an inline group's legs are judged one by one with
 `grammar::validate_task_grammar_shallow`; `resolve_reference` takes the
@@ -1489,11 +1489,24 @@ a root's `$state`/`template` and an inline container task's
 placement (only beside that owner's inline `sequence: [ … ]`; never on a
 group object) and shape before any row is read, so an empty list still
 fails. A root `$schema` is the document schema, never a declaration.
-`PreparedSequenceSchema` resolves a `$state` once per owner (no triggers,
-no baseline) and judges rows passively. Every authored inline list (YAML root or
-Markdown frontmatter) goes through `formal::normalize_formal_plan` with a
-`FormalOwner` (declaring path, list property, owner values); template
-expressions resolve from the declaring file. Composition reads the view
+Every authored inline list (YAML root or Markdown frontmatter, and every
+inline container) renders through `formal::render_formal_plan` with a
+`FormalOwner` (declaring path, list property, owner values) and a
+`FormalRender` (request context, optional captured `ComposeContext`,
+`recover`): Claudine's own row refusals first (`authored_row_refusal`: null,
+wrong type, retired key, name type, missing name, reserved state key, kept
+with their Claudine codes), then Darkmatter's `PreparedList` under the
+registered `sequence` policy (`formal::sequence_policy`, from
+`registration::sequence_list_rendering`), with ordered template defaults,
+`$state` (`dm.list.state`/`dm.list.invalid_declaration`), the run's
+`sequence_id` as a validation field, and the declaring document's isolated
+keys hidden from the template; the completed rows go to
+`normalize::plan_rendered_rows`. A recovering render numbers structurally
+valid rows before a `$state` failure is pruned, and keeps authored ordinals.
+`preflight/inputs.rs` learns one row's executable through
+`formal::fill_template_default` (Darkmatter's `PreparedList::fill_default`).
+`PreparedSequenceSchema` remains only for an inline container's `$schema`
+check. Template expressions resolve from the declaring file. Composition reads the view
 `resolve.rs::composition_view`/`without_formal_sequence_keys` (root
 `$state`/`template` and inline containers' `$schema`/`$state`/`template`
 dropped, applied by the preparation service too); declaration readers use
@@ -1501,23 +1514,33 @@ dropped, applied by the preparation service too); declaration readers use
 `sequence/document.rs::prepare_sequence_document_values` (frontmatter only,
 shells disabled, body unread, judged through `schema::PrepareMode::Values`)
 when `SequenceSourceOptions::with_compose_context` is set and the template
-has a string default; otherwise authored values under the setters. A whole
+has a string default; otherwise authored values under the setters. They
+travel as `document::OwnerValues` (values plus the preparation's
+`CallerFileOrigins`, from Darkmatter's `ComposeReport::caller_file_origins`,
+via `PreparedComposition::caller_file_origins`); `DocumentFrontmatter::caller_file_origins`
+lets `formal.rs::resolution` and `source.rs::plan_list_document` install them
+with `ResolutionContext::with_caller_file_origins`, so a template's failed
+read of a caller `file(…)` value names the caller's spelling (the value is
+already the caller's absolute path). The dry run's root `kind: list`
+reference reads the root's prepared values too (`check.rs`, via
+`list_caller_values`). A whole
 referenced document fills its template from its own values under the
 setters (and the root's `initialize` writes), never the referrer's, in both
 `source.rs::plan_referenced_sequence` and `inputs.rs::walk_referenced`; the
 research fleets pass `research_prompt` to their shared rosters through a
 root `initialize` `set`. It sets `SequencePlan::document_scope`, whose `declaring_path` is where the root's rows resolve their references (`Loader::walk_plan`, `inputs.rs::walk_referenced`), so a root reference behaves as a direct or nested run; a data selection has no scope and reads as the root's. A prompt task's `with:` files resolve from `PromptReference::with_origin` in passive approval and from `PromptTaskRequest::with_origin_path` in the step barrier and the run (`task_run.rs::task_caller_records`). A container-start reread (`prepare_nested_{sequence,group}`) resolves through the task's `InvocationContext`, as the launch walk did. The preflight `Loader` normalizes every
 inline nested list through the same pipeline
-(`formal::normalize_formal_plan_prepared`: the task's own `template`/`$state`,
+(`formal::render_formal_plan`: the task's own `template`/`$state`,
 and the prepared values of its owner, `Loader::owner_template_values`: the
 invoking document or the whole referenced document the walk is inside,
 taken from discovery's `InputOwner::values` after discovery, else prepared
 once per owner, and only for a string template; never the step view
 `step_frontmatter`, whose authored values miss defaults and derived values) and prepares an inline container's `$schema` into
 `PreflightSequence::inline_schema` (a check only: never a document schema,
-input, or provider hint). Prepared declarations are cached in `NestedSources`
-by file and property, invalidated by declaration or schema-file bytes
-(`Work::SequenceSchemaPrepare`). A nested reread (`prepare_nested_sequence`,
+input, or provider hint). Prepared `$schema` checks are cached in `NestedSources`
+by file and property, invalidated by declaration or schema-file bytes;
+`$state` is prepared by the renderer on each render
+(`Work::SequenceSchemaPrepare` counts both). A nested reread (`prepare_nested_sequence`,
 `load_sequence_with(…, refresh = true)`) rejudges declarations, the check, and
 events, discovers commands from the reread rows as authored (no template, no
 `$state`), and keeps the frozen plan and steps. `Loader::refresh` carries that

@@ -845,8 +845,11 @@ and the property, such as `list[1].id` for the pointer `/list/1/id`, and
 A dry run reports every bad row, each at its row, and still checks the rows
 that render.
 
+A list is rendered before any task starts, so its failure runs the root's
+`blocked` and `finalize` stacks, never `failure`:
+
 ```yaml
-failure:
+blocked:
     - when: "err.code == 'dm.list.requirement'"
       then:
           - say: "The roster needs {{ err.detail.key }}; set it with --set and try again."
@@ -968,20 +971,51 @@ sequence:
 
 #### How a list is normalized
 
-Normalization runs in a fixed order: scalar shorthand (`- blue`) expands to
-`{name: blue}` first, then `template:` fills in, then the generated fields
-(`id`, `index`, `is_first`, …) are added, and `$state` validates the finished
-state last. So `desc` is ordinary authored state by the time `id` and `index`
-are made, and a `template:` default reaches a scalar step exactly as it
-reaches an object one. Executable keys and task options (`prompt`, `with`,
-`when`, …) are not part of the state `$state` judges.
+A sequence document's inline list is rendered by the same renderer as a
+[list document](#list-documents-kind-list), so a list behaves the same
+whether it sits in the document or in its own file. Rendering runs in a
+fixed order:
 
-A `$state` failure names the step's zero-based index, its id, the failing
-property, and which declaration it failed:
+1. Claudine checks each authored step before any template runs: a `null` or
+   non-object step, a removed key (`fail_fast`), a `name` that is not a
+   string, a missing `name` that no `template:` supplies, and a reserved
+   state key (`index`, `seq`, …) each fail with Claudine's own error.
+2. Scalar shorthand (`- blue`) expands to `{name: blue}`.
+3. `template:` fills each step's missing keys **in the order the template
+   lists them**. A default reads the step's own fields and every default
+   filled before it, so a later default can build on an earlier one.
+4. The name is checked (a blank `name` fails with `dm.list.invalid_name`),
+   and the generated fields (`id`, `index`, `is_first`, …) are added.
+5. `$state` validates the finished state last.
+
+```yaml
+template:
+    slug: "{{ name }}-notes"
+    file: "{{ slug }}.md"      # reads the `slug` filled above it
+sequence:
+    - WezTerm                  # slug: WezTerm-notes, file: WezTerm-notes.md
+    - name: Ghostty
+      slug: ghost              # file: ghost.md
+```
+
+So `desc` is ordinary authored state by the time `id` and `index` are made,
+and a `template:` default reaches a scalar step exactly as it reaches an
+object one. A default that reads a key the template fills later, or its own
+key, reads it as unset; write the defaults in the order they depend on each
+other. A step that writes a key as `null` keeps the `null`: a default fills
+only a key the step leaves out. Executable keys and task options (`prompt`,
+`with`, `when`, …) are not part of the state `$state` judges.
+
+A `$state` that requires `sequence_id` still validates: the run's token is
+laid over the state `$state` judges, though a step never authors it.
+
+A `$state` failure is `dm.list.state`. It names the step's one-based row, its
+id, the failing property as a JSON pointer, and the file that declares the
+list:
 
 ```text
-sequence step 0 (`a`) failed schema validation at `color`: "color" is a
-required property (`$state` of `sequence` in /work/root.md)
+row 1 does not satisfy `$state`: "color" is a required property
+(/work/root.md at `/sequence/0`)
 ```
 
 Validation is passive: `$state` reports problems but never changes the
@@ -999,7 +1033,16 @@ reads, lowest precedence first:
    and its derived properties have been computed;
 2. invocation setters (`--set`, `key=value`);
 3. runtime writes the root's `initialize` made;
-4. the step's own fields, which shadow all of the above.
+4. the step's own fields and the defaults already filled, which shadow all
+   of the above.
+
+A key the document's schema marks `isolated` is not passed to its templates,
+exactly as it is not passed to a list document it references. A template
+runs no shell commands and calls no function with an effect: a string
+template that writes `$( … )` fails with `dm.list.template_shell` before any
+step is filled, a call such as `has_alias()` fails the template, and a
+template expression that fails is `dm.list.template_expression`, naming the
+row and the template key.
 
 ```yaml
 kind: sequence
@@ -1018,14 +1061,27 @@ import (`Step@./types.yaml`), or a template's file read resolves from the
 folder of the document that declares it, not from the folder you run
 `claudine` in and not from a referring document's folder.
 
+A file you supply for a property the schema types `file(…)` is the
+exception: it was resolved from the folder you supplied it in before any
+template runs. With `$schema: { data: file(required) }` and
+`template: { who: "{{ load_data(data).who }}" }`, running
+`claudine sequence lists/flow.yaml data=data.json` reads the `data.json` in
+your folder, never one beside `lists/flow.yaml`, and the same holds for a
+`kind: list` document the sequence references. When that file is missing,
+the error names `data.json` as you wrote it.
+
 `$state` accepts every form `$schema` does: an inline mapping, a file
 reference, a named-type import, or a union of these. A malformed or
-unloadable declaration is an error even when the list is empty:
+unloadable declaration is `dm.list.invalid_declaration`, even when the list
+is empty:
 
 ```text
-sequence declaration `$state` (/work/d.yaml) could not be loaded: could not
-resolve $schema reference `nope`
+`$state` does not resolve: could not resolve $schema reference `nope`
+(/work/d.yaml at `/$state`)
 ```
+
+These `dm.list.*` codes, and the `err.detail` each carries, are the ones a
+list document reports (see [List documents](#list-documents-kind-list)).
 
 #### Each sequence owns its own declarations
 
