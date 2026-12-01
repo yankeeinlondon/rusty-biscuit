@@ -1492,6 +1492,17 @@ fn root_plan(
     let frontmatter: Map<String, Value> = source.markdown.frontmatter().as_map().iter()
         .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value)))
         .collect();
+    // As the run, a YAML `kind: list` is judged as a list and has no steps:
+    // each structural finding, or the missing `sequence` of a valid list.
+    if let Some(findings) = super::super::direct_list_findings(source) {
+        if findings.is_empty() {
+            fail(state, CompositionError::sequence_undefined(&source.resolved_path));
+        }
+        for finding in findings {
+            fail(state, super::super::source::list_error(finding));
+        }
+        return (RootList::Unread, None);
+    }
     // A real run refuses a file with no `sequence` once it reads the plan
     // (`phase1c.rs`), so nothing beneath the root is read.
     let Some(sequence) = frontmatter.get("sequence").cloned() else {
@@ -1512,17 +1523,10 @@ fn root_plan(
                 let values = Arc::new(document::owner_values(&authored, &keys, options, None, || {
                     Ok(std::borrow::Cow::Borrowed(source))
                 })?);
-                let state_schema = keys.state_schema
-                    .map(|declaration| super::super::declarations::PreparedSequenceSchema::prepare(
-                        declaration, &source.resolved_path, super::super::declarations::STATE_KEY,
-                        options.file_resolution_context(),
-                    ))
-                    .transpose()?;
-                let mut recovered = formal::normalize_formal_plan_recovering(
+                let mut recovered = formal::render_formal_plan(
                     items.clone(),
                     formal::FormalOwner { keys, declaring_path: &source.resolved_path, list_property: "sequence", values: &*values },
-                    state_schema.as_ref(), SequenceSource::Inline, &source.resolved_path, true,
-                    options.file_resolution_context(),
+                    SequenceSource::Inline, &source.resolved_path, true, options.formal_render(true),
                 )?;
                 recovered.plan.document_scope = Some(Arc::new(document::SequenceDocumentScope {
                     declaring_path: source.resolved_path.clone(),

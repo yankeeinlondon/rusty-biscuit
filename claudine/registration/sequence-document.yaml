@@ -1,6 +1,8 @@
 # The sequence document's catalog, applied to any Markdown document that sets
 # `sequence` to a non-null value or declares `kind: sequence`. Referenced
-# tasks, groups, and group catalogs are selected by their own kinds.
+# tasks, groups, and group catalogs are selected by their own kinds. A
+# `kind: list` document is a data list, never a sequence document: a stray
+# `sequence` in it is the shared list contract's diagnostic to report.
 # Hand-maintained; see claudine/docs/topics/schemas.md.
 #
 # `sequence` is matched once per non-null YAML type, so a value of the wrong
@@ -34,6 +36,7 @@ match:
               - kind: literal(task; required)
               - kind: literal(group; required)
               - kind: literal(group-catalog; required)
+              - kind: literal(list; required)
         - group:
               - kind: literal(sequence; required)
               - sequence: string(required)

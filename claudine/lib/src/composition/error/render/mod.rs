@@ -125,6 +125,7 @@ impl BlockError for CompositionError {
             | CompositionError::SequenceSourceRead { .. }
             | CompositionError::SequenceSourceParse { .. }
             | CompositionError::SequenceExternalWrongType { .. }
+            | CompositionError::SequenceList { .. }
             | CompositionError::SequenceStepNameMissing { .. }
             | CompositionError::SequenceStepNameWrongType { .. }
             | CompositionError::SequenceReservedTemplateKey { .. }
@@ -147,7 +148,6 @@ impl BlockError for CompositionError {
             | CompositionError::SequenceExpressionFailed { .. }
             | CompositionError::SequenceShellFailed { .. }
             | CompositionError::SequenceNullItem { .. }
-            | CompositionError::SequenceStateSchemaViolation { .. }
             | CompositionError::SequenceDeclarationMisplaced { .. }
             | CompositionError::SequenceDeclarationShape { .. }
             | CompositionError::SequenceDeclarationLoad { .. }
@@ -558,6 +558,9 @@ impl Diagnostic for CompositionError {
             CompositionError::WithFrontmatter { inner, .. }
             | CompositionError::LifecycleEvaluationAlreadyEmitted { inner } => inner.code(),
             CompositionError::CheckFailed { cause, .. } => checked_diagnostic(cause).code(),
+            // A list a sequence read speaks with Darkmatter's shared
+            // `dm.list.*` code, never a Claudine one.
+            CompositionError::SequenceList { error, .. } => error.code().as_str(),
             // A `current` read naming no member, met by any site and kept
             // by any wrapper: the one evaluation failure an author can fix
             // by spelling, so it keeps its own code.
@@ -704,6 +707,7 @@ impl Diagnostic for CompositionError {
                 return inner.detail();
             }
             CompositionError::CheckFailed { cause, .. } => return checked_diagnostic(cause).detail(),
+            CompositionError::SequenceList { error, .. } => return error.detail(),
             _ => {}
         }
         if let Some(path) = unknown_current_member_in(self) {

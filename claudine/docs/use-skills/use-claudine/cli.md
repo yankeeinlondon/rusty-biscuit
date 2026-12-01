@@ -169,8 +169,9 @@ Reports never show configuration values or permission contents.
 - `--json` prints one array of `{id, severity, summary, detail, fixable}`
   objects; branch on `id`, `severity`, and `fixable`, not on the wording.
 - `--fix` repairs only two rows: `registration` (republishes Claudine's
-  format 3 schema bundle under `~/.claudine/registrations/darkmatter/` —
-  upgrading an older format 1 or format 2 installation in place, writing
+  schema bundle under `~/.claudine/registrations/darkmatter/` in the
+  installed format, 3 or 4 — upgrading an older format 1 or format 2
+  installation in place to format 3, writing
   `manifest.yaml` last, and restoring missing or modified members including
   any derived `expression-facts` companion — writes the `register` entry in
   an existing `~/.darkmatter.yaml` and drops any entry still naming the

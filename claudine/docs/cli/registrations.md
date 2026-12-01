@@ -42,6 +42,29 @@ not what is installed, so they work before anything was ever published.
 `publish` is a reserved word, never a file path: every published path ends
 in `.yaml` or `.json`.
 
+## Which format it installs
+
+The command lists, prints, and publishes the **format 4** registration.
+Format 4 is the same set of files as format 3, except that the
+`kind: sequence` definition (`schemas/formal-sequence-file.yaml`) also
+declares `list-rendering`, so `md` and DMLS can read a `kind: sequence` file
+as a list (its rows are under `sequence`). Claudine generates that block
+from its sequence reserved-key catalog when it builds the format 4 set; the
+file in `claudine/registration/` does not contain it.
+
+| What you run | Format it writes |
+| --- | --- |
+| `claudine registrations publish` (and `just install`) | always format 4 |
+| `claudine setup`, `claudine doctor --fix` | the format already installed (3 or 4); format 3 in a fresh home, over a format 2 manifest, or over a manifest whose format Darkmatter does not accept |
+
+Publish format 4 only once every Darkmatter (`md`, DMLS) that reads it is
+new enough: a Darkmatter that reads only format 3 refuses the whole
+registration with `unsupported host registration format version 4`, and
+then knows none of Claudine's schemas. Until you publish, setup keeps a
+format 3 installation working. To go back, publish format 3 from a
+library caller, or delete `~/.claudine/registrations/darkmatter/` and run
+`claudine setup`.
+
 ## Output
 
 Every form prints one pretty-printed JSON document and a newline to stdout,
@@ -104,7 +127,7 @@ included (`./schemas/seq.yaml`, a backslash), exits 1 with nothing on stdout:
 Error: `./schemas/seq.yaml` is not a published registration path; run `claudine registrations` for the list
 ```
 
-The manifest's `contents` is the format 3 `darkmatter-host` manifest
+The manifest's `contents` is the format 4 `darkmatter-host` manifest
 Darkmatter reads. `files` lists every YAML schema member (excluding
 `globals.lifecycle.json` and any derived `.facts.json` companion),
 `lifecycle` names the lifecycle artifact, and `digests` lists every other
@@ -114,7 +137,7 @@ digest (a different hash from the listing's XXH64 `hash`):
 ```yaml
 # Written by Claudine from the registration compiled into it, and rewritten when that changes; do not edit.
 kind: darkmatter-host
-format_version: 3
+format_version: 4
 host: claudine
 version: "0.1.0"
 files:
@@ -145,8 +168,9 @@ again finishes the job.
 Publishing never edits `~/.darkmatter.yaml`. The `register` entry that
 points `md` and DMLS at the manifest is added by Claudine's first-run setup.
 
-No other `claudine` command reads or repairs the installed files. If a file
-is missing or edited, run `claudine registrations publish` (or
+Apart from `claudine setup` and `claudine doctor --fix`, no other
+`claudine` command reads or repairs the installed files. If a file is
+missing or edited, run `claudine registrations publish` (or
 `just install`) to restore it; until then `md` and DMLS refuse the whole
 registration (see
 [Schemas → Hand edits, recovery, and overrides](../topics/schemas.md#hand-edits-recovery-and-overrides)).

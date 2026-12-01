@@ -14,8 +14,8 @@
 //!   `<file-ref> [-> offset] [::op(args)]` suffix parser;
 //! - [`data`] — multi-format loading, offset traversal, operator application;
 //! - [`expr`] — expression evaluation for dynamic sources and templates;
-//! - [`formal`] — the one pipeline for authored lists (scalar shorthand →
-//!   `template:` → generated fields → `$state`) every entry mode shares;
+//! - [`formal`] — the one pipeline for authored lists, rendered by
+//!   Darkmatter's shared list renderer, that every entry mode shares;
 //! - [`document`] — the document that owns a list, and the prepared values
 //!   its `template:` reads;
 //! - [`normalize`] — strict/lenient state normalization, id suffixing, and the
@@ -136,6 +136,15 @@ impl<'a> SequenceSourceOptions<'a> {
     pub fn file_resolution_context(&self) -> &'a biscuit_file::FileResolutionContext {
         self.file_resolution_context
     }
+
+    /// How a formal list read with these options renders.
+    pub(crate) fn formal_render(&self, recover: bool) -> formal::FormalRender<'a> {
+        formal::FormalRender {
+            file_resolution_context: self.file_resolution_context,
+            compose_context: self.compose_context,
+            recover,
+        }
+    }
 }
 
 /// Detect and resolve a sequence plan from a resolved composition source.
@@ -238,6 +247,9 @@ fn resolve_root_plan(
     options: SequenceSourceOptions<'_>,
 ) -> Result<Option<SequencePlan>, CompositionError> {
     let fm = source.markdown.frontmatter();
+    if let Some(findings) = direct_list_findings(source) {
+        return findings.into_iter().next().map_or(Ok(None), |finding| Err(source::list_error(finding)));
+    }
     let sequence_value = match fm.as_map().get("sequence") {
         Some(v) => v.clone(),
         None => return Ok(None),
@@ -271,7 +283,7 @@ fn resolve_root_plan(
             let values = Arc::new(document::owner_values(&authored, &keys, &options, None, || {
                 Ok(std::borrow::Cow::Borrowed(source))
             })?);
-            let mut plan = formal::normalize_formal_plan(
+            let mut plan = formal::render_formal_plan(
                 items,
                 formal::FormalOwner {
                     keys,
@@ -282,8 +294,9 @@ fn resolve_root_plan(
                 Source::Inline,
                 &source.resolved_path,
                 fail_fast,
-                options.file_resolution_context,
-            )?;
+                options.formal_render(false),
+            )?
+            .plan;
             // The runtime grammar's own refusals are more precise (a task's
             // declaration, a `$state` that does not load), so the kind judges
             // only what that grammar accepted, before anything runs.
@@ -313,11 +326,22 @@ fn resolve_root_plan(
                 &source.resolved_path,
                 options.file_resolution_context,
             )?;
-            source::load_referenced_sequence(
+            let loaded = data::load_document(&path)?;
+            // A list document's templates and `$schema` read this document's
+            // prepared values (its setters and `initialize` writes
+            // included); a data operator reads its authored frontmatter.
+            let caller = if source::is_list_document(&loaded.value, &reference, &path) {
+                list_caller_values(source, &frontmatter, &options)?
+            } else {
+                None
+            };
+            source::plan_referenced_sequence(
                 &reference,
                 &path,
+                &loaded.value,
+                Arc::new(loaded.orders),
                 &source.resolved_path,
-                &frontmatter,
+                caller.as_ref().unwrap_or(&frontmatter),
                 fail_fast,
                 &options,
             )?
@@ -332,6 +356,52 @@ fn resolve_root_plan(
     }
 
     Ok(Some(plan))
+}
+
+/// The shared list contract's structural findings, in source order, when
+/// `source` is a YAML file declaring `kind: list`; `None` for any other
+/// source.
+///
+/// Such a file is a data list, never a sequence document, so a stray
+/// `sequence:` in it is a list diagnostic rather than steps to run. Running
+/// it as a run's own steps is not a route: a valid list declares no
+/// sequence, and a sequence reads it by reference (`sequence: ./list.yaml`).
+pub(crate) fn direct_list_findings(
+    source: &ResolvedCompositionSource,
+) -> Option<Vec<darkmatter::markdown::lists::ListError>> {
+    let fm = source.markdown.frontmatter();
+    if !super::resolve::is_yaml_source(&source.resolved_path)
+        || fm.as_map().get("kind").and_then(|kind| kind.as_str()) != Some("list")
+    {
+        return None;
+    }
+    let root: Map<String, Value> = fm
+        .as_map()
+        .iter()
+        .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value)))
+        .collect();
+    let kind = darkmatter::markdown::lists::ListKind::Builtin;
+    Some(darkmatter::markdown::lists::structural_findings(&root, &source.resolved_path, &kind))
+}
+
+/// The values a list document the root `source` references reads as its
+/// caller: the root's prepared values under the caller's layers when
+/// `options` carries the invocation's captured context; `None` otherwise,
+/// for its authored frontmatter under the setters.
+fn list_caller_values(
+    source: &ResolvedCompositionSource,
+    frontmatter: &Map<String, Value>,
+    options: &SequenceSourceOptions<'_>,
+) -> Result<Option<Map<String, Value>>, CompositionError> {
+    if let Some(values) = document::prepared_owner_values(options, None, || Ok(std::borrow::Cow::Borrowed(source)))? {
+        return Ok(Some(values));
+    }
+    let Some(Value::Object(setters)) = options.caller_layers.and_then(|layers| layers.set_overrides.as_ref()) else {
+        return Ok(None);
+    };
+    let mut values = frontmatter.clone();
+    values.extend(setters.iter().map(|(key, value)| (key.clone(), value.clone())));
+    Ok(Some(values))
 }
 
 /// Resolve a whole-value `{{ … }}` source.

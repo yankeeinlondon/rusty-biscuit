@@ -11,7 +11,9 @@
 //! layer, root unions included (`inline-composition.yaml`'s `prompt` /
 //! `sections` arms), below every ordinary schema-root trigger, which keeps
 //! its higher precedence. Its triggers' origins are
-//! `embedded:claudine/schemas/<file>`; no host file is named.
+//! `embedded:claudine/schemas/<file>`; no host file is named. The bundle is
+//! the format 4 inventory ([`RegistrationInventory::claudine_lists`]), so
+//! `kind: sequence` is a registered list kind in process.
 //!
 //! The trigger payloads are served prepared from Claudine's shipped artifact
 //! ([`super::shipped`]) while it is accepted, and prepared from the
@@ -117,9 +119,10 @@ fn hosts_of_shared(profile: Arc<RegisteredHostProfile>) -> Arc<RegisteredHosts> 
     Arc::new(RegisteredHosts::new(Arc::new(loaded)))
 }
 
-/// The profile of the compiled inventory, prepared once per process.
+/// The profile of the compiled format 4 inventory, prepared once per
+/// process.
 ///
-/// It is both [`RegistrationInventory::claudine`]'s verification and
+/// It is both [`RegistrationInventory::claudine_lists`]' verification and
 /// [`claudine_hosts`]' profile: preparing it is most of a short command's
 /// run (about 0.25 s of a debug `claudine compose --dry-run`), so a process
 /// that verifies the inventory and then composes must not prepare it twice.
@@ -130,15 +133,34 @@ fn hosts_of_shared(profile: Arc<RegisteredHostProfile>) -> Arc<RegisteredHosts> 
 /// registration tests catch.
 pub(crate) fn compiled_profile() -> &'static Arc<RegisteredHostProfile> {
     static PROFILE: OnceLock<Arc<RegisteredHostProfile>> = OnceLock::new();
-    PROFILE.get_or_init(|| {
-        profile_of_with(RegistrationInventory::compiled_claudine(), &super::shipped::registered_payload)
-            .map(Arc::new)
-            .unwrap_or_else(|refusals| panic!("Claudine's compiled registration inventory must verify: {refusals:#?}"))
+    PROFILE.get_or_init(|| compiled_profile_of(RegistrationInventory::compiled_claudine_lists()))
+}
+
+/// The profile of the compiled format 3 inventory, prepared once per
+/// process: [`RegistrationInventory::claudine`]'s verification. Only a
+/// process that publishes, inspects, or repairs a format 3 installation
+/// prepares it.
+///
+/// ## Panics
+///
+/// As [`compiled_profile`].
+pub(crate) fn compiled_fresh_profile() -> &'static Arc<RegisteredHostProfile> {
+    static PROFILE: OnceLock<Arc<RegisteredHostProfile>> = OnceLock::new();
+    PROFILE.get_or_init(|| compiled_profile_of(RegistrationInventory::compiled_claudine()))
+}
+
+fn compiled_profile_of(inventory: &RegistrationInventory) -> Arc<RegisteredHostProfile> {
+    profile_of_with(inventory, &super::shipped::registered_payload).map(Arc::new).unwrap_or_else(|refusals| {
+        panic!(
+            "Claudine's compiled format {} registration inventory must verify: {refusals:#?}",
+            inventory.format_version()
+        )
     })
 }
 
-/// The registered hosts of an in-process launch: Claudine's compiled
-/// registration alone, built once per process.
+/// The registered hosts of an in-process launch: Claudine's compiled format
+/// 4 registration alone, built once per process, so in-process selection
+/// knows the `sequence` list kind whatever is installed.
 ///
 /// ## Panics
 ///
@@ -149,7 +171,7 @@ pub fn claudine_hosts() -> &'static Arc<RegisteredHosts> {
     HOSTS.get_or_init(|| hosts_of_shared(Arc::clone(compiled_profile())))
 }
 
-/// Claudine's compiled registration as a registered host profile
+/// Claudine's compiled format 4 registration as a registered host profile
 /// ([`claudine_hosts`]'s one profile).
 ///
 /// ## Panics

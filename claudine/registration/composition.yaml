@@ -8,7 +8,9 @@
 # `model` to a non-null value, unless inline-composition.yaml selects it. The
 # exclusion repeats inline-composition.yaml's condition for prompts and
 # sections. Explicit task, group and group-catalog kinds have their own
-# triggers. Each key is matched once per
+# triggers, and a `kind: list` document is a data list judged by the shared
+# list contract, never a document Claudine runs, even when it writes
+# `sequence` or a control. Each key is matched once per
 # non-null YAML type, so a value of the wrong type still selects this schema
 # and the payload then rejects it. The shared Darkmatter events
 # `initialize`, `cancelled`, and `finalize` never select it on their own.
@@ -27,6 +29,7 @@ match:
               - kind: literal(task; required)
               - kind: literal(group; required)
               - kind: literal(group-catalog; required)
+              - kind: literal(list; required)
         - none:
               - all:
                     - group:

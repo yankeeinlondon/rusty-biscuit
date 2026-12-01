@@ -234,6 +234,11 @@ fn plan_referenced(
         });
     }
 
+    if is_list_document(document, reference, path) {
+        let root = document.as_object().expect("a list document has an object root");
+        return plan_list_document(root, path, invocation_path, frontmatter, document_fail_fast, options, recover);
+    }
+
     let formal = is_formal_sequence(document, reference);
     let list_property = reference.offset.as_deref().unwrap_or("");
     // The data layer does not know the file it reads items from.
@@ -272,17 +277,9 @@ fn plan_referenced(
         let owner = formal::FormalOwner { keys, declaring_path: path, list_property: "sequence", values: &*values };
         let source = SequenceSource::External { path: path.to_path_buf() };
         let authored_items = if recover { items.clone() } else { Vec::new() };
-        let mut recovered = if recover {
-            let state_schema = formal::prepare_state_schema(&owner, file_resolution_context)?;
-            formal::normalize_formal_plan_recovering(
-                items, owner, state_schema.as_ref(), source, invocation_path, document_fail_fast, file_resolution_context,
-            )?
-        } else {
-            let plan = formal::normalize_formal_plan(
-                items, owner, source, invocation_path, document_fail_fast, file_resolution_context,
-            )?;
-            super::normalize::RecoveredPlan::whole(plan)
-        };
+        let mut recovered = formal::render_formal_plan(
+            items, owner, source, invocation_path, document_fail_fast, options.formal_render(recover),
+        )?;
         let plan = &mut recovered.plan;
         // The steps are the referenced document's own `sequence:` list, read
         // without an offset or operator, so its authored key order applies
@@ -357,12 +354,172 @@ fn line_delimited_label(path: &Path) -> String {
 /// A document is a *formal* sequence when its root carries `sequence:` and the
 /// reference reads that root directly. Reaching into it with an offset, or
 /// reshaping it with an operator, means the caller is treating it as data.
+/// A document declaring `kind: list` is never one, whatever keys it holds: a
+/// stray `sequence:` in it is a list diagnostic, never steps to run.
 pub(crate) fn is_formal_sequence(document: &Value, reference: &SequenceReference) -> bool {
     reference.offset.is_none()
         && reference.operator.is_none()
+        && !declares_list_kind(document)
         && document
             .as_object()
             .is_some_and(|root| root.contains_key("sequence"))
+}
+
+/// Whether `document`'s authored `kind` is exactly the string `list`.
+pub(crate) fn declares_list_kind(document: &Value) -> bool {
+    document.get("kind").and_then(Value::as_str) == Some("list")
+}
+
+/// Whether `reference` reads `document` (at `path`) as a list document: a
+/// whole local YAML file declaring `kind: list`, whose rows Darkmatter's
+/// shared renderer produces. An offset or operator reads the same file as
+/// foreign data, and a list in another format is not a list document.
+pub(crate) fn is_list_document(document: &Value, reference: &SequenceReference, path: &Path) -> bool {
+    reference.offset.is_none()
+        && reference.operator.is_none()
+        && declares_list_kind(document)
+        && !data::is_markdown(path)
+        && SourceFormat::for_path(path) == SourceFormat::Yaml
+}
+
+/// A [`CompositionError::SequenceList`] for `error`, located at the list
+/// file and the property its pointer names.
+pub(crate) fn list_error(error: darkmatter::markdown::lists::ListError) -> CompositionError {
+    let property = pointer_property(error.property());
+    let site = match error.source_file() {
+        Some(file) if property.is_empty() => SequenceSite::file(file),
+        Some(file) => SequenceSite::at(file, &property),
+        None => SequenceSite::unlocated(),
+    };
+    CompositionError::SequenceList { error, site: Box::new(site) }
+}
+
+/// A list render's failure: a typed list failure, or an expression outcome
+/// in its own channel (a dry run's unavailable value, an exhausted budget),
+/// which stays the expression failure a sequence source reports.
+pub(crate) fn list_failure(failure: darkmatter::markdown::lists::ListFailure, path: &Path) -> CompositionError {
+    use darkmatter::markdown::lists::ListFailure;
+    match failure {
+        ListFailure::List(error) => list_error(*error),
+        ListFailure::Expression(error) => CompositionError::SequenceExpressionFailed {
+            expression: format!("the list {}", biscuit_file::to_forward_slash_string(path)),
+            source: super::super::error::SequenceExpressionCause::Evaluate(error),
+            site: Box::new(SequenceSite::file(path)),
+        },
+    }
+}
+
+/// An RFC 6901 `pointer` as the dotted property a sequence site names
+/// (`/list/1/name` is `list[1].name`); the root pointer names none.
+fn pointer_property(pointer: &str) -> String {
+    let mut property = String::new();
+    for token in pointer.split('/').skip(1) {
+        let token = token.replace("~1", "/").replace("~0", "~");
+        if !property.is_empty() && token.parse::<usize>().is_ok() {
+            property.push_str(&format!("[{token}]"));
+        } else {
+            if !property.is_empty() {
+                property.push('.');
+            }
+            property.push_str(&token);
+        }
+    }
+    property
+}
+
+/// The plan of the list document `root` at `path`, rendered by Darkmatter's
+/// shared renderer for the document at `invocation_path`, whose `caller`
+/// values (less the keys its schema isolates) its templates and `$schema`
+/// read. The shared structural checks judge the file before any template
+/// runs; the completed rows then become steps through
+/// [`super::normalize::plan_rendered_rows`]. The list is data the caller
+/// selected: the plan has no document scope of its own.
+///
+/// With `recover`, a row whose failure a caller may recover from (its shape,
+/// name, a reserved key it authors, its finished state, or its task grammar)
+/// is set aside at its authored ordinal; the second value is the authored
+/// rows the failures index.
+///
+/// ## Errors
+///
+/// [`CompositionError::SequenceList`] for the list's `dm.list.*` failure,
+/// and an expression outcome in its own channel as
+/// [`CompositionError::SequenceExpressionFailed`].
+fn plan_list_document(
+    root: &Map<String, Value>,
+    path: &Path,
+    invocation_path: &Path,
+    caller: &dyn DocumentFrontmatter,
+    document_fail_fast: bool,
+    options: &SequenceSourceOptions<'_>,
+    recover: bool,
+) -> Result<(super::normalize::RecoveredPlan, Vec<Value>), CompositionError> {
+    use darkmatter::markdown::lists::{
+        ListCaller, ListDeclaration, ListKind, PreparedList, RenderOptions, structural_findings,
+    };
+    let file_resolution_context = options.file_resolution_context();
+    // The file's shape is judged before anything is evaluated; a recovering
+    // read leaves a row's own failure to the render, which sets it aside.
+    if let Some(finding) = structural_findings(root, path, &ListKind::Builtin)
+        .into_iter()
+        .find(|finding| !recover || !finding.is_recoverable())
+    {
+        return Err(list_error(finding));
+    }
+    let declaration = ListDeclaration::from_document(root, path, &ListKind::Builtin).map_err(list_error)?;
+    let resolution = crate::composition::document_expression_resolution_context(
+        invocation_path, options.compose_context, file_resolution_context, None,
+    )?;
+    let lookup = SourceExpressionLookup::new(caller, file_resolution_context, invocation_path);
+    let caller = ListCaller::new(&lookup, &resolution)
+        .with_isolated(caller_isolated_keys(invocation_path, file_resolution_context))
+        .with_document(invocation_path);
+    let prepared = PreparedList::prepare(declaration, &caller).map_err(|failure| list_failure(failure, path))?;
+    // The run's token is allocated before the rows render, so a legacy
+    // `$state` that requires `sequence_id` judges the value the steps carry.
+    let sequence_id = super::normalize::allocate_sequence_id(invocation_path);
+    let render = RenderOptions::default()
+        .with_validation_fields(Map::from_iter([("sequence_id".to_string(), Value::String(sequence_id.clone()))]));
+    let (rendered, failures) = if recover {
+        let recovered = prepared.render_recovering(&caller, &render).map_err(|failure| list_failure(failure, path))?;
+        (recovered.list, recovered.failures)
+    } else {
+        (prepared.render(&caller, &render).map_err(|failure| list_failure(failure, path))?, Vec::new())
+    };
+    let rows_property = prepared.declaration().source().rows_key().to_string();
+    let source = SequenceSource::DataFile { path: path.to_path_buf(), list: rows_property.clone(), operator: None };
+    let mut recovered = super::normalize::plan_rendered_rows(
+        rendered.rows(), source, path, document_fail_fast, &rows_property, sequence_id, recover,
+    )?;
+    if !failures.is_empty() {
+        recovered.failures.extend(failures.into_iter().map(|error| super::normalize::ItemFailure {
+            index: error.row().map_or(0, |row| row.saturating_sub(1)),
+            error: list_error(error),
+        }));
+        recovered.failures.sort_by_key(|failure| failure.index);
+    }
+    let authored = if recover { prepared.declaration().rows().to_vec() } else { Vec::new() };
+    Ok((recovered, authored))
+}
+
+/// The keys the document at `invocation_path` never passes to a child, as
+/// its schema declares them; Darkmatter's baseline ones when the document
+/// cannot be read here (its own preparation reports why).
+pub(crate) fn caller_isolated_keys(
+    invocation_path: &Path,
+    file_resolution_context: &FileResolutionContext,
+) -> Arc<std::collections::BTreeSet<String>> {
+    let markdown = if data::is_markdown(invocation_path) {
+        darkmatter::markdown::Markdown::try_from(invocation_path).ok()
+    } else {
+        crate::composition::load_yaml_document(invocation_path).ok()
+    };
+    match markdown {
+        Some(markdown) => {
+            crate::composition::schema::document_isolated_keys(&markdown, invocation_path, file_resolution_context)
+        }
+        None => Arc::clone(darkmatter::markdown::schemas::darkmatter_baseline_isolated_keys()),
+    }
 }
 
 /// A whole referenced document supplies authored rows. Source strings are

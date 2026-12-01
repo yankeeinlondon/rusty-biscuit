@@ -49,6 +49,8 @@ pub use darkmatter::lifecycle::envelope::{
     DIAGNOSTIC_SNAPSHOT_SCHEMA_VERSION, DiagnosticCatalog, DiagnosticCause, DiagnosticSnapshot,
 };
 
+use darkmatter::markdown::lists::{ListError, ListErrorCode};
+
 use super::{Diagnostic, code_spec, next_registered_cause, null_detail_for};
 use crate::harness::runtime::concise_message;
 
@@ -70,6 +72,11 @@ impl DiagnosticCatalog for ClaudineDiagnostics {
     }
 
     fn snapshot_for_code(&self, code: &str, message: String) -> Option<DiagnosticSnapshot> {
+        // A `dm.list.*` code is Darkmatter's shared list catalog's, never a
+        // Claudine row.
+        if let Some(code) = ListErrorCode::from_code(code) {
+            return Some(ListError::snapshot_for_code(code, message));
+        }
         <DiagnosticSnapshot as DiagnosticSnapshotExt>::from_code(code, message)
     }
 
@@ -146,6 +153,11 @@ impl DiagnosticSnapshotExt for DiagnosticSnapshot {
     }
 
     fn select(error: &(dyn StdError + 'static)) -> Option<Self> {
+        // A list's typed failure speaks for itself with the shared
+        // `dm.list.*` code and detail, whatever Claudine wrapper carries it.
+        if let Some(list) = list_cause(error) {
+            return Some(list.snapshot());
+        }
         match super::select_effective_diagnostic(error).and_then(|selected| selected.diagnostic()) {
             Some(selected) => Some(Self::from_diagnostic(selected)),
             // An evaluation failure that reached the boundary still as
@@ -176,6 +188,26 @@ impl DiagnosticSnapshotExt for DiagnosticSnapshot {
             frontmatter_excerpt: None,
         })
     }
+}
+
+/// The first [`ListError`] in `error`'s chain: its `source()` causes and,
+/// at a Claudine diagnostic, the cause it names for selection
+/// ([`Diagnostic::diagnostic_source`]), which a boxed wrapper keeps off
+/// `source()`.
+fn list_cause<'e>(error: &'e (dyn StdError + 'static)) -> Option<&'e ListError> {
+    let mut current = Some(error);
+    let mut depth = 0;
+    while let Some(error) = current {
+        if let Some(found) = ListError::find_in(error) {
+            return Some(found);
+        }
+        depth += 1;
+        if depth >= super::MAX_SELECTION_DEPTH {
+            return None;
+        }
+        current = super::as_diagnostic(error).and_then(Diagnostic::diagnostic_source);
+    }
+    None
 }
 
 /// The constructor of [`DiagnosticCause`] that reads Claudine's diagnostic

@@ -14,7 +14,7 @@
     },
     {
       "identity": "claudine/registration/composition.yaml",
-      "digest": "186ed6b9ef5fe360"
+      "digest": "8de1f1dc81a3f1a9"
     },
     {
       "identity": "claudine/registration/content-policy.yaml",
@@ -54,7 +54,7 @@
     },
     {
       "identity": "claudine/registration/inline-composition.yaml",
-      "digest": "16685ee081e092ac"
+      "digest": "a2499a6cb1bcf5ac"
     },
     {
       "identity": "claudine/registration/lifecycle-events.yaml",
@@ -74,7 +74,7 @@
     },
     {
       "identity": "claudine/registration/sequence-document.yaml",
-      "digest": "40e225daf964c6f7"
+      "digest": "af43cd15b6401bb7"
     },
     {
       "identity": "claudine/registration/sequence.yaml",

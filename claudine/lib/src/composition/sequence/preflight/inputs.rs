@@ -513,7 +513,7 @@ impl Discovery<'_> {
                 }
                 _ => continue,
             };
-            let Some(executable) = self.recovered(self.executable_of(map, scope, declaring_path))? else { continue };
+            let Some(executable) = self.recovered(self.executable_of(map, index, list_property, scope, declaring_path))? else { continue };
             match executable {
                 Executable::Found(field, value) => {
                     let walked = self.walk_executable(field, &value, map, origin, &property, scope);
@@ -530,27 +530,33 @@ impl Discovery<'_> {
     }
 
     /// The executable an item declares, or the one its owner's `template:`
-    /// fills in for it.
+    /// fills in for it, through the shared renderer's single-default fill
+    /// (the defaults before it filled in authored order). A default reading
+    /// an input its owner misses is left pending.
     fn executable_of(
-        &self, map: &Map<String, Value>, scope: &Scope<'_>, declaring_path: &Path,
+        &self, map: &Map<String, Value>, index: usize, list_property: &str, scope: &Scope<'_>, declaring_path: &Path,
     ) -> Result<Executable, CompositionError> {
         if let Some((key, value)) = map.iter().find(|(key, _)| reserved::is_executable_key(key)) {
             let field = ExecutableField::from_key(key).expect("filtered to executable keys");
             return Ok(Executable::Found(field, value.clone()));
         }
-        let Some((key, default)) = scope.template
-            .and_then(|template| template.iter().find(|(key, _)| reserved::is_executable_key(key)))
-        else {
+        let Some(template) = scope.template else { return Ok(Executable::None) };
+        let Some((key, default)) = template.iter().find(|(key, _)| reserved::is_executable_key(key)) else {
             return Ok(Executable::None);
         };
         let field = ExecutableField::from_key(key).expect("filtered to executable keys");
         if let Value::String(raw) = default && reads_template(raw) && self.owner_missing(scope.owner) {
             return Ok(Executable::Pending(field, raw.clone()));
         }
+        let render = formal::FormalRender {
+            file_resolution_context: self.options.file_resolution_context,
+            compose_context: Some(&self.options.compose_context),
+            recover: false,
+        };
         let filled = formal::fill_template_default(
-            default, map, &*scope.values, declaring_path, self.options.file_resolution_context,
+            template, key, map, index, &*scope.values, declaring_path, list_property, render,
         )?;
-        Ok(Executable::Found(field, filled))
+        Ok(filled.map_or(Executable::None, |value| Executable::Found(field, value)))
     }
 
     /// Record a reference as pending when it reads a template while its owner

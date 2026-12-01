@@ -152,8 +152,20 @@ feature). A first claudine run in a fixture with no Claudine config therefore
 rewrites `~/.darkmatter.yaml` to the reference; read saved rules from
 `~/.claudine/config.yaml` there. The full setup order is
 `config/setup.rs::setup_claudine`: `composition::registration::publish` the
-fixed format 3 tree using `RegistrationInventory::claudine`, which verifies the
-compiled inventory through Darkmatter's embedded bundle preparation.
+fixed tree in the installed manifest's format, read under the publisher lock
+(`registration::installed_format` via Darkmatter's `admit_installed_manifest`,
+`Publisher::retained_inventory`, `RegistrationInventory::retaining`: 4 stays
+4, anything else, fresh, format 2, or unadmitted, gets format 3 from
+`RegistrationInventory::claudine`), each inventory verified through Darkmatter's
+embedded bundle preparation. Two inventories are compiled in
+(`registration/published.rs`): format 3 (`claudine`, the sources exactly) and
+format 4 (`claudine_lists`, `SEQUENCE_KIND_MEMBER` plus a generated
+`list-rendering` from `sequence_list_rendering()`, derived from
+`sequence/reserved.rs` and `removed.rs`; never hand-written in the YAML);
+`claudine_hosts` serves format 4, so `sequence` is a registered list kind
+in process. Doctor's check and repair choose the same way (`Inventories`;
+`Inventories::Only` pins one inventory for tests); tests
+`lib/tests/l1/registration_formats.rs`, `repair_tests.rs::formats`.
 `RegistrationInventory::from_embedded_sources` uses the same encoder and
 verifies supplied YAML and facts companions. Fresh generation takes the
 encoded inventory through `compiled_claudine` and verifies the snapshot
@@ -266,9 +278,9 @@ prompts) is the repeatable route to all of this for a configured home, and
 the command Darkmatter's format 1 warning names; tests
 `cli/tests/l1/setup_command.rs`. Besides `doctor --fix` (`repair_registration`), the only other publisher is the hidden `claudine registrations [<filepath>|publish]`
 (`cli/src/commands/registrations.rs`, dispatched before configuration
-loads): listing and detail read only `RegistrationInventory::claudine()`
+loads): listing and detail read only `RegistrationInventory::claudine_lists()` (format 4)
 (XXH64 seed 0 as 16 hex digits), `publish` calls the same
-`registration::publish` and never edits `~/.darkmatter.yaml`, and
+`registration::publish`, always installs format 4, and never edits `~/.darkmatter.yaml`, and
 `just install` runs it via `just publish-registrations` with the release
 binary it built. No per-command refresh exists, and no other command reads
 the tree: in a `test-fixtures` build every file-system call of
@@ -1663,7 +1675,7 @@ construct preflight models directly; they do not authorize old YAML syntax.
 The canonical shipped trigger schemas live in `claudine/registration/`, not
 Darkmatter's docs tree. In process they are Claudine's registered host:
 `composition/schema/bundle.rs::claudine_hosts()` (one `OnceLock` per process)
-verifies the compiled inventory with Darkmatter's
+verifies the compiled format 4 inventory with Darkmatter's
 `VerifiedSnapshot::from_embedded` and loads it with
 `registration::load_embedded`, and `discover_schema_owner` passes it through
 `with_claudine_registration` before root trigger discovery, so registered

@@ -174,6 +174,24 @@ sequence:
   and preview) do read an earlier task's `side_effect:` writes, so what
   reads that file there is `not checked`.
 
+### Reading rows from a `kind: list` file
+
+`sequence: ./roster.yaml` reads a YAML file declaring `kind: list` through
+Darkmatter's list renderer: each rendered row (string shorthand, `template:`
+defaults, `$state`, and `$schema` applied) becomes a step. The list's
+templates read the referencing document's prepared values, except the keys
+its schema isolates. The list is data: it brings no lifecycle events and no
+`sequence:` of its own (a stray one is `dm.list.invalid_root`).
+
+- An offset or operator (`./roster.yaml -> list`, `::map(…)`) reads the same
+  file as plain data, with no template filled.
+- A failure keeps its `dm.list.*` code (`dm.list.requirement`,
+  `dm.list.reserved_field`, …), so a `failure` handler matches
+  `err.code == 'dm.list.requirement'`. A dry run reports every bad row at
+  its row.
+- `claudine sequence ./roster.yaml` runs nothing: it reports the list's
+  findings, or that the file defines no `sequence`.
+
 ## Results
 
 - **`seq.outputs`** holds the completed results. A prompt or shell task

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::*;
+use darkmatter::markdown::lists::ListErrorCode;
 use crate::composition::sequence::resolve_sequence_plan;
 
 fn write(dir: &Path, name: &str, text: &str) -> String {
@@ -92,20 +93,19 @@ fn each_state_contract_judges_only_its_immediate_rows() {
     let path = write(dir.path(), "b.md", &format!(
         "---\n{parent}sequence:\n  - name: outer\n{child}    sequence:\n      - name: one\n        rank: 1\n        shell: echo one\n---\nBody.\n"
     ));
-    assert!(matches!(
-        build(&path).unwrap_err(),
-        CompositionError::SequenceStateSchemaViolation { index: 0, ref container, .. } if container == "sequence"
-    ), "the parent judges the container row's own state");
+    let error = build(&path).unwrap_err();
+    let state = crate::test_support::list_failure(&error, ListErrorCode::State);
+    assert_eq!((state.row(), state.property()), (Some(1), "/sequence/0"), "the parent judges the container row's own state");
 
-    let violation = |error: CompositionError| match error {
-        CompositionError::SequenceStateSchemaViolation { source_path, container, property, .. } => (source_path, container, property),
-        other => panic!("expected a state violation, got {other:?}"),
+    let violation = |error: CompositionError| {
+        let state = crate::test_support::list_failure(&error, ListErrorCode::State);
+        (state.source_file().unwrap().to_path_buf(), state.property().to_string(), state.key().unwrap().to_string())
     };
     let path = write(dir.path(), "c.md", &format!(
         "---\nsequence:\n  - name: outer\n{child}    sequence:\n      - name: one\n        shell: echo one\n---\nBody.\n"
     ));
     let (file, at, property) = violation(build(&path).unwrap_err());
-    assert_eq!((file.file_name().unwrap().to_str().unwrap(), at.as_str(), property.as_str()), ("c.md", "tasks[0].sequence", "rank"));
+    assert_eq!((file.file_name().unwrap().to_str().unwrap(), at.as_str(), property.as_str()), ("c.md", "/tasks/0/sequence/0", "rank"));
 
     let path = write(dir.path(), "d.md", "---\nsequence:\n  - name: fan\n    group:\n      tasks:\n        - name: leg\n          $state:\n            rank: number(required)\n          sequence:\n            - name: one\n              shell: echo one\n---\nBody.\n");
     let (_, at, _) = violation(build(&path).unwrap_err());
@@ -319,29 +319,30 @@ fn inline_declarations_resolve_from_their_declaring_file() {
     assert!(check.validate(&json!({})).is_some_and(|report| !report.problems.is_empty()), "the check file's contract applies");
     assert!(graph_of("{ color: shade(required)@../schemas/types.yaml }", "{}").is_ok(), "an open check");
 
-    for (state, check, property, named) in [
-        ("{ color: tint@../schemas/types.yaml }", "{}", "tasks[0].$state", "tint"),
-        ("{}", "./check.schema.yaml", "tasks[0].$schema", "check.schema.yaml"),
-    ] {
-        let error = graph_of(state, check).unwrap_err();
-        let CompositionError::SequenceDeclarationLoad { property: found, source_path, source } = &error else {
-            panic!("{state} / {check}: expected SequenceDeclarationLoad, got {error:?}");
-        };
-        assert_eq!(found, property);
-        assert!(source_path.ends_with("decl/seq.md"), "{}", source_path.display());
-        assert!(source.to_string().contains(named), "{source}");
-    }
+    // A `$state` the renderer cannot resolve is the shared declaration
+    // failure; a check that does not load keeps its own.
+    let error = graph_of("{ color: tint@../schemas/types.yaml }", "{}").unwrap_err();
+    let declaration = crate::test_support::list_failure(&error, ListErrorCode::InvalidDeclaration);
+    assert_eq!(declaration.property(), "/tasks/0/$state");
+    assert!(declaration.source_file().unwrap().ends_with("decl/seq.md"));
+    assert!(declaration.message().contains("tint"), "{}", declaration.message());
+    let error = graph_of("{}", "./check.schema.yaml").unwrap_err();
+    let CompositionError::SequenceDeclarationLoad { property: found, source_path, source } = &error else {
+        panic!("expected SequenceDeclarationLoad, got {error:?}");
+    };
+    assert_eq!(found, "tasks[0].$schema");
+    assert!(source_path.ends_with("decl/seq.md"), "{}", source_path.display());
+    assert!(source.to_string().contains("check.schema.yaml"), "{source}");
 
     // The container's `$state` judges its row with the imported type.
     let path = write(&dir.path().join("decl"), "bad.md", "---\nsequence:\n  - name: outer\n    $state: { color: shade(required)@../schemas/types.yaml }\n    sequence:\n      - name: one\n        color: green\n        shell: echo one\n---\nBody.\n");
     let source = crate::composition::resolve_fixture_source(&path).unwrap();
     let resolution = crate::test_support::context_at(&caller);
     let plan = resolve_sequence_plan(&source, &resolution).unwrap().unwrap();
-    assert!(matches!(
-        build_preflight_graph(&plan, &source, &resolution).unwrap_err(),
-        CompositionError::SequenceStateSchemaViolation { ref property, ref source_path, .. }
-            if property == "/color" && source_path.ends_with("decl/bad.md")
-    ));
+    let error = build_preflight_graph(&plan, &source, &resolution).unwrap_err();
+    let state = crate::test_support::list_failure(&error, ListErrorCode::State);
+    assert_eq!(state.key(), Some("color"));
+    assert!(state.source_file().unwrap().ends_with("decl/bad.md"));
 }
 
 /// A parent's `$state` and `template` stop at a referenced child: they judge
@@ -358,8 +359,6 @@ fn a_parents_declarations_stop_at_a_referenced_child() {
     let rows = states(root_container(&graph, 0));
     assert!(rows[0].get("tone").is_none() && rows[0].get("color").is_none(), "{rows:?}");
 
-    assert!(matches!(
-        build(&parent("")).unwrap_err(),
-        CompositionError::SequenceStateSchemaViolation { index: 0, ref property, .. } if property == "color"
-    ));
+    let error = build(&parent("")).unwrap_err();
+    assert_eq!(crate::test_support::list_failure(&error, ListErrorCode::State).key(), Some("color"));
 }

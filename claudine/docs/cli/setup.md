@@ -31,7 +31,11 @@ With an existing Claudine configuration, every setting and comment you wrote
 is kept. Setup runs four steps, in order:
 
 1. installs the registration under `~/.claudine/registrations/darkmatter/`
-   (unchanged files are not rewritten); if this fails, it stops with an error
+   (unchanged files are not rewritten), in the format already installed:
+   format 4 stays format 4 (see
+   [`claudine registrations`](./registrations.md#which-format-it-installs)),
+   and a fresh home, a format 2 manifest, or a manifest Darkmatter does not
+   accept gets format 3; if this fails, it stops with an error
    and changes no configuration, after listing any registration file it had
    already written or removed (`Before the failure, the publish wrote …`);
 2. completes the `permissions` handshake between `~/.claudine/config.yaml`

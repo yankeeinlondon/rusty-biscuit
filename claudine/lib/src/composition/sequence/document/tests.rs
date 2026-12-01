@@ -292,10 +292,9 @@ fn markdown_and_yaml_lists_are_filled_and_typed_alike() {
     // A Markdown `$state` judges its steps exactly as a YAML one: a scalar
     // step has no `color`, and the failure names the step.
     let [markdown, _] = both_formats(dir.path(), "partial", COLORS);
-    match plan_with(&markdown, dir.path(), json!({"reviewer": "ada"})).unwrap_err() {
-        CompositionError::SequenceStateSchemaViolation { index, id, .. } => assert_eq!((index, id.as_str()), (1, "red")),
-        other => panic!("expected SequenceStateSchemaViolation, got {other:?}"),
-    }
+    let error = plan_with(&markdown, dir.path(), json!({"reviewer": "ada"})).unwrap_err();
+    let state = crate::test_support::list_failure(&error, darkmatter::markdown::lists::ListErrorCode::State);
+    assert_eq!((state.row(), state.id()), (Some(2), Some("red")));
 }
 
 /// A referenced whole document is its own owner in every whole-document
@@ -310,8 +309,8 @@ fn a_referenced_whole_document_fills_its_template_from_its_own_values() {
 owner: child
 tone: plain
 template:
-  owner: "{{ owner }}"
-  tone: "{{ tone }}"
+  owned_by: "{{ owner }}"
+  toned: "{{ tone }}"
   found: "{{ file_exists('./beside-child.txt') }}"
 sequence:
   - name: one
@@ -322,12 +321,12 @@ sequence:
         write(
             &child_dir,
             "child.json",
-            r#"{"kind": "sequence", "owner": "child", "tone": "plain", "template": {"owner": "{{ owner }}", "tone": "{{ tone }}", "found": "{{ file_exists('./beside-child.txt') }}"}, "sequence": [{"name": "one"}]}"#,
+            r#"{"kind": "sequence", "owner": "child", "tone": "plain", "template": {"owned_by": "{{ owner }}", "toned": "{{ tone }}", "found": "{{ file_exists('./beside-child.txt') }}"}, "sequence": [{"name": "one"}]}"#,
         ),
         write(
             &child_dir,
             "child.json5",
-            "// comments are JSON5\n{kind: 'sequence', owner: 'child', tone: 'plain', template: {owner: '{{ owner }}', tone: '{{ tone }}', found: \"{{ file_exists('./beside-child.txt') }}\"}, sequence: [{name: 'one'},],}\n",
+            "// comments are JSON5\n{kind: 'sequence', owner: 'child', tone: 'plain', template: {owned_by: '{{ owner }}', toned: '{{ tone }}', found: \"{{ file_exists('./beside-child.txt') }}\"}, sequence: [{name: 'one'},],}\n",
         ),
     ];
     for child in children {
@@ -335,8 +334,8 @@ sequence:
         let referrer = write(dir.path(), "run.yaml", &format!("kind: sequence\nowner: referrer\ntone: referrer\nsequence: lists/{name}\n"));
         let plan = plan_with(&referrer, dir.path(), json!({"tone": "setter"})).unwrap_or_else(|error| panic!("{name}: {error:?}"));
         let state = &plan.steps[0].state.extra;
-        assert_eq!(state["owner"], json!("child"), "{name}: the referrer's `owner` never reaches the child");
-        assert_eq!(state["tone"], json!("setter"), "{name}: a setter wins over the child's own value");
+        assert_eq!(state["owned_by"], json!("child"), "{name}: the referrer's `owner` never reaches the child");
+        assert_eq!(state["toned"], json!("setter"), "{name}: a setter wins over the child's own value");
         assert_eq!(state["found"], json!(true), "{name}: files resolve beside the declaring document");
         let scope = plan.document_scope.as_ref().expect("a whole referenced document has its scope");
         // Compared by trailing components: the resolver's path form (long or
@@ -387,7 +386,7 @@ fn a_referenced_template_never_reads_a_value_only_its_referrer_defines() {
     write(
         dir.path(),
         "sub/child.yaml",
-        "kind: sequence\nshared: own\ntemplate:\n  who: \"{{ reviewer || 'none' }}\"\n  shared: \"{{ shared }}\"\nsequence:\n  - one\n",
+        "kind: sequence\nshared: own\ntemplate:\n  who: \"{{ reviewer || 'none' }}\"\n  echoed: \"{{ shared }}\"\nsequence:\n  - one\n",
     );
     let referrer = write(dir.path(), "root.yaml", "kind: sequence\nreviewer: leaked\nshared: referrer\nsequence: sub/child.yaml\n");
     let direct = plan_with(&dir.path().join("sub/child.yaml"), dir.path(), json!({})).unwrap();
@@ -395,12 +394,12 @@ fn a_referenced_template_never_reads_a_value_only_its_referrer_defines() {
 
     let plan = plan_with(&referrer, dir.path(), json!({})).unwrap();
     assert_eq!(plan.steps[0].state.extra["who"], json!("none"), "the referrer's `reviewer` never reaches the child");
-    assert_eq!(plan.steps[0].state.extra["shared"], json!("own"));
+    assert_eq!(plan.steps[0].state.extra["echoed"], json!("own"));
     assert_eq!(plan.document_scope.as_ref().unwrap().values.get("reviewer"), None, "the owner's values hold no referrer key");
 
     let plan = plan_with(&referrer, dir.path(), json!({"reviewer": "caller", "shared": "caller"})).unwrap();
     assert_eq!(plan.steps[0].state.extra["who"], json!("caller"), "a setter supplies the key");
-    assert_eq!(plan.steps[0].state.extra["shared"], json!("caller"), "a setter wins over the owner's value");
+    assert_eq!(plan.steps[0].state.extra["echoed"], json!("caller"), "a setter wins over the owner's value");
 }
 
 /// A document input's absent and `null` forms are told apart through the

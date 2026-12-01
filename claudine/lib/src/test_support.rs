@@ -114,3 +114,15 @@ pub(crate) fn cwd_probe() -> Option<std::path::PathBuf> {
     }
     Some(executable)
 }
+
+/// The shared `dm.list.*` failure `error` carries with `code`, located at a
+/// sequence list. Panics on any other error.
+pub(crate) fn list_failure(
+    error: &crate::composition::CompositionError,
+    code: darkmatter::markdown::lists::ListErrorCode,
+) -> &darkmatter::markdown::lists::ListError {
+    match error {
+        crate::composition::CompositionError::SequenceList { error, .. } if error.code() == code => error,
+        other => panic!("expected `{code}`, got {other:?}"),
+    }
+}

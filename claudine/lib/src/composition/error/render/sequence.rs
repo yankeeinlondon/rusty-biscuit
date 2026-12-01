@@ -72,6 +72,33 @@ fn evidence(err: &CompositionError) -> Option<Prose> {
     Some(rows(tried))
 }
 
+/// The headline and the one next step for a list failure, by its shared
+/// `dm.list.*` code.
+fn list_parts(error: &darkmatter::markdown::lists::ListError) -> (String, String) {
+    use darkmatter::markdown::lists::ListErrorCode as C;
+    let key = error.key().map_or_else(String::new, |key| format!(" `{key}`"));
+    let (headline, hint) = match error.code() {
+        C::InvalidRoot => (
+            "invalid list document",
+            format!("Correct the list's root{key}: a `kind: list` file holds its rows in `list:` beside `template`, `$state`, `$schema`, and descriptive keys only."),
+        ),
+        C::InvalidDeclaration => ("invalid list declaration", format!("Correct the list declaration{key} named above.")),
+        C::InvalidRow => ("invalid list row", "Write the row as a name or a mapping.".to_string()),
+        C::InvalidName => ("invalid list row name", "Give the row a non-blank string `name`, or a template default for it.".to_string()),
+        C::ReservedField => ("reserved list field", format!("Remove{key}: the list generates or reserves it.")),
+        C::Requirement => (
+            "list requirement not met",
+            format!("Supply{key} from the calling document, as the list's `$schema` requires."),
+        ),
+        C::State => ("list row does not satisfy `$state`", "Correct the row, or the template that fills it, to satisfy `$state`.".to_string()),
+        C::TemplateShell => ("shell expansion in a list template", format!("Remove the `$( … )` from the template default{key}.")),
+        C::TemplateExpression => ("list template failed", format!("Correct the template default{key} named above.")),
+        C::Cycle => ("list reads itself", "Break the cycle of lists named above.".to_string()),
+        C::Depth => ("lists nested too deep", "Read fewer lists inside one another.".to_string()),
+    };
+    (headline.to_string(), hint)
+}
+
 /// The first candidate an unresolved reference tried, which is the file the
 /// author most likely meant.
 fn first_candidate(resolution: Option<&ResolutionDetail>) -> Option<String> {
@@ -147,11 +174,12 @@ fn parts(err: &CompositionError) -> Option<(String, String)> {
         E::SequenceExternalWrongType { site, .. } => (
             "wrong sequence file structure".into(),
             if site.property.as_deref() == Some("list") {
-                "Rename `list:` to `sequence:`.".into()
+                "Rename `list:` to `sequence:` to run the steps, or set `kind: list` to read the file as a data list.".into()
             } else {
                 "Give the file a root `sequence:` list, make its root a list, or select a list with `-> offset`.".into()
             },
         ),
+        E::SequenceList { error, .. } => list_parts(error),
         E::SequenceStepNameMissing { .. } => ("step without a name".into(), "Add a `name:` to the step.".into()),
         E::SequenceStepNameWrongType { .. } => {
             ("step name is not a string".into(), "Write the step's `name` as a string.".into())
@@ -277,10 +305,6 @@ fn parts(err: &CompositionError) -> Option<(String, String)> {
         E::SequenceNullItem { .. } => (
             "null sequence item".into(),
             "Replace the `null` item with a name or an object, or remove it.".into(),
-        ),
-        E::SequenceStateSchemaViolation { property, container, .. } => (
-            "step state fails its `$state` schema".into(),
-            format!("Correct `{property}`, or relax the `$state` schema of `{container}`."),
         ),
         E::SequenceDeclarationMisplaced { hint, .. } => ("misplaced sequence declaration".into(), hint.clone()),
         E::SequenceDeclarationShape { property, .. } => (

@@ -1,4 +1,5 @@
-//! Doctor's repair of the registration: publish, remove extras, verify,
+//! Doctor's repair of the registration: publish (keeping the installed
+//! manifest's format), remove extras, verify,
 //! point the user `register` entry at the manifest in place of any entry
 //! naming the retired manifest, verify both (the manifest named, no retired
 //! entry left), then remove the retired layout, all under one publisher
@@ -34,8 +35,8 @@ use super::inspect::{
     inspect_installation, retired_entries,
 };
 use super::{
-    CleanupError, Entry, LOCK_DEADLINE, Layout, MANIFEST_REFERENCE, PublishChanges, PublishError, PublishStep,
-    Publisher, RegistrationInventory, access_log, entry_at, legacy_manifest_path, remove_entry,
+    CleanupError, Entry, Inventories, LOCK_DEADLINE, Layout, MANIFEST_REFERENCE, PublishChanges, PublishError, PublishStep,
+    Publisher, RegistrationInventory, access_log, entry_at, installed_format, legacy_manifest_path, remove_entry,
 };
 
 /// What [`repair_registration`] did: every change in the order made, and
@@ -118,22 +119,26 @@ pub(crate) struct RepairHooks<'a> {
 }
 
 /// Repairs the registration under `context`'s home; see the module docs.
-pub(crate) fn repair_registration(
+///
+/// The repair publishes the inventory of `inventories` that keeps the format
+/// of the manifest installed when it takes the lock
+/// ([`super::Publisher::retained_inventory`]).
+pub(crate) fn repair_registration<'a>(
     context: &FileResolutionContext,
-    inventory: &RegistrationInventory,
+    inventories: impl Into<Inventories<'a>>,
 ) -> RegistrationRepair {
     let mut observer = |_: &RepairStep| ControlFlow::Continue(());
-    repair_registration_with(context, inventory, RepairHooks { lock_deadline: LOCK_DEADLINE, observer: &mut observer })
+    repair_registration_with(context, inventories, RepairHooks { lock_deadline: LOCK_DEADLINE, observer: &mut observer })
 }
 
 /// [`repair_registration`] with a lock deadline and an observer.
-pub(crate) fn repair_registration_with(
+pub(crate) fn repair_registration_with<'a>(
     context: &FileResolutionContext,
-    inventory: &RegistrationInventory,
+    inventories: impl Into<Inventories<'a>>,
     hooks: RepairHooks<'_>,
 ) -> RegistrationRepair {
     let mut repair = RegistrationRepair::default();
-    if let Err(failure) = run(context, inventory, hooks, &mut repair.operations) {
+    if let Err(failure) = run(context, inventories.into(), hooks, &mut repair.operations) {
         repair.failure = Some(failure);
     }
     repair
@@ -141,7 +146,7 @@ pub(crate) fn repair_registration_with(
 
 fn run(
     context: &FileResolutionContext,
-    inventory: &RegistrationInventory,
+    inventories: Inventories<'_>,
     hooks: RepairHooks<'_>,
     operations: &mut Vec<RepairOperation>,
 ) -> Result<(), RepairFailure> {
@@ -150,10 +155,13 @@ fn run(
     let observer = hooks.observer;
 
     editable(context)?;
+    let inventory = inventories.retaining(installed_format(home, context));
     preflight(home, &config, inventory)?;
     let publisher =
         Publisher::acquire_with(home, inventory, hooks.lock_deadline).map_err(publish_failure)?;
-    // Another caller may have changed anything while this one waited.
+    // Another caller may have changed anything, the installed format
+    // included, while this one waited.
+    let inventory = publisher.retained_inventory(context, inventories);
     editable(context)?;
     preflight(home, &config, inventory)?;
 
@@ -165,9 +173,9 @@ fn run(
 
     remove_extras(home, &config, inventory, operations)?;
     // Byte equality with the inventory is the verification, so no changed
-    // manifest is left to judge: Claudine's inventory is the bundle
-    // `claudine_hosts` verifies and prepares in every process, and the
-    // installed-registration tests load its published copy from disk.
+    // manifest is left to judge: both compiled inventories are verified and
+    // prepared before they are published, and the installed-registration
+    // tests load their published copies from disk.
     let installation = inspect_installation(home, Some(&config), inventory);
     if !installation.is_current() {
         let path = installation

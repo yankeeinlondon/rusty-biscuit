@@ -389,7 +389,11 @@ and Darkmatter's [host registration](../../../darkmatter/docs/topics/host-regist
 Doctor compares the manifest and every published file — including schema
 members, `globals.lifecycle.json`, and any derived `expression-facts`
 companion in the inventory — byte for byte, with what this `claudine`
-binary would publish:
+binary would publish in the installed format: format 4 when a format 4
+manifest is installed (`claudine registrations publish` installed it), and
+format 3 otherwise. The repair publishes that same format, so it never
+switches an installation between formats
+([which format is installed](./registrations.md#which-format-it-installs)):
 
 | Finding | Severity |
 | --- | --- |
@@ -748,7 +752,8 @@ flowchart LR
     F --> G[Remove the format 1 files]
 ```
 
-- Publishing uses the same publisher as `claudine setup`. It may overwrite
+- Publishing uses the same publisher as `claudine setup`, and keeps the
+  installed format (format 3 when none is accepted). It may overwrite
   changed files and delete extra files inside
   `~/.claudine/registrations/darkmatter/`, and nowhere else.
 - An entry is extra only when no published path reaches it. On a volume

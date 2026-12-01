@@ -197,7 +197,10 @@ as 64 lowercase hexadecimal digits (`biscuit_hash::blake3_hash_bytes`);
 `ABC…` or a short digest is refused.
 
 Claudine's published manifest has the same shape. It has no expression
-catalogs, so its `digests` list only its `files` and its lifecycle artifact:
+catalogs, so its `digests` list only its `files` and its lifecycle artifact.
+`claudine setup` writes format 3, as below; `claudine registrations publish`
+writes the same files as format 4, where Claudine's `kind: sequence`
+definition also declares `list-rendering`, and setup then keeps format 4:
 
 ```yaml
 # ~/.claudine/registrations/darkmatter/manifest.yaml (written by claudine; do not edit)
@@ -246,8 +249,9 @@ claudine doctor          # reports unsupported format version (e.g. format 2)
 claudine doctor --fix    # or `claudine setup`: republishes format 3 in place, manifest last
 ```
 
-`claudine setup` publishes the format 3 bundle at
-`~/.claudine/registrations/darkmatter/manifest.yaml`, replaces an old
+`claudine setup` publishes the bundle at
+`~/.claudine/registrations/darkmatter/manifest.yaml` in the format already
+installed (format 3 for a new or an unsupported one), replaces an old
 `~/.claudine/darkmatter-host.yaml` entry in `~/.darkmatter.yaml` if one
 exists, preserves unrelated `register` entries and comments, and then removes
 retired files. It asks nothing and changes nothing when run again (see

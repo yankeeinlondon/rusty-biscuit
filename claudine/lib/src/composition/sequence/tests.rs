@@ -2283,15 +2283,8 @@ $state:
         )
         .unwrap_err();
 
-        assert!(
-            matches!(
-                error,
-                CompositionError::SequenceStateSchemaViolation {
-                    index: 1, ref id, ref property, ..
-                } if id == "red" && property == "color"
-            ),
-            "got: {error}"
-        );
+        let state = crate::test_support::list_failure(&error, darkmatter::markdown::lists::ListErrorCode::State);
+        assert_eq!((state.row(), state.id(), state.key()), (Some(2), Some("red"), Some("color")), "got: {error}");
     }
 
     /// A field missing inside a state value is located by the value's
@@ -2309,13 +2302,9 @@ $state:
         )
         .unwrap_err();
 
-        match error {
-            CompositionError::SequenceStateSchemaViolation { index: 0, ref property, ref message, .. } => {
-                assert_eq!(property, "/config");
-                assert!(message.contains("shade"), "{message}");
-            }
-            other => panic!("expected SequenceStateSchemaViolation, got {other}"),
-        }
+        let state = crate::test_support::list_failure(&error, darkmatter::markdown::lists::ListErrorCode::State);
+        assert_eq!((state.row(), state.property()), (Some(1), "/sequence/0/config"));
+        assert!(state.message().contains("shade"), "{}", state.message());
     }
 
     /// `$state` judges the *state* portion only: executable and task keys
@@ -3086,5 +3075,40 @@ mod loader_matrix {
             let error = resolve(text).unwrap_err();
             assert!(format!("{error:?}").contains("duplicate entry with key"), "{text}: {error:?}");
         }
+    }
+}
+
+/// A checking walk reads a referenced `kind: list` with its bad rows set
+/// aside: each failure keeps its authored position and its shared
+/// `dm.list.*` code, and the readable rows still form the plan.
+mod list_rows_recovering {
+    use super::*;
+    use darkmatter::markdown::lists::{ListError, ListErrorCode};
+
+    #[test]
+    fn a_bad_list_row_is_set_aside_with_its_list_code() {
+        let dir = TempDir::new().unwrap();
+        let list = dir.path().join("roster.yaml");
+        fs::write(&list, "kind: list\nlist:\n    - one\n    - name: two\n      id: mine\n    - three\n").unwrap();
+        let invoking = dir.path().join("run.md");
+        fs::write(&invoking, "---\nsequence: ./roster.yaml\n---\n").unwrap();
+        let document = data::load_document(&list).unwrap();
+        let reference = grammar::SequenceReference { reference: "./roster.yaml".into(), offset: None, operator: None };
+        let options = SequenceSourceOptions::new(crate::test_support::process_context());
+
+        let (recovered, items) = source::plan_referenced_sequence_recovering(
+            &reference, &list, &document.value, std::sync::Arc::new(document.orders),
+            &invoking, &serde_json::Map::new(), true, &options,
+        )
+        .unwrap();
+
+        let names: Vec<_> = recovered.plan.steps.iter().map(|step| step.name.as_str()).collect();
+        assert_eq!(names, ["one", "three"]);
+        assert_eq!(recovered.ordinals, [0, 2]);
+        assert_eq!(recovered.failures.len(), 1, "{:?}", recovered.failures);
+        assert_eq!(recovered.failures[0].index, 1);
+        let error = ListError::find_in(&recovered.failures[0].error).expect("a list error");
+        assert_eq!(error.code(), ListErrorCode::ReservedField);
+        assert_eq!(items.len(), 3, "the authored rows index the failures");
     }
 }

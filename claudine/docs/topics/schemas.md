@@ -155,9 +155,9 @@ imports always use the path.
 
 | File | Holds |
 |---|---|
-| [`composition.yaml`](../../registration/composition.yaml) | Claudine's catalog for a document it runs that is not an inline composition: a `compose` prompt, a sequence document, or any document that sets one of Claudine's controls |
-| [`inline-composition.yaml`](../../registration/inline-composition.yaml) | the catalog for an inline composition: exactly one of `prompt` or `sections` (see [Inline compositions: `prompt` or `sections`](#inline-compositions-prompt-or-sections)) |
-| [`sequence-document.yaml`](../../registration/sequence-document.yaml) | the sequence keys of a Markdown sequence document (`sequence`, `template`, `$state`, and the removed root `fail_fast`); requires `sequence` |
+| [`composition.yaml`](../../registration/composition.yaml) | Claudine's catalog for a document it runs that is not an inline composition: a `compose` prompt, a sequence document, or any document that sets one of Claudine's controls. Never a `kind: list` document, which is data the shared list contract judges |
+| [`inline-composition.yaml`](../../registration/inline-composition.yaml) | the catalog for an inline composition: exactly one of `prompt` or `sections` (see [Inline compositions: `prompt` or `sections`](#inline-compositions-prompt-or-sections)); never a `kind: list` document |
+| [`sequence-document.yaml`](../../registration/sequence-document.yaml) | the sequence keys of a Markdown sequence document (`sequence`, `template`, `$state`, and the removed root `fail_fast`); requires `sequence`, and never selects a `kind: list` document |
 | [`formal-sequence-file.yaml`](../../registration/formal-sequence-file.yaml) | a `kind: sequence` YAML file run directly (see [Sequence declarations](#sequence-declarations)) |
 | [`task-file.yaml`](claudine/registration/task-file.yaml), [`group-file.yaml`](claudine/registration/group-file.yaml), [`group-catalog-file.yaml`](claudine/registration/group-catalog-file.yaml) | a `kind: task`, `kind: group`, or `kind: group-catalog` YAML file a sequence references: a task file is a closed `leg`, a group file a closed `group`, and a catalog's `groups:` entries are groups beneath an open root |
 | [`task-document.yaml`](claudine/registration/task-document.yaml), [`group-document.yaml`](claudine/registration/group-document.yaml), [`group-catalog-document.yaml`](claudine/registration/group-catalog-document.yaml) | the same declarations applied to Markdown frontmatter by `kind:`. A task's `prompt:` or `sequence:` belongs to the task schema |
@@ -1734,9 +1734,32 @@ See [DMLS Schema Support](../../../darkmatter/docs/topics/schemas/dmls-schema-su
 Darkmatter can also learn Claudine's schemas without a checkout: a
 `register` entry in `~/.darkmatter.yaml` naming
 `~/.claudine/registrations/darkmatter/manifest.yaml` points `md` and DMLS at
-a format 3 `darkmatter-host` manifest that Claudine writes from its
-compiled-in copies (see
+a format 3 or format 4 `darkmatter-host` manifest that Claudine writes from
+its compiled-in copies (see
 [Host registration](../../../darkmatter/docs/topics/host-registration.md)).
+The two formats publish the same files. In format 4,
+`schemas/formal-sequence-file.yaml` also declares `list-rendering`, which
+makes `kind: sequence` a list kind that `md` and DMLS can render (rows under
+`sequence`). Claudine generates that block from its sequence reserved-key
+catalog; the authored file never contains it:
+
+| `list-rendering` field | Generated value |
+|---|---|
+| `rows-property` | `sequence` |
+| `execution-keys` | every executable and task option except `name` (`prompt`, `with`, `loop`, `group`, `$state`, `template`, …): the keys the task parser takes as the task |
+| `reserved-keys` | the generated step fields (`id`, `index`, `count`, `is_first`, `is_last`, `sequence_id`, `run_id`, `previous`, `next`, `outputs`), `seq`, and the retired task keys (`setup`, `teardown`, `execution`, `fail_fast`) |
+| `execution-only-keys` | the generated fields only a run supplies: `sequence_id`, `run_id`, `previous`, `next`, `outputs` |
+| `reserved-template-keys` | `group`, `loop`, `$state`, `template`, `default-values`, `$schema`: what a `template` may not supply beyond the reserved keys |
+
+Only `claudine registrations publish` (and `just install`, which runs it)
+installs format 4. `claudine setup` and `claudine doctor --fix` keep the
+format already installed, and write format 3 into a fresh home, over a
+format 2 manifest, or over a manifest Darkmatter does not accept. A
+Darkmatter that reads only format 3 refuses a format 4 manifest whole, so
+publish format 4 once every `md` and DMLS that reads it is current (see
+[`claudine registrations` → Which format it installs](../cli/registrations.md#which-format-it-installs)).
+Inside Claudine, composition always uses the compiled format 4 copy.
+
 Claudine publishes it like this:
 
 ```text
@@ -1905,6 +1928,7 @@ the manifest last:
 | you upgraded Claudine some other way | `claudine registrations publish` |
 | `md` or the editor warns that `~/.claudine/darkmatter-host.yaml` is a format 1 manifest (registered by an earlier release) | `claudine setup` |
 | `md` or `claudine doctor` reports an unsupported format version (such as format 2) at `~/.claudine/registrations/darkmatter/manifest.yaml` | update Darkmatter and Claudine, then run `claudine doctor --fix` or `claudine setup` to upgrade in place to format 3 |
+| an older `md` or DMLS reports `unsupported host registration format version 4` after `claudine registrations publish` | update that Darkmatter; or delete `~/.claudine/registrations/darkmatter/` and run `claudine setup`, which publishes format 3 |
 | `md` warns that a `register` entry naming `~/.claudine/darkmatter-host.yaml` names no existing file (the old files were deleted by hand) | `claudine doctor --fix` or `claudine setup`; both remove the entry and keep the others |
 | `~/.darkmatter.yaml` lost Claudine's `register` entry | `claudine setup` (it keeps your settings), or add `~/.claudine/registrations/darkmatter/manifest.yaml` to its `register` list by hand; `registrations publish` never edits `~/.darkmatter.yaml` |
 | a publish reports a symbolic link or junction | remove or replace the link it names, then publish again |

@@ -1,11 +1,20 @@
 //! Publishing Claudine's `darkmatter-host` registration.
 //!
 //! Darkmatter (`md` and DMLS) learns Claudine's schemas, globals, and
-//! lifecycle from a format 3 `darkmatter-host` manifest that a `register`
-//! entry of `.darkmatter.yaml` names ([`MANIFEST_REFERENCE`]). This module
-//! writes that manifest and every file it lists from the copies compiled into
-//! this binary ([`RegistrationInventory::claudine`]); nothing is ever copied
-//! by hand.
+//! lifecycle from a format 3 or 4 `darkmatter-host` manifest that a
+//! `register` entry of `.darkmatter.yaml` names ([`MANIFEST_REFERENCE`]).
+//! This module writes that manifest and every file it lists from the copies
+//! compiled into this binary ([`RegistrationInventory::claudine`] for format
+//! 3, [`RegistrationInventory::claudine_lists`] for format 4); nothing is
+//! ever copied by hand.
+//!
+//! ## Which format is published
+//!
+//! Only `claudine registrations publish` installs format 4, which a
+//! Darkmatter that reads only format 3 refuses. Setup and doctor's repair
+//! keep the format of the manifest installed when they take the lock
+//! ([`installed_format`]), and write format 3 into a fresh home, over a
+//! cleanup-only format 2 manifest, or over one whose format is not admitted.
 //!
 //! ## Layout
 //!
@@ -39,7 +48,7 @@
 //!   ([`atomic_write_registration`], with the Windows replacement retry);
 //!   entries the previous manifest listed and the inventory no longer has
 //!   are removed, only when Darkmatter's manifest cleanup admission
-//!   (`bundle::admit_manifest`, format 3 or well-formed format 2) accepts that
+//!   (`bundle::admit_manifest`, format 3 or 4, or well-formed format 2) accepts that
 //!   manifest as Claudine's (any
 //!   refusal removes nothing; old member bytes need not match), except one
 //!   that reaches a current member's directory entry (an old spelling that
@@ -145,7 +154,10 @@ pub fn legacy_revisions_dir(home: &Path) -> PathBuf {
 
 mod published;
 
-pub use published::{FileKind, PublishedFile, RegistrationInventory};
+pub use published::{
+    FRESH_FORMAT_VERSION, FileKind, LIST_FORMAT_VERSION, PublishedFile, RegistrationInventory, SEQUENCE_KIND_MEMBER,
+    sequence_list_rendering,
+};
 use published::portable_path;
 
 // ── outcome and errors ──────────────────────────────────────────────────────
@@ -530,6 +542,16 @@ impl Publisher {
         Ok(manifest)
     }
 
+    /// The inventory of `inventories` that keeps the format of the manifest
+    /// installed now, read under the held lock ([`installed_format`]).
+    pub(crate) fn retained_inventory<'a>(
+        &self,
+        context: &biscuit_file::FileResolutionContext,
+        inventories: Inventories<'a>,
+    ) -> &'a RegistrationInventory {
+        inventories.retaining(installed_format(self.home(), context))
+    }
+
     /// Removes the retired format 1 registration
     /// ([`remove_legacy_registration`]) while the lock is held. Call it only
     /// once the user `register` entry names the new manifest.
@@ -680,8 +702,8 @@ impl Layout {
     }
 
     /// The published paths the installed manifest lists, when Darkmatter's
-    /// cleanup admission accepts it as a Claudine manifest (format 3 or
-    /// well-formed format 2) and every member
+    /// cleanup admission accepts it as a Claudine manifest (format 3 or 4,
+    /// or well-formed format 2) and every member
     /// is a path this publisher writes; nothing otherwise. An inadmissible
     /// manifest authorizes no removal at all: its other entries are never
     /// trusted on their own. Member bytes are not checked against the
@@ -699,6 +721,64 @@ impl Layout {
             Err(error) => return Err(io_error("read", &path)(error)),
         };
         Ok(previous_member_paths(&path, &bytes).unwrap_or_default())
+    }
+}
+
+/// The format of Claudine's manifest installed under `home` (3 or 4), when
+/// Darkmatter's installed reader admits it
+/// ([`bundle::admit_installed_manifest`](darkmatter::config::registration::bundle::admit_installed_manifest))
+/// as a manifest of [`HOST_ID`]; `None` when there is none, it is reached
+/// through a link or is not a regular file, it cannot be read, or it is not
+/// admitted (a cleanup-only format 2 manifest, an unsupported future format,
+/// or a malformed one). Members are not read.
+///
+/// A publish that keeps the installed format calls it under the publisher
+/// lock ([`Publisher::retained_inventory`]); doctor's check calls it to
+/// choose what it compares the installation with.
+pub(crate) fn installed_format(home: &Path, context: &biscuit_file::FileResolutionContext) -> Option<u64> {
+    let layout = Layout::new(home);
+    if layout.route(&Layout::output_names(MANIFEST_FILE)).ok()? != Entry::File {
+        return None;
+    }
+    let path = layout.destination(MANIFEST_FILE);
+    access_log::note("read", &path);
+    let bytes = fs::read(&path).ok()?;
+    match darkmatter::config::registration::bundle::admit_installed_manifest(&path, &bytes, context) {
+        Ok(admitted) if admitted.host() == HOST_ID => Some(admitted.format_version()),
+        Ok(admitted) => {
+            tracing::debug!(manifest = %path.display(), host = admitted.host(), "the installed manifest is not Claudine's");
+            None
+        }
+        Err(refusal) => {
+            tracing::debug!(manifest = %path.display(), ?refusal, "the installed manifest's format is not admitted");
+            None
+        }
+    }
+}
+
+/// What a publish that keeps the installed format chooses from: Claudine's
+/// compiled inventories ([`RegistrationInventory::retaining`]), or, for a
+/// test, one inventory whatever is installed.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Inventories<'a> {
+    Compiled,
+    Only(&'a RegistrationInventory),
+}
+
+impl<'a> Inventories<'a> {
+    /// The inventory to write over an installation of format `installed`
+    /// ([`installed_format`]).
+    pub(crate) fn retaining(self, installed: Option<u64>) -> &'a RegistrationInventory {
+        match self {
+            Self::Compiled => RegistrationInventory::retaining(installed),
+            Self::Only(inventory) => inventory,
+        }
+    }
+}
+
+impl<'a> From<&'a RegistrationInventory> for Inventories<'a> {
+    fn from(inventory: &'a RegistrationInventory) -> Self {
+        Self::Only(inventory)
     }
 }
 

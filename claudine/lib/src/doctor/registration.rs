@@ -3,7 +3,9 @@
 //! user `register` entry that names it.
 //!
 //! The check compares every published file's exact bytes with the inventory
-//! compiled into this binary, judges a changed manifest by whether
+//! compiled into this binary in the installed manifest's format (format 4
+//! when a format 4 manifest is installed, format 3 otherwise; the repair
+//! publishes the same one), judges a changed manifest by whether
 //! Darkmatter loads the whole bundle it lists, lists entries of the output
 //! root the inventory does not have and the retired format 1 layout, and
 //! looks for a user `register` entry naming the manifest by Darkmatter's
@@ -27,16 +29,18 @@ use super::config::{DarkmatterState, ObservedFile, Unreadable, io_kind, location
 use super::{CheckOutcome, Environment, Finding, Pass, RepairOutcome, Scope, Severity};
 use crate::composition::registration::{
     self as publisher, Blocker, BlockerProblem, CleanupError, EditFailure, EditLayout, EntryPrecondition, ExpectedState, Installation,
-    ManifestLoad, PublishError, RegistrationInventory, RepairFailure, RepairOperation,
+    Inventories, ManifestLoad, PublishError, RepairFailure, RepairOperation,
 };
 
 const FIX: &str = "run `claudine doctor --fix`";
 
 pub(crate) fn check_registration(pass: &Pass<'_>) -> CheckOutcome {
-    check_registration_with(pass, RegistrationInventory::claudine())
+    check_registration_with(pass, Inventories::Compiled)
 }
 
-pub(crate) fn check_registration_with(pass: &Pass<'_>, inventory: &RegistrationInventory) -> CheckOutcome {
+/// The check against the inventory of `inventories` the repair would
+/// publish: the one that keeps the installed manifest's format.
+pub(crate) fn check_registration_with<'a>(pass: &Pass<'_>, inventories: impl Into<Inventories<'a>>) -> CheckOutcome {
     let environment = pass.environment();
     let Some(home) = environment.home() else {
         return CheckOutcome::from(vec![Finding::new(
@@ -46,8 +50,11 @@ pub(crate) fn check_registration_with(pass: &Pass<'_>, inventory: &RegistrationI
         )]);
     };
     let darkmatter = &pass.config().darkmatter_user;
+    let context = environment.context().ok();
+    let installed = context.and_then(|context| publisher::installed_format(home, context));
+    let inventory = inventories.into().retaining(installed);
     let mut installation = publisher::inspect_installation(home, darkmatter.path.as_deref(), inventory);
-    if let Ok(context) = environment.context() {
+    if let Some(context) = context {
         installation.judge_manifest(home, context);
     }
     let precondition = precondition(environment, darkmatter);
@@ -131,7 +138,7 @@ fn disk_findings(installation: &Installation) -> Vec<Finding> {
                 (ExpectedState::Changed, false) => {
                     let finding = Finding::new(Severity::Warn, Scope::User, "differs from the file this Claudine publishes");
                     if file.digest_mismatch {
-                        finding.note("its bytes do not match the manifest's digest, which Darkmatter's format 3 loader refuses, so the host is not loaded until it is republished")
+                        finding.note("its bytes do not match the manifest's digest, which Darkmatter's loader refuses, so the host is not loaded until it is republished")
                     } else {
                         finding
                     }
@@ -341,17 +348,17 @@ fn past(operation: &str) -> &'static str {
 }
 
 pub(crate) fn repair_registration(pass: &Pass<'_>) -> RepairOutcome {
-    repair_registration_with(pass, RegistrationInventory::claudine())
+    repair_registration_with(pass, Inventories::Compiled)
 }
 
-pub(crate) fn repair_registration_with(pass: &Pass<'_>, inventory: &RegistrationInventory) -> RepairOutcome {
+pub(crate) fn repair_registration_with<'a>(pass: &Pass<'_>, inventories: impl Into<Inventories<'a>>) -> RepairOutcome {
     let Ok(context) = pass.environment().context() else {
         return RepairOutcome {
             changes: Vec::new(),
             failure: Some(precondition_text(EntryPrecondition::NoContext)),
         };
     };
-    let repair = publisher::repair_registration(context, inventory);
+    let repair = publisher::repair_registration(context, inventories);
     RepairOutcome {
         changes: repair.operations.iter().map(operation_text).collect(),
         failure: repair.failure.as_ref().map(failure_text),

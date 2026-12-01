@@ -309,8 +309,9 @@ Setup runs on the first `claudine` command that finds no configuration,
 and whenever you run [`claudine setup`](../cli/setup.md). The command is how
 an existing install moves from an earlier registration format (the retired
 format 1 layout or an older format 2 manifest at the fixed path) to the
-current format 3 manifest in place: it writes members first and the manifest
-last, never asks a question, keeps every setting, unrelated `register`
+format 3 manifest in place, and it keeps a format 4 manifest that
+`claudine registrations publish` installed: it writes members first and the
+manifest last, never asks a question, keeps every setting, unrelated `register`
 entry, and comment you wrote, and changes nothing when run again.
 
 ```sh

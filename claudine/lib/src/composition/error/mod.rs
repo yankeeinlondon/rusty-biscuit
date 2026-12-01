@@ -1943,6 +1943,21 @@ pub enum CompositionError {
         site: Box<SequenceSite>,
     },
 
+    /// A `kind: list` document a sequence read did not render: Darkmatter's
+    /// typed `dm.list.*` failure, which speaks for the failure with its own
+    /// code and detail ([`ListError::find_in`] reaches it through this
+    /// variant's source).
+    ///
+    /// [`ListError::find_in`]: darkmatter::markdown::lists::ListError::find_in
+    #[error("{error}")]
+    SequenceList {
+        /// The list's failure.
+        #[source]
+        error: darkmatter::markdown::lists::ListError,
+        /// The list file and the authored property the failure names.
+        site: Box<SequenceSite>,
+    },
+
     /// An object step is missing the required `name` property.
     #[error("step {} is missing its required `name` property", index + 1)]
     SequenceStepNameMissing {
@@ -2243,33 +2258,6 @@ pub enum CompositionError {
         index: usize,
         /// Where it was authored.
         site: Box<SequenceSite>,
-    },
-
-    /// A step's normalized state failed its owner's `$state` schema.
-    ///
-    /// `index` is zero-based within the owning list (prose shows it
-    /// one-based), so `source_path` and `container` (the list's authored
-    /// path: `sequence`, or `sequence[1].sequence` for a nested container)
-    /// are what tell two owners' first steps apart.
-    #[error(
-        "step {} (`{id}`) failed schema validation at `{property}`: {message} \
-         (`$state` of `{container}` in {source_path})",
-        index + 1,
-        source_path = biscuit_file::to_forward_slash_string(source_path)
-    )]
-    SequenceStateSchemaViolation {
-        /// Zero-based step index.
-        index: usize,
-        /// The step's generated id.
-        id: String,
-        /// The failing property path.
-        property: String,
-        /// The validation message.
-        message: String,
-        /// The file declaring the `$state` (and the list it types).
-        source_path: PathBuf,
-        /// The authored path of the typed list in `source_path`.
-        container: String,
     },
 
     /// A sequence declaration (`$schema`, `$state`, or `template`) written
@@ -4206,6 +4194,7 @@ impl CompositionError {
             | Self::SequenceSourceRead { site, .. }
             | Self::SequenceSourceParse { site, .. }
             | Self::SequenceExternalWrongType { site, .. }
+            | Self::SequenceList { site, .. }
             | Self::SequenceStepNameMissing { site, .. }
             | Self::SequenceStepNameWrongType { site, .. }
             | Self::SequenceReservedTemplateKey { site, .. }
@@ -4271,6 +4260,7 @@ impl CompositionError {
             | Self::SequenceSourceRead { site, .. }
             | Self::SequenceSourceParse { site, .. }
             | Self::SequenceExternalWrongType { site, .. }
+            | Self::SequenceList { site, .. }
             | Self::SequenceStepNameMissing { site, .. }
             | Self::SequenceStepNameWrongType { site, .. }
             | Self::SequenceReservedTemplateKey { site, .. }

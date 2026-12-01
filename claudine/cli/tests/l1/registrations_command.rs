@@ -2,9 +2,10 @@
 //! and the passivity of every other command toward the published
 //! registration.
 //!
-//! Listing and printing read only the inventory compiled into the binary, so
-//! they run in a home with no configuration at all and create nothing there.
-//! `publish` installs the same set and prints the same listing. An ordinary
+//! Listing and printing read only the format 4 inventory compiled into the
+//! binary, so they run in a home with no configuration at all and create
+//! nothing there. `publish` installs the same set (format 4, with the
+//! `sequence` list kind) and prints the same listing. An ordinary
 //! command (`claudine errors`, which loads the configuration and launches
 //! nothing, and the other commands in the configured-startup table) never
 //! reads, creates, or repairs anything under `~/.claudine/registrations`.
@@ -40,8 +41,9 @@ use serde_json::{Value, json};
 use crate::common;
 use common::CliProcessFixture;
 
+/// What the command lists, prints, and publishes: the format 4 inventory.
 fn inventory() -> &'static RegistrationInventory {
-    RegistrationInventory::claudine()
+    RegistrationInventory::claudine_lists()
 }
 
 fn hash_of(bytes: &[u8]) -> String {
@@ -270,6 +272,36 @@ fn registrations_publish_installs_the_listing_and_a_second_publish_changes_nothi
     }
 }
 
+/// The format `claudine registrations publish` installs is kept by the
+/// commands that publish without choosing one: `claudine setup` and
+/// `claudine doctor --fix`, which repairs a damaged member in format 4.
+#[test]
+fn setup_and_doctor_fix_keep_the_format_4_registration_publish_installed() {
+    let fixture = configured("registrations-publish-kept");
+    let (success, _, stderr) = registrations(&fixture, &["publish"]);
+    assert!(success, "publish failed:\n{stderr}");
+    let manifest = manifest_path(fixture.home());
+    assert_eq!(std::fs::read(&manifest).unwrap(), inventory().manifest().bytes(), "format 4 is installed");
+
+    let output = command(&fixture).arg("setup").write_stdin("").output().expect("claudine runs");
+    assert!(output.status.success(), "setup failed:\n{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(std::fs::read(&manifest).unwrap(), inventory().manifest().bytes(), "setup keeps format 4");
+
+    let member_path = claudine::composition::registration::SEQUENCE_KIND_MEMBER;
+    let member = output_root(fixture.home()).join(member_path);
+    std::fs::write(&member, "kind: yaml-schema\n").unwrap();
+    let output = command(&fixture)
+        .env("CLAUDINE_TEST_DOCTOR_SKIP_SHELL_PROBES", "1")
+        .args(["doctor", "--fix"])
+        .write_stdin("")
+        .output()
+        .expect("claudine runs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Repaired: wrote"), "doctor repairs the member:\n{stdout}");
+    assert_eq!(std::fs::read(&manifest).unwrap(), inventory().manifest().bytes(), "doctor keeps format 4");
+    assert_eq!(std::fs::read(&member).unwrap(), inventory().file(member_path).unwrap().bytes(), "repaired in format 4");
+}
+
 /// R5-F1.c2: publishing alone never edits `~/.darkmatter.yaml`, even when
 /// it lists the retired manifest beside the current one.
 #[test]
@@ -444,6 +476,9 @@ fn assert_is_the_compiled_host(loaded: &LoadedRegistrations) {
     assert!(loaded.diagnostics.is_empty(), "the published bundle loads cleanly: {:#?}", loaded.diagnostics);
     let [profile] = loaded.profiles.as_slice() else { panic!("one host: {:#?}", loaded.profiles) };
     assert_eq!(profile.host(), "claudine");
+    assert_eq!(profile.snapshot().format_version(), claudine::composition::registration::LIST_FORMAT_VERSION);
+    let kinds: Vec<&str> = profile.list_kinds().iter().map(|list| list.kind.as_str()).collect();
+    assert_eq!(kinds, ["sequence"], "the format 4 bundle declares the sequence list kind");
     assert_eq!(profile.globals().as_ref(), claudine_globals(), "the loaded catalog is the compiled one");
     let extension: Vec<&str> = profile
         .globals()
@@ -460,7 +495,8 @@ fn assert_is_the_compiled_host(loaded: &LoadedRegistrations) {
 }
 
 /// What `claudine registrations publish` writes is what Darkmatter loads:
-/// the compiled catalog, its `current` extension, and the lifecycle
+/// a format 4 host with the `sequence` list kind, the compiled catalog, its
+/// `current` extension, and the lifecycle
 /// artifact versioned against it, again after a republish into the same
 /// home.
 ///

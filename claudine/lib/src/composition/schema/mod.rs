@@ -843,6 +843,31 @@ pub(super) fn load_effective_schema(
     prepare_effective_schema(source, snapshot, &schemas)
 }
 
+/// The top-level keys `markdown` (the document at `path`) never passes to a
+/// child implicitly: its effective schema's isolated keys under Claudine's
+/// registration and its triggers, joined with Darkmatter's baseline ones.
+///
+/// Passive: a template `$schema` contributes what its template declares and
+/// no slot is evaluated. A trigger scan that fails leaves the baseline's keys
+/// alone; the document's own preparation reports that failure.
+pub(crate) fn document_isolated_keys(
+    markdown: &darkmatter::markdown::Markdown,
+    path: &std::path::Path,
+    file_resolution_context: &biscuit_file::FileResolutionContext,
+) -> std::sync::Arc<std::collections::BTreeSet<String>> {
+    let baseline = darkmatter::markdown::schemas::darkmatter_baseline_isolated_keys();
+    let schemas = bundle::with_claudine_registration(DarkmatterSchemas::new(file_resolution_context.for_source(path)))
+        .with_trigger_discovery();
+    let Ok(schemas) = schemas else { return std::sync::Arc::clone(baseline) };
+    let keys = schemas.with_file_resolution_context(file_resolution_context.clone()).isolated_keys_for(markdown);
+    if baseline.is_subset(&keys) {
+        return keys;
+    }
+    let mut union = keys.as_ref().clone();
+    union.extend(baseline.iter().cloned());
+    std::sync::Arc::new(union)
+}
+
 /// Discover the document's trigger schemas once, record the triggers it
 /// skipped as invalid in `trigger_findings`, and own the result for the
 /// caller's passes.

@@ -781,6 +781,77 @@ the last value, the error names the file, the key, and the object's path
 NDJSON. JSON5 comments remain ordinary content, and a valid next JSONL record
 is unaffected by an error report about an earlier one.
 
+### List documents (`kind: list`)
+
+A local YAML file whose `kind` is `list` is a **list document**: a list of
+rows with an optional `template:`, `$state`, and `$schema`, written once and
+read by any document. Darkmatter defines the format and renders it; see
+[Lists](../../../../darkmatter/docs/topics/loading-data.md#lists). When a
+sequence references a list document whole, each rendered row becomes a step.
+
+```yaml
+# roster.yaml
+kind: list
+template:
+    slug: "{{ name }}-notes"
+    file: "{{ slug }}.md"
+    about: "{{ topic }}"
+list:
+    - WezTerm
+    - name: Ghostty
+      slug: ghost
+```
+
+```markdown
+---
+topic: terminals
+sequence: ./roster.yaml
+prompt: ./write-notes.md
+---
+```
+
+The two steps are `WezTerm` (`slug: WezTerm-notes`, `file: WezTerm-notes.md`)
+and `Ghostty` (`slug: ghost`, `file: ghost.md`), and both have
+`about: terminals`. A row's `id`, `index`, `count`, `is_first`, `is_last`,
+and `sequence_id` are the step's usual [state](#step-state).
+
+What a list document reads, and what it is not:
+
+- **Its templates and `$schema` read the referencing document's values**:
+  its prepared frontmatter, with `--set` values and `initialize` writes
+  included. A key that document's schema marks `isolated` is not passed
+  down, so in the example a `title` the document isolates is `null` in the
+  list.
+- **It is data, never a sequence document.** It brings no lifecycle events,
+  no document values, and no `sequence:` of its own. A `sequence:` key in it
+  is an unknown root key (`dm.list.invalid_root`), and no Claudine schema
+  selects a document that declares `kind: list`, whatever Claudine keys it
+  writes.
+- **An offset or operator reads it as plain data.**
+  `sequence: ./roster.yaml -> list` reads the `list` rows as written, with
+  no template filled, like any other YAML file.
+- **Only YAML is a list document.** A Markdown or JSON file that declares
+  `kind: list` is read as ordinary data.
+- **Run directly, it has no steps.** `claudine sequence ./roster.yaml`
+  checks the file's structure (a stray `sequence:` fails with
+  `dm.list.invalid_root`) and then reports that the file declares no
+  sequence.
+
+A list that cannot be rendered fails the run with its `dm.list.*` code,
+unchanged; Claudine adds no code of its own. The error names the list file
+and the property, such as `list[1].id` for the pointer `/list/1/id`, and
+`err.detail` carries the fields Darkmatter documents for that code (see
+[List errors](../../../../darkmatter/docs/topics/loading-data.md#list-errors)).
+A dry run reports every bad row, each at its row, and still checks the rows
+that render.
+
+```yaml
+failure:
+    - when: "err.code == 'dm.list.requirement'"
+      then:
+          - say: "The roster needs {{ err.detail.key }}; set it with --set and try again."
+```
+
 ### String list formats
 
 A string source is classified in this order: Markdown list markers (ordered or

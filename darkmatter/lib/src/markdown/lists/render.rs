@@ -535,39 +535,7 @@ impl PreparedList {
             if value.contains_key(key) {
                 continue;
             }
-            let filled = match default {
-                TemplateDefault::Literal(literal) => literal.clone(),
-                TemplateDefault::Evaluated(prepared) => self.evaluate(prepared, &value, caller).map_err(|error| {
-                    if keeps_its_channel(&error) {
-                        return ListFailure::Expression(Box::new(error));
-                    }
-                    if let Some(nested) = recursion_failure(&error) {
-                        // The innermost list whose template made the read
-                        // names itself and the template field; outer lists
-                        // pass the failure on unchanged.
-                        return if nested.key().is_some() {
-                            nested.clone().into()
-                        } else {
-                            nested
-                                .clone()
-                                .with_source(source.path())
-                                .at(source.template_field(key))
-                                .with_key(key.clone())
-                                .into()
-                        };
-                    }
-                    source
-                        .error(
-                            ListErrorCode::TemplateExpression,
-                            source.template_field(key),
-                            format!("the template default for `{key}` failed for row {}: {error}", ordinal + 1),
-                        )
-                        .with_row(ordinal + 1)
-                        .with_key(key.clone())
-                        .with_cause(error)
-                        .into()
-                })?,
-            };
+            let filled = self.fill(key, default, &value, ordinal, caller)?;
             value.insert(key.clone(), filled);
             origins.insert(key.clone(), FieldOrigin { kind: OriginKind::Template, pointer: source.template_field(key) });
         }
@@ -577,6 +545,83 @@ impl PreparedList {
         }
         let name = value.get("name").and_then(Value::as_str).expect("a checked name is a string").to_string();
         Ok(StagedRow { value, ordinal, origins, name })
+    }
+
+    /// The default for `key` filled for the zero-based authored row
+    /// `ordinal`, `row` being the row filled so far.
+    fn fill(
+        &self,
+        key: &str,
+        default: &TemplateDefault,
+        row: &Map<String, Value>,
+        ordinal: usize,
+        caller: &ListCaller<'_>,
+    ) -> Result<Value, ListFailure> {
+        let source = self.declaration.source();
+        match default {
+            TemplateDefault::Literal(literal) => Ok(literal.clone()),
+            TemplateDefault::Evaluated(prepared) => self.evaluate(prepared, row, caller).map_err(|error| {
+                if keeps_its_channel(&error) {
+                    return ListFailure::Expression(Box::new(error));
+                }
+                if let Some(nested) = recursion_failure(&error) {
+                    // The innermost list whose template made the read
+                    // names itself and the template field; outer lists
+                    // pass the failure on unchanged.
+                    return if nested.key().is_some() {
+                        nested.clone().into()
+                    } else {
+                        nested.clone().with_source(source.path()).at(source.template_field(key)).with_key(key).into()
+                    };
+                }
+                source
+                    .error(
+                        ListErrorCode::TemplateExpression,
+                        source.template_field(key),
+                        format!("the template default for `{key}` failed for row {}: {error}", ordinal + 1),
+                    )
+                    .with_row(ordinal + 1)
+                    .with_key(key)
+                    .with_cause(error)
+                    .into()
+            }),
+        }
+    }
+
+    /// The value `key` takes in the zero-based authored row `ordinal` once
+    /// the template defaults before it are filled in authored template
+    /// order: the row's own value when it authors `key`, the default
+    /// otherwise, `None` when neither supplies it. Nothing else of the row is
+    /// judged, so a host can learn one field (an executable, say) before the
+    /// row renders.
+    ///
+    /// `caller` must be the caller the list was prepared for.
+    ///
+    /// ## Errors
+    ///
+    /// A template failure, as [`Self::render`] reports it for that row.
+    pub fn fill_default(
+        &self,
+        row: &Map<String, Value>,
+        ordinal: usize,
+        key: &str,
+        caller: &ListCaller<'_>,
+    ) -> Result<Option<Value>, ListFailure> {
+        if let Some(value) = row.get(key) {
+            return Ok(Some(value.clone()));
+        }
+        let mut value = row.clone();
+        for (name, default) in &self.template {
+            if value.contains_key(name) {
+                continue;
+            }
+            let filled = self.fill(name, default, &value, ordinal, caller)?;
+            if name == key {
+                return Ok(Some(filled));
+            }
+            value.insert(name.clone(), filled);
+        }
+        Ok(None)
     }
 
     /// Evaluates one template default for the row filled so far.

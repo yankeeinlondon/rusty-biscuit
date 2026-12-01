@@ -807,8 +807,8 @@ pub(crate) struct NestedSource {
 pub(crate) struct NestedSources {
     sources: Arc<std::sync::Mutex<HashMap<PathBuf, Arc<NestedSource>>>>,
     documents: Arc<std::sync::Mutex<HashMap<PathBuf, Arc<ReferencedDocument>>>>,
-    /// Prepared inline-container declarations (`$state`, `$schema`) by
-    /// declaring file and authored property.
+    /// Prepared inline-container `$schema` checks by declaring file and
+    /// authored property. A `$state` is prepared by each render of its list.
     schemas: Arc<std::sync::Mutex<HashMap<DeclarationKey, Arc<PreparedDeclaration>>>>,
 }
 
@@ -1873,11 +1873,6 @@ impl<'a> Loader<'a> {
                         &items, super::model::SequenceSource::Inline, origin, true, &list_property,
                     )?,
                     false => {
-                        let state_schema = declarations.state
-                            .map(|declaration| self.graph.nested_sources.prepared_schema(
-                                declaration, origin, &property_child(property, super::declarations::STATE_KEY), &resolution,
-                            ))
-                            .transpose()?;
                         // An inline list fills its template from its enclosing
                         // owner's prepared values, never the step view's
                         // authored ones: defaults, derived values, and
@@ -1887,21 +1882,21 @@ impl<'a> Loader<'a> {
                         let owner = super::formal::FormalOwner {
                             keys, declaring_path: origin, list_property: &list_property, values: &*values,
                         };
-                        if self.recovering_rows() {
-                            let recovered = super::formal::normalize_formal_plan_recovering(
-                                items.clone(), owner, state_schema.as_ref(), super::model::SequenceSource::Inline,
-                                origin, true, &resolution,
-                            )?;
+                        let render = super::formal::FormalRender {
+                            file_resolution_context: &resolution,
+                            compose_context: Some(&self.context),
+                            recover: self.recovering_rows(),
+                        };
+                        let recovered = super::formal::render_formal_plan(
+                            items.clone(), owner, super::model::SequenceSource::Inline, origin, true, render,
+                        )?;
+                        if render.recover {
                             let failures = recovered.failures.into_iter()
                                 .map(|failure| (failure.index, items.get(failure.index).cloned().unwrap_or(Value::Null), failure.error))
                                 .collect::<Vec<_>>();
                             recovered_items = Some((recovered.ordinals, failures));
-                            recovered.plan
-                        } else {
-                            super::formal::normalize_formal_plan_prepared(
-                                items, owner, state_schema.as_ref(), super::model::SequenceSource::Inline, origin, true, &resolution,
-                            )?
                         }
+                        recovered.plan
                     }
                 };
                 plan.authored = authored.child("sequence");
@@ -1913,7 +1908,10 @@ impl<'a> Loader<'a> {
                 let unread_owner = self.checking().then_some(&reference);
                 let (document, order) = self.load_data_document(&path, ExecutableField::Sequence, unread_owner)?;
                 let formal = source_resolution::is_formal_sequence(&document.value, &reference);
-                let whole = reference.offset.is_none() && reference.operator.is_none();
+                // A list document is data its rows are read from, never a
+                // whole document with events and values of its own.
+                let list = source_resolution::is_list_document(&document.value, &reference, &path);
+                let whole = reference.offset.is_none() && reference.operator.is_none() && !list;
                 let formal_root = document.value.as_object().filter(|_| formal);
                 if !formal {
                     self.note_loaded_part(&path, None);
@@ -1944,16 +1942,27 @@ impl<'a> Loader<'a> {
                         // A whole referenced document's `template:` reads its
                         // own values under the invocation's supplied ones,
                         // never the referrer's frontmatter.
+                        // A list document's templates read the prepared values
+                        // of the owner the walk is inside, as the run reads
+                        // them; a data operator reads the step's view.
+                        let list_values = match list {
+                            true => Some(self.prepared_owner_values(&self.owner.clone())?),
+                            false => None,
+                        };
                         let supplied = self.supplied_layers(&resolution);
                         // With the walk's captured context, a template
                         // expression reads the document's prepared values.
                         let mut options = super::SequenceSourceOptions::new(&resolution).with_compose_context(&self.context);
                         if let Some(supplied) = &supplied { options = options.with_caller_layers(supplied); }
                         if let Some(invocation) = self.invocation { options = options.with_invocation(invocation); }
+                        let caller: &dyn super::expr::DocumentFrontmatter = match &list_values {
+                            Some(values) => &**values,
+                            None => &self.step_frontmatter,
+                        };
                         if self.recovering_rows() {
                             let (recovered, items) = source_resolution::plan_referenced_sequence_recovering(
                                 &reference, &path, &document.value, Arc::clone(&document.orders),
-                                origin, &self.step_frontmatter, true, &options,
+                                origin, caller, true, &options,
                             )?;
                             let failures = recovered.failures.into_iter()
                                 .map(|failure| (failure.index, items.get(failure.index).cloned().unwrap_or(Value::Null), failure.error))
@@ -1963,7 +1972,7 @@ impl<'a> Loader<'a> {
                         } else {
                             source_resolution::plan_referenced_sequence(
                                 &reference, &path, &document.value, Arc::clone(&document.orders),
-                                origin, &self.step_frontmatter, true, &options,
+                                origin, caller, true, &options,
                             )?
                         }
                     }
@@ -1976,7 +1985,13 @@ impl<'a> Loader<'a> {
                 let events = frontmatter.clone().unwrap_or_default();
                 let child_authored = if let Some(offset) = &reference.offset {
                     offset.split('.').fold(order, |cursor, segment| cursor.child(segment))
-                } else if document.value.is_array() { order } else { order.child("sequence") };
+                } else if document.value.is_array() {
+                    order
+                } else if list {
+                    order.child(darkmatter::markdown::lists::policy::BUILTIN_ROWS_PROPERTY)
+                } else {
+                    order.child("sequence")
+                };
                 (plan, path, child_authored, events, true, frontmatter, None)
             }
             _ => return Err(CompositionError::sequence_invalid(

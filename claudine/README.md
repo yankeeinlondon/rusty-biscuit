@@ -278,8 +278,9 @@ just install_claudine
 claudine hooks
 ```
 
-Setup also registers Claudine's format 3 schema bundle with Darkmatter (upgrading
-any older format 1 or format 2 installation in place), so `md` and the DMLS editor
+Setup also registers Claudine's schema bundle with Darkmatter (format 3, or the
+format 4 bundle `claudine registrations publish` installed; an older format 1 or
+format 2 installation is upgraded in place), so `md` and the DMLS editor
 integration recognize and check Claudine documents in any folder; see
 [The published host registration](./docs/topics/schemas.md#the-published-host-registration).
 

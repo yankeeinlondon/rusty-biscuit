@@ -171,23 +171,34 @@ fn assemble_plan(
     invocation_path: &Path,
     document_fail_fast: bool,
 ) -> SequencePlan {
-    let ids = darkmatter::markdown::lists::allocate_ids(parsed.iter().map(|p| p.name.as_str()));
+    let metadata = darkmatter::markdown::lists::allocate_row_metadata(parsed.iter().map(|p| p.name.as_str()));
+    let ids: Vec<String> = metadata.iter().map(|row| row.id.clone()).collect();
     let sequence_id = generate_sequence_id(invocation_path, &ids);
-    let count = parsed.len();
+    assemble_plan_with(parsed, metadata, source, sequence_id, document_fail_fast)
+}
 
+/// The plan of `parsed` items with their generated fields (`metadata`,
+/// one per item) and the invocation token `sequence_id`.
+fn assemble_plan_with(
+    parsed: Vec<ParsedStep>,
+    metadata: Vec<darkmatter::markdown::lists::RowMetadata>,
+    source: SequenceSource,
+    sequence_id: String,
+    document_fail_fast: bool,
+) -> SequencePlan {
     let steps = parsed
         .into_iter()
-        .zip(ids)
+        .zip(metadata)
         .enumerate()
-        .map(|(index, (parsed, id))| {
+        .map(|(index, (parsed, metadata))| {
             let state = StepState {
                 name: parsed.name.clone(),
-                id,
+                id: metadata.id,
                 sequence_id: sequence_id.clone(),
-                is_first: index == 0,
-                is_last: index + 1 == count,
-                index: index + 1,
-                count,
+                is_first: metadata.is_first,
+                is_last: metadata.is_last,
+                index: metadata.index,
+                count: metadata.count,
                 extra: parsed.extra,
             };
             SequenceStep {
@@ -210,6 +221,76 @@ fn assemble_plan(
         authored: AuthoredOrder::default(),
         document_scope: None,
     }
+}
+
+/// The plan of a list's rendered rows ([`RenderedRow`]): each completed row,
+/// less the fields the renderer generated, is read by the same grammar and
+/// partitioner as an authored item ([`normalize_plan_at`]), located at
+/// `list_property[ordinal]` in `declaring_path`. The generated fields
+/// (`id`, `index`, `count`, `is_first`, `is_last`) are the renderer's, never
+/// refused as reserved state; `sequence_id` is the invocation token the rows
+/// were rendered (and their `$state` judged) with.
+///
+/// With `recover`, a row the grammar refuses is set aside as an
+/// [`ItemFailure`] at its authored ordinal, each row is judged shallowly (as
+/// [`normalize_plan_recovering_at`] judges it), and the rows kept are
+/// numbered among themselves again.
+///
+/// ## Errors
+///
+/// Without `recover`, the first row the grammar refuses, as
+/// [`normalize_plan_at`] reports it.
+///
+/// [`RenderedRow`]: darkmatter::markdown::lists::RenderedRow
+pub fn plan_rendered_rows(
+    rows: &[darkmatter::markdown::lists::RenderedRow],
+    source: SequenceSource,
+    declaring_path: &Path,
+    document_fail_fast: bool,
+    list_property: &str,
+    sequence_id: String,
+    recover: bool,
+) -> Result<RecoveredPlan, CompositionError> {
+    use darkmatter::markdown::lists::{GENERATED_KEYS, RowMetadata};
+    let strictness = source.strictness();
+    let mut parsed = Vec::with_capacity(rows.len());
+    let mut generated = Vec::with_capacity(rows.len());
+    let mut ordinals = Vec::with_capacity(rows.len());
+    let mut failures = Vec::new();
+    for row in rows {
+        let ordinal = row.ordinal();
+        let mut state = row.value().clone();
+        let fields: Vec<Option<Value>> = GENERATED_KEYS.iter().map(|key| state.remove(*key)).collect();
+        let property = format!("{list_property}[{ordinal}]");
+        match parse_item(ordinal, &Value::Object(state), strictness, declaring_path, &property, !recover) {
+            Ok(step) => {
+                parsed.push(step);
+                generated.push(fields);
+                ordinals.push(ordinal);
+            }
+            Err(error) if recover => failures.push(ItemFailure { index: ordinal, error }),
+            Err(error) => return Err(error),
+        }
+    }
+    let rendered = |fields: &[Option<Value>]| -> Option<RowMetadata> {
+        let [id, index, count, is_first, is_last] = fields else { return None };
+        Some(RowMetadata {
+            id: id.as_ref()?.as_str()?.to_string(),
+            index: usize::try_from(index.as_ref()?.as_u64()?).ok()?,
+            count: usize::try_from(count.as_ref()?.as_u64()?).ok()?,
+            is_first: is_first.as_ref()?.as_bool()?,
+            is_last: is_last.as_ref()?.as_bool()?,
+        })
+    };
+    // A row set aside changes every kept row's position, so the kept rows
+    // are numbered again, as a recovering read of authored items numbers
+    // them.
+    let metadata = match generated.iter().map(|fields| rendered(fields)).collect::<Option<Vec<_>>>() {
+        Some(metadata) if failures.is_empty() => metadata,
+        _ => darkmatter::markdown::lists::allocate_row_metadata(parsed.iter().map(|p| p.name.as_str())),
+    };
+    let plan = assemble_plan_with(parsed, metadata, source, sequence_id, document_fail_fast);
+    Ok(RecoveredPlan { plan, ordinals, failures })
 }
 
 /// Parse a single authored item into its name, executable, and state portion.
