@@ -2,7 +2,7 @@
 kind: fix
 name: fix-broken-sweep
 created: 2026-12-01
-status: human-in-the-loop
+status: finalized-spec
 area: repo
 reviewed: true
 reviewed-by: "codex/default"
@@ -11,9 +11,7 @@ review-iterations: 0
 clarified: false
 implemented: false
 ready: false
-needs-rulings: true
-required-rulings:
-    - Decide whether default sweeps clean configured Cargo targets outside the selected worktrees.
+needs-rulings: false
 $schema:
     status: |-
         enum(
@@ -77,6 +75,11 @@ targets outside its scan.
   preview sends its script from the calling machine, while execution uses the
   destination's copy. They can disagree when the two checkouts are on
   different revisions. [Dispatcher](^scripts/sweep-host.sh) · [Unix policy](^scripts/sweep.sh) · [Windows policy](^scripts/windows-cargo-sweep.ps1)
+- In a read-only fixture, a recursive sweep launched from the parent
+  checkout found a nested checkout's local `target/`. Launching from the
+  nested checkout picked up its configured external target. Discover and
+  resolve each selected checkout from its own directory to account for both
+  behaviors.
 - The scheduler writes paths derived from the checkout that installs it.
   Linux and WSL2 use systemd or cron, macOS uses launchd, and native Windows
   uses Task Scheduler. Each can keep a registration after that checkout is
@@ -133,17 +136,27 @@ remote or are nested under a selected worktree. Stop recursive discovery at
 each nested checkout boundary and process a registered nested worktree only
 when its turn comes. Resolve filesystem aliases before applying scope checks.
 Process the same physical target only once, even if several checkouts use
-it. Show those checkouts together for that target. The default treatment of
-explicitly configured Cargo targets outside the selected roots needs the
-ruling below.
+it. Show those checkouts together for that target.
+
+Default manual and scheduled sweeps follow each selected checkout's effective
+Cargo target settings, including output outside its worktree. Apply the
+platform's artifact cleanup passes to such targets. Preview and execution
+list the external path and the selected checkouts known to use it. If the
+target resolves inside an unselected checkout, skip it and report why.
+
+For example, the Windows schedule still caps output configured at
+`W:\cargo-output`. If two selected worktrees use that directory, apply the
+cap once and list both worktrees. An independent clone sharing that external
+directory can lose reusable artifacts and may need to rebuild them. The
+external path remains protected from whole-directory orphan cleanup.
 
 Run the existing Unix stale-target pass once after all checkout passes. Keep
 its configured search locations, depth, Cargo marker, and age cutoff. Exclude
 a candidate that is inside a Git checkout or contains one, or that overlaps a
 selected checkout or a known configured target in either direction. Protect
 `CARGO_TARGET_DIR` even when it is outside a checkout. This protection
-applies regardless of the ruling on configured targets and includes other
-registered checkouts even when an explicit root limits the artifact passes.
+includes other registered checkouts even when an explicit root limits the
+artifact passes.
 If the safety check cannot establish that removing the directory is in
 scope, skip it and report the path. Keep the search bounded to the configured
 cache locations and their candidates.
@@ -221,8 +234,11 @@ exit status. Preserve the existing successful exit for a build deferral.
   three launch directories. Cover a path with spaces, a locked worktree, a
   stale registration, and a nested independent clone. Record the paths the
   cleanup tool receives to prove explicit single-root and Windows preflight
-  calls stay scoped. Verify the chosen rule for a configured external target
-  in both preview and execution.
+  calls stay scoped.
+- Preview and execution include a configured external target by default,
+  list its path and known selected users, and apply the platform's artifact
+  passes once when two selected worktrees share it. Both skip and report a
+  configured target that resolves inside an unselected checkout.
 - Two targets on one volume produce one capacity row and distinct checkout
   estimates. The fixture exercises a crossing of the free-space threshold
   caused by an earlier root. A target on a different volume than its checkout
@@ -249,46 +265,6 @@ exit status. Preserve the existing successful exit for a build deferral.
   repaired there, confirm the registered paths point to the primary checkout.
   The recorded disk figures already establish the size of the problem. Use
   temporary data to verify actual cleanup and the before-and-after report.
-
-## Open Questions
-
-### Should a default sweep clean configured Cargo targets outside the selected worktrees?
-
-The native Windows scheduled sweep is a backstop for a relocated Cargo target,
-and the Unix scripts delegate their artifact passes to Cargo. In a temporary
-read-only fixture, a recursive sweep saw the nested checkout's local
-`target/` when launched from its parent. When launched from the nested
-checkout itself, it saw the configured external target. For example, a
-checkout may configure its output at `W:\cargo-output` and share it with an
-independent clone. Git lists which worktrees belong to a repository, and a
-Cargo target setting tells us where one checkout builds. Other projects can
-point at the same directory. This choice determines whether automatic
-cleanup still reaches a relocated target and whether other builds using
-that target may need to restore or rebuild artifacts.
-
-1. **Include configured targets (recommended).** Follow Cargo's effective
-   target settings for each selected checkout, including `W:\cargo-output`.
-   Apply only the platform's artifact passes, cap shared targets once, and
-   print external paths and their known users. Reject a target physically
-   inside an unselected checkout.
-
-   - **Benefit** It preserves the Windows storage backstop and shows the
-     affected paths using only the selected checkouts' configuration.
-   - **Cost** Cleanup can evict artifacts an independent clone reuses if
-     that clone writes to the same external directory.
-
-2. **Require an explicit scope for external targets.** Default sweeps report
-   `W:\cargo-output` as skipped. An explicit checkout run and the Windows
-   build preflight can still clean its configured output.
-
-   - **Benefit** Default checkout passes stay inside the selected worktrees,
-     and explicit invocations give the user control over shared output.
-   - **Cost** The daily backstop for relocated Windows targets would need a
-     schedule opt-in or separate cleanup.
-
-The first option is recommended because the scheduled size limit already
-protects relocated Windows targets, and showing shared output makes the
-cleanup scope clear before a manual run.
 
 ## Scope boundary
 
