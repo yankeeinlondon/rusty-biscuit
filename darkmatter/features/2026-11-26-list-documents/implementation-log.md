@@ -121,23 +121,23 @@ decisions-for-review:
     - |-
         A template default whose expression does not parse is reported as `dm.list.invalid_declaration` (reason `invalid`) at `/template/<key>`, not as `dm.list.template_expression`. The template is wrong as written and no row is involved. `template_expression` is kept for an expression that parses but fails while a particular row is being rendered. If reversed: map parse failures in `PreparedList::prepare` to `TemplateExpression`.
     - |-
-        Rows fail in stages. First every row is checked for shape, name and template defaults; then IDs are given out; then every row is checked against `$state`. A strict render reports the first failure in that order, so a shape error in row 5 is reported ahead of a `$state` error in row 1. Alternative: finish each row (shape, defaults, ID, state) before starting the next. That cannot work as is, because a row's ID depends on the names of every row. If reversed: allocate IDs first and check `$state` inside the per-row loop.
+        Rows fail in stages. First every row is checked for shape, name and template defaults; then IDs are given out; then every row is checked against `$state`. A strict render reports the first failure in that order, so a shape error in row 5 is reported ahead of a `$state` error in row 1. An ID depends on earlier allocated IDs, while `count` and `is_last` require the complete staged row count. The renderer allocates metadata after staging, then checks `$state` per row.
     - |-
         When the list declares the missing requirement key inline in `$schema`, the error points at `/$schema/<key>`; when the requirement comes from a referenced file, it points at `/$schema`. If reversed: always point at `/$schema`.
     - |-
         A `$state` or `$schema` reference is resolved relative to the list file, and a bare name is not searched in the schema roots. This matches what Claudine does for its sequences today. Alternative: also search the schema roots, which would let a list name a shared schema with a bare name. If reversed: add `with_schema_root_lookup()` to the schema preparation in `render.rs`.
     - |-
-        Slot templates (`{{ … }}`) inside `$state` are filled only when a slot session is already running on the thread. In ordinary composition they fail as an unresolved slot, reported as `dm.list.invalid_declaration`. Connecting the request's slot session is left to the phase that wires `load_data`. If reversed now: pass the request's `SlotSession` through `ListCaller`.
+        Slot templates (`{{ … }}`) inside `$state` and list requirements resolve through the active enclosing slot session, otherwise the request's session, otherwise a non-asking session for the caller's context. Pure slots resolve in ordinary composition; ungranted reads retain their slot refusal, and a dry run defers them. Review 1's repair connected the request session through Darkmatter and Claudine; this is no longer deferred work.
     - |-
-        The list's derived context only changes the base directory to the list's own folder. It does not go through source admission again, because the list is already a file that the caller's `load_data` admitted under the same grants. If reversed: derive the context with `FileResolutionContext::for_source`, which can also pick up a different repository for a list that lives in another checkout.
+        The list's derived context uses the request's source-admission memo. References written by a list in another checkout resolve in that checkout; explicit relative references resolve beside the list, and the launch scope and caller's read authority are preserved. Review 1's repair replaced the directory-only derivation.
     - |-
-        The spec's example `{{ dasherize(name) }}` names a function that does not exist; the existing one is `kebab_case`, and the tests use it. Alternative: register `dasherize` as an alias. Decide before the docs page for lists is written.
+        Phase 6 added `dasherize` as a pure expression function using the shared list ID token rule. It is not an alias for `kebab_case`: `dasherize('iTerm2')` returns `iterm2`, while `kebab_case('iTerm2')` returns `i-term2`. The roster and fleet retain their authored `dasherize` calls.
     - |-
         The built-in `list` kind definition (`darkmatter/schemas/list.yaml`) declares `list` as an array of anything; rows are checked by the renderer, not by the definition. It types `template` and `metadata` as plain objects, and `$state` and `$schema` as plain `schema`, so the definition cannot express that `$schema` must not be a union or null; the renderer checks that. It is kept out of the shipped schema namespace, so no `Name@darkmatter:list` exists, and the preparation revision was not bumped. If reversed: tighten the definition when Simplified Schema can say "not a union", or add the file to `SHIPPED`.
     - |-
         `ListError` now stores its fields in a box, so that results carrying it stay small (a clippy rule). As a side effect, some of its builder methods and getters are no longer `const`. This is internal and changes no behavior.
     - |-
-        Cycle and depth errors do not yet fill `key` (the template field whose `load_data` call opened the list); that field is filled when `load_data` starts entering lists. Each list costs one iteration visit when it is prepared and one per row.
+        Cycle and depth errors fill `key` with the innermost template field whose `load_data` call attempted the recursive render. They retain the resolved source trail and point to that template. Each list costs one iteration visit when it is prepared and one per row.
     - |-
         Fixed in passing: the probe guard broke the `--no-default-features` build of simplified-schema, because the `buffers` import in `select.rs` was gated on the `file` feature. The import is now unconditional; `buffers` itself was never gated.
     - |-
@@ -145,11 +145,11 @@ decisions-for-review:
     - |-
         The calling document's isolated keys are worked out lazily (`IsolatedKeys`, created right after schema preparation and computed when the first list is read), from the frontmatter as it stood at that moment. A list read during frontmatter interpolation therefore sees the set from the authored `$schema`, before interpolation. The alternative was to compute the set eagerly. That would resolve the document schema again for every document, even one that never reads a list, and would freeze the set before interpolation for transclusion as well. If reversed: set `options.list_isolated_keys` from `isolated_keys_for` at the body stage, and accept the baseline set for frontmatter-time reads.
     - |-
-        When a registered list kind is looked up during a schema-slot or editor read, only the shipped definitions and the registered ones are considered. The schema roots are not searched, because that gate never granted reading them. So a schema-root definition cannot shadow a host list kind on those paths, unless the request supplied its own kind registry. Elsewhere, a registry is built once for each schema-root scope and shared by the request's contexts. These registry reads are not recorded in the read set. The alternative is to route the discovery through the gate and record its reads, which means threading the gate into the registry builder in `simplified-schema`. If reversed: change `recognized_list` in `data/load.rs`.
+        Registered list-kind lookup uses the same precedence for ordinary, schema-slot, and editor reads. Schema-root discovery passes through the caller's gate, and the roots, definitions, and import probes consulted are recorded in the read set and editor observations. An ungranted definition refuses a slot read or leaves editor observation pending instead of selecting from incomplete definitions. Review 1's repair replaced the restricted lookup and missing observation accounting.
     - |-
         If kind selection fails for a registered candidate kind (two claims, or an unreadable schema root), the read fails as `dm.list.invalid_root` at `/kind`, carrying the selection error as its cause. It does not fall back to returning the data as written. The alternative was to treat the file as ordinary data, which would hide a registration conflict. If reversed: return `Ok(None)` from the `select_with_registered` error branch in `recognized_list`.
     - |-
-        A list failure's diagnostic record gets its line and column by parsing the list text again with the YAML position map. This happens only when a diagnostic is projected, never on success. An invalid referenced schema is currently located at the list's authored reference. The typed cause names the referenced file. A failure from a list nested deeper can carry a pointer without line or column when the outer call does not hold that file's text. The row number goes into a `notes` entry (`row N of the list`), since `Diagnostic` has no detail field; `err.detail.row` carries it for lifecycle handlers. If reversed: carry positions in `ListError` itself.
+        A list failure's diagnostic record uses the authored YAML position map when the source text proves a position. An invalid declaration inside a referenced schema is located in that schema at its provable field and position; the list's authored reference is a related location. A missing schema target stays located at the list's reference. Review 1's repair added positions and reference provenance to `ListError`; no unproven line or column is invented. The row number goes into a `notes` entry (`row N of the list`), and `err.detail.row` carries it for lifecycle handlers.
     - |-
         When a template's nested list read fails with a cycle or depth error, the error is passed on whole rather than wrapped in `dm.list.template_expression`. The innermost list whose template made the read sets `source` to itself, `property` to `/template/<key>`, and `key`; the trail still ends at the file that was attempted. The alternative was to keep `source` as the attempted file. If reversed: drop the `with_source`/`at` stamping in `render.rs::stage`.
     - |-
@@ -159,7 +159,7 @@ decisions-for-review:
     - |-
         The editor's YAML diagnostics place a list finding at the key for an unknown or reserved key, at the mapping that lacks a missing value, and at the value otherwise (an empty `$state: []` is located at the value). This matches how schema problems are located.
     - |-
-        Claudine publishes two registration formats. `claudine registrations publish` always installs format 4 (with the generated `list-rendering` block on the `kind: sequence` member); `claudine setup` and `doctor --fix` keep whatever format an installed, admitted Claudine manifest already has, and write format 3 for a fresh home, a cleanup-only format 2 bundle, or a manifest Darkmatter does not admit (malformed, a future version, or not Claudine's), overwriting it as before. In-process selection always uses format 4. Alternative: refuse to publish over a future-version manifest, which would strand a user until they upgrade; or make setup write format 4 now, which the spec defers until republishing is requested. If reversed: change the format choice in `config/setup.rs` and `doctor/registration.rs` and the tests in `registration_formats.rs`.
+        Claudine publishes two registration formats. `claudine registrations publish` explicitly installs format 4 with list metadata. Setup and automatic repair retain an admitted installed format, or use format 3 for a fresh or repairable older installation. They refuse an unsupported newer-format Claudine manifest and preserve its manifest and members; setup also leaves configuration unwritten. Doctor reports that refusal as requiring manual action. Review 1's repair removed automatic replacement of future-format registrations. In-process selection uses format 4.
     - |-
         The generated reserved template keys for Claudine's `sequence` list kind are `group, loop, $state, template, default-values, $schema`: the plan's declaration keys plus `$schema`, and also `group` and `loop`, because Claudine already refused those two as template keys. Alternative: the plan's list only, which would let a template inject a `group:` or `loop:` default. If reversed: edit `published.rs::sequence_list_rendering()` and its unit test.
     - |-
@@ -757,7 +757,7 @@ Run alone, `simplified-schema/lib/src/member_envelope.rs` scopes
   - Prepared with `prepare_shipped_definitions_from`; both `generated/shipped.json` files were regenerated.
 - **Read authority** (`authority.rs`, `resolve_ctx.rs`, `options.rs`, `slots/{session,evaluator}.rs`, `expression/mod.rs`, `data/runtime.rs`)
   - `ResolutionContext.lists` carries a `ListAuthority`: the registered hosts, an optional kind registry, and the active trail. Cycle is checked before depth; the limit is 8.
-  - A list's context is the caller's, cloned, with `cwd` set to the list's directory. It keeps the same slot gate, data runtime and iteration budget.
+  - A list's context derives from its declaring source, admitting that source's checkout when it differs from the caller's. It keeps the caller's launch scope, slot gate, data runtime, and iteration budget. Review 1's repair replaced the original directory-only derivation.
   - `admit_list_call` refuses effectful (`SlotClass::Rejected`) functions before their arguments are evaluated.
   - `$state`/`$schema` preparation runs inside `DataRuntime::observe_schema_preparation`, so schema reads and imports go through the grant gate and the read set.
   - Simplified Schema's `select()` now asks a running `buffers::guarded` guard before each candidate is probed. A refused candidate is never probed or opened.
@@ -1232,8 +1232,9 @@ phase gates after they join.
   - the depth error comes from the innermost list
   - `load_data` does not judge a registered list's whole root, only its rows,
     `template`, and `$state`
-  - kind lookup under a slot or editor gate sees only shipped and registered
-    definitions
+  - after Review 1's repair, kind lookup under a slot or editor gate honors
+    schema-root precedence too; a definition the gate refuses leaves the
+    lookup refused or pending, rather than selecting from incomplete inputs
 
 ### Fixes made while verifying
 
@@ -1356,3 +1357,52 @@ in the list file, with the list file's line and column. The external schema
 appeared in the message and read set. Claudine's dry run also placed the
 diagnostic at the list reference. The decision entry now records the
 observed behavior.
+
+### 2026-12-01 second-review verification note
+
+Several entries in `decisions-for-review` still described behavior from before
+the first repair. Those entries have been corrected in place:
+
+- Pure declaration slots now resolve in ordinary list reads; they no longer
+  require an enclosing slot. Verified with `list_schema_slots`, Claudine's
+  `sequence_list_parity` tests, and a direct isolated-home
+  `md compose doc.md --output json` run.
+- A list's context now admits its declaring checkout, rather than only changing
+  its directory. Verified with all six `list_foreign_checkout` tests and the
+  Claudine foreign-checkout parity cases.
+- Guarded kind lookup now honors schema-root precedence and records its
+  dependencies. Verified with `registered_list_kinds` and the headless
+  `typed_list_editor` shadow-removal test.
+- Malformed referenced schemas now report their own field and proven position,
+  with the list reference as a related location. The earlier review note above
+  describes the behavior before repair. A fresh direct CLI run reported
+  `state.yaml`, `/$schema/name`, line 3, column 9, and related `roster.yaml`
+  `/$state`; `list_declaration_sites` and Claudine parity tests also passed.
+- Setup and automatic repair now preserve unsupported newer-format registrations
+  and report refusal. Verified by the library registration-format and repair
+  tests, plus the setup and doctor CLI tests that assert preserved files.
+- `dasherize` is implemented, and recursion errors now identify their template
+  key. Verified by the roster, generated-ID, cycle, and depth tests and a direct
+  ordered-default CLI control. The renderer's metadata allocation also shows
+  that IDs depend on earlier IDs, while the final count requires all staged rows;
+  the contrary explanation was corrected.
+
+These are corrections to the implementation record, not additional findings.
+The phase sections retain their historical verification results.
+
+### 2026-12-01 third-review verification note
+
+Two phase summaries still described the original implementation after their
+corresponding decision entries had been corrected. The Phase 2 context summary
+said that only the list's directory changed; source admission now also selects
+the declaring checkout. The Phase 6 summary said guarded kind lookup saw only
+shipped and registered definitions; guarded reads now honor schema-root
+precedence and retain refusal or pending outcomes when a required definition
+cannot be read. Both summaries are corrected in place.
+
+Verified against `ListAuthority::source_context`, `PreparedList::prepare`, and
+`data/load.rs::recognized_list`, and by re-running `list_foreign_checkout`,
+`registered_list_kinds`, and the headless `typed_list_editor` suite through
+Darkmatter's canonical `just test-slice` recipe. All 133 tests in that review
+slice passed; none reached five seconds. This note changes no historical test
+result and records no new implementation requirement.

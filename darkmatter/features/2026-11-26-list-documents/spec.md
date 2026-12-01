@@ -7,7 +7,7 @@ needs-rulings: false
 reviewed: true
 reviewed-by: codex/gpt-6.2-sol
 reviewed-on: 2026-11-30
-review-iterations: 1
+review-iterations: 4
 related:
 - 2026-11-26-markdown-sequence-states
 - 2026-11-18-ergonomic-sequences
@@ -33,7 +33,7 @@ $schema:
   implemented-by: string -> the agent who implemented the plan
 implemented: true
 implemented-by: claude/opus
-ready: false
+ready: true
 human-review: false
 ---
 

@@ -3,6 +3,7 @@ $schema: feature-review.yaml
 description: 'A **feature** review of `2026-11-26-list-documents/spec.md`'
 feature: 2026-11-26-list-documents/review-1.md
 spec: 2026-11-26-list-documents/spec.md
+next: 2026-11-26-list-documents/review-2.md
 created: "2026-12-01T08:41:28+00:00"
 reviewed-by: codex/gpt-6.2-sol
 implemented: true
