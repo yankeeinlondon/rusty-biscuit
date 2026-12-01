@@ -161,7 +161,10 @@ name byte), `GitRepo::resolve_commit` over `discovery.rs::resolve_commit_base`,
 `open.rs::read_index` and its panic guard; stage-zero only, conflicted →
 `IndexError::Conflicted`, sparse dirs expanded via `collect_tree_leaves`),
 `untracked_leaves` (`dirwalk_iter` with the pinned index, `emit_tracked`/
-`emit_ignored` off, `recurse_repositories` off; never `index_worktree_status`,
+`emit_ignored` off, `recurse_repositories` off; when any entry is
+skip-worktree it walks an in-memory copy without skip-worktree and sparse
+directory entries, because gix-dir's case-sensitive lookup marks such a
+directory `TrackedExcluded` and never reads it; never `index_worktree_status`,
 which builds a ToGit resource cache that can run clean filters),
 `worktree_capabilities`, and `gitlink_checkout` (opens the nested checkout with
 `trusted_open`, reads `head_id` only). Legacy `paths()`/`read_file` keep their

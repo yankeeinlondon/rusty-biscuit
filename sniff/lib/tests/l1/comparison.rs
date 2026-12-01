@@ -170,6 +170,47 @@ fn comparison_untracked_leaves_skip_ignored_files_and_nested_repositories() {
         .expect("core.* filesystem settings");
 }
 
+const SKIP_WORKTREE: u16 = 1 << 14;
+
+/// A directory whose index entries are all skip-worktree (outside a sparse
+/// checkout) is still read: an untracked file created there is listed, and
+/// a recreated tracked file is not. `core.ignorecase=false` selects the
+/// case-sensitive index lookup that classifies such a directory as excluded.
+#[test]
+fn comparison_untracked_leaves_reach_directories_outside_a_sparse_checkout() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let repo = builder::init_repo(root);
+    repo.config().unwrap().set_bool("core.ignorecase", false).unwrap();
+    let mut index = repo.index().unwrap();
+    index
+        .add_frombuffer(&entry(b"in/a.txt", 0o100_644, Oid::zero(), 0), b"a\n")
+        .unwrap();
+    for path in [&b"out/b.txt"[..], b"out/deep/c.txt"] {
+        let blob = repo.blob(b"excluded\n").unwrap();
+        index.add(&entry(path, 0o100_644, blob, SKIP_WORKTREE)).unwrap();
+    }
+    index.write().unwrap();
+    builder::write_file(&root.join("in/a.txt"), "a\n");
+    builder::write_file(&root.join("out/b.txt"), "recreated\n");
+    builder::write_file(&root.join("out/new.txt"), "untracked\n");
+    builder::write_file(&root.join("out/deep/later.txt"), "untracked\n");
+
+    let git_repo = discover(root);
+    let index = git_repo.pinned_index().unwrap();
+    assert!(index.entries()[b"out/b.txt".as_slice()].skip_worktree);
+    let scan = git_repo.untracked_leaves(&index).expect("walk");
+
+    assert_eq!(
+        scan.leaves,
+        [
+            (b"out/deep/later.txt".to_vec(), UntrackedKind::File),
+            (b"out/new.txt".to_vec(), UntrackedKind::File),
+        ]
+    );
+    assert!(scan.nested_repositories.is_empty());
+}
+
 #[test]
 fn comparison_gitlink_checkout_reads_only_the_checkout_head() {
     let dir = TempDir::new().unwrap();

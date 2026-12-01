@@ -395,6 +395,8 @@ impl GitRepo {
 
     /// Every nonignored untracked leaf of the worktree, relative to `index`.
     ///
+    /// Directories outside a sparse checkout are read like any other, so a
+    /// file created there is listed unless the index tracks its path.
     /// Untracked directories are expanded to their leaves; ignored entries
     /// and the contents of untracked nested repositories are not listed
     /// (the repositories themselves are, in
@@ -418,9 +420,23 @@ impl GitRepo {
                 .emit_pruned(false)
                 .emit_empty_directories(false)
                 .recurse_repositories(false);
+            // gix-dir prunes a directory whose index entries are all
+            // skip-worktree, or one sparse directory entry, without reading
+            // it, so untracked files created there would be missed. The walk
+            // runs without those entries; `index.entries` below still marks
+            // their leaves as tracked.
+            let walk_index = if index.entries.values().any(|leaf| leaf.skip_worktree) {
+                let mut file: gix::index::File = (**index.state).clone();
+                file.remove_entries(|_, _, entry| {
+                    entry.flags.contains(gix::index::entry::Flags::SKIP_WORKTREE) || entry.mode.is_sparse()
+                });
+                gix::worktree::IndexPersistedOrInMemory::InMemory(file)
+            } else {
+                gix::worktree::IndexPersistedOrInMemory::Persisted(index.state.clone())
+            };
             let walk = repo
                 .dirwalk_iter(
-                    index.state.clone(),
+                    walk_index,
                     None::<gix::bstr::BString>,
                     Default::default(),
                     options,
