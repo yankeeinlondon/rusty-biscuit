@@ -3,9 +3,20 @@ kind: plan
 total-phases: 4
 created: 2026-12-01
 status: planned
-phase: 1
+phase: 2
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1:
+- claudine/lib/tests/l1/shared_type_validation_baseline.rs
+- claudine/lib/tests/l1/main.rs
+- darkmatter/dmls/tests/l1/recursive_schema_editor.rs
+- darkmatter/dmls/tests/fixtures/shared_type_editor/claudine_lifecycle.json
+docs_updated_during_phase_1: []
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1: []
+packages:
+- claudine
+- darkmatter-lsp
 ---
 
 # Implementation plan for sharing structured named types
@@ -250,7 +261,7 @@ Keep the fix active for review after Phase 4.
 
 ### Wave 1
 
-- [ ] Capture corpus
+- [x] Capture corpus
   - Copy the current three `lib/generated/shipped.json` files and
     Claudine's lifecycle companion to
     `target/shared-type-copies-baseline` before source edits. Copy the
@@ -269,7 +280,7 @@ Keep the fix active for review after Phase 4.
     Rebuild pooled tables from each record's digest lists, in their
     recorded order, using the referenced pool pairs.
 
-- [ ] Capture validation
+- [x] Capture validation
   - Extend the tests using `claudine/lib/tests/l1/claudine_schemas.rs`'s
     `SchemaRepo::discover` and its bound document/position helpers.
     Include composition with a lifecycle stack, inline-composition with
@@ -299,7 +310,7 @@ Keep the fix active for review after Phase 4.
     Keep the permanent test assertions in the checked-in suite and
     remove the comparison-only output after recording parity.
 
-- [ ] Capture editor
+- [x] Capture editor
   - Add a baseline test to
     `darkmatter/dmls/tests/l1/recursive_schema_editor.rs` using its
     `LspWorkspace`, `completion_at`, `hover_at`, `open_text`, and
