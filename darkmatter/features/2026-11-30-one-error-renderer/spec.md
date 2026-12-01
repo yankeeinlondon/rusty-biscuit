@@ -1,11 +1,9 @@
 ---
 kind: feature
 created: 2026-11-30
-status: human-in-the-loop
+status: finalized-spec
 area: darkmatter
-needs-rulings: true
-required-rulings:
-    - Decide whether standalone validation and cleanup result rows join this renderer migration.
+needs-rulings: false
 reviewed: true
 reviewed-by: "codex/gpt-6.2-sol"
 reviewed-on: "2026-12-01"
@@ -183,8 +181,9 @@ run still exits `2` and keeps its report heading and summary.
   `md render` warnings, and `md compose`'s reference-only, combined, and
   lifecycle reports. Cover reference findings in the terminal reports of
   `md validate refs` and `md graph --validate` through their existing coded
-  records. The proposed boundary for other standalone command results is
-  under [Open Questions](#open-questions).
+  records. In `md schema validate` and `md clean`, coded failures and
+  warnings become entries; their per-file results keep their current layout
+  (see [Decisions](#decisions)).
 - **Claudine.** Migrate document errors and warnings from `compose`,
   `inline-compose`, and `sequence`, including warnings on successful
   runs, dry-run findings, and findings in real sequence preflight reports.
@@ -503,41 +502,9 @@ for the follow-up work:
 - **Draw log entries with a rectangle marker** (2026-12-01, author).
   Adopting the frame from `2026-11-30-log-entries` now lets later slices
   change the entry text without another replacement of the frame.
-
-## Open Questions
-
-### Should standalone validation and cleanup result rows use log entries in this migration?
-
-`md schema validate` delivers one result per file on stdout. A missing
-property is in that file's `problems[]`, with `kind: missing`, a property,
-a message, and a location. The run-level `diagnostics` array is empty for
-that case. `md clean` similarly has command-specific diagnostics for its
-edits. The draft's promise to cover every document problem reaches these
-rows, but the commands' data contracts place those results outside the
-shared report record. The choice determines whether this migration also
-builds adapters for command-specific results.
-[Darkmatter's command-specific data formats](darkmatter/docs/cli/data-contracts.md)
-
-1. **Migrate existing shared diagnostics first (recommended).** Move the
-   command's coded document failures and warnings to the new frame now. For
-   example, a warning about a schema trigger skipped for a document can use
-   its existing code in a `■ Warning (…)` entry, while a file's
-   missing-property result keeps its per-file layout. This keeps the
-   migration tied to records the commands already share and preserves the
-   per-file results on stdout.
-   The trade-off is that standalone result rows keep their present look
-   until they have a separate design.
-2. **Include command-specific result rows now.** Turn an existing per-file
-   `kind: missing` problem into an entry such as
-   `■ Error (dm.schema.missing_required)` within the file's terminal
-   report. Derive it from the same typed result used for stdout data and
-   keep the current `files[].problems[]` and cleanup data schemas. Authors
-   get the new frame even in standalone reports. The cost is a mapping
-   from each result kind to a registered report code, along with tests
-   for ordering, advisory visibility, and multiple files. A terminal code
-   for a result that currently has none also creates a public code choice
-   to maintain through the later log-entry migration.
-
-Start with shared diagnostics. Most of the duplicate rendering comes from
-those routes, and the larger log-entry design can decide whether the
-standalone result types should acquire coded entries.
+- **Standalone result rows keep their layout** (2026-12-01, author).
+  `md schema validate` and `md clean` move their coded failures and warnings
+  (the shared `diagnostics`) to entries. Their per-file results, such as a
+  `files[].problems[]` item with `kind: missing`, keep their current layout:
+  they have no registered code, and giving them one here would create public
+  codes that the log-entry classification then replaces.
