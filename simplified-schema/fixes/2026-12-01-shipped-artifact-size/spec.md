@@ -28,6 +28,7 @@ reviewed-by: "codex/gpt-6.2-sol"
 reviewed-on: "2026-12-01"
 review-iterations: 0
 needs-rulings: false
+next-spec: 2026-12-01-shared-type-copies
 implemented: false
 ---
 
