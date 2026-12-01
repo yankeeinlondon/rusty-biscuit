@@ -576,9 +576,10 @@ pub enum ExpressionError {
 pub struct ListLoadError {
     /// The typed failure.
     pub error: crate::markdown::lists::ListError,
-    /// The BOM-stripped text of the error's source file, when that file is
-    /// the list the call read; `None` for a failure in a referenced
-    /// declaration or a list nested deeper, whose text the call never held.
+    /// The BOM-stripped text of the list the call read, when the error is
+    /// in that file or in a schema file it names (whose reference it then
+    /// locates); `None` for a list nested deeper, whose text the call never
+    /// held.
     pub text: Option<Arc<str>>,
 }
 

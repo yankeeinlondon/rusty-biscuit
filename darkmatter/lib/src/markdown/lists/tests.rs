@@ -251,6 +251,21 @@ fn the_derived_context_keeps_the_callers_authority() {
     assert_eq!(derived.iteration.usage().visits, 4);
 }
 
+/// A refused read beneath a collection callback, recovered or not, leaves
+/// the renderer as the bare refusal, never a template failure.
+#[test]
+fn a_callback_wrapped_refused_template_read_keeps_its_channel() {
+    let fixture = TemplateRead::new();
+    for template in ["map([name], n => load_data('./other.yaml'))", "try(map([name], n => load_data('./other.yaml')), '')"] {
+        let gate = RecordingGate::refusing_paths(vec![fixture.other.clone()]);
+        let refusing = gated(&context(&fixture.root), &gate);
+        let yaml = format!("kind: list\ntemplate:\n    os: \"{{{{ {template} }}}}\"\nlist: [a]\n");
+        let failure = render(&refusing, &fixture.list, &yaml).unwrap_err();
+        assert_eq!(refused_path(failure), fixture.other, "{template}");
+        assert!(observed(&refusing, &fixture.other).is_empty(), "{template}: the refused file was read");
+    }
+}
+
 fn iteration_limit(failure: ListFailure) -> bool {
     matches!(failure, ListFailure::Expression(error) if matches!(*error, ExpressionError::IterationLimit(_)))
 }
@@ -280,6 +295,20 @@ fn an_exhausted_iteration_budget_keeps_its_own_channel() {
     let caller = ListCaller::standalone(&context);
     let prepared = PreparedList::prepare(declare(&list, "kind: list\nlist: [a, b]\n"), &caller).unwrap();
     let failure = prepared.render_recovering(&caller, &RenderOptions::default()).unwrap_err();
+    assert!(iteration_limit(failure.clone()), "{failure:?}");
+}
+
+/// A budget a template's callback exhausts leaves the renderer as the bare
+/// limit, never a template failure.
+#[test]
+fn a_callback_wrapped_iteration_limit_keeps_its_own_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = dir.path().join("list.yaml");
+    let mut context = context(dir.path());
+    // Preparation, the row, then the callback's first element runs out.
+    context.iteration = IterationBudget::new(IterationLimits::default().with_max_visits(NonZeroU64::new(3).unwrap()));
+    let yaml = "kind: list\ntemplate:\n    n: \"{{ map([1, 2, 3], x => map([x], y => y)) }}\"\nlist: [a]\n";
+    let failure = render(&context, &list, yaml).unwrap_err();
     assert!(iteration_limit(failure.clone()), "{failure:?}");
 }
 

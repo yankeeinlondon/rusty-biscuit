@@ -335,6 +335,24 @@ fn a_list_documents_structural_findings_carry_their_list_codes() {
     assert_eq!(start(&missing), (0, 0), "{missing:#?}");
 }
 
+/// A malformed inline declaration field is one `dm.list.invalid_declaration`
+/// at the field, with no schema-shape diagnostic on either carrier, even
+/// when the list has no rows; a bad union arm is one at that arm.
+#[test]
+fn a_malformed_list_declaration_is_published_once_at_the_field() {
+    let probe = Probe::new();
+    let text = "kind: list\n$state:\n    name: \"number(min(\"\n$schema:\n    topic: \"string(\"\nlist: []\n";
+    let diagnostics = probe.schema_diagnostics("roster.yaml", text);
+    assert_eq!(codes(&diagnostics), ["dm.list.invalid_declaration", "dm.list.invalid_declaration"], "{diagnostics:#?}");
+    let starts: Vec<_> = diagnostics.iter().map(start).collect();
+    assert_eq!(starts, [position_of(text, "\"number"), position_of(text, "\"string(")], "{diagnostics:#?}");
+
+    let text = "kind: list\n$state: [{name: string}, 12]\nlist: [ada]\n";
+    let diagnostic = only(&probe.schema_diagnostics("roster.yaml", text)).clone();
+    assert_eq!(code_of(&diagnostic), "dm.list.invalid_declaration", "{diagnostic:#?}");
+    assert_eq!(start(&diagnostic), position_of(text, "12"), "{diagnostic:#?}");
+}
+
 /// A `kind: list` document that carries a host sequence's `sequence:` key is
 /// judged as a list (an unknown root key) and offered list keys, never a
 /// sequence's task actions.

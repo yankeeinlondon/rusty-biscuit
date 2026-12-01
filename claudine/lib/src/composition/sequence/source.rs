@@ -220,7 +220,6 @@ fn plan_referenced(
     options: &SequenceSourceOptions<'_>,
     recover: bool,
 ) -> Result<(super::normalize::RecoveredPlan, Vec<Value>), CompositionError> {
-    let file_resolution_context = options.file_resolution_context();
     let format = SourceFormat::for_path(path);
 
     if let Some(offset) = &reference.offset
@@ -246,14 +245,7 @@ fn plan_referenced(
     let items = select_items(document, reference, formal, path).map_err(located)?;
 
     let items = match &reference.operator {
-        Some(operator) => apply_source_operator(
-            items,
-            operator,
-            frontmatter,
-            invocation_path,
-            file_resolution_context,
-        )
-        .map_err(located)?,
+        Some(operator) => apply_source_operator(items, operator, frontmatter, invocation_path, options).map_err(located)?,
         None => items,
     };
 
@@ -382,30 +374,77 @@ pub(crate) fn is_list_document(document: &Value, reference: &SequenceReference, 
         && SourceFormat::for_path(path) == SourceFormat::Yaml
 }
 
-/// A [`CompositionError::SequenceList`] for `error`, located at the list
-/// file and the property its pointer names.
+/// A [`CompositionError::SequenceList`] for `error`, located at the file
+/// and property its pointer names (a schema file the list's declaration
+/// names, when the failure is there; the error keeps the list's reference)
+/// and at the position the failure proved there.
 pub(crate) fn list_error(error: darkmatter::markdown::lists::ListError) -> CompositionError {
     let property = pointer_property(error.property());
-    let site = match error.source_file() {
+    let mut site = match error.source_file() {
         Some(file) if property.is_empty() => SequenceSite::file(file),
         Some(file) => SequenceSite::at(file, &property),
         None => SequenceSite::unlocated(),
     };
+    if let (Some(_), Some((line, column))) = (error.source_file(), error.position()) {
+        site = site.at_position(line, column);
+    }
     CompositionError::SequenceList { error, site: Box::new(site) }
 }
 
-/// A list render's failure: a typed list failure, or an expression outcome
-/// in its own channel (a dry run's unavailable value, an exhausted budget),
-/// which stays the expression failure a sequence source reports.
+/// A list render's failure: a typed list failure; a declaration slot whose
+/// read the gate refused, as the [`CompositionError::SchemaSlotFailed`] a
+/// document `$schema` slot's refusal is (the slot's own code in
+/// `detail.slot_code`, its needed grants in the slot record); or another
+/// expression outcome in its own channel (a dry run's unavailable value,
+/// which a check defers; an exhausted budget, whose code is Darkmatter's
+/// `dm.iteration.*`), which stays the expression failure a sequence source
+/// reports. The renderer hands each outcome over bare, beneath no callback.
 pub(crate) fn list_failure(failure: darkmatter::markdown::lists::ListFailure, path: &Path) -> CompositionError {
     use darkmatter::markdown::lists::ListFailure;
     match failure {
         ListFailure::List(error) => list_error(*error),
+        ListFailure::Expression(error) if let Some(refused) = slot_refusal(&error, path) => refused,
         ListFailure::Expression(error) => CompositionError::SequenceExpressionFailed {
             expression: format!("the list {}", biscuit_file::to_forward_slash_string(path)),
             source: super::super::error::SequenceExpressionCause::Evaluate(error),
             site: Box::new(SequenceSite::file(path)),
         },
+    }
+}
+
+/// The [`CompositionError::SchemaSlotFailed`] for `error` when it is a read
+/// a list declaration's slot gate refused, beneath any callback: the slot's
+/// own code in `detail.slot_code`, its needed grants in the slot record,
+/// and `path` for a record that names no file.
+fn slot_refusal(error: &darkmatter::markdown::compose::expression::ExpressionError, path: &Path) -> Option<CompositionError> {
+    use darkmatter::markdown::compose::expression::ExpressionError;
+    if !matches!(error.without_callbacks(), ExpressionError::SlotReadRefused { .. }) {
+        return None;
+    }
+    let mut slots = darkmatter::markdown::compose::report_diagnostics::error_diagnostics(error);
+    darkmatter::markdown::compose::report_diagnostics::with_document_fallback(&mut slots, Some(path));
+    Some(CompositionError::SchemaSlotFailed {
+        source_path: path.to_path_buf(),
+        slot_code: slots.first().map_or_else(
+            || darkmatter::markdown::schemas::slots::codes::SLOT_FAILED_CODE.to_string(),
+            |record| record.code.clone(),
+        ),
+        message: error.to_string(),
+        slots,
+    })
+}
+
+/// A sequence-source expression's failure, with a read that a list's slot
+/// gate refused (a `load_data` of a list whose `$state` or `$schema` slot was
+/// not approved) reported as that slot's
+/// [`CompositionError::SchemaSlotFailed`], as a referenced list's is.
+pub(crate) fn expression_failure(error: CompositionError, path: &Path) -> CompositionError {
+    use super::super::error::SequenceExpressionCause;
+    match &error {
+        CompositionError::SequenceExpressionFailed { source: SequenceExpressionCause::Evaluate(cause), .. } => {
+            slot_refusal(cause, path).unwrap_or(error)
+        }
+        _ => error,
     }
 }
 
@@ -443,7 +482,8 @@ fn pointer_property(pointer: &str) -> String {
 /// ## Errors
 ///
 /// [`CompositionError::SequenceList`] for the list's `dm.list.*` failure,
-/// and an expression outcome in its own channel as
+/// [`CompositionError::SchemaSlotFailed`] for a declaration slot whose read
+/// was refused, and another expression outcome in its own channel as
 /// [`CompositionError::SequenceExpressionFailed`].
 fn plan_list_document(
     root: &Map<String, Value>,
@@ -470,6 +510,9 @@ fn plan_list_document(
     let mut resolution = crate::composition::document_expression_resolution_context(
         invocation_path, options.compose_context, file_resolution_context, None,
     )?;
+    if let Some(session) = options.slot_session() {
+        resolution = resolution.with_slot_session(std::sync::Arc::clone(session));
+    }
     // A caller file value the invoking document prepared keeps its caller's
     // origin, as the document's own composition reads it.
     if let Some(origins) = caller.caller_file_origins() {
@@ -480,11 +523,11 @@ fn plan_list_document(
         .with_isolated(caller_isolated_keys(invocation_path, file_resolution_context))
         .with_document(invocation_path);
     let prepared = PreparedList::prepare(declaration, &caller).map_err(|failure| list_failure(failure, path))?;
-    // The run's token is allocated before the rows render, so a legacy
-    // `$state` that requires `sequence_id` judges the value the steps carry.
-    let sequence_id = super::normalize::allocate_sequence_id(invocation_path);
-    let render = RenderOptions::default()
-        .with_validation_fields(Map::from_iter([("sequence_id".to_string(), Value::String(sequence_id.clone()))]));
+    // A list document is data it shares with `load_data`, so its rows are
+    // judged with no run field laid over them: the run's token is attached
+    // only to the plan, after the boundary (the formal sequence routes keep
+    // the legacy `sequence_id` view).
+    let render = RenderOptions::default();
     let (rendered, failures) = if recover {
         let recovered = prepared.render_recovering(&caller, &render).map_err(|failure| list_failure(failure, path))?;
         (recovered.list, recovered.failures)
@@ -494,7 +537,13 @@ fn plan_list_document(
     let rows_property = prepared.declaration().source().rows_key().to_string();
     let source = SequenceSource::DataFile { path: path.to_path_buf(), list: rows_property.clone(), operator: None };
     let mut recovered = super::normalize::plan_rendered_rows(
-        rendered.rows(), source, path, document_fail_fast, &rows_property, sequence_id, recover,
+        rendered.rows(),
+        source,
+        path,
+        document_fail_fast,
+        &rows_property,
+        super::normalize::allocate_sequence_id(invocation_path),
+        recover,
     )?;
     if !failures.is_empty() {
         recovered.failures.extend(failures.into_iter().map(|error| super::normalize::ItemFailure {
@@ -587,11 +636,12 @@ fn apply_source_operator(
     operator: &SourceOperator,
     frontmatter: &dyn DocumentFrontmatter,
     invocation_path: &Path,
-    file_resolution_context: &FileResolutionContext,
+    options: &SequenceSourceOptions<'_>,
 ) -> Result<Vec<Value>, CompositionError> {
     data::apply_operator(items, operator, &|expression, item| {
-        let lookup = SourceExpressionLookup::new(frontmatter, file_resolution_context, invocation_path)
-            .with_item(item);
-        super::expr::evaluate_whole(expression, &lookup)
+        let lookup = SourceExpressionLookup::new(frontmatter, options.file_resolution_context(), invocation_path)
+            .with_item(item)
+            .with_slot_session(options.slot_session());
+        super::expr::evaluate_whole(expression, &lookup).map_err(|error| expression_failure(error, invocation_path))
     })
 }

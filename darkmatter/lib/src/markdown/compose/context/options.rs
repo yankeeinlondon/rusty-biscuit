@@ -173,7 +173,7 @@ pub(crate) fn source_file_context(
 /// repository once for the whole request. Otherwise `TrustedExternal` when
 /// only that derivation of `context` admits the source (it lies outside the
 /// request's tree), else `Ordinary`.
-fn source_derivation_for(
+pub(crate) fn source_derivation_for(
     context: &biscuit_file::FileResolutionContext,
     path: &Path,
     opening: Option<&SourceOpening>,
@@ -777,6 +777,11 @@ pub struct ComposeOptions {
     /// triggers into the document's schema; without them (Claudine's
     /// embedded runtime) composition analyzes no registered host.
     pub(crate) registered_hosts: Option<Arc<crate::config::registration::RegisteredHosts>>,
+    /// Registered hosts whose list kinds `load_data` renders, loaded on
+    /// first need and taking no part in host selection
+    /// ([`Self::with_list_hosts`]). When absent, [`Self::registered_hosts`]
+    /// supply the list kinds.
+    pub(crate) list_hosts: Option<crate::markdown::lists::ListHosts>,
     /// The top-level keys the document's effective schema isolates, once
     /// its schemas are prepared: a list its expressions read never inherits
     /// them. Derived from the document, so it is no identity input.
@@ -784,6 +789,11 @@ pub struct ComposeOptions {
     /// Declaration facts a caller already holds for the document's
     /// uncontracted `load_data` reads of lists ([`Self::with_list_facts`]).
     pub(crate) list_facts: Option<Arc<crate::markdown::lists::ListFacts>>,
+    /// The request's source-admission memo
+    /// ([`super::request::SourceRepositories`]), installed when a request is
+    /// assembled, so a list its expressions read is admitted in its own
+    /// checkout as a transcluded child is.
+    pub(crate) source_repositories: Option<Arc<super::request::SourceRepositories>>,
     /// The registered host the root document belongs to, when a caller that
     /// is not that host composes it ([`Self::with_selected_host`]). Its
     /// analysis globals are [`Self::host_globals`]; unlike a caller's own
@@ -1208,8 +1218,10 @@ impl ComposeOptions {
             slot_session: None,
             config_snapshot: None,
             registered_hosts: None,
+            list_hosts: None,
             list_isolated_keys: None,
             list_facts: None,
+            source_repositories: None,
             selected_host: None,
             exclude_keys: std::collections::HashSet::new(),
             host_globals: None,
@@ -2156,6 +2168,7 @@ impl ComposeOptions {
         context.iteration = self.expression_iteration_budget();
         context.passive = self.passive.clone();
         context.lists = self.list_authority();
+        context.slot_session = self.slot_session.clone();
         context
     }
 
@@ -2206,6 +2219,7 @@ impl ComposeOptions {
         context.iteration = self.expression_iteration_budget();
         context.passive = self.passive.clone();
         context.lists = self.list_authority();
+        context.slot_session = self.slot_session.clone();
         context
     }
 
@@ -2225,13 +2239,15 @@ impl ComposeOptions {
     }
 
     /// The list authority every expression context of this request starts
-    /// with: the request's registered hosts, whichever host (if any) the
-    /// document belongs to, so a host's list kind is recognized under any
-    /// trigger selection.
+    /// with: the request's list hosts, else its registered hosts, whichever
+    /// host (if any) the document belongs to, so a host's list kind is
+    /// recognized under any trigger selection.
     pub(crate) fn list_authority(&self) -> crate::markdown::lists::ListAuthority {
         crate::markdown::lists::ListAuthority::default()
-            .with_registered_hosts(self.registered_hosts.clone())
+            .with_registered_hosts(self.registered_hosts.clone().filter(|_| self.list_hosts.is_none()))
+            .with_list_hosts(self.list_hosts.clone())
             .with_isolated_keys(self.list_isolated_keys.clone())
+            .with_source_repositories(self.source_repositories.clone())
     }
 
     fn expression_iteration_budget(&self) -> super::super::expression::iteration::IterationBudget {
@@ -2895,6 +2911,21 @@ impl ComposeOptions {
     #[must_use]
     pub fn with_registered_hosts(mut self, hosts: Arc<crate::config::registration::RegisteredHosts>) -> Self {
         self.registered_hosts = Some(hosts);
+        self
+    }
+
+    /// Attaches registered hosts for their list kinds alone: `load_data`
+    /// renders a file of a kind they declare list metadata for, while
+    /// host selection, schema layering, and [`Self::registered_hosts`] are
+    /// unchanged. They load only when a read meets a candidate kind, and
+    /// their identity, not their content, enters the composition identity.
+    /// An executable host whose own registration is compiled in (Claudine)
+    /// passes it here, so its compositions read its list kinds as `md`
+    /// reads the installed registration. Takes precedence over
+    /// [`Self::with_registered_hosts`] for list kinds.
+    #[must_use]
+    pub fn with_list_hosts(mut self, hosts: crate::markdown::lists::ListHosts) -> Self {
+        self.list_hosts = Some(hosts);
         self
     }
 
@@ -3798,6 +3829,9 @@ impl ComposeOptions {
             // Passive typing facts: they change which advisory warnings the
             // call check finds, never a composed result.
             list_facts: _,
+            // A lookup memo: it changes how often a checkout is discovered,
+            // never which one a source belongs to.
+            source_repositories: _,
             // Its `network` decision and its `shell-commands` rules shape a
             // composed result (encoded as `network_permission` and
             // `shell_permissions` below): one decides which URLs a run
@@ -3805,6 +3839,7 @@ impl ComposeOptions {
             // Permission enforcement must add each further policy it reads.
             config_snapshot,
             registered_hosts,
+            list_hosts,
             selected_host,
             file_ref_fallback_dir,
         } = self;
@@ -4177,6 +4212,12 @@ impl ComposeOptions {
         encode_network_permission(&mut enc, &network_permission);
         enc.field("registered_hosts");
         encode_registered_hosts(&mut enc, registered_hosts.as_deref());
+        // Encoded only when present, so an option set without them keeps
+        // its historical fingerprint.
+        if let Some(hosts) = list_hosts {
+            enc.field("list_hosts");
+            enc.str(hosts.identity());
+        }
         // Encoded only when present, so an option set without one keeps its
         // historical fingerprint.
         if let Some(profile) = selected_host {
@@ -4336,6 +4377,10 @@ impl ComposeOptions {
         encode_network_permission(&mut cenc, &network_permission);
         cenc.field("registered_hosts");
         encode_registered_hosts(&mut cenc, registered_hosts.as_deref());
+        if let Some(hosts) = list_hosts {
+            cenc.field("list_hosts");
+            cenc.str(hosts.identity());
+        }
         if let Some(profile) = selected_host {
             cenc.field("selected_host");
             cenc.str(profile.host());

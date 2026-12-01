@@ -248,6 +248,10 @@ types:
         - "{target: file(deferred;required) | null,desc: string(deferred;required) | null,no_error: boolean(default(false))}(operands(code_link-long))"
     contains-short: "tuple([string(deferred) | unknown[](deferred) | object(deferred) | null, unknown | null]; operands(contains-short))"
     contains-long: "{haystack: string(deferred;required) | unknown[](deferred) | object(deferred) | null,needle: unknown(required) | null,no_error: boolean(default(false))}(operands(contains-long))"
+    dasherize-short:
+        - "string(deferred;operands(dasherize-short))"
+        - "tuple([string(deferred) | null]; operands(dasherize-short))"
+    dasherize-long: "{x: string(deferred;required) | null,no_error: boolean(default(false))}(operands(dasherize-long))"
     date-short: "tuple([date(deferred) | datetime(deferred) | null, enum('MMMM Do',short,'MMMM Do [YYYY]',short-optional,'MMMM Do YYYY','D MMMM [YYYY]','D MMMM YYYY','ddd, MMMM Do, YYYY',long;deferred) | null]; operands(date-short))"
     date-long: "{iso: date(deferred;required) | datetime(deferred) | null,fmt: enum('MMMM Do',short,'MMMM Do [YYYY]',short-optional,'MMMM Do YYYY','D MMMM [YYYY]','D MMMM YYYY','ddd, MMMM Do, YYYY',long;deferred;required) | null,no_error: boolean(default(false))}(operands(date-long))"
     date_delta-short: "tuple([date(deferred) | datetime(deferred), date(deferred) | datetime(deferred), string(pattern('(?i)^\\\\s*[0-9]+\\\\s*(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|wks?|weeks?|mos?|months?|y|yrs?|years?)\\\\s*$');deferred)]; operands(date_delta-short))"
@@ -878,6 +882,9 @@ types:
         contains:
             - contains-short
             - contains-long
+        dasherize:
+            - dasherize-short
+            - dasherize-long
         date:
             - date-short
             - date-long
@@ -1232,6 +1239,7 @@ types:
         cicd_list: cicd_list-short
         code_link: code_link-short
         contains: contains-short
+        dasherize: dasherize-short
         date: date-short
         date_delta: date_delta-short
         decrement_file_index: decrement_file_index-short
@@ -1389,6 +1397,7 @@ types:
         cicd_list: cicd_list-short
         code_link: code_link-short
         contains: contains-short
+        dasherize: dasherize-short
         date: date-short
         date_delta: date_delta-short
         decrement_file_index: decrement_file_index-short

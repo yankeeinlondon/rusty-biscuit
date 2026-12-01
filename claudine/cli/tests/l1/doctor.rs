@@ -835,6 +835,27 @@ fn copy_tree(source: &Path, destination: &Path) {
 }
 
 #[test]
+fn doctor_fix_leaves_a_newer_claudines_registration_and_reports_its_version() {
+    let fixture = healthy("doctor-newer-format");
+    let newer = claudine::composition::registration::LIST_FORMAT_VERSION + 1;
+    publish(fixture.home(), &RegistrationInventory::claudine_lists().clone().with_format_version(newer)).unwrap();
+    let before = tree(&registrations_dir(fixture.home()));
+    let config = std::fs::read(fixture.home().join(".darkmatter.yaml")).unwrap();
+
+    let fixed = doctor(&fixture, &["--fix", "--json"]);
+
+    assert_eq!(fixed.code, Some(1), "{}\n{}", fixed.stdout, fixed.stderr);
+    let fixed_rows = rows(&fixed);
+    let reg = row(&fixed_rows, "registration");
+    assert_eq!((reg["severity"].as_str(), reg["fixable"].as_bool()), (Some("error"), Some(false)), "{reg}");
+    let detail = reg["detail"].as_str().unwrap();
+    assert!(detail.contains(&format!("host registration format version {newer}, which is newer")), "{reg}");
+    assert!(!detail.contains("Repaired:"), "{reg}");
+    assert_eq!(tree(&registrations_dir(fixture.home())), before, "the manifest and its members are kept");
+    assert_eq!(std::fs::read(fixture.home().join(".darkmatter.yaml")).unwrap(), config);
+}
+
+#[test]
 fn doctor_fix_upgrades_frozen_v2_registration_in_place_and_repeats_as_noop() {
     let v2_source = biscuit_test_harness::manifest_dir!()
         .join("../../darkmatter/lib/tests/fixtures/host_registration_v2/darkmatter");

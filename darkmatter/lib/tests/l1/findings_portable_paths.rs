@@ -231,7 +231,8 @@ mod windows {
                 base: Some(to_forward_slash_string(base)),
                 resolved: Some(to_forward_slash_string(&target)),
                 ..Default::default()
-            });
+            })
+            .identified_by_reference();
         let value = serde_json::to_value(&finding).unwrap();
         assert_eq!(value["resolved"], to_forward_slash_string(&target), "{value:#}");
 

@@ -74,13 +74,13 @@ fn a_default_file_resolves_from_its_origin_and_an_authored_one_from_the_document
 
     let taken = repo.write("docs/taken.md", &format!("---\n{schema}---\nBody.\n"));
     let composed = repo.compose(&taken, repo.options(&taken).with_data_defaults(defaults.clone())).expect("composes");
-    assert_eq!(composed.frontmatter().as_map()["spec"], native(repo.root.join("callers/spec.md")));
+    assert_eq!(composed.frontmatter().as_map()["spec"], native(repo.root.join("callers").join("spec.md")));
 
     let authored = repo.write("docs/authored.md", &format!("---\n{schema}spec: spec.md\n---\nBody.\n"));
     let composed = repo.compose(&authored, repo.options(&authored).with_data_defaults(defaults)).expect("composes");
     assert_ne!(
         composed.frontmatter().as_map()["spec"],
-        native(repo.root.join("callers/spec.md")),
+        native(repo.root.join("callers").join("spec.md")),
         "the document's own value is not the default's"
     );
 }
@@ -95,7 +95,7 @@ fn nested_file_occurrences_in_a_default_resolve_from_its_origin() {
     let composed = repo.compose(&path, repo.options(&path).with_data_defaults(defaults)).expect("composes");
     assert_eq!(
         composed.frontmatter().as_map()["specs"],
-        json!([repo.root.join("callers/a.md").to_string_lossy(), repo.root.join("callers/b.md").to_string_lossy()])
+        json!([repo.root.join("callers").join("a.md").to_string_lossy(), repo.root.join("callers").join("b.md").to_string_lossy()])
     );
 }
 
@@ -171,6 +171,6 @@ fn a_passive_preparation_takes_defaults_in_the_same_order() {
     let defaults = repo.defaults("callers", json!({ "spec": "spec.md", "topic": "fallback" }));
     let composed =
         repo.compose(&path, repo.options(&path).with_dry_run().with_data_defaults(defaults)).expect("prepares");
-    assert_eq!(composed.frontmatter().as_map()["spec"], native(repo.root.join("callers/spec.md")));
+    assert_eq!(composed.frontmatter().as_map()["spec"], native(repo.root.join("callers").join("spec.md")));
     assert_eq!(composed.frontmatter().as_map()["topic"], json!("fallback"));
 }

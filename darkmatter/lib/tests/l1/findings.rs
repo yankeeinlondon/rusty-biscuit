@@ -742,7 +742,9 @@ mod reported_codes {
         assert_eq!(codes, [code], "{code} produces exactly its finding");
         let mut term = biscuit_terminal::terminal::Terminal::new_optimistic(80);
         term.color_depth = biscuit_terminal::discovery::detection::ColorDepth::None;
-        let plain = report.render_human(&term, &HumanLayout { width: Some(80), launch_dir: Some(root.join("work")) });
+        // Unwrapped: the temporary root is replaced after rendering, and its
+        // length differs by OS, so a wrapped row would break differently.
+        let plain = report.render_human(&term, &HumanLayout { width: None, launch_dir: Some(root.join("work")) });
         insta::assert_snapshot!(format!("reported_{}_plain", snapshot_name(code)), portable(&plain, &root));
         let json = serde_json::to_string_pretty(&serde_json::json!({
             "diagnostics": report.diagnostics(),

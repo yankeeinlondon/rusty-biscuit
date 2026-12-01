@@ -197,6 +197,9 @@ pub(super) struct RootPlanRequest<'a> {
     pub(super) file_resolution_context: &'a biscuit_file::FileResolutionContext,
     pub(super) launch_area: Option<&'a std::path::Path>,
     pub(super) silent: bool,
+    /// The run's schema-slot session: a list declaration's slot read is
+    /// asked about through it, once for discovery, the plan, and the graph.
+    pub(super) slot_session: &'a std::sync::Arc<darkmatter::markdown::schemas::slots::SlotSession>,
 }
 
 /// The root plan, with what preparing it found.
@@ -239,7 +242,8 @@ impl RootPlanRequest<'_> {
     pub(super) fn recheck_owners(&self, layers: &claudine::composition::CallerInputLayers) -> Result<()> {
         let options = composition::InputDiscoveryOptions::new(self.file_resolution_context, self.compose_context)
             .with_caller_layers(layers)
-            .with_invocation(self.invocation, self.source_context);
+            .with_invocation(self.invocation, self.source_context)
+            .with_slot_session(self.slot_session);
         composition::discover_sequence_inputs(&self.root.authored, options)?;
         Ok(())
     }
@@ -249,7 +253,8 @@ impl RootPlanRequest<'_> {
             .with_shell_runner(self.root.shell_runner)
             .with_compose_context(self.compose_context)
             .with_caller_layers(layers)
-            .with_invocation(self.invocation);
+            .with_invocation(self.invocation)
+            .with_slot_session(self.slot_session);
         let plan = composition::resolve_sequence_plan_with(&self.root.authored, options)?
             .ok_or_else(|| CompositionError::sequence_undefined(&self.root.authored.resolved_path))?;
         Ok(plan.with_sequence_id(&self.root.sequence_id))
@@ -279,7 +284,8 @@ pub(super) fn prepare_root_plan(
         let layers = request.layers(overrides.as_ref());
         let options = composition::InputDiscoveryOptions::new(request.file_resolution_context, request.compose_context)
             .with_caller_layers(&layers)
-            .with_invocation(request.invocation, request.source_context);
+            .with_invocation(request.invocation, request.source_context)
+            .with_slot_session(request.slot_session);
         // An owner's own verdict (an invalid value, a removed spelling) is
         // reported after the graph's structure and provider selection, as it
         // always was: the root's by Phase 1c's per-step probes, every other

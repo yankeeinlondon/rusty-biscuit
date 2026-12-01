@@ -48,6 +48,9 @@ flowchart LR
 
 Composing a document resolves its templates: the document's `$schema` and
 each schema trigger whose payload holds slots and matches the document.
+A list document's `$state` and `$schema` resolve the same way, in the
+request whose `load_data` (or Claudine sequence) reads the list; see
+[Schema slots in `$state` and `$schema`](../list-documents.md#schema-slots-in-state-and-schema).
 [Resolving in a command](#resolving-in-a-command) covers how. Each `md`
 command decides how far it goes:
 

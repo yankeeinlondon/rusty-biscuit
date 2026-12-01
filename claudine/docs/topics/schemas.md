@@ -1746,19 +1746,25 @@ catalog; the authored file never contains it:
 | `list-rendering` field | Generated value |
 |---|---|
 | `rows-property` | `sequence` |
-| `execution-keys` | every executable and task option except `name` (`prompt`, `with`, `loop`, `group`, `$state`, `template`, …): the keys the task parser takes as the task |
-| `reserved-keys` | the generated step fields (`id`, `index`, `count`, `is_first`, `is_last`, `sequence_id`, `run_id`, `previous`, `next`, `outputs`), `seq`, and the retired task keys (`setup`, `teardown`, `execution`, `fail_fast`) |
-| `execution-only-keys` | the generated fields only a run supplies: `sequence_id`, `run_id`, `previous`, `next`, `outputs` |
+| `execution-keys` | every executable and task option except `name`: `compose`, `inline-compose`, `prompt`, `shell`, `side_effect`, `group`, `task`, `sequence`, `with`, `default-values`, `timeout`, `operation`, `flow`, `when`, `loop`, the seven lifecycle events (`initialize`, `start`, `success`, `failure`, `blocked`, `cancelled`, `finalize`), `$schema`, `$state`, and `template`. These are the keys the task parser takes as the task: a rendered row keeps them, and `$state` never sees them |
+| `reserved-keys` | the generated step fields (`id`, `sequence_id`, `is_first`, `is_last`, `index`, `count`, `run_id`, `previous`, `next`, `outputs`), `seq`, and the retired task keys (`setup`, `teardown`, `execution`, `fail_fast`): no row or template may write them |
+| `execution-only-keys` | the generated fields only a run supplies: `sequence_id`, `run_id`, `previous`, `next`, `outputs`. A data read has none, so a `$state` that requires one fails `load_data` with `dm.list.state` and `err.detail.reason` `execution_only` |
 | `reserved-template-keys` | `group`, `loop`, `$state`, `template`, `default-values`, `$schema`: what a `template` may not supply beyond the reserved keys |
 
 Only `claudine registrations publish` (and `just install`, which runs it)
 installs format 4. `claudine setup` and `claudine doctor --fix` keep the
 format already installed, and write format 3 into a fresh home, over a
-format 2 manifest, or over a manifest Darkmatter does not accept. A
+format 2 manifest, or over a manifest Darkmatter does not accept; a
+manifest of a format newer than this Claudine publishes (from a newer
+Claudine) they refuse and leave as it is. A
 Darkmatter that reads only format 3 refuses a format 4 manifest whole, so
-publish format 4 once every `md` and DMLS that reads it is current (see
-[`claudine registrations` → Which format it installs](../cli/registrations.md#which-format-it-installs)).
-Inside Claudine, composition always uses the compiled format 4 copy.
+upgrade `md` and DMLS first and publish format 4 after; a current reader
+still loads a format 3 registration, where `md`'s and DMLS's `load_data`
+returns a `kind: sequence` file as written (Claudine's own compositions
+render it from the compiled registration). The steps and both mixed states are in
+[`claudine registrations` → Upgrading an installation to format 4](../cli/registrations.md#upgrading-an-installation-to-format-4).
+A `claudine` run judges documents with its compiled format 4 copy, whatever
+is installed.
 
 Claudine publishes it like this:
 
@@ -1928,6 +1934,7 @@ the manifest last:
 | you upgraded Claudine some other way | `claudine registrations publish` |
 | `md` or the editor warns that `~/.claudine/darkmatter-host.yaml` is a format 1 manifest (registered by an earlier release) | `claudine setup` |
 | `md` or `claudine doctor` reports an unsupported format version (such as format 2) at `~/.claudine/registrations/darkmatter/manifest.yaml` | update Darkmatter and Claudine, then run `claudine doctor --fix` or `claudine setup` to upgrade in place to format 3 |
+| `claudine setup` or `claudine doctor` reports a host registration format version newer than this Claudine publishes | update `claudine` (an older one may be first on your `PATH`); or run `claudine registrations publish` to replace it with this Claudine's registration |
 | an older `md` or DMLS reports `unsupported host registration format version 4` after `claudine registrations publish` | update that Darkmatter; or delete `~/.claudine/registrations/darkmatter/` and run `claudine setup`, which publishes format 3 |
 | `md` warns that a `register` entry naming `~/.claudine/darkmatter-host.yaml` names no existing file (the old files were deleted by hand) | `claudine doctor --fix` or `claudine setup`; both remove the entry and keep the others |
 | `~/.darkmatter.yaml` lost Claudine's `register` entry | `claudine setup` (it keeps your settings), or add `~/.claudine/registrations/darkmatter/manifest.yaml` to its `register` list by hand; `registrations publish` never edits `~/.darkmatter.yaml` |

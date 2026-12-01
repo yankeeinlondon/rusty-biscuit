@@ -98,13 +98,16 @@ pub struct FormalRender<'a> {
     /// Set a row whose failure a check can recover from aside instead of
     /// failing the list.
     pub recover: bool,
+    /// The run's schema-slot session, through which the list's `$state`
+    /// slots resolve; without one Darkmatter builds one that asks nothing.
+    pub slot_session: Option<&'a Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
 }
 
 impl<'a> FormalRender<'a> {
     /// A strict render through `file_resolution_context`.
     #[must_use]
     pub fn new(file_resolution_context: &'a biscuit_file::FileResolutionContext) -> Self {
-        Self { file_resolution_context, compose_context: None, recover: false }
+        Self { file_resolution_context, compose_context: None, recover: false, slot_session: None }
     }
 }
 
@@ -298,9 +301,12 @@ fn resolution(
     render: &FormalRender<'_>,
     values: &dyn DocumentFrontmatter,
 ) -> Result<darkmatter::markdown::compose::expression::ResolutionContext, CompositionError> {
-    let context = crate::composition::document_expression_resolution_context(
+    let mut context = crate::composition::document_expression_resolution_context(
         declaring_path, render.compose_context, render.file_resolution_context, None,
     )?;
+    if let Some(session) = render.slot_session {
+        context = context.with_slot_session(Arc::clone(session));
+    }
     Ok(match values.caller_file_origins() {
         Some(origins) => context.with_caller_file_origins(origins),
         None => context,

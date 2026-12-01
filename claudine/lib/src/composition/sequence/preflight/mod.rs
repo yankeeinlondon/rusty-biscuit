@@ -463,6 +463,12 @@ impl PreflightGraph {
             .map(|&index| &self.template_candidates[index])
     }
 
+    /// The run's schema-slot session its list renders resolve through, when
+    /// the caller supplied one.
+    pub fn slot_session(&self) -> Option<&Arc<darkmatter::markdown::schemas::slots::SlotSession>> {
+        self.nested_sources.slot_session.as_ref()
+    }
+
     pub(crate) fn nested_sources(&self) -> &NestedSources {
         &self.nested_sources
     }
@@ -733,7 +739,8 @@ pub fn build_preflight_graph_with_invocation(
 /// commands. Nested containers are read as a nested reread reads them (their
 /// declarations judged again, their rows as authored: no template fill, no
 /// `$state`), so a declaration edited on disk since the first attempt never
-/// retypes rows the first attempt planned.
+/// retypes rows the first attempt planned. A referenced list's slots
+/// resolve through `slot_session`, the first attempt's.
 ///
 /// ## Errors
 ///
@@ -745,9 +752,11 @@ pub fn reread_preflight_graph_with_invocation(
     invocation: &InvocationContext,
     source_context: &SourceContext,
     caller_setters: Option<&Value>,
+    slot_session: Option<&Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
 ) -> Result<PreflightGraph, CompositionError> {
     let mut loader = Loader::new_with_invocation(source, context, invocation, source_context.clone());
     loader.caller_setters = caller_setters.and_then(Value::as_object).cloned().unwrap_or_default();
+    loader.graph.nested_sources.slot_session = slot_session.cloned();
     loader.refresh = true;
     loader.walk_plan(plan)?;
     Ok(loader.finish())
@@ -758,7 +767,9 @@ pub fn reread_preflight_graph_with_invocation(
 /// unchanged, so a referenced document is parsed once for both passes.
 ///
 /// `caller_layers` are the invocation's caller inputs (setters with their
-/// recorded origins), the same ones discovery prepared owners under.
+/// recorded origins), the same ones discovery prepared owners under. The
+/// walk renders lists through the slot session discovery was given
+/// ([`InputDiscoveryOptions::with_slot_session`]).
 ///
 /// ## Errors
 ///
@@ -810,6 +821,12 @@ pub(crate) struct NestedSources {
     /// Prepared inline-container `$schema` checks by declaring file and
     /// authored property. A `$state` is prepared by each render of its list.
     schemas: Arc<std::sync::Mutex<HashMap<DeclarationKey, Arc<PreparedDeclaration>>>>,
+    /// The run's schema-slot session, which every list a walk under these
+    /// sources renders resolves its `$state`/`$schema` slots through
+    /// (discovery, the graph, and each nested reread), so an approval given
+    /// once holds for the run. `None` leaves it to Darkmatter's own session,
+    /// which asks nothing.
+    slot_session: Option<Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
 }
 
 /// A declaration's declaring file and authored property.
@@ -1886,6 +1903,7 @@ impl<'a> Loader<'a> {
                             file_resolution_context: &resolution,
                             compose_context: Some(&self.context),
                             recover: self.recovering_rows(),
+                            slot_session: self.graph.nested_sources.slot_session.as_ref(),
                         };
                         let recovered = super::formal::render_formal_plan(
                             items.clone(), owner, super::model::SequenceSource::Inline, origin, true, render,
@@ -1955,6 +1973,7 @@ impl<'a> Loader<'a> {
                         let mut options = super::SequenceSourceOptions::new(&resolution).with_compose_context(&self.context);
                         if let Some(supplied) = &supplied { options = options.with_caller_layers(supplied); }
                         if let Some(invocation) = self.invocation { options = options.with_invocation(invocation); }
+                        if let Some(session) = &self.graph.nested_sources.slot_session { options = options.with_slot_session(session); }
                         let caller: &dyn super::expr::DocumentFrontmatter = match &list_values {
                             Some(values) => &**values,
                             None => &self.step_frontmatter,
@@ -3605,6 +3624,7 @@ impl<'a> Loader<'a> {
         let mut options = super::SequenceSourceOptions::new(&resolution).with_compose_context(&self.context);
         if let Some(supplied) = &supplied { options = options.with_caller_layers(supplied); }
         if let Some(invocation) = self.invocation { options = options.with_invocation(invocation); }
+        if let Some(session) = &self.graph.nested_sources.slot_session { options = options.with_slot_session(session); }
         let values = match &document {
             None => {
                 let source = self.source;

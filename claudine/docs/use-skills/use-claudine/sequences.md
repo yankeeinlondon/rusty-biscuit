@@ -128,7 +128,7 @@ sequence:
   prepared values: `$schema` defaults (for an absent or `null` value),
   derived properties, and converted values, never the raw file text.
 - Template defaults fill in the order written: a later default reads an
-  earlier one (`file: "{{ slug }}.md"` after `slug`), a default reading its
+  earlier one (`file: "{{{ slug }}}.md"` after `slug`), a default reading its
   own key or a later one reads it unset, and a step's explicit `null` is
   kept. A key the document's schema marks `isolated` never reaches a
   template, and a template may not run `$( … )` or call a function with an
@@ -195,8 +195,29 @@ templates read the referencing document's prepared values, except the keys
 its schema isolates. The list is data: it brings no lifecycle events and no
 `sequence:` of its own (a stray one is `dm.list.invalid_root`).
 
+- An inline list and the same rows moved into a `kind: list` file give the
+  same steps; only whose values the templates read differs (the list file
+  reads the referencing document's).
+- A whole `kind: sequence` file (or a YAML file with no `kind` and a root
+  `sequence:`) is not a list: `sequence: ./steps.yaml` still runs it as a
+  sequence document with its own values, `$schema`, events, and executable
+  rows.
 - An offset or operator (`./roster.yaml -> list`, `::map(…)`) reads the same
   file as plain data, with no template filled.
+- `load_data('./roster.yaml')` returns a `kind: list` file's rendered rows.
+  Under Claudine, `load_data` of a `kind: sequence` file always returns
+  rendered rows (Claudine's compiled registration). In `md` and DMLS it
+  returns rendered rows only once Claudine's format 4 registration is installed (format 3:
+  the mapping as written). Rows keep `prompt`, `with`, … as values and get
+  no run state; a `$state` requiring `sequence_id`, `run_id`, `previous`,
+  `next`, or `outputs` fails the read (`dm.list.state`,
+  `err.detail.reason == 'execution_only'`).
+- Upgrade order: install the new `md` and `dmls` first, then run
+  `claudine registrations publish` (Claudine's `just install` runs it). A
+  format 4 registration under an older `md`/DMLS is refused whole
+  (`unsupported host registration format version 4`), so they lose
+  Claudine's schemas until upgraded. `claudine setup` and `doctor --fix`
+  keep the installed format; a fresh home gets format 3.
 - A failure keeps its `dm.list.*` code (`dm.list.requirement`,
   `dm.list.reserved_field`, …). The list is rendered before any task
   starts, so the root's `blocked` handler (never `failure`) matches
@@ -319,7 +340,7 @@ Markdown frontmatter. A sequence report includes the catalog entry it selects.
 
 | Removed | Use instead |
 |---|---|
-| `kind: sequence` + `list:` | `sequence:` |
+| `kind: sequence` + `list:` | `sequence:` to run the steps, or `kind: list` for a data list (refused at `list:` with `dm.list.invalid_root`, reason `wrong_rows_key`) |
 | `execution:` on a task or group (`serial` or `parallel`) | omit it; a nested `sequence:` for ordered work |
 | sequence `fail_fast:`, `--fail-fast` | `fail_fast` on a group object, or lifecycle handlers |
 | task `fail_fast:` | `fail_fast` on a `group:` object |

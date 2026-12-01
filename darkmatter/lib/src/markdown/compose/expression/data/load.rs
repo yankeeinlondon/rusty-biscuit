@@ -41,7 +41,9 @@ use super::contract::{PreparedContract, RowClassification, RowMode, judge_writte
 use super::error::{DataError, TabularSource};
 use super::options::{DataOptions, HeaderMode, effective_delimiter, effective_header};
 use super::parse::{decode_bytes, located_at, parse_text, strip_bom, utf8_failure};
-use super::runtime::{DataSourceIdentity, LoadedData, LoadedSource, RawSource, SourceContent, SourceKey};
+use super::runtime::{
+    DataSourceIdentity, LoadedData, LoadedSource, Observation, ObservationKind, RawSource, SourceContent, SourceKey,
+};
 use crate::markdown::compose::expression::call_binding::{BoundCall, CallBindingError};
 use crate::markdown::compose::expression::functions::{
     file_reference_diagnostic, file_reference_error, parse_file_ref, record_probed_candidates, remote_text_error,
@@ -51,6 +53,7 @@ use crate::markdown::compose::expression::functions::ReadKind;
 use crate::markdown::compose::expression::read_gate::ReadLocation;
 use crate::markdown::compose::expression::resolve_ctx::is_remote_url;
 use crate::markdown::compose::expression::{EvaluationLookup, ExpressionError, FileRefFailure, ResolutionContext, trace};
+use crate::markdown::lists::authority::KindDiscovery;
 use crate::markdown::lists::{
     ListCaller, ListDeclaration, ListError, ListErrorCode, ListFailure, ListKind, ListReason, PreparedList, RenderOptions,
     RowKeyPolicy,
@@ -346,21 +349,19 @@ fn recognized_list<'s>(
     if !hosts.list_kind_names().contains(kind.as_str()) {
         return Ok(None);
     }
-    let file_context = ctx.file_resolution_context.for_source(path.clone());
-    // A gated read (a schema slot's, an editor's) may not search the schema
-    // roots it was not granted, so it selects among the shipped definitions
-    // and the registered ones alone.
-    let registry = if ctx.slot_gate.is_some() || ctx.editor.is_some() {
-        ctx.lists.kind_registry().cloned().unwrap_or_else(crate::markdown::schemas::yaml_documents::shipped_kind_registry)
-    } else {
-        ctx.lists.kind_registry_for(&file_context, || {
-            KindRegistry::from_filesystem(
-                &file_context,
-                RegistryScope::for_context(&file_context),
-                crate::markdown::schemas::yaml_documents::kind_host(),
-            )
-        })
+    // The list's own source context, as its render will derive it: a list
+    // in another checkout selects among that checkout's schema roots.
+    let file_context = ctx.lists.source_context(&ctx.file_resolution_context, path);
+    // Every read, a gated one (a schema slot's, an editor's) included,
+    // selects among every tier, so a higher-tier definition shadows the
+    // host's kind wherever the file is read; a gated read discovers only
+    // through what its gate admits, else it is refused.
+    let discovery = match ctx.lists.kind_registry() {
+        Some(registry) => supplied_discovery(registry),
+        None => ctx.lists.kind_discovery_for(&file_context, || discover_kinds(&file_context, ctx))?,
     };
+    discovery.observations.iter().cloned().for_each(|observation| ctx.data.observe(observation));
+    let registry = discovery.registry;
     let mut selector = serde_yaml_ng::Mapping::new();
     selector.insert("kind".into(), kind.as_str().into());
     let selector = serde_yaml_ng::Value::Mapping(selector);
@@ -386,6 +387,92 @@ fn recognized_list<'s>(
     Ok(hosts
         .list_kind(registered)
         .map(|list| (ListKind::Registered(Arc::new(RowKeyPolicy::from_rendering(&list.rendering))), path.as_path(), root)))
+}
+
+/// The kind registry of the schema roots of `context` (a list file's own),
+/// with what it depends on. Each definition file is read only when `ctx`'s
+/// slot gate admits it, asked before the file is opened.
+///
+/// ## Errors
+///
+/// The gate's first refusal, an [`ExpressionError::SlotReadRefused`]: the
+/// decision needs a file the read may not open, so the read is refused
+/// rather than decided from the definitions it could see.
+fn discover_kinds(
+    context: &biscuit_file::FileResolutionContext,
+    ctx: &ResolutionContext,
+) -> Result<KindDiscovery, ExpressionError> {
+    let ((registry, refusal), texts) = simplified_schema::resolve::buffers::recording(|| {
+        ctx.gate_schema_reads(FUNCTION, || {
+            KindRegistry::from_filesystem(
+                context,
+                RegistryScope::for_context(context),
+                crate::markdown::schemas::yaml_documents::kind_host(),
+            )
+        })
+    });
+    if let Some(refusal) = refusal {
+        return Err(refusal);
+    }
+    let observations = discovery_observations(&registry, |file| super::runtime::read_text_hash(&texts, file));
+    Ok(KindDiscovery { registry: Arc::new(registry), observations: observations.into() })
+}
+
+/// A registry the request supplied, with what it depends on as the files
+/// hold now.
+fn supplied_discovery(registry: &Arc<KindRegistry>) -> KindDiscovery {
+    let observations = discovery_observations(registry, |file| {
+        let text = simplified_schema::resolve::buffers::read(file).ok()?;
+        Some(biscuit_hash::blake3_hash_bytes(&text))
+    });
+    KindDiscovery { registry: Arc::clone(registry), observations: observations.into() }
+}
+
+/// What deciding a kind from `registry` depends on: a listing of each
+/// schema root it searched or found absent (creating one, or a file in one,
+/// is a change), each file it read, hashed by `hash` (`None`: the read
+/// failed), and each other location a definition's imports probed.
+fn discovery_observations(
+    registry: &KindRegistry,
+    hash: impl Fn(&Path) -> Option<[u8; 32]>,
+) -> Vec<Observation> {
+    use simplified_schema::roots::SchemaRootState;
+    let mut listed = std::collections::BTreeSet::new();
+    let mut observations = Vec::new();
+    for entry in registry.roots().entries() {
+        let (SchemaRootState::Searched(folder) | SchemaRootState::Absent(folder)) = &entry.state else {
+            continue;
+        };
+        if !listed.insert(folder.clone()) {
+            continue;
+        }
+        let names = std::fs::read_dir(folder)
+            .map(|entries| entries.filter_map(Result::ok).map(|entry| entry.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        observations.push(Observation::listing(
+            ObservationKind::Listing,
+            DataSourceIdentity::local(folder).read_set_entry(),
+            names,
+        ));
+    }
+    for file in registry.dependencies() {
+        observations.push(Observation {
+            entry: DataSourceIdentity::local(file).read_set_entry(),
+            kind: ObservationKind::File,
+            hash: hash(file),
+        });
+    }
+    let dependencies = registry.dependencies();
+    for probe in registry.searched_locations() {
+        if !listed.contains(probe) && !dependencies.contains(probe) {
+            observations.push(Observation {
+                entry: DataSourceIdentity::local(probe).read_set_entry(),
+                kind: ObservationKind::MissingProbe,
+                hash: None,
+            });
+        }
+    }
+    observations
 }
 
 /// Renders the recognized list `root` (read from `path`) for this call and
@@ -454,9 +541,11 @@ fn render_list(
 }
 
 /// `error` as the expression failure of a list read from `path`, keeping
-/// `text` (the list's source text) when the error names that file.
+/// `text` (the list's source text) when the error is in that file or is in
+/// a schema file the list names from it.
 fn list_error(error: ListError, path: &Path, text: &Arc<str>) -> ExpressionError {
-    let text = (error.source_file() == Some(path)).then(|| Arc::clone(text));
+    let list_file = error.reference().map(|(file, _)| file).or(error.source_file());
+    let text = (list_file == Some(path)).then(|| Arc::clone(text));
     ExpressionError::List(Box::new(crate::markdown::compose::expression::ListLoadError { error, text }))
 }
 

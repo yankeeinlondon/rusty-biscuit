@@ -179,7 +179,14 @@ impl Check {
         }
         let Ok(inventory) = &check.inventory else { return };
         let root_list_missing = check.root_failures.iter()
-            .any(|failure| matches!(failure.error, CompositionError::SequenceUndefined { .. }));
+            .any(|failure| match &failure.error {
+                CompositionError::SequenceUndefined { .. } => true,
+                // The retired `list:` rows key: the refusal names `sequence:` too.
+                CompositionError::SequenceList { error, .. } => {
+                    error.reason() == Some(darkmatter::markdown::lists::ListReason::WrongRowsKey)
+                }
+                _ => false,
+            });
         for owner in &inventory.owners {
             let Some(entry) = &owner.missing else { continue };
             let (subject, trail) = match owner.role {

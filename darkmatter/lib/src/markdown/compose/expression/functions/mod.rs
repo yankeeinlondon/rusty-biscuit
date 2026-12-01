@@ -1768,8 +1768,18 @@ mod tests {
             }
         }
 
-        const TRANSFORMS: [&str; 10] = [
+        #[test]
+        fn dasherize_is_the_list_id_token() {
+            assert_eq!(one("dasherize", "iTerm2"), "iterm2");
+            assert_eq!(one("dasherize", "GNOME Terminal"), "gnome-terminal");
+            assert_eq!(one("dasherize", "  Ünïcode -- Näme! "), "ünïcode-näme");
+            assert_eq!(one("dasherize", "---"), "state");
+            assert_eq!(one("dasherize", ""), "state");
+        }
+
+        const TRANSFORMS: [&str; 11] = [
             "lower",
+            "dasherize",
             "upper",
             "capitalize",
             "kebab_case",

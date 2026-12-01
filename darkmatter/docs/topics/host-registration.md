@@ -324,12 +324,28 @@ needs registration format 4 ``, and on any other member kind with
 `` only a `yaml-schema` declares list metadata ``. A member file outside a
 registration (a `kind: yaml-schema` in a schema root) cannot declare it.
 
-**Rolling out format 4.** An older Darkmatter or DMLS reads only format 3:
-it refuses a format 4 manifest as an unsupported format version, and then
-analyzes the host's documents as `md` documents until it is updated. So
-update every reader first, then republish the host's bundle in format 4.
-A reader that knows format 4 still loads a format 3 bundle, which simply
-declares no list kinds.
+**Rolling out format 4.** What happens depends on which side is newer:
+
+| Installed bundle | Darkmatter or DMLS that reads format 3 only | Darkmatter or DMLS that reads format 4 |
+| --- | --- | --- |
+| format 3 | loads it | loads it: triggers, schemas, and whole-YAML validation work as before; it declares no list kinds, so `load_data` returns its kinds' files as data |
+| format 4 | refuses the manifest as an unsupported format version (`dm.host.registration`), and analyzes the host's documents as `md` documents until the reader is updated | loads it, and `load_data` renders its list kinds |
+
+So update every reader first, then republish the host's bundle. For
+Claudine:
+
+1. Install the new `md` and `dmls` (from `darkmatter/`, `just install` and
+   `just install-dmls`), and restart the editor's language server.
+2. Run `claudine registrations publish`, which installs Claudine's
+   registration in format 4 whatever format is installed (Claudine's own
+   `just install` runs it too). `claudine setup` and
+   `claudine doctor --fix` keep the format already installed, so they never
+   move a format 3 installation forward on their own. Nor do they move one
+   back: an older Claudine finding a manifest newer than it publishes
+   refuses and leaves it as it is.
+
+Until step 2, the format 3 bundle keeps working; a `kind: sequence` file is
+validated as before and read by `load_data` as plain data.
 
 From Rust, `VerifiedSnapshot::format_version()` is the admitted format,
 which is also part of the bundle's revision. Each loaded profile lists its
@@ -341,9 +357,9 @@ set of kinds any registered member declares as a list, and
 [whole-YAML kind selection](#whole-yaml-documents) chose for a document. A
 definition from a higher tier (a built-in kind, or one in a schema root)
 that claims the same kind has no list metadata, so the document is not a
-registered list. **Planned:** `load_data` will render the rows of a
-registered list document; until then the metadata is loaded and indexed but
-not yet used.
+registered list. `load_data` renders a registered list document's rows the
+way it renders a `kind: list` file; see
+[Host list kinds](./list-documents.md#host-list-kinds).
 
 ### Expression catalogs and their facts companions
 
@@ -1276,6 +1292,29 @@ gives a document's selection. A caller that supplies its own host globals
 document) keeps them: its documents select `Md`, and no registered layer is
 added. Registration supplies type information only; when the host itself runs
 a document, its own in-process definitions stay authoritative.
+
+A host that only needs its list kinds read, without selecting a host or
+adding a schema layer, attaches them with `ComposeOptions::with_list_hosts`
+instead. It takes a `darkmatter::markdown::lists::ListHosts`, which loads
+the hosts only when `load_data` meets a YAML file whose `kind` might be a
+host list kind, so a document that reads no such file never pays for
+preparing the registration:
+
+```rust
+use std::sync::Arc;
+use darkmatter::markdown::compose::ComposeOptions;
+use darkmatter::markdown::lists::ListHosts;
+
+fn with_my_lists(options: ComposeOptions) -> ComposeOptions {
+    // `my_compiled_hosts()` returns the host's own registration; the first
+    // argument names it in the composition's identity.
+    options.with_list_hosts(ListHosts::deferred("my-host:compiled", || Arc::clone(my_compiled_hosts())))
+}
+```
+
+Claudine attaches its compiled registration this way to every composition,
+so `load_data` of a `kind: sequence` file returns rendered rows inside a
+Claudine run, whatever registration is installed.
 
 ### Whole YAML documents
 

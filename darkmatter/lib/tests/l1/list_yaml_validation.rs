@@ -249,6 +249,29 @@ fn a_registered_list_kind_gets_the_row_checks_beside_its_definition() {
 }
 
 #[test]
+fn rows_under_the_builtin_list_key_advise_the_kinds_rows_property_at_that_key() {
+    // A host list written as `list:` (Claudine's retired `kind: sequence`
+    // form): one finding at the authored key with both edits, and the
+    // definition's missing-`members` problem is that finding's.
+    let fixture = Fixture::new();
+    fixture.install_bundle("host", &Bundle::acme().with_format(4).with_file("schemas/crew.yaml", CREW));
+    let hosts = fixture.hosts(&[HOST]);
+    let text = "kind: crew\nlist: [ada]\n";
+    let validation = validate_with(&fixture, Some(&hosts), text);
+    assert_eq!(findings(&validation), [(ListErrorCode::InvalidRoot, "/list".into(), Some(ListReason::WrongRowsKey))]);
+    let message = validation.list_findings[0].to_string();
+    assert!(message.contains("Rename `list:` to `members:`") && message.contains("set `kind: list`"), "{message}");
+    assert_eq!(finding_position(&validation, "/list"), Some(position_of(text, "list:")));
+    assert!(validation.report.problems.is_empty(), "{:#?}", validation.report.problems);
+    assert!(!validation.report.valid);
+
+    // Control: the kind's own rows property written beside `list:` is not
+    // the retired form.
+    let both = validate_with(&fixture, Some(&hosts), "kind: crew\nmembers: [ada]\nlist: [bo]\n");
+    assert!(both.list_findings.is_empty(), "{:#?}", both.list_findings);
+}
+
+#[test]
 fn a_removed_key_the_list_kind_also_reserves_keeps_its_removal() {
     // A host reserves its retired row keys and its definition declares them
     // `removed(…)`: the removal names the replacement, so it is the one
@@ -284,4 +307,81 @@ list-rendering:
         .collect();
     assert_eq!(removed, [("/members/0", vec!["setup".to_string()])], "{:#?}", validation.report.problems);
     assert!(!validation.report.valid);
+}
+
+/// Control: whole-YAML validation judges a declaration's slot as written and
+/// never evaluates it; the file its slot names is not read.
+#[test]
+fn a_slot_in_a_declaration_is_never_evaluated() {
+    let fixture = Fixture::new();
+    let text = "kind: list\n$state:\n    name: \"enum({{ load_data('./names.json') }})\"\n$schema:\n    app: \"enum({{ ['WezTerm'] }})\"\nlist:\n    - WezTerm\n";
+    let validation = validate_with(&fixture, None, text);
+    assert!(validation.list_findings.is_empty(), "{:#?}", validation.list_findings);
+    assert!(validation.report.valid, "{:#?}", validation.report);
+}
+
+/// A malformed field of an inline `$state` or `$schema` is one typed finding
+/// at that field, even with no rows, and the definition's generic problem
+/// on the carrier is not repeated beside it.
+#[test]
+fn a_malformed_inline_declaration_field_is_one_finding_at_the_field() {
+    let text = "kind: list\n$state:\n    title: string\n    name: \"number(min(\"\n$schema:\n    topic: \"string(\"\nlist: []\n";
+    let validation = validate(text);
+    assert_eq!(
+        findings(&validation),
+        [
+            (ListErrorCode::InvalidDeclaration, "/$state/name".into(), Some(ListReason::Invalid)),
+            (ListErrorCode::InvalidDeclaration, "/$schema/topic".into(), Some(ListReason::Invalid)),
+        ]
+    );
+    assert!(validation.report.problems.is_empty(), "{:#?}", validation.report.problems);
+    assert!(!validation.report.valid);
+    assert_eq!(finding_position(&validation, "/$state/name"), Some(position_of(text, "\"number")));
+    assert_eq!(finding_position(&validation, "/$schema/topic"), Some(position_of(text, "\"string(")));
+
+    // Control: well-formed declarations, one of them open, have no finding.
+    let valid = validate("kind: list\n$state:\n    name: string(required)\n$schema: {}\nlist: []\n");
+    assert!(valid.list_findings.is_empty() && valid.report.valid, "{:#?}", valid.report);
+}
+
+/// Each bad arm of a `$state` union is one finding at that arm, for the
+/// built-in and a registered list kind; a malformed field of a mapping arm
+/// is its own finding beside a bad arm.
+#[test]
+fn each_bad_union_arm_is_one_finding_at_the_arm() {
+    let fixture = Fixture::new();
+    fixture.install_bundle("host", &Bundle::acme().with_format(4).with_file("schemas/crew.yaml", CREW));
+    let hosts = fixture.hosts(&[HOST]);
+    for (hosts, prefix) in [(None, "kind: list\nlist: [ada]\n"), (Some(&hosts), "kind: crew\nmembers: [ada]\n")] {
+        for (state, expected) in [
+            ("[{name: string}, 12]", vec![("/$state/1", ListReason::WrongType)]),
+            ("[null, 12]", vec![("/$state/0", ListReason::Null), ("/$state/1", ListReason::WrongType)]),
+            ("[{name: \"string(\"}, 12]", vec![("/$state/0/name", ListReason::Invalid), ("/$state/1", ListReason::WrongType)]),
+        ] {
+            let text = format!("{prefix}$state: {state}\n");
+            let validation = validate_with(&fixture, hosts, &text);
+            let expected: Vec<_> = expected
+                .into_iter()
+                .map(|(pointer, reason)| (ListErrorCode::InvalidDeclaration, pointer.to_string(), Some(reason)))
+                .collect();
+            assert_eq!(findings(&validation), expected, "{text}");
+            assert!(
+                validation.report.problems.iter().all(|problem| !problem.path.starts_with("/$state")),
+                "{text}: the carrier's generic problem is the findings': {:#?}",
+                validation.report.problems
+            );
+            assert!(!validation.report.valid);
+        }
+    }
+}
+
+/// Passive validation never follows a `$schema` reference: a list naming a
+/// root-union file is not refused here; composition refuses it.
+#[test]
+fn a_referenced_requirement_union_is_left_to_composition() {
+    let fixture = Fixture::new();
+    fixture.write("work/union.yaml", "kind: schema\n$schema:\n    - topic: string(required)\n    - subject: string(required)\n");
+    let validation = validate_with(&fixture, None, "kind: list\n$schema: ./union.yaml\nlist: []\n");
+    assert!(validation.list_findings.is_empty(), "{:#?}", validation.list_findings);
+    assert!(validation.report.valid, "{:#?}", validation.report);
 }

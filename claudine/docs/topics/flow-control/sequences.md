@@ -827,6 +827,11 @@ What a list document reads, and what it is not:
   is an unknown root key (`dm.list.invalid_root`), and no Claudine schema
   selects a document that declares `kind: list`, whatever Claudine keys it
   writes.
+- **Its `$state` judges the same row `load_data` returns.** No run field
+  is added for validation, so a closed `$state` that declares `name`, `id`,
+  `index`, `count`, `is_first`, and `is_last` accepts the row on both
+  readers, and one that requires `sequence_id` fails on both. The step
+  still carries the run's `sequence_id` once it is planned.
 - **An offset or operator reads it as plain data.**
   `sequence: ./roster.yaml -> list` reads the `list` rows as written, with
   no template filled, like any other YAML file.
@@ -845,6 +850,30 @@ and the property, such as `list[1].id` for the pointer `/list/1/id`, and
 A dry run reports every bad row, each at its row, and still checks the rows
 that render.
 
+A `{{ … }}` slot in the list's `$state` or `$schema` that reads a file or
+URL is decided like a document `$schema` slot. Under `permissions` that
+`ask` about the read, `claudine sequence` asks you once for the whole run,
+on a terminal that can prompt. A read nobody allowed fails the run with
+`composition.schema_slot_failed`, and `err.detail.slot_code` names the
+slot's own code. A dry run never asks; it reports the list as not checked.
+The same holds when a `{{ … }}` sequence source or a `::map`/`::template`
+operator reads the list with `load_data`
+(`sequence: "{{ map(load_data('./roster.yaml'), row => row.name) }}"`):
+the read is asked about once for the run, and a read nobody allowed is
+`composition.schema_slot_failed`.
+
+A list or sequence-source expression that runs out of the expression
+iteration budget fails with Darkmatter's `dm.iteration.visit_limit` or
+`dm.iteration.expansion_limit`, also when a callback such as `map(…)` met
+the limit.
+
+```yaml
+blocked:
+    - when: "err.code == 'composition.schema_slot_failed' && err.detail.slot_code == 'dm.schema.slot_approval_required'"
+      then:
+          - say: "The roster's schema needs a file read approved; run it on a terminal."
+```
+
 A list is rendered before any task starts, so its failure runs the root's
 `blocked` and `finalize` stacks, never `failure`:
 
@@ -854,6 +883,44 @@ blocked:
       then:
           - say: "The roster needs {{ err.detail.key }}; set it with --set and try again."
 ```
+
+#### Reading a whole file: list, sequence document, or data
+
+A `sequence:` reference to a whole YAML file is read one of three ways,
+decided by the file's `kind` and by whether the reference reaches into it:
+
+| The reference | Read as | What runs |
+| --- | --- | --- |
+| `sequence: ./roster.yaml`, the file declares `kind: list` | a list document | Darkmatter renders the rows under the referencing document's values; each row is a step of the referencing sequence |
+| `sequence: ./steps.yaml`, the file declares `kind: sequence`, or has no `kind` and a root `sequence:` | a sequence document | the file runs as a sequence of its own: its values, `$schema`, events, and rows that carry executables, (see [What a referenced sequence reads](#what-a-referenced-sequence-reads)) |
+| either file with an offset or operator (`./roster.yaml -> list`, `::map(…)`) | data | the rows as written, with the [lenient](#strictness-depends-on-provenance) rules and no template |
+
+Both whole-file routes render their rows with the same renderer, so moving
+an inline list into a `kind: list` file gives the same steps: string
+shorthand, ordered `template:` defaults, generated fields, then `$state`
+(see [How a list is normalized](#how-a-list-is-normalized)). They differ in
+whose values the templates read: a list document reads the document that
+references it, and a sequence document reads its own.
+
+`load_data` reads the same files without running anything:
+
+- `load_data('./roster.yaml')` of a `kind: list` file returns the rendered
+  rows.
+- `load_data('./steps.yaml')` of a `kind: sequence` file returns the
+  rendered rows in any document Claudine composes, from the registration
+  compiled into Claudine. In `md` and DMLS it returns the rendered rows
+  once Claudine's format 4 registration is installed, and the mapping as
+  written under format 3 (see
+  [Upgrading an installation to format 4](claudine/docs/cli/registrations.md#upgrading-an-installation-to-format-4)).
+  A rendered row keeps its executable and task options (`prompt`, `with`,
+  …) as values and gets no run state: `sequence_id`, `run_id`, `previous`,
+  `next`, and `outputs` exist only in a run, so a `$state` that requires
+  one fails the read with `dm.list.state` and `err.detail.reason`
+  `execution_only`.
+
+Darkmatter's [List documents](darkmatter/docs/topics/list-documents.md)
+page is the full reference for authoring a list, its rendering rules, and
+every `dm.list.*` error.
 
 ### String list formats
 
@@ -1007,7 +1074,10 @@ only a key the step leaves out. Executable keys and task options (`prompt`,
 `with`, `when`, …) are not part of the state `$state` judges.
 
 A `$state` that requires `sequence_id` still validates: the run's token is
-laid over the state `$state` judges, though a step never authors it.
+laid over the state `$state` judges, though a step never authors it. This
+holds for an inline list and a sequence document only. A `kind: list` file
+is data, so its `$state` is judged without `sequence_id`, exactly as
+`load_data` judges it (see [list documents](#reading-a-whole-file-list-sequence-document-or-data)).
 
 A `$state` failure is `dm.list.state`. It names the step's one-based row, its
 id, the failing property as a JSON pointer, and the file that declares the
@@ -1304,8 +1374,12 @@ What a reread does pick up is described there: container events, `variables`,
 and the inline `$schema` check, judged at the next entry without reopening
 command approval.
 
-The retired external `kind: sequence` + `list:` form is **gone**. Use
-`sequence:`.
+The retired `kind: sequence` + `list:` form is **gone**. Rename `list:` to
+`sequence:` to run the steps, or set `kind: list` to read the file as a
+data list. Every route says so at the `list:` key: `claudine sequence
+./roster.yaml` and its `--dry-run` with `dm.list.invalid_root` (reason
+`wrong_rows_key`), as `load_data` and `md schema validate` do, and a
+`sequence: ./roster.yaml` reference with its own wrong-structure error.
 
 ## Execution
 

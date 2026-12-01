@@ -830,6 +830,28 @@ fn unapproved_urls(error: &SlotResolutionError) -> Vec<String> {
         .collect()
 }
 
+/// The first read a gate refused among `error`'s failed slots, as the
+/// [`ExpressionError::SlotReadRefused`] the slot raised: why a template a
+/// list declaration names did not resolve, when that is a missing approval,
+/// a deny, or a refused network read rather than a fault in the template.
+pub(crate) fn gate_refusal(error: &SlotResolutionError) -> Option<ExpressionError> {
+    let SlotResolutionError::Failed(failed) = error else {
+        return None;
+    };
+    failed.iter().find_map(|(_, failure)| {
+        let mut current: Option<&(dyn std::error::Error + 'static)> = Some(failure.error());
+        while let Some(error) = current {
+            if let Some(refused @ ExpressionError::SlotReadRefused { .. }) =
+                error.downcast_ref::<ExpressionError>().map(ExpressionError::without_callbacks)
+            {
+                return Some(refused.clone());
+            }
+            current = error.source();
+        }
+        None
+    })
+}
+
 /// The key a template is known by on the resolution stack: the schema file
 /// that holds it (the first file the resolution read), else its identity.
 fn template_key(pending: &PendingSchema, template: &str) -> String {

@@ -1943,8 +1943,9 @@ pub enum CompositionError {
         site: Box<SequenceSite>,
     },
 
-    /// A `kind: list` document a sequence read did not render: Darkmatter's
-    /// typed `dm.list.*` failure, which speaks for the failure with its own
+    /// A `kind: list` document a sequence read did not render, or a
+    /// `kind: sequence` file run directly with its rows under the retired
+    /// `list:` key: Darkmatter's typed `dm.list.*` failure, which speaks for the failure with its own
     /// code and detail ([`ListError::find_in`] reaches it through this
     /// variant's source).
     ///

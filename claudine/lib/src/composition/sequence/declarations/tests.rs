@@ -130,14 +130,14 @@ fn declaration_shapes_are_judged_by_presence_on_an_empty_list() {
 
 /// A well-shaped `$state` that fails to parse or resolve is the shared
 /// `dm.list.invalid_declaration` carrying the schema layer's typed cause, on
-/// an empty list too.
+/// an empty list too, located at the reference or the malformed field.
 #[test]
 fn an_unloadable_state_schema_fails_an_empty_list() {
     let dir = TempDir::new().unwrap();
-    for extra in ["$state: ./missing.schema.yaml\n", "$state:\n  rank: \"number(\"\n"] {
+    for (extra, property) in [("$state: ./missing.schema.yaml\n", "/$state"), ("$state:\n  rank: \"number(\"\n", "/$state/rank")] {
         let error = direct(&dir, extra, "[]").unwrap_err();
         let declaration = crate::test_support::list_failure(&error, ListErrorCode::InvalidDeclaration);
-        assert_eq!((declaration.property(), declaration.key()), ("/$state", Some("$state")), "{extra}");
+        assert_eq!((declaration.property(), declaration.key()), (property, Some("$state")), "{extra}");
         assert!(declaration.source_file().unwrap().ends_with("s.yaml"));
         // The cause stays downcastable to the schema layer's own error.
         schema_cause(&error);
@@ -385,16 +385,17 @@ fn every_state_form_resolves_from_the_declaring_document() {
         }
     }
 
-    // Unloadable forms keep their owner and the schema layer's cause.
-    for state in [
-        "./state.schema.yaml",
-        "{ color: shade@../schemas/missing.yaml }",
-        "{ color: tint@../schemas/types.yaml }",
-        "[{ rank: number }, ../schemas/missing.yaml]",
+    // Unloadable forms keep their owner and the schema layer's cause, at
+    // the reference or field the resolver recorded.
+    for (state, property) in [
+        ("./state.schema.yaml", "/$state"),
+        ("{ color: shade@../schemas/missing.yaml }", "/$state/color"),
+        ("{ color: tint@../schemas/types.yaml }", "/$state/color"),
+        ("[{ rank: number }, ../schemas/missing.yaml]", "/$state/1"),
     ] {
         let error = homes.resolve(state, "[]").unwrap_err();
         let declaration = crate::test_support::list_failure(&error, ListErrorCode::InvalidDeclaration);
-        assert_eq!(declaration.property(), "/$state", "{state}");
+        assert_eq!(declaration.property(), property, "{state}");
         assert!(declaration.source_file().unwrap().ends_with("decl/s.yaml"), "{state}");
         let cause = schema_cause(&error).to_string();
         let named = if state.contains("tint") { "tint" } else if state.contains("missing") { "missing.yaml" } else { "state.schema.yaml" };

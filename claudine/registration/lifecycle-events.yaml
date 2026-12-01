@@ -150,6 +150,7 @@ types:
         cicd_list: cicd_list-short@darkmatter:lifecycle
         code_link: code_link-short@darkmatter:lifecycle
         contains: contains-short@darkmatter:lifecycle
+        dasherize: dasherize-short@darkmatter:lifecycle
         date: date-short@darkmatter:lifecycle
         date_delta: date_delta-short@darkmatter:lifecycle
         decrement_file_index: decrement_file_index-short@darkmatter:lifecycle
@@ -426,6 +427,9 @@ types:
         contains:
             - contains-short@darkmatter:lifecycle
             - contains-long@darkmatter:lifecycle
+        dasherize:
+            - dasherize-short@darkmatter:lifecycle
+            - dasherize-long@darkmatter:lifecycle
         date:
             - date-short@darkmatter:lifecycle
             - date-long@darkmatter:lifecycle

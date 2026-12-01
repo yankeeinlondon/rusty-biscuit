@@ -15,6 +15,7 @@ pub(super) const BINDINGS: &[FunctionBinding] = &[
     FunctionBinding::pure("upper", &[], upper),
     FunctionBinding::pure("capitalize", &[], capitalize),
     FunctionBinding::pure("kebab_case", &["kebabcase"], kebab_case),
+    FunctionBinding::pure("dasherize", &[], dasherize),
     FunctionBinding::pure("snake_case", &["snakecase"], snake_case),
     FunctionBinding::pure("camel_case", &["camelcase"], camel_case),
     FunctionBinding::pure("pascal_case", &["pascalcase"], pascal_case),
@@ -119,6 +120,13 @@ fn capitalized(word: &str) -> String {
 
 fn kebab_case(call: &BoundCall<'_>) -> Result<Value, String> {
     transform(call, |text| split_words(text).join("-"))
+}
+
+/// A list row's ID token (`crate::markdown::lists::dasherize`), so a
+/// template default such as `file: "{{ dasherize(name) }}.md"` agrees with
+/// the `id` a unique row name is given.
+fn dasherize(call: &BoundCall<'_>) -> Result<Value, String> {
+    transform(call, crate::markdown::lists::dasherize)
 }
 
 fn snake_case(call: &BoundCall<'_>) -> Result<Value, String> {

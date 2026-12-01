@@ -181,6 +181,7 @@ pub struct InputDiscoveryOptions<'a> {
     leave_verdicts: bool,
     recover: bool,
     prompt_memo: Option<&'a super::PromptMemo>,
+    slot_session: Option<&'a Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
 }
 
 impl<'a> InputDiscoveryOptions<'a> {
@@ -193,7 +194,7 @@ impl<'a> InputDiscoveryOptions<'a> {
     ) -> Self {
         Self {
             file_resolution_context, compose_context, caller_layers: None, invocation: None, leave_verdicts: false,
-            recover: false, prompt_memo: None,
+            recover: false, prompt_memo: None, slot_session: None,
         }
     }
 
@@ -234,6 +235,16 @@ impl<'a> InputDiscoveryOptions<'a> {
     #[must_use]
     pub(crate) fn with_prompt_memo(mut self, memo: &'a super::PromptMemo) -> Self {
         self.prompt_memo = Some(memo);
+        self
+    }
+
+    /// Resolve every list declaration's schema slots through the run's
+    /// `session`, which the inventory's sources keep for the graph walk
+    /// ([`super::build_preflight_graph_after_discovery`]) and each nested
+    /// reread.
+    #[must_use]
+    pub fn with_slot_session(mut self, session: &'a Arc<darkmatter::markdown::schemas::slots::SlotSession>) -> Self {
+        self.slot_session = Some(session);
         self
     }
 
@@ -294,6 +305,7 @@ pub(super) fn discover_inputs(
         loader.caller_setters = setters.clone();
     }
     loader.prompt_memo = options.prompt_memo.cloned();
+    loader.graph.nested_sources.slot_session = options.slot_session.cloned();
     let root_path = source.resolved_path.clone();
     loader.ancestry.push((loader.source_path.clone(), None));
     let mut discovery = Discovery { loader, options, inventory: SequenceInputInventory::default() };
@@ -553,6 +565,7 @@ impl Discovery<'_> {
             file_resolution_context: self.options.file_resolution_context,
             compose_context: Some(self.options.compose_context),
             recover: false,
+            slot_session: self.options.slot_session,
         };
         let filled = formal::fill_template_default(
             template, key, map, index, &*scope.values, declaring_path, list_property, render,
@@ -740,7 +753,8 @@ impl Discovery<'_> {
         // directory; a nested container's from the selected file's.
         let rows_origin = if role == InputOwnerRole::RootReference { origin.to_path_buf() } else { path.to_path_buf() };
         let values = Arc::clone(&self.inventory.owners[owner].values);
-        let options = super::super::SequenceSourceOptions::new(self.options.file_resolution_context);
+        let mut options = super::super::SequenceSourceOptions::new(self.options.file_resolution_context);
+        if let Some(session) = self.options.slot_session { options = options.with_slot_session(session); }
         // A recovering discovery skips a selected row that does not read, or
         // whose executable fails, as it skips an authored one; the graph walk
         // reports it.

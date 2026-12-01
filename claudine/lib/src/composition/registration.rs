@@ -15,6 +15,10 @@
 //! keep the format of the manifest installed when they take the lock
 //! ([`installed_format`]), and write format 3 into a fresh home, over a
 //! cleanup-only format 2 manifest, or over one whose format is not admitted.
+//! A manifest declaring a format later than this Claudine publishes came
+//! from a newer Claudine: setup and the repair refuse it
+//! ([`PublishError::NewerFormat`]) and change nothing, and only
+//! `claudine registrations publish` replaces it.
 //!
 //! ## Layout
 //!
@@ -318,6 +322,20 @@ pub enum PublishError {
         #[allow(missing_docs)]
         source: io::Error,
     },
+    /// The installed manifest declares a host registration format later
+    /// than this Claudine publishes: a newer Claudine published it. Setup
+    /// and doctor's repair keep the installed format, so they leave it and
+    /// every member as they are; nothing was published.
+    #[error(
+        "`{}` declares host registration format version {version}, which is newer than this Claudine publishes, so it was left as it is and nothing was published. Update Claudine, or run `claudine registrations publish` to replace it with this Claudine's registration",
+        .manifest.display()
+    )]
+    NewerFormat {
+        #[allow(missing_docs)]
+        manifest: PathBuf,
+        #[allow(missing_docs)]
+        version: i128,
+    },
     /// A test observer stopped the publish ([`publish_with`]).
     #[doc(hidden)]
     #[error("the publish was stopped after {step}")]
@@ -546,12 +564,17 @@ impl Publisher {
 
     /// The inventory of `inventories` that keeps the format of the manifest
     /// installed now, read under the held lock ([`installed_format`]).
+    ///
+    /// ## Errors
+    ///
+    /// [`PublishError::NewerFormat`] when a newer Claudine's manifest is
+    /// installed: nothing may be published over it.
     pub(crate) fn retained_inventory<'a>(
         &self,
         context: &biscuit_file::FileResolutionContext,
         inventories: Inventories<'a>,
-    ) -> &'a RegistrationInventory {
-        inventories.retaining(installed_format(self.home(), context))
+    ) -> Result<&'a RegistrationInventory, PublishError> {
+        Ok(inventories.retaining(installed_format(self.home(), context)?))
     }
 
     /// Removes the retired format 1 registration

@@ -74,10 +74,20 @@ fn evidence(err: &CompositionError) -> Option<Prose> {
 
 /// The headline and the one next step for a list failure, by its shared
 /// `dm.list.*` code.
+/// How to migrate a file that keeps its steps under the retired `list:` key.
+const RETIRED_LIST_HINT: &str =
+    "Rename `list:` to `sequence:` to run the steps, or set `kind: list` to read the file as a data list.";
+
 fn list_parts(error: &darkmatter::markdown::lists::ListError) -> (String, String) {
     use darkmatter::markdown::lists::ListErrorCode as C;
     let key = error.key().map_or_else(String::new, |key| format!(" `{key}`"));
     let (headline, hint) = match error.code() {
+        // The retired `kind: sequence` + `list:` shape; the same advice as a
+        // referenced file of that shape (`SequenceExternalWrongType`).
+        C::InvalidRoot if error.reason() == Some(darkmatter::markdown::lists::ListReason::WrongRowsKey) => (
+            "wrong sequence file structure",
+            RETIRED_LIST_HINT.to_string(),
+        ),
         C::InvalidRoot => (
             "invalid list document",
             format!("Correct the list's root{key}: a `kind: list` file holds its rows in `list:` beside `template`, `$state`, `$schema`, and descriptive keys only."),
@@ -174,7 +184,7 @@ fn parts(err: &CompositionError) -> Option<(String, String)> {
         E::SequenceExternalWrongType { site, .. } => (
             "wrong sequence file structure".into(),
             if site.property.as_deref() == Some("list") {
-                "Rename `list:` to `sequence:` to run the steps, or set `kind: list` to read the file as a data list.".into()
+                RETIRED_LIST_HINT.into()
             } else {
                 "Give the file a root `sequence:` list, make its root a list, or select a list with `-> offset`.".into()
             },

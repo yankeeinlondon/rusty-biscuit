@@ -194,7 +194,15 @@ optional `null` wrapper (`atom_to_schema`) and onto the property union
 Only `generated` suppresses static `required`; `isolated`
 (`DARKMATTER_ISOLATED_KEYWORD`, `x-darkmatter-isolated`) is refused in a root
 `$constraints` and by trigger `match:` (`is_match_safe_constraint`), and is
-ignored by type identity (`narrowing.rs`). A new marker is wired in the same
+ignored by type identity (`narrowing.rs`). The crate only records `isolated`; the
+hosts act on it, reading the keys from each layer before merging (sticky:
+any layer that marks a key isolates it) through Darkmatter's
+`markdown::schemas::{isolated_keys_in_json, isolated_keys_in_root}`, so an
+isolated key never passes from parent to child: transclusion, `as_markdown`,
+a list's templates and `$schema` requirements under `load_data`
+(`lists::ListCaller::with_isolated`), and Claudine's sequence calls
+(`darkmatter/docs/topics/frontmatter-recursion.md`,
+`darkmatter/docs/topics/list-documents.md`). A new marker is wired in the same
 places: grammar keyword and semantic-type list, block `$constraints`
 partition (`simplified/mod.rs::parse_mapping_atom`), `resolve.rs`
 (`is_union_marker`, `is_flag`), `resolve/recursive.rs` (`is_use_site_marker`,

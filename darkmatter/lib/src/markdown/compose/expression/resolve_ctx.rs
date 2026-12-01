@@ -146,6 +146,11 @@ pub struct ResolutionContext {
     /// list sources this evaluation path is rendering (see
     /// [`lists::authority`](crate::markdown::lists::authority)).
     pub(crate) lists: crate::markdown::lists::ListAuthority,
+    /// The request's schema-slot session, which a list read's `$state` and
+    /// `$schema` templates resolve through outside a slot's evaluation
+    /// (inside one, the evaluating slot's session and gate win). `None`
+    /// where the surface was given none.
+    pub(crate) slot_session: Option<Arc<crate::markdown::schemas::slots::SlotSession>>,
 }
 
 /// Unit tests that never resolve a file use an empty `cwd`.
@@ -185,7 +190,19 @@ impl ResolutionContext {
             editor: None,
             passive: None,
             lists: Default::default(),
+            slot_session: None,
         }
+    }
+
+    /// Resolves the schema templates of the lists this context reads through
+    /// `session`, the command's one slot session, so their approvals and
+    /// pinned snapshots are the command's. Without one, a list preparation
+    /// builds a session for the request's own context (see
+    /// [`PreparedList::prepare`](crate::markdown::lists::PreparedList::prepare)).
+    #[must_use]
+    pub fn with_slot_session(mut self, session: Arc<crate::markdown::schemas::slots::SlotSession>) -> Self {
+        self.slot_session = Some(session);
+        self
     }
 
     /// Attributes a file read of a composed caller file value to its caller

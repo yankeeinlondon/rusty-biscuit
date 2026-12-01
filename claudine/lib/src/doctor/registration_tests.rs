@@ -1139,6 +1139,25 @@ fn load_installed_profile(
 }
 
 #[test]
+fn a_newer_claudines_manifest_is_a_manual_error_and_the_fix_changes_nothing() {
+    let fixture = Fixture::set_up();
+    let newer = crate::composition::registration::LIST_FORMAT_VERSION + 1;
+    fixture.publish(&RegistrationInventory::claudine_lists().clone().with_format_version(newer));
+    let before = fixture.snapshot();
+
+    let inspected = fixture.check();
+    assert_row(&inspected, Severity::Error, false, &format!("host registration format version {newer}, which is newer"));
+    assert!(inspected.detail.contains("claudine registrations publish"), "{inspected:#?}");
+    assert!(!inspected.detail.contains("differs from the file"), "members are not compared with another format: {inspected:#?}");
+
+    let fixed = fixture.fix();
+
+    assert_row(&fixed, Severity::Error, false, &format!("host registration format version {newer}, which is newer"));
+    assert!(!fixed.detail.contains("Repaired:"), "{fixed:#?}");
+    assert_eq!(fixture.snapshot(), before, "the manifest, its members, and the entry are kept");
+}
+
+#[test]
 fn an_unsupported_v2_manifest_is_a_fixable_error_with_update_and_republish_remedy() {
     let v2_source = biscuit_test_harness::manifest_dir!()
         .join("../../darkmatter/lib/tests/fixtures/host_registration_v2/darkmatter");

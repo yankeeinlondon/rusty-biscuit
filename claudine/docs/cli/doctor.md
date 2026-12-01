@@ -401,6 +401,7 @@ switches an installation between formats
 | A published file (including a derived `expression-facts` companion) differs from what this binary publishes | `warn` |
 | The manifest differs, but Darkmatter still loads the bundle it lists as Claudine's registration | `warn` |
 | The installed manifest uses an unsupported format version (such as format 2) that Darkmatter refuses | `error`, with an update-and-republish remedy (`claudine doctor --fix` upgrades it in place to format 3) |
+| The installed manifest uses a format newer than this `claudine` publishes (a newer Claudine installed it) | `error`, repaired by hand: `--fix` changes nothing in the row; update `claudine`, or run `claudine registrations publish` to replace it ([which format is installed](./registrations.md#which-format-it-installs)) |
 | The manifest differs and Darkmatter refuses the bundle it lists as Claudine's registration | `error` |
 | An extra file in the registration folder | `warn` |
 | No `register` entry in `~/.darkmatter.yaml` names Claudine's manifest | `error` |
@@ -753,7 +754,9 @@ flowchart LR
 ```
 
 - Publishing uses the same publisher as `claudine setup`, and keeps the
-  installed format (format 3 when none is accepted). It may overwrite
+  installed format (format 3 when none is accepted). A manifest of a
+  format newer than this `claudine` publishes stops the repair before
+  anything is written. It may overwrite
   changed files and delete extra files inside
   `~/.claudine/registrations/darkmatter/`, and nowhere else.
 - An entry is extra only when no published path reaches it. On a volume

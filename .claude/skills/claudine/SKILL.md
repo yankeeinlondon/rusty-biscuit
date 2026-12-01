@@ -156,7 +156,11 @@ fixed tree in the installed manifest's format, read under the publisher lock
 (`registration::installed_format` via Darkmatter's `admit_installed_manifest`,
 `Publisher::retained_inventory`, `RegistrationInventory::retaining`: 4 stays
 4, anything else, fresh, format 2, or unadmitted, gets format 3 from
-`RegistrationInventory::claudine`), each inventory verified through Darkmatter's
+`RegistrationInventory::claudine`; a manifest whose `unsupported_format` is
+above `LIST_FORMAT_VERSION` is `PublishError::NewerFormat`, which setup returns
+as `SetupError::Publish` before any write and the repair as
+`RepairFailure::Publish`, and doctor's check reports as one unfixable
+`newer_finding`; only `claudine registrations publish` replaces it), each inventory verified through Darkmatter's
 embedded bundle preparation. Two inventories are compiled in
 (`registration/published.rs`): format 3 (`claudine`, the sources exactly) and
 format 4 (`claudine_lists`, `SEQUENCE_KIND_MEMBER` plus a generated
@@ -1092,7 +1096,10 @@ check-mode root property is `sequence[i]` (the authored key), a real run's
 stays `tasks[i]`. A root with no `sequence` key is
 `CompositionError::SequenceUndefined` (`composition.sequence_undefined`) in
 both: the real run raises it from `phase1c.rs`'s plan, the check records it as
-a root failure and reads no task (`RootList::Unread`). The root authoring pass in `check.rs` makes the refusals
+a root failure and reads no task (`RootList::Unread`), except a YAML
+`kind: sequence` root with the retired `list:` rows key, which both refuse
+with Darkmatter's shared `misplaced_rows_key` finding (`sequence::retired_list_shape`;
+`dm.list.invalid_root` at `/list`, reason `wrong_rows_key`). The root authoring pass in `check.rs` makes the refusals
 `commands/sequence.rs` makes before any list is read (declaration setters,
 root grammar, lifecycle, removed `seq.*` reads), so a `$( … )` root list
 still reports them. With an unavailable list, input discovery prepares only
@@ -1271,6 +1278,14 @@ resolves afresh). A slot refusal is `composition.schema_slot_failed` with the
 slot's code in `detail.slot_code`; its `slots` field keeps Darkmatter's typed,
 located record of each failed slot, which the dry run's `push_error_in`
 reports in its place. Tests: `cli/tests/l1/launch_network_slots.rs`.
+A sequence run makes one launch session per run (`wrap/sequence/mod.rs`,
+kept by a retry through `PreflightGraph::slot_session`) and hands it to
+`InputDiscoveryOptions`/`SequenceSourceOptions::with_slot_session`;
+`NestedSources` carries it to the graph walk and nested rereads, so a list
+`$state`/`$schema` slot read is asked once. `source.rs::list_failure` turns
+a refused list slot into the same `SchemaSlotFailed`. Without a session (a
+dry run, a library caller) Darkmatter's non-asking session decides, and a
+dry run defers. Tests: `lib/tests/l1/sequence_list_parity.rs`.
 **One row per cause.** The dry run's passes (walk, input check, preview and
 retry, owner verdict) each can meet one cause; ownership is fixed: a schema
 validation verdict is the preview's (located problems), a `$schema` that
@@ -1443,7 +1458,26 @@ a sequence declaration (`SEQUENCE_DECLARATION_KEYS`); a non-mapping value or
 a reserved key inside it is `composition.default_values_invalid`.
 
 Sequence tasks accept an exclusive `sequence:` list or file reference (source
-suffix grammar applies). Inline list tasks alone accept container lifecycle
+suffix grammar applies). A file reference takes one of three routes in
+`sequence/source.rs`: `is_list_document` (whole local YAML, not Markdown,
+`kind: list`, no offset or operator) → `plan_list_document`, rows from
+Darkmatter's shared renderer under the referrer's owner values;
+`is_formal_sequence` (whole file with a root `sequence:` and no
+`kind: list`, so `kind: sequence` or unkinded) → the runnable
+sequence-document route, its own values and events; anything with an
+offset/operator → lenient foreign data. Inside a Claudine run `load_data`
+of a `kind: sequence` file returns rendered rows whatever is installed:
+`composition::compose_options_with_context` puts `claudine_hosts()` on
+`ComposeOptions::with_list_hosts` as a deferred `lists::ListHosts` (list
+kinds only, no host selection or schema layer; `with_registered_hosts`
+would also select a host for options without host globals). It must stay
+deferred: preparing the compiled profile eagerly cost every spawned
+`claudine` process about 0.25 s (and pushed
+`level1_provider_overlay_home::every_refused_provider_and_reason_fails_before_the_provider_is_spawned`
+from 2.8 s to 5.3 s). `md`/DMLS render it only with an installed format 4
+bundle. Test: `lib/tests/l1/conemu_roster.rs`. User docs:
+[Sequences → Reading a whole file](topics/flow-control/sequences.md#reading-a-whole-file-list-sequence-document-or-data),
+[`claudine registrations` → Upgrading](claudine/docs/cli/registrations.md#upgrading-an-installation-to-format-4). Inline list tasks alone accept container lifecycle
 keys. Nested inline and referenced sequences execute recursively; group legs
 may themselves be containers. Groups reject `execution:` (concurrency is implicit), require
 unique nonempty leg names, reject reserved variables `legs`, `succeeded`,
@@ -1499,8 +1533,10 @@ with their Claudine codes), then Darkmatter's `PreparedList` under the
 registered `sequence` policy (`formal::sequence_policy`, from
 `registration::sequence_list_rendering`), with ordered template defaults,
 `$state` (`dm.list.state`/`dm.list.invalid_declaration`), the run's
-`sequence_id` as a validation field, and the declaring document's isolated
-keys hidden from the template; the completed rows go to
+`sequence_id` as a validation field (formal routes only:
+`source.rs::plan_list_document`, the whole `kind: list` route, lays no run
+field over `$state`, so it judges what `load_data` judges), and the
+declaring document's isolated keys hidden from the template; the completed rows go to
 `normalize::plan_rendered_rows`. A recovering render numbers structurally
 valid rows before a `$state` failure is pruned, and keeps authored ordinals.
 `preflight/inputs.rs` learns one row's executable through

@@ -637,13 +637,12 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
         if let Some(reason) = cause.unavailable_reason() {
             return Halt::Unavailable(Box::new(reason.clone()));
         }
-        match cause {
-            ExpressionError::IterationLimit(error) => self.exhausted(span, *error),
-            cause => failed(CollectionError::CallbackFailed {
-                site: self.site(span, path),
-                cause: Box::new(cause),
-            }),
+        // A budget an inner callback (`map(…)` in the callback body)
+        // exhausted is the region's exhaustion too, not a callback failure.
+        if let ExpressionError::IterationLimit(error) = cause.without_callbacks() {
+            return self.exhausted(span, (**error).clone());
         }
+        failed(CollectionError::CallbackFailed { site: self.site(span, path), cause: Box::new(cause) })
     }
 
     /// Binds `pattern` to the entry's item in a new frame over `parent`.

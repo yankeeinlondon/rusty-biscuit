@@ -1,5 +1,6 @@
 //! Doctor's repair of the registration: publish (keeping the installed
-//! manifest's format), remove extras, verify,
+//! manifest's format, and refusing a newer Claudine's manifest without
+//! changing anything), remove extras, verify,
 //! point the user `register` entry at the manifest in place of any entry
 //! naming the retired manifest, verify both (the manifest named, no retired
 //! entry left), then remove the retired layout, all under one publisher
@@ -155,13 +156,15 @@ fn run(
     let observer = hooks.observer;
 
     editable(context)?;
-    let inventory = inventories.retaining(installed_format(home, context));
+    // A newer Claudine's manifest is refused before anything is locked or
+    // written, and again under the lock.
+    let inventory = inventories.retaining(installed_format(home, context).map_err(publish_failure)?);
     preflight(home, &config, inventory)?;
     let publisher =
         Publisher::acquire_with(home, inventory, hooks.lock_deadline).map_err(publish_failure)?;
     // Another caller may have changed anything, the installed format
     // included, while this one waited.
-    let inventory = publisher.retained_inventory(context, inventories);
+    let inventory = publisher.retained_inventory(context, inventories).map_err(publish_failure)?;
     editable(context)?;
     preflight(home, &config, inventory)?;
 

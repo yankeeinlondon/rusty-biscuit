@@ -323,9 +323,17 @@ Every type accepts:
 - `generated` — marks a property whose value the **host tool supplies at compose time** (for example the `ctx.*` context values in the Darkmatter base schema). It emits the `x-darkmatter-generated: true` annotation and suppresses the property's static `required` entry, so an authored document validates before the host fills the value in; the typed (non-null) arm is preserved. `datetime(generated; required)` therefore reads "required once generated", not "must be authored".
 - `isolated` — marks a property that belongs to the document that declares it,
   for a host that passes a parent document's values down to the documents it
-  calls. **Planned:** Darkmatter transclusion and Claudine sequences will
-  leave an isolated property out of what they pass down, so each child keeps
-  its own value or none. Simplified Schema only records the mark: `isolated` never changes what validates, and,
+  calls. A host leaves an isolated property out of everything it passes
+  from parent to child, so each child keeps its own value or none: Darkmatter
+  does so for transclusion and `as_markdown`
+  ([Keys a Child Never Inherits](darkmatter/docs/topics/frontmatter-recursion.md#keys-a-child-never-inherits))
+  and for a list document read with `load_data`, whose templates read the
+  key as unset and whose `$schema` requirements cannot be met by it
+  ([Isolated keys stay with the caller](darkmatter/docs/topics/list-documents.md#isolated-keys-stay-with-the-caller));
+  Claudine does so for the documents and lists a sequence calls. A key is
+  isolated when any schema layer that applies to the calling document marks
+  it; a layer that declares it again without the mark does not undo it.
+  Simplified Schema only records the mark: `isolated` never changes what validates, and,
   unlike `generated`, it never removes the property from `required`. It emits
   `x-darkmatter-isolated: true` on the property's top-level schema, which is
   the one place a reader needs to look:

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use super::error::{ListError, ListErrorCode, ListReason};
-use super::policy::RowKeyPolicy;
+use super::policy::{BUILTIN_ROWS_PROPERTY, RowKeyPolicy};
 use crate::markdown::compose::expression::{AuthoredMode, prepare_value};
 
 /// The template key.
@@ -119,6 +119,15 @@ pub enum ListKind {
 }
 
 impl ListKind {
+    /// The kind's rows property.
+    #[must_use]
+    pub fn rows_property(&self) -> &str {
+        match self {
+            Self::Builtin => BUILTIN_ROWS_PROPERTY,
+            Self::Registered(policy) => policy.rows_property(),
+        }
+    }
+
     fn policy(&self) -> Arc<RowKeyPolicy> {
         match self {
             Self::Builtin => Arc::new(RowKeyPolicy::builtin()),
@@ -164,6 +173,9 @@ impl ListDeclaration {
         let source = ListSource::new(path, "", policy.rows_property());
         if matches!(kind, ListKind::Builtin) {
             check_builtin_root(root, &source, &mut Err)?;
+        }
+        if let Some(error) = misplaced_rows_key(root, path, kind) {
+            return Err(error);
         }
         let requirements = match kind {
             ListKind::Builtin => root.get(REQUIREMENTS_KEY).cloned(),
@@ -242,7 +254,14 @@ pub fn structural_findings(root: &Map<String, Value>, path: &Path, kind: &ListKi
     if matches!(kind, ListKind::Builtin) {
         let _ = check_builtin_root(root, &source, &mut collect);
     }
-    let rows = check_rows_property(root.get(policy.rows_property()), &source, &mut collect).ok().flatten();
+    // The misplaced key stands for the rows the kind's own key lacks.
+    let rows = match misplaced_rows_key(root, path, kind) {
+        Some(error) => {
+            let _ = collect(error);
+            None
+        }
+        None => check_rows_property(root.get(policy.rows_property()), &source, &mut collect).ok().flatten(),
+    };
     let requirements = matches!(kind, ListKind::Builtin).then(|| root.get(REQUIREMENTS_KEY)).flatten();
     let template = root.get(TEMPLATE_KEY);
     let _ = check_declarations(template, root.get(STATE_KEY), requirements, &source, &policy, &mut collect);
@@ -251,6 +270,38 @@ pub fn structural_findings(root: &Map<String, Value>, path: &Path, kind: &ListKi
         let _ = check_row(index, row, &source, &policy, template_names, &mut collect);
     }
     findings
+}
+
+/// The finding for a host list kind whose rows are written under the
+/// built-in `list:` key instead of the kind's own rows property: located
+/// at `/list`, reason [`ListReason::WrongRowsKey`], advising both valid
+/// edits (rename the key, or declare `kind: list` for a data list).
+/// `None` when the kind's rows property is written, no `list:` is, or
+/// `kind` is the built-in list. Claudine's retired `kind: sequence` +
+/// `list:` form is this shape; its routes share this check.
+#[must_use]
+pub fn misplaced_rows_key(root: &Map<String, Value>, path: &Path, kind: &ListKind) -> Option<ListError> {
+    let ListKind::Registered(policy) = kind else { return None };
+    let rows_key = policy.rows_property();
+    if rows_key == BUILTIN_ROWS_PROPERTY || root.contains_key(rows_key) || !root.contains_key(BUILTIN_ROWS_PROPERTY) {
+        return None;
+    }
+    let source = ListSource::new(path, "", rows_key);
+    let owner = root
+        .get("kind")
+        .and_then(Value::as_str)
+        .map_or_else(|| "this list kind".to_string(), |name| format!("`kind: {name}`"));
+    let message = format!(
+        "`{BUILTIN_ROWS_PROPERTY}:` holds the rows of a `kind: list` data list; {owner} keeps its rows under \
+         `{rows_key}:`. Rename `{BUILTIN_ROWS_PROPERTY}:` to `{rows_key}:`, or set `kind: list` when the file is a \
+         data list whose root a `kind: list` admits"
+    );
+    Some(
+        source
+            .error(ListErrorCode::InvalidRoot, source.declaration(BUILTIN_ROWS_PROPERTY), message)
+            .with_key(BUILTIN_ROWS_PROPERTY)
+            .with_reason(ListReason::WrongRowsKey),
+    )
 }
 
 /// A reporter: the live path returns the first failure (`&mut Err`), the
@@ -377,8 +428,12 @@ fn check_template(
 
 /// A schema declaration's authored shape: an inline mapping (`{}` is
 /// open), a nonblank reference, or (where `unions` allows) a nonempty root
-/// union of mappings and nonblank references. What a reference names, and
-/// whether it is an object schema, is judged when it is prepared.
+/// union of mappings and nonblank references; and each mapping or
+/// reference (the carrier, or each arm) as the shared schema parser reads
+/// it, reported at the field it rejects. A failure is reported once, at the
+/// most specific place: a wrong-shaped arm at that arm, a malformed field
+/// at that field. What a reference names, and whether it is an object
+/// schema, is judged when it is prepared.
 fn check_schema_carrier(
     value: &Value,
     key: &str,
@@ -395,27 +450,40 @@ fn check_schema_carrier(
     } else {
         "a schema mapping or a schema file reference"
     };
+    let definition = |unit: &Value, at: &str| -> Option<ListError> {
+        let (segments, error) = super::site::definition_failure(unit)?;
+        let property = segments.iter().fold(at.to_string(), |pointer, segment| format!("{pointer}/{}", pointer_token(segment)));
+        let message = format!("`{key}` is not a valid schema declaration: {error}");
+        Some(declaration(property, ListReason::Invalid, message).with_cause(error))
+    };
     match value {
-        Value::Object(_) => Ok(()),
+        Value::Object(_) => definition(value, &at).map_or(Ok(()), &mut *report),
         Value::String(text) if text.trim().is_empty() => {
             report(declaration(at, ListReason::Blank, format!("`{key}` must not be a blank reference")))
         }
-        Value::String(_) => Ok(()),
+        Value::String(_) => definition(value, &at).map_or(Ok(()), &mut *report),
         Value::Null => report(declaration(at, ListReason::Null, format!("`{key}` must not be null; remove the key to declare none"))),
         Value::Array(arms) if unions && arms.is_empty() => {
             report(declaration(at, ListReason::Missing, format!("a `{key}` root union needs at least one arm")))
         }
         Value::Array(arms) if unions => {
             for (index, arm) in arms.iter().enumerate() {
+                let arm_at = format!("{at}/{index}");
                 let reason = match arm {
-                    Value::Object(_) => continue,
-                    Value::String(text) if !text.trim().is_empty() => continue,
+                    Value::Object(_) => {
+                        definition(arm, &arm_at).map_or(Ok(()), &mut *report)?;
+                        continue;
+                    }
+                    Value::String(text) if !text.trim().is_empty() => {
+                        definition(arm, &arm_at).map_or(Ok(()), &mut *report)?;
+                        continue;
+                    }
                     Value::String(_) => ListReason::Blank,
                     Value::Null => ListReason::Null,
                     _ => ListReason::WrongType,
                 };
                 report(declaration(
-                    format!("{at}/{index}"),
+                    arm_at,
                     reason,
                     format!("a `{key}` union arm must be a schema mapping or a nonblank reference, got {}", type_name(arm)),
                 ))?;

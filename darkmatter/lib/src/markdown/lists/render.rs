@@ -19,11 +19,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
-use simplified_schema::ValidationProblemKind;
+use simplified_schema::{SchemaRoot, ValidationProblemKind};
 
 use super::declaration::{ListDeclaration, ListSource, REQUIREMENTS_KEY, STATE_KEY, check_name, check_row, pointer_token};
 use super::error::{ListError, ListErrorCode, ListReason};
@@ -109,7 +109,8 @@ impl<'a> ListCaller<'a> {
 
 /// Why a list did not render: a typed list failure, or an expression outcome
 /// that keeps its own channel (a dry run's or an editor's pending read, a
-/// slot's refused read, an exhausted iteration budget).
+/// slot's refused read, an exhausted iteration budget), unwrapped from any
+/// collection callback that raised it.
 #[derive(Debug, Clone)]
 pub enum ListFailure {
     List(Box<ListError>),
@@ -151,16 +152,15 @@ impl From<ListError> for ListFailure {
     }
 }
 
-/// Whether `error` keeps its own channel instead of becoming a list
-/// failure: it is not the list's fault, and no caller may recover from it.
-fn keeps_its_channel(error: &ExpressionError) -> bool {
-    matches!(
-        error,
-        ExpressionError::Unavailable(_)
-            | ExpressionError::ObservationPending { .. }
-            | ExpressionError::SlotReadRefused { .. }
-            | ExpressionError::IterationLimit(_)
-    )
+/// The outcome beneath `error`'s collection callback wrappers when it keeps
+/// its own channel instead of becoming a list failure: a withheld read
+/// ([`ExpressionError::withholds_result`]) or an exhausted budget. It is not
+/// the list's fault and no caller may recover from it, so it leaves the
+/// renderer bare, whatever callback (`map`, `try(map(…))`) raised it, and
+/// every consumer of [`ListFailure::Expression`] reads its top-level variant.
+fn channel_outcome(error: &ExpressionError) -> Option<&ExpressionError> {
+    let outcome = error.without_callbacks();
+    (outcome.withholds_result() || matches!(outcome, ExpressionError::IterationLimit(_))).then_some(outcome)
 }
 
 /// The cycle or depth failure a template's nested list read raised: it
@@ -356,7 +356,14 @@ impl PreparedList {
     /// the caller's path or would nest too deep; `dm.list.invalid_declaration`
     /// for a `$state` or requirement declaration that does not resolve (or a
     /// requirement that is not an object schema); an exhausted iteration
-    /// budget or a slot's refused schema read in its own channel.
+    /// budget, a slot's refused schema read, or (in a dry run) a slot left
+    /// unresolved for a read the run may not ask for, in its own channel.
+    ///
+    /// A declaration's `{{ … }}` slots resolve through the evaluating slot's
+    /// session inside a slot, else the caller context's
+    /// ([`ResolutionContext::with_slot_session`]), else a session built for
+    /// the caller's own context: they run with the request's grants, never
+    /// passively.
     pub fn prepare(declaration: ListDeclaration, caller: &ListCaller<'_>) -> Result<Self, ListFailure> {
         let path = declaration.source().path().to_path_buf();
         let lists = caller.context.lists.enter(&path)?;
@@ -366,9 +373,20 @@ impl PreparedList {
             .reserve_visit(&IterationPath::empty())
             .map_err(|error| ListFailure::Expression(Box::new(ExpressionError::IterationLimit(Box::new(error)))))?;
         let mut context = caller.context.clone();
-        if let Some(directory) = path.parent() {
-            context.cwd = directory.to_path_buf();
+        // Its `{{ … }}` slots resolve in the request, through the command's
+        // session (decided with the caller's permissions, never the list
+        // checkout's).
+        if context.slot_session.is_none() && (declaration.state().is_some() || declaration.requirements().is_some()) {
+            context.slot_session = Some(request_slot_session(caller.context));
         }
+        // The list's written references are its own: they resolve in the
+        // list's source context (its own checkout when it lies in another
+        // one), while the read gates, grants, and runtime stay the caller's.
+        let source_context = lists.source_context(&caller.context.file_resolution_context, &path);
+        context.cwd = source_context.cwd().to_path_buf();
+        context.repository_root = source_context.repository_root().map(Path::to_path_buf);
+        context.package_area = source_context.package_area().map(Path::to_path_buf);
+        context.file_resolution_context = source_context;
         // The outer call's file argument is not this list's file.
         context.active_caller_file_provenance = None;
         context.lists = lists;
@@ -561,8 +579,8 @@ impl PreparedList {
         match default {
             TemplateDefault::Literal(literal) => Ok(literal.clone()),
             TemplateDefault::Evaluated(prepared) => self.evaluate(prepared, row, caller).map_err(|error| {
-                if keeps_its_channel(&error) {
-                    return ListFailure::Expression(Box::new(error));
+                if let Some(outcome) = channel_outcome(&error) {
+                    return ListFailure::Expression(Box::new(outcome.clone()));
                 }
                 if let Some(nested) = recursion_failure(&error) {
                     // The innermost list whose template made the read
@@ -727,27 +745,159 @@ fn prepare_schema(
         .insert("$schema", value.clone())
         .map_err(|error| declaration(ListReason::Invalid, format!("`{key}` cannot be read as a schema: {error}")))?;
     let view = Markdown::with_frontmatter(frontmatter, "");
-    let schema_context = context.file_resolution_context.for_source(source.path());
+    let schema_context = context.file_resolution_context.clone();
+    // Inside a slot's evaluation the evaluating session (and its stricter
+    // gate) resolves the list's slots; elsewhere the request's session.
+    let session = crate::markdown::schemas::slots::session::active_session().or_else(|| context.slot_session.clone());
     let resolved = context.data.observe_schema_preparation(context, SCHEMA_READER, || {
         let schemas = DarkmatterSchemas::new(schema_context.clone());
-        let schemas = match crate::markdown::schemas::slots::session::active_session() {
-            Some(session) => schemas.with_slot_session(session),
+        let schemas = match &session {
+            Some(session) => schemas.with_slot_session(Arc::clone(session)),
             None => schemas,
         };
         schemas.effective_for(&view)
     });
-    let resolved = resolved.map_err(|error| ListFailure::Expression(Box::new(error)))?;
-    let schema = resolved.map_err(|error| {
-        let reason = if matches!(value, Value::String(_)) { ListReason::Unresolved } else { ListReason::Invalid };
-        declaration(reason, format!("`{key}` does not resolve: {error}")).with_cause(error)
-    })?;
+    let (resolved, texts) = resolved.map_err(|error| ListFailure::Expression(Box::new(error)))?;
+    let schema = match resolved {
+        Ok(schema) => schema,
+        Err(error) => {
+            if let Some(failure) = slot_outcome(&error, key, session.as_deref(), context) {
+                return Err(ListFailure::Expression(Box::new(failure)));
+            }
+            return Err(resolution_failure(error, value, key, source, &texts).into());
+        }
+    };
     if object_only
         && let Some(schema) = &schema
-        && schema.json_schema.get("type").is_some_and(|kind| kind != "object")
+        && let Some(found) = non_object_root(schema)
     {
-        return Err(declaration(ListReason::WrongType, format!("`{key}` must declare an object schema")).into());
+        let named = match value {
+            Value::String(reference) => format!("`{reference}`"),
+            _ => "the declaration".to_string(),
+        };
+        let message = format!("`{key}` must declare one object schema, but {named} resolves to {found}");
+        return Err(declaration(ListReason::WrongType, message).into());
     }
     Ok(PreparedSchema { schema: schema.map(Arc::new) })
+}
+
+/// What the resolved document schema `schema` is when it is not one object
+/// schema, `None` when it is. The resolved root decides, never the lowered
+/// JSON alone: a root union lowers to `anyOf` with no top-level `type`, so
+/// a referenced union would otherwise pass for an object. A JSON Schema
+/// target has no SimplifiedSchema root and is judged by its own root
+/// keywords.
+fn non_object_root(schema: &EffectiveSchema) -> Option<String> {
+    match &schema.simplified {
+        Some(SchemaRoot::Single(_)) => None,
+        Some(SchemaRoot::Union(arms)) => Some(format!("a root union of {} arms", arms.len())),
+        None => json_non_object_root(&schema.json_schema, &schema.json_schema, 0),
+    }
+}
+
+/// [`non_object_root`] for a JSON Schema target: the root's own keywords,
+/// then each `allOf` arm and any document-local `$ref` it reaches, so a
+/// union is found however indirectly the root names it. A reference that
+/// leaves the document is judged when validation follows it.
+fn json_non_object_root(json: &Value, document: &Value, depth: usize) -> Option<String> {
+    const MAX_DEPTH: usize = 16;
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    if let Some(keyword) = ["anyOf", "oneOf"].into_iter().find(|keyword| json.get(*keyword).is_some()) {
+        return Some(format!("a root union (`{keyword}`)"));
+    }
+    match json.get("type") {
+        None => {}
+        Some(Value::String(kind)) if kind == "object" => {}
+        Some(kind) => return Some(format!("a schema of type {kind}")),
+    }
+    let referenced = json
+        .get("$ref")
+        .and_then(Value::as_str)
+        .and_then(|reference| reference.strip_prefix('#'))
+        .and_then(|pointer| document.pointer(pointer));
+    let arms = json.get("allOf").and_then(Value::as_array).into_iter().flatten();
+    referenced.into_iter().chain(arms).find_map(|inner| json_non_object_root(inner, document, depth + 1))
+}
+
+/// The declaration failure `error` is, raised resolving `value` (the list's
+/// `key`): located at the declaration the resolver refused, in a file the
+/// list names when it is there (the list's reference kept as the call
+/// site), else at the list's own declaration the resolver recorded.
+fn resolution_failure(
+    error: simplified_schema::SchemaError,
+    value: &Value,
+    key: &str,
+    source: &ListSource,
+    texts: &simplified_schema::resolve::buffers::ReadSources,
+) -> ListError {
+    let site = super::site::resolution_site(&error, value, &source.declaration(key), source.path(), texts);
+    // A reference the resolver could not follow is unresolved where it is
+    // written; anything refused inside what it reached is invalid.
+    let reason = if site.reference.is_none() && value_at(value, &source.declaration(key), &site.pointer).is_some_and(Value::is_string) {
+        ListReason::Unresolved
+    } else {
+        ListReason::Invalid
+    };
+    let mut failure = ListError::new(ListErrorCode::InvalidDeclaration, format!("`{key}` does not resolve: {error}"))
+        .with_source(site.file)
+        .at(site.pointer)
+        .with_key(key.to_string())
+        .with_reason(reason);
+    if let Some((line, column)) = site.position {
+        failure = failure.with_position(line, column);
+    }
+    if let Some(reference) = site.reference {
+        failure = failure.with_reference(source.path().to_path_buf(), reference);
+    }
+    failure.with_cause(error)
+}
+
+/// The node of the declaration `value` (written at `carrier`) at `pointer`,
+/// when `pointer` is at or below `carrier`.
+fn value_at<'v>(value: &'v Value, carrier: &str, pointer: &str) -> Option<&'v Value> {
+    value.pointer(pointer.strip_prefix(carrier)?)
+}
+
+/// The session a list read resolves its declarations' slots through when
+/// its surface carried none: one for the request's own context, whose
+/// configuration decides the reads, with no handler (an unapproved read is
+/// refused, never asked). In a dry run it asks nothing and reads through the
+/// run's shared observations, as a dry run's own session does.
+fn request_slot_session(context: &ResolutionContext) -> Arc<crate::markdown::schemas::slots::SlotSession> {
+    use crate::markdown::schemas::slots::{SessionMode, SlotSession};
+    let mut session = SlotSession::for_context(context.data.clone(), &context.file_resolution_context);
+    if let Some(passive) = &context.passive {
+        session = session.with_mode(SessionMode::ReferenceCheck).with_passive_observations(passive.observations().clone());
+    }
+    Arc::new(session)
+}
+
+/// What a declaration's unresolved template means in its own channel: a
+/// dry run's deferral when the session left it unresolved for a read it
+/// may not ask for, or the gate's refusal when a slot's read was refused.
+/// `None` for anything else, which is the declaration's own failure.
+fn slot_outcome(
+    error: &simplified_schema::SchemaError,
+    key: &str,
+    session: Option<&crate::markdown::schemas::slots::SlotSession>,
+    context: &ResolutionContext,
+) -> Option<ExpressionError> {
+    use crate::markdown::compose::passive::DeferralReason;
+    use simplified_schema::SchemaError;
+    match error {
+        SchemaError::UnresolvedSlots(_) if context.passive.is_some() => {
+            let url = session.and_then(|session| session.take_unapproved_urls().into_iter().next());
+            let reason = match url {
+                Some(url) => DeferralReason::NetworkNeedsApproval { url },
+                None => DeferralReason::ReadNeedsApproval { target: format!("a file the list's `{key}` schema slot names") },
+            };
+            Some(ExpressionError::Unavailable(Box::new(reason)))
+        }
+        SchemaError::SlotResolution(failure) => crate::markdown::schemas::slots::session::gate_refusal(&failure.error),
+        _ => None,
+    }
 }
 
 /// The values a template default reads: the row filled so far over the

@@ -131,6 +131,14 @@ pub struct Observation {
 }
 
 impl Observation {
+    /// A listing (of the folder `entry`, or of the glob pattern `entry` for
+    /// [`ObservationKind::Glob`]) whose names were `names`.
+    pub(crate) fn listing(kind: ObservationKind, entry: String, mut names: Vec<String>) -> Self {
+        names.sort();
+        let hash = biscuit_hash::blake3_hash_bytes(names.join("\0").as_bytes());
+        Self { entry, kind, hash: Some(hash) }
+    }
+
     /// Whether [`Self::entry`] names a file, folder, or URL and so also
     /// belongs in the read set; a glob pattern does not.
     fn is_read_set_entry(&self) -> bool {
@@ -672,10 +680,8 @@ impl DataRuntime {
 
     /// Observes a listing (of the folder `entry`, or of the glob pattern
     /// `entry` for [`ObservationKind::Glob`]) whose names were `names`.
-    pub(crate) fn observe_listing(&self, kind: ObservationKind, entry: String, mut names: Vec<String>) {
-        names.sort();
-        let hash = biscuit_hash::blake3_hash_bytes(names.join("\0").as_bytes());
-        self.observe(Observation { entry, kind, hash: Some(hash) });
+    pub(crate) fn observe_listing(&self, kind: ObservationKind, entry: String, names: Vec<String>) {
+        self.observe(Observation::listing(kind, entry, names));
     }
 
     fn observations_guard(&self) -> MutexGuard<'_, Vec<Observation>> {
@@ -824,7 +830,9 @@ impl DataRuntime {
     /// file is opened ([`ResolutionContext::gate_schema_reads`]), and observes
     /// every schema file it read and every import it probed, success or
     /// failure, as a contract preparation does. Nothing is memoized: a list
-    /// declaration is prepared once per render.
+    /// declaration is prepared once per render. Returns `prepare`'s result
+    /// with the schema texts it read, the exact bytes a failure's location
+    /// is proven in.
     ///
     /// ## Errors
     ///
@@ -837,14 +845,14 @@ impl DataRuntime {
         ctx: &crate::markdown::compose::expression::ResolutionContext,
         function: &str,
         prepare: impl FnOnce() -> T,
-    ) -> Result<T, crate::markdown::compose::expression::ExpressionError> {
+    ) -> Result<(T, simplified_schema::resolve::buffers::ReadSources), crate::markdown::compose::expression::ExpressionError> {
         let (((prepared, refusal), texts), observed) = simplified_schema::resolve::observed::collect(|| {
             simplified_schema::resolve::buffers::recording(|| ctx.gate_schema_reads(function, prepare))
         });
         contract_observations(&observed, &texts).into_iter().for_each(|observation| self.observe(observation));
         match refusal {
             Some(refusal) => Err(refusal),
-            None => Ok(prepared),
+            None => Ok((prepared, texts)),
         }
     }
 
@@ -886,13 +894,7 @@ fn contract_observations(
     observed: &simplified_schema::resolve::observed::Observed,
     texts: &simplified_schema::resolve::buffers::ReadSources,
 ) -> Vec<Observation> {
-    let text_hash = |file: &Path| {
-        let key = DataSourceIdentity::local(file);
-        texts
-            .iter()
-            .find(|(path, _)| DataSourceIdentity::local(path) == key)
-            .map(|(_, text)| biscuit_hash::blake3_hash_bytes(text.as_bytes()))
-    };
+    let text_hash = |file: &Path| read_text_hash(texts, file);
     let mut observations: Vec<Observation> = observed
         .read
         .iter()
@@ -906,6 +908,18 @@ fn contract_observations(
         Observation { entry: DataSourceIdentity::local(probe).read_set_entry(), kind: ObservationKind::MissingProbe, hash: None }
     }));
     observations
+}
+
+/// BLAKE3 of the text `texts` (a [`recording`] scope's reads) holds for
+/// `file`; `None` when it was not read.
+///
+/// [`recording`]: simplified_schema::resolve::buffers::recording
+pub(crate) fn read_text_hash(texts: &simplified_schema::resolve::buffers::ReadSources, file: &Path) -> Option<[u8; 32]> {
+    let key = DataSourceIdentity::local(file);
+    texts
+        .iter()
+        .find(|(path, _)| DataSourceIdentity::local(path) == key)
+        .map(|(_, text)| biscuit_hash::blake3_hash_bytes(text.as_bytes()))
 }
 
 #[cfg(test)]

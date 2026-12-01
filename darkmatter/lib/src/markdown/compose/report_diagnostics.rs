@@ -859,19 +859,28 @@ fn file_reference_details(diagnostic: &FileReferenceDiagnostic) -> ReferenceDeta
 }
 
 /// `record`, a `load_data` call whose list did not render, with the list
-/// failure's code and its authored place in the list source as the
-/// `data_location`: positioned only when the call held that file's text and
-/// the pointer names a value written there.
+/// failure's code and its authored place as the `data_location`: the list
+/// source, or the schema file a list declaration names when the failure is
+/// there, whose list reference is kept as a related location. A place is
+/// positioned only where a position is proven: the one the failure carries,
+/// or the pointer's value in the list's text the call held.
 fn list_record(record: Diagnostic, list: &crate::markdown::compose::expression::ListLoadError) -> Diagnostic {
     let error = &list.error;
+    // The call's text is the list's: the referring file when the failure is
+    // in a file the list names, else the failure's own source.
+    let list_file = error.reference().map(|(file, _)| file).or(error.source_file());
+    let in_list = |file: &std::path::Path, pointer: &str| -> Option<(usize, usize)> {
+        if Some(file) != list_file {
+            return None;
+        }
+        let text = list.text.as_deref()?;
+        let segments: Vec<String> = pointer.split('/').skip(1).map(|token| token.replace("~1", "/").replace("~0", "~")).collect();
+        let loaded = simplified_schema::yaml_documents::load_yaml_document(text, file).ok()?;
+        let range = loaded.positions.byte_range(&simplified_schema::yaml_documents::locating_problem(&segments))?;
+        biscuit_file::source_position(text, range.start)
+    };
     let data_location = error.source_file().map(|file| {
-        let position = list.text.as_deref().and_then(|text| {
-            let segments: Vec<String> =
-                error.property().split('/').skip(1).map(|token| token.replace("~1", "/").replace("~0", "~")).collect();
-            let loaded = simplified_schema::yaml_documents::load_yaml_document(text, file).ok()?;
-            let range = loaded.positions.byte_range(&simplified_schema::yaml_documents::locating_problem(&segments))?;
-            biscuit_file::source_position(text, range.start)
-        });
+        let position = error.position().or_else(|| in_list(file, error.property()));
         DataLocation {
             file: biscuit_file::to_forward_slash_string(file),
             pointer: Some(error.property().to_string()),
@@ -880,8 +889,22 @@ fn list_record(record: Diagnostic, list: &crate::markdown::compose::expression::
             byte_offset: None,
         }
     });
+    let mut related = record.related.clone();
+    if let Some((file, pointer)) = error.reference() {
+        let position = in_list(file, pointer);
+        related.push(DiagnosticRelated {
+            message: format!("the list names the schema file at `{pointer}`"),
+            source: DiagnosticSource {
+                file: Some(file.to_path_buf()),
+                line: position.map(|(line, _)| line),
+                column: position.map(|(_, column)| column),
+                section: None,
+                inserted: false,
+            },
+        });
+    }
     let notes = error.row().map(|row| vec![format!("row {row} of the list")]).unwrap_or_default();
-    Diagnostic { code: error.code().as_str().to_string(), data_location, notes, ..record }
+    Diagnostic { code: error.code().as_str().to_string(), data_location, notes, related, ..record }
 }
 
 /// The records of a `load_data` failure reported at `record`'s site.
@@ -1726,6 +1749,9 @@ fn expression_code(cause: &ExpressionError) -> &'static str {
         ExpressionError::UnknownFunction { .. } => UNKNOWN_FUNCTION_CODE,
         ExpressionError::InvalidCallback { .. } => simplified_schema::expression::parser::INVALID_CALLBACK_CODE,
         ExpressionError::InvalidSpreadOperand { .. } => super::expression::INVALID_SPREAD_OPERAND_CODE,
+        // A list declaration's slot whose read the gate refused, met outside
+        // any slot's own evaluation: the slot's refusal code.
+        ExpressionError::SlotReadRefused { refusal, .. } => crate::markdown::schemas::slots::host::refusal_code(refusal),
         _ => evaluation_code(cause),
     }
 }

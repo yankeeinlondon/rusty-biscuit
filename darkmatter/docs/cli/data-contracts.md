@@ -416,7 +416,7 @@ classified by what failed:
 | `dm.expression.unknown_function` | an expression calls a function that does not exist |
 | `dm.expression.unknown_current_member` | an expression reads a `current` member the document's host does not have, such as `current.claudine_pidd` or the removed `current.ctx.cwd`, in a body span, a `when=` condition, frontmatter, or a `::map`/`::filter` callback (which keeps its `iteration_path`); DMLS reports the same code as you type |
 | `dm.data.*` | a `load_data` call fails on its data or its contract (`malformed`, `contract_mismatch`, `not_a_container`, `row_shape_conflict`, `unsupported_format`, `this_import_rejected`, `invalid_options`); a missing or unreadable data file is `dm.expression.evaluation_failure`, as for any read-side function; see [Data errors](#data-errors) |
-| `dm.list.*` | a `load_data` call read a [list](../topics/loading-data.md#lists) that cannot be rendered; see [List errors](../topics/loading-data.md#list-errors) |
+| `dm.list.*` | a `load_data` call read a [list document](../topics/list-documents.md) that cannot be rendered; see [List errors](../topics/loading-data.md#list-errors) |
 | `dm.directive.parse_failure` | a `::` directive does not parse (located at its opener in the file as written; a `::shell-block`'s own option or command is `dm.shell.failure`), a block marker has no partner (located at the marker), or a `prologue`/`epilogue` is not a string or a list of strings (located at its key's line) |
 | `dm.toc_linking.invalid_level`, `dm.toc_linking.invalid_cleanup`, `dm.toc_linking.invalid_filter` | a `::toc-linking` `level=` names no level from `h1` to `h6`, a `cleanup=` names an unknown service, or a `keep=`/`filter=` pattern does not compile; a target chain that resolves nothing is `dm.reference.failure`, and a target that cannot be read `dm.input.read_failure` |
 | `dm.file_links.invalid_depth`, `dm.file_links.missing_source`, `dm.file_links.not_a_directory`, `dm.file_links.invalid_glob` | a `::file-links` `--depth` is not a non-negative integer, the directive is in a document with no source file, a `--dir` target is not a directory, or its glob is invalid, leaves the file tree, or cannot be rooted; a `--dir` target that does not exist is `dm.reference.failure`, and a directory that cannot be read `dm.input.read_failure` |
@@ -703,9 +703,25 @@ a `dm.list.*` code (listed on
 [List errors](../topics/loading-data.md#list-errors)). Its record's
 `data_location` names the list file and the authored property's pointer
 (`/list/1`, `/template/slug`), with a `line` and `column` when the pointer
-names a value written in that file. A `dm.data.contract_mismatch` on a
-rendered list points at what produced each value: the row field as written,
-the template key, or the row of a generated field.
+names a value written in that file, and a row failure adds the note
+`row N of the list`. Its `source` is the `load_data` call, as for any
+expression failure (fields not about the list are left out here):
+
+```json
+{
+  "code": "dm.list.invalid_row",
+  "severity": "error",
+  "source": { "file": "doc.md", "line": 1, "column": 1 },
+  "data_location": { "file": "rows.yaml", "pointer": "/list/1", "line": 4, "column": 7 },
+  "notes": ["row 2 of the list"]
+}
+```
+
+A `dm.data.contract_mismatch` on a rendered list points at what produced
+each value: the row field as written, the template key, or the row of a
+generated field. The read set lists the list file and every file its
+templates and declarations read, on success and on failure. How a list
+renders and fails is on [List Documents](../topics/list-documents.md).
 
 ### Contract errors
 

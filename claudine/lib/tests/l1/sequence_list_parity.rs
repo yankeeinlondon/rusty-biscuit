@@ -18,9 +18,11 @@ use std::sync::Arc;
 use biscuit_file::FileResolutionContext;
 use claudine::composition::schema::bundle::claudine_hosts;
 use claudine::composition::{
-    CompositionError, ExecutableField, ResolvedCompositionSource, RootList, SequenceCheck, SequenceCheckRequest,
-    SequencePlan, SequenceSource, check_sequence_tree, is_yaml_source, load_yaml_document,
-    resolve_composition_source_in_context, resolve_sequence_plan,
+    CompositionError, ExecutableField, InputDiscoveryOptions, PreflightGraph, ResolvedCompositionSource, RootList,
+    SequenceCheck, SequenceCheckRequest, SequencePlan, SequenceSource, SequenceSourceOptions,
+    build_preflight_graph_after_discovery, check_sequence_tree, discover_sequence_inputs, is_yaml_source,
+    launch_slot_session, load_yaml_document, resolve_composition_source_in_context, resolve_sequence_plan,
+    resolve_sequence_plan_with,
 };
 use claudine::diagnostics::Diagnostic as _;
 use claudine::invocation_context::InvocationContext;
@@ -28,7 +30,11 @@ use darkmatter::markdown::Markdown;
 use darkmatter::markdown::compose::{
     ComposeContext, ComposeFailure, ComposeOptions, ComposeRequest, RequestSnapshot, build_resolution_context,
 };
+use darkmatter::markdown::compose::shell_expansion::{
+    ShellApprovalDecision, ShellApprovalHandler, ShellApprovalRequest, ShellExpansionError,
+};
 use darkmatter::markdown::lists::{ListError, ListErrorCode, ListReason};
+use darkmatter::markdown::schemas::slots::grants::{SlotGrantDecision, SlotGrantRequest};
 use serde_json::{Map, Value, json};
 
 /// A temporary repository whose `docs/` folder holds the documents.
@@ -410,6 +416,161 @@ fn a_legacy_state_requiring_the_sequence_id_is_execution_only_for_a_data_read() 
     assert!(detail["source"].as_str().is_some_and(|source| source.ends_with("steps.yaml")), "{detail}");
 }
 
+/// A closed `$state` declaring a row's name and generated fields, the usual
+/// way to catch a misspelled row key. It declares no `sequence_id`.
+const CLOSED_STATE: &str = "$state:\n    $constraints: { closed: true }\n    name: string\n    id: string\n    index: number\n    count: number\n    is_first: boolean\n    is_last: boolean\n";
+
+/// A whole `kind: list` file is data Claudine shares with `load_data`: the
+/// same closed `$state` judges the same row alike on both, and on the dry
+/// run's recovering walk, because no run field enters its validation. The
+/// runner attaches its token to the plan only after the rows are rendered.
+#[test]
+fn a_closed_list_state_validates_alike_for_load_data_and_a_sequence_reference() {
+    let repo = Repo::new();
+    repo.write("roster.yaml", &format!("kind: list\n{CLOSED_STATE}list:\n    - one\n"));
+    let root = repo.write("run.md", "---\nsequence: ./roster.yaml\n---\nBody.\n");
+
+    let read = repo.rows_read("", "./roster.yaml");
+    let plan = repo.plan(&root);
+    let check = repo.check(&root);
+
+    let row = json!({"name": "one", "id": "one", "index": 1, "count": 1, "is_first": true, "is_last": true});
+    assert_eq!(read, [row]);
+    assert_eq!(plan_rows(&plan), read);
+    assert!(!plan.sequence_id.is_empty() && plan.steps[0].state.sequence_id == plan.sequence_id);
+    assert_eq!(check.list, RootList::Read);
+    let failures: Vec<_> = check.tasks.iter().flat_map(|task| task.failures.iter().map(|f| f.error.to_string())).collect();
+    assert_eq!((check.tasks.len(), failures), (1, Vec::<String>::new()));
+}
+
+/// A data list's `$state` requiring `sequence_id` is refused alike by
+/// `load_data` and a Claudine reference, as a missing field: neither
+/// supplies a run field, and a built-in list has no execution-only keys.
+#[test]
+fn a_list_state_requiring_the_sequence_id_is_missing_on_both_readers() {
+    let repo = Repo::new();
+    repo.write("roster.yaml", &format!("kind: list\n{LEGACY_STATE}list:\n    - one\n"));
+    let root = repo.write("run.md", "---\nsequence: ./roster.yaml\n---\nBody.\n");
+
+    let read = repo.load_data("", "./roster.yaml").expect_err("a data read has no run token");
+    let planned = repo.try_plan(&root).expect_err("a data list has no run token");
+
+    let verdicts: Vec<_> = [ListError::find_in(&read.error), ListError::find_in(&planned)]
+        .into_iter()
+        .map(|list| {
+            let list = list.unwrap_or_else(|| panic!("a list error: {} / {planned:?}", read.error));
+            (list.code(), list.reason(), list.key().map(str::to_string))
+        })
+        .collect();
+    assert_eq!(verdicts[0], (ListErrorCode::State, Some(ListReason::Missing), Some("sequence_id".to_string())));
+    assert_eq!(verdicts[1], verdicts[0]);
+}
+
+/// The formal sequence routes keep the legacy `$state` view, which the
+/// pre-list `StepState::to_value` also carried: a closed `$state` without
+/// `sequence_id` reports it as an extra field on the inline Markdown list,
+/// the direct YAML file, and a whole executable `kind: sequence` reference,
+/// while one requiring it passes. Read as data, the same `kind: sequence`
+/// file has no run field and validates.
+#[test]
+fn formal_sequence_routes_keep_the_legacy_sequence_id_view() {
+    let rows = "sequence:\n    - one\n";
+    for (label, state, closed) in [("closed", CLOSED_STATE, true), ("legacy", LEGACY_STATE, false)] {
+        let repo = Repo::new();
+        let inline = repo.write("inline.md", &format!("---\n{state}{rows}---\nBody.\n"));
+        let direct = repo.write("steps.yaml", &format!("kind: sequence\n{state}{rows}"));
+        let referenced = repo.write("run.md", "---\nsequence: ./steps.yaml\n---\nBody.\n");
+
+        for root in [&inline, &direct, &referenced] {
+            let planned = repo.try_plan(root);
+            if closed {
+                let error = planned.expect_err("the run's `sequence_id` is an extra field");
+                let list = ListError::find_in(&error).unwrap_or_else(|| panic!("{label} {}: {error:?}", root.display()));
+                assert_eq!(list.code(), ListErrorCode::State, "{label} {}", root.display());
+                assert!(list.to_string().contains("sequence_id"), "{label} {}: {list}", root.display());
+            } else {
+                assert!(planned.is_ok_and(|plan| plan.is_some()), "{label} {}", root.display());
+            }
+        }
+        if closed {
+            let row = json!({"name": "one", "id": "one", "index": 1, "count": 1, "is_first": true, "is_last": true});
+            assert_eq!(repo.rows_read("", "./steps.yaml"), [row], "a data read supplies no run field");
+        }
+    }
+}
+
+/// Two checkouts, `A` (where the run is launched) and `B` (which holds the
+/// list), each with a `values.yaml` naming it and a `state.yaml` of its own:
+/// `A`'s requires a key no row or caller has, `B`'s every row meets.
+fn two_checkouts() -> (Repo, Repo) {
+    let (a, b) = (Repo::new(), Repo::new());
+    for (repo, marker, state) in [
+        (&a, "A", "$schema:\n    launch_only: string(required)\n"),
+        (&b, "B", "$schema:\n    name: string\n"),
+    ] {
+        let root = repo.docs.parent().expect("repository root");
+        std::fs::write(root.join("values.yaml"), format!("home: {marker}\n")).expect("values");
+        std::fs::write(root.join("state.yaml"), state).expect("state");
+    }
+    b.write("values.yaml", "home: B docs\n");
+    b.write("state.yaml", "$schema:\n    name: string\n");
+    (a, b)
+}
+
+/// A run in `a` whose `sequence:` names `list` by its absolute path.
+fn run_of(a: &Repo, list: &Path) -> PathBuf {
+    let list = biscuit_file::to_forward_slash_string(list);
+    a.write("run.md", &format!("---\nsequence: '{list}'\n---\nBody.\n"))
+}
+
+/// The `repo` field of every planned row, and the dry run's row failures.
+fn planned_repos(a: &Repo, root: &Path) -> (Vec<Value>, Vec<String>) {
+    let repos = plan_rows(&a.plan(root)).into_iter().map(|row| row["repo"].clone()).collect();
+    let check = a.check(root);
+    let failures = check.tasks.iter().flat_map(|task| task.failures.iter().map(|f| f.error.to_string())).collect();
+    (repos, failures)
+}
+
+/// A whole built-in list in another checkout, referenced from a run in the
+/// launch checkout, resolves its template's `^` read and its `^` `$state`
+/// and `$schema` declarations in its own checkout, on the plan and the dry
+/// run alike.
+#[test]
+fn a_referenced_list_in_another_checkout_resolves_its_caret_references_there() {
+    let (a, b) = two_checkouts();
+    let list = b.write(
+        "roster.yaml",
+        "kind: list\n$state: ^state.yaml\n$schema: ^state.yaml\ntemplate:\n    repo: \"{{ load_data('^values.yaml').home }}\"\nlist:\n    - one\n",
+    );
+    let root = run_of(&a, &list);
+    assert_eq!(planned_repos(&a, &root), (vec![json!("B")], Vec::new()));
+}
+
+/// Its `./` template read and `./` `$state` are the list file's siblings.
+#[test]
+fn a_referenced_list_in_another_checkout_resolves_relative_references_beside_it() {
+    let (a, b) = two_checkouts();
+    let list = b.write(
+        "roster.yaml",
+        "kind: list\n$state: ./state.yaml\ntemplate:\n    repo: \"{{ load_data('./values.yaml').home }}\"\nlist:\n    - one\n",
+    );
+    let root = run_of(&a, &list);
+    assert_eq!(planned_repos(&a, &root), (vec![json!("B docs")], Vec::new()));
+}
+
+/// Control: a whole executable `kind: sequence` file in another checkout
+/// resolves the same references in its own checkout.
+#[test]
+fn a_referenced_sequence_in_another_checkout_resolves_its_references_there() {
+    let (a, b) = two_checkouts();
+    let sequence = b.write(
+        "steps.yaml",
+        "kind: sequence\n$state: ^state.yaml\ntemplate:\n    repo: \"{{ load_data('^values.yaml').home }}\"\nsequence:\n    - one\n",
+    );
+    let root = run_of(&a, &sequence);
+    assert_eq!(plan_rows(&a.plan(&root)).into_iter().map(|row| row["repo"].clone()).collect::<Vec<_>>(), [json!("B")]);
+}
+
 /// A row's executable and options stay the step's dispatch on the execution
 /// route, while a data read keeps them, nested `sequence:` included, as
 /// ordinary row values: the complete rows are equal.
@@ -560,4 +721,258 @@ fn passive_recovery_sets_bad_rows_aside_with_their_authored_location() {
             assert_eq!(site.property.as_deref(), Some(task.site.authored().1), "{label}");
         }
     }
+}
+
+/// A malformed field in a schema file a list's `$state` or `$schema` names
+/// is located in that file, at the field and its proven position, keeping
+/// the list's reference, on the referenced-list plan, the recovering dry
+/// run, and a formal sequence's preparation; a malformed inline field is
+/// located at that field; a missing file stays at the reference.
+#[test]
+fn a_list_declaration_failure_is_located_where_it_is_written() {
+    let malformed = "$schema:\n    name: \"number(min(\"\n";
+    let routes = [
+        ("list $state", "lists/roster.yaml", "kind: list\n$state: ./state.yaml\nlist: [one]\n", "/$state"),
+        ("list $schema", "lists/roster.yaml", "kind: list\n$schema: ./state.yaml\nlist: [one]\n", "/$schema"),
+        ("formal $state", "lists/steps.yaml", "kind: sequence\n$state: ./state.yaml\nsequence: [one]\n", "/$state"),
+    ];
+    for (label, list, text, reference) in routes {
+        let repo = Repo::new();
+        let list = repo.write(list, text);
+        let state = repo.write("lists/state.yaml", malformed);
+        let root = repo.write("run.md", &format!("---\nsequence: ./{}\n---\nBody.\n", list.strip_prefix(&repo.docs).unwrap().display()));
+
+        let planned = repo.try_plan(&root).expect_err("the declaration is refused");
+        let check = repo.check(&root);
+        assert_eq!(check.list, RootList::Unread, "{label}");
+        let checked = &check.root_failures.last().unwrap_or_else(|| panic!("{label}: a root failure")).error;
+        for error in [&planned, checked] {
+            let failure = ListError::find_in(error).unwrap_or_else(|| panic!("{label}: {error:?}"));
+            assert_eq!(failure.code(), ListErrorCode::InvalidDeclaration, "{label}");
+            assert_eq!((failure.source_file(), failure.property()), (Some(state.as_path()), "/$schema/name"), "{label}");
+            assert_eq!(failure.reference(), Some((list.as_path(), reference)), "{label}");
+            let site = error.sequence_site().unwrap_or_else(|| panic!("{label}: a located failure"));
+            assert_eq!(site.file.as_deref(), Some(state.as_path()), "{label}");
+            assert_eq!(site.property.as_deref(), Some("$schema.name"), "{label}");
+            assert_eq!(site.position, Some((2, 11)), "{label}");
+        }
+    }
+
+    let repo = Repo::new();
+    let list = repo.write("roster.yaml", "kind: list\n$state:\n    name: \"number(min(\"\nlist: [one]\n");
+    let root = repo.write("run.md", "---\nsequence: ./roster.yaml\n---\nBody.\n");
+    let error = repo.try_plan(&root).expect_err("the inline field is refused");
+    let site = error.sequence_site().expect("a located failure");
+    assert_eq!((site.file.as_deref(), site.property.as_deref()), (Some(list.as_path()), Some("$state.name")));
+
+    repo.write("roster.yaml", "kind: list\n$state: ./absent.yaml\nlist: [one]\n");
+    let error = repo.try_plan(&root).expect_err("the reference is unresolved");
+    let failure = ListError::find_in(&error).expect("a list failure");
+    assert_eq!((failure.property(), failure.reason(), failure.reference()), ("/$state", Some(ListReason::Unresolved), None));
+}
+
+/// A `$state` whose slot is pure, and a `$schema` whose slot is pure.
+const PURE_SLOTS: &str = "$state:\n    name: \"enum({{ ['one'] }})\"\n$schema:\n    app: \"enum({{ ['WezTerm'] }})\"\n";
+
+/// A referenced data list and the formal sequence routes run a pure schema
+/// slot in their row state and list requirements, in the plan and the dry
+/// run alike, as `load_data` does.
+#[test]
+fn a_pure_schema_slot_in_a_list_declaration_resolves_on_every_route() {
+    let repo = Repo::new();
+    let rows = "    - one\n";
+    repo.write("roster.yaml", &format!("kind: list\n{PURE_SLOTS}list:\n{rows}"));
+    let referenced = repo.write("run.md", "---\napp: WezTerm\nsequence: ./roster.yaml\n---\nBody.\n");
+    let inline = repo.write("inline.md", &format!("---\napp: WezTerm\n{PURE_SLOTS}sequence:\n{rows}---\nBody.\n"));
+    let direct = repo.write("steps.yaml", &format!("kind: sequence\napp: WezTerm\n{PURE_SLOTS}sequence:\n{rows}"));
+
+    assert_eq!(repo.rows_read("app: WezTerm\n", "./roster.yaml")[0]["name"], json!("one"));
+    for root in [&referenced, &inline, &direct] {
+        assert_eq!(plan_rows(&repo.plan(root))[0]["name"], json!("one"), "{}", root.display());
+        let check = repo.check(root);
+        let failures: Vec<_> = check
+            .root_failures
+            .iter()
+            .map(|f| f.error.to_string())
+            .chain(check.tasks.iter().flat_map(|task| task.failures.iter().map(|f| f.error.to_string())))
+            .collect();
+        assert_eq!((check.list, check.tasks.len(), failures), (RootList::Read, 1, Vec::<String>::new()), "{}", root.display());
+    }
+}
+
+/// A list's `$state` slot reading a file nothing granted: the plan reports
+/// the slot's approval code, never an invalid declaration, and the dry run
+/// defers the list instead of refusing it.
+#[test]
+fn an_ungranted_list_state_slot_needs_approval_and_a_dry_run_defers_it() {
+    let repo = Repo::new();
+    let root = ungranted_list_slot(&repo);
+
+    let error = repo.try_plan(&root).expect_err("the slot's read needs approval");
+    assert!(ListError::find_in(&error).is_none(), "not a list declaration failure: {error:?}");
+    assert!(error.to_string().contains("names.json"), "{error}");
+    assert_slot_approval_required(&error);
+
+    let check = repo.check(&root);
+    assert_eq!(check.list, RootList::Deferred, "{:?}", check.root_failures.iter().map(|f| f.error.to_string()).collect::<Vec<_>>());
+    assert!(check.root_failures.iter().any(|failure| failure.error.deferral_reason().is_some()));
+}
+
+/// `run.md` referencing a roster whose `$state` slot reads `names.json`,
+/// which neither the user nor the repository pre-approves (their defaults
+/// would allow a JSON file beside the list), so `ask` decides the read.
+fn ungranted_list_slot(repo: &Repo) -> PathBuf {
+    let no_reads = "permissions:\n    file-read: []\n";
+    std::fs::write(repo.home.join(".darkmatter.yaml"), no_reads).expect("user configuration");
+    std::fs::write(repo.docs.parent().expect("repository root").join(".darkmatter.yaml"), no_reads).expect("repository configuration");
+    repo.write("names.json", "[\"one\"]\n");
+    repo.write("roster.yaml", "kind: list\n$state:\n    name: \"enum({{ load_data('./names.json') }})\"\nlist:\n    - one\n");
+    repo.write("run.md", "---\nsequence: ./roster.yaml\n---\nBody.\n")
+}
+
+/// What a lifecycle `failure` handler reads for `error`: a document
+/// `$schema` slot's refusal, with the slot's approval code and the grants
+/// that would allow its read.
+fn assert_slot_approval_required(error: &CompositionError) {
+    use claudine::diagnostics::{DiagnosticSnapshot, DiagnosticSnapshotExt as _};
+    let snapshot = DiagnosticSnapshot::select(error).expect("a registered diagnostic");
+    assert_eq!(
+        (snapshot.code.as_str(), &snapshot.detail["slot_code"]),
+        ("composition.schema_slot_failed", &json!("dm.schema.slot_approval_required")),
+        "{error:?}",
+    );
+    let CompositionError::SchemaSlotFailed { slots, .. } = error else { panic!("a slot refusal: {error:?}") };
+    assert!(slots[0].grants_needed.as_ref().is_some_and(|grants| !grants.is_empty()), "{slots:?}");
+}
+
+/// Answers each slot read with its first choice (allow for this run) or
+/// leaves it unanswered, counting what it was asked.
+struct SlotAnswers {
+    approve: bool,
+    asked: std::sync::Mutex<usize>,
+}
+
+impl ShellApprovalHandler for SlotAnswers {
+    fn approve(&self, _request: ShellApprovalRequest) -> Result<ShellApprovalDecision, ShellExpansionError> {
+        Ok(ShellApprovalDecision::Deny)
+    }
+
+    fn approve_slot_reads(&self, requests: &[SlotGrantRequest]) -> Result<Vec<SlotGrantDecision>, ShellExpansionError> {
+        *self.asked.lock().expect("asked") += requests.len();
+        Ok(requests
+            .iter()
+            .map(|request| match (self.approve, request.choices.first()) {
+                (true, Some(grant)) => SlotGrantDecision::from_grant(grant),
+                _ => SlotGrantDecision::Unanswered,
+            })
+            .collect())
+    }
+}
+
+/// A run's discovery, root plan, and graph walk with the run's slot
+/// session answered by `handler`, as `claudine sequence` prepares them.
+#[allow(clippy::result_large_err, reason = "the entry points' own result, read unchanged")]
+fn launch_with(repo: &Repo, root: &Path, handler: Arc<SlotAnswers>) -> Result<(SequencePlan, PreflightGraph), CompositionError> {
+    let source = repo.source(root);
+    let invocation = InvocationContext::capture(&repo.snapshot()).expect("an invocation");
+    let source_context = invocation.derive_source(&source.resolved_path).expect("a source context");
+    let context = source_context.file_resolution_context().clone();
+    let compose_context = invocation.capture_launch_context(
+        &darkmatter::markdown::compose::ContextRequirements::for_document(&source.markdown),
+    );
+    let session = launch_slot_session(Some(&invocation), &context, Some(handler))?;
+    let discovery = InputDiscoveryOptions::new(&context, &compose_context)
+        .with_invocation(&invocation, &source_context)
+        .with_slot_session(&session);
+    let inventory = discover_sequence_inputs(&source, discovery)?;
+    let options = SequenceSourceOptions::new(&context)
+        .with_compose_context(&compose_context)
+        .with_invocation(&invocation)
+        .with_slot_session(&session);
+    let plan = resolve_sequence_plan_with(&source, options)?.expect("declares a sequence");
+    let graph = build_preflight_graph_after_discovery(
+        &plan, &source, compose_context, &invocation, &source_context, None, &inventory,
+    )?;
+    Ok((plan, graph))
+}
+
+/// A launch whose approval handler allows the list slot's read is asked
+/// once for the whole run (discovery, the plan, and the graph share the
+/// session, which keeps it for nested rereads), and the list renders.
+#[test]
+fn a_launch_asks_once_about_a_list_slot_read_and_renders_the_list() {
+    let repo = Repo::new();
+    let root = ungranted_list_slot(&repo);
+    let handler = Arc::new(SlotAnswers { approve: true, asked: std::sync::Mutex::new(0) });
+
+    let (plan, graph) = launch_with(&repo, &root, Arc::clone(&handler)).expect("the approved read renders the list");
+
+    assert_eq!(plan_rows(&plan)[0]["name"], json!("one"));
+    assert_eq!(*handler.asked.lock().expect("asked"), 1);
+    assert!(graph.slot_session().is_some(), "nested rereads keep the run's session");
+}
+
+/// A whole-value `{{ … }}` source whose `load_data` renders the list reads
+/// through the run's slot session too: the read is asked about and the
+/// list renders, never refused by a session that asks nothing.
+#[test]
+fn an_expression_source_list_read_asks_through_the_run_session() {
+    let repo = Repo::new();
+    ungranted_list_slot(&repo);
+    let root = repo.write("run.md", "---\nsequence: \"{{ map(load_data('./roster.yaml'), row => row.name) }}\"\n---\nBody.\n");
+    let handler = Arc::new(SlotAnswers { approve: true, asked: std::sync::Mutex::new(0) });
+
+    let (plan, _) = launch_with(&repo, &root, Arc::clone(&handler)).expect("the approved read renders the list");
+
+    assert_eq!(plan_rows(&plan)[0]["name"], json!("one"));
+    assert_eq!(*handler.asked.lock().expect("asked"), 1);
+
+    // Declined, the expression reports the slot's approval refusal, as a
+    // referenced list does, never a generic expression failure.
+    let handler = Arc::new(SlotAnswers { approve: false, asked: std::sync::Mutex::new(0) });
+    let error = launch_with(&repo, &root, handler).expect_err("the read is not approved");
+    assert_slot_approval_required(&error);
+}
+
+/// A launch whose handler does not allow the read reports the slot's
+/// approval refusal, as a document `$schema` slot's is.
+#[test]
+fn a_declined_list_slot_read_reports_the_slot_approval_code() {
+    let repo = Repo::new();
+    let root = ungranted_list_slot(&repo);
+    let handler = Arc::new(SlotAnswers { approve: false, asked: std::sync::Mutex::new(0) });
+
+    let error = launch_with(&repo, &root, Arc::clone(&handler)).expect_err("the read is not approved");
+
+    assert_slot_approval_required(&error);
+    assert_eq!(*handler.asked.lock().expect("asked"), 1);
+}
+
+/// A referenced list whose `$schema` names a root-union file is refused as
+/// its declaration at the reference, on the plan and the recovering dry run,
+/// before the caller's values are checked (the caller here supplies neither
+/// arm's key); the same requirement as one object is a requirement failure.
+#[test]
+fn a_referenced_list_requirement_union_is_refused_before_the_caller_check() {
+    let repo = Repo::new();
+    repo.write("union.yaml", "kind: schema\n$schema:\n    - topic: string(required)\n    - subject: string(required)\n");
+    repo.write("object.yaml", "kind: schema\n$schema:\n    topic: string(required)\n");
+    let list = repo.write("roster.yaml", "kind: list\n$schema: ./union.yaml\nlist: [one]\n");
+    let root = repo.write("run.md", "---\nsequence: ./roster.yaml\n---\nBody.\n");
+
+    let planned = repo.try_plan(&root).expect_err("the union is refused");
+    let check = repo.check(&root);
+    let checked = &check.root_failures.last().expect("a root failure").error;
+    for error in [&planned, checked] {
+        let failure = ListError::find_in(error).unwrap_or_else(|| panic!("{error:?}"));
+        assert_eq!(
+            (failure.code(), failure.source_file(), failure.property(), failure.reason()),
+            (ListErrorCode::InvalidDeclaration, Some(list.as_path()), "/$schema", Some(ListReason::WrongType))
+        );
+    }
+
+    repo.write("roster.yaml", "kind: list\n$schema: ./object.yaml\nlist: [one]\n");
+    let error = repo.try_plan(&root).expect_err("the caller lacks `topic`");
+    let failure = ListError::find_in(&error).unwrap_or_else(|| panic!("{error:?}"));
+    assert_eq!((failure.code(), failure.key()), (ListErrorCode::Requirement, Some("topic")));
 }

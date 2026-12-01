@@ -52,6 +52,9 @@ pub struct SourceExpressionLookup<'a> {
     /// Built once, on first use: Darkmatter's passive read check borrows it
     /// (`resolution_context_ref`) to see a dry run's deferred values.
     resolution: OnceCell<Option<ResolutionContext>>,
+    /// The run's schema-slot session, through which a list a `load_data`
+    /// call renders resolves its `$state`/`$schema` slots.
+    slot_session: Option<Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
 }
 
 impl<'a> SourceExpressionLookup<'a> {
@@ -73,7 +76,18 @@ impl<'a> SourceExpressionLookup<'a> {
             file_resolution_context,
             source_path,
             resolution: OnceCell::new(),
+            slot_session: None,
         }
+    }
+
+    /// Resolve the slots of a list a `load_data` call reads through the
+    /// run's `session`, so its reads are asked about, and remembered, once
+    /// per run. Without one Darkmatter builds a session for the request that
+    /// asks nothing.
+    #[must_use]
+    pub fn with_slot_session(mut self, session: Option<&Arc<darkmatter::markdown::schemas::slots::SlotSession>>) -> Self {
+        self.slot_session = session.cloned();
+        self
     }
 
     /// Lay one item's top-level fields over the document's frontmatter.
@@ -156,6 +170,10 @@ impl EvaluationLookup for SourceExpressionLookup<'_> {
                 )
                 .inspect_err(|error| tracing::warn!(%error, "sequence expression context is invalid"))
                 .ok()
+                .map(|context| match &self.slot_session {
+                    Some(session) => context.with_slot_session(Arc::clone(session)),
+                    None => context,
+                })
             })
             .as_ref()
     }

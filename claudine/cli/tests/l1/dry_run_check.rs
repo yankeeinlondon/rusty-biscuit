@@ -1724,3 +1724,44 @@ fn another_schema_problem_beside_an_empty_agent_list_keeps_its_row() {
     assert!(stderr.contains("/yolo: \"maybe\" is not of type \"boolean\""), "{}", control_run.stderr);
     assert!(stderr.contains("found 2 errors"), "{}", control_run.stderr);
 }
+
+/// A directory holding the retired `kind: sequence` + `list:` form.
+fn retired_list_fixture(name: &str) -> CliProcessFixture {
+    let fixture = CliProcessFixture::named(name);
+    install_provider_binary(&fixture, "claude");
+    fs::write(fixture.cwd().join("roster.yaml"), "kind: sequence\nlist: [WezTerm]\n").unwrap();
+    fixture
+}
+
+/// The migration advice (rename to `sequence:`, or set `kind: list`), never
+/// "not a sequence document".
+#[track_caller]
+fn assert_retired_list_advice(text: &str) {
+    let text = prose(text);
+    assert!(text.contains("Rename `list:` to `sequence:`") && text.contains("set `kind: list`"), "{text}");
+    assert!(!text.contains("not a sequence document"), "{text}");
+}
+
+/// The retired form run directly is refused at `list:` with its migration.
+#[test]
+fn the_retired_list_key_run_directly_is_refused_with_its_migration() {
+    let fixture = retired_list_fixture("retired-list-run");
+    let strict = run(&fixture, &["sequence", "roster.yaml", "--claude", "--yolo"]);
+    assert!(!strict.status.success(), "{}", strict.stderr);
+    assert_retired_list_advice(&strict.stderr);
+}
+
+/// The dry run of the same file agrees: one `dm.list.invalid_root` and the
+/// same advice.
+#[test]
+fn the_retired_list_key_dry_run_reports_its_migration() {
+    let fixture = retired_list_fixture("retired-list-dry-run");
+    let checked = run(&fixture, &["sequence", "roster.yaml", "--dry-run", "--json"]);
+    let envelope: Value = serde_json::from_str(&checked.stdout).unwrap_or_else(|_| panic!("{}", checked.stdout));
+    let codes: Vec<&str> =
+        envelope["diagnostics"].as_array().unwrap().iter().filter_map(|diagnostic| diagnostic["code"].as_str()).collect();
+    // Beside it, only the tasks the refused root leaves not checked.
+    assert_eq!(codes, ["dm.list.invalid_root", "dm.check.not_checked"], "{envelope:#}");
+    let human = run(&fixture, &["sequence", "roster.yaml", "--dry-run"]);
+    assert_retired_list_advice(&human.stderr);
+}

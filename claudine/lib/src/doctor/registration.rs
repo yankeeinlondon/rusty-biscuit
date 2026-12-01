@@ -14,6 +14,9 @@
 //! writer removes them with, whether or not that file still exists.
 //! Other hosts' entries and repository `register` entries are not its
 //! concern. Nothing is followed through a link and nothing is written.
+//! A manifest declaring a format newer than this Claudine publishes is one
+//! manual finding, and nothing else in the row is fixable: the repair
+//! refuses to publish over it.
 //!
 //! A finding is fixable exactly when [`repair_registration`] would address
 //! it: the user `.darkmatter.yaml` is valid with a valid `register` setting,
@@ -51,7 +54,11 @@ pub(crate) fn check_registration_with<'a>(pass: &Pass<'_>, inventories: impl Int
     };
     let darkmatter = &pass.config().darkmatter_user;
     let context = environment.context().ok();
-    let installed = context.and_then(|context| publisher::installed_format(home, context));
+    let (installed, newer) = match context.map(|context| publisher::installed_format(home, context)) {
+        Some(Ok(installed)) => (installed, None),
+        Some(Err(PublishError::NewerFormat { manifest, version })) => (None, Some((manifest, version))),
+        Some(Err(_)) | None => (None, None),
+    };
     let inventory = inventories.into().retaining(installed);
     let mut installation = publisher::inspect_installation(home, darkmatter.path.as_deref(), inventory);
     if let Some(context) = context {
@@ -60,8 +67,17 @@ pub(crate) fn check_registration_with<'a>(pass: &Pass<'_>, inventories: impl Int
     let precondition = precondition(environment, darkmatter);
 
     let mut outcome = CheckOutcome::new("the registration is published and registered");
-    let mut repairable = disk_findings(&installation);
     let mut manual: Vec<Finding> = installation.blockers.iter().map(blocker_finding).collect();
+    // A newer Claudine's registration is compared with nothing this one
+    // publishes, and the repair refuses it, so nothing is fixable.
+    let mut repairable = match &newer {
+        None => disk_findings(&installation),
+        Some((manifest, version)) => {
+            manual.push(newer_finding(manifest, *version));
+            manual.extend(installation.legacy.iter().map(|legacy| legacy_finding(legacy)));
+            Vec::new()
+        }
+    };
     manual.extend(installation.files.iter().filter_map(|file| {
         let summary = match file.state {
             ExpectedState::NotAFile => "is not a regular file".to_string(),
@@ -76,7 +92,8 @@ pub(crate) fn check_registration_with<'a>(pass: &Pass<'_>, inventories: impl Int
     if needs_repair {
         manual.extend(installation.target_blockers.iter().map(blocker_finding));
     }
-    let eligible = precondition.is_ok() && manual.iter().all(|finding| finding.severity != Severity::Error);
+    let eligible =
+        newer.is_none() && precondition.is_ok() && manual.iter().all(|finding| finding.severity != Severity::Error);
     if needs_repair && let Err(blocked) = precondition {
         let mut finding = Finding::new(
             Severity::Info,
@@ -192,14 +209,28 @@ fn disk_findings(installation: &Installation) -> Vec<Finding> {
         };
         findings.push(Finding::new(Severity::Warn, Scope::User, summary).at(&extra.path));
     }
-    for legacy in &installation.legacy {
-        findings.push(
-            Finding::new(Severity::Warn, Scope::User, "is left over from the retired format 1 registration")
-                .at(legacy)
-                .note("the repair removes it once the `register` entry names the published manifest"),
-        );
-    }
+    findings.extend(installation.legacy.iter().map(|legacy| legacy_finding(legacy)));
     findings
+}
+
+fn legacy_finding(legacy: &Path) -> Finding {
+    Finding::new(Severity::Warn, Scope::User, "is left over from the retired format 1 registration")
+        .at(legacy)
+        .note("the repair removes it once the `register` entry names the published manifest")
+}
+
+/// The manual finding of a manifest a newer Claudine published
+/// ([`PublishError::NewerFormat`]), which neither the repair nor setup
+/// replaces.
+fn newer_finding(manifest: &Path, version: i128) -> Finding {
+    Finding::new(
+        Severity::Error,
+        Scope::User,
+        format!("the manifest uses host registration format version {version}, which is newer than this Claudine publishes"),
+    )
+    .at(manifest)
+    .note("a newer Claudine published it; the automatic repair and `claudine setup` leave it and its files as they are")
+    .remedy("update Claudine, or run `claudine registrations publish` to replace it with this Claudine's registration")
 }
 
 /// The finding of the user `register` entry, sorted into `repairable` or
@@ -385,6 +416,10 @@ fn failure_text(failure: &RepairFailure) -> String {
             PublishError::LockTimeout { lock, .. } => format!("another publisher held {}", lock.display()),
             PublishError::Io { action, path, source } => io(action, path, source.kind()),
             PublishError::InvalidPath { .. } => "the compiled registration cannot be published".to_string(),
+            PublishError::NewerFormat { manifest, version } => format!(
+                "{} uses host registration format version {version}, which is newer than this Claudine publishes; nothing was changed",
+                manifest.display()
+            ),
             _ => "the publish stopped".to_string(),
         },
         RepairFailure::Remove { path, kind } => io("remove", path, *kind),

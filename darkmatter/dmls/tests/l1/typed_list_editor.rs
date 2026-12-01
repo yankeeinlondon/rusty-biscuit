@@ -525,3 +525,71 @@ fn a_registration_replacement_refreshes_a_registered_list_kind() {
     assert!(labels.iter().any(|label| label == "app.agent"), "{labels:?}");
     assert!(!labels.iter().any(|label| label == "app.prompt"), "{labels:?}");
 }
+
+/// A schema-root definition of the kind (without list metadata) shadows the
+/// registered list kind in the observation as in composition: no host list
+/// facts are offered while it exists, and removing it refreshes the
+/// decision, whose inputs the observation watched.
+#[test]
+fn a_shadowed_list_kind_offers_no_list_facts_until_the_shadow_is_removed() {
+    let workspace = LspWorkspace::new();
+    let root = biscuit_file::canonicalize_simplified(workspace.path()).unwrap();
+    for dir in [".git/objects", ".git/refs/heads"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    write_user_config(
+        &root,
+        "register:\n    - ./host/darkmatter-host.yaml\npermissions:\n    file-read:\n        - \"./crew.yaml\"\n        - \"./schemas/crew.yaml\"\n",
+    );
+    crew_bundle("prompt").write_to(&root.join("home/host"));
+    write(&root, "crew.yaml", "kind: crew\nmembers: [ada]\n");
+    let shadow = write(
+        &root,
+        "schemas/crew.yaml",
+        "kind: yaml-schema\n$schema:\n    kind: literal(crew; required)\n    members: unknown[]\n",
+    );
+    let doc_path = root.join("doc.md");
+    let text = doc("load_data('./crew.yaml')", "app.name");
+    let mut fixture = server(&workspace, &root);
+    open_and_observe(&mut fixture, &doc_path, &text);
+    let labels = members_after(&mut fixture, &doc_path, &text, "app.");
+    for host_field in ["app.prompt", "app.is_last", "app.slug"] {
+        assert!(!labels.iter().any(|label| label == host_field), "{host_field} while shadowed: {labels:?}");
+    }
+
+    std::fs::remove_file(&shadow).unwrap();
+    watched_change(&fixture, &[&shadow], 3);
+    settle(&mut fixture, &doc_path);
+    let labels = members_after(&mut fixture, &doc_path, &text, "app.");
+    assert!(labels.iter().any(|label| label == "app.prompt"), "{labels:?}");
+    assert!(labels.iter().any(|label| label == "app.is_last"), "{labels:?}");
+}
+
+/// A registered list written with the built-in `list:` rows key (Claudine's
+/// retired `kind: sequence` form) publishes one `dm.list.invalid_root` at
+/// that key advising both edits, and no generic missing-`members` problem.
+#[test]
+fn rows_under_list_in_a_registered_list_kind_publish_the_migration_at_the_key() {
+    let workspace = LspWorkspace::new();
+    let root = biscuit_file::canonicalize_simplified(workspace.path()).unwrap();
+    for dir in [".git/objects", ".git/refs/heads"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    write_user_config(&root, "register:\n    - ./host/darkmatter-host.yaml\n");
+    crew_bundle("prompt").write_to(&root.join("home/host"));
+    let text = "kind: crew\nlist: [ada]\n";
+    let path = write(&root, "crew.yaml", text);
+    let mut fixture = server(&workspace, &root);
+    open(&fixture, &path, text);
+    fixture.flush_server();
+    let diagnostics = fixture.wait_for_diagnostics(&uri(&path));
+    let [record] = with_code(&diagnostics, "dm.list.invalid_root")[..] else {
+        panic!("one record: {diagnostics:#?}");
+    };
+    assert_eq!(record["range"]["start"], json!({ "line": 1, "character": 0 }), "{diagnostics:#?}");
+    let message = record["message"].as_str().unwrap_or_default();
+    assert!(message.contains("Rename `list:` to `members:`") && message.contains("set `kind: list`"), "{message}");
+    assert!(with_code(&diagnostics, "dm.schema.missing_required").is_empty(), "{diagnostics:#?}");
+}

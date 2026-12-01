@@ -306,3 +306,36 @@ fn a_list_checked_directly_reports_every_list_finding() {
     assert_eq!(check.root_failures.len(), 1);
     assert!(matches!(check.root_failures[0].error, CompositionError::SequenceUndefined { .. }));
 }
+
+/// The retired `kind: sequence` + `list:` form run directly gets the shared
+/// list finding at `/list` (rename to `sequence:` or set `kind: list`), in
+/// the run's plan and the dry run's check alike; the formal file and a
+/// referenced file of that shape keep their own routes.
+#[test]
+fn the_retired_list_key_run_directly_advises_its_migration() {
+    let repo = Repo::new();
+    let retired = repo.write("roster.yaml", "kind: sequence\nlist: [WezTerm]\n");
+    let finding = |error: &CompositionError| {
+        let list = ListError::find_in(error).unwrap_or_else(|| panic!("a list finding: {error:?}"));
+        assert!(list.to_string().contains("Rename `list:` to `sequence:`"), "{list}");
+        (list.code(), list.property().to_string(), list.detail()["reason"].clone())
+    };
+    let expected = (ListErrorCode::InvalidRoot, "/list".to_string(), json!("wrong_rows_key"));
+
+    let error = repo.plan(&retired).expect_err("the retired shape is refused");
+    assert_eq!(finding(&error), expected);
+    let hint = error.sequence_hint().unwrap_or_default();
+    assert!(hint.contains("set `kind: list`"), "{hint}");
+
+    let check = repo.check(&retired);
+    let [failure] = check.root_failures.as_slice() else { panic!("one root failure: {:?}", check.root_failures) };
+    assert_eq!(finding(&failure.error), expected);
+
+    // Controls: no `list:` is still not a sequence document, and a
+    // referenced file of the retired shape keeps its own refusal.
+    let bare = repo.write("bare.yaml", "kind: sequence\ntitle: none\n");
+    assert!(matches!(repo.plan(&bare), Err(CompositionError::SchemaValidation { .. }) | Ok(None)));
+    let root = repo.write("root.md", &root("./roster.yaml"));
+    let error = repo.plan(&root).expect_err("a referenced retired shape is refused");
+    assert!(matches!(error, CompositionError::SequenceExternalWrongType { .. }), "{error:?}");
+}

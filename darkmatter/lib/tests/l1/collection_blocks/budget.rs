@@ -258,3 +258,19 @@ fn no_body_expression_runs_after_the_allowance_is_spent() {
         assert!(!entries.iter().any(|entry| entry == "body:3" || entry == "body:4"), "{kind:?}: {entries:?}");
     }
 }
+
+/// A budget a nested callback inside the region's callback exhausts (`map(…)` in a
+/// callback body) is the region's exhaustion, never a failed callback.
+#[test]
+fn a_budget_an_inner_callback_exhausts_is_the_regions_exhaustion_for_both_kinds() {
+    for kind in KINDS {
+        let document = doc(kind, json!([1, 2]), "data \"i => length(map([1, 2, 3], x => map([x], y => y))) > 0\"", "- {{ i }}\n");
+        // The region's item, the outer `map`'s first element, its inner
+        // `map`, then the outer `map`'s second element: the fifth visit is
+        // the second inner `map`'s, beneath the outer callback.
+        let error = run(&document, Some(4), None).unwrap_err();
+        assert_eq!(codes(&error), ["dm.iteration.visit_limit"], "{kind:?}: {error}");
+        assert!(!error.to_string().contains("callback failed"), "{kind:?}: {error}");
+        assert_located(&error, &format!("{kind:?}"));
+    }
+}

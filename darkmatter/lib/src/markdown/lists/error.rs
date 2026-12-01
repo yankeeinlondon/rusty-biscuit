@@ -206,6 +206,9 @@ pub enum ListReason {
     Unresolved,
     /// A value a schema refused.
     Invalid,
+    /// A host list's rows written under the built-in `list:` key instead
+    /// of the kind's own rows property.
+    WrongRowsKey,
 }
 
 impl ListReason {
@@ -223,6 +226,7 @@ impl ListReason {
             Self::ExecutionOnly => "execution_only",
             Self::Unresolved => "unresolved",
             Self::Invalid => "invalid",
+            Self::WrongRowsKey => "wrong_rows_key",
         }
     }
 }
@@ -251,6 +255,8 @@ struct Fields {
     document: Option<PathBuf>,
     trail: Vec<PathBuf>,
     limit: Option<usize>,
+    position: Option<(usize, usize)>,
+    reference: Option<(PathBuf, String)>,
     cause: Option<Arc<dyn StdError + Send + Sync>>,
 }
 
@@ -270,6 +276,8 @@ impl ListError {
             document: None,
             trail: Vec::new(),
             limit: None,
+            position: None,
+            reference: None,
             cause: None,
         }) }
     }
@@ -335,6 +343,26 @@ impl ListError {
         self
     }
 
+    /// The 1-based line and character column of [`Self::property`] in
+    /// [`Self::source_file`], when the layer that raised the failure proved
+    /// it in the text it read. Without one, a projection that holds the
+    /// list's own text locates the pointer there.
+    #[must_use]
+    pub fn with_position(mut self, line: usize, column: usize) -> Self {
+        self.inner.position = Some((line, column));
+        self
+    }
+
+    /// The list's own declaration that names the file the failure is in:
+    /// the list file and the pointer of the reference (`/$state`, or a
+    /// union arm such as `/$state/1`). Set only when [`Self::source_file`]
+    /// is that referenced file.
+    #[must_use]
+    pub fn with_reference(mut self, file: impl Into<PathBuf>, pointer: impl Into<String>) -> Self {
+        self.inner.reference = Some((file.into(), pointer.into()));
+        self
+    }
+
     /// The typed failure beneath this one (a schema or expression error).
     #[must_use]
     pub fn with_cause(mut self, cause: impl StdError + Send + Sync + 'static) -> Self {
@@ -395,6 +423,18 @@ impl ListError {
     #[must_use]
     pub fn limit(&self) -> Option<usize> {
         self.inner.limit
+    }
+
+    /// See [`Self::with_position`].
+    #[must_use]
+    pub fn position(&self) -> Option<(usize, usize)> {
+        self.inner.position
+    }
+
+    /// See [`Self::with_reference`].
+    #[must_use]
+    pub fn reference(&self) -> Option<(&Path, &str)> {
+        self.inner.reference.as_ref().map(|(file, pointer)| (file.as_path(), pointer.as_str()))
     }
 
     /// Whether `try` may recover from this failure: a row of the wrong
@@ -495,6 +535,9 @@ impl fmt::Display for ListError {
             if !self.inner.property.is_empty() {
                 write!(f, " at `{}`", self.inner.property)?;
             }
+            if let Some((file, pointer)) = &self.inner.reference {
+                write!(f, ", named by `{pointer}` in {}", file.display())?;
+            }
             f.write_str(")")?;
         }
         Ok(())
@@ -522,6 +565,8 @@ impl PartialEq for ListError {
             && self.inner.document == other.inner.document
             && self.inner.trail == other.inner.trail
             && self.inner.limit == other.inner.limit
+            && self.inner.position == other.inner.position
+            && self.inner.reference == other.inner.reference
             && self.inner.cause.as_ref().map(ToString::to_string) == other.inner.cause.as_ref().map(ToString::to_string)
     }
 }

@@ -847,6 +847,42 @@ the `prompt` and `sequence` keys (see
 When stderr is not a TTY the excerpt is withheld to avoid exposing frontmatter,
 and there is no flag to reveal it.
 
+### Where a sequence's rows come from
+
+`claudine sequence` turns the rows of a document's `sequence:` into steps
+with Darkmatter's list renderer, the one `load_data` uses for a
+`kind: list` file. An inline list in the frontmatter and the same rows
+moved into their own `kind: list` file produce the same steps: string
+shorthand (`- Hello` is `{ name: Hello }`), `template:` defaults filled in
+the order written, the generated `id`, `index`, `count`, `is_first`, and
+`is_last`, and a `$state` check of each finished row:
+
+```yaml
+# greetings.yaml
+kind: list
+template:
+  language: Italian
+list: [Hello, Goodbye]
+```
+
+```yaml
+---
+prompt: |-
+  How do you say "{{seq.name}}" in {{ seq.language }}?
+sequence: ./greetings.yaml
+---
+```
+
+Writing `template:` and `sequence: [Hello, Goodbye]` in the frontmatter
+instead gives the same two steps.
+
+A referenced `kind: sequence` file is not a list: it still runs as a
+sequence document with its own values and events. See
+[Sequences → Reading a whole file](flow-control/sequences.md#reading-a-whole-file-list-sequence-document-or-data)
+for the three ways a file is read, and
+[How a list is normalized](flow-control/sequences.md#how-a-list-is-normalized)
+for the rules.
+
 ## Whole-Value Frontmatter Expansion Is Executable State
 
 A frontmatter value whose trimmed content is *exactly one* expansion form —

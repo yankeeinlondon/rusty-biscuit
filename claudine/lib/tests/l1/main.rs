@@ -17,6 +17,7 @@ mod claudine_schemas_embedded;
 mod claudine_schemas_matrix;
 mod claudine_trigger_selection_parity;
 mod collection_host_compat;
+mod conemu_roster;
 mod config_indentation;
 mod config_json_conversion;
 mod config_keyed_entries;

@@ -561,6 +561,14 @@ impl Diagnostic for CompositionError {
             // A list a sequence read speaks with Darkmatter's shared
             // `dm.list.*` code, never a Claudine one.
             CompositionError::SequenceList { error, .. } => error.code().as_str(),
+            // An exhausted iteration budget, beneath any callback that met
+            // it, speaks with Darkmatter's `dm.iteration.*` code, as a list
+            // failure keeps its `dm.list.*` one.
+            CompositionError::SequenceExpressionFailed { source: SequenceExpressionCause::Evaluate(cause), .. }
+                if let ExpressionError::IterationLimit(limit) = cause.without_callbacks() =>
+            {
+                limit.kind.code()
+            }
             // A `current` read naming no member, met by any site and kept
             // by any wrapper: the one evaluation failure an author can fix
             // by spelling, so it keeps its own code.

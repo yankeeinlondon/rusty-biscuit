@@ -125,6 +125,16 @@ fi
 - `source.line` and `source.column` are 1-based positions in the **authored**
   file, including transcluded children. Either can be `null` when no position
   is known, for example for a setter value given on the command line.
+- A `load_data` failure on a malformed file, an `as` mismatch, or a list
+  also carries `data_location`
+  (`{ file, pointer, line, column }`) inside the data file. For a list
+  document (`kind: list`) the code is `dm.list.*`, the pointer names the
+  row, field, or template default at fault (`/list/1`, `/template/slug`),
+  and a row failure adds the note `row N of the list`. A failure inside a
+  schema file the list's `$state` or `$schema` names points into that file
+  (`/$schema/name`), with the list's reference under `related`. `md schema validate`
+  on a list file reports the same codes, with `code` and `detail` on each
+  problem.
 - `md get` and `md schema detect` use a bare shape,
   `{ outcome, diagnostics, value }`.
 - Each command's JSON Schema is in `darkmatter/cli/schemas/output/<cmd>.yaml`.

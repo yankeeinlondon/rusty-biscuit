@@ -190,6 +190,10 @@ child.
 The rule applies to every way a parent reaches a child: a `::file` in the
 body, a `prologue:` or `epilogue:`, content composed by `as_markdown`, and
 the pre-flight and reference checks that read a child before it composes.
+A [list document](./list-documents.md) read with `load_data` follows it too:
+its templates read an isolated key of the calling document as unset, and
+the key cannot satisfy the list's `$schema` requirements (see
+[Isolated keys stay with the caller](./list-documents.md#isolated-keys-stay-with-the-caller)).
 
 ```markdown
 <!-- parent.md -->

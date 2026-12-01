@@ -232,7 +232,10 @@ defines an **inline sequence**. Run it with `claudine sequence`, not `compose`
 or `inline-compose`. Each body step composes the document's `prompt` with its
 own `seq` context and updates the document. Later steps re-read the live file,
 so earlier body and frontmatter edits are available to them. A step-level
-`prompt`, by contrast, is a reference to a separate prompt document.
+`prompt`, by contrast, is a reference to a separate prompt document. The
+rows may be inline or a shared `kind: list` file (`sequence: ./roster.yaml`);
+both render through Darkmatter's list renderer (see
+[sequences.md](sequences.md#reading-rows-from-a-kind-list-file)).
 
 ## Previewing
 

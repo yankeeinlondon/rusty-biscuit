@@ -171,6 +171,24 @@ fn setup_reports_a_partly_removed_retired_registration() {
 }
 
 #[test]
+fn setup_refuses_a_newer_claudines_registration_and_changes_nothing() {
+    let fixture = configured("setup-newer-format");
+    let newer = claudine::composition::registration::LIST_FORMAT_VERSION + 1;
+    claudine::composition::registration::publish(
+        fixture.home(),
+        &RegistrationInventory::claudine_lists().clone().with_format_version(newer),
+    )
+    .unwrap();
+    let before = snapshot(fixture.home());
+
+    let (success, _, stderr) = claudine(&fixture, &["setup"]);
+
+    assert!(!success, "{stderr}");
+    assert!(stderr.contains(&format!("format version {newer}, which is newer than this Claudine publishes")), "{stderr}");
+    assert_eq!(snapshot(fixture.home()), before, "nothing is written");
+}
+
+#[test]
 fn setup_without_a_configuration_writes_the_defaults_without_asking() {
     let fixture = CliProcessFixture::named("setup-first-run");
     assert!(!fixture.home().join(".claudine/config.yaml").exists());

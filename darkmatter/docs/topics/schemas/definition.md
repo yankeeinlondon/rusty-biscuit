@@ -1239,13 +1239,13 @@ md schema validate schemas/roster.yaml data/platforms.yaml
 - **Kind checks.** A problem from the checks Darkmatter's own kinds carry
   beyond their definitions (for example a category used in `types` that
   `categories` does not declare) has `"kind": "kind_check"` in JSON.
-- **List checks.** A [list document](../loading-data.md#lists) (`kind: list`,
+- **List checks.** A [list document](../list-documents.md) (`kind: list`,
   or a registered host's list kind) also gets the structural list checks,
   without rendering it: each finding is reported under its `dm.list.*`
   code at the token it is about, and in JSON carries that `code` and its
   `detail`. The definition's own problem at the same pointer is not
   repeated. See
-  [Checking a list without rendering it](../loading-data.md#checking-a-list-without-rendering-it).
+  [Checking a list without rendering it](../list-documents.md#checking-a-list-without-rendering-it).
 
 ```text
 $ md schema validate service.yaml

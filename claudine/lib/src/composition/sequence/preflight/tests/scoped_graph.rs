@@ -320,10 +320,11 @@ fn inline_declarations_resolve_from_their_declaring_file() {
     assert!(graph_of("{ color: shade(required)@../schemas/types.yaml }", "{}").is_ok(), "an open check");
 
     // A `$state` the renderer cannot resolve is the shared declaration
-    // failure; a check that does not load keeps its own.
+    // failure, at the field that names the unknown type; a check that does
+    // not load keeps its own.
     let error = graph_of("{ color: tint@../schemas/types.yaml }", "{}").unwrap_err();
     let declaration = crate::test_support::list_failure(&error, ListErrorCode::InvalidDeclaration);
-    assert_eq!(declaration.property(), "/tasks/0/$state");
+    assert_eq!(declaration.property(), "/tasks/0/$state/color");
     assert!(declaration.source_file().unwrap().ends_with("decl/seq.md"));
     assert!(declaration.message().contains("tint"), "{}", declaration.message());
     let error = graph_of("{}", "./check.schema.yaml").unwrap_err();

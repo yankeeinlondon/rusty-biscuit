@@ -641,6 +641,12 @@ fn execute_sequence_inner(
     // owning document's inputs are collected; a retry runs the same plan and
     // the values collected for it.
     let mut asked = std::collections::HashSet::new();
+    // A list declaration's schema slot is asked about once per run, as a
+    // document `$schema` slot is; a retry keeps the first attempt's session.
+    let slot_session = match root.graph.as_ref().and_then(composition::PreflightGraph::slot_session) {
+        Some(session) => Arc::clone(session),
+        None => super::launch_slot_session(&prep_context.invocation, &file_resolution_context)?,
+    };
     let root_plan_request = RootPlanRequest {
         root: root_sequence,
         runtime_writes: root.runtime.mutations().into_iter().collect(),
@@ -652,6 +658,7 @@ fn execute_sequence_inner(
         file_resolution_context: &file_resolution_context,
         launch_area: Some(prep_context.launch_workspace.launch_cwd.as_path()),
         silent,
+        slot_session: &slot_session,
     };
     let (plan, graph, user_set_overrides, recheck_owners) = match (&root.plan, &root.collected_overrides) {
         (Some(plan), Some(overrides)) => {
@@ -662,6 +669,7 @@ fn execute_sequence_inner(
                 &prep_context.invocation,
                 &prep_context.source_context,
                 overrides.as_ref(),
+                Some(&slot_session),
             )?;
             (plan.clone(), graph, overrides.clone(), None)
         }

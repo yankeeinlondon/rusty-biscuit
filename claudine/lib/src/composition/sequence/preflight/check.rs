@@ -1504,9 +1504,13 @@ fn root_plan(
         return (RootList::Unread, None);
     }
     // A real run refuses a file with no `sequence` once it reads the plan
-    // (`phase1c.rs`), so nothing beneath the root is read.
+    // (`phase1c.rs`), so nothing beneath the root is read; a `kind: sequence`
+    // file whose rows are under the retired `list:` key gets its migration
+    // advice instead, as the run's plan does.
     let Some(sequence) = frontmatter.get("sequence").cloned() else {
-        fail(state, CompositionError::sequence_undefined(&source.resolved_path));
+        let error = super::super::retired_list_shape(source)
+            .unwrap_or_else(|| CompositionError::sequence_undefined(&source.resolved_path));
+        fail(state, error);
         return (RootList::Unread, None);
     };
     let spec = match grammar::classify_source(&sequence) {
@@ -1567,9 +1571,7 @@ fn root_plan(
         // which fails the whole list at its first bad item; the check reads
         // the same selected items one by one.
         SequenceSourceSpec::Expression(expression) => {
-            let items = super::super::expression_source_items(
-                &expression, &frontmatter, &source.resolved_path, options.file_resolution_context(),
-            );
+            let items = super::super::expression_source_items(&expression, &frontmatter, &source.resolved_path, options);
             let items = match items {
                 Ok(items) => items,
                 Err(error) => return unread_list(state, located(error)),

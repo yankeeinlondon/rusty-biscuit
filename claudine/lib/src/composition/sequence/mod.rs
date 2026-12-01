@@ -92,13 +92,20 @@ pub struct SequenceSourceOptions<'a> {
     /// file-resolution context for its owner values. Without it they resolve
     /// through [`Self::file_resolution_context`].
     invocation: Option<&'a crate::invocation_context::InvocationContext>,
+    /// The run's schema-slot session, through which a list's `$state` and
+    /// `$schema` slots resolve. Without it Darkmatter builds one for the
+    /// request that asks nothing.
+    slot_session: Option<&'a Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
 }
 
 impl<'a> SequenceSourceOptions<'a> {
     /// Options resolving through `file_resolution_context`, with no shell
     /// runner, no captured context, and no caller input.
     pub fn new(file_resolution_context: &'a biscuit_file::FileResolutionContext) -> Self {
-        Self { shell_runner: None, file_resolution_context, compose_context: None, caller_layers: None, invocation: None }
+        Self {
+            shell_runner: None, file_resolution_context, compose_context: None, caller_layers: None, invocation: None,
+            slot_session: None,
+        }
     }
 
     /// Expand `$( … )` sources through `runner`.
@@ -132,9 +139,24 @@ impl<'a> SequenceSourceOptions<'a> {
         self
     }
 
+    /// Resolve every list declaration's schema slots through the run's
+    /// `session` ([`crate::composition::launch_slot_session`]), so a read
+    /// `permissions` leave to `ask` is asked about once per run, as a
+    /// document `$schema` slot's is.
+    #[must_use]
+    pub fn with_slot_session(mut self, session: &'a Arc<darkmatter::markdown::schemas::slots::SlotSession>) -> Self {
+        self.slot_session = Some(session);
+        self
+    }
+
     /// The request's file-resolution context.
     pub fn file_resolution_context(&self) -> &'a biscuit_file::FileResolutionContext {
         self.file_resolution_context
+    }
+
+    /// The run's schema-slot session, when the caller supplied one.
+    pub(crate) fn slot_session(&self) -> Option<&'a Arc<darkmatter::markdown::schemas::slots::SlotSession>> {
+        self.slot_session
     }
 
     /// How a formal list read with these options renders.
@@ -143,6 +165,7 @@ impl<'a> SequenceSourceOptions<'a> {
             file_resolution_context: self.file_resolution_context,
             compose_context: self.compose_context,
             recover,
+            slot_session: self.slot_session,
         }
     }
 }
@@ -150,7 +173,9 @@ impl<'a> SequenceSourceOptions<'a> {
 /// Detect and resolve a sequence plan from a resolved composition source.
 ///
 /// Returns `Ok(None)` when the source has no `sequence` frontmatter key, and
-/// `Ok(Some(plan))` for a valid inline or externally-referenced sequence.
+/// `Ok(Some(plan))` for a valid inline or externally-referenced sequence. A
+/// YAML `kind: sequence` file whose rows are under the retired `list:` key
+/// is refused with that key's migration advice instead.
 ///
 /// ## Errors
 ///
@@ -252,7 +277,7 @@ fn resolve_root_plan(
     }
     let sequence_value = match fm.as_map().get("sequence") {
         Some(v) => v.clone(),
-        None => return Ok(None),
+        None => return retired_list_shape(source).map_or(Ok(None), Err),
     };
 
     if let Some(value) = fm.as_map().get("fail_fast") {
@@ -313,7 +338,7 @@ fn resolve_root_plan(
             &expression,
             &frontmatter,
             &source.resolved_path,
-            options.file_resolution_context,
+            &options,
             fail_fast,
         )?,
         SequenceSourceSpec::Shell(command) => {
@@ -384,6 +409,29 @@ pub(crate) fn direct_list_findings(
     Some(darkmatter::markdown::lists::structural_findings(&root, &source.resolved_path, &kind))
 }
 
+/// The retired `kind: sequence` + `list:` shape, when `source` is a YAML
+/// file with that kind whose rows are under `list:` and not `sequence:`:
+/// Darkmatter's shared [`misplaced_rows_key`] finding (`dm.list.invalid_root`
+/// at `/list`, reason `wrong_rows_key`), which advises renaming the key or
+/// declaring `kind: list`. `None` for any other source.
+///
+/// [`misplaced_rows_key`]: darkmatter::markdown::lists::misplaced_rows_key
+pub(crate) fn retired_list_shape(source: &ResolvedCompositionSource) -> Option<CompositionError> {
+    let fm = source.markdown.frontmatter();
+    if !super::resolve::is_yaml_source(&source.resolved_path)
+        || fm.as_map().get("kind").and_then(|kind| kind.as_str()) != Some("sequence")
+    {
+        return None;
+    }
+    let root: Map<String, Value> = fm
+        .as_map()
+        .iter()
+        .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value)))
+        .collect();
+    let kind = darkmatter::markdown::lists::ListKind::Registered(formal::sequence_policy());
+    darkmatter::markdown::lists::misplaced_rows_key(&root, &source.resolved_path, &kind).map(source::list_error)
+}
+
 /// The values a list document the root `source` references reads as its
 /// caller: the root's prepared values under the caller's layers when
 /// `options` carries the invocation's captured context; `None` otherwise,
@@ -414,10 +462,10 @@ fn resolve_expression_source(
     expression: &str,
     frontmatter: &Map<String, Value>,
     invocation_path: &Path,
-    file_resolution_context: &biscuit_file::FileResolutionContext,
+    options: &SequenceSourceOptions<'_>,
     fail_fast: bool,
 ) -> Result<SequencePlan, CompositionError> {
-    let items = expression_source_items(expression, frontmatter, invocation_path, file_resolution_context)?;
+    let items = expression_source_items(expression, frontmatter, invocation_path, options)?;
     normalize::normalize_plan(&items, Source::Expression, invocation_path, fail_fast)
 }
 
@@ -427,10 +475,12 @@ fn expression_source_items(
     expression: &str,
     frontmatter: &Map<String, Value>,
     invocation_path: &Path,
-    file_resolution_context: &biscuit_file::FileResolutionContext,
+    options: &SequenceSourceOptions<'_>,
 ) -> Result<Vec<Value>, CompositionError> {
-    let lookup = SourceExpressionLookup::new(frontmatter, file_resolution_context, invocation_path);
-    Ok(match expr::evaluate_whole(expression, &lookup)? {
+    let lookup = SourceExpressionLookup::new(frontmatter, options.file_resolution_context, invocation_path)
+        .with_slot_session(options.slot_session);
+    let value = expr::evaluate_whole(expression, &lookup).map_err(|error| source::expression_failure(error, invocation_path))?;
+    Ok(match value {
         Value::Array(items) => items,
         Value::Null => Vec::new(),
         Value::String(text) => classify_string_items(&text),

@@ -19,9 +19,10 @@ pub mod ids;
 pub mod policy;
 pub mod render;
 pub mod shape;
+mod site;
 
-pub use authority::{IsolatedKeys, ListAuthority, MAX_ACTIVE_LISTS};
-pub use declaration::{ListDeclaration, ListKind, ListParts, ListSource, structural_findings};
+pub use authority::{IsolatedKeys, ListAuthority, ListHosts, MAX_ACTIVE_LISTS};
+pub use declaration::{ListDeclaration, ListKind, ListParts, ListSource, misplaced_rows_key, structural_findings};
 pub use error::{
     LIST_CATEGORY, LIST_DIAGNOSTIC_CODES, ListDetailField, ListDetailType, ListError, ListErrorCode, ListReason,
 };

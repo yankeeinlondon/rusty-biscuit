@@ -33,6 +33,7 @@ String Predicates
 String Mutations
   camel_case(x)
   capitalize(x)
+  dasherize(x)
   ensure_leading(var, prefix)
   ensure_trailing(var, postfix)
   kebab_case(x)

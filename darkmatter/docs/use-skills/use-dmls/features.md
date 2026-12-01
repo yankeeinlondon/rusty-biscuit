@@ -117,6 +117,16 @@ DMLS checks everything in this layer without running any of it.
   `err.cause.code`, and for bracket spellings (`err['code']`,
   `err.detail['pathh']`). Without such a guard, `err.detail` accepts any
   field, and completion offers every list code's detail fields.
+- **List reads.** `load_data('./roster.yaml')` of a list document
+  (`kind: list`, or a registered list kind), written with a literal path
+  and no `as`, is typed from the list's declaration in the background,
+  without rendering it: `name` and `id` are strings, `index` and `count`
+  numbers, `is_first` and `is_last` booleans, and template keys and inline
+  `$state` fields are offered as possibly absent `unknown` members. A
+  misspelled member is `dm.expression.undeclared_member` only when the row
+  is closed (an inline `$state` with `$constraints: { closed: true }`). An
+  explicit `as` always wins. A list the editor may not read, cannot find,
+  or has not read yet leaves the call untyped, with no warning.
 - **Function-call checks** agree with `md compose`. A call that can never
   work is an error, for example `min(flag, 5)` with `flag` declared
   `boolean`. A call that might fail is a warning; set

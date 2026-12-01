@@ -416,6 +416,30 @@ one. Otherwise it isn't validated.
 - In the editor, this needs DMLS attached to YAML buffers; see
   [install.md](install.md#yaml-files).
 
+### List documents (`kind: list`)
+
+`kind: list` is a shipped kind: a YAML file of rows that `load_data`
+renders (see the `use-darkmatter` skill). DMLS completes its closed root
+(`kind`, `list`, `template`, `$state`, `$schema`, `title`, `description`,
+`tags`, `metadata`) and reports each structural problem as an error under
+the `dm.list.*` code a `load_data` call would fail with, at the token it is
+about:
+
+| Code | In the editor |
+|---|---|
+| `dm.list.invalid_root` | an unknown root key, or `list` missing, `null`, or not an array |
+| `dm.list.invalid_declaration` | `template`, `$state`, or `$schema` of the wrong shape, `null`, or a blank reference; an inline `$state`/`$schema` field that does not parse (at that field); a bad union arm (at that arm) |
+| `dm.list.invalid_row` | a row that is neither a string nor a mapping |
+| `dm.list.invalid_name` | a blank or non-string `name`, or a missing one no `template` default supplies |
+| `dm.list.reserved_field` | a row or `template` writing `id`, `index`, `count`, `is_first`, `is_last`, or a host-reserved key |
+| `dm.list.template_shell` | a template string that is `$(…)` shell expansion |
+
+Nothing a declaration names is read and no template runs, so
+`dm.list.requirement` and `dm.list.state` appear only when the list is
+composed. A registered host list kind (Claudine's `kind: sequence`, rows
+under `sequence:`) gets the same checks beside its own definition's; where
+the definition marks a key `removed(…)`, its removal hint wins.
+
 ## Always-on schemas for parts of the tree (`.dmls.toml`)
 
 ```toml
@@ -454,6 +478,15 @@ and `current.agent_pid`, and Claudine's lifecycle events and verbs
   `dm.host.ambiguous` warning.
 - **A YAML file with `kind: sequence`** is judged by Claudine's registered
   definition, unless a shipped or schema-root definition claims that kind.
+  Once Claudine's registration is format 4, the file is also a list kind:
+  it gets the [list checks](#list-documents-kind-list), and `load_data`
+  of it is typed and rendered like a `kind: list` file.
+- **Upgrading to format 4.** Install the new `md` and `dmls` first, then
+  run `claudine registrations publish`. A `dmls` that reads format 3 only
+  refuses a format 4 manifest with "unsupported host registration format
+  version" and treats Claudine documents as plain Darkmatter until it is
+  updated; a new `dmls` keeps reading a format 3 bundle, without list
+  kinds.
 - **Don't copy Claudine's files into a schema root.** A copied trigger is an
   ordinary trigger layered on top of Claudine's, not a replacement, and a
   copied lifecycle artifact supplies nothing.

@@ -3112,3 +3112,25 @@ mod list_rows_recovering {
         assert_eq!(items.len(), 3, "the authored rows index the failures");
     }
 }
+
+/// A list's exhausted iteration budget, met directly or beneath a template
+/// callback, speaks with Darkmatter's `dm.iteration.*` code, never the
+/// catch-all `composition.failed`.
+#[test]
+fn a_list_iteration_limit_keeps_its_iteration_code() {
+    use crate::diagnostics::Diagnostic;
+    use darkmatter::markdown::compose::expression::ExpressionError;
+    use darkmatter::markdown::compose::expression::iteration::{
+        IterationError, IterationLimitKind, IterationPath, IterationPosition,
+    };
+    use darkmatter::markdown::lists::ListFailure;
+
+    let exhausted = IterationError { kind: IterationLimitKind::Visits, limit: 1, used: 1, requested: 1, path: IterationPath::empty() };
+    let limit = ExpressionError::IterationLimit(Box::new(exhausted));
+    let wrapped =
+        ExpressionError::Callback { function: "map".to_string(), position: IterationPosition::Index(0), source: Box::new(limit.clone()) };
+    for error in [limit, wrapped] {
+        let failure = super::source::list_failure(ListFailure::Expression(Box::new(error)), Path::new("roster.yaml"));
+        assert_eq!(failure.code(), "dm.iteration.visit_limit", "{failure:?}");
+    }
+}

@@ -2617,6 +2617,24 @@
         }
       },
       {
+        "label": "dasherize(x)",
+        "kind": 3,
+        "detail": "dasherize(x: string | null) -> string | null",
+        "textEdit": {
+          "range": {
+            "start": {
+              "line": 37,
+              "character": 14
+            },
+            "end": {
+              "line": 37,
+              "character": 14
+            }
+          },
+          "newText": "dasherize"
+        }
+      },
+      {
         "label": "ensure_leading(var, prefix)",
         "kind": 3,
         "detail": "ensure_leading(var: string | number | null, prefix: string | number | null) -> string | number | null",

@@ -209,6 +209,11 @@ Sequence prompts read their current row and prior results through the
 read-only `seq` root (`seq.name`, `seq.outputs`). Runtime roots are separate
 from saved frontmatter. See [sequence bindings](docs/topics/flow-control/sequences.md#the-seq-runtime-root).
 
+A sequence's rows can live inline or in a shared Darkmatter `kind: list`
+file (`sequence: ./roster.yaml`); both are rendered by the same list
+renderer, while a referenced `kind: sequence` file still runs as a sequence
+of its own. See [Sequences → Reading a whole file](docs/topics/flow-control/sequences.md#reading-a-whole-file-list-sequence-document-or-data).
+
 ### Performance Reporting
 
 All wrapper and composition commands support an opt-in `--perf` flag that emits a detailed performance report to **stderr** after the command completes:
@@ -283,6 +288,8 @@ format 4 bundle `claudine registrations publish` installed; an older format 1 or
 format 2 installation is upgraded in place), so `md` and the DMLS editor
 integration recognize and check Claudine documents in any folder; see
 [The published host registration](./docs/topics/schemas.md#the-published-host-registration).
+Upgrade `md` and DMLS before you publish format 4; see
+[Upgrading an installation to format 4](./docs/cli/registrations.md#upgrading-an-installation-to-format-4).
 
 Prebuilt `claudine` binaries for macOS and Linux (archives, a shell installer, Homebrew, and cargo-binstall) are **planned**; see [Distributing prebuilt binaries](../docs/distribution.md), which also covers the ALSA library `claudine` needs on Linux.
 

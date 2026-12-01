@@ -82,3 +82,47 @@ fn an_unmet_requirement_is_reported_on_stderr() {
     assert!(stderr.contains("at `/$schema/topic`"), "{stderr}");
     assert!(stderr.contains("Expression at line: 1, column: 7"), "{stderr}");
 }
+
+/// A format 4 `acme` registration in the fixture home whose `crew` kind is
+/// a list keeping its rows under `members`.
+fn register_crew_list(fixture: &CliProcessFixture) {
+    let crew = "\
+kind: yaml-schema
+$schema:
+    kind: literal(crew; required)
+    members: string[](required)
+list-rendering:
+    rows-property: members
+    execution-keys: []
+    reserved-keys: []
+    execution-only-keys: []
+    reserved-template-keys: []
+";
+    let bundle = crate::host_fixtures::Bundle::acme().with_format(4).with_file("schemas/crew.yaml", crew);
+    for (file, text) in bundle.files_with_manifest() {
+        fixture.write_file(format!("home/.acme/{file}"), &text);
+    }
+    fixture.write_file("home/.darkmatter.yaml", "register:\n  - ./.acme/darkmatter-host.yaml\n");
+}
+
+/// A registered list written with the built-in `list:` rows key is refused
+/// at that key, with both edits in the message.
+#[test]
+fn rows_under_list_in_a_registered_list_kind_are_refused_at_the_key() {
+    let fixture = CliProcessFixture::named("list_data_wrong_rows_key");
+    register_crew_list(&fixture);
+    let list = fixture.write_file("cwd/team.yaml", "kind: crew\nlist: [ada]\n");
+    fixture.write_file("cwd/doc.md", "Rows: {{ load_data('./team.yaml') }}\n");
+
+    let envelope = compose_json(&fixture, 1);
+    let records = envelope["diagnostics"].as_array().expect("diagnostics");
+    assert_eq!(records.len(), 1, "{envelope:#}");
+    assert_eq!(records[0]["code"], "dm.list.invalid_root", "{envelope:#}");
+    assert_eq!(
+        records[0]["data_location"],
+        json!({ "file": read_entry(&list), "pointer": "/list", "line": 2, "column": 7 }),
+        "{envelope:#}"
+    );
+    let message = records[0]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("Rename `list:` to `members:`") && message.contains("set `kind: list`"), "{envelope:#}");
+}

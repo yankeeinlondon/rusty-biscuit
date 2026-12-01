@@ -42,7 +42,7 @@ use simplified_schema::yaml_documents::{
 use simplified_schema::triggers::assemble;
 use simplified_schema::{JsonPointer, SchemaError, ValidationProblem, ValidationProblemCode};
 
-use crate::markdown::lists::declaration::pointer_token;
+use crate::markdown::lists::declaration::{REQUIREMENTS_KEY, STATE_KEY, pointer_token};
 use crate::markdown::lists::{ListError, ListErrorCode, ListKind, ListReason, RowKeyPolicy, structural_findings};
 
 use super::embedded::SHIPPED_SOURCES;
@@ -567,8 +567,11 @@ impl YamlContract {
     /// ([`LoadedYamlDocument::locate_declaration_problems`]). A list document
     /// also gets its structural list findings over the original values
     /// ([`YamlValidation::list_findings`]); a schema problem at the same
-    /// value is dropped, except a removed key, which outranks the list
-    /// kind's reservation of that key. Passive unless
+    /// value, or at a schema carrier with a declaration finding below it
+    /// (a failing arm or field), is dropped, except a removed key, which
+    /// outranks the list kind's reservation of that key. A rows array
+    /// written under the built-in `list:` key also drops the definition's
+    /// missing rows-property problem, which that finding explains. Passive unless
     /// [`Self::checks_read_files`].
     #[must_use]
     pub fn validate(&self, document: &LoadedYamlDocument) -> YamlValidation {
@@ -612,8 +615,33 @@ impl YamlContract {
             finding.reason() != Some(ListReason::Reserved) || !removed.contains(finding.property())
         });
         if !list_findings.is_empty() {
-            let pointers: std::collections::HashSet<&str> = list_findings.iter().map(ListError::property).collect();
-            report.problems.retain(|problem| !subject_pointers(problem).iter().all(|pointer| pointers.contains(pointer.as_str())));
+            let mut pointers: std::collections::HashSet<&str> = list_findings.iter().map(ListError::property).collect();
+            // A rows array written under the wrong key is the kind's
+            // missing rows property too: the definition's generic missing
+            // problem gives way to the finding's migration advice.
+            let rows_pointer = self.list.as_ref().map(|kind| format!("/{}", pointer_token(kind.rows_property())));
+            if let Some(rows) = &rows_pointer
+                && list_findings.iter().any(|finding| finding.reason() == Some(ListReason::WrongRowsKey))
+            {
+                pointers.insert(rows.as_str());
+            }
+            // The definition's generic check of a schema carrier reports the
+            // carrier's first parse failure; the list check reports each
+            // failing arm or field below it, so the carrier's is theirs.
+            let carriers: std::collections::HashSet<String> = list_findings
+                .iter()
+                .filter(|finding| finding.code() == ListErrorCode::InvalidDeclaration)
+                .filter_map(|finding| {
+                    let key = finding.key().filter(|key| [STATE_KEY, REQUIREMENTS_KEY].contains(key))?;
+                    let carrier = format!("/{}", pointer_token(key));
+                    finding.property().starts_with(&format!("{carrier}/")).then_some(carrier)
+                })
+                .collect();
+            report.problems.retain(|problem| {
+                !subject_pointers(problem)
+                    .iter()
+                    .all(|pointer| pointers.contains(pointer.as_str()) || carriers.contains(pointer))
+            });
             report.valid = false;
         }
         YamlValidation {
@@ -651,7 +679,10 @@ fn subject_pointers(problem: &ValidationProblem) -> Vec<String> {
 fn list_locator(finding: &ListError) -> ValidationProblem {
     let pointer = JsonPointer::parse(finding.property());
     let segments = pointer.segments();
-    let keyed = matches!(finding.reason(), Some(ListReason::UnknownKey | ListReason::Reserved | ListReason::Generated));
+    let keyed = matches!(
+        finding.reason(),
+        Some(ListReason::UnknownKey | ListReason::Reserved | ListReason::Generated | ListReason::WrongRowsKey)
+    );
     // An empty `$state` union is "missing" an arm, but its value is written.
     let missing = finding.reason() == Some(ListReason::Missing) && finding.code() != ListErrorCode::InvalidDeclaration;
     match segments.split_last() {

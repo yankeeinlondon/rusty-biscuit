@@ -227,11 +227,21 @@ pub use darkmatter::lifecycle::executor::compose_request;
 /// (deny unless every layer allows), which also governs read-side URL
 /// functions. Left off, those targets fail even under `network: allow`. A
 /// caller may still turn it, or any operation, off for one preparation.
+///
+/// Claudine's compiled registration supplies the list kinds (`load_data` of
+/// a `kind: sequence` file returns its rendered rows, whatever is
+/// installed), without taking part in host selection. It is prepared only
+/// when a read meets a host list kind: preparing it costs a short command
+/// about 0.25 s.
 #[must_use]
 pub fn compose_options_with_context(
     context: darkmatter::markdown::compose::ComposeContext,
 ) -> darkmatter::markdown::compose::ComposeOptions {
-    darkmatter::markdown::compose::ComposeOptions::new_with_context(context).with_allow_remote_transclusion(true)
+    darkmatter::markdown::compose::ComposeOptions::new_with_context(context)
+        .with_allow_remote_transclusion(true)
+        .with_list_hosts(darkmatter::markdown::lists::ListHosts::deferred("claudine:compiled-registration", || {
+            std::sync::Arc::clone(schema::bundle::claudine_hosts())
+        }))
 }
 
 /// `options` answering `current` as Claudine does: Claudine's declared

@@ -523,11 +523,31 @@ impl ShellApprovalHandler for UnansweredSlots {
 /// template, a file it was not granted.
 #[test]
 fn a_slot_list_template_cannot_read_beyond_its_grant() {
+    assert_template_read_needs_approval("load_data('./secret.yaml')");
+}
+
+/// A collection callback around the ungranted read keeps the slot's approval
+/// outcome instead of turning it into a template failure.
+#[test]
+fn a_callback_wrapped_template_read_keeps_the_slot_approval_outcome() {
+    assert_template_read_needs_approval("map([name], n => load_data('./secret.yaml'))");
+}
+
+/// `try` publishes no fallback for a withheld read beneath a callback.
+#[test]
+fn a_recovered_callback_template_read_keeps_the_slot_approval_outcome() {
+    assert_template_read_needs_approval("try(map([name], n => load_data('./secret.yaml')), '')");
+}
+
+/// Composes a document whose `$schema` slot reads a granted roster whose
+/// `secret` template default evaluates `template` over the ungranted
+/// `secret.yaml`.
+fn assert_template_read_needs_approval(template: &str) {
     let fixture = Fixture::new();
     let home = TempDir::new().expect("temp home");
     crate::slot_support::write_user_permissions(home.path(), &["./roster.yaml"]);
     fixture.write("secret.yaml", "- hidden\n");
-    fixture.write("roster.yaml", "kind: list\ntemplate:\n    secret: \"{{ load_data('./secret.yaml') }}\"\nlist: [a]\n");
+    fixture.write("roster.yaml", &format!("kind: list\ntemplate:\n    secret: \"{{{{ {template} }}}}\"\nlist: [a]\n"));
     let document = fixture.write(
         "slot.md",
         "---\n$schema:\n    count: \"string(min({{ length(load_data('./roster.yaml')) }}))\"\ncount: abc\n---\n\nBody.\n",
@@ -557,8 +577,18 @@ fn a_slot_list_template_cannot_read_beyond_its_grant() {
 /// the whole call; `try` does not turn the deferral into its fallback.
 #[test]
 fn a_deferred_template_read_is_not_a_fallback() {
+    assert_template_read_defers("load_data('gen/data.json')");
+}
+
+/// A collection callback around the deferred read keeps the deferral.
+#[test]
+fn a_callback_wrapped_deferred_template_read_is_not_a_fallback() {
+    assert_template_read_defers("map([name], n => load_data('gen/data.json'))");
+}
+
+fn assert_template_read_defers(template: &str) {
     let fixture = Fixture::new();
-    fixture.write("reader.yaml", "kind: list\ntemplate:\n    data: \"{{ load_data('gen/data.json') }}\"\nlist: [a]\n");
+    fixture.write("reader.yaml", &format!("kind: list\ntemplate:\n    data: \"{{{{ {template} }}}}\"\nlist: [a]\n"));
     let call = "{{ try(length(load_data('./reader.yaml')), 'fallback') }}";
     let text = format!("Rows {call}.\n");
     let path = fixture.write("doc.md", &text);

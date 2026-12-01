@@ -157,7 +157,8 @@ pub struct ClaudineSetup {
 /// publisher lock: publish Claudine's host registration (as
 /// [`registration::publish`] does) in the format of the manifest installed
 /// when the lock is taken, or format 3 for a fresh home or a manifest whose
-/// format is not admitted
+/// format is not admitted (a manifest from a newer Claudine is refused and
+/// left as it is)
 /// ([`RegistrationInventory::retaining`](registration::RegistrationInventory::retaining)),
 /// write Claudine's
 /// configuration of `scope` and complete the `permissions` handshake
@@ -176,7 +177,10 @@ pub struct ClaudineSetup {
 /// - [`SetupError::NoHome`] or [`SetupError::NotARepository`] before
 ///   anything is written;
 /// - [`SetupError::Publish`] when the registration cannot be published;
-///   nothing but the publish's own listed changes is written;
+///   nothing but the publish's own listed changes is written. A manifest
+///   from a newer Claudine is
+///   [`PublishError::NewerFormat`](registration::PublishError::NewerFormat),
+///   before anything is written;
 /// - [`SetupError::Claudine`] when Claudine's own write fails.
 pub fn setup_claudine(
     context: &FileResolutionContext,
@@ -189,12 +193,14 @@ pub fn setup_claudine(
     // other publisher (doctor's repair, `claudine registrations publish`)
     // runs between the publish and the cleanup. Configuration locks are
     // taken after it, one transaction at a time.
-    let preflight = Inventories::Compiled.retaining(registration::installed_format(&home, context));
-    let publisher = Publisher::acquire(&home, preflight)
-        .map_err(|error| SetupError::Publish { error, changes: Box::default() })?;
+    let refused = |error| SetupError::Publish { error, changes: Box::default() };
+    // A newer Claudine's manifest stops setup before anything is written,
+    // Claudine's configuration included.
+    let preflight = Inventories::Compiled.retaining(registration::installed_format(&home, context).map_err(refused)?);
+    let publisher = Publisher::acquire(&home, preflight).map_err(refused)?;
     // The format is decided again under the lock: another publisher may
     // have changed it while this one waited.
-    let inventory = publisher.retained_inventory(context, Inventories::Compiled);
+    let inventory = publisher.retained_inventory(context, Inventories::Compiled).map_err(refused)?;
     let mut changes = PublishChanges::default();
     let publication = publisher
         .publish_recording(inventory, &mut changes)
