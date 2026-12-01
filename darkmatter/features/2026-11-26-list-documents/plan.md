@@ -3,7 +3,7 @@ kind: plan
 total-phases: 6
 created: 2026-11-30
 status: planned
-phase: 4
+phase: 6
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -93,6 +93,8 @@ packages:
 - darkmatter-lsp
 - simplified-schema
 - claudine
+- claudine-cli
+- biscuit-tui
 source_files_during_phase_3:
 - darkmatter/lib/src/markdown/compose/context/options.rs
 - darkmatter/lib/src/markdown/compose/expression/data/error.rs
@@ -131,6 +133,133 @@ docs_updated_during_phase_3:
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3:
 - .claude/skills/darkmatter/SKILL.md
+source_files_during_phase_4:
+- darkmatter/lib/src/markdown/compose/context/report.rs
+- darkmatter/lib/src/markdown/compose/expression/mod.rs
+- darkmatter/lib/src/markdown/compose/expression/resolve_ctx.rs
+- darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+- darkmatter/lib/src/markdown/compose/tests/schema.rs
+- darkmatter/lib/src/markdown/lists/render.rs
+- darkmatter/lib/src/markdown/lists/tests.rs
+- darkmatter/lib/src/markdown/schemas/yaml_documents/mod.rs
+- darkmatter/lib/tests/l1/list_yaml_validation.rs
+- claudine/cli/src/commands/registrations.rs
+- claudine/cli/tests/l1/dry_run_body_mode.rs
+- claudine/cli/tests/l1/dry_run_source_effects.rs
+- claudine/cli/tests/l1/main.rs
+- claudine/cli/tests/l1/registrations_command.rs
+- claudine/cli/tests/l1/sequence_frozen_graph.rs
+- claudine/cli/tests/l1/sequence_list_parity.rs
+- claudine/cli/tests/l1/sequence_sources_cli.rs
+- claudine/lib/generated/shipped.json
+- claudine/lib/src/composition/coordinator/tests.rs
+- claudine/lib/src/composition/error/mod.rs
+- claudine/lib/src/composition/error/render/mod.rs
+- claudine/lib/src/composition/error/render/sequence.rs
+- claudine/lib/src/composition/prepare.rs
+- claudine/lib/src/composition/registration.rs
+- claudine/lib/src/composition/registration/formats.rs
+- claudine/lib/src/composition/registration/published.rs
+- claudine/lib/src/composition/registration/repair.rs
+- claudine/lib/src/composition/registration/repair_tests.rs
+- claudine/lib/src/composition/schema/bundle.rs
+- claudine/lib/src/composition/schema/mod.rs
+- claudine/lib/src/composition/select/tests.rs
+- claudine/lib/src/composition/sequence/declarations.rs
+- claudine/lib/src/composition/sequence/declarations/tests.rs
+- claudine/lib/src/composition/sequence/document.rs
+- claudine/lib/src/composition/sequence/document/tests.rs
+- claudine/lib/src/composition/sequence/expr.rs
+- claudine/lib/src/composition/sequence/formal.rs
+- claudine/lib/src/composition/sequence/formal/tests.rs
+- claudine/lib/src/composition/sequence/mod.rs
+- claudine/lib/src/composition/sequence/normalize.rs
+- claudine/lib/src/composition/sequence/preflight/check.rs
+- claudine/lib/src/composition/sequence/preflight/inputs.rs
+- claudine/lib/src/composition/sequence/preflight/inputs/tests.rs
+- claudine/lib/src/composition/sequence/preflight/mod.rs
+- claudine/lib/src/composition/sequence/preflight/tests/check_tree.rs
+- claudine/lib/src/composition/sequence/preflight/tests/scoped_graph.rs
+- claudine/lib/src/composition/sequence/source.rs
+- claudine/lib/src/composition/sequence/tests.rs
+- claudine/lib/src/composition/types.rs
+- claudine/lib/src/config/setup.rs
+- claudine/lib/src/diagnostics/snapshot.rs
+- claudine/lib/src/doctor/registration.rs
+- claudine/lib/src/doctor/registration_tests.rs
+- claudine/lib/src/test_support.rs
+- claudine/lib/tests/l1/claudine_trigger_selection_parity.rs
+- claudine/lib/tests/l1/list_sequence_routes.rs
+- claudine/lib/tests/l1/main.rs
+- claudine/lib/tests/l1/registration_formats.rs
+- claudine/lib/tests/l1/sequence_list_parity.rs
+- claudine/registration/composition.yaml
+- claudine/registration/inline-composition.yaml
+- claudine/registration/sequence-document.yaml
+docs_updated_during_phase_4:
+- claudine/README.md
+- claudine/docs/cli/doctor.md
+- claudine/docs/cli/registrations.md
+- claudine/docs/cli/setup.md
+- claudine/docs/topics/configuration.md
+- claudine/docs/topics/schemas.md
+- claudine/docs/topics/flow-control/sequences.md
+- claudine/docs/use-skills/use-claudine/cli.md
+- claudine/docs/use-skills/use-claudine/config.md
+- claudine/docs/use-skills/use-claudine/library.md
+- claudine/docs/use-skills/use-claudine/sequences.md
+- darkmatter/docs/topics/host-registration.md
+- darkmatter/docs/topics/loading-data.md
+- biscuit-tui/docs/style-guide/style-guide.yaml
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+- .claude/skills/claudine/SKILL.md
+- .claude/skills/claudine/architecture.md
+- .claude/skills/claudine/module-map.md
+- .claude/skills/darkmatter/SKILL.md
+- claudine/docs/use-skills/use-claudine/cli.md
+- claudine/docs/use-skills/use-claudine/config.md
+- claudine/docs/use-skills/use-claudine/library.md
+- claudine/docs/use-skills/use-claudine/sequences.md
+source_files_during_phase_5:
+- darkmatter/lib/src/markdown/lists/shape.rs
+- darkmatter/lib/src/markdown/lists/mod.rs
+- darkmatter/lib/src/markdown/compose/expression/scope/iterable.rs
+- darkmatter/lib/src/markdown/compose/expression/scope/projection.rs
+- darkmatter/lib/src/markdown/compose/expression/call_check.rs
+- darkmatter/lib/src/markdown/compose/expression/editor_reads.rs
+- darkmatter/lib/src/markdown/compose/expression/mod.rs
+- darkmatter/lib/src/markdown/compose/expression/data/load.rs
+- darkmatter/lib/src/markdown/compose/context/options.rs
+- darkmatter/lib/src/markdown/compose/call_precheck.rs
+- darkmatter/lib/src/markdown/schemas/slots/session.rs
+- darkmatter/lib/src/markdown/schemas/slots/observe.rs
+- darkmatter/lib/src/markdown/schemas/slots/observe_tests.rs
+- darkmatter/lib/tests/l1/list_row_shapes.rs
+- darkmatter/lib/tests/l1/main.rs
+- darkmatter/dmls/src/slot_jobs.rs
+- darkmatter/dmls/src/providers/dsl.rs
+- darkmatter/dmls/src/providers/frontmatter.rs
+- darkmatter/dmls/src/diagnostics/call_check.rs
+- darkmatter/dmls/src/diagnostics/frontmatter.rs
+- darkmatter/dmls/src/overlay/error_codes.rs
+- darkmatter/dmls/src/overlay/event_views.rs
+- darkmatter/dmls/tests/l1/typed_list_editor.rs
+- darkmatter/dmls/tests/l1/lifecycle_list_errors.rs
+- darkmatter/dmls/tests/l1/registered_error_codes.rs
+- darkmatter/dmls/tests/l1/main.rs
+- darkmatter/dmls/tests/l1/yaml_document_editor.rs
+docs_updated_during_phase_5:
+- darkmatter/docs/topics/loading-data.md
+- darkmatter/docs/topics/lifecycle/host-artifact.md
+- darkmatter/dmls/docs/diagnostics.md
+- darkmatter/docs/lsp/features.md
+- darkmatter/docs/use-skills/use-dmls/features.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+- .claude/skills/darkmatter/SKILL.md
+- .claude/skills/darkmatter/dmls.md
+- darkmatter/docs/use-skills/use-dmls/features.md
 ---
 
 # Implement list documents
@@ -666,7 +795,7 @@ two refused invocations per CLI loader route for wiring.
 
 ### Sequence assembly and verification
 
-- [ ] Assemble sequence plans
+- [x] Assemble sequence plans
   - Replace the duplicate formal rendering in `sequence/formal.rs` and
     `declarations.rs::PreparedSequenceSchema` with shared preparation and rendering.
     Keep Claudine's inline-container `$schema` check timing. Feed the renderer's raw
@@ -689,7 +818,7 @@ two refused invocations per CLI loader route for wiring.
     rows at launch preflight after `initialize`, reuse them on
     iterations and retries, and preserve passive structural recovery with authored
     locations.
-- [ ] Verify sequence parity
+- [x] Verify sequence parity
   - Add Claudine library and CLI L1 tests asserting full row equality across inline,
     moved whole built-in, and registered sequence data reads with matching inputs. Cover
     prepared setters and `initialize` writes, moved path origins, reserved/action keys
@@ -705,7 +834,7 @@ two refused invocations per CLI loader route for wiring.
 
 ### Wave 5
 
-- [ ] Infer row shapes
+- [x] Infer row shapes
   - Add a pure declaration-to-shape projection in `markdown/lists/` for the generated
     fields, templates, inline state declarations, union alternatives, and raw accepted
     types from Rules 16–17. Reuse `expression/scope` shapes and existing member
@@ -716,7 +845,7 @@ two refused invocations per CLI loader route for wiring.
     and optional schema defaults. Use missing source paths in passive API controls to
     prove it neither probes nor evaluates them. Verify already-supplied facts type
     `slug` in a callback and enable the closed-shape misspelling finding.
-- [ ] Type lifecycle errors
+- [x] Type lifecycle errors
   - Consume the shared code/detail declarations in
     `dmls/src/providers/{dsl,frontmatter}.rs` and `diagnostics/call_check.rs` for
     completion and validation of `err.code` and `err.detail`. Scope detail fields to the
@@ -734,7 +863,7 @@ two refused invocations per CLI loader route for wiring.
 
 ### Background publication
 
-- [ ] Publish editor facts
+- [x] Publish editor facts
   - Extend the existing `SlotJob`/`SlotSnapshots` observation path rather than creating
     another worker. Collect literal call sites from current parsed expressions,
     including callback sites and uses outside whole-value frontmatter, with existing

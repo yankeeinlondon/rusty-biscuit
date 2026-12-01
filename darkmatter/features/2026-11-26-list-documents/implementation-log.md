@@ -90,6 +90,8 @@ packages:
     - darkmatter-lsp
     - simplified-schema
     - claudine
+    - claudine-cli
+    - biscuit-tui
 decisions-for-review:
     - |-
         Format 4 `list-rendering` is validated in the shared member admission (`simplified_schema::member_envelope`, format-aware `admit_member_in`/`admit_member_text_in`) and the member is prepared with a set-aside admission (`parse_standalone_schema_document_setting_aside`) instead of adding `list-rendering` to `simplified-schema/schemas/yaml-schema.yaml`. Alternative: declare the key in the `yaml-schema` definition, which would let an ordinary schema-root YAML kind carry list metadata too (the spec reserves it to registrations) and would need a format gate inside the definition. If reversed: add the key to the definition, drop `Admission::SettingAside` and `admit_recognized_setting_aside`, and keep the format check in `admit_kind`.
@@ -155,6 +157,42 @@ decisions-for-review:
         `md schema validate` and DMLS report list structural findings in a new `YamlValidation::list_findings` field. Any finding makes the report invalid. A generic schema problem is dropped only when every pointer it covers also has a list finding. In the CLI JSON output, findings are added to the existing `problems` array with new `code` and `detail` fields, and `kind` maps missing to `missing`, null or wrong type to `type`, and anything else to `invalid`. The alternative was a separate `list_problems` array, which older readers of `problems` would not see. If reversed: change `cli/src/commands/schema/validate.rs` and `cli/schemas/output/schema-validate.yaml`.
     - |-
         The editor's YAML diagnostics place a list finding at the key for an unknown or reserved key, at the mapping that lacks a missing value, and at the value otherwise (an empty `$state: []` is located at the value). This matches how schema problems are located.
+    - |-
+        Claudine publishes two registration formats. `claudine registrations publish` always installs format 4 (with the generated `list-rendering` block on the `kind: sequence` member); `claudine setup` and `doctor --fix` keep whatever format an installed, admitted Claudine manifest already has, and write format 3 for a fresh home, a cleanup-only format 2 bundle, or a manifest Darkmatter does not admit (malformed, a future version, or not Claudine's), overwriting it as before. In-process selection always uses format 4. Alternative: refuse to publish over a future-version manifest, which would strand a user until they upgrade; or make setup write format 4 now, which the spec defers until republishing is requested. If reversed: change the format choice in `config/setup.rs` and `doctor/registration.rs` and the tests in `registration_formats.rs`.
+    - |-
+        The generated reserved template keys for Claudine's `sequence` list kind are `group, loop, $state, template, default-values, $schema`: the plan's declaration keys plus `$schema`, and also `group` and `loop`, because Claudine already refused those two as template keys. Alternative: the plan's list only, which would let a template inject a `group:` or `loop:` default. If reversed: edit `published.rs::sequence_list_rendering()` and its unit test.
+    - |-
+        Darkmatter whole-YAML validation now keeps a schema `RemovedKey` problem (with its replacement hint) over a list `Reserved` finding for the same key, because Claudine's registered `sequence` kind reserves its retired task keys (`setup`, `teardown`, ...) and the reserved finding was hiding the removal advice in `md schema validate`, DMLS, and Claudine's dry run. Every other list finding still replaces the schema problem at its pointer. Alternative: drop retired keys from the registered `reserved-keys`, which the plan's Rule 11 requires. If reversed: remove the precedence branch in `yaml_documents/mod.rs` and the test `a_removed_key_the_list_kind_also_reserves_keeps_its_removal`.
+    - |-
+        Running a `kind: list` file directly (`claudine sequence roster.yaml`) is not a route: it reports the list's structural findings, and a valid list gets the existing 'does not define a `sequence`' error (the dry run agrees, through `sequence/mod.rs::direct_list_findings`). Alternative: run the rows as steps. The follow-up feature `2026-11-26-markdown-sequence-states` owns `composition.list_not_runnable`, which would replace the generic hint.
+    - |-
+        A list failure inside Claudine is one new variant, `CompositionError::SequenceList`, whose `code()` is the list's own `dm.list.*` code, located at the list file and the property from its pointer; lifecycle snapshots select the list error ahead of a generic wrapper, and `ClaudineDiagnostics::snapshot_for_code` answers `dm.list.*`. No `composition.*` wrapper code was added. Alternative: a wrapper code such as `composition.sequence_list` with the list error as its cause. If reversed: add the code to Claudine's catalog and change `error/mod.rs` and `diagnostics/snapshot.rs`.
+    - |-
+        Claudine-authored formal lists use mixed codes. Claudine's own checks of each authored row (null or wrong-type row, wrong-type or missing name, reserved and retired keys, reserved template keys) keep their Claudine codes and run over the whole list before any template; what only the shared renderer judges uses `dm.list.*`: a finished-row `$state` failure (`composition.failed` before, now `dm.list.state`), an unresolvable `$state` (`dm.list.invalid_declaration`), a template expression failure (`dm.list.template_expression`), a blank name (accepted before when no template, now `dm.list.invalid_name`), and `$( ... )` in a template (`dm.list.template_shell`). Alternative: map every row failure to `dm.list.*`, which would drop Claudine's retired-key remedies that the plan says to preserve. If reversed: change `formal.rs::authored_row_refusal` and the affected tests.
+    - |-
+        On every Claudine route the keys hidden from a list template are the ones the declaring document's own schema isolates (the same rule a `kind: list` file follows, so moving a list into a file changes nothing). Alternative: hide isolated keys only from caller inputs. If reversed: edit `formal.rs::isolated_keys` and the isolated-key test in `formal/tests.rs`.
+    - |-
+        In Claudine's dry run (recovering render), a row that fails `$state` still counts toward the kept rows' `index`/`count`, while structurally invalid rows do not (kept rows show as 1, 3, 4 of 4), following the plan's 'compact numbering of structurally valid rows before pruning state failures'. Alternative: renumber after pruning. If reversed: change `render_recovering` numbering in Darkmatter `lists/render.rs` and the recovery tests.
+    - |-
+        An effectful function call in a formal `template:` is now refused as an error in Claudine's dry run (it reported 'not checked' before), because list templates refuse effectful built-ins before their arguments run. If reversed: special-case the dry run, which would let a template that the run refuses pass the check.
+    - |-
+        Claudine's `$state` for a formal list is prepared again on every render instead of being cached in the bounded unchanged-owner preflight cache the plan mentions. Alternative: cache prepared contracts keyed in `NestedSources` with dependency checks. If reversed: add that cache key; behavior is unchanged, only work.
+    - |-
+        The caller's file origins (what a caller typed for a `file(...)` value) reach list templates through a new Darkmatter `ComposeReport::caller_file_origins` field, carried by Claudine's `OwnerValues` and a default `DocumentFrontmatter::caller_file_origins()` method, and installed with `ResolutionContext::with_caller_file_origins`. Reads already resolved to the caller's file; the origins fix error messages to name the value as written. Alternative: recompute the origins in Claudine from `CallerInputLayers`, duplicating Darkmatter's caller-file resolution. If reversed: drop the report field and recompute in `formal.rs`/`source.rs`.
+    - |-
+        The plan asked to exercise `dm.list.requirement` in a lifecycle `failure` handler. A list renders during launch preflight, before any task starts, so its failure reaches `blocked` (and `finalize`), never `failure`. The CLI test asserts the code and detail in the root `blocked` handler, and the Claudine docs and caller skill examples now use `blocked:`. Alternative: render lists after launch so `failure` sees them, which would lose the pre-launch check. If reversed: move list rendering after launch and update the docs and `sequence_list_parity.rs`.
+    - |-
+        `biscuit-tui/docs/style-guide/style-guide.yaml` listed its `agent` default before a `model` default that reads `agent`; under ordered defaults rows without an agent rendered `model: ''`. The two defaults were swapped so the file renders what it did before. Alternative: leave it and accept the changed result. If reversed: swap them back.
+    - |-
+        In the editor, a `load_data` read of a recognized list stops pending (new `PendingReason::ListRows`) right after its declaration is read and parsed, so the whole property holding the call shows no value and gets no schema verdict, and the call is typed only by the declaration. The plan asked to suppress observed-value typing for such calls and their direct result properties; it did not say whether the rest of the property's expression should still be evaluated. Alternative: return a placeholder value (for example an empty array) and keep evaluating, which would let other parts of the property be observed but would publish a value the list never produced. If reversed: replace the pending return in `data/load.rs` with a placeholder and drop `ListRows` handling.
+    - |-
+        Declaration typing is conservative: every field an inline `$state` declares is `unknown` and may be absent, even a field declared `string`, because `$state` validates a coerced copy and a row may write `"3"` for a number. Only `name` and the five generated fields get fixed types. Alternative: give a `$state` field its declared type when no conversion could change the raw type (for example `string` or a literal), which types more but needs the conversion engine's rules in the projection. If reversed: extend `lists/shape.rs::state_arms` to carry each field's definition and map it through the coercion facts.
+    - |-
+        A row type is closed only when its `$state` arm is an inline mapping with `$constraints: { closed: true }` and no pattern key or `$extends`/spread. A template key or execution key not declared in that closed state is still offered as a member (so it never gets a false undeclared-member warning, although such a row would fail `$state` at render). Alternative: treat a closed state as authoritative and drop template keys it does not declare. If reversed: filter `base` fields by the arm's declared keys in `row_shape`.
+    - |-
+        DMLS knows Darkmatter's shared `dm.list.*` codes in every lifecycle stack. On a host with an open code set (`md`, or a registered host that publishes no codes) only an unknown literal starting with `dm.list.` is flagged; other codes stay open text. Where no guard proves a code, `err.detail.` completion offers the union of the shared list detail fields on every host, Claudine included. For a code both the host artifact and the shared catalog define, the shared (typed) definition wins. Alternatives: offer nothing without a proof (the previous behavior), or let the host's entry win. If reversed: `dmls/src/overlay/error_codes.rs::KnownCodes` (`for_host`, `shared_fields`) and `providers/frontmatter.rs::detail_field_completions`.
+    - |-
+        DMLS's slot worker session now carries the document's registered hosts (`SlotSession::with_registered_hosts`), so a registered list kind is recognized not only by the property observation but also by a schema-slot template that reads it, matching what composition does. Alternative: give the registered hosts only to the observation. If reversed: pass the hosts to the observation request instead of the session in `dmls/src/slot_jobs.rs::run_job`.
 source_files_during_phase_3:
     - darkmatter/lib/src/markdown/compose/context/options.rs
     - darkmatter/lib/src/markdown/compose/expression/data/error.rs
@@ -194,12 +232,138 @@ docs_created_during_phase_3: []
 skills_files_updated_during_phase_3:
     - .claude/skills/darkmatter/SKILL.md
 message-to-agent: |-
-    Phase 3 contracts for Phase 4 onward:
-    - `load_data` renders lists itself (`data/load.rs::recognized_list`/`render_list`). Claudine should call the renderer directly (`ListDeclaration::from_parts`, `PreparedList::prepare`/`render`/`render_recovering`) with a `ListCaller` over its prepared values, not go through `load_data`.
-    - A `ListFailure::List` reached through an expression is `ExpressionError::List(Box<ListLoadError { error, text }>)`. `ExpressionError::list_failure()` returns it, and `ListError::find_in` looks through it, so lifecycle `err.code`/`err.detail` work. `try` recovers it only when `ListError::is_recoverable()`.
-    - `ListAuthority` now also carries the caller's isolated keys (`with_isolated_keys(Option<IsolatedKeys>)`, filled from `ComposeOptions.list_isolated_keys` after schema preparation) and a per-scope `KindRegistry` cache (`kind_registry_for`). A Claudine `ListCaller` should apply the same isolated set it uses for child inheritance (`ListCaller::with_isolated`).
-    - `YamlValidation::list_findings` (with `list_finding_range`/`list_finding_position`) holds structural findings for `kind: list` and selected registered list kinds; DMLS and `md schema validate` already project them. Editor facts (Phase 5) are not wired.
-    - Not done here: the caller skills (`use-darkmatter`, `use-dmls`) do not mention lists yet, and `just publish-skills` was not run. Phase 6 owns that. The spec's `dasherize` still does not exist (`kebab_case` does). An inline `as` object must allow the generated fields; this is documented in `loading-data.md`.
+    Phase 5 (DMLS) contracts for Phase 6:
+    - Editor typing of list reads: `darkmatter::markdown::lists::{rows_shape, row_shape, ListFacts}` (`lists/shape.rs`), `DeclaredTypes::with_list_facts`, `ComposeOptions::with_list_facts`. Under an editor observation `load_data` never renders a list: it stops with `PendingReason::ListRows` and records `ObservedCall::list_rows` (literal file, no or `null` `as` only). DMLS keeps the facts on `PropertyView::list_facts` and uses them in completion/hover (`providers/dsl.rs`) and diagnostics (`diagnostics/call_check.rs`). User doc: `darkmatter/docs/topics/loading-data.md` "Typing a list read in the editor" (written this phase); Phase 6 should link it from `docs/topics/dmls.md` and the new `list-documents.md` rather than restate it.
+    - Lifecycle error typing: `dmls/src/overlay/error_codes.rs::KnownCodes` merges Darkmatter's `ListErrorCode` catalog into every stack (md included). Docs already updated: `docs/topics/lifecycle/host-artifact.md`, `dmls/docs/diagnostics.md`, `docs/lsp/features.md`, `docs/use-skills/use-dmls/features.md`.
+    - NOT done (Phase 6 owns publication): `just publish-skills` for `use-dmls` after the edit to `docs/use-skills/use-dmls/features.md`.
+    - The worktree still holds uncommitted Phase 4 edits (claudine/*, several darkmatter compose files); they are not Phase 5's.
+source_files_during_phase_4:
+    - darkmatter/lib/src/markdown/compose/context/report.rs
+    - darkmatter/lib/src/markdown/compose/expression/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/resolve_ctx.rs
+    - darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+    - darkmatter/lib/src/markdown/compose/tests/schema.rs
+    - darkmatter/lib/src/markdown/lists/render.rs
+    - darkmatter/lib/src/markdown/lists/tests.rs
+    - darkmatter/lib/src/markdown/schemas/yaml_documents/mod.rs
+    - darkmatter/lib/tests/l1/list_yaml_validation.rs
+    - claudine/cli/src/commands/registrations.rs
+    - claudine/cli/tests/l1/dry_run_body_mode.rs
+    - claudine/cli/tests/l1/dry_run_source_effects.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/l1/registrations_command.rs
+    - claudine/cli/tests/l1/sequence_frozen_graph.rs
+    - claudine/cli/tests/l1/sequence_list_parity.rs
+    - claudine/cli/tests/l1/sequence_sources_cli.rs
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/src/composition/coordinator/tests.rs
+    - claudine/lib/src/composition/error/mod.rs
+    - claudine/lib/src/composition/error/render/mod.rs
+    - claudine/lib/src/composition/error/render/sequence.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/lib/src/composition/registration.rs
+    - claudine/lib/src/composition/registration/formats.rs
+    - claudine/lib/src/composition/registration/published.rs
+    - claudine/lib/src/composition/registration/repair.rs
+    - claudine/lib/src/composition/registration/repair_tests.rs
+    - claudine/lib/src/composition/schema/bundle.rs
+    - claudine/lib/src/composition/schema/mod.rs
+    - claudine/lib/src/composition/select/tests.rs
+    - claudine/lib/src/composition/sequence/declarations.rs
+    - claudine/lib/src/composition/sequence/declarations/tests.rs
+    - claudine/lib/src/composition/sequence/document.rs
+    - claudine/lib/src/composition/sequence/document/tests.rs
+    - claudine/lib/src/composition/sequence/expr.rs
+    - claudine/lib/src/composition/sequence/formal.rs
+    - claudine/lib/src/composition/sequence/formal/tests.rs
+    - claudine/lib/src/composition/sequence/mod.rs
+    - claudine/lib/src/composition/sequence/normalize.rs
+    - claudine/lib/src/composition/sequence/preflight/check.rs
+    - claudine/lib/src/composition/sequence/preflight/inputs.rs
+    - claudine/lib/src/composition/sequence/preflight/inputs/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/check_tree.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/scoped_graph.rs
+    - claudine/lib/src/composition/sequence/source.rs
+    - claudine/lib/src/composition/sequence/tests.rs
+    - claudine/lib/src/composition/types.rs
+    - claudine/lib/src/config/setup.rs
+    - claudine/lib/src/diagnostics/snapshot.rs
+    - claudine/lib/src/doctor/registration.rs
+    - claudine/lib/src/doctor/registration_tests.rs
+    - claudine/lib/src/test_support.rs
+    - claudine/lib/tests/l1/claudine_trigger_selection_parity.rs
+    - claudine/lib/tests/l1/list_sequence_routes.rs
+    - claudine/lib/tests/l1/main.rs
+    - claudine/lib/tests/l1/registration_formats.rs
+    - claudine/lib/tests/l1/sequence_list_parity.rs
+    - claudine/registration/composition.yaml
+    - claudine/registration/inline-composition.yaml
+    - claudine/registration/sequence-document.yaml
+docs_updated_during_phase_4:
+    - claudine/README.md
+    - claudine/docs/cli/doctor.md
+    - claudine/docs/cli/registrations.md
+    - claudine/docs/cli/setup.md
+    - claudine/docs/topics/configuration.md
+    - claudine/docs/topics/schemas.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/use-skills/use-claudine/cli.md
+    - claudine/docs/use-skills/use-claudine/config.md
+    - claudine/docs/use-skills/use-claudine/library.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+    - darkmatter/docs/topics/host-registration.md
+    - darkmatter/docs/topics/loading-data.md
+    - biscuit-tui/docs/style-guide/style-guide.yaml
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/claudine/architecture.md
+    - .claude/skills/claudine/module-map.md
+    - .claude/skills/darkmatter/SKILL.md
+    - claudine/docs/use-skills/use-claudine/cli.md
+    - claudine/docs/use-skills/use-claudine/config.md
+    - claudine/docs/use-skills/use-claudine/library.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+source_files_during_phase_5:
+    - darkmatter/lib/src/markdown/lists/shape.rs
+    - darkmatter/lib/src/markdown/lists/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/scope/iterable.rs
+    - darkmatter/lib/src/markdown/compose/expression/scope/projection.rs
+    - darkmatter/lib/src/markdown/compose/expression/call_check.rs
+    - darkmatter/lib/src/markdown/compose/expression/editor_reads.rs
+    - darkmatter/lib/src/markdown/compose/expression/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/data/load.rs
+    - darkmatter/lib/src/markdown/compose/context/options.rs
+    - darkmatter/lib/src/markdown/compose/call_precheck.rs
+    - darkmatter/lib/src/markdown/schemas/slots/session.rs
+    - darkmatter/lib/src/markdown/schemas/slots/observe.rs
+    - darkmatter/lib/src/markdown/schemas/slots/observe_tests.rs
+    - darkmatter/lib/tests/l1/list_row_shapes.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/dmls/src/slot_jobs.rs
+    - darkmatter/dmls/src/providers/dsl.rs
+    - darkmatter/dmls/src/providers/frontmatter.rs
+    - darkmatter/dmls/src/diagnostics/call_check.rs
+    - darkmatter/dmls/src/diagnostics/frontmatter.rs
+    - darkmatter/dmls/src/overlay/error_codes.rs
+    - darkmatter/dmls/src/overlay/event_views.rs
+    - darkmatter/dmls/tests/l1/typed_list_editor.rs
+    - darkmatter/dmls/tests/l1/lifecycle_list_errors.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/dmls/tests/l1/main.rs
+    - darkmatter/dmls/tests/l1/yaml_document_editor.rs
+docs_updated_during_phase_5:
+    - darkmatter/docs/topics/loading-data.md
+    - darkmatter/docs/topics/lifecycle/host-artifact.md
+    - darkmatter/dmls/docs/diagnostics.md
+    - darkmatter/docs/lsp/features.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/darkmatter/SKILL.md
+    - .claude/skills/darkmatter/dmls.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
 ---
 
 # Implementation Log for 2026-11-26-list-documents (6 phases)
@@ -491,3 +655,194 @@ metadata", "Classify list routes"), followed by "Assemble sequence plans" and
   Scoped runs: claudine sequence/diagnostic/snapshot/error/shipped/trigger/list/
   conformance/preflight/check/dry_run 2332 passed; claudine-cli sequence/dry_run/
   list/diagnostic/conformance 3924 passed (the one excluded test was fixed above).
+
+Note: the author's concurrent commit job committed part of this phase while it
+ran (`4260db9ad` Darkmatter removed-key fix, `307c5e0e4` Claudine routes and
+format 4, `d72d1e6bd` planning). Phase 4's file lists are computed from the
+diff against `b0646b74d` plus the working tree.
+
+### Sequence assembly — Assemble sequence plans
+
+- Every formal route (direct document, referenced whole document, inline root,
+  strict and recovering inline containers, preflight root check) renders through
+  `formal.rs::render_formal_plan`: Claudine's authored-row checks first (null,
+  wrong type, name, reserved/retired keys keep their Claudine codes and run
+  before any template), then Darkmatter's `PreparedList` with the registered
+  `sequence` policy (`sequence_policy()`), then `plan_rendered_rows` for the
+  task grammar and `SequencePlan`. `sequence_id` is allocated first and laid
+  over the `$state` view only (`RenderOptions::with_validation_fields`).
+- Removed duplicates: `apply_template`, `expand_scalar_shorthand`,
+  `normalize_formal_plan_prepared`/`_recovering`, `prepare_state_schema`,
+  `PreparedSequenceSchema::validate_states`/`validate_step`, and
+  `CompositionError::SequenceStateSchemaViolation`. `PreparedSequenceSchema`
+  remains only for the inline container's `$schema` check (timing unchanged).
+- New Darkmatter `PreparedList::fill_default` (one key's default against the
+  row plus earlier defaults); preflight input discovery uses it through
+  `formal::fill_template_default`, leaving an unavailable input deferred.
+- User-visible changes: `$state` failure `composition.failed` → `dm.list.state`;
+  unresolvable `$state` → `dm.list.invalid_declaration`; template expression
+  failure → `dm.list.template_expression`; blank name (accepted before when no
+  template) → `dm.list.invalid_name`; `$( … )` in a template → `dm.list.template_shell`;
+  an effectful call in a template is refused (dry run reported "not checked").
+  Defaults fill in authored order and a default reading its own or a later key
+  sees it unset; isolated keys are hidden from templates.
+- `biscuit-tui/docs/style-guide/style-guide.yaml`: its template listed `agent`
+  before `model`, and `model` read `agent`; under ordered defaults rows with no
+  agent rendered `model: ''`. The two defaults were reordered so the file keeps
+  its old result.
+- Tests: new `claudine/lib/src/composition/sequence/formal/tests.rs` (8),
+  nested-container test in `preflight/tests/scoped_graph.rs`, updated
+  `check_tree.rs`, `dry_run_body_mode.rs`, `dry_run_source_effects.rs`,
+  `sequence_sources_cli.rs`, `darkmatter/lib/src/markdown/lists/tests.rs`
+  (`fill_default`). Scoped runs: claudine lib 2438 passed; claudine-cli 5348
+  passed; darkmatter `test(list)` 524 passed; lints clean.
+
+### Sequence assembly — caller file records
+
+- Template reads of a caller's `file(…)` value already resolved to the caller's
+  file (Darkmatter absolutizes it while preparing the document); what was
+  missing was the origins map used for diagnostics. Darkmatter now records it
+  on `ComposeReport::caller_file_origins` (filled in `pipeline/mod.rs` after
+  caller values resolve) with public `CallerFileOrigins` and
+  `ResolutionContext::with_caller_file_origins`. Claudine carries it through
+  `PreparedComposition`, `sequence/document.rs::OwnerValues` (values + origins),
+  `DocumentFrontmatter::caller_file_origins()`, and installs it on the render's
+  context in `formal.rs` and `source.rs::plan_list_document`. A failed template
+  read now names the value as the caller wrote it.
+- Dry-run gap fixed: the check read a root `kind: list` reference against the
+  root's authored frontmatter instead of its prepared values (so
+  `data=nope.json` passed the dry run and failed the run). It now uses the
+  prepared values, falling back to authored values when they cannot be prepared.
+- CLI runtime needed no change: the root plan is built once after `initialize`
+  (`prepare_root_plan`) and kept in `RootRun::plan` for retries; nested lists
+  are frozen in the preflight graph.
+- Tests: `document/tests.rs::caller_file_values_read_by_a_template` (all three
+  routes, fails with the change disabled); two CLI tests in
+  `sequence_sources_cli.rs` (a run reads the caller's file; a dry run refuses a
+  missing caller file); `sequence_frozen_graph.rs::a_root_retry_that_changes_an_input_keeps_the_planned_template_state`.
+  Scoped: claudine lib 1365 passed; claudine-cli 2067 passed (three
+  `tts_prewarm` tests failed under load and passed alone, 26/26 — load-sensitive,
+  unrelated); darkmatter list/provenance/caller_file 838 passed.
+
+### Verify sequence parity
+
+- New `claudine/lib/tests/l1/sequence_list_parity.rs` (17 tests) and
+  `claudine/cli/tests/l1/sequence_list_parity.rs` (2 tests): full row equality
+  across inline Markdown, a moved whole `kind: list`, `load_data` of the list,
+  and `load_data` of a registered `kind: sequence` (control: unregistered is
+  plain data); moved path origins; reserved/retired/template-reserved keys
+  refused before any template runs; legacy `sequence_id` passes on the run and
+  is `dm.list.state`/`execution_only` on a data read; executables dispatch in the
+  plan and stay row values in `load_data`; named whole-file compatibility;
+  offsets and expression sources stay lenient foreign data; passive recovery
+  keeps authored locations with numbering 1, 3, 4 of 4; CLI setter and
+  `initialize` writes read by a whole-list template.
+- Departure from the plan: the plan asked to exercise `dm.list.requirement` in a
+  `failure` handler. A list renders during launch preflight, before any task
+  starts, so its failure reaches `blocked` (and `finalize`), never `failure`.
+  The CLI test asserts code and detail in the root `blocked` handler, and the
+  docs examples (`claudine/docs/topics/flow-control/sequences.md`,
+  `use-claudine/sequences.md`) that showed `failure:` were corrected.
+- Observed and kept: `load_data` renders row by row, so a reserved key on row 2
+  is reported after row 1's template ran (Claudine's executable routes refuse
+  reserved keys across the list first). A template default that reads its own
+  key gets nothing (the not-yet-filled template key outranks the caller value).
+- `just shipped-schemas`: every artifact current. Scoped: claudine lib 2166
+  passed; claudine-cli 2856 passed; new tests under 1.7 s each.
+
+### Phase gates
+
+- Darkmatter `just test`: 18996 passed, 10 skipped, none at or above 5 s
+  (2 min 15 s). Darkmatter `just lint`: clean.
+- Claudine `just test`, first full run: 1 failure,
+  `test_placement::repository_test_placement` —
+  `claudine/lib/src/composition/registration.rs` reached 828 production lines
+  (limit 800) after the format 4 work. Moved `installed_format` and
+  `Inventories` into the new submodule `registration/formats.rs` (re-exported,
+  no behavior change); the placement test and the 451 registration/repair/
+  doctor/setup tests pass. (An earlier attempt under a 10-minute shell timeout
+  was cut off by the timeout, not by test failures.)
+- Claudine `just test`, rerun after the split: 16050 passed, 16 skipped, none
+  at or above 5 s. Claudine `just lint`: clean.
+- Dependents of Darkmatter's changed public surface (`ComposeReport` gained a
+  field; it is `#[non_exhaustive]`): `cargo check --all-targets` of research,
+  messenger, messenger-cli, biscuit-icon-cli, playa-cli, biscuit-terminal-cli,
+  biscuit-speaks-cli, sniff-detection-cli: clean. Claudine (the main dependent)
+  ran its full suite above.
+- `affected_scope.py` over this phase's working-tree files reports packages
+  `claudine, claudine-cli, darkmatter, test-toolkit, darkmatter-cli`, so both
+  gates were required and ran.
+- Cross-OS: `just cross-check claudine --os windows` passed (7584 run, 7584
+  passed, 6 skipped; the remote tree was a patched tree, so no CI observation
+  was published).
+
+Phase 4 is implementation complete. All four Phase 4 tasks are checked off.
+
+## Phase 5
+
+- Started 2026-12-01. Design: the editor never renders a recognized list.
+  Under an editor observation `load_data` of a recognized list stops pending
+  (`PendingReason::ListRows`) after reading and parsing the declaration, and
+  notes a declaration-only row shape for that call node; the property is
+  pending (no observed-value shape, no verdict) and the call is typed by the
+  declaration facts. Facts are carried as `ListFacts` (erased call → `Shape`)
+  on `DeclaredTypes::with_list_facts` and `ComposeOptions::with_list_facts`.
+- Infer row shapes (lib): `lists/shape.rs` (`rows_shape`, `row_shape`,
+  `ListFacts`), `Shape::object_with` (open/closed object helper shared with
+  `object_of_entries`), `DeclaredTypes::with_list_facts` + `list_fact`,
+  `call_check.rs::expression_type` (fact only for an uncontracted call, before
+  the observed-value shape), `ComposeOptions::with_list_facts` threaded into
+  `call_precheck::check_document` (not an identity input). Tests
+  `lib/tests/l1/list_row_shapes.rs` (10): passive cases build declarations at
+  a nonexistent path and type calls naming a nonexistent file; the compose
+  case proves the facts are the only difference for the misspelling warning.
+  Note: `upper()` accepts numbers by conversion, so field types are asserted
+  as exact type text rather than through a rejected call.
+- Editor branch (lib): `data/load.rs` stops a recognized list under
+  `ctx.editor` with `PendingReason::ListRows` after `note_list_rows`;
+  `expression/mod.rs::declaration_typed_call` records the rows type only for a
+  literal file with no or `null` contract; observation uses the session's
+  list authority. Test
+  `slots/observe_tests.rs::a_list_read_is_typed_by_its_declaration_and_never_rendered`
+  (template calls an undefined function, never reached; contract and dynamic
+  file untyped; denied read pending with no facts; plain YAML still observed).
+- Type lifecycle errors (DMLS, subagent): `overlay/error_codes.rs::KnownCodes`
+  (shared list codes with typed detail in every stack; closed vs open code
+  sets), wired through `event_views.rs`, `providers/frontmatter.rs`,
+  `diagnostics/frontmatter.rs`. I then made the shared catalog's definition
+  win over a host's own entry for a `dm.list.*` code (Claudine publishes none
+  today). Tests: `dmls/tests/l1/lifecycle_list_errors.rs` (5),
+  `registered_error_codes::the_shared_list_codes_are_known_beside_the_hosts_own`,
+  unit `overlay::error_codes::tests::every_host_knows_the_list_codes_and_only_a_closed_set_checks_any_code`.
+  The plan's invalid-list case is
+  `yaml_document_editor::an_invalid_list_carrying_sequence_gets_list_diagnostics_not_sequence_actions`
+  (`sequence:` in a `kind: list` is `dm.list.invalid_root`; no task action is
+  offered under it).
+- Publish editor facts (DMLS, subagent): `slot_jobs.rs` (session gets the
+  registered hosts; `PropertyView::list_facts`; list calls get no
+  observed-value shape; a property that is exactly one fact-typed call gets the
+  rows shape), `providers/dsl.rs`, `diagnostics/call_check.rs`. A registration
+  replacement already changes the document's key, so no new invalidation
+  code. Tests `dmls/tests/l1/typed_list_editor.rs` (13, slowest 0.167 s),
+  including a real format 4 registration replacement; with the wiring removed
+  10 of 13 fail.
+- Requirement → test map: shapes/open/closed/union/nonlocal/imported/coercible/
+  defaults/execution keys/explicit `as` → `list_row_shapes::*`; supplied facts
+  in compose → `list_row_shapes::composition_reports_a_misspelled_member_only_with_supplied_facts`;
+  no template in editor, denied → observe unit test and
+  `typed_list_editor::a_closed_list_types_its_rows_and_proves_a_misspelling`,
+  `an_unrenderable_list_types_in_the_editor_and_fails_to_compose`;
+  missing/denied/edited/stale/buffer/created/registration →
+  `typed_list_editor::*`; `err.code`/`err.detail` → `lifecycle_list_errors::*`.
+
+### Phase gates
+
+- Darkmatter `just test`: 19027 passed, 10 skipped, none at or above 5 s.
+  `just lint`: clean. `just check-tier-coverage darkmatter`: nothing stranded.
+- Dependents: `cargo check -p claudine -p claudine-cli --all-targets` clean
+  (Claudine reads only the unchanged `HostLifecycleProfile::error_codes`; no
+  Claudine code matches `PendingReason` or builds `ObservedCall`).
+- Cross-OS check not run: no path, process, or OS-specific code changed.
+- Not done: `just publish-skills` for `use-dmls` (Phase 6 publishes).
+
+Phase 5 is implementation complete. All three Phase 5 tasks are checked off.
