@@ -1,11 +1,9 @@
 ---
 kind: feature
 created: 2026-11-30
-status: human-in-the-loop
+status: finalized-spec
 area: darkmatter
-needs-rulings: true
-required-rulings:
-    - When to switch lifecycle handlers and machine reports to the new event record
+needs-rulings: false
 reviewed: true
 reviewed-by: codex/gpt-6.2-sol
 reviewed-on: 2026-11-30
@@ -274,9 +272,12 @@ make `interpolate/undefined-untyped` stop composition with exit status 1 while
 the event severity stays `warn`. The warning text must work on both paths.
 A handler's response uses the `Handler` log level.
 
-Changing public codes and field names is intentional. Migrate the repository's
-documents, scripts, and tools before removing the old spellings. The timing
-of the public switch is the author decision in [Open Questions](#open-questions).
+Changing public codes and field names is intentional. During the internal
+migration, prove the new records in tests and the gallery while keeping the
+existing public fields and code selectors on the current contract. Switch the
+public contract together—updating affected commands, lifecycle expressions,
+output schemas, editor support, and repository scripts and documents—once the
+new records are ready.
 
 ```mermaid
 flowchart LR
@@ -442,7 +443,7 @@ failure selection, and failure and cleanup order when a producer migrates.
 
 Each migration accounts for diagnostic codes used by `--allow`, `--deny`,
 help text, DMLS filters, scripts, fixtures, and registered host metadata.
-Replace code selectors on the chosen public switch schedule, preserving how
+Replace code selectors at the coordinated public switch, preserving how
 they allow, deny, or block a check. Keep the documented recovery identifiers
 such as `missing-hyperlinks`. When an old code splits, map its consumers to
 the replacement codes that cover the original condition. Document how to
@@ -505,6 +506,7 @@ over what:
 | Timestamps | Claudine always; `md` when asked | always |
 | Folder name | `darkmatter/user-events/` | `events/`, which would be a third meaning of "event" |
 | The draft event schema (`event.md`) | replaced by `./user-event.yaml` | |
+| When lifecycle handlers and machine reports switch to the new record | switch the public contract together after the internal migration completes; prove new records in tests and the gallery during migration | switching each classification as its migration lands, which mixes old and new shapes within one run |
 
 ## Relationship to other specs
 
@@ -528,7 +530,8 @@ over what:
 ## Slices
 
 Each slice is its own spec, created when the previous one closes. Each one
-shows its effect in the gallery. The public switch follows the ruling below.
+shows its effect in the gallery. The public contract switches together once
+the internal migration is ready.
 
 0. **One renderer** (`2026-11-30-one-error-renderer`). Every document problem
    in `md` and Claudine is drawn as a log entry, from one projection, with
@@ -545,8 +548,9 @@ shows its effect in the gallery. The public switch follows the ruling below.
 3. **Migrate the remaining types**, a type or a small group per spec. Each
    splits the catch-all codes that reach its types, using
    [`./mappings/d-author-tree.md`](./mappings/d-author-tree.md) as the starting
-   inventory. Retire old codes and migrate their callers on the public
-   switch schedule.
+   inventory. Keep existing public fields and selectors intact during
+   migration, then retire old codes and migrate callers together at the
+   coordinated public switch.
 4. **Handler and agent-stream entries** in Claudine's run output.
 
 The first two slices verify a successful run that warns, the same warning
@@ -556,41 +560,6 @@ machine output, and what the lifecycle can read. Include a supplied value
 without an authored line and a case with an authored excerpt. Each migration
 then verifies the relevant code selection, detail fields, output schema, and
 editor behavior for the codes it touches.
-
-## Open Questions
-
-### When should lifecycle handlers and machine reports switch to the new record?
-
-The migration spans multiple slices. Today a handler can read `err.msg`
-for any failure, and a script can read `diagnostics[].source` when a diagnostic
-has a location. The new fields are `err.message` and `diagnostics[].location`.
-The cutover determines which fields a reader can rely on while only some
-classifications have moved.
-
-1. **Switch the public contract together after the internal migration
-   (recommended).** During migration, prove the new records in the gallery
-   and tests. Keep the current public fields and selectors on the existing
-   contract until the new records are ready. Update the affected commands,
-   lifecycle expressions, output schemas, and editor support together.
-   - **Pros.** A generic lifecycle action or script can move to the new field
-     names once. Each command uses one shape for classified events at a time.
-   - **Cons.** The first migrated codes reach public handlers and report
-     readers later. The old projections remain in use until the switch.
-2. **Switch a classification when its migration lands.** After the first
-   migration, a report can contain `interpolate/undefined-untyped` with
-   `location` alongside `dm.reference.failure` with `source`. During the
-   transition a generic handler reads `err.message ? err.message : err.msg`.
-   Document both shapes in machine schemas and carry the corresponding
-   completion, validation, and selector rules until the last migration.
-   - **Pros.** The first classifications reach handlers and report readers
-     early, and each slice retires its affected old codes.
-   - **Cons.** Generic handlers and report readers have to understand both
-     shapes, even within one run. Shared field readers change during the
-     transition and again after it ends.
-
-The coordinated switch is recommended because generic handlers and report
-readers often process failures spanning several classifications. It still
-lets each slice prove its new behavior independently.
 
 ## Non-goals
 
