@@ -1269,6 +1269,35 @@ fn capture_sparse_index_matches_the_full_index_and_invents_no_deletions() {
         );
         assert_eq!(sparse.comparison.comparison_id, full.comparison.comparison_id);
     }
+
+    // `docs/report.md`, "Identity generation 1": the absent `out/b.txt`
+    // contributes its indexed entry, not `null`.
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let oid = |path: &str| repo.git(&["rev-parse", &format!("HEAD:{path}")]);
+    let index_id = index_formula(
+        &head,
+        &[
+            serde_json::json!([{"utf8": "in/a.txt"}, "100644", oid("in/a.txt")]),
+            serde_json::json!([{"utf8": "out/b.txt"}, "100644", oid("out/b.txt")]),
+        ],
+    );
+    assert_eq!(sparse_staged.comparison.head.as_ref().unwrap().inventory_id.as_ref(), Some(&index_id));
+    let unchanged = serde_json::json!({"staged": false, "unstaged": false, "untracked": false});
+    let worktree_id = |out_entry: serde_json::Value| {
+        Digest::of_json(&serde_json::json!({
+            "generation": 1,
+            "kind": "worktree",
+            "head": head,
+            "index": index_id,
+            "entries": [
+                [{"utf8": "in/a.txt"}, {"type": "blob", "mode": "100644", "digest": Digest::of_bytes(b"a\n")}, unchanged],
+                [{"utf8": "out/b.txt"}, out_entry, unchanged],
+            ],
+        }))
+    };
+    let reported = sparse_worktree.comparison.head.as_ref().unwrap().inventory_id.clone();
+    assert_eq!(reported, Some(worktree_id(serde_json::json!({"type": "blob", "mode": "100644", "digest": Digest::of_bytes(b"b\n")}))));
+    assert_ne!(reported, Some(worktree_id(serde_json::Value::Null)), "absence under skip-worktree is no deletion");
 }
 
 /// How the tracked `out/` tree of [`sparse_consumer_fixture`] is checked out.
@@ -1294,6 +1323,9 @@ const SPARSE_OUT_LOCK: &str = "version = 3\n\n[[package]]\nname = \"itoa\"\nvers
 /// Returns the clean worktree report taken before `layout` is applied.
 fn sparse_consumer_fixture(layout: OutLayout) -> (Repo, Report) {
     let repo = Repo::new();
+    // The case-sensitive index lookup (Linux's default) is the one that
+    // treats an excluded directory as unread; use it on every host.
+    repo.git(&["config", "core.ignorecase", "false"]);
     repo.write("Cargo.toml", "[workspace]\nmembers = [\"in\", \"out\"]\nresolver = \"2\"\n");
     repo.write(
         "in/Cargo.toml",
@@ -1326,8 +1358,8 @@ fn sparse_consumer_fixture(layout: OutLayout) -> (Repo, Report) {
     (repo, clean)
 }
 
-/// Recreate the excluded files with one edit each, plus a real edit to the
-/// always-materialized `root.txt`.
+/// Recreate the excluded files with one edit each, add an untracked file
+/// beside them, and make a real edit to the always-materialized `root.txt`.
 fn edit_sparse_consumer_fixture(repo: &Repo) {
     repo.write("out/Cargo.toml", "[package]\nname = \"outer\"\nversion = \"0.1.0\"\n\n[dependencies]\nitoa = \"1\"\n");
     repo.write("out/Cargo.lock", &SPARSE_OUT_LOCK.replace("1.0.0", "1.0.1"));
@@ -1336,6 +1368,7 @@ fn edit_sparse_consumer_fixture(repo: &Repo) {
     repo.write("out/settings.json", "{\"timeout\": 20}\n");
     repo.write("out/settings.yaml", "timeout: 20\n");
     repo.write("out/guide.md", "---\nblast_radius:\n  - another.txt\n---\n# Out\n");
+    repo.write("out/untracked.txt", "new\n");
     repo.write("root.txt", "root v2\n");
 }
 
@@ -1364,16 +1397,31 @@ fn analyze_with_settings_facts(repo: &Repo, inventory_id: &Digest, covered: &[Ve
     report
 }
 
+/// A report's JSON without the local repository ID, which is derived from
+/// each fixture's own Git directory.
+fn json_elsewhere(report: &Report) -> Vec<u8> {
+    let mut report = report.clone();
+    report.comparison.repository = None;
+    json_bytes(&report)
+}
+
 fn head_id(report: &Report) -> Digest {
     report.comparison.head.as_ref().unwrap().inventory_id.clone().expect("a complete worktree side")
 }
 
-/// Review 19, R19-F1: a file recreated outside a sparse checkout's selected
-/// directories is current worktree content. Every consumer of the captured
-/// side reports the same results as in a full checkout with the same edit,
-/// and the absent state keeps the indexed entries.
-#[test]
-fn capture_sparse_checkout_reads_recreated_excluded_files_like_a_full_checkout() {
+/// The full-checkout reports a sparse layout must reproduce.
+struct FullCheckout {
+    clean: Report,
+    edited: Report,
+    stale: Report,
+    fresh: Report,
+    covered: Vec<Vec<u8>>,
+}
+
+/// The full checkout of [`sparse_consumer_fixture`] with the edits applied.
+/// The assertions show the reports reach every consumer, so a sparse
+/// layout's equality with them is not an agreement between empty reports.
+fn full_checkout() -> FullCheckout {
     let (full, clean) = sparse_consumer_fixture(OutLayout::Full);
     edit_sparse_consumer_fixture(&full);
     let expected = analyze(&full, Comparison::Worktree);
@@ -1385,6 +1433,8 @@ fn capture_sparse_checkout_reads_recreated_excluded_files_like_a_full_checkout()
     assert_eq!(
         paths,
         [
+            // An addition has no old path, so it sorts first.
+            "out/untracked.txt",
             "out/Cargo.lock",
             "out/Cargo.toml",
             "out/guide.md",
@@ -1461,8 +1511,22 @@ fn capture_sparse_checkout_reads_recreated_excluded_files_like_a_full_checkout()
     assert!(!stale.relationships.iter().any(|rel| rel.origin == Origin::TestInput));
     let fresh = analyze_with_settings_facts(&full, &edited_id, &covered);
     assert!(fresh.relationships.iter().any(|rel| rel.origin == Origin::TestInput), "{:#?}", fresh.relationships);
+    FullCheckout { clean, edited: expected, stale, fresh, covered }
+}
 
-    for layout in [OutLayout::SparseEntries, OutLayout::SparseDirectory] {
+#[test]
+fn capture_full_checkout_control_reaches_every_sparse_consumer() {
+    full_checkout();
+}
+
+/// Review 19, R19-F1: a file recreated outside a sparse checkout's selected
+/// directories is current worktree content. Every consumer of the captured
+/// side reports the same results as in a full checkout with the same edit,
+/// and the absent state keeps the indexed entries.
+fn sparse_layout_matches_the_full_checkout(layout: OutLayout) {
+    let FullCheckout { clean, edited: expected, stale, fresh, covered } = full_checkout();
+    let edited_id = head_id(&expected);
+    {
         let (repo, sparse_clean) = sparse_consumer_fixture(layout);
         assert_eq!(head_id(&sparse_clean), head_id(&clean), "{layout:?}: one fixture, one identity");
 
@@ -1475,15 +1539,15 @@ fn capture_sparse_checkout_reads_recreated_excluded_files_like_a_full_checkout()
 
         edit_sparse_consumer_fixture(&repo);
         let sparse = analyze(&repo, Comparison::Worktree);
-        assert_eq!(json_bytes(&sparse), json_bytes(&expected), "{layout:?}: the same report as the full checkout");
+        assert_eq!(json_elsewhere(&sparse), json_elsewhere(&expected), "{layout:?}: the same report as the full checkout");
         assert_eq!(
-            json_bytes(&analyze_with_settings_facts(&repo, &head_id(&clean), &covered)),
-            json_bytes(&stale),
+            json_elsewhere(&analyze_with_settings_facts(&repo, &head_id(&clean), &covered)),
+            json_elsewhere(&stale),
             "{layout:?}: facts for the pre-edit identity are stale"
         );
         assert_eq!(
-            json_bytes(&analyze_with_settings_facts(&repo, &edited_id, &covered)),
-            json_bytes(&fresh),
+            json_elsewhere(&analyze_with_settings_facts(&repo, &edited_id, &covered)),
+            json_elsewhere(&fresh),
             "{layout:?}: fresh facts bind to the recreated input"
         );
 
@@ -1494,6 +1558,16 @@ fn capture_sparse_checkout_reads_recreated_excluded_files_like_a_full_checkout()
             assert!(report.files.is_empty(), "{layout:?} {comparison:?}: {:#?}", report.files);
         }
     }
+}
+
+#[test]
+fn capture_sparse_entries_read_recreated_excluded_files_like_a_full_checkout() {
+    sparse_layout_matches_the_full_checkout(OutLayout::SparseEntries);
+}
+
+#[test]
+fn capture_sparse_directory_reads_recreated_excluded_files_like_a_full_checkout() {
+    sparse_layout_matches_the_full_checkout(OutLayout::SparseDirectory);
 }
 
 /// A skip-worktree flag set by hand on a full checkout gets the same
@@ -1575,6 +1649,45 @@ fn capture_skip_worktree_entries_are_observed_on_disk() {
     let with = analyze(&repo, Comparison::Worktree);
     let moved = row(&with, b"sub");
     assert_eq!((moved.kind, moved.new_entry.clone()), (FileKind::Modified, Some(gitlink(&inner))));
+}
+
+/// With `core.ignorecase`, two tracked names that fold together cannot be
+/// told apart on disk. Skip-worktree entries take part: when nothing is
+/// there they keep their indexed entries, and when a file is there neither
+/// name can claim it.
+#[test]
+fn capture_case_folded_names_are_ambiguous_unless_skipped_and_absent() {
+    let repo = Repo::new();
+    // Git itself folds the two names together while it builds the fixture.
+    repo.git(&["config", "core.ignorecase", "false"]);
+    import(&repo, &[&[("100644", b"Dup.txt", b"upper\n"), ("100644", b"dup.txt", b"lower\n")]]);
+    repo.git(&["reset", "-q"]);
+    repo.git(&["update-index", "--skip-worktree", "Dup.txt", "dup.txt"]);
+    repo.git(&["config", "core.ignorecase", "true"]);
+    let ambiguous = [
+        (DiagnosticCode::PathAmbiguous, Some(SideOrBoth::New), Some(GitPath::from("Dup.txt"))),
+        (DiagnosticCode::PathAmbiguous, Some(SideOrBoth::New), Some(GitPath::from("dup.txt"))),
+    ];
+
+    let absent = analyze(&repo, Comparison::Worktree);
+    assert_completed(&absent);
+    assert!(absent.files.is_empty(), "{:#?}", absent.files);
+
+    repo.write("dup.txt", "lower\n");
+    // A case-sensitive filesystem (Linux, with the setting forced) shows
+    // nothing at `Dup.txt`, which then keeps its indexed entry.
+    let folds = repo.root.join("Dup.txt").exists();
+    let present = analyze(&repo, Comparison::Worktree);
+    assert_partial(&present);
+    assert_eq!(located(&present), if folds { &ambiguous[..] } else { &ambiguous[1..] });
+
+    // Control: tracked entries without the flag are ambiguous whether or
+    // not a file is present.
+    repo.git(&["-c", "core.ignorecase=false", "update-index", "--no-skip-worktree", "Dup.txt", "dup.txt"]);
+    std::fs::remove_file(repo.root.join("dup.txt")).unwrap();
+    let unflagged = analyze(&repo, Comparison::Worktree);
+    assert_partial(&unflagged);
+    assert_eq!(located(&unflagged), ambiguous);
 }
 
 #[test]

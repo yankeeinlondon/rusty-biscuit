@@ -87,6 +87,22 @@ The `comparison` object says what the two sides are.
 | `staged` | `HEAD` (or `empty`) | The index |
 | `commits` | `--base` commit tree | `--head` commit tree |
 
+In `worktree` mode, a tracked path the index marks **skip-worktree** is
+still looked for on disk. Git sets that flag on every file outside a sparse
+checkout's selected directories, and `git update-index --skip-worktree` sets
+it by hand. When nothing is at the path, Git treats the absence as matching
+the index, so the new side keeps the indexed entry and no deletion is
+reported. When a file, link, or initialized submodule is there, it is
+captured exactly like any other tracked path, even though `git status` may
+not show it. A sparse index stores an excluded directory as one entry; it is
+expanded into one path per file it holds.
+
+For example, after `git sparse-checkout set --cone in`, the excluded
+`out/settings.toml` is removed from disk and `change` reports nothing. If
+`out/settings.toml` is then recreated with `timeout = 20` instead of
+`timeout = 10`, the report shows it as `modified` with `unstaged: true` and
+a `["timeout"]` configuration change, as in a full checkout.
+
 A **side identity** (`inventory_id`) is a BLAKE3 digest that changes whenever
 anything captured on that side changes. A **comparison identity**
 (`comparison_id`) combines both side identities, the mode, the analyzer
@@ -172,8 +188,11 @@ gives it the empty blob's ID. Without the marker it would hash like an
 ordinarily staged empty file, which produces a different report.
 
 A worktree row's `entry` is the captured on-disk entry in the form of a
-file row's `new_entry`, or `null` for a deleted path. Its `staging` is the
-form of a file row's `staging`. For a path the report lists as added,
+file row's `new_entry`, or `null` for a deleted path. A skip-worktree path
+with nothing on disk is not deleted: its `entry` is the indexed entry, as if
+those bytes were on disk, and its staging flags are computed from it (all
+`false` when the index matches `HEAD`). Each file under a sparse directory
+entry has its own row. Its `staging` is the form of a file row's `staging`. For a path the report lists as added,
 modified, or deleted, both repeat that row's values. An unchanged tracked file has the entry of its bytes and
 `{"staged":false,"unstaged":false,"untracked":false}`.
 
@@ -208,7 +227,13 @@ valid UTF-8. Components are always separated by `/`. Records are sorted by
 raw path bytes. A path a host cannot create (for example a Windows-reserved
 name) still appears in a `commits` or `staged` report, which read only Git
 objects; in `worktree` mode it produces a path-scoped
-`path_not_materializable` diagnostic and a `partial` report.
+`path_not_materializable` diagnostic and a `partial` report. A
+skip-worktree path with such a name cannot be on disk, so it keeps its
+indexed entry instead. On a case-insensitive host (`core.ignorecase`), two
+inventory paths whose names differ only in case, such as `Dup.txt` and
+`dup.txt`, cannot be told apart on disk: each gets a path-scoped
+`path_ambiguous` diagnostic and the report is `partial`. Skip-worktree paths
+are the exception while nothing is on disk; they keep their indexed entries.
 
 A location is a `span` of `position`s: one-based `line` and `column`, plus
 the zero-based UTF-8 `byte` offset. The `end` position is exclusive and is

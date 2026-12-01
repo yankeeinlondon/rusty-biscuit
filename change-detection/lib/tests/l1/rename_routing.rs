@@ -437,18 +437,44 @@ fn rename_markdown_and_unsupported_paths_classify_each_side_independently() {
 /// report matches the intact one, with no Git error. The Git-only modes have
 /// no other copy, fail, and report no detail from the unavailable bytes
 /// (R12-F1.5).
-#[test]
-fn rename_to_disabled_with_an_unavailable_blob_reads_the_disk_side() {
-    let lock = "version = 4\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\n";
-    let tools = "[package]\nname = \"tools\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
-    let cases = [
+fn rename_to_disabled_cases() -> [(&'static str, &'static str, FileAnalysis); 5] {
+    [
         ("data/config.json", "{\"key\": 1}\n", FileAnalysis::Json),
         ("src/extra.rs", "pub fn extra() {}\n", FileAnalysis::Rust),
-        ("tools/Cargo.toml", tools, FileAnalysis::Toml),
-        ("Cargo.lock", lock, FileAnalysis::Toml),
+        ("tools/Cargo.toml", "[package]\nname = \"tools\"\nversion = \"0.1.0\"\nedition = \"2024\"\n", FileAnalysis::Toml),
+        ("Cargo.lock", "version = 4\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\n", FileAnalysis::Toml),
         ("docs/guide.md", "---\nblast_radius: [Cargo.toml]\n---\n# Guide\n", FileAnalysis::MarkdownFrontmatter),
-    ];
-    for (from, content, label) in cases {
+    ]
+}
+
+/// One test per case, so nextest spreads the Git fixtures across cores.
+macro_rules! rename_to_disabled_tests {
+    ($($name:ident => $index:expr),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                rename_to_disabled_with_an_unavailable_blob_reads_the_disk_side($index);
+            }
+        )+
+
+        #[test]
+        fn rename_to_disabled_every_case_has_a_test() {
+            assert_eq!(rename_to_disabled_cases().len(), [$($index),+].len());
+        }
+    };
+}
+
+rename_to_disabled_tests! {
+    rename_to_disabled_json_with_an_unavailable_blob_reads_the_disk_side => 0,
+    rename_to_disabled_rust_with_an_unavailable_blob_reads_the_disk_side => 1,
+    rename_to_disabled_manifest_with_an_unavailable_blob_reads_the_disk_side => 2,
+    rename_to_disabled_lockfile_with_an_unavailable_blob_reads_the_disk_side => 3,
+    rename_to_disabled_markdown_with_an_unavailable_blob_reads_the_disk_side => 4,
+}
+
+fn rename_to_disabled_with_an_unavailable_blob_reads_the_disk_side(index: usize) {
+    let (from, content, label) = rename_to_disabled_cases()[index];
+    {
         let to = format!("{from}.disabled");
         for damage in [None, Some(Damage::Remove), Some(Damage::Corrupt)] {
             let repo = Repo::new();
