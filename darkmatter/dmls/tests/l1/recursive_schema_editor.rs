@@ -933,3 +933,118 @@ fn a_shared_union_hovers_as_its_inlined_alternatives() {
 
     fixture.shutdown();
 }
+
+/// The lifecycle `loop` and action `bundle` types Claudine's common
+/// attributes reach, written into the workspace beside the document.
+fn install_claudine_lifecycle(workspace: &LspWorkspace) {
+    for (name, text) in [
+        ("shared.yaml", include_str!("../../../../claudine/registration/shared.yaml")),
+        ("lifecycle-events.yaml", include_str!("../../../../claudine/registration/lifecycle-events.yaml")),
+        ("action.yaml", include_str!("../../../../claudine/registration/action.yaml")),
+        ("document.yaml", include_str!("../../../../claudine/registration/document.yaml")),
+        ("linking.yaml", include_str!("../../../../claudine/registration/linking.yaml")),
+        ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
+    ] {
+        write(workspace, name, text);
+    }
+}
+
+const LIFECYCLE_SCHEMA: &str = "$schema:\n  $extends: common-attributes@./shared.yaml\n";
+
+/// A `loop` with a `gate` stack, and a `start` item of two loose verbs and
+/// `no_error`, which only the action `bundle` arm admits.
+const LIFECYCLE_VALUES: &str = concat!(
+    "loop:\n",
+    "  max: 2\n",
+    "  gate:\n",
+    "    - info: checked\n",
+    "start:\n",
+    "  - info: starting\n",
+    "    warn: careful\n",
+    "    no_error: false\n",
+);
+
+/// `value` with the workspace path written as `<workspace>`.
+fn without_workspace(value: &Value, workspace: &LspWorkspace) -> Value {
+    let text = serde_json::to_string(value).unwrap();
+    let uri = url::Url::from_directory_path(workspace.path()).unwrap().to_string();
+    let path = serde_json::to_string(&workspace.path().display().to_string()).unwrap();
+    serde_json::from_str(&text.replace(&uri, "<workspace>/").replace(path.trim_matches('"'), "<workspace>")).unwrap()
+}
+
+/// Completion, hover, and a located diagnostic through Claudine's `loop` and
+/// lifecycle `bundle` types, pinned to the editor's complete output: every
+/// completion item's label, kind, and detail in order, the exact hover
+/// text, and the diagnostic's code, message, data, range, and hint. The
+/// pinned record is `tests/fixtures/shared_type_editor/claudine_lifecycle.json`;
+/// a change to how the resolver stores these types must leave it unchanged.
+#[test]
+fn claudine_loop_and_bundle_keep_their_completion_hover_and_diagnostics() {
+    let workspace = LspWorkspace::new();
+    install_claudine_lifecycle(&workspace);
+    let mut fixture = session(&workspace);
+    let mut observed = serde_json::Map::new();
+
+    let (document, diagnostics) =
+        open_text(&mut fixture, &workspace, "valid.md", &markdown(&format!("{LIFECYCLE_SCHEMA}{LIFECYCLE_VALUES}")));
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    for (case, needle, occurrence, skip) in [
+        ("loop key", "\nloop:", 0, 1),
+        ("loop max", "max:", 0, 0),
+        ("loop gate", "gate:", 0, 0),
+        ("gate item verb", "info: checked", 0, 0),
+        ("start key", "\nstart:", 0, 1),
+        ("bundle info", "info: starting", 0, 0),
+        ("bundle warn", "warn:", 0, 0),
+        ("bundle no_error", "no_error:", 0, 0),
+    ] {
+        let markup = hover_at(&mut fixture, &document, offset(&document.text, needle, occurrence, skip));
+        observed.insert(format!("hover {case}"), json!(markup));
+    }
+
+    let incomplete = concat!(
+        "loop:\n",
+        "  max: 2\n",
+        "  \n",
+        "start:\n",
+        "  - info: starting\n",
+        "    \n",
+        "  - \n",
+        "other: 1\n",
+    );
+    let (document, _) =
+        open_text(&mut fixture, &workspace, "incomplete.md", &markdown(&format!("{LIFECYCLE_SCHEMA}{incomplete}")));
+    fixture.flush_server();
+    for (case, needle) in [
+        ("loop keys", "max: 2\n  "),
+        ("bundle keys", "info: starting\n    "),
+        ("empty stack item", "  - \n"),
+    ] {
+        let at = if case == "empty stack item" {
+            offset(&document.text, needle, 0, 4)
+        } else {
+            offset(&document.text, needle, 0, needle.len())
+        };
+        let items = completion_at(&mut fixture, &document, at);
+        observed.insert(format!("completion {case}"), json!(items));
+    }
+
+    let invalid = LIFECYCLE_VALUES.replace("max: 2", "max: [bad]");
+    let (document, diagnostics) =
+        open_text(&mut fixture, &workspace, "invalid.md", &markdown(&format!("{LIFECYCLE_SCHEMA}{invalid}")));
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert_eq!(diagnostics[0]["range"], range_of(&document.text, "[bad]", 0), "{diagnostics:#?}");
+    observed.insert("diagnostics max".to_string(), without_workspace(&json!(diagnostics), &workspace));
+
+    let observed = Value::Object(observed);
+    let pinned: Value =
+        serde_json::from_str(include_str!("../fixtures/shared_type_editor/claudine_lifecycle.json")).unwrap();
+    assert_eq!(
+        observed,
+        pinned,
+        "the editor's output changed; observed:\n{}",
+        serde_json::to_string_pretty(&observed).unwrap()
+    );
+
+    fixture.shutdown();
+}
