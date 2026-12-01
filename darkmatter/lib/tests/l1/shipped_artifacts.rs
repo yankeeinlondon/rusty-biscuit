@@ -332,6 +332,19 @@ fn a_source_mismatch_falls_back() {
 }
 
 #[test]
+fn a_version_1_artifact_falls_back_to_the_compiled_baseline() {
+    // An artifact written before the compact wire is refused at its header
+    // (nothing of it is decoded), and the baseline prepared from text equals
+    // the accepted one (`assert_falls_back` compares every view).
+    let bytes = edited(|value| value["header"]["wire_version"] = json!(1));
+    assert_falls_back(Some(&bytes), current_lower(), FallbackReason::UnsupportedWireVersion, "/header/wire_version");
+    let refused = Registry::load_over(Some(&bytes), current_lower());
+    assert_eq!(refused.refusal().map(|refusal| refusal.pointer.as_deref()), Some(Some("/header/wire_version")));
+    assert!(!refused.baseline_is_accepted());
+    assert_eq!(refused.baseline_json_schema(), Registry::load(Some(CHECKED_IN)).baseline_json_schema());
+}
+
+#[test]
 fn another_preparation_revision_falls_back() {
     let bytes = edited(|value| value["header"]["preparation_revision"] = json!(shipped::PREPARATION_REVISION + 1));
     assert_falls_back(Some(&bytes), current_lower(), FallbackReason::PreparationRevisionMismatch, "/header/preparation_revision");

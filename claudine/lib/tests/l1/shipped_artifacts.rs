@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use claudine::composition::registration::{FileKind, PublishedFile, RegistrationInventory};
 use claudine::composition::schema::bundle::{self, CLAUDINE_TRIGGER_FILES};
-use claudine::composition::schema::shipped::{self, ClaudinePayload, FreshClaudine, Registry};
+use claudine::composition::schema::shipped::{self, FreshClaudine, Registry};
 use darkmatter::markdown::Markdown;
 use darkmatter::markdown::compose::{RequestSnapshot, build_resolution_context};
 use darkmatter::markdown::schemas::catalog::GlobalCatalog;
@@ -33,7 +33,8 @@ use darkmatter::markdown::schemas::{DarkmatterSchemas, EffectiveSchema};
 use darkmatter::config::registration::RegisteredHosts;
 use serde_json::{Value, json};
 use simplified_schema::embedded::EmbeddedDocument;
-use simplified_schema::shipped::{self as mechanism, DependencyFingerprint, FallbackReason, FreshLower, LowerArtifact};
+use simplified_schema::shipped::{self as mechanism, DependencyFingerprint, Digest, FallbackReason, FreshLower, LowerArtifact};
+use simplified_schema::simplified::{DefKey, DefinitionTable};
 
 #[path = "../../examples/shipped_schemas.rs"]
 #[allow(dead_code)]
@@ -66,7 +67,9 @@ fn current_lowers() -> [LowerArtifact; 2] {
 }
 
 fn checked_in_value() -> Value {
-    serde_json::from_slice(CHECKED_IN).expect("the artifact is JSON")
+    // Parsed once per test process: the artifact is 2.4 MB.
+    static VALUE: OnceLock<Value> = OnceLock::new();
+    VALUE.get_or_init(|| serde_json::from_slice(CHECKED_IN).expect("the artifact is JSON")).clone()
 }
 
 /// `value` in the artifact layout: the header pretty-printed, each payload
@@ -84,14 +87,15 @@ fn encode(value: &Value) -> Vec<u8> {
     text.into_bytes()
 }
 
+/// Compact JSON of a served or prepared value, for order-sensitive equality.
+fn compact<T: serde::Serialize + ?Sized>(value: &T) -> String {
+    serde_json::to_string(value).expect("serializable")
+}
+
 fn edited(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
     let mut value = checked_in_value();
     edit(&mut value);
     encode(&value)
-}
-
-fn decoded_checked_in() -> ClaudinePayload {
-    serde_json::from_value(checked_in_value()["payload"].clone()).expect("the payload decodes")
 }
 
 /// A resolution context inside a temporary directory, with a fixture home
@@ -208,20 +212,46 @@ fn shipped_artifact_is_fresh() {
 
 #[test]
 fn the_checked_in_artifact_round_trips_to_uncached_preparation_in_order() {
-    let lowers = current_lowers();
-    let accepted = mechanism::accept::<ClaudinePayload, _>(
-        &shipped::descriptor_over(shipped::sources(), &lowers),
-        Some(CHECKED_IN),
-        |_, payload| Ok(payload),
-    )
-    .expect("the checked-in artifact is accepted");
     let uncached = shipped::prepare_payload(&fresh().0).expect("uncached preparation");
-    assert_eq!(accepted.payload(), &uncached);
-    // `Value` and map equality ignore order; the encoding does not.
-    assert_eq!(serde_json::to_string(accepted.payload()).unwrap(), serde_json::to_string(&uncached).unwrap());
-
     let registry = Registry::load(Some(CHECKED_IN));
     assert_eq!(registry.check_all(), Ok(()));
+    // Each served view equals the complete record it was pooled from.
+    // `Value` and map equality ignore order; the compact encoding does not.
+    for record in &uncached.registered {
+        let served = registry.registered_payload(&record.path);
+        let Some(expected) = &record.payload else {
+            assert!(served.is_none(), "`{}` is matcher-only", record.path);
+            continue;
+        };
+        let served = served.unwrap_or_else(|| panic!("`{}` is served", record.path));
+        assert_eq!(compact(&*served.json_schema), compact(&expected.json_schema), "{}", record.path);
+        assert_eq!(compact(&*served.definitions), compact(&expected.definitions), "{}", record.path);
+        assert_eq!(root_keys(&served.json_schema), root_keys(&expected.json_schema), "{}", record.path);
+        // Allocation order, and every generated key naming its own identity.
+        assert_eq!(allocation(&served.definitions), allocation(&expected.definitions), "{}", record.path);
+        for (key, definition) in expected.definitions.iter() {
+            assert_eq!(served.definitions.key_for_json(&definition.json_key), Some(key), "{}: {}", record.path, definition.json_key);
+        }
+        // The root `$defs` is emitted in allocation order.
+        let emitted: Vec<&String> = served.json_schema["$defs"].as_object().map(|defs| defs.keys().collect()).unwrap_or_default();
+        let allocated: Vec<&String> = served.definitions.iter().map(|(_, definition)| &definition.json_key).collect();
+        assert_eq!(emitted, allocated, "{}", record.path);
+        assert_eq!(served.shape.as_deref(), expected.shape.as_ref(), "{}", record.path);
+        assert_eq!(served.union_arms.as_deref(), expected.union_arms.as_deref(), "{}", record.path);
+        assert_eq!(Some(expected.digest.digest().unwrap()), served.digest, "{}", record.path);
+        // Provenance is served as native paths built from the portable segments.
+        let default_files: simplified_schema::resolve::DefaultFiles =
+            expected.default_files.iter().map(|entry| (entry.property.clone(), entry.file.split('/').collect())).collect();
+        assert_eq!(served.default_files, default_files, "{}", record.path);
+    }
+    let kinds = registry.kinds();
+    assert_eq!(kinds.len(), uncached.kind_definitions.len());
+    for (served, expected) in kinds.iter().zip(&uncached.kind_definitions) {
+        assert_eq!((&served.path, &served.kinds), (&expected.path, &expected.kinds));
+        assert_eq!(compact(&*served.json_schema), compact(&expected.json_schema), "{}", expected.path);
+        assert_eq!(root_keys(&served.json_schema), root_keys(&expected.json_schema), "{}", expected.path);
+    }
+
     let globals: Vec<&str> = registry.globals().globals().map(|global| global.name()).collect();
     assert_eq!(globals, ["group", "loop", "seq"]);
     assert_eq!(
@@ -234,6 +264,260 @@ fn the_checked_in_artifact_round_trips_to_uncached_preparation_in_order() {
     let paths: Vec<&str> = uncached.registered.iter().map(|record| record.path.as_str()).collect();
     let expected: Vec<String> = CLAUDINE_TRIGGER_FILES.iter().map(|file| format!("schemas/{file}")).collect();
     assert_eq!(paths, expected, "records keep the inventory's trigger order");
+}
+
+/// The member names of a JSON object, in order.
+fn root_keys(value: &Value) -> Vec<String> {
+    value.as_object().expect("an object schema").keys().cloned().collect()
+}
+
+/// Every typed definition's identity and generated key, in allocation order.
+fn allocation(table: &DefinitionTable) -> Vec<(DefKey, String)> {
+    table.iter().map(|(key, definition)| (key.clone(), definition.json_key.clone())).collect()
+}
+
+/// Every value under a `name` member anywhere inside `value`.
+fn members_named<'a>(value: &'a Value, name: &str, found: &mut Vec<&'a Value>) {
+    match value {
+        Value::Object(map) => {
+            for (key, member) in map {
+                if key == name {
+                    found.push(member);
+                }
+                members_named(member, name, found);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| members_named(item, name, found)),
+        _ => {}
+    }
+}
+
+#[test]
+fn the_inline_composition_union_keeps_its_arms_and_recursive_definitions() {
+    let registry = Registry::load(Some(CHECKED_IN));
+    let served = registry.registered_payload("schemas/inline-composition.yaml").expect("the payload is served");
+    assert!(served.shape.is_none(), "a root union records arms, not a shape");
+    let arms = served.union_arms.as_deref().expect("two arms");
+    assert_eq!(arms.len(), 2);
+    let lowered = served.json_schema["anyOf"].as_array().expect("a root union");
+    assert_eq!(lowered.len(), 2);
+    for (arm, lowered) in arms.iter().zip(lowered) {
+        for key in ["prompt", "sections"] {
+            assert!(arm.properties.contains_key(key), "each arm declares `{key}`: {arm:?}");
+            assert!(lowered["properties"].get(key).is_some(), "each lowered arm declares `{key}`");
+        }
+    }
+
+    // `stack` and `item` reach each other: every `$ref` they hold names a
+    // definition of the same root schema, and `stack` names `item`.
+    let defs = served.json_schema["$defs"].as_object().expect("a restored `$defs`");
+    for name in ["stack", "item"] {
+        let mut refs = Vec::new();
+        members_named(&defs[name], "$ref", &mut refs);
+        assert!(!refs.is_empty(), "`{name}` refers to other definitions");
+        for target in refs {
+            let target = target.as_str().and_then(|target| target.strip_prefix("#/$defs/")).expect("a local `$defs` reference");
+            assert!(defs.contains_key(target), "`{name}` names `{target}`, which this schema defines");
+        }
+    }
+    let mut stack_refs = Vec::new();
+    members_named(&defs["stack"], "$ref", &mut stack_refs);
+    assert!(stack_refs.contains(&&json!("#/$defs/item")), "`stack` recurses through `item`");
+
+    // The typed table: the same two definitions, each `Ref` a key of the same table.
+    let table = &served.definitions;
+    for name in ["stack", "item"] {
+        let key = table.key_for_json(name).unwrap_or_else(|| panic!("`{name}` is allocated"));
+        let body = serde_json::to_value(&table.get(key).expect("stored").body).unwrap();
+        let mut refs = Vec::new();
+        members_named(&body, "Ref", &mut refs);
+        assert!(!refs.is_empty(), "`{name}` refers to other definitions");
+        for target in refs {
+            let target: DefKey = serde_json::from_value(target.clone()).expect("a definition key");
+            assert!(table.get(&target).is_some(), "`{name}` names `{}`, which this table stores", target.name);
+        }
+    }
+    let item = table.key_for_json("item").unwrap().clone();
+    let stack_body = serde_json::to_value(&table.get(table.key_for_json("stack").unwrap()).unwrap().body).unwrap();
+    let mut refs = Vec::new();
+    members_named(&stack_body, "Ref", &mut refs);
+    assert!(refs.iter().any(|target| serde_json::from_value::<DefKey>((*target).clone()).unwrap() == item));
+}
+
+// ── Pool fixtures ───────────────────────────────────────────────────────────
+
+/// The pool key of `pair`: the digest of its compact bytes, which are the
+/// bytes [`encode`] writes for it.
+fn digest_of(pair: &Value) -> String {
+    Digest::of(compact(pair).as_bytes()).to_string()
+}
+
+/// Adds `pair` to `pool` under its own digest and returns that digest.
+fn intern(value: &mut Value, pool: &str, pair: Value) -> String {
+    let digest = digest_of(&pair);
+    value["payload"][pool].as_object_mut().expect("a pool object").insert(digest.clone(), pair);
+    digest
+}
+
+/// Replaces the entry `digest` of `pool` with `pair` under `pair`'s own
+/// digest, so its fingerprint stays valid, and returns that digest.
+fn rekey(value: &mut Value, pool: &str, digest: &str, pair: Value) -> String {
+    value["payload"][pool].as_object_mut().expect("a pool object").shift_remove(digest).expect("the entry exists");
+    intern(value, pool, pair)
+}
+
+/// The first entry of `pool`: its digest and pair.
+fn first_entry(value: &Value, pool: &str) -> (String, Value) {
+    let (digest, pair) = value["payload"][pool].as_object().expect("a pool object").iter().next().expect("a pool entry");
+    (digest.clone(), pair.clone())
+}
+
+/// `pair` (a typed pool pair) with a body of its own: the same identity and
+/// generated key, another description.
+fn with_another_body(mut pair: Value) -> Value {
+    pair[1]["body"]["Single"]["description"] = json!("a fixture body");
+    pair
+}
+
+/// The JSON object `value` with its members in reverse order.
+fn reversed(value: &Value) -> Value {
+    Value::Object(value.as_object().expect("an object").iter().rev().map(|(key, member)| (key.clone(), member.clone())).collect())
+}
+
+/// The registered records holding a payload, by index.
+fn payload_indices(value: &Value) -> Vec<usize> {
+    let records = value["payload"]["registered"].as_array().unwrap();
+    (0..records.len()).filter(|index| !records[*index]["payload"].is_null()).collect()
+}
+
+#[test]
+fn records_sharing_an_identity_keep_their_own_bodies_and_member_orders() {
+    let mut value = checked_in_value();
+    let [first, second, absent, empty, ..] = payload_indices(&value)[..] else { panic!("four payload records") };
+    let pool = |value: &Value, name: &str, digest: &str| value["payload"][name][digest].clone();
+    let record = |index: usize| format!("/payload/registered/{index}/payload");
+
+    // `second` names one identity with another body, and one `$defs` key
+    // with the same body in another member order; `first` keeps both as
+    // they were.
+    let typed_digest = value.pointer(&format!("{}/definitions/0", record(first))).unwrap().as_str().unwrap().to_string();
+    let typed_position = value.pointer(&format!("{}/definitions", record(second))).unwrap().as_array().unwrap()
+        .iter().position(|digest| digest == &json!(typed_digest)).expect("both records name the identity");
+    let variant_pair = with_another_body(pool(&value, "typed_definitions", &typed_digest));
+    let variant = intern(&mut value, "typed_definitions", variant_pair);
+    *value.pointer_mut(&format!("{}/definitions/{typed_position}", record(second))).unwrap() = json!(variant);
+
+    let json_digest = value.pointer(&format!("{}/json_schema/$defs/0", record(first))).unwrap().as_str().unwrap().to_string();
+    let json_position = value.pointer(&format!("{}/json_schema/$defs", record(second))).unwrap().as_array().unwrap()
+        .iter().position(|digest| digest == &json!(json_digest)).expect("both records name the `$defs` key");
+    let original_pair = pool(&value, "json_schema_definitions", &json_digest);
+    let reordered = json!([original_pair[0].clone(), reversed(&original_pair[1])]);
+    assert_ne!(compact(&reordered), compact(&original_pair), "the body has members to reorder");
+    let reordered_digest = intern(&mut value, "json_schema_definitions", reordered.clone());
+    *value.pointer_mut(&format!("{}/json_schema/$defs/{json_position}", record(second))).unwrap() = json!(reordered_digest);
+
+    // An absent root `$defs` and an empty typed list; an empty `$defs`; the
+    // same for two kinds.
+    value.pointer_mut(&format!("{}/json_schema", record(absent))).unwrap().as_object_mut().unwrap().shift_remove("$defs");
+    *value.pointer_mut(&format!("{}/definitions", record(absent))).unwrap() = json!([]);
+    *value.pointer_mut(&format!("{}/json_schema/$defs", record(empty))).unwrap() = json!([]);
+    value["payload"]["kind_definitions"][0]["json_schema"].as_object_mut().unwrap().shift_remove("$defs");
+    value["payload"]["kind_definitions"][1]["json_schema"]["$defs"] = json!([]);
+
+    // Encoding, reading, and re-encoding the fixture are stable.
+    let bytes = encode(&value);
+    assert_eq!(encode(&serde_json::from_slice(&bytes).unwrap()), bytes);
+    let registry = Registry::load(Some(&bytes));
+    assert_eq!(registry.check_all(), Ok(()));
+    let path = |index: usize| value["payload"]["registered"][index]["path"].as_str().unwrap().to_string();
+    let served = |index: usize| registry.registered_payload(&path(index)).expect("served");
+    let accepted = Registry::load(Some(CHECKED_IN));
+
+    // `first` is unchanged; `second` holds its own copy in its own place.
+    let (first_view, second_view) = (served(first), served(second));
+    assert_eq!(compact(&*first_view.json_schema), compact(&*accepted.registered_payload(&path(first)).unwrap().json_schema));
+    assert_eq!(compact(&*first_view.definitions), compact(&*accepted.registered_payload(&path(first)).unwrap().definitions));
+    let typed_key: DefKey = serde_json::from_value(pool(&value, "typed_definitions", &typed_digest)[0].clone()).unwrap();
+    let (first_body, second_body) = (first_view.definitions.get(&typed_key).unwrap(), second_view.definitions.get(&typed_key).unwrap());
+    assert_eq!(compact(second_body), compact(&pool(&value, "typed_definitions", &variant)[1]));
+    assert_ne!(first_body, second_body);
+    assert_eq!(allocation(&second_view.definitions)[typed_position].0, typed_key, "the variant keeps its allocation position");
+    let json_key = original_pair[0].as_str().unwrap();
+    assert_eq!(compact(&first_view.json_schema["$defs"][json_key]), compact(&original_pair[1]));
+    assert_eq!(compact(&second_view.json_schema["$defs"][json_key]), compact(&reordered[1]), "the member order is the record's own");
+    let second_keys: Vec<&String> = second_view.json_schema["$defs"].as_object().unwrap().keys().collect();
+    assert_eq!(second_keys[json_position], json_key, "the key keeps its position");
+
+    // Absent stays absent, empty restores `{}`, and an empty list is an empty table.
+    assert!(served(absent).json_schema.get("$defs").is_none());
+    assert!(served(absent).definitions.is_empty());
+    assert_eq!(served(empty).json_schema["$defs"], json!({}));
+    assert!(registry.kinds()[0].json_schema.get("$defs").is_none());
+    assert_eq!(registry.kinds()[1].json_schema["$defs"], json!({}));
+    assert_eq!(registry.kinds()[2].json_schema["$defs"], accepted.kinds()[2].json_schema["$defs"]);
+}
+
+/// The artifact with no record naming a pool entry: every registered
+/// `definitions` is `[]`, and every root `$defs` alternately absent or `[]`.
+fn without_pool_references(value: &mut Value) {
+    for (position, index) in payload_indices(value).into_iter().enumerate() {
+        let payload = &mut value["payload"]["registered"][index]["payload"];
+        payload["definitions"] = json!([]);
+        if position % 2 == 0 {
+            payload["json_schema"].as_object_mut().unwrap().shift_remove("$defs");
+        } else {
+            payload["json_schema"]["$defs"] = json!([]);
+        }
+    }
+    for (position, kind) in value["payload"]["kind_definitions"].as_array_mut().unwrap().iter_mut().enumerate() {
+        if position % 2 == 0 {
+            kind["json_schema"].as_object_mut().unwrap().shift_remove("$defs");
+        } else {
+            kind["json_schema"]["$defs"] = json!([]);
+        }
+    }
+}
+
+#[test]
+fn views_naming_no_pool_entry_serve_without_reading_a_pool() {
+    // Control: empty pools are accepted.
+    let empty = edited(|value| {
+        without_pool_references(value);
+        value["payload"]["typed_definitions"] = json!({});
+        value["payload"]["json_schema_definitions"] = json!({});
+    });
+    assert_eq!(Registry::load(Some(&empty)).check_all(), Ok(()));
+
+    // Malformed pools: every view still serves, and only `check_all`, which
+    // reads every section, refuses the first pool.
+    let malformed = edited(|value| {
+        without_pool_references(value);
+        value["payload"]["typed_definitions"] = json!("not a pool");
+        value["payload"]["json_schema_definitions"] = Value::Null;
+    });
+    let registry = Registry::load(Some(&malformed));
+    #[cfg(feature = "work-counters")]
+    let before = darkmatter::work_counters::snapshot();
+    let registered = registry.registered().expect("served without either pool");
+    assert_eq!(registered.len(), CLAUDINE_TRIGGER_FILES.len());
+    for payload in registered.values().flatten() {
+        assert!(payload.definitions.is_empty());
+        assert!(payload.json_schema.get("$defs").is_none_or(|defs| defs == &json!({})));
+    }
+    let kinds: Vec<&str> = registry.kinds().iter().map(|kind| kind.path.as_str()).collect();
+    let accepted = Registry::load(Some(CHECKED_IN));
+    assert_eq!(kinds, accepted.kinds().iter().map(|kind| kind.path.as_str()).collect::<Vec<_>>());
+    #[cfg(feature = "work-counters")]
+    {
+        use darkmatter::work_counters::Work;
+        let work = darkmatter::work_counters::snapshot().since(&before);
+        assert_eq!(work.get(Work::ShippedRuntimePreparation), 0, "{:?}", work.nonzero());
+        assert_eq!(work.get(Work::ArtifactFallbackMalformed), 0, "no pool was read: {:?}", work.nonzero());
+    }
+    let refusal = registry.check_all().expect_err("the typed pool is malformed");
+    assert_eq!(refusal.reason, FallbackReason::MalformedArtifact, "{refusal}");
+    assert_eq!(refusal.pointer.as_deref(), Some("/payload/typed_definitions"), "{refusal}");
+    assert!(registry.registered().is_some(), "a refused pool no view names leaves the views served");
 }
 
 #[test]
@@ -264,6 +548,9 @@ fn cold_accepted_lookups_prepare_nothing() {
         assert!(bundle::is_claudine_owned(&effective, property), "the registered layer declares `{property}`");
     }
     assert_eq!(claudine_globals().globals().count(), 3);
+    let sequence = shipped::formal_sequence_kind();
+    assert_eq!(sequence.path, "schemas/formal-sequence-file.yaml");
+    assert!(sequence.json_schema["$defs"].as_object().is_some_and(|defs| !defs.is_empty()), "its `$defs` is restored from the pool");
     let work = snapshot().since(&before);
     assert_eq!(work.get(Work::ShippedRuntimePreparation), 0, "{:?}", work.nonzero());
     assert_eq!(work.get(Work::PayloadMergeCheck), 0, "{:?}", work.nonzero());
@@ -337,6 +624,27 @@ fn assert_falls_back(bytes: Option<&[u8]>, lower: [LowerArtifact; 2], reason: Fa
 }
 
 #[test]
+fn a_pool_entry_of_the_wrong_shape_is_refused_where_it_is_written() {
+    // A typed pool pair missing its definition is malformed at that entry,
+    // with the parser's coordinates, and the registered view that names it
+    // reports the pool's refusal unchanged while kinds still serve.
+    let mut digest = String::new();
+    let bytes = edited(|value| {
+        let pool = value["payload"]["typed_definitions"].as_object_mut().unwrap();
+        let (key, entry) = pool.iter_mut().next().unwrap();
+        digest = key.clone();
+        *entry = json!([entry[0].clone()]);
+    });
+    let registry = Registry::load(Some(&bytes));
+    let refusal = registry.check_all().expect_err("the typed pool is refused");
+    assert_eq!(refusal.reason, FallbackReason::MalformedArtifact, "{refusal}");
+    assert_eq!(refusal.pointer.as_deref(), Some(format!("/payload/typed_definitions/{digest}").as_str()), "{refusal}");
+    assert!(refusal.line.is_some() && refusal.column.is_some(), "{refusal}");
+    assert!(registry.registered().is_none());
+    assert_eq!(registry.kinds().len(), Registry::load(Some(CHECKED_IN)).kinds().len());
+}
+
+#[test]
 fn missing_bytes_fall_back() {
     assert_falls_back(None, current_lowers(), FallbackReason::MissingArtifact, "");
 }
@@ -361,7 +669,7 @@ fn a_source_mismatch_falls_back() {
         })
         .collect();
     let lowers = current_lowers();
-    let bytes = mechanism::generate(&shipped::descriptor_over(&mutated, &lowers), &decoded_checked_in()).unwrap();
+    let bytes = mechanism::generate(&shipped::descriptor_over(&mutated, &lowers), &checked_in_value()["payload"]).unwrap();
     assert_falls_back(Some(&bytes), current_lowers(), FallbackReason::SourceMismatch, "/header/sources/");
 }
 
@@ -492,6 +800,309 @@ fn a_null_catalog_description_is_none_and_an_absent_one_is_malformed() {
         value["payload"]["globals"].as_object_mut().unwrap().shift_remove("description");
     });
     assert_record_refused(absent, FallbackReason::MalformedArtifact, "/payload/globals");
+}
+
+// ── Pool and reference matrix ───────────────────────────────────────────────
+//
+// One edit of the checked-in artifact per row. Every row is refused with a
+// reason and the pointer of what failed; a malformed row also carries the
+// parser's coordinates. A view naming a refused pool reports the pool's
+// refusal unchanged, so a pool row's pointer is the pool entry's even though
+// `check_all` reaches it through the registered section first. Shape rows
+// key their entry under the digest of its new bytes, so a fingerprint
+// mismatch cannot mask the rule under test.
+
+/// The checked-in artifact's text with the first `from` replaced by `to`: a
+/// raw edit [`encode`] could not produce (duplicate keys, broken syntax).
+fn raw_edited(from: &str, to: &str) -> Vec<u8> {
+    let text = std::str::from_utf8(CHECKED_IN).unwrap();
+    assert!(text.contains(from), "`{from}` is in the artifact");
+    text.replacen(from, to, 1).into_bytes()
+}
+
+/// [`edited`], also returning the pointer the edit computes.
+fn edited_at(edit: impl FnOnce(&mut Value) -> String) -> (Vec<u8>, String) {
+    let mut value = checked_in_value();
+    let pointer = edit(&mut value);
+    (encode(&value), pointer)
+}
+
+/// Rekeys the first entry of `pool` to `make(pair)`, returning the new
+/// entry's pointer.
+fn first_entry_as(pool: &'static str, make: impl FnOnce(Value) -> Value) -> (Vec<u8>, String) {
+    edited_at(|value| {
+        let (digest, pair) = first_entry(value, pool);
+        let digest = rekey(value, pool, &digest, make(pair));
+        format!("/payload/{pool}/{digest}")
+    })
+}
+
+/// Edits the first payload record's `payload` object, returning `at`
+/// under it.
+fn first_payload_as(at: &str, edit: impl FnOnce(&mut Value, &mut Value)) -> (Vec<u8>, String) {
+    edited_at(|value| {
+        let index = first_payload_index(value);
+        let mut payload = value["payload"]["registered"][index]["payload"].take();
+        edit(value, &mut payload);
+        value["payload"]["registered"][index]["payload"] = payload;
+        format!("/payload/registered/{index}/payload{at}")
+    })
+}
+
+/// Appends to the first payload record's reference list at `list`
+/// (`/definitions` or `/json_schema/$defs`) a reference to `make(pair)`,
+/// interned in `pool`, where `pair` is the entry the list names first; a
+/// `null` result appends a well-formed digest no entry has. Returns the
+/// appended reference's pointer.
+fn append_reference(list: &'static str, pool: &'static str, make: impl FnOnce(Value) -> Value) -> (Vec<u8>, String) {
+    edited_at(|value| {
+        let index = first_payload_index(value);
+        let at = format!("/payload/registered/{index}/payload{list}");
+        let first = value.pointer(&at).unwrap()[0].as_str().unwrap().to_string();
+        let pair = make(value["payload"][pool][&first].clone());
+        let digest = if pair.is_null() { "000000000000000f".to_string() } else { intern(value, pool, pair) };
+        let references = value.pointer_mut(&at).unwrap().as_array_mut().unwrap();
+        references.push(json!(digest));
+        format!("{at}/{}", references.len() - 1)
+    })
+}
+
+#[track_caller]
+fn assert_refused_at((bytes, pointer): (Vec<u8>, String), reason: FallbackReason, located: bool) {
+    let registry = Registry::load(Some(&bytes));
+    let refusal = registry.check_all().expect_err("refused");
+    assert_eq!(refusal.reason, reason, "{refusal}");
+    assert_eq!(refusal.pointer.as_deref(), Some(pointer.as_str()), "{refusal}");
+    assert_eq!(refusal.line.is_some() && refusal.column.is_some(), located, "{refusal}");
+    assert_eq!(registry.check_all(), Err(refusal), "a refusal is cached");
+}
+
+macro_rules! refusal_rows {
+    ($($name:ident: $case:expr => $reason:ident, located: $located:literal;)*) => {$(
+        #[test]
+        fn $name() {
+            assert_refused_at($case, FallbackReason::$reason, $located);
+        }
+    )*};
+}
+
+refusal_rows! {
+    // A required pool section and its map.
+    a_missing_typed_pool_section: edited_at(|value| {
+        value["payload"].as_object_mut().unwrap().shift_remove("typed_definitions");
+        "/payload/typed_definitions".into()
+    }) => UnusableRecord, located: false;
+    a_missing_json_pool_section: edited_at(|value| {
+        value["payload"].as_object_mut().unwrap().shift_remove("json_schema_definitions");
+        "/payload/json_schema_definitions".into()
+    }) => UnusableRecord, located: false;
+    a_null_typed_pool: edited_at(|value| {
+        value["payload"]["typed_definitions"] = Value::Null;
+        "/payload/typed_definitions".into()
+    }) => MalformedArtifact, located: true;
+    a_typed_pool_of_the_wrong_type: edited_at(|value| {
+        value["payload"]["typed_definitions"] = json!([]);
+        "/payload/typed_definitions".into()
+    }) => MalformedArtifact, located: true;
+    a_typed_pool_with_one_wrong_entry: first_entry_as("typed_definitions", |_| json!(5)) => MalformedArtifact, located: true;
+    a_typed_pool_of_wrong_entries: edited_at(|value| {
+        let digests: Vec<String> = value["payload"]["typed_definitions"].as_object().unwrap().keys().cloned().collect();
+        let mut first = None;
+        for (index, digest) in digests.iter().enumerate() {
+            let digest = rekey(value, "typed_definitions", digest, json!(index));
+            first.get_or_insert(digest);
+        }
+        // Rekeying moves each entry to the end, in the same relative order.
+        format!("/payload/typed_definitions/{}", first.unwrap())
+    }) => MalformedArtifact, located: true;
+    a_typed_pool_key_that_is_not_a_digest: edited_at(|value| {
+        let (_, pair) = first_entry(value, "typed_definitions");
+        value["payload"]["typed_definitions"].as_object_mut().unwrap().insert("not-a-digest".into(), pair);
+        "/payload/typed_definitions/not-a-digest".into()
+    }) => MalformedArtifact, located: true;
+    a_json_pool_pair_of_the_wrong_shape: first_entry_as("json_schema_definitions", |_| json!({ "key": "item" })) => MalformedArtifact, located: true;
+
+    // One pool entry pair: both members required, each of its type.
+    a_null_typed_pair: first_entry_as("typed_definitions", |_| Value::Null) => MalformedArtifact, located: true;
+    a_typed_pair_whose_key_is_a_number: first_entry_as("typed_definitions", |pair| json!([5, pair[1]])) => MalformedArtifact, located: true;
+    a_typed_pair_whose_definition_is_a_number: first_entry_as("typed_definitions", |pair| json!([pair[0], 5])) => MalformedArtifact, located: true;
+    a_typed_pair_without_its_definition: first_entry_as("typed_definitions", |pair| json!([pair[0]])) => MalformedArtifact, located: true;
+    a_typed_pair_with_a_third_member: first_entry_as("typed_definitions", |pair| json!([pair[0], pair[1], 1])) => MalformedArtifact, located: true;
+    a_typed_atom_with_an_unknown_field: first_entry_as("typed_definitions", |mut pair| {
+        pair[1]["body"]["Single"]["extra"] = json!(true);
+        pair
+    }) => MalformedArtifact, located: true;
+    a_lowered_body_that_is_not_a_schema: edited_at(|value| {
+        let (digest, pair) = first_entry(value, "json_schema_definitions");
+        let digest = rekey(value, "json_schema_definitions", &digest, json!([pair[0], 3]));
+        format!("/payload/json_schema_definitions/{digest}/1")
+    }) => UnusableRecord, located: false;
+    an_entry_under_another_digest: edited_at(|value| {
+        let (digest, pair) = first_entry(value, "typed_definitions");
+        value["payload"]["typed_definitions"][&digest] = with_another_body(pair);
+        format!("/payload/typed_definitions/{digest}")
+    }) => UnusableRecord, located: false;
+    a_repeated_pool_key: {
+        let (digest, pair) = first_entry(&checked_in_value(), "typed_definitions");
+        let entry = format!("\"typed_definitions\":{{\"{digest}\":{},", compact(&pair));
+        (raw_edited("\"typed_definitions\":{", &entry), format!("/payload/typed_definitions/{digest}"))
+    } => MalformedArtifact, located: true;
+    a_pool_that_is_not_json: (raw_edited("\"typed_definitions\":{", "\"typed_definitions\":{,"), "/payload/typed_definitions".to_string()) => MalformedArtifact, located: true;
+
+    // A registered record's ordered typed references.
+    absent_typed_references: first_payload_as("", |_, payload| {
+        payload.as_object_mut().unwrap().shift_remove("definitions");
+    }) => MalformedArtifact, located: true;
+    null_typed_references: first_payload_as("/definitions", |_, payload| payload["definitions"] = Value::Null) => MalformedArtifact, located: true;
+    typed_references_of_the_wrong_type: first_payload_as("/definitions", |_, payload| payload["definitions"] = json!("item")) => MalformedArtifact, located: true;
+    one_wrong_typed_reference: first_payload_as("/definitions/1", |_, payload| payload["definitions"][1] = json!(5)) => MalformedArtifact, located: true;
+    only_wrong_typed_references: first_payload_as("/definitions/0", |_, payload| payload["definitions"] = json!([5, 6])) => MalformedArtifact, located: true;
+    a_typed_reference_to_no_entry: append_reference("/definitions", "typed_definitions", |_| Value::Null) => UnusableRecord, located: false;
+    two_typed_references_to_one_identity: append_reference("/definitions", "typed_definitions", with_another_body) => UnusableRecord, located: false;
+    two_typed_references_to_one_generated_key: append_reference("/definitions", "typed_definitions", |mut pair| {
+        pair[0]["name"] = json!("another-name");
+        pair
+    }) => UnusableRecord, located: false;
+
+    // A root `$defs` reference list, of a registered record and of a kind.
+    a_null_root_defs: first_payload_as("/json_schema/$defs", |_, payload| payload["json_schema"]["$defs"] = Value::Null) => UnusableRecord, located: false;
+    a_root_defs_of_the_wrong_type: first_payload_as("/json_schema/$defs", |_, payload| payload["json_schema"]["$defs"] = json!("item")) => UnusableRecord, located: false;
+    one_wrong_root_reference: first_payload_as("/json_schema/$defs/1", |_, payload| payload["json_schema"]["$defs"][1] = json!(5)) => UnusableRecord, located: false;
+    only_wrong_root_references: first_payload_as("/json_schema/$defs/0", |_, payload| payload["json_schema"]["$defs"] = json!([5, "x"])) => UnusableRecord, located: false;
+    a_root_reference_to_no_entry: append_reference("/json_schema/$defs", "json_schema_definitions", |_| Value::Null) => UnusableRecord, located: false;
+    two_root_references_to_one_key: append_reference("/json_schema/$defs", "json_schema_definitions", |pair| {
+        json!([pair[0], reversed(&pair[1])])
+    }) => UnusableRecord, located: false;
+    a_kind_reference_to_no_entry: edited_at(|value| {
+        let references = value["payload"]["kind_definitions"][0]["json_schema"]["$defs"].as_array_mut().unwrap();
+        references.push(json!("000000000000000f"));
+        format!("/payload/kind_definitions/0/json_schema/$defs/{}", references.len() - 1)
+    }) => UnusableRecord, located: false;
+
+    // A trigger record's required, nullable fields.
+    an_absent_trigger_payload: edited_at(|value| {
+        value["payload"]["registered"][0].as_object_mut().unwrap().shift_remove("payload");
+        "/payload/registered/0".into()
+    }) => MalformedArtifact, located: true;
+    an_absent_payload_shape: first_payload_as("", |_, payload| {
+        payload.as_object_mut().unwrap().shift_remove("shape");
+    }) => MalformedArtifact, located: true;
+    absent_payload_union_arms: first_payload_as("", |_, payload| {
+        payload.as_object_mut().unwrap().shift_remove("union_arms");
+    }) => MalformedArtifact, located: true;
+    an_unknown_trigger_record_field: edited_at(|value| {
+        value["payload"]["registered"][0]["extra"] = json!(true);
+        "/payload/registered/0/extra".into()
+    }) => MalformedArtifact, located: true;
+}
+
+#[test]
+fn a_null_trigger_payload_is_a_matcher_only_record() {
+    let mut path = String::new();
+    let bytes = edited(|value| {
+        let index = first_payload_index(value);
+        path = value["payload"]["registered"][index]["path"].as_str().unwrap().to_string();
+        value["payload"]["registered"][index]["payload"] = Value::Null;
+    });
+    let registry = Registry::load(Some(&bytes));
+    assert_eq!(registry.check_all(), Ok(()));
+    assert!(registry.registered().unwrap().get(&path).is_some_and(Option::is_none), "`{path}` is served as matcher-only");
+}
+
+// ── Fallback isolation ──────────────────────────────────────────────────────
+
+/// Every trigger's payload schema in `profile`, compact, by bundle path.
+fn payload_schemas(profile: &darkmatter::config::registration::RegisteredHostProfile) -> Vec<(String, String)> {
+    profile.triggers().iter().map(|trigger| (trigger.bundle_path.clone(), compact(&*trigger.payload.json_schema))).collect()
+}
+
+/// Every kind view, compact.
+fn kind_views(registry: &Registry) -> Vec<(String, Vec<String>, String)> {
+    registry.kinds().iter().map(|kind| (kind.path.clone(), kind.kinds.clone(), compact(&*kind.json_schema))).collect()
+}
+
+/// Loads `bytes`, whose pool at `pointer` is refused with `reason`, reads
+/// every view twice, and checks that each view that names the pool falls
+/// back to text with the accepted result while the others are served with no
+/// preparation. `kinds_fall_back` is whether the kinds name the pool.
+#[track_caller]
+fn assert_pool_isolated(bytes: &[u8], reason: FallbackReason, pointer: &str, kinds_fall_back: bool) {
+    // The process's accepted profile, verified before any counting.
+    let inventory = RegistrationInventory::claudine_lists();
+    let accepted_profile = bundle::claudine_profile();
+    let accepted = Registry::load(Some(CHECKED_IN));
+    let (accepted_kinds, accepted_globals) = (kind_views(&accepted), accepted.globals().clone());
+
+    #[cfg(feature = "work-counters")]
+    let before = darkmatter::work_counters::snapshot();
+    let registry = Registry::load(Some(bytes));
+    for _ in 0..2 {
+        let refusal = registry.check_all().expect_err("the pool is refused");
+        assert_eq!((refusal.reason, refusal.pointer.as_deref()), (reason, Some(pointer)), "{refusal}");
+        assert!(registry.registered().is_none(), "the registered view names the pool");
+        assert_eq!(kind_views(&registry), accepted_kinds);
+        assert_eq!(registry.globals(), &accepted_globals);
+    }
+    #[cfg(feature = "work-counters")]
+    {
+        use darkmatter::work_counters::Work;
+        let work = darkmatter::work_counters::snapshot().since(&before);
+        // Kinds prepare from text only when they name the pool; globals never do.
+        assert_eq!(work.get(Work::ShippedRuntimePreparation), u64::from(kinds_fall_back), "{:?}", work.nonzero());
+        // The pool's refusal and each dependent section's count once apiece,
+        // however often they are read.
+        let refused_sections = 2 + u64::from(kinds_fall_back);
+        let counter = match reason {
+            FallbackReason::MalformedArtifact => Work::ArtifactFallbackMalformed,
+            FallbackReason::UnusableRecord => Work::ArtifactFallbackRecord,
+            other => panic!("a pool refusal is malformed or unusable, not {other:?}"),
+        };
+        assert_eq!(work.get(counter), refused_sections, "{:?}", work.nonzero());
+    }
+    #[cfg(not(feature = "work-counters"))]
+    let _ = kinds_fall_back;
+
+    // The registered view falls back: registration prepares every payload
+    // from text, with the accepted profile's result.
+    #[cfg(feature = "work-counters")]
+    let before = darkmatter::work_counters::snapshot();
+    let profile = bundle::profile_of_with(inventory, &|path| registry.registered_payload(path)).expect("the inventory registers");
+    assert_eq!(payload_schemas(&profile), payload_schemas(accepted_profile));
+    #[cfg(feature = "work-counters")]
+    {
+        use darkmatter::work_counters::Work;
+        let work = darkmatter::work_counters::snapshot().since(&before);
+        assert!(work.get(Work::PayloadMergeCheck) >= 1, "{:?}", work.nonzero());
+        assert!(work.get(Work::PayloadCompileCheck) >= 1, "{:?}", work.nonzero());
+    }
+}
+
+#[test]
+fn a_refused_typed_pool_falls_back_for_triggers_alone() {
+    let (bytes, pointer) = first_entry_as("typed_definitions", |_| Value::Null);
+    assert_pool_isolated(&bytes, FallbackReason::MalformedArtifact, &pointer, false);
+}
+
+#[test]
+fn a_refused_json_pool_falls_back_for_triggers_and_kinds() {
+    let (bytes, pointer) = edited_at(|value| {
+        let (digest, pair) = first_entry(value, "json_schema_definitions");
+        let digest = rekey(value, "json_schema_definitions", &digest, json!([pair[0], 3]));
+        format!("/payload/json_schema_definitions/{digest}/1")
+    });
+    assert_pool_isolated(&bytes, FallbackReason::UnusableRecord, &pointer, true);
+}
+
+#[test]
+fn a_version_1_artifact_falls_back_for_every_view() {
+    let bytes = edited(|value| value["header"]["wire_version"] = json!(1));
+    assert_falls_back(Some(&bytes), current_lowers(), FallbackReason::UnsupportedWireVersion, "/header/wire_version");
+    let registry = Registry::load(Some(&bytes));
+    assert_eq!(registry.refusal().and_then(|refusal| refusal.pointer.as_deref()), Some("/header/wire_version"));
+    assert_eq!(kind_views(&registry), kind_views(&Registry::load(Some(CHECKED_IN))));
+    let profile = bundle::profile_of_with(RegistrationInventory::claudine_lists(), &|path| registry.registered_payload(path))
+        .expect("the inventory registers");
+    assert_eq!(payload_schemas(&profile), payload_schemas(bundle::claudine_profile()));
 }
 
 // ── The generator command ───────────────────────────────────────────────────
@@ -729,5 +1340,53 @@ fn malformed_lower_arguments_are_usage_errors() {
         let (code, stdout, stderr) = run_generator(arguments, artifact, compiled_lowers(), generated);
         assert_eq!((code, stdout.is_empty()), (2, true), "{arguments:?}: {stderr}");
         assert!(stderr.contains("usage:"), "{arguments:?}: {stderr}");
+    }
+}
+
+#[test]
+fn a_refused_pool_stops_every_mode_and_publishes_nothing() {
+    let (digest, pair) = first_entry(&checked_in_value(), "typed_definitions");
+    let repeated = raw_edited("\"typed_definitions\":{", &format!("\"typed_definitions\":{{\"{digest}\":{},", compact(&pair)));
+    let mismatched = edited(|value| value["payload"]["typed_definitions"][&digest] = with_another_body(pair.clone()));
+    let pointer = format!("/payload/typed_definitions/{digest}");
+    let (lower, darkmatter, _) = fresh();
+    for (case, candidate) in [("a repeated pool key", repeated), ("a digest mismatch", mismatched)] {
+        let directory = tempfile::tempdir().unwrap();
+        let artifact = directory.path().join("shipped.json");
+        let lifecycle = directory.path().join("globals.lifecycle.json");
+        let staged = directory.path().join("lifecycle.candidate.json");
+        std::fs::write(&artifact, b"previous artifact").unwrap();
+        std::fs::write(&lifecycle, b"previous lifecycle").unwrap();
+        let generation = || {
+            Ok(generator::Generated {
+                lower: lower.artifact().to_vec(),
+                darkmatter: darkmatter.artifact().to_vec(),
+                artifact: candidate.clone(),
+                lifecycle: CHECKED_IN_LIFECYCLE.to_vec(),
+            })
+        };
+
+        // Emitting prints no bytes and stages no lifecycle candidate.
+        let (code, stdout, stderr) =
+            run_generator(&["--lifecycle-output", staged.to_str().unwrap()], &artifact, compiled_lowers(), generation);
+        assert_eq!((code, stdout.is_empty()), (1, true), "{case}: {stderr}");
+        assert!(stderr.contains(&pointer), "{case}: the pool's diagnostic is reported: {stderr}");
+        assert!(!staged.exists(), "{case}: no lifecycle candidate is written");
+
+        // Checking a supplied artifact names the pool entry.
+        let supplied = directory.path().join("supplied.json");
+        std::fs::write(&supplied, &candidate).unwrap();
+        let (code, stdout, stderr) =
+            run_generator(&["--check", "--artifact", supplied.to_str().unwrap()], &artifact, compiled_lowers(), generation);
+        assert_eq!((code, stdout.is_empty()), (1, true), "{case}: {stderr}");
+        assert!(stderr.contains(&pointer) && stderr.contains("just shipped-schemas"), "{case}: {stderr}");
+
+        // Writing replaces neither file.
+        let (code, _, stderr) = run_generator(&["--write"], &artifact, compiled_lowers(), generation);
+        assert_eq!(code, 1, "{case}: {stderr}");
+        assert!(stderr.contains(&pointer), "{case}: {stderr}");
+        assert_eq!(std::fs::read(&artifact).unwrap(), b"previous artifact", "{case}");
+        assert_eq!(std::fs::read(&lifecycle).unwrap(), b"previous lifecycle", "{case}");
+        assert!(!directory.path().join("shipped.json.tmp").exists(), "{case}");
     }
 }
