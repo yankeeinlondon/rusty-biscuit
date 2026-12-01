@@ -98,6 +98,7 @@
 #   loop:       never-ends, never-runs
 #   agent:      plan-capped, rate-limited, out-of-credit, exited
 #   arguments:  too-many
+#   internal:   bug
 #
 # THING WORDS: arguments, allowlist, storage, cpu, network, file, program,
 #   context

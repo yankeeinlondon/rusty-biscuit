@@ -1,15 +1,16 @@
-# One event: what a handler reads as `err.*`, what an event template is
+# One user event: what a handler reads as `err.*`, what an event template is
 # composed with, and what `--output json` prints. The reasoning for each
 # property is in `./event-context.md`.
 #
 # Property names are snake_case: `err` is a namespace, like `ctx`.
 kind: schema
 types:
-    event:
+    user_event:
         $description: |-
-            Something Darkmatter or Claudine tells the author about a run: a
-            problem (an error, warning, or notice) or a handler that answered
-            one. Every event has a classification (`code`) that says what
+            Something Darkmatter or Claudine tells the author about a run,
+            such as an error, a warning, or a notice. A handler's response to
+            a user event is a log entry of its own, not a user event. (Not
+            to be confused with lifecycle events or agent hook events.) Every event has a classification (`code`) that says what
             kind of thing happened, the facts every event shares (who must
             act, whether it can resolve, where and when it happened), and the
             facts particular to its classification (`detail`).
@@ -21,9 +22,8 @@ types:
         type: type(required; generated)@./classification.yaml -> the first segment of code
         subtype: string(required; generated) -> the second segment of code
         kind: string(generated) -> the third segment of code, when it has one
-        # open ruling: whether `handler` is a level beside the severities
-        level: enum(error, warn, info, handler; required) -> what kind of entry this is
-        title: string(required) -> the entry's title line, from its template
+        severity: enum(error, warn, info, debug; required) -> how serious it is; the template gives the usual value and a run may raise it
+        title: string(required; not-empty) -> the entry's title line, composed from its template's `title`
         message: string(required) -> the template's composed Markdown body
         origin: enum(author, caller, provider, environment, internal; required) -> who must act
         disposition: enum(transient, throttled, correctable, needs_input, unrecoverable; required) -> whether and how it can resolve

@@ -58,19 +58,19 @@ what a template is composed with, and what JSON output prints, so the three can
 no longer disagree. Its property names are snake_case, because `err` is a
 namespace like `ctx`.
 
-The schema is [`./event.yaml`](./event.yaml). Its `code` is typed by the
+The schema is [`./user-event.yaml`](./user-event.yaml), type `user_event`. Its `code` is typed by the
 generated classification list, [`./classification.yaml`](./classification.yaml)
 (the stand-in for `Classification::as_schema()`), so a code that is not in the
 tree is rejected by name. `md schema validate` accepts a sample
 `agent/plan-capped/weekly` event and a bare `agent/plan-capped`, and rejects
-`agent/plan-capped/daily`, `level: fatal`, and a trail frame of `step`.
+`agent/plan-capped/daily`, `severity: fatal`, and a trail frame of `step`.
 
 ### Each property, and why
 
 | Property | Replaces | Why it is in the envelope |
 |---|---|---|
 | `code`, `type`, `subtype`, `kind` | `code`, `variant`, `category`, `kind` | the classification; handlers match any level. `kind` is freed by dropping today's alias |
-| `level` | `severity` | open question Q7 in the spec; `handler` entries share the field |
+| `severity` | `severity` | `error`, `warn`, `info` or `debug`. The log entry's color comes from it; a handler's response is a separate `Handler` entry, not a severity |
 | `title`, `message` | `msg`, `hint`, `notes` | both come from the template; the advice that `hint` and `notes` carry today is part of the message |
 | `origin` | `origin` | who must act, unchanged: author, caller, provider, environment, internal |
 | `disposition` | `disposition`, `is_*` | unchanged values; the booleans are `disposition == '…'` |
@@ -106,7 +106,6 @@ and `target` come back.
 
 ## What this does not settle
 
-- **Q7 (level or severity)** from the spec. The schema uses `level`.
 - **Whether `trail` frames need more kinds** than included file, iteration,
   and sequence task: for example, a lifecycle handler that was running when the
   error happened.
