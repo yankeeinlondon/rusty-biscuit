@@ -60,9 +60,19 @@ judges its shape twice. Tests: `envelope_admission.rs`,
 
 Host registration members have one *structural* admission,
 `member_envelope.rs` (`admit_member`/`admit_member_text` →
-`AdmittedMember {kind, name}` or `MemberRefusal {kind, field, absent, message}`;
+`AdmittedMember {kind, name, list_rendering}` or
+`MemberRefusal {kind, field, below, absent, message}`;
 `absent` marks an omitted required key, which a reader locates at the
-document's mapping rather than at a value):
+document's mapping rather than at a value; `below` holds the segments under
+`field` for a nested refusal). `admit_member_in`/`admit_member_text_in` take
+the manifest's format: format 4 (`LIST_RENDERING_FORMAT`) admits a
+`yaml-schema`'s `list-rendering` (`ListRendering`, the shape and cross-field
+rules only), and the format-less entry points admit as format 3, which
+refuses it. Because the compiled `yaml-schema` envelope is closed,
+Darkmatter prepares such a member with
+`parse_standalone_schema_document_setting_aside(source, path, &["list-rendering"])`
+(`Admission::SettingAside`, `envelope::admit_recognized_setting_aside`).
+Tests: `list_rendering_envelope.rs`. The admission covers:
 the four member kinds' closed key sets and value types, std +
 `serde_yaml_ng` only because Claudine's `build.rs` includes it by `#[path]`
 (the library reaches it as `simplified_schema::member_envelope`). Darkmatter's
