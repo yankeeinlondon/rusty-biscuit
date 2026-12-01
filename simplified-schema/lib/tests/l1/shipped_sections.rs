@@ -6,11 +6,11 @@
 //! The reader under test is `accept_deferred` with `Sections::take` and
 //! `Section::get`. Default outcome for an invalid document layout, header,
 //! or member list: the whole artifact is refused before any section is read.
-//! Listed exception: a section whose JSON or record is invalid refuses only
-//! that section (the others still serve), with the section's pointer and its
-//! line and column in the artifact. A section whose validator depends on
-//! another section (`Section::get_with_dependencies`) is refused with that
-//! section's refusal unchanged.
+//! Listed exception: a section whose JSON or record is invalid is refused
+//! with the section's pointer and its line and column in the artifact. A
+//! section whose validator depends on it (`Section::get_with_dependencies`)
+//! is refused with that refusal unchanged; a section that does not read it
+//! still serves.
 
 use serde::Serialize;
 use simplified_schema::embedded::EmbeddedDocument;

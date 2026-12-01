@@ -13,8 +13,9 @@
 //!   lower artifact. `--lifecycle-output <path>` also checks the fresh
 //!   lifecycle artifact as a reader would load it and writes it to `<path>`,
 //!   which the coordinator stages beside the others. A refusal exits 1,
-//!   prints nothing, and writes nothing. The compiled-in lower artifacts are
-//!   not consulted.
+//!   prints nothing, and writes nothing. Unlike `--check` and `--write`, it
+//!   does not require the compiled-in lower artifacts to equal their fresh
+//!   generation.
 //! - `--check`: fails when the checked-in artifact (or `--artifact <path>`)
 //!   or the checked-in lifecycle artifact is refused or differs from fresh
 //!   generation
@@ -23,9 +24,16 @@
 //! `--check` and `--write` first require both compiled-in lower artifacts
 //! (Simplified Schema's and Darkmatter's) to equal their fresh generation,
 //! and otherwise name the root `just shipped-schemas`, which regenerates all
-//! three in order. Generation reads only the compiled-in text, never a
-//! checked-in artifact (shipped or lifecycle), so it runs even when any of
-//! them is malformed or stale. Errors go to stderr; stdout carries only artifact bytes. The
+//! three in order. Every mode shares one generation ([`generate`]), which
+//! reads no file on disk; a mode reads its files only after generation
+//! returns. It does read process-cached compiled-in artifacts:
+//! Claudine's schema preparation reads the Simplified Schema and Darkmatter
+//! registries, and the lifecycle artifact's event registry reads Claudine's
+//! host catalog through Claudine's registry. Each registry serves its
+//! artifact only when accepted (a lower one only when its recorded sources
+//! match the compiled text) and otherwise prepares from text, so generation
+//! runs even when any artifact is malformed or stale. Errors go to stderr;
+//! stdout carries only artifact bytes. The
 //! library's L1 suite compiles this file as a module and drives [`run`]
 //! in-process.
 //!
@@ -72,7 +80,9 @@ pub struct Generated {
     pub lifecycle: Vec<u8>,
 }
 
-/// Generates all four files from current text, uncached.
+/// Generates all four files from current text. The two lower artifacts are
+/// generated without any process cache; Claudine's two read process-cached
+/// artifacts as the module documentation describes.
 pub fn generate() -> Result<Generated, String> {
     let fresh_lower = FreshLower::prepare()?;
     let fresh_darkmatter = FreshDarkmatter::prepare(&fresh_lower)?;

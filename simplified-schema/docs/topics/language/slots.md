@@ -372,9 +372,12 @@ Value rules:
 
 ### The pattern cap
 
-Patterns are matched with a linear-time engine; only a schema whose
-*authored* pattern uses lookaround switches to a backtracking one. Data must
-never cause that switch, so a pattern from a slot is refused when it:
+Patterns are matched with a linear-time engine; only a schema with a
+lookaround in a `patternProperties` regex switches to a backtracking one. That
+includes the lookahead conversion generates for a non-catch-all pattern key
+beside a declared key (`{ id: string, <starting::a>: number }`); a
+`pattern(...)` with lookaround does not switch by itself. Data must never
+cause that switch, so a pattern from a slot is refused when it:
 
 - uses lookaround (`(?=`, `(?!`, `(?<=`, `(?<!`) or a backreference (`\1`,
   `\k<name>`);

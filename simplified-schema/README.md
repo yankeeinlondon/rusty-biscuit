@@ -152,7 +152,7 @@ assert_eq!(decode_leaf(&token), Some(Ok("{{ kept as data }}".to_string())));
 - [The `SimplifiedSchema` object](docs/topics/simplified-schema-struct.md): building, validating, layering, querying, and exporting a schema.
 - [Language core](./docs/topics/language-core.md): the modules, the resolver's supplied sources, and what stays in a host.
 - [Foundations](./docs/topics/foundations.md): the numeric model, spans, the expression scan, and the literal-token codec.
-- [Shipped artifacts](./docs/topics/shipped-artifacts.md): the checked-in prepared form of compiled-in schema text, how to regenerate it, and the fallback when it is stale.
+- [Shipped artifacts](./docs/topics/shipped-artifacts.md): the checked-in prepared form of compiled-in schema text (wire version 2, with Claudine's shared definitions pooled), how to regenerate it, and the fallback when it is stale or damaged.
 - [Expression syntax](./docs/topics/expression-syntax.md): parsing expressions without evaluating them.
 - [Strict and soft validation](./docs/topics/validation.md): applying defaults to missing or `null` values, then judging values with a prepared schema, with or without conversion; and what plain JSON Schema validators do differently.
 - [Property paths](./docs/topics/property-paths.md): naming a value inside a document's data, walking it, and editing it without surprises.

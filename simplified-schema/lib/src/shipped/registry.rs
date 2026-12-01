@@ -7,7 +7,7 @@
 //! host records its prepared form in its own artifact (Darkmatter's
 //! `kind_definitions`). The checked-in artifact
 //! (`simplified-schema/lib/generated/shipped.json`) is loaded once per
-//! process on first admission ([`envelopes`]); a refused artifact falls back
+//! process on first admission ([`registry`]); a refused artifact falls back
 //! to the bootstrap that parses and lowers the definitions from their text.
 //! Validators are compiled lazily either way.
 

@@ -4,10 +4,13 @@
 //!
 //! The reader under test is Claudine's payload loader ([`Registry::load_over`]
 //! over the shared `simplified_schema::shipped` decoder, whose document and
-//! header matrices simplified-schema's suite covers). An invalid artifact is
-//! refused with a `FallbackReason` and a JSON pointer; no entry of it is
-//! served, and each consumer prepares from the compiled text with results
-//! equal to the accepted artifact's. Listed exception: a `null` catalog
+//! header matrices simplified-schema's suite covers). Invalid data is
+//! refused with a `FallbackReason` and a JSON pointer, and a refused view
+//! prepares from the compiled text with results equal to the accepted
+//! artifact's. A refusal at load (layout, header, or payload member list)
+//! refuses the whole artifact: no entry is served and every view falls back.
+//! A section or pool refused on first read refuses only the views that read
+//! it; the other views still serve. Listed exception: a `null` catalog
 //! `description` is a valid record (`None`), while an absent one is
 //! malformed.
 //!
@@ -46,7 +49,9 @@ const CHECKED_IN: &[u8] = include_bytes!("../../generated/shipped.json");
 /// The checked-in lifecycle artifact the generator checks beside it.
 const CHECKED_IN_LIFECYCLE: &[u8] = include_bytes!("../../generated/globals.lifecycle.json");
 
-/// One fresh, uncached generation of all three artifacts per test process.
+/// One fresh generation of all three artifacts per test process. The lower
+/// artifacts are generated without a process cache; Claudine's payload
+/// preparation reads the lower process registries.
 fn fresh() -> &'static (FreshLower, FreshDarkmatter, FreshClaudine) {
     static FRESH: OnceLock<(FreshLower, FreshDarkmatter, FreshClaudine)> = OnceLock::new();
     FRESH.get_or_init(|| {
@@ -133,8 +138,9 @@ impl Bare {
 
 #[test]
 fn shipped_artifact_is_fresh() {
-    // Freshly prepares both lower artifacts and every Claudine source,
-    // uncached, and compares the encoding byte for byte. The lower artifacts
+    // Freshly generates both lower artifacts and prepares every Claudine
+    // source from text (through the lower process registries), and compares
+    // the encoding byte for byte. The lower artifacts
     // are spelled for CI's test-input index, so regenerating either runs this
     // test.
     let _ = include_bytes!("../../../../simplified-schema/lib/generated/shipped.json");
@@ -211,13 +217,13 @@ fn shipped_artifact_is_fresh() {
 }
 
 #[test]
-fn the_checked_in_artifact_round_trips_to_uncached_preparation_in_order() {
-    let uncached = shipped::prepare_payload(&fresh().0).expect("uncached preparation");
+fn the_checked_in_artifact_round_trips_to_fresh_preparation_in_order() {
+    let prepared = shipped::prepare_payload(&fresh().0).expect("fresh preparation");
     let registry = Registry::load(Some(CHECKED_IN));
     assert_eq!(registry.check_all(), Ok(()));
     // Each served view equals the complete record it was pooled from.
     // `Value` and map equality ignore order; the compact encoding does not.
-    for record in &uncached.registered {
+    for record in &prepared.registered {
         let served = registry.registered_payload(&record.path);
         let Some(expected) = &record.payload else {
             assert!(served.is_none(), "`{}` is matcher-only", record.path);
@@ -237,7 +243,9 @@ fn the_checked_in_artifact_round_trips_to_uncached_preparation_in_order() {
         let allocated: Vec<&String> = served.definitions.iter().map(|(_, definition)| &definition.json_key).collect();
         assert_eq!(emitted, allocated, "{}", record.path);
         assert_eq!(served.shape.as_deref(), expected.shape.as_ref(), "{}", record.path);
+        assert_eq!(compact(&served.shape.as_deref()), compact(&expected.shape.as_ref()), "{}", record.path);
         assert_eq!(served.union_arms.as_deref(), expected.union_arms.as_deref(), "{}", record.path);
+        assert_eq!(compact(&served.union_arms.as_deref()), compact(&expected.union_arms.as_deref()), "{}", record.path);
         assert_eq!(Some(expected.digest.digest().unwrap()), served.digest, "{}", record.path);
         // Provenance is served as native paths built from the portable segments.
         let default_files: simplified_schema::resolve::DefaultFiles =
@@ -245,8 +253,8 @@ fn the_checked_in_artifact_round_trips_to_uncached_preparation_in_order() {
         assert_eq!(served.default_files, default_files, "{}", record.path);
     }
     let kinds = registry.kinds();
-    assert_eq!(kinds.len(), uncached.kind_definitions.len());
-    for (served, expected) in kinds.iter().zip(&uncached.kind_definitions) {
+    assert_eq!(kinds.len(), prepared.kind_definitions.len());
+    for (served, expected) in kinds.iter().zip(&prepared.kind_definitions) {
         assert_eq!((&served.path, &served.kinds), (&expected.path, &expected.kinds));
         assert_eq!(compact(&*served.json_schema), compact(&expected.json_schema), "{}", expected.path);
         assert_eq!(root_keys(&served.json_schema), root_keys(&expected.json_schema), "{}", expected.path);
@@ -256,12 +264,13 @@ fn the_checked_in_artifact_round_trips_to_uncached_preparation_in_order() {
     assert_eq!(globals, ["group", "loop", "seq"]);
     assert_eq!(
         registry.globals(),
-        &GlobalCatalog::from_host_record(uncached.globals.clone(), claudine::composition::schema::globals::CLAUDINE_GLOBALS)
+        &GlobalCatalog::from_host_record(prepared.globals.clone(), claudine::composition::schema::globals::CLAUDINE_GLOBALS)
             .unwrap()
     );
+    assert_eq!(globals_view(&registry), compact(&prepared.globals));
     let served = registry.registered().expect("the registered section is accepted");
     assert_eq!(served.len(), CLAUDINE_TRIGGER_FILES.len());
-    let paths: Vec<&str> = uncached.registered.iter().map(|record| record.path.as_str()).collect();
+    let paths: Vec<&str> = prepared.registered.iter().map(|record| record.path.as_str()).collect();
     let expected: Vec<String> = CLAUDINE_TRIGGER_FILES.iter().map(|file| format!("schemas/{file}")).collect();
     assert_eq!(paths, expected, "records keep the inventory's trigger order");
 }
@@ -290,6 +299,32 @@ fn members_named<'a>(value: &'a Value, name: &str, found: &mut Vec<&'a Value>) {
         Value::Array(items) => items.iter().for_each(|item| members_named(item, name, found)),
         _ => {}
     }
+}
+
+/// The round-trip test's typed shape and arm comparisons need `compact`:
+/// `SchemaShape` equality ignores property order, so a reordered shape or
+/// arm compares equal and only its compact encoding differs.
+#[test]
+fn a_reordered_typed_shape_or_arm_fails_only_the_compact_comparison() {
+    let registry = Registry::load(Some(CHECKED_IN));
+    let swapped = |shape: &simplified_schema::simplified::SchemaShape| {
+        assert!(shape.properties.len() >= 2, "two properties to swap: {shape:?}");
+        let mut reordered = shape.clone();
+        reordered.properties.swap_indices(0, 1);
+        assert_eq!(&reordered, shape, "map equality ignores the swap");
+        assert_ne!(compact(&reordered), compact(shape), "the compact encoding sees the swap");
+    };
+
+    let object = registry.registered_payload("schemas/composition.yaml").expect("the payload is served");
+    swapped(object.shape.as_deref().expect("an object shape"));
+
+    let union = registry.registered_payload("schemas/inline-composition.yaml").expect("the payload is served");
+    let arms = union.union_arms.as_deref().expect("root-union arms");
+    swapped(&arms[0]);
+    let mut reordered = arms.to_vec();
+    reordered[0].properties.swap_indices(0, 1);
+    assert_eq!(reordered.as_slice(), arms, "arm-list equality ignores the swap");
+    assert_ne!(compact(&reordered), compact(arms), "the compact arm list sees the swap");
 }
 
 #[test]
@@ -454,7 +489,7 @@ fn records_sharing_an_identity_keep_their_own_bodies_and_member_orders() {
     assert_eq!(served(empty).json_schema["$defs"], json!({}));
     assert!(registry.kinds()[0].json_schema.get("$defs").is_none());
     assert_eq!(registry.kinds()[1].json_schema["$defs"], json!({}));
-    assert_eq!(registry.kinds()[2].json_schema["$defs"], accepted.kinds()[2].json_schema["$defs"]);
+    assert_eq!(compact(&registry.kinds()[2].json_schema["$defs"]), compact(&accepted.kinds()[2].json_schema["$defs"]));
 }
 
 /// The artifact with no record naming a pool entry: every registered
@@ -587,15 +622,17 @@ fn a_custom_inventory_is_prepared_not_served() {
     }
 }
 
-/// Generation prepares every owner from text. The trigger bundle consults no
-/// artifact; the namespace catalog and the YAML kinds are prepared inside the
-/// inventory's bundle scope, whose resolver has no uncached mode, so each
-/// consults one lower registry (the library's and Darkmatter's). A registry
-/// serves only an artifact whose recorded sources match the compiled text,
-/// and Claudine's own artifact is never consulted.
+/// Generation prepares every owner's records from text and never consults
+/// Claudine's own artifact. Claudine's trigger, namespace, and kind
+/// preparation all run inside the inventory's bundle scope, whose resolver
+/// has no uncached mode, so they read the lower registries (the library's
+/// and Darkmatter's; trigger preparation also reads Darkmatter's catalog for
+/// the names `md` owns). The counters are process-wide, so they bound the
+/// aggregate: at most the two lower artifacts are decoded, each one accepted,
+/// whichever preparation path read it first.
 #[cfg(feature = "work-counters")]
 #[test]
-fn generation_consults_no_artifact_but_the_lower_registries_for_namespaces_and_kinds() {
+fn generation_consults_no_own_artifact_and_reads_only_the_lower_registries() {
     use darkmatter::work_counters::{Work, snapshot};
     let before = snapshot();
     let _ = fresh();
@@ -621,6 +658,7 @@ fn assert_falls_back(bytes: Option<&[u8]>, lower: [LowerArtifact; 2], reason: Fa
     }
     let accepted = Registry::load(Some(CHECKED_IN));
     assert_eq!(refused.globals(), accepted.globals());
+    assert_eq!(globals_view(&refused), globals_view(&accepted));
 }
 
 #[test]
@@ -867,6 +905,72 @@ fn append_reference(list: &'static str, pool: &'static str, make: impl FnOnce(Va
     })
 }
 
+// The rows below that the fallback isolation tests also load: one per
+// category the spec names (a missing reference, a mismatched pool key,
+// malformed pool JSON) for each pool and each view that reads it.
+
+fn typed_reference_to_no_entry() -> (Vec<u8>, String) {
+    append_reference("/definitions", "typed_definitions", |_| Value::Null)
+}
+
+fn root_reference_to_no_entry() -> (Vec<u8>, String) {
+    append_reference("/json_schema/$defs", "json_schema_definitions", |_| Value::Null)
+}
+
+fn kind_reference_to_no_entry() -> (Vec<u8>, String) {
+    edited_at(|value| {
+        let references = value["payload"]["kind_definitions"][0]["json_schema"]["$defs"].as_array_mut().unwrap();
+        references.push(json!("000000000000000f"));
+        format!("/payload/kind_definitions/0/json_schema/$defs/{}", references.len() - 1)
+    })
+}
+
+/// The first typed pool entry with another body under its old digest.
+fn typed_entry_under_another_digest() -> (Vec<u8>, String) {
+    edited_at(|value| {
+        let (digest, pair) = first_entry(value, "typed_definitions");
+        value["payload"]["typed_definitions"][&digest] = with_another_body(pair);
+        format!("/payload/typed_definitions/{digest}")
+    })
+}
+
+/// The first lowered pool entry with another body under its old digest.
+fn json_entry_under_another_digest() -> (Vec<u8>, String) {
+    edited_at(|value| {
+        let (digest, mut pair) = first_entry(value, "json_schema_definitions");
+        assert!(pair[1].get("description").is_none(), "the edit adds a member");
+        pair[1]["description"] = json!("a fixture body");
+        value["payload"]["json_schema_definitions"][&digest] = pair;
+        format!("/payload/json_schema_definitions/{digest}")
+    })
+}
+
+/// The first entry of `pool` with `key` written a second time in its pair's
+/// member at `index`: a repeated key inside the bytes the pair reader
+/// decodes after the pool map is checked. Returns the nested pointer.
+fn repeated_key_in_first_entry(pool: &str, index: usize, key: &str) -> (Vec<u8>, String) {
+    let (digest, pair) = first_entry(&checked_in_value(), pool);
+    let member = compact(&pair[index]);
+    let value = pair[index].get(key).unwrap_or_else(|| panic!("the entry's member {index} has `{key}`"));
+    let repeated = format!("{{{}:{},{}", compact(key), compact(value), &member[1..]);
+    let written = format!("\"{digest}\":{}", compact(&pair));
+    (raw_edited(&written, &written.replacen(&member, &repeated, 1)), format!("/payload/{pool}/{digest}/{index}/{key}"))
+}
+
+fn repeated_key_in_a_typed_identity() -> (Vec<u8>, String) {
+    repeated_key_in_first_entry("typed_definitions", 0, "name")
+}
+
+fn repeated_key_in_a_lowered_body() -> (Vec<u8>, String) {
+    repeated_key_in_first_entry("json_schema_definitions", 1, "type")
+}
+
+/// `pool`'s object opened with a stray comma: invalid JSON inside one
+/// payload member.
+fn pool_that_is_not_json(pool: &str) -> (Vec<u8>, String) {
+    (raw_edited(&format!("\"{pool}\":{{"), &format!("\"{pool}\":{{,")), format!("/payload/{pool}"))
+}
+
 #[track_caller]
 fn assert_refused_at((bytes, pointer): (Vec<u8>, String), reason: FallbackReason, located: bool) {
     let registry = Registry::load(Some(&bytes));
@@ -937,17 +1041,17 @@ refusal_rows! {
         let digest = rekey(value, "json_schema_definitions", &digest, json!([pair[0], 3]));
         format!("/payload/json_schema_definitions/{digest}/1")
     }) => UnusableRecord, located: false;
-    an_entry_under_another_digest: edited_at(|value| {
-        let (digest, pair) = first_entry(value, "typed_definitions");
-        value["payload"]["typed_definitions"][&digest] = with_another_body(pair);
-        format!("/payload/typed_definitions/{digest}")
-    }) => UnusableRecord, located: false;
+    an_entry_under_another_digest: typed_entry_under_another_digest() => UnusableRecord, located: false;
+    a_json_entry_under_another_digest: json_entry_under_another_digest() => UnusableRecord, located: false;
     a_repeated_pool_key: {
         let (digest, pair) = first_entry(&checked_in_value(), "typed_definitions");
         let entry = format!("\"typed_definitions\":{{\"{digest}\":{},", compact(&pair));
         (raw_edited("\"typed_definitions\":{", &entry), format!("/payload/typed_definitions/{digest}"))
     } => MalformedArtifact, located: true;
-    a_pool_that_is_not_json: (raw_edited("\"typed_definitions\":{", "\"typed_definitions\":{,"), "/payload/typed_definitions".to_string()) => MalformedArtifact, located: true;
+    a_repeated_key_in_a_typed_identity: repeated_key_in_a_typed_identity() => MalformedArtifact, located: true;
+    a_repeated_key_in_a_lowered_body: repeated_key_in_a_lowered_body() => MalformedArtifact, located: true;
+    a_pool_that_is_not_json:pool_that_is_not_json("typed_definitions") => MalformedArtifact, located: true;
+    a_json_pool_that_is_not_json: pool_that_is_not_json("json_schema_definitions") => MalformedArtifact, located: true;
 
     // A registered record's ordered typed references.
     absent_typed_references: first_payload_as("", |_, payload| {
@@ -957,7 +1061,7 @@ refusal_rows! {
     typed_references_of_the_wrong_type: first_payload_as("/definitions", |_, payload| payload["definitions"] = json!("item")) => MalformedArtifact, located: true;
     one_wrong_typed_reference: first_payload_as("/definitions/1", |_, payload| payload["definitions"][1] = json!(5)) => MalformedArtifact, located: true;
     only_wrong_typed_references: first_payload_as("/definitions/0", |_, payload| payload["definitions"] = json!([5, 6])) => MalformedArtifact, located: true;
-    a_typed_reference_to_no_entry: append_reference("/definitions", "typed_definitions", |_| Value::Null) => UnusableRecord, located: false;
+    a_typed_reference_to_no_entry: typed_reference_to_no_entry() => UnusableRecord, located: false;
     two_typed_references_to_one_identity: append_reference("/definitions", "typed_definitions", with_another_body) => UnusableRecord, located: false;
     two_typed_references_to_one_generated_key: append_reference("/definitions", "typed_definitions", |mut pair| {
         pair[0]["name"] = json!("another-name");
@@ -969,15 +1073,11 @@ refusal_rows! {
     a_root_defs_of_the_wrong_type: first_payload_as("/json_schema/$defs", |_, payload| payload["json_schema"]["$defs"] = json!("item")) => UnusableRecord, located: false;
     one_wrong_root_reference: first_payload_as("/json_schema/$defs/1", |_, payload| payload["json_schema"]["$defs"][1] = json!(5)) => UnusableRecord, located: false;
     only_wrong_root_references: first_payload_as("/json_schema/$defs/0", |_, payload| payload["json_schema"]["$defs"] = json!([5, "x"])) => UnusableRecord, located: false;
-    a_root_reference_to_no_entry: append_reference("/json_schema/$defs", "json_schema_definitions", |_| Value::Null) => UnusableRecord, located: false;
+    a_root_reference_to_no_entry: root_reference_to_no_entry() => UnusableRecord, located: false;
     two_root_references_to_one_key: append_reference("/json_schema/$defs", "json_schema_definitions", |pair| {
         json!([pair[0], reversed(&pair[1])])
     }) => UnusableRecord, located: false;
-    a_kind_reference_to_no_entry: edited_at(|value| {
-        let references = value["payload"]["kind_definitions"][0]["json_schema"]["$defs"].as_array_mut().unwrap();
-        references.push(json!("000000000000000f"));
-        format!("/payload/kind_definitions/0/json_schema/$defs/{}", references.len() - 1)
-    }) => UnusableRecord, located: false;
+    a_kind_reference_to_no_entry: kind_reference_to_no_entry() => UnusableRecord, located: false;
 
     // A trigger record's required, nullable fields.
     an_absent_trigger_payload: edited_at(|value| {
@@ -1016,93 +1116,206 @@ fn payload_schemas(profile: &darkmatter::config::registration::RegisteredHostPro
     profile.triggers().iter().map(|trigger| (trigger.bundle_path.clone(), compact(&*trigger.payload.json_schema))).collect()
 }
 
+/// The served host catalog as its compact record. `GlobalCatalog` equality
+/// ignores the order inside each global's definition and table.
+fn globals_view(registry: &Registry) -> String {
+    let identity = claudine::composition::schema::globals::HOST_CATALOG_IDENTITY;
+    compact(&darkmatter::markdown::schemas::catalog::GlobalCatalogRecord::of(identity, registry.globals()))
+}
+
 /// Every kind view, compact.
 fn kind_views(registry: &Registry) -> Vec<(String, Vec<String>, String)> {
     registry.kinds().iter().map(|kind| (kind.path.clone(), kind.kinds.clone(), compact(&*kind.json_schema))).collect()
 }
 
-/// Loads `bytes`, whose pool at `pointer` is refused with `reason`, reads
-/// every view twice, and checks that each view that names the pool falls
-/// back to text with the accepted result while the others are served with no
-/// preparation. `kinds_fall_back` is whether the kinds name the pool.
+/// The views a row leaves to preparation from text; every other view is
+/// served.
+#[derive(Clone, Copy)]
+// Only the work counters tell a served view from a fallen-back one.
+#[cfg_attr(not(feature = "work-counters"), allow(dead_code))]
+struct FallsBack {
+    triggers: bool,
+    kinds: bool,
+    globals: bool,
+}
+
+const NO_VIEW: FallsBack = FallsBack { triggers: false, kinds: false, globals: false };
+const TRIGGERS: FallsBack = FallsBack { triggers: true, ..NO_VIEW };
+const KINDS: FallsBack = FallsBack { kinds: true, ..NO_VIEW };
+const TRIGGERS_AND_KINDS: FallsBack = FallsBack { triggers: true, kinds: true, ..NO_VIEW };
+const EVERY_VIEW: FallsBack = FallsBack { triggers: true, kinds: true, globals: true };
+
+/// Loads `bytes` and reads every view through its consumer's entry point
+/// before anything forces the remaining sections: each view in `falls_back`
+/// prepares from text and the others do no preparation, and every view
+/// equals the accepted artifact's. Only then does [`Registry::check_all`]
+/// report `reason` at `pointer` (`None`: the artifact is accepted).
 #[track_caller]
-fn assert_pool_isolated(bytes: &[u8], reason: FallbackReason, pointer: &str, kinds_fall_back: bool) {
-    // The process's accepted profile, verified before any counting.
+fn assert_views((bytes, pointer): (Vec<u8>, String), falls_back: FallsBack, reason: Option<FallbackReason>) {
+    // The accepted control, read before any counting.
     let inventory = RegistrationInventory::claudine_lists();
     let accepted_profile = bundle::claudine_profile();
     let accepted = Registry::load(Some(CHECKED_IN));
-    let (accepted_kinds, accepted_globals) = (kind_views(&accepted), accepted.globals().clone());
+    let (accepted_kinds, accepted_globals) = (kind_views(&accepted), globals_view(&accepted));
 
     #[cfg(feature = "work-counters")]
-    let before = darkmatter::work_counters::snapshot();
-    let registry = Registry::load(Some(bytes));
-    for _ in 0..2 {
-        let refusal = registry.check_all().expect_err("the pool is refused");
-        assert_eq!((refusal.reason, refusal.pointer.as_deref()), (reason, Some(pointer)), "{refusal}");
-        assert!(registry.registered().is_none(), "the registered view names the pool");
-        assert_eq!(kind_views(&registry), accepted_kinds);
-        assert_eq!(registry.globals(), &accepted_globals);
-    }
-    #[cfg(feature = "work-counters")]
-    {
-        use darkmatter::work_counters::Work;
-        let work = darkmatter::work_counters::snapshot().since(&before);
-        // Kinds prepare from text only when they name the pool; globals never do.
-        assert_eq!(work.get(Work::ShippedRuntimePreparation), u64::from(kinds_fall_back), "{:?}", work.nonzero());
-        // The pool's refusal and each dependent section's count once apiece,
-        // however often they are read.
-        let refused_sections = 2 + u64::from(kinds_fall_back);
-        let counter = match reason {
-            FallbackReason::MalformedArtifact => Work::ArtifactFallbackMalformed,
-            FallbackReason::UnusableRecord => Work::ArtifactFallbackRecord,
-            other => panic!("a pool refusal is malformed or unusable, not {other:?}"),
-        };
-        assert_eq!(work.get(counter), refused_sections, "{:?}", work.nonzero());
-    }
-    #[cfg(not(feature = "work-counters"))]
-    let _ = kinds_fall_back;
+    let loaded = darkmatter::work_counters::snapshot();
+    let registry = Registry::load(Some(&bytes));
 
-    // The registered view falls back: registration prepares every payload
-    // from text, with the accepted profile's result.
+    // Each view's preparation is counted on its own: kinds and globals share
+    // a counter.
     #[cfg(feature = "work-counters")]
     let before = darkmatter::work_counters::snapshot();
     let profile = bundle::profile_of_with(inventory, &|path| registry.registered_payload(path)).expect("the inventory registers");
     assert_eq!(payload_schemas(&profile), payload_schemas(accepted_profile));
+    assert_eq!(registry.registered().is_none(), falls_back.triggers, "triggers fall back: {}", falls_back.triggers);
     #[cfg(feature = "work-counters")]
     {
         use darkmatter::work_counters::Work;
         let work = darkmatter::work_counters::snapshot().since(&before);
-        assert!(work.get(Work::PayloadMergeCheck) >= 1, "{:?}", work.nonzero());
-        assert!(work.get(Work::PayloadCompileCheck) >= 1, "{:?}", work.nonzero());
+        for check in [Work::PayloadMergeCheck, Work::PayloadCompileCheck] {
+            assert_eq!(work.get(check) > 0, falls_back.triggers, "{check:?}: {:?}", work.nonzero());
+        }
+        assert_eq!(work.get(Work::ShippedRuntimePreparation), 0, "{:?}", work.nonzero());
+    }
+
+    #[cfg(feature = "work-counters")]
+    let before = darkmatter::work_counters::snapshot();
+    assert_eq!(kind_views(&registry), accepted_kinds);
+    #[cfg(feature = "work-counters")]
+    {
+        let work = darkmatter::work_counters::snapshot().since(&before);
+        let prepared = work.get(darkmatter::work_counters::Work::ShippedRuntimePreparation);
+        assert_eq!(prepared, u64::from(falls_back.kinds), "kinds: {:?}", work.nonzero());
+    }
+
+    #[cfg(feature = "work-counters")]
+    let before = darkmatter::work_counters::snapshot();
+    assert_eq!(globals_view(&registry), accepted_globals);
+    #[cfg(feature = "work-counters")]
+    {
+        let work = darkmatter::work_counters::snapshot().since(&before);
+        let prepared = work.get(darkmatter::work_counters::Work::ShippedRuntimePreparation);
+        assert_eq!(prepared, u64::from(falls_back.globals), "globals: {:?}", work.nonzero());
+    }
+
+    // A second read serves each view's cached result.
+    assert_eq!(registry.registered().is_none(), falls_back.triggers);
+    assert_eq!(kind_views(&registry), accepted_kinds);
+    assert_eq!(globals_view(&registry), accepted_globals);
+    #[cfg(feature = "work-counters")]
+    {
+        use darkmatter::work_counters::Work;
+        let work = darkmatter::work_counters::snapshot().since(&loaded);
+        let fallbacks = [
+            Work::ArtifactFallbackMissing,
+            Work::ArtifactFallbackMalformed,
+            Work::ArtifactFallbackWireVersion,
+            Work::ArtifactFallbackRevision,
+            Work::ArtifactFallbackSource,
+            Work::ArtifactFallbackDependency,
+            Work::ArtifactFallbackConfiguration,
+            Work::ArtifactFallbackRecord,
+        ];
+        // A refused artifact counts once. A refused section counts once
+        // however often it is read, and so does a refused pool the views
+        // read for it.
+        let pool_refused = ["/payload/typed_definitions", "/payload/json_schema_definitions"].iter().any(|pool| pointer.starts_with(pool));
+        let expected = if registry.refusal().is_some() {
+            1
+        } else {
+            [pool_refused, falls_back.triggers, falls_back.kinds, falls_back.globals].into_iter().map(u64::from).sum()
+        };
+        let counter = reason.map(|reason| match reason {
+            FallbackReason::MalformedArtifact => Work::ArtifactFallbackMalformed,
+            FallbackReason::UnusableRecord => Work::ArtifactFallbackRecord,
+            FallbackReason::UnsupportedWireVersion => Work::ArtifactFallbackWireVersion,
+            other => panic!("no row refuses with {other:?}"),
+        });
+        for fallback in fallbacks {
+            let count = if Some(fallback) == counter { expected } else { 0 };
+            assert_eq!(work.get(fallback), count, "{fallback:?}: {:?}", work.nonzero());
+        }
+    }
+
+    match reason {
+        Some(reason) => {
+            let refusal = registry.check_all().expect_err("refused");
+            assert_eq!((refusal.reason, refusal.pointer.as_deref()), (reason, Some(pointer.as_str())), "{refusal}");
+        }
+        None => assert_eq!(registry.check_all(), Ok(())),
     }
 }
 
 #[test]
+fn the_accepted_artifact_serves_every_view() {
+    assert_views((encode(&checked_in_value()), String::new()), NO_VIEW, None);
+}
+
+#[test]
+fn a_typed_reference_to_no_entry_falls_back_for_triggers_alone() {
+    assert_views(typed_reference_to_no_entry(), TRIGGERS, Some(FallbackReason::UnusableRecord));
+}
+
+#[test]
+fn a_root_reference_to_no_entry_falls_back_for_triggers_alone() {
+    assert_views(root_reference_to_no_entry(), TRIGGERS, Some(FallbackReason::UnusableRecord));
+}
+
+#[test]
+fn a_kind_reference_to_no_entry_falls_back_for_kinds_alone() {
+    assert_views(kind_reference_to_no_entry(), KINDS, Some(FallbackReason::UnusableRecord));
+}
+
+#[test]
+fn a_typed_entry_under_another_digest_falls_back_for_triggers_alone() {
+    assert_views(typed_entry_under_another_digest(), TRIGGERS, Some(FallbackReason::UnusableRecord));
+}
+
+#[test]
+fn a_json_entry_under_another_digest_falls_back_for_triggers_and_kinds() {
+    assert_views(json_entry_under_another_digest(), TRIGGERS_AND_KINDS, Some(FallbackReason::UnusableRecord));
+}
+
+#[test]
+fn a_typed_pool_that_is_not_json_falls_back_for_triggers_alone() {
+    assert_views(pool_that_is_not_json("typed_definitions"), TRIGGERS, Some(FallbackReason::MalformedArtifact));
+}
+
+#[test]
+fn a_json_pool_that_is_not_json_falls_back_for_triggers_and_kinds() {
+    assert_views(pool_that_is_not_json("json_schema_definitions"), TRIGGERS_AND_KINDS, Some(FallbackReason::MalformedArtifact));
+}
+
+#[test]
+fn a_repeated_key_in_a_typed_entry_falls_back_for_triggers_alone() {
+    assert_views(repeated_key_in_a_typed_identity(), TRIGGERS, Some(FallbackReason::MalformedArtifact));
+}
+
+#[test]
+fn a_repeated_key_in_a_lowered_entry_falls_back_for_triggers_and_kinds() {
+    assert_views(repeated_key_in_a_lowered_body(), TRIGGERS_AND_KINDS, Some(FallbackReason::MalformedArtifact));
+}
+
+#[test]
 fn a_refused_typed_pool_falls_back_for_triggers_alone() {
-    let (bytes, pointer) = first_entry_as("typed_definitions", |_| Value::Null);
-    assert_pool_isolated(&bytes, FallbackReason::MalformedArtifact, &pointer, false);
+    assert_views(first_entry_as("typed_definitions", |_| Value::Null), TRIGGERS, Some(FallbackReason::MalformedArtifact));
 }
 
 #[test]
 fn a_refused_json_pool_falls_back_for_triggers_and_kinds() {
-    let (bytes, pointer) = edited_at(|value| {
+    let case = edited_at(|value| {
         let (digest, pair) = first_entry(value, "json_schema_definitions");
         let digest = rekey(value, "json_schema_definitions", &digest, json!([pair[0], 3]));
         format!("/payload/json_schema_definitions/{digest}/1")
     });
-    assert_pool_isolated(&bytes, FallbackReason::UnusableRecord, &pointer, true);
+    assert_views(case, TRIGGERS_AND_KINDS, Some(FallbackReason::UnusableRecord));
 }
 
 #[test]
 fn a_version_1_artifact_falls_back_for_every_view() {
     let bytes = edited(|value| value["header"]["wire_version"] = json!(1));
-    assert_falls_back(Some(&bytes), current_lowers(), FallbackReason::UnsupportedWireVersion, "/header/wire_version");
-    let registry = Registry::load(Some(&bytes));
-    assert_eq!(registry.refusal().and_then(|refusal| refusal.pointer.as_deref()), Some("/header/wire_version"));
-    assert_eq!(kind_views(&registry), kind_views(&Registry::load(Some(CHECKED_IN))));
-    let profile = bundle::profile_of_with(RegistrationInventory::claudine_lists(), &|path| registry.registered_payload(path))
-        .expect("the inventory registers");
-    assert_eq!(payload_schemas(&profile), payload_schemas(bundle::claudine_profile()));
+    assert_views((bytes, "/header/wire_version".into()), EVERY_VIEW, Some(FallbackReason::UnsupportedWireVersion));
 }
 
 // ── The generator command ───────────────────────────────────────────────────
@@ -1149,7 +1362,7 @@ fn the_generator_checks_emits_and_writes() {
     assert!(stderr.contains("globals.lifecycle.json` is stale") && stderr.contains("just shipped-schemas"), "{stderr}");
     let stale = generator::CompiledLowers { lower: b"stale lower", darkmatter: b"stale darkmatter" };
     let (code, stdout, _) = run_generator(&[], &artifact, stale, generated);
-    assert_eq!((code, stdout.as_slice()), (0, fresh().2.artifact()), "emitting checks no lower artifact");
+    assert_eq!((code, stdout.as_slice()), (0, fresh().2.artifact()), "emitting does not require the compiled-in lower artifacts to equal fresh generation");
     std::fs::write(&artifact, b"stale").unwrap();
     assert_eq!(run_generator(&["--write"], &artifact, compiled_lowers(), generated).0, 0);
     assert_eq!(std::fs::read(&artifact).unwrap(), fresh().2.artifact());

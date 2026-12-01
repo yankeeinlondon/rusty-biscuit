@@ -9,8 +9,9 @@
 //! incompatible artifact) is refused as a whole, and the owner prepares the
 //! text as it always has ([`load_or_prepare`]). An owner that accepts with
 //! [`accept_deferred`] checks each payload section on its first read
-//! instead, and a damaged section is refused on its own: only that item is
-//! prepared from text.
+//! instead. A damaged section is refused, and so is each section whose
+//! records depend on it when that section is first read; only their items
+//! are prepared from text, and sections that do not read it keep serving.
 //!
 //! Three crates own one artifact each, in dependency order: Simplified
 //! Schema (its envelope definitions), Darkmatter, and Claudine. This module
@@ -38,10 +39,16 @@
 //!
 //! ## Fresh generation
 //!
-//! [`generate`] encodes a payload the owner prepared with
-//! [`PreparationMode::Uncached`]: from current text, consulting no artifact,
-//! registry, or identity-keyed memo along its whole dependency chain. A freshness test
-//! compares that output with the checked-in bytes ([`check_fresh`]).
+//! [`generate`] encodes a payload the owner prepared from current text,
+//! never from its own checked-in artifact. Simplified Schema and Darkmatter
+//! prepare with [`PreparationMode::Uncached`], consulting no artifact,
+//! registry, or identity-keyed memo along their whole dependency chain.
+//! Claudine resolves inside a bundle scope that has no uncached mode, so its
+//! preparation reads the lower owners' process registries, which serve an
+//! artifact only when its recorded sources match the compiled text; its
+//! candidate is then accepted over the freshly generated lower artifacts. A
+//! freshness test compares that output with the checked-in bytes
+//! ([`check_fresh`]).
 
 pub(crate) mod records;
 pub mod registry;
@@ -576,13 +583,16 @@ where
 /// The artifact must be in the canonical layout [`generate`] writes, each
 /// payload member on its own line; anything else is
 /// [`FallbackReason::MalformedArtifact`]. `validate` takes each member it
-/// expects from [`Sections`] and refuses one it does not
-/// ([`Sections::finish`]).
+/// expects from [`Sections`] ([`Sections::take`]), and a member it leaves
+/// untaken refuses the artifact.
 ///
-/// A section refused on first use refuses only that section: its owner
-/// prepares that item from text, as it would for a refused artifact. Every
-/// other section's entries remain those of an artifact whose header proved
-/// it describes the compiled text. [`Section::get`] counts the refusal.
+/// A section refused on first use is refused for the process, and so is
+/// each section whose validator depends on it (for example through
+/// [`Section::get_with_dependencies`]) when that section is first read; the
+/// owner prepares those items from text, as it would for a refused artifact.
+/// A section that does not read the refused one keeps the entries of an
+/// artifact whose header proved it describes the compiled text. Each refused
+/// section counts its refusal once.
 ///
 /// ## Errors
 ///

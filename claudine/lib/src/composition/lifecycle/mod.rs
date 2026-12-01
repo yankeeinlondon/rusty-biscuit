@@ -172,10 +172,15 @@ pub const LIFECYCLE_ARTIFACT_PATH: &str = "claudine/lib/generated/globals.lifecy
 /// over the inventory's namespace members and every bundled file their
 /// resolution reads
 /// ([`prepare_namespace_catalog`](crate::composition::schema::globals::prepare_namespace_catalog)),
-/// so it is the hash a reader of the published bundle checks. Generation
-/// reads only the compiled inventory, never the committed copy at
-/// [`LIFECYCLE_ARTIFACT_PATH`]; the root `just shipped-schemas` writes that
-/// copy, and a test keeps it fresh.
+/// so it is the hash a reader of the published bundle checks; that
+/// preparation resolves through the Simplified Schema and Darkmatter process
+/// registries. The event registry comes from [`claudine_registry`], whose
+/// host globals are read
+/// through [`claudine_globals`](crate::composition::schema::globals::claudine_globals):
+/// Claudine's compiled-in shipped artifact when accepted, else the catalog
+/// prepared from the namespace members. Generation never reads the committed
+/// copy at [`LIFECYCLE_ARTIFACT_PATH`]; the root `just shipped-schemas`
+/// writes that copy, and a test keeps it fresh.
 ///
 /// ## Errors
 ///

@@ -1567,7 +1567,9 @@ library-owned one fails `lib/tests/l1/schema_language_ownership_guard.rs`.
   kind definitions, and function/effect catalogs load from
   `lib/generated/shipped.json` (`schemas/shipped.rs`, owner `darkmatter`,
   built over Simplified Schema's; one lazily decoded section per payload
-  member; a refused artifact or section falls back per item to text). A
+  member; a refused artifact or section falls back per item to text; wire
+  version 2 omits default `PropertyAtom` fields, see the shared
+  `simplified-schema/docs/topics/shipped-artifacts.md`). A
   host bundle attaches its prepared form with
   `EmbeddedSchemaBundle::with_prepared` (`triggers/prepared.rs`): consulted
   only after filename selection, only when bundle name and every file's

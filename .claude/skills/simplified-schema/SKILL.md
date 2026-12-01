@@ -265,7 +265,9 @@ ownership line with Darkmatter's `KindRegistry` are in
 `schemas/*.yaml` are served from the checked-in `lib/generated/shipped.json`.
 After editing shipped YAML or its preparation code, run the root
 `just shipped-schemas`; a code-only change bumps `PREPARATION_REVISION` of
-every owner whose payload it changes. Validator and phase-projection
+every owner whose payload it changes. The wire is version 2 (compact
+`PropertyAtom`; Claudine pools shared definitions, read through
+`Section::get_with_dependencies`). Validator and phase-projection
 identities (`SchemaIdentity`, `MERGE_ALGORITHM_REVISION`,
 `PROJECTION_REVISION`) are pinned in `tests/l1/schema_identities.rs`. Details:
 [shipped-and-identities.md](shipped-and-identities.md).

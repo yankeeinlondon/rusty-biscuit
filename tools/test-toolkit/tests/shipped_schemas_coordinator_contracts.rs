@@ -1,13 +1,13 @@
 //! Contracts for `scripts/shipped_schemas.py`, the root `just shipped-schemas`
 //! coordinator that regenerates the three shipped schema artifacts
 //! (Simplified Schema, Darkmatter, Claudine) in dependency order, and
-//! Claudine's lifecycle artifact beside them.
+//! Claudine's lifecycle artifact beside them (four output files).
 //!
 //! Its observable contract: every artifact is generated and accepted before
 //! any file is replaced, each generator over the lower candidates emitted
 //! before it, so a failed, malformed, or refused generation (any owner's) or a
 //! lower candidate that differs from the one a generator built over leaves
-//! all three files exactly as they were and no temporary file behind; a
+//! all four files exactly as they were and no temporary file behind; a
 //! successful run replaces them, and a repeated run is a byte-identical
 //! no-op. The real generators are the crates' `shipped_schemas` examples,
 //! whose own suites test their acceptance; here the script runs through its
@@ -99,7 +99,7 @@ sys.stdout.buffer.write((fake / f"{package}.json").read_bytes())
 /// shipped artifact.
 const LIFECYCLE: &str = "claudine/lib/generated/globals.lifecycle.json";
 
-/// A scratch tree holding the three checked-in artifacts and the stand-in.
+/// A scratch tree holding the three checked-in artifacts, the lifecycle artifact, and the stand-in.
 struct Tree {
     directory: tempfile::TempDir,
 }
@@ -208,7 +208,7 @@ fn a_successful_run_replaces_every_artifact_and_a_repeat_is_a_no_op() {
 }
 
 #[test]
-fn a_failed_generation_leaves_all_three_artifacts_in_place() {
+fn a_failed_generation_leaves_all_four_files_in_place() {
     let script = repo_root().join("scripts/shipped_schemas.py");
     let tree = Tree::new();
     // The last generator fails, after the other two already produced output.

@@ -15,7 +15,7 @@ lets a stem name a shipped document outside the partials folder
 (Darkmatter's `config` → `darkmatter-config.yaml`); aliases are part of
 equality, memo keys, and the owner's artifact `configuration`. After editing
 shipped YAML or its preparation code, run the root `just shipped-schemas`
-(it regenerates all three artifacts, all or nothing; `tests/l1/shipped_corpus.rs`
+(it regenerates all three artifacts plus Claudine's `globals.lifecycle.json`, validating every candidate before replacing any file; `tests/l1/shipped_corpus.rs`
 parses every shipped schema artifact). A code-only change
 bumps `PREPARATION_REVISION` of every owner whose payload it changes (a
 lowering change can alter Darkmatter's and Claudine's payloads without
@@ -24,7 +24,9 @@ touching this crate's); see
 The encoder writes the header pretty and each payload member compact on its
 own line; a large payload loads with `accept_deferred` (`Sections::take` →
 `Section::get`), which checks only layout, header, and member list at load
-and decodes each member on first read, refusing that member alone. A member
+and decodes each member on first read, refusing that member and, when each
+is first read, every member that reads it (members that do not read it keep
+serving). A member
 whose records reference another member uses `Section::get_with_dependencies`
 (validator returns `SectionError::{Record, Dependency(Refusal)}`; a
 dependency's refusal is cached verbatim as the referrer's, counted once;
@@ -39,6 +41,23 @@ a wire contract — changing them needs a wire-version bump and regeneration
 (keeps order and generated `$defs` keys; `DefinitionTableError` with the
 offending `index()`, `$defs` key checked before identity); hosts rebuilding
 a table from their own records call it too.
+
+Claudine is the one pooling owner (revision 8; records and views in
+`claudine/lib/src/composition/schema/shipped.rs`, pool writing and reading
+in its child `shipped/pool.rs`): payload members
+`registered`, `globals`, `kind_definitions`, then the pools
+`typed_definitions` (`[DefKey, Definition]`) and `json_schema_definitions`
+(`[$defs key, body]`), each keyed by `Digest::of` the pair's compact bytes in
+first-use order. Records hold ordered digest lists (a payload's
+`definitions`; a root `$defs`, absent stays absent, `[]` restores `{}`); the
+reader fingerprints each entry from its raw bytes once and rebuilds tables
+with `try_from_ordered_entries`. Registered reads both pools, kinds read only
+the JSON pool, globals none; a refused pool is the referrer's refusal
+verbatim, a missing pool member refuses the whole artifact. Darkmatter
+(revision 6) and this crate keep inline layouts. Sizes at version 2:
+7,003 B, 1,212,723 B, 2,418,904 B (caps 1.25 MB Darkmatter, 2.5 MB
+Claudine). Byte-level reference and refusal examples:
+[shipped-artifacts.md](../../../simplified-schema/docs/topics/shipped-artifacts.md#pooled-definitions).
 
 ## Validator identities
 

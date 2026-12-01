@@ -1532,8 +1532,9 @@ no checkout, no published registration, and no disk bundle.
 Turning a trigger file into something a document can be checked against
 takes work: each payload's imports are resolved, the result is converted
 to JSON Schema, and it is checked to merge and compile. The host catalog (the
-namespace files) and the `kind: sequence` YAML definition are prepared the
-same way. Instead of repeating that work in every `claudine` process, the
+namespace files) and the four YAML kind definitions (`kind: sequence`,
+`kind: task`, `kind: group`, and `kind: group-catalog`) are prepared the same
+way. Instead of repeating that work in every `claudine` process, the
 result is checked into the repository as
 `claudine/lib/generated/shipped.json` (the **shipped artifact**) and compiled
 into the binary next to the files of `claudine/registration/`.
@@ -1558,9 +1559,11 @@ a file that declares a valid `name` is shown by that name beside its path:
 
 ```mermaid
 flowchart TD
-    B["claudine starts: the registration inventory<br/>and shipped.json are compiled in"] --> H{"does shipped.json describe exactly<br/>these texts, the current Simplified Schema<br/>and Darkmatter artifacts, and this code?"}
-    H -- yes --> U["serve each registered trigger's prepared payload"]
-    H -- no --> T["prepare each payload from the compiled-in text<br/>(same result, slower)"]
+    B["claudine starts: the registration inventory<br/>and shipped.json are compiled in"] --> H{"does shipped.json's header describe exactly<br/>these texts, the current Simplified Schema<br/>and Darkmatter artifacts, and this code?"}
+    H -- no --> T["prepare each view from the compiled-in text<br/>(same result, slower)"]
+    H -- yes --> V{"first read of a view:<br/>does its section, and each pool<br/>it references, check?"}
+    V -- yes --> U["serve the prepared view"]
+    V -- no --> T
     U --> D["load the registration and merge the matching payloads"]
     T --> D
 ```
@@ -1578,9 +1581,11 @@ lifecycle artifact `claudine/lib/generated/globals.lifecycle.json` with them.
 Fresh generation verifies the compiled inventory and prepares trigger payloads
 from its source files. The resulting artifact can then serve those payloads
 at runtime. Every candidate is checked before any file is replaced. Inside `claudine/`,
-`just shipped-schemas` rewrites only Claudine's artifact and `just
-shipped-schemas --check` only reports whether it is current; both stop and
-name the root command when either lower artifact is out of date. If you
+`just shipped-schemas` rewrites only Claudine's two files, the schema artifact
+`lib/generated/shipped.json` and the lifecycle artifact
+`lib/generated/globals.lifecycle.json`, and `just shipped-schemas --check`
+only reports whether both are current; both stop and name the root command
+when either lower artifact is out of date. If you
 forget, the L1 test `shipped_artifacts::shipped_artifact_is_fresh` fails with
 the same command in its message. A code-only change that alters the prepared
 result also increments `PREPARATION_REVISION` in
@@ -1589,13 +1594,36 @@ result also increments `PREPARATION_REVISION` in
 
 **When the artifact does not fit, nothing breaks.** The artifact is used only
 when its header proves it was generated from exactly the compiled-in texts,
-over the current lower artifacts, at the current preparation revision. When
-any of that is not true (an edited YAML file, a stale lower artifact, a
-damaged record), the artifact is refused and Claudine prepares from the text
-as it did before, with the same result; no warning is printed. The registered
-payloads, the host catalog, and the YAML kinds are separate sections, so a
-damaged catalog record leaves the prepared payloads in use, and the other way
-around.
+over the current lower artifacts, at the current preparation revision, and
+its payload has exactly the sections this build expects. When any of that is
+not true (an edited YAML file, a stale lower artifact, a missing section),
+the whole artifact is refused and Claudine prepares every view from the text
+as it did before, with the same result; no warning is printed. A damaged
+record is found later, when its section is first read, and refuses only the
+views that read that section (see below).
+
+**Each view reads only what it needs.** The registered payloads, the host
+catalog, and the YAML kinds are separate sections, decoded on first use. The
+named types the payloads and kinds share are stored once, in two pools
+(`typed_definitions` and `json_schema_definitions`), and each record lists
+the pool entries it uses:
+
+| View | Reads |
+| --- | --- |
+| registered payloads | its own section and both pools |
+| YAML kinds | its own section and `json_schema_definitions` |
+| host catalog | its own section only |
+
+So a damaged catalog record leaves the prepared payloads in use, and the
+other way around. The two pool failures differ:
+
+- **A pool section is missing.** The artifact no longer has the layout this
+  build expects, so the whole artifact is refused and every view is prepared
+  from text.
+- **A pool entry is damaged.** Only the views that read that pool are
+  prepared from text: a bad `typed_definitions` entry affects the
+  registered payloads, and a bad `json_schema_definitions` entry affects the
+  registered payloads and the kinds. The host catalog is still served.
 
 **The prepared form changes nothing a document sees.** A served payload is
 the one the compiled text prepares to, and:
@@ -1608,8 +1636,9 @@ the one the compiled text prepares to, and:
   and the lifecycle artifact from the
   [published host registration](#the-published-host-registration).
 
-How artifacts are encoded, checked, and loaded is described in
-[Shipped Artifacts](../../../simplified-schema/docs/topics/shipped-artifacts.md).
+How artifacts are generated, encoded, checked, and loaded, including the
+pool layout and the refusal each damage produces, is described in
+[Shipped Artifacts](simplified-schema/docs/topics/shipped-artifacts.md#pooled-definitions).
 
 ### When a trigger is invalid
 

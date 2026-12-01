@@ -349,7 +349,7 @@ The YAML kind definitions during artifact generation and the once-per-process fa
 
 [[allow]]
 shape = "format_context"
-file = "lib/src/composition/schema/shipped.rs"
+file = "lib/src/composition/schema/shipped/pool.rs"
 symbol = "PoolBuilder::intern"
 tag = "retained"
 reason = """
@@ -357,7 +357,7 @@ Pooling the prepared payload during artifact generation. The serializer error or
 
 [[allow]]
 shape = "format_context"
-file = "lib/src/composition/schema/shipped.rs"
+file = "lib/src/composition/schema/shipped/pool.rs"
 symbol = "pool_definitions"
 tag = "retained"
 reason = """
@@ -365,7 +365,7 @@ Pooling the prepared payload during artifact generation. The serializer error or
 
 [[allow]]
 shape = "format_context"
-file = "lib/src/composition/schema/shipped.rs"
+file = "lib/src/composition/schema/shipped/pool.rs"
 symbol = "pool"
 tag = "retained"
 reason = """
@@ -381,7 +381,7 @@ The fresh candidate's read-back during artifact generation. The `Refusal` (reaso
 
 [[allow]]
 shape = "to_string_collapse"
-file = "lib/src/composition/schema/shipped.rs"
+file = "lib/src/composition/schema/shipped/pool.rs"
 symbol = "restore_json_schema"
 tag = "retained"
 reason = """
@@ -389,7 +389,7 @@ A root `$defs` digest that does not decode while an accepted artifact's section 
 
 [[allow]]
 shape = "to_string_collapse"
-file = "lib/src/composition/schema/shipped.rs"
+file = "lib/src/composition/schema/shipped/pool.rs"
 symbol = "restore_definitions"
 tag = "retained"
 reason = """
@@ -397,7 +397,7 @@ A repeated identity or `$defs` key while an accepted artifact's typed definition
 
 [[allow]]
 shape = "format_context"
-file = "lib/src/composition/schema/shipped.rs"
+file = "lib/src/composition/schema/shipped/pool.rs"
 symbol = "restore_definitions"
 tag = "retained"
 reason = """

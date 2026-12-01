@@ -642,7 +642,7 @@ $schema:
 | `min(n)`       | Minimum length (Unicode code points).                                                             | `minLength`             |
 | `max(n)`       | Maximum length.                                                                                   | `maxLength`             |
 | `not-empty`    | Disallow empty / all-whitespace.                                                                  | `pattern: "\\S"`        |
-| `pattern(re)`  | ECMA-262 regex compiled with `jsonschema::PatternOptions::regex()` (ReDoS-safe, linear-time).     | `pattern`               |
+| `pattern(re)`  | ECMA-262 regex compiled with `jsonschema::PatternOptions::regex()` (ReDoS-safe, linear-time; no lookaround or backreferences unless a [lookaround pattern key](./objects-and-named-types.md#pattern--dictionary-keys) switches the schema to `fancy-regex`). Double a backslash inside the argument: `pattern('^\\d+$')` means `^\d+$`. | `pattern`               |
 | `no-coerce`    | Accept only text as written: a native number or boolean is a type mismatch, never converted.      | `x-darkmatter-no-coerce: true` (annotation) |
 | `default(s)`   | Default string.                                                                                   | `default`               |
 | `required`     | Property is required.                                                                             | parent `required` entry |
@@ -871,6 +871,8 @@ resolution works. Each position takes one shape of value:
 
 A pattern from a slot is capped so data never moves a schema onto the
 backtracking regex engine that lookaround needs; an authored pattern is not
+capped, but it does not switch engines either: only a lookaround in a
+`patternProperties` regex does
 ([The pattern cap](./slots.md#the-pattern-cap)).
 
 ### Expressions

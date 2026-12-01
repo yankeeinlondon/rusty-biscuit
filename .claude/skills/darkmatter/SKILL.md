@@ -308,7 +308,8 @@ Important contracts:
   `lib/generated/shipped.json` (`markdown::schemas::shipped`; each payload
   member is a section decoded on first read, so `md compose` decodes only
   the catalog and baseline; a refused artifact or section falls back per item
-  to text; `Registry::check_all` forces every section). A host's trigger
+  to text; `Registry::check_all` forces every section; wire version 2,
+  `shipped::PREPARATION_REVISION` 6, compact `PropertyAtom` fields). A host's trigger
   bundle can carry prepared payloads (`EmbeddedSchemaBundle::with_prepared`,
   `simplified_schema::triggers::prepared`): served after filename selection, only when the
   bundle's name and every file's text match, skipping the payload

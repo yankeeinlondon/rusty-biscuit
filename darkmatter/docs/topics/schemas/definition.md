@@ -478,8 +478,10 @@ way, only startup is slower.
 Each entry is decoded only when something first reads it, so a process pays
 for what it uses: composing a plain document decodes the catalog and the
 baseline, not the function catalog or the named types. An entry whose
-stored data turns out to be damaged when it is first read is refused on its
-own, and only that item is prepared from its text. The baseline check (the baseline must be a
+stored data turns out to be damaged when it is first read is refused, and so
+is any entry built on it: the baseline is typed by the catalog, so a damaged
+catalog makes both prepare from their text. Entries that do not read the
+damaged one are still used. The baseline check (the baseline must be a
 simple object schema) runs when the artifact is generated; a baseline from a
 refused artifact is checked again when it is attached.
 

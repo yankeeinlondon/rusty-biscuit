@@ -1751,7 +1751,13 @@ host catalog, and the YAML kinds are served prepared from the checked-in
 `claudine/lib/generated/shipped.json` (`composition/schema/shipped.rs`,
 prepared over Simplified Schema's and Darkmatter's artifacts;
 `shipped::registered_payload` feeds `profile_of_with`, `claudine_globals()` is
-a registry view). A refused artifact or section falls back to preparing the
+a registry view). Shared named types are pooled once
+(`typed_definitions`, `json_schema_definitions`, digest-keyed) and records
+list digests; registered reads both pools, kinds the JSON pool, globals
+none, so a damaged pool entry falls back only its readers, while a missing
+pool member refuses the whole artifact (layout:
+`simplified-schema/docs/topics/shipped-artifacts.md#pooled-definitions`).
+A refused artifact or section falls back to preparing the
 text; an edited inventory (`bundle::profile_of`, tests) is always prepared
 from its own text. After editing `claudine/registration/` (or a lower artifact
 changes), run the root `just shipped-schemas`;

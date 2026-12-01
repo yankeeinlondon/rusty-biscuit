@@ -2,8 +2,8 @@
 //! schema sources.
 //!
 //! Darkmatter compiles in its global catalog with its partials and Content
-//! Policy's editor schema ([`embedded::SHIPPED`]), the YAML document-kind
-//! definitions ([`kind_definition_documents`]: the library's
+//! Policy's editor schema (the documents of [`super::shipped_sources`]), the
+//! YAML document-kind definitions ([`kind_definition_documents`]: the library's
 //! `ENVELOPE_DEFINITIONS`, then Darkmatter's own `list.yaml`), the
 //! side-effect catalog (`mutations.yaml`), and the
 //! expression catalog's file-form examples. Preparing them (resolving the
@@ -24,7 +24,7 @@
 //!
 //! | View | Consumer | Fallback |
 //! | --- | --- | --- |
-//! | [`Registry::global_catalog`] | [`GlobalCatalog::darkmatter`] | the catalog resolved from [`embedded::SHIPPED`] |
+//! | [`Registry::global_catalog`] | [`GlobalCatalog::darkmatter`] | the catalog resolved from its compiled-in text |
 //! | baseline | the runtime baseline in [`super`] | the catalog's `fm`, lowered |
 //! | [`Registry::inline_baseline`] | [`super::darkmatter_base_schema`] | the `fm` declaration resolved inline |
 //! | kind definitions | [`super::yaml_documents::kind_host`] | each definition prepared from its text |
@@ -81,7 +81,7 @@ const PARTIALS: &str = "darkmatter/schemas/partials/";
 
 /// Every shipped `kind: yaml-schema` definition, in the order the artifact
 /// records them: the library's `ENVELOPE_DEFINITIONS`, then Darkmatter's own
-/// ([`embedded::KIND_DEFINITIONS`]). Generation, acceptance, and the
+/// (`list.yaml`). Generation, acceptance, and the
 /// fallback preparation all read this one table.
 pub fn kind_definition_documents() -> &'static [EmbeddedDocument<'static>] {
     static DOCUMENTS: OnceLock<Vec<EmbeddedDocument<'static>>> = OnceLock::new();
@@ -89,7 +89,7 @@ pub fn kind_definition_documents() -> &'static [EmbeddedDocument<'static>] {
 }
 
 /// Every compiled-in text Darkmatter's preparation reads, by virtual path:
-/// [`embedded::SHIPPED`], the kind definitions
+/// the documents of [`super::shipped_sources`], the kind definitions
 /// ([`kind_definition_documents`]), the callable catalogs `functions.yaml` and
 /// `mutations.yaml`, and the
 /// expression catalog's file-form examples under
@@ -159,8 +159,8 @@ pub struct DarkmatterPayload {
     pub effects: FunctionCatalog,
 }
 
-/// The named-type tables of [`embedded::SHIPPED`]'s partials, and the
-/// documents (every [`embedded::SHIPPED`] path, in table order) they were
+/// The named-type tables of the partials in [`super::shipped_sources`], and
+/// the documents (every path it serves, in table order) they were
 /// prepared from.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -452,7 +452,7 @@ pub fn registry() -> &'static Registry {
 }
 
 /// The process registry's named-type tables, attached to
-/// [`embedded::SHIPPED_SOURCES`]. Served only while the documents a
+/// [`super::shipped_sources`]. Served only while the documents a
 /// `ShippedSources` carries are exactly the ones they were prepared from.
 pub static NAMED_TYPES: PreparedSourcesDescriptor =
     PreparedSourcesDescriptor { owner: OWNER, provider: || registry().named_types() };

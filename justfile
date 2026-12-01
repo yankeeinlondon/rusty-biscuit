@@ -86,7 +86,8 @@ test *args="":
 # Claudine's over both. Run after editing a shipped schema YAML file or the
 # code that prepares one. Claudine's generator also emits its lifecycle
 # artifact. Every output is generated and checked before any file is
-# replaced, so a failure leaves all of them as they were.
+# replaced, so a generation or validation failure leaves all of them as
+# they were; publication then replaces each changed file in turn.
 shipped-schemas:
     @python3 scripts/shipped_schemas.py
 

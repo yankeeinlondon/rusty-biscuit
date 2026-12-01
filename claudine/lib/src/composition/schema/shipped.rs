@@ -16,7 +16,10 @@
 //! definitions the records reach are stored once each, in two pools
 //! (`typed_definitions` and `json_schema_definitions`), and every record
 //! names them in order by [`Digest`]; a view reads a pool only when one of
-//! its records names an entry ([`PooledPayload`]). A refused artifact,
+//! its records names an entry. Pooling is a storage encoding only: every
+//! view serves complete records, equal to what preparation produces
+//! ([`ClaudinePayload`]); see the pooled-definitions section of
+//! `simplified-schema/docs/topics/shipped-artifacts.md`. A refused artifact,
 //! section, or pool a view depends on is never used; its consumer prepares
 //! from the compiled text instead:
 //!
@@ -39,21 +42,24 @@ use std::sync::Arc;
 
 use darkmatter::markdown::schemas::catalog::{GlobalCatalog, GlobalCatalogRecord};
 use darkmatter::markdown::schemas::shipped::{self as darkmatter_shipped, FreshDarkmatter};
-use indexmap::IndexMap;
-use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
-use serde_json::value::RawValue;
+use serde::{Deserialize, Serialize};
 use simplified_schema::embedded::EmbeddedDocument;
 use simplified_schema::shipped::{
     self as mechanism, Acceptance, AcceptedArtifact, ArtifactDescriptor, CanonicalDigestRecord, Digest, FreshLower,
     LowerArtifact, RecordError, Refusal, Section, SectionError, Sections,
 };
-use simplified_schema::simplified::{DefKey, Definition, DefinitionTable};
+use simplified_schema::simplified::DefinitionTable;
 use simplified_schema::triggers::assemble::ResolvedPayload;
 use simplified_schema::SchemaShape;
 
 use super::globals::{CLAUDINE_GLOBALS, HOST_CATALOG_IDENTITY, globals_from_sources, prepare_namespace_catalog};
 use crate::composition::inventory::{self, MemberKind};
+
+mod pool;
+
+use pool::{JsonPool, PoolAccess, TypedPool, accept_json_pool, accept_typed_pool, pool, restore_definitions, restore_json_schema};
+#[cfg(test)]
+use pool::{FingerprintedEntry, PoolBuilder, accept_pool, check_lowered_bodies, pool_definitions, pool_json_schema};
 
 /// The owner name in Claudine's artifact header.
 pub const OWNER: &str = "claudine";
@@ -105,8 +111,11 @@ pub fn descriptor_over<'a>(sources: &'a [EmbeddedDocument<'a>], lower: &'a [Lowe
 }
 
 /// The complete prepared payload: what preparation produces, what the
-/// fallbacks read, and what a served view equals. The artifact stores it
-/// pooled ([`PooledPayload`]).
+/// fallbacks read, and what a served view equals. The artifact stores each
+/// complete definition once, in a pool its records name by digest, and a
+/// view rebuilds the complete records before serving them (the
+/// pooled-definitions section of
+/// `simplified-schema/docs/topics/shipped-artifacts.md`).
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClaudinePayload {
@@ -190,8 +199,8 @@ fn portable_path(path: &std::path::Path) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// A [`portable_path`] spelling as this platform's path: the value uncached
-/// preparation produces.
+/// A [`portable_path`] spelling as this platform's path: the value
+/// preparation from text produces.
 fn native_path(portable: &str) -> PathBuf {
     portable.split('/').collect()
 }
@@ -206,14 +215,6 @@ pub struct PreparedKind {
     /// [`KindRecord::json_schema`], shared by every validator built from it.
     pub json_schema: std::sync::Arc<serde_json::Value>,
 }
-
-/// The `typed_definitions` pool, accepted: each typed `[key, definition]`
-/// pair by its digest, in artifact order.
-type TypedPool = IndexMap<Digest, (DefKey, Definition)>;
-
-/// The `json_schema_definitions` pool, accepted: each `[$defs key, body]`
-/// pair by its digest, in artifact order.
-type JsonPool = IndexMap<Digest, (String, Value)>;
 
 /// An accepted artifact's entries, one [`Section`] per payload member.
 /// `registered` depends on both pools and `kinds` on the JSON pool, each
@@ -396,111 +397,6 @@ fn accept_sections(_: &Acceptance<'_>, sections: &mut Sections) -> Result<Prepar
     })
 }
 
-/// A pool section's accessor, read only when a record names an entry.
-type PoolAccess<'a, P> = dyn Fn() -> Result<&'a P, &'a Refusal> + 'a;
-
-/// One pool entry as the artifact holds it: the digest of its exact bytes
-/// in the artifact, and its decoded value. The bytes are hashed as written,
-/// so verifying an entry never re-serializes it.
-struct FingerprintedEntry<T> {
-    digest: Digest,
-    value: T,
-}
-
-impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for FingerprintedEntry<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = <&'de RawValue>::deserialize(deserializer)?;
-        let digest = Digest::of(raw.get().as_bytes());
-        let value = serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)?;
-        Ok(Self { digest, value })
-    }
-}
-
-/// Accepts a pool: every entry's key is the digest of its bytes.
-fn accept_pool<T>(entries: IndexMap<Digest, FingerprintedEntry<T>>) -> Result<IndexMap<Digest, T>, RecordError> {
-    entries
-        .into_iter()
-        .map(|(digest, entry)| {
-            if entry.digest != digest {
-                return Err(RecordError::new(
-                    format!("/{digest}"),
-                    format!("the entry's bytes digest to `{}`, not its key", entry.digest),
-                ));
-            }
-            Ok((digest, entry.value))
-        })
-        .collect()
-}
-
-fn accept_typed_pool(_: &Acceptance<'_>, entries: IndexMap<Digest, FingerprintedEntry<(DefKey, Definition)>>) -> Result<TypedPool, RecordError> {
-    accept_pool(entries)
-}
-
-fn accept_json_pool(_: &Acceptance<'_>, entries: IndexMap<Digest, FingerprintedEntry<(String, Value)>>) -> Result<JsonPool, RecordError> {
-    check_lowered_bodies(accept_pool(entries)?)
-}
-
-/// Refuses a lowered definition body that is not a JSON Schema.
-fn check_lowered_bodies(pool: JsonPool) -> Result<JsonPool, RecordError> {
-    for (digest, (_, body)) in &pool {
-        if !(body.is_object() || body.is_boolean()) {
-            return Err(RecordError::new(format!("/{digest}/1"), "a lowered definition is a JSON Schema object or boolean"));
-        }
-    }
-    Ok(pool)
-}
-
-/// A pool accessor's refusal as the depending section's: unchanged.
-fn dependency(refusal: &Refusal) -> SectionError {
-    SectionError::Dependency(refusal.clone())
-}
-
-/// Restores the root `$defs` of `schema` (at `at` in its section) from its
-/// ordered digest list: absent stays absent, `[]` needs no pool and becomes
-/// `{}`, and each digest's `[key, body]` pair is inserted in list order.
-fn restore_json_schema(schema: &mut Value, at: &str, pool: &PoolAccess<'_, JsonPool>) -> Result<(), SectionError> {
-    let Some(slot) = schema.get_mut("$defs") else { return Ok(()) };
-    let Value::Array(references) = slot else {
-        return Err(RecordError::new(format!("{at}/$defs"), "a root `$defs` is a list of pool digests").into());
-    };
-    let mut definitions = serde_json::Map::with_capacity(references.len());
-    if !references.is_empty() {
-        let pool = pool().map_err(dependency)?;
-        for (index, reference) in references.iter().enumerate() {
-            let entry_at = format!("{at}/$defs/{index}");
-            let digest = Digest::deserialize(reference).map_err(|error| RecordError::new(entry_at.clone(), error.to_string()))?;
-            let (key, body) = pool
-                .get(&digest)
-                .ok_or_else(|| RecordError::new(entry_at.clone(), format!("no `json_schema_definitions` entry has digest `{digest}`")))?;
-            if definitions.insert(key.clone(), body.clone()).is_some() {
-                return Err(RecordError::new(entry_at, format!("`$defs` key `{key}` is restored twice")).into());
-            }
-        }
-    }
-    *slot = Value::Object(definitions);
-    Ok(())
-}
-
-/// Rebuilds a typed definition table (at `at` in its section) from its
-/// ordered digest list; `[]` needs no pool.
-fn restore_definitions(references: &[Digest], at: &str, pool: &PoolAccess<'_, TypedPool>) -> Result<DefinitionTable, SectionError> {
-    if references.is_empty() {
-        return Ok(DefinitionTable::default());
-    }
-    let pool = pool().map_err(dependency)?;
-    let entries = references
-        .iter()
-        .enumerate()
-        .map(|(index, digest)| {
-            pool.get(digest).cloned().ok_or_else(|| {
-                RecordError::new(format!("{at}/{index}"), format!("no `typed_definitions` entry has digest `{digest}`"))
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    DefinitionTable::try_from_ordered_entries(entries)
-        .map_err(|error| RecordError::new(format!("{at}/{}", error.index()), error.to_string()).into())
-}
-
 fn accept_registered(
     _: &Acceptance<'_>,
     records: Vec<RegisteredTriggerRecord<Vec<Digest>>>,
@@ -675,13 +571,18 @@ pub fn formal_sequence_kind() -> &'static PreparedKind {
         .expect("Claudine's inventory defines `kind: sequence`")
 }
 
-/// Prepares the payload from the compiled sources over the freshly prepared
-/// Simplified Schema data `lower`, and runs every check discovery and
-/// catalog loading run. The trigger bundle consults no artifact, registry,
-/// or identity-keyed memo. The namespace catalog and the YAML kinds resolve
-/// inside the inventory's bundle scope, which has no uncached mode, so they
-/// read the lower registries; a registry serves only an artifact whose
-/// recorded sources match the compiled text.
+/// Prepares the payload from the compiled sources and runs every check
+/// discovery and catalog loading run. `lower` is not read;
+/// [`FreshClaudine::prepare`] uses the fresh lower artifacts only to record
+/// the dependency fingerprints. Claudine's own records are prepared from
+/// text, and Claudine's artifact is never consulted, but every path resolves
+/// inside the inventory's bundle scope, which has no uncached mode, so each
+/// reads the lower process registries: trigger preparation
+/// ([`prepare_registered`]) reads Darkmatter's catalog for the names `md`
+/// owns and resolves with Darkmatter's shipped sources, and the namespace
+/// catalog and the YAML kinds resolve through the same registries. A
+/// registry serves only an artifact whose recorded sources match the
+/// compiled text.
 ///
 /// ## Errors
 ///
@@ -700,7 +601,9 @@ pub fn prepare_payload(_lower: &FreshLower) -> Result<ClaudinePayload, String> {
 /// Prepares every trigger member of the inventory as registration prepares
 /// it in process ([`darkmatter::config::registration::prepare_embedded_payload`]
 /// over the compiled registration's embedded snapshot), and returns its
-/// records in bundle-path order.
+/// records in bundle-path order. Like registration, it reads Darkmatter's
+/// process registry for the names `md` owns
+/// ([`darkmatter::config::registration::md_owned_names`]).
 ///
 /// ## Errors
 ///
@@ -750,140 +653,20 @@ pub fn prepare_registered() -> Result<Vec<RegisteredTriggerRecord>, String> {
         .collect()
 }
 
-/// The artifact payload: a [`ClaudinePayload`] whose complete definitions
-/// are stored once each. Every typed definition-table entry is a
-/// `[key, definition]` pair in `typed_definitions`, and every root `$defs`
-/// entry a `[$defs key, body]` pair in `json_schema_definitions`, each keyed
-/// by the [`Digest`] of its compact bytes. A record names its entries by
-/// digest, in their original order; a root `$defs` that was `{}` is `[]`
-/// and an absent one stays absent. Pools list entries in first-use order:
-/// registered records, then kind records, each in inventory order.
-#[derive(Serialize)]
-struct PooledPayload {
-    registered: Vec<RegisteredTriggerRecord<Vec<Digest>>>,
-    globals: GlobalCatalogRecord,
-    kind_definitions: Vec<KindRecord>,
-    typed_definitions: IndexMap<Digest, Value>,
-    json_schema_definitions: IndexMap<Digest, Value>,
-}
-
-/// One pool being built: each entry's pair and its exact compact bytes,
-/// kept until every record is pooled so a reused digest is compared byte
-/// for byte.
-struct PoolBuilder {
-    name: &'static str,
-    entries: IndexMap<Digest, (Value, Vec<u8>)>,
-}
-
-impl PoolBuilder {
-    fn new(name: &'static str) -> Self {
-        Self { name, entries: IndexMap::new() }
-    }
-
-    /// Interns `pair` under the digest of its compact bytes, which are the
-    /// bytes the artifact writes for it.
-    fn intern(&mut self, pair: Value) -> Result<Digest, String> {
-        let bytes = serde_json::to_vec(&pair).map_err(|error| format!("a `{}` entry does not encode: {error}", self.name))?;
-        self.insert(Digest::of(&bytes), pair, bytes)
-    }
-
-    /// Interns `pair` under `digest`: a new digest is appended, a reused one
-    /// must carry the same bytes.
-    fn insert(&mut self, digest: Digest, pair: Value, bytes: Vec<u8>) -> Result<Digest, String> {
-        match self.entries.get(&digest) {
-            Some((_, stored)) if *stored == bytes => Ok(digest),
-            Some(_) => Err(format!("two `{}` entries share digest `{digest}`", self.name)),
-            None => {
-                self.entries.insert(digest, (pair, bytes));
-                Ok(digest)
-            }
-        }
-    }
-
-    fn finish(self) -> IndexMap<Digest, Value> {
-        self.entries.into_iter().map(|(digest, (pair, _))| (digest, pair)).collect()
-    }
-}
-
-/// Replaces the root `$defs` object of `schema` with the ordered digests of
-/// its `[key, body]` pairs in `pool`.
-fn pool_json_schema(schema: &mut Value, pool: &mut PoolBuilder) -> Result<(), String> {
-    let Some(slot) = schema.get_mut("$defs") else { return Ok(()) };
-    let Value::Object(definitions) = std::mem::take(slot) else {
-        return Err("a lowered schema's root `$defs` is an object".to_string());
-    };
-    let references = definitions
-        .into_iter()
-        .map(|(key, body)| pool.intern(Value::Array(vec![Value::String(key), body])).map(|digest| Value::String(digest.to_string())))
-        .collect::<Result<_, _>>()?;
-    *slot = Value::Array(references);
-    Ok(())
-}
-
-/// The ordered digests of `table`'s `[key, definition]` pairs in `pool`.
-fn pool_definitions(table: &DefinitionTable, pool: &mut PoolBuilder) -> Result<Vec<Digest>, String> {
-    table
-        .iter()
-        .map(|entry| {
-            let pair = serde_json::to_value(entry).map_err(|error| format!("a `{}` entry does not encode: {error}", pool.name))?;
-            pool.intern(pair)
-        })
-        .collect()
-}
-
-/// `payload` as the artifact stores it ([`PooledPayload`]).
-fn pool(payload: ClaudinePayload) -> Result<PooledPayload, String> {
-    let mut typed = PoolBuilder::new("typed_definitions");
-    let mut json = PoolBuilder::new("json_schema_definitions");
-    let registered = payload
-        .registered
-        .into_iter()
-        .map(|record| {
-            let payload = record
-                .payload
-                .map(|mut payload| {
-                    pool_json_schema(&mut payload.json_schema, &mut json)?;
-                    let definitions = pool_definitions(&payload.definitions, &mut typed)?;
-                    Ok::<_, String>(RegisteredPayloadRecord {
-                        json_schema: payload.json_schema,
-                        shape: payload.shape,
-                        union_arms: payload.union_arms,
-                        definitions,
-                        default_files: payload.default_files,
-                        digest: payload.digest,
-                    })
-                })
-                .transpose()
-                .map_err(|error| format!("`{}`: {error}", record.path))?;
-            Ok(RegisteredTriggerRecord { path: record.path, payload })
-        })
-        .collect::<Result<_, String>>()?;
-    let kind_definitions = payload
-        .kind_definitions
-        .into_iter()
-        .map(|mut record| {
-            pool_json_schema(&mut record.json_schema, &mut json).map_err(|error| format!("`{}`: {error}", record.path))?;
-            Ok(record)
-        })
-        .collect::<Result<_, String>>()?;
-    Ok(PooledPayload {
-        registered,
-        globals: payload.globals,
-        kind_definitions,
-        typed_definitions: typed.finish(),
-        json_schema_definitions: json.finish(),
-    })
-}
-
-/// A fresh, uncached generation of Claudine's artifact.
+/// A fresh generation of Claudine's artifact. Its payload is prepared from
+/// text through the lower process registries ([`prepare_payload`]); the
+/// fresh lower artifacts of the same generation supply only the recorded
+/// dependency fingerprints, which [`generate`] also checks the candidate
+/// against.
 pub struct FreshClaudine {
     artifact: Vec<u8>,
 }
 
 impl FreshClaudine {
-    /// Generates Claudine's artifact over `lower` and `darkmatter`, the fresh
-    /// lower preparations of the same generation: the complete payload
-    /// ([`prepare_payload`]) stored pooled.
+    /// Generates Claudine's artifact: the complete payload
+    /// ([`prepare_payload`], which reads the lower process registries)
+    /// stored pooled, recording `lower` and `darkmatter`, the fresh lower
+    /// artifacts of the same generation, as its dependency fingerprints.
     ///
     /// ## Errors
     ///
@@ -910,9 +693,12 @@ impl std::fmt::Debug for FreshClaudine {
 }
 
 /// Generates Claudine's artifact from current text along the whole
-/// dependency chain, consulting no checked-in artifact or process registry,
-/// and reads every section of the candidate back over those fresh lower
-/// artifacts ([`Registry::check_all`]) before returning it.
+/// dependency chain, and reads every section of the candidate back
+/// ([`Registry::check_all`]) against the freshly generated lower artifacts'
+/// fingerprints before returning it. Claudine's own checked-in artifact is
+/// never consulted. Trigger, namespace, and kind preparation still read the
+/// Simplified Schema and Darkmatter registries ([`prepare_payload`]), which
+/// serve only a lower artifact whose recorded sources match the compiled text.
 ///
 /// ## Errors
 ///
@@ -941,7 +727,9 @@ pub fn check_artifact(bytes: &[u8]) -> Result<(), Refusal> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use indexmap::IndexMap;
+    use serde_json::{Value, json};
+    use simplified_schema::simplified::{DefKey, Definition};
 
     use super::*;
 

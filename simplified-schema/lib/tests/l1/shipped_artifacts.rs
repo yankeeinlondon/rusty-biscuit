@@ -742,6 +742,8 @@ fn a_definition_table_round_trips_as_ordered_pairs() {
     assert!(encoded.is_array() && encoded[0].is_array(), "{encoded}");
     let decoded: DefinitionTable = serde_json::from_value(encoded.clone()).unwrap();
     assert_eq!(&decoded, resolved.definitions.as_ref());
+    // Table equality ignores the order inside each definition; the encoding does not.
+    assert_eq!(serde_json::to_string(&decoded).unwrap(), encoded.to_string());
     let (key, definition) = decoded.iter().next().unwrap();
     assert_eq!(decoded.key_for_json(&definition.json_key), Some(key));
     // A repeated entry is refused rather than last-wins.
