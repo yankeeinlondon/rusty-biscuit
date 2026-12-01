@@ -2,8 +2,8 @@
 kind: plan
 total-phases: 6
 created: 2026-11-30
-status: planned
-phase: 6
+status: implemented
+phase: 7
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -95,6 +95,7 @@ packages:
 - claudine
 - claudine-cli
 - biscuit-tui
+- biscuit-terminal
 source_files_during_phase_3:
 - darkmatter/lib/src/markdown/compose/context/options.rs
 - darkmatter/lib/src/markdown/compose/expression/data/error.rs
@@ -260,6 +261,283 @@ skills_files_updated_during_phase_5:
 - .claude/skills/darkmatter/SKILL.md
 - .claude/skills/darkmatter/dmls.md
 - darkmatter/docs/use-skills/use-dmls/features.md
+source_files_during_phase_6:
+- biscuit-terminal/docs/research/terminal-standards/osc/osc-9-conemu.md
+- claudine/cli/tests/l1/snapshots/l1__context_command__context_expressions_function_order_snapshot.snap
+- claudine/lib/generated/shipped.json
+- claudine/lib/src/composition/mod.rs
+- claudine/lib/tests/l1/conemu_roster.rs
+- claudine/lib/tests/l1/main.rs
+- claudine/lib/tests/l1/registration_formats.rs
+- claudine/registration/action.yaml
+- claudine/registration/lifecycle-events.yaml
+- darkmatter/dmls/tests/fixtures/response_contracts/a3_completions.json
+- darkmatter/lib/generated/shipped.json
+- darkmatter/lib/src/markdown/compose/context/options.rs
+- darkmatter/lib/src/markdown/compose/expression/functions/mod.rs
+- darkmatter/lib/src/markdown/compose/expression/functions/strings.rs
+- darkmatter/lib/src/markdown/lists/authority.rs
+- darkmatter/lib/src/markdown/lists/mod.rs
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-darkmatter-schema-body.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-partials-fm.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+- darkmatter/lib/tests/l1/function_binding_registry.rs
+- darkmatter/lib/tests/l1/lifecycle_schema_generation.rs
+- darkmatter/lib/tests/l1/registered_list_kinds.rs
+- darkmatter/schemas/partials/functions.yaml
+- darkmatter/schemas/partials/lifecycle.yaml
+- darkmatter/schemas/partials/md-lifecycle.yaml
+docs_updated_during_phase_6:
+- claudine/README.md
+- claudine/docs/cli/registrations.md
+- claudine/docs/topics/composition.md
+- claudine/docs/topics/flow-control/sequences.md
+- claudine/docs/topics/schemas.md
+- claudine/docs/use-skills/use-claudine/composition.md
+- claudine/docs/use-skills/use-claudine/sequences.md
+- darkmatter/README.md
+- darkmatter/docs/cli/compose.md
+- darkmatter/docs/cli/data-contracts.md
+- darkmatter/docs/cli/schema.md
+- darkmatter/docs/functions/load-data.md
+- darkmatter/docs/topics/darkmatter-expressions.md
+- darkmatter/docs/topics/dmls.md
+- darkmatter/docs/topics/frontmatter-recursion.md
+- darkmatter/docs/topics/host-registration.md
+- darkmatter/docs/topics/lifecycle/error-handling.md
+- darkmatter/docs/topics/loading-data.md
+- darkmatter/docs/topics/schemas/definition.md
+- darkmatter/docs/topics/schemas/dmls-schema-support.md
+- darkmatter/docs/use-skills/use-darkmatter/SKILL.md
+- darkmatter/docs/use-skills/use-darkmatter/authoring.md
+- darkmatter/docs/use-skills/use-darkmatter/cli.md
+- darkmatter/docs/use-skills/use-dmls/SKILL.md
+- darkmatter/docs/use-skills/use-dmls/features.md
+- darkmatter/docs/use-skills/use-dmls/schemas.md
+- simplified-schema/docs/topics/language/types.md
+docs_created_during_phase_6:
+- darkmatter/docs/topics/list-documents.md
+skills_files_updated_during_phase_6:
+- .claude/skills/claudine/SKILL.md
+- .claude/skills/darkmatter/SKILL.md
+- .claude/skills/simplified-schema/SKILL.md
+source-code:
+- biscuit-terminal/docs/research/terminal-standards/osc/osc-9-conemu.md
+- claudine/cli/src/commands/registrations.rs
+- claudine/cli/tests/l1/dry_run_body_mode.rs
+- claudine/cli/tests/l1/dry_run_source_effects.rs
+- claudine/cli/tests/l1/main.rs
+- claudine/cli/tests/l1/registrations_command.rs
+- claudine/cli/tests/l1/sequence_frozen_graph.rs
+- claudine/cli/tests/l1/sequence_list_parity.rs
+- claudine/cli/tests/l1/sequence_sources_cli.rs
+- claudine/cli/tests/l1/snapshots/l1__context_command__context_expressions_function_order_snapshot.snap
+- claudine/lib/generated/shipped.json
+- claudine/lib/src/composition/coordinator/tests.rs
+- claudine/lib/src/composition/error/mod.rs
+- claudine/lib/src/composition/error/render/mod.rs
+- claudine/lib/src/composition/error/render/sequence.rs
+- claudine/lib/src/composition/mod.rs
+- claudine/lib/src/composition/prepare.rs
+- claudine/lib/src/composition/registration.rs
+- claudine/lib/src/composition/registration/formats.rs
+- claudine/lib/src/composition/registration/published.rs
+- claudine/lib/src/composition/registration/repair.rs
+- claudine/lib/src/composition/registration/repair_tests.rs
+- claudine/lib/src/composition/schema/bundle.rs
+- claudine/lib/src/composition/schema/mod.rs
+- claudine/lib/src/composition/select/tests.rs
+- claudine/lib/src/composition/sequence/declarations.rs
+- claudine/lib/src/composition/sequence/declarations/tests.rs
+- claudine/lib/src/composition/sequence/document.rs
+- claudine/lib/src/composition/sequence/document/tests.rs
+- claudine/lib/src/composition/sequence/expr.rs
+- claudine/lib/src/composition/sequence/formal.rs
+- claudine/lib/src/composition/sequence/formal/tests.rs
+- claudine/lib/src/composition/sequence/mod.rs
+- claudine/lib/src/composition/sequence/normalize.rs
+- claudine/lib/src/composition/sequence/preflight/check.rs
+- claudine/lib/src/composition/sequence/preflight/inputs.rs
+- claudine/lib/src/composition/sequence/preflight/inputs/tests.rs
+- claudine/lib/src/composition/sequence/preflight/mod.rs
+- claudine/lib/src/composition/sequence/preflight/tests/check_tree.rs
+- claudine/lib/src/composition/sequence/preflight/tests/scoped_graph.rs
+- claudine/lib/src/composition/sequence/source.rs
+- claudine/lib/src/composition/sequence/tests.rs
+- claudine/lib/src/composition/types.rs
+- claudine/lib/src/config/setup.rs
+- claudine/lib/src/diagnostics/snapshot.rs
+- claudine/lib/src/doctor/registration.rs
+- claudine/lib/src/doctor/registration_tests.rs
+- claudine/lib/src/test_support.rs
+- claudine/lib/tests/l1/claudine_trigger_selection_parity.rs
+- claudine/lib/tests/l1/conemu_roster.rs
+- claudine/lib/tests/l1/host_publication.rs
+- claudine/lib/tests/l1/list_sequence_routes.rs
+- claudine/lib/tests/l1/main.rs
+- claudine/lib/tests/l1/registration_formats.rs
+- claudine/lib/tests/l1/sequence_list_parity.rs
+- claudine/registration/action.yaml
+- claudine/registration/composition.yaml
+- claudine/registration/inline-composition.yaml
+- claudine/registration/lifecycle-events.yaml
+- claudine/registration/sequence-document.yaml
+- darkmatter/cli/schemas/output/schema-validate.yaml
+- darkmatter/cli/src/commands/compose/lifecycle.rs
+- darkmatter/cli/src/commands/schema/validate.rs
+- darkmatter/cli/tests/l1/claudine_schema_bundle.rs
+- darkmatter/cli/tests/l1/list_data.rs
+- darkmatter/cli/tests/l1/main.rs
+- darkmatter/cli/tests/l1/schema_validate_yaml.rs
+- darkmatter/dmls/src/diagnostics/call_check.rs
+- darkmatter/dmls/src/diagnostics/frontmatter.rs
+- darkmatter/dmls/src/diagnostics/yaml_document.rs
+- darkmatter/dmls/src/overlay/error_codes.rs
+- darkmatter/dmls/src/overlay/event_views.rs
+- darkmatter/dmls/src/providers/dsl.rs
+- darkmatter/dmls/src/providers/frontmatter.rs
+- darkmatter/dmls/src/slot_jobs.rs
+- darkmatter/dmls/tests/fixtures/response_contracts/a3_completions.json
+- darkmatter/dmls/tests/l1/claudine_host.rs
+- darkmatter/dmls/tests/l1/claudine_schema_discovery.rs
+- darkmatter/dmls/tests/l1/current_members.rs
+- darkmatter/dmls/tests/l1/lifecycle_list_errors.rs
+- darkmatter/dmls/tests/l1/main.rs
+- darkmatter/dmls/tests/l1/registered_error_codes.rs
+- darkmatter/dmls/tests/l1/typed_list_editor.rs
+- darkmatter/dmls/tests/l1/yaml_document_editor.rs
+- darkmatter/lib/generated/shipped.json
+- darkmatter/lib/src/config/registration.rs
+- darkmatter/lib/src/config/registration/bundle.rs
+- darkmatter/lib/src/config/registration/manifest.rs
+- darkmatter/lib/src/config/registration/selection.rs
+- darkmatter/lib/src/lifecycle/md_host.rs
+- darkmatter/lib/src/markdown/compose/call_precheck.rs
+- darkmatter/lib/src/markdown/compose/context/options.rs
+- darkmatter/lib/src/markdown/compose/context/report.rs
+- darkmatter/lib/src/markdown/compose/expression/call_check.rs
+- darkmatter/lib/src/markdown/compose/expression/data/error.rs
+- darkmatter/lib/src/markdown/compose/expression/data/load.rs
+- darkmatter/lib/src/markdown/compose/expression/data/locate.rs
+- darkmatter/lib/src/markdown/compose/expression/data/runtime.rs
+- darkmatter/lib/src/markdown/compose/expression/editor_reads.rs
+- darkmatter/lib/src/markdown/compose/expression/error.rs
+- darkmatter/lib/src/markdown/compose/expression/functions/mod.rs
+- darkmatter/lib/src/markdown/compose/expression/functions/strings.rs
+- darkmatter/lib/src/markdown/compose/expression/mod.rs
+- darkmatter/lib/src/markdown/compose/expression/resolve_ctx.rs
+- darkmatter/lib/src/markdown/compose/expression/scope/iterable.rs
+- darkmatter/lib/src/markdown/compose/expression/scope/projection.rs
+- darkmatter/lib/src/markdown/compose/expression/trace.rs
+- darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+- darkmatter/lib/src/markdown/compose/policy.rs
+- darkmatter/lib/src/markdown/compose/report_diagnostics.rs
+- darkmatter/lib/src/markdown/compose/schema_validation.rs
+- darkmatter/lib/src/markdown/compose/tests/lookup_parity.rs
+- darkmatter/lib/src/markdown/compose/tests/schema.rs
+- darkmatter/lib/src/markdown/lists/authority.rs
+- darkmatter/lib/src/markdown/lists/declaration.rs
+- darkmatter/lib/src/markdown/lists/error.rs
+- darkmatter/lib/src/markdown/lists/ids.rs
+- darkmatter/lib/src/markdown/lists/mod.rs
+- darkmatter/lib/src/markdown/lists/policy.rs
+- darkmatter/lib/src/markdown/lists/render.rs
+- darkmatter/lib/src/markdown/lists/shape.rs
+- darkmatter/lib/src/markdown/lists/tests.rs
+- darkmatter/lib/src/markdown/mod.rs
+- darkmatter/lib/src/markdown/schemas/embedded.rs
+- darkmatter/lib/src/markdown/schemas/shipped.rs
+- darkmatter/lib/src/markdown/schemas/slots/evaluator.rs
+- darkmatter/lib/src/markdown/schemas/slots/observe.rs
+- darkmatter/lib/src/markdown/schemas/slots/observe_tests.rs
+- darkmatter/lib/src/markdown/schemas/slots/session.rs
+- darkmatter/lib/src/markdown/schemas/yaml_documents/mod.rs
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-darkmatter-schema-body.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-partials-fm.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+- darkmatter/lib/tests/host_fixtures/mod.rs
+- darkmatter/lib/tests/l1/base_schema_end_to_end.rs
+- darkmatter/lib/tests/l1/function_binding_registry.rs
+- darkmatter/lib/tests/l1/host_registration_snapshot.rs
+- darkmatter/lib/tests/l1/lifecycle_schema_generation.rs
+- darkmatter/lib/tests/l1/list_data.rs
+- darkmatter/lib/tests/l1/list_error_catalog.rs
+- darkmatter/lib/tests/l1/list_rendering.rs
+- darkmatter/lib/tests/l1/list_row_shapes.rs
+- darkmatter/lib/tests/l1/list_yaml_validation.rs
+- darkmatter/lib/tests/l1/main.rs
+- darkmatter/lib/tests/l1/registered_list_kinds.rs
+- darkmatter/lib/tests/l1/shipped_schema_corpus.rs
+- darkmatter/lib/tests/l1/yaml_kind_registry.rs
+- darkmatter/schemas/darkmatter-host.yaml
+- darkmatter/schemas/list.yaml
+- darkmatter/schemas/partials/functions.yaml
+- darkmatter/schemas/partials/lifecycle.yaml
+- darkmatter/schemas/partials/md-lifecycle.yaml
+- schemas/kind.yaml
+- simplified-schema/lib/src/envelope.rs
+- simplified-schema/lib/src/lib.rs
+- simplified-schema/lib/src/member_envelope.rs
+- simplified-schema/lib/src/resolve/buffers.rs
+- simplified-schema/lib/src/resolve/select.rs
+- simplified-schema/lib/src/simplified/mod.rs
+- simplified-schema/lib/src/simplified/standalone.rs
+- simplified-schema/lib/src/yaml_documents/mod.rs
+- simplified-schema/lib/src/yaml_documents/registry.rs
+- simplified-schema/lib/tests/l1/list_rendering_envelope.rs
+- simplified-schema/lib/tests/l1/main.rs
+- simplified-schema/lib/tests/l1/schema_file_selection.rs
+documentation:
+- biscuit-tui/docs/style-guide/style-guide.yaml
+- claudine/README.md
+- claudine/docs/cli/doctor.md
+- claudine/docs/cli/registrations.md
+- claudine/docs/cli/setup.md
+- claudine/docs/topics/composition.md
+- claudine/docs/topics/configuration.md
+- claudine/docs/topics/flow-control/sequences.md
+- claudine/docs/topics/schemas.md
+- claudine/docs/use-skills/use-claudine/cli.md
+- claudine/docs/use-skills/use-claudine/composition.md
+- claudine/docs/use-skills/use-claudine/config.md
+- claudine/docs/use-skills/use-claudine/library.md
+- claudine/docs/use-skills/use-claudine/sequences.md
+- darkmatter/README.md
+- darkmatter/dmls/docs/diagnostics.md
+- darkmatter/docs/cli/compose.md
+- darkmatter/docs/cli/data-contracts.md
+- darkmatter/docs/cli/schema.md
+- darkmatter/docs/functions/load-data.md
+- darkmatter/docs/lsp/features.md
+- darkmatter/docs/topics/darkmatter-expressions.md
+- darkmatter/docs/topics/dmls.md
+- darkmatter/docs/topics/frontmatter-recursion.md
+- darkmatter/docs/topics/host-registration.md
+- darkmatter/docs/topics/lifecycle/error-handling.md
+- darkmatter/docs/topics/lifecycle/host-artifact.md
+- darkmatter/docs/topics/list-documents.md
+- darkmatter/docs/topics/loading-data.md
+- darkmatter/docs/topics/schemas/authoring-schemas.md
+- darkmatter/docs/topics/schemas/definition.md
+- darkmatter/docs/topics/schemas/dmls-schema-support.md
+- darkmatter/docs/topics/schemas/schema-discovery.md
+- darkmatter/docs/use-skills/use-darkmatter/SKILL.md
+- darkmatter/docs/use-skills/use-darkmatter/authoring.md
+- darkmatter/docs/use-skills/use-darkmatter/cli.md
+- darkmatter/docs/use-skills/use-dmls/SKILL.md
+- darkmatter/docs/use-skills/use-dmls/features.md
+- darkmatter/docs/use-skills/use-dmls/schemas.md
+- docs/kind-documents.md
+- simplified-schema/docs/topics/language/schema-documents.md
+- simplified-schema/docs/topics/language/types.md
+completed-phase: 6
+implemented: true
 ---
 
 # Implement list documents
@@ -889,7 +1167,7 @@ two refused invocations per CLI loader route for wiring.
 
 ### Wave 6
 
-- [ ] Prove roster composition
+- [x] Prove roster composition
   - Make the roster and ConEmu edits in Rule 18. Use the format 4 inventory and existing
     isolated-home fixtures to verify the live list read without using real providers or
     network. Supply `description="ConEmu OSC 9 subcommands"` and `apps-supporting=[]` as
@@ -900,7 +1178,7 @@ two refused invocations per CLI loader route for wiring.
   - Keep a regression that proves an installed format 3 bundle can validate an ordinary
     `kind: sequence` while a format 4 installed bundle additionally renders it in
     `load_data`. Exercise a schema-root shadow and two competing registered definitions.
-- [ ] Document list behavior
+- [x] Document list behavior
   - Add `darkmatter/docs/topics/list-documents.md` with a minimal list, a Mermaid
     rendering flow, examples of template isolation and inherited read policy, typed
     lifecycle failure handling, and source locations. Update
@@ -921,7 +1199,7 @@ two refused invocations per CLI loader route for wiring.
 
 ### Rollout checkpoint
 
-- [ ] Verify and publish
+- [x] Verify and publish
   - Run root `just shipped-schemas` and check the generated outputs for all three
     schema-owning areas. Run `just test` and `just lint` from Simplified Schema,
     Darkmatter, and Claudine. Use the repository Test Toolkit and nextest. All added

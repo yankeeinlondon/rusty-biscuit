@@ -92,6 +92,7 @@ packages:
     - claudine
     - claudine-cli
     - biscuit-tui
+    - biscuit-terminal
 decisions-for-review:
     - |-
         Format 4 `list-rendering` is validated in the shared member admission (`simplified_schema::member_envelope`, format-aware `admit_member_in`/`admit_member_text_in`) and the member is prepared with a set-aside admission (`parse_standalone_schema_document_setting_aside`) instead of adding `list-rendering` to `simplified-schema/schemas/yaml-schema.yaml`. Alternative: declare the key in the `yaml-schema` definition, which would let an ordinary schema-root YAML kind carry list metadata too (the spec reserves it to registrations) and would need a format gate inside the definition. If reversed: add the key to the definition, drop `Admission::SettingAside` and `admit_recognized_setting_aside`, and keep the format check in `admit_kind`.
@@ -148,7 +149,7 @@ decisions-for-review:
     - |-
         If kind selection fails for a registered candidate kind (two claims, or an unreadable schema root), the read fails as `dm.list.invalid_root` at `/kind`, carrying the selection error as its cause. It does not fall back to returning the data as written. The alternative was to treat the file as ordinary data, which would hide a registration conflict. If reversed: return `Ok(None)` from the `select_with_registered` error branch in `recognized_list`.
     - |-
-        A list failure's diagnostic record gets its line and column by parsing the list text again with the YAML position map. This happens only when a diagnostic is projected, never on success. A failure inside a referenced declaration file, or in a list nested deeper, has a pointer but no line or column, because the call never held that file's text. The row number goes into a `notes` entry (`row N of the list`), since `Diagnostic` has no detail field; `err.detail.row` carries it for lifecycle handlers. If reversed: carry positions in `ListError` itself.
+        A list failure's diagnostic record gets its line and column by parsing the list text again with the YAML position map. This happens only when a diagnostic is projected, never on success. An invalid referenced schema is currently located at the list's authored reference. The typed cause names the referenced file. A failure from a list nested deeper can carry a pointer without line or column when the outer call does not hold that file's text. The row number goes into a `notes` entry (`row N of the list`), since `Diagnostic` has no detail field; `err.detail.row` carries it for lifecycle handlers. If reversed: carry positions in `ListError` itself.
     - |-
         When a template's nested list read fails with a cycle or depth error, the error is passed on whole rather than wrapped in `dm.list.template_expression`. The innermost list whose template made the read sets `source` to itself, `property` to `/template/<key>`, and `key`; the trail still ends at the file that was attempted. The alternative was to keep `source` as the attempted file. If reversed: drop the `with_source`/`at` stamping in `render.rs::stage`.
     - |-
@@ -193,6 +194,12 @@ decisions-for-review:
         DMLS knows Darkmatter's shared `dm.list.*` codes in every lifecycle stack. On a host with an open code set (`md`, or a registered host that publishes no codes) only an unknown literal starting with `dm.list.` is flagged; other codes stay open text. Where no guard proves a code, `err.detail.` completion offers the union of the shared list detail fields on every host, Claudine included. For a code both the host artifact and the shared catalog define, the shared (typed) definition wins. Alternatives: offer nothing without a proof (the previous behavior), or let the host's entry win. If reversed: `dmls/src/overlay/error_codes.rs::KnownCodes` (`for_host`, `shared_fields`) and `providers/frontmatter.rs::detail_field_completions`.
     - |-
         DMLS's slot worker session now carries the document's registered hosts (`SlotSession::with_registered_hosts`), so a registered list kind is recognized not only by the property observation but also by a schema-slot template that reads it, matching what composition does. Alternative: give the registered hosts only to the observation. If reversed: pass the hosts to the observation request instead of the session in `dmls/src/slot_jobs.rs::run_job`.
+    - |-
+        Added a `dasherize(text)` expression function (the list ID rule without the collision suffix, backed by `markdown::lists::dasherize`). The plan said to leave the roster `biscuit-terminal/docs/terminal-apps.yaml` unchanged and assumed its `slug: "{{dasherize(name)}}"` template renders, but no such function existed, so the unchanged roster could not render and the ConEmu document could not compose with it (and the terminal fleet failed the same way). Alternatives: change the roster to `kebab_case(name)` (breaks Rule 18, and `kebab_case` splits `iTerm2` into `i-term2`, so file names would differ from the IDs); or leave the roster broken and test with a substituted template (the ConEmu document would still fail). If reversed: remove the binding in `expression/functions/strings.rs`, its unit test, and the `functions.yaml` entry, rerun `just shipped-schemas` and `just regen-expr-doc`, and edit the roster.
+    - |-
+        Claudine compositions now render list kinds through a new, narrow `ComposeOptions::with_list_hosts` (list kinds only), set in `claudine::composition::compose_options_with_context` from Claudine's compiled format 4 registration. Before this, a Claudine run read a `kind: sequence` file through `load_data` as its raw mapping, so the ConEmu document failed under Claudine itself. Alternative: attach `with_registered_hosts` instead, which also selects a host and layers its schema for Claudine options that carry no host globals (the pre-spawn sequence pass, the wrap overlay, and the system prompt), a wider behavior change. Another alternative: use the installed registration instead of the compiled one, which would make Claudine's own runs depend on what `claudine registrations publish` installed. If reversed: drop `list_hosts` from `ComposeOptions` (field, setter, `list_authority`, and two identity encodings) and the one line in `compose_options_with_context`.
+    - |-
+        The ConEmu `apps` declaration keeps `name`, `url`, and `os` typed and adds a `<string>: unknown` catch-all. SimplifiedSchema inline objects are closed, and rendered roster rows also carry the template keys (`intro`, `slug`, `file`) and the generated keys (`id`, `index`, `count`, `is_first`, `is_last`), which a closed type rejects (verified). Alternatives: declare every rendered key explicitly (it drifts whenever the roster's template changes); or use plain `object[]` (loses the field types). If reversed: edit the one `$schema` line in the ConEmu document.
 source_files_during_phase_3:
     - darkmatter/lib/src/markdown/compose/context/options.rs
     - darkmatter/lib/src/markdown/compose/expression/data/error.rs
@@ -231,12 +238,6 @@ docs_updated_during_phase_3:
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3:
     - .claude/skills/darkmatter/SKILL.md
-message-to-agent: |-
-    Phase 5 (DMLS) contracts for Phase 6:
-    - Editor typing of list reads: `darkmatter::markdown::lists::{rows_shape, row_shape, ListFacts}` (`lists/shape.rs`), `DeclaredTypes::with_list_facts`, `ComposeOptions::with_list_facts`. Under an editor observation `load_data` never renders a list: it stops with `PendingReason::ListRows` and records `ObservedCall::list_rows` (literal file, no or `null` `as` only). DMLS keeps the facts on `PropertyView::list_facts` and uses them in completion/hover (`providers/dsl.rs`) and diagnostics (`diagnostics/call_check.rs`). User doc: `darkmatter/docs/topics/loading-data.md` "Typing a list read in the editor" (written this phase); Phase 6 should link it from `docs/topics/dmls.md` and the new `list-documents.md` rather than restate it.
-    - Lifecycle error typing: `dmls/src/overlay/error_codes.rs::KnownCodes` merges Darkmatter's `ListErrorCode` catalog into every stack (md included). Docs already updated: `docs/topics/lifecycle/host-artifact.md`, `dmls/docs/diagnostics.md`, `docs/lsp/features.md`, `docs/use-skills/use-dmls/features.md`.
-    - NOT done (Phase 6 owns publication): `just publish-skills` for `use-dmls` after the edit to `docs/use-skills/use-dmls/features.md`.
-    - The worktree still holds uncommitted Phase 4 edits (claudine/*, several darkmatter compose files); they are not Phase 5's.
 source_files_during_phase_4:
     - darkmatter/lib/src/markdown/compose/context/report.rs
     - darkmatter/lib/src/markdown/compose/expression/mod.rs
@@ -364,6 +365,283 @@ skills_files_updated_during_phase_5:
     - .claude/skills/darkmatter/SKILL.md
     - .claude/skills/darkmatter/dmls.md
     - darkmatter/docs/use-skills/use-dmls/features.md
+source_files_during_phase_6:
+    - biscuit-terminal/docs/research/terminal-standards/osc/osc-9-conemu.md
+    - claudine/cli/tests/l1/snapshots/l1__context_command__context_expressions_function_order_snapshot.snap
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/src/composition/mod.rs
+    - claudine/lib/tests/l1/conemu_roster.rs
+    - claudine/lib/tests/l1/main.rs
+    - claudine/lib/tests/l1/registration_formats.rs
+    - claudine/registration/action.yaml
+    - claudine/registration/lifecycle-events.yaml
+    - darkmatter/dmls/tests/fixtures/response_contracts/a3_completions.json
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/src/markdown/compose/context/options.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/strings.rs
+    - darkmatter/lib/src/markdown/lists/authority.rs
+    - darkmatter/lib/src/markdown/lists/mod.rs
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-darkmatter-schema-body.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-partials-fm.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+    - darkmatter/lib/tests/l1/function_binding_registry.rs
+    - darkmatter/lib/tests/l1/lifecycle_schema_generation.rs
+    - darkmatter/lib/tests/l1/registered_list_kinds.rs
+    - darkmatter/schemas/partials/functions.yaml
+    - darkmatter/schemas/partials/lifecycle.yaml
+    - darkmatter/schemas/partials/md-lifecycle.yaml
+docs_updated_during_phase_6:
+    - claudine/README.md
+    - claudine/docs/cli/registrations.md
+    - claudine/docs/topics/composition.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/topics/schemas.md
+    - claudine/docs/use-skills/use-claudine/composition.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+    - darkmatter/README.md
+    - darkmatter/docs/cli/compose.md
+    - darkmatter/docs/cli/data-contracts.md
+    - darkmatter/docs/cli/schema.md
+    - darkmatter/docs/functions/load-data.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+    - darkmatter/docs/topics/dmls.md
+    - darkmatter/docs/topics/frontmatter-recursion.md
+    - darkmatter/docs/topics/host-registration.md
+    - darkmatter/docs/topics/lifecycle/error-handling.md
+    - darkmatter/docs/topics/loading-data.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - darkmatter/docs/topics/schemas/dmls-schema-support.md
+    - darkmatter/docs/use-skills/use-darkmatter/SKILL.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - darkmatter/docs/use-skills/use-darkmatter/cli.md
+    - darkmatter/docs/use-skills/use-dmls/SKILL.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+    - darkmatter/docs/use-skills/use-dmls/schemas.md
+    - simplified-schema/docs/topics/language/types.md
+docs_created_during_phase_6:
+    - darkmatter/docs/topics/list-documents.md
+skills_files_updated_during_phase_6:
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/darkmatter/SKILL.md
+    - .claude/skills/simplified-schema/SKILL.md
+source-code:
+    - biscuit-terminal/docs/research/terminal-standards/osc/osc-9-conemu.md
+    - claudine/cli/src/commands/registrations.rs
+    - claudine/cli/tests/l1/dry_run_body_mode.rs
+    - claudine/cli/tests/l1/dry_run_source_effects.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/l1/registrations_command.rs
+    - claudine/cli/tests/l1/sequence_frozen_graph.rs
+    - claudine/cli/tests/l1/sequence_list_parity.rs
+    - claudine/cli/tests/l1/sequence_sources_cli.rs
+    - claudine/cli/tests/l1/snapshots/l1__context_command__context_expressions_function_order_snapshot.snap
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/src/composition/coordinator/tests.rs
+    - claudine/lib/src/composition/error/mod.rs
+    - claudine/lib/src/composition/error/render/mod.rs
+    - claudine/lib/src/composition/error/render/sequence.rs
+    - claudine/lib/src/composition/mod.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/lib/src/composition/registration.rs
+    - claudine/lib/src/composition/registration/formats.rs
+    - claudine/lib/src/composition/registration/published.rs
+    - claudine/lib/src/composition/registration/repair.rs
+    - claudine/lib/src/composition/registration/repair_tests.rs
+    - claudine/lib/src/composition/schema/bundle.rs
+    - claudine/lib/src/composition/schema/mod.rs
+    - claudine/lib/src/composition/select/tests.rs
+    - claudine/lib/src/composition/sequence/declarations.rs
+    - claudine/lib/src/composition/sequence/declarations/tests.rs
+    - claudine/lib/src/composition/sequence/document.rs
+    - claudine/lib/src/composition/sequence/document/tests.rs
+    - claudine/lib/src/composition/sequence/expr.rs
+    - claudine/lib/src/composition/sequence/formal.rs
+    - claudine/lib/src/composition/sequence/formal/tests.rs
+    - claudine/lib/src/composition/sequence/mod.rs
+    - claudine/lib/src/composition/sequence/normalize.rs
+    - claudine/lib/src/composition/sequence/preflight/check.rs
+    - claudine/lib/src/composition/sequence/preflight/inputs.rs
+    - claudine/lib/src/composition/sequence/preflight/inputs/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/check_tree.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/scoped_graph.rs
+    - claudine/lib/src/composition/sequence/source.rs
+    - claudine/lib/src/composition/sequence/tests.rs
+    - claudine/lib/src/composition/types.rs
+    - claudine/lib/src/config/setup.rs
+    - claudine/lib/src/diagnostics/snapshot.rs
+    - claudine/lib/src/doctor/registration.rs
+    - claudine/lib/src/doctor/registration_tests.rs
+    - claudine/lib/src/test_support.rs
+    - claudine/lib/tests/l1/claudine_trigger_selection_parity.rs
+    - claudine/lib/tests/l1/conemu_roster.rs
+    - claudine/lib/tests/l1/host_publication.rs
+    - claudine/lib/tests/l1/list_sequence_routes.rs
+    - claudine/lib/tests/l1/main.rs
+    - claudine/lib/tests/l1/registration_formats.rs
+    - claudine/lib/tests/l1/sequence_list_parity.rs
+    - claudine/registration/action.yaml
+    - claudine/registration/composition.yaml
+    - claudine/registration/inline-composition.yaml
+    - claudine/registration/lifecycle-events.yaml
+    - claudine/registration/sequence-document.yaml
+    - darkmatter/cli/schemas/output/schema-validate.yaml
+    - darkmatter/cli/src/commands/compose/lifecycle.rs
+    - darkmatter/cli/src/commands/schema/validate.rs
+    - darkmatter/cli/tests/l1/claudine_schema_bundle.rs
+    - darkmatter/cli/tests/l1/list_data.rs
+    - darkmatter/cli/tests/l1/main.rs
+    - darkmatter/cli/tests/l1/schema_validate_yaml.rs
+    - darkmatter/dmls/src/diagnostics/call_check.rs
+    - darkmatter/dmls/src/diagnostics/frontmatter.rs
+    - darkmatter/dmls/src/diagnostics/yaml_document.rs
+    - darkmatter/dmls/src/overlay/error_codes.rs
+    - darkmatter/dmls/src/overlay/event_views.rs
+    - darkmatter/dmls/src/providers/dsl.rs
+    - darkmatter/dmls/src/providers/frontmatter.rs
+    - darkmatter/dmls/src/slot_jobs.rs
+    - darkmatter/dmls/tests/fixtures/response_contracts/a3_completions.json
+    - darkmatter/dmls/tests/l1/claudine_host.rs
+    - darkmatter/dmls/tests/l1/claudine_schema_discovery.rs
+    - darkmatter/dmls/tests/l1/current_members.rs
+    - darkmatter/dmls/tests/l1/lifecycle_list_errors.rs
+    - darkmatter/dmls/tests/l1/main.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/dmls/tests/l1/typed_list_editor.rs
+    - darkmatter/dmls/tests/l1/yaml_document_editor.rs
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/src/config/registration.rs
+    - darkmatter/lib/src/config/registration/bundle.rs
+    - darkmatter/lib/src/config/registration/manifest.rs
+    - darkmatter/lib/src/config/registration/selection.rs
+    - darkmatter/lib/src/lifecycle/md_host.rs
+    - darkmatter/lib/src/markdown/compose/call_precheck.rs
+    - darkmatter/lib/src/markdown/compose/context/options.rs
+    - darkmatter/lib/src/markdown/compose/context/report.rs
+    - darkmatter/lib/src/markdown/compose/expression/call_check.rs
+    - darkmatter/lib/src/markdown/compose/expression/data/error.rs
+    - darkmatter/lib/src/markdown/compose/expression/data/load.rs
+    - darkmatter/lib/src/markdown/compose/expression/data/locate.rs
+    - darkmatter/lib/src/markdown/compose/expression/data/runtime.rs
+    - darkmatter/lib/src/markdown/compose/expression/editor_reads.rs
+    - darkmatter/lib/src/markdown/compose/expression/error.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/strings.rs
+    - darkmatter/lib/src/markdown/compose/expression/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/resolve_ctx.rs
+    - darkmatter/lib/src/markdown/compose/expression/scope/iterable.rs
+    - darkmatter/lib/src/markdown/compose/expression/scope/projection.rs
+    - darkmatter/lib/src/markdown/compose/expression/trace.rs
+    - darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+    - darkmatter/lib/src/markdown/compose/policy.rs
+    - darkmatter/lib/src/markdown/compose/report_diagnostics.rs
+    - darkmatter/lib/src/markdown/compose/schema_validation.rs
+    - darkmatter/lib/src/markdown/compose/tests/lookup_parity.rs
+    - darkmatter/lib/src/markdown/compose/tests/schema.rs
+    - darkmatter/lib/src/markdown/lists/authority.rs
+    - darkmatter/lib/src/markdown/lists/declaration.rs
+    - darkmatter/lib/src/markdown/lists/error.rs
+    - darkmatter/lib/src/markdown/lists/ids.rs
+    - darkmatter/lib/src/markdown/lists/mod.rs
+    - darkmatter/lib/src/markdown/lists/policy.rs
+    - darkmatter/lib/src/markdown/lists/render.rs
+    - darkmatter/lib/src/markdown/lists/shape.rs
+    - darkmatter/lib/src/markdown/lists/tests.rs
+    - darkmatter/lib/src/markdown/mod.rs
+    - darkmatter/lib/src/markdown/schemas/embedded.rs
+    - darkmatter/lib/src/markdown/schemas/shipped.rs
+    - darkmatter/lib/src/markdown/schemas/slots/evaluator.rs
+    - darkmatter/lib/src/markdown/schemas/slots/observe.rs
+    - darkmatter/lib/src/markdown/schemas/slots/observe_tests.rs
+    - darkmatter/lib/src/markdown/schemas/slots/session.rs
+    - darkmatter/lib/src/markdown/schemas/yaml_documents/mod.rs
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-darkmatter-schema-body.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-partials-fm.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+    - darkmatter/lib/tests/host_fixtures/mod.rs
+    - darkmatter/lib/tests/l1/base_schema_end_to_end.rs
+    - darkmatter/lib/tests/l1/function_binding_registry.rs
+    - darkmatter/lib/tests/l1/host_registration_snapshot.rs
+    - darkmatter/lib/tests/l1/lifecycle_schema_generation.rs
+    - darkmatter/lib/tests/l1/list_data.rs
+    - darkmatter/lib/tests/l1/list_error_catalog.rs
+    - darkmatter/lib/tests/l1/list_rendering.rs
+    - darkmatter/lib/tests/l1/list_row_shapes.rs
+    - darkmatter/lib/tests/l1/list_yaml_validation.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/registered_list_kinds.rs
+    - darkmatter/lib/tests/l1/shipped_schema_corpus.rs
+    - darkmatter/lib/tests/l1/yaml_kind_registry.rs
+    - darkmatter/schemas/darkmatter-host.yaml
+    - darkmatter/schemas/list.yaml
+    - darkmatter/schemas/partials/functions.yaml
+    - darkmatter/schemas/partials/lifecycle.yaml
+    - darkmatter/schemas/partials/md-lifecycle.yaml
+    - schemas/kind.yaml
+    - simplified-schema/lib/src/envelope.rs
+    - simplified-schema/lib/src/lib.rs
+    - simplified-schema/lib/src/member_envelope.rs
+    - simplified-schema/lib/src/resolve/buffers.rs
+    - simplified-schema/lib/src/resolve/select.rs
+    - simplified-schema/lib/src/simplified/mod.rs
+    - simplified-schema/lib/src/simplified/standalone.rs
+    - simplified-schema/lib/src/yaml_documents/mod.rs
+    - simplified-schema/lib/src/yaml_documents/registry.rs
+    - simplified-schema/lib/tests/l1/list_rendering_envelope.rs
+    - simplified-schema/lib/tests/l1/main.rs
+    - simplified-schema/lib/tests/l1/schema_file_selection.rs
+documentation:
+    - biscuit-tui/docs/style-guide/style-guide.yaml
+    - claudine/README.md
+    - claudine/docs/cli/doctor.md
+    - claudine/docs/cli/registrations.md
+    - claudine/docs/cli/setup.md
+    - claudine/docs/topics/composition.md
+    - claudine/docs/topics/configuration.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/topics/schemas.md
+    - claudine/docs/use-skills/use-claudine/cli.md
+    - claudine/docs/use-skills/use-claudine/composition.md
+    - claudine/docs/use-skills/use-claudine/config.md
+    - claudine/docs/use-skills/use-claudine/library.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+    - darkmatter/README.md
+    - darkmatter/dmls/docs/diagnostics.md
+    - darkmatter/docs/cli/compose.md
+    - darkmatter/docs/cli/data-contracts.md
+    - darkmatter/docs/cli/schema.md
+    - darkmatter/docs/functions/load-data.md
+    - darkmatter/docs/lsp/features.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+    - darkmatter/docs/topics/dmls.md
+    - darkmatter/docs/topics/frontmatter-recursion.md
+    - darkmatter/docs/topics/host-registration.md
+    - darkmatter/docs/topics/lifecycle/error-handling.md
+    - darkmatter/docs/topics/lifecycle/host-artifact.md
+    - darkmatter/docs/topics/list-documents.md
+    - darkmatter/docs/topics/loading-data.md
+    - darkmatter/docs/topics/schemas/authoring-schemas.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - darkmatter/docs/topics/schemas/dmls-schema-support.md
+    - darkmatter/docs/topics/schemas/schema-discovery.md
+    - darkmatter/docs/use-skills/use-darkmatter/SKILL.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - darkmatter/docs/use-skills/use-darkmatter/cli.md
+    - darkmatter/docs/use-skills/use-dmls/SKILL.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+    - darkmatter/docs/use-skills/use-dmls/schemas.md
+    - docs/kind-documents.md
+    - simplified-schema/docs/topics/language/schema-documents.md
+    - simplified-schema/docs/topics/language/types.md
+completed-phase: 6
+implemented: true
 ---
 
 # Implementation Log for 2026-11-26-list-documents (6 phases)
@@ -846,3 +1124,235 @@ Phase 4 is implementation complete. All four Phase 4 tasks are checked off.
 - Not done: `just publish-skills` for `use-dmls` (Phase 6 publishes).
 
 Phase 5 is implementation complete. All three Phase 5 tasks are checked off.
+
+## Phase 6
+
+Started 2026-12-01. Work split into three parallel foreground subagents: roster
+composition and registration regressions (Wave 6 task 1), Darkmatter and
+Simplified Schema documentation, and Claudine documentation (Wave 6 task 2).
+The orchestrator runs `just shipped-schemas`, `just publish-skills`, and the
+phase gates after they join.
+
+### Wave 6 — Prove roster composition
+
+- ConEmu (`biscuit-terminal/docs/research/terminal-standards/osc/osc-9-conemu.md`):
+  `apps` is now
+  `{ name: string(required), url: url, os: enum(…)[](required), <string>: unknown }[]`.
+  Inline objects are closed, and a rendered roster row also carries the template
+  keys (`intro`, `slug`, `file`) and generated keys (`id`, `index`, `count`,
+  `is_first`, `is_last`). Checked empirically: without the catch-all, composition
+  failed schema validation; with it, composition succeeded. The map is now
+  `::map apps` with `- {{i.name}}{{ i.url ? ' (' + i.url + ')' : '' }}`, and both
+  guards read `seq.name`. `description`, `apps-supporting`, and the `load_data`
+  call are unchanged. The roster and `_fleet.md` are untouched.
+- **Blocker found and fixed: `dasherize` was not an expression function.** The
+  roster's template `slug: "{{dasherize(name)}}"` failed on its first row
+  (`Unknown function: dasherize`), so the unchanged roster could not render and
+  the ConEmu document could not compose against it. Added a pure `dasherize`
+  function (`expression/functions/strings.rs`) that delegates to
+  `markdown::lists::dasherize`, the ID token rule. It is cataloged in
+  `schemas/partials/functions.yaml` (String Mutations), with a unit test
+  `functions::…::dasherize_is_the_list_id_token` and the null pass-through test.
+  `just shipped-schemas` and `just regen-expr-doc` were rerun.
+- **Gap found and fixed: Claudine compositions had no list authority.** Claudine
+  attached its registration only to `DarkmatterSchemas` (for triggers), never to
+  `ComposeOptions`, so `load_data` of a `kind: sequence` file inside a Claudine
+  run returned the mapping. Attaching `with_registered_hosts` would also select a
+  host and add a schema layer to options that carry no host globals (the
+  pre-spawn sequence pass, the wrap overlay, and the system prompt). So Darkmatter
+  gains `ComposeOptions::with_list_hosts`, which sets list kinds only: it takes
+  precedence over the registered hosts in `list_authority()` and is encoded in
+  both identities only when present. `claudine::composition::compose_options_with_context`
+  sets it from `claudine_hosts()`.
+- Tests (all headless L1):
+  - `claudine/lib/tests/l1/conemu_roster.rs` (new) runs on the real ConEmu
+    document and the real, unchanged roster, through `include_str!`, in a temp
+    Git repository with an isolated home and the format 4 inventory published:
+    - `the_apps_step_lists_rendered_roster_rows`: Wezterm's and ConEmu's URL and
+      OS. Ordered defaults give `slug`/`file` `wezterm`/`wezterm.md`, and
+      `iTerm2` gives `iterm2`.
+    - `a_roster_row_without_a_url_is_listed_by_name`
+    - `the_research_step_omits_the_roster_list`
+    - `under_a_format_3_registration_apps_refuses_the_roster_mapping`
+      (negative: problem at `/apps`)
+    - `claudine_compositions_render_the_roster_from_the_compiled_registration`:
+      Claudine's own options, with only format 3 installed.
+  - `claudine/lib/tests/l1/registration_formats.rs::registration_formats_only_format_4_renders_a_sequence_file_in_load_data`:
+    an installed format 3 bundle validates `kind: sequence` and `load_data`
+    returns the mapping; after publishing format 4, it returns rows.
+  - `darkmatter/lib/tests/l1/registered_list_kinds.rs`, through `load_data`:
+    - `load_data_renders_a_registered_list_kind_into_rows`
+    - `load_data_returns_the_mapping_of_a_kind_a_format_3_registration_declares`
+    - `load_data_reads_a_kind_a_schema_root_shadows_as_data` (schema-root shadow)
+    - `load_data_refuses_a_list_kind_two_registered_definitions_claim`
+      (`dm.list.invalid_root` naming both definitions)
+  - Already covered at the selection level:
+    - `registered_list_kinds::kind_selection_decides_whether_a_document_is_a_registered_list`
+    - `registered_yaml_kinds::distinct_definitions_of_one_kind_refuse_it_naming_each_within_and_across_hosts`
+- Slice: `just test-slice 'test(/^conemu_roster::/) | test(/^registration_formats::/)'`
+  in `claudine/`: 11/11 passed, the slowest 3.1 s.
+- **Fleet dry run** (`target/debug/claudine sequence --dry-run biscuit-terminal/docs/research/terminals/_fleet.md`,
+  isolated `HOME`, `PLAYA_DRY_RUN=1`, recorded and not asserted):
+  - before any Phase 6 edit, and after the ConEmu edit alone, the stderr was
+    identical and the run exited 2: `✗ Unknown function: dasherize`,
+    `ℹ not checked: tasks (`sequence` could not be read)`, then
+    `Dry run found 1 error and 0 warnings; 1 check not run. Previewed 0 of 0 tasks.`
+  - after the `dasherize` and list-hosts fixes, the run exited 2 with all 32
+    roster tasks previewed. Its only errors were 32 ×
+    `✗ no provider for this task; a non-interactive run fails here`, expected
+    because the isolated home configures no provider.
+
+### Wave 6 — Document list behavior
+
+- Darkmatter: created `docs/topics/list-documents.md` and updated:
+  - `topics/{loading-data,host-registration,dmls,frontmatter-recursion}.md`
+  - `topics/lifecycle/error-handling.md`, which wrongly said `md` classifies no
+    failures
+  - `topics/schemas/{definition,dmls-schema-support}.md` (moved anchor)
+  - `cli/{schema,data-contracts,compose}.md`
+  - `README.md`
+  - the regenerated `topics/darkmatter-expressions.md` and
+    `functions/load-data.md`
+  - the `use-darkmatter` and `use-dmls` caller skills
+  - Simplified Schema `docs/topics/language/types.md`, where `isolated` lost its
+    stale **Planned** marker
+  - the `darkmatter` and `simplified-schema` repo skills
+- Claudine:
+  - `docs/topics/{schemas,composition,flow-control/sequences}.md`
+  - `docs/cli/registrations.md`: the operator upgrade order, both mixed version
+    states, and the exact `list-rendering` block from
+    `published.rs::sequence_list_rendering`
+  - `README.md`
+  - the `use-claudine` caller skill (`sequences.md`, `composition.md`)
+  - the `claudine` repo skill, updated for `with_list_hosts`
+- Departures the docs record (code is the authority):
+  - a list failure reaches the `failed` event under `md`, and `blocked` under
+    Claudine; there is no `failure` event
+  - IDs keep any Unicode letters or digits
+  - the depth error comes from the innermost list
+  - `load_data` does not judge a registered list's whole root, only its rows,
+    `template`, and `$state`
+  - kind lookup under a slot or editor gate sees only shipped and registered
+    definitions
+
+### Fixes made while verifying
+
+- **Eager registration load slowed every `claudine` process.** The first version
+  of the list-hosts fix built Claudine's compiled registration for every
+  composition. That pushed
+  `level1_provider_overlay_home::every_refused_provider_and_reason_fails_before_the_provider_is_spawned`
+  to 5.3–5.4 s when run alone on a quiet host (load about 5 on 16 cores). With
+  the line removed it took 2.7–2.8 s, which shows the cost (about 0.25 s per
+  spawned process). Fixed by making the handle lazy:
+  `darkmatter::markdown::lists::ListHosts` (`authority.rs`) holds an identity
+  token and a `LazyLock`. `ListAuthority::registered_hosts()` forces it only
+  in `load.rs::recognized_list`, for a YAML file whose `kind` is a string
+  other than `list`. Only the token enters the composition identity (compose
+  cache keys are run-local). Claudine passes
+  `ListHosts::deferred("claudine:compiled-registration", …)`. After the fix
+  the test ran in 2.8 s. Regression test:
+  `registered_list_kinds::deferred_list_hosts_load_only_when_a_read_meets_a_host_list_kind`
+  (a plain read and a built-in list load nothing; a host list kind loads once).
+- The `dasherize` function also needed every derived verb inventory updated:
+  - `just regen-lifecycle-schema` (`schemas/partials/lifecycle.yaml`)
+  - `dasherize` added to the two verb patterns in
+    `schemas/partials/md-lifecycle.yaml`
+  - six `dasherize` entries in `claudine/registration/{action,lifecycle-events}.yaml`
+  - `lifecycle_schema_generation` verb count 131 → 132
+  - a `function_binding_registry` row
+  - the recursive-schema goldens (`DARKMATTER_BLESS_RECURSIVE_GOLDEN=1`; only
+    the verb lists changed)
+  - the DMLS `a3_completions.json` contract (`DMLS_UPDATE_GOLDEN=1`; one added
+    completion)
+  - Claudine's `context_expressions_function_order_snapshot` (one added line)
+- `use-darkmatter/SKILL.md` description: `` `kind: list` `` inside a plain YAML
+  scalar broke the frontmatter (`mapping values are not allowed`), so it was
+  reworded.
+- `use-claudine/sequences.md:131` had a pre-existing bare `{{ slug }}` example,
+  which `--deny all` publication refused (`dm.expression.undeclared_property`).
+  It is now written `{{{ slug }}}`, per the caller-skill convention.
+
+### Rollout checkpoint — gates
+
+All gates ran after every edit was in, with no subagent running.
+
+- Root `just shipped-schemas`: regenerated the Darkmatter and Claudine
+  artifacts (Simplified Schema's was unchanged). A final run reported
+  `every shipped artifact is current`.
+- `darkmatter/`:
+  - `just test`: 19035 passed, 10 skipped, `none at or above 5.0s`
+  - `just lint`: exit 0
+  - `just check-tier-coverage darkmatter`: stranded 0
+- `claudine/`:
+  - `just test`: 16056 passed, 16 skipped, `none at or above 5.0s`
+  - `just lint`: exit 0
+  - `just check-tier-coverage claudine`: stranded 0
+  - An earlier full run, before the lazy fix and under load 17–19 on 16
+    cores, recorded two slow tests:
+    - `compose_initialize_staged_boot::the_reviewed_early_catch_shell_trigger_is_refused_on_every_entry_path`:
+      5.38 s in the run, 4.87 s alone, so cleared as load-sensitive
+    - `level1_provider_overlay_home::every_refused_provider_and_reason_fails_before_the_provider_is_spawned`:
+      caused by this phase and fixed, as above
+- `simplified-schema/`: `just test` 2698 passed, none slow; `just lint` exit 0.
+- Dependents of Darkmatter outside these areas (`research`, `biscuit-icon-cli`,
+  `playa-cli`, `biscuit-terminal-cli`, `biscuit-speaks-cli`): `cargo check
+  --tests` passed. The changes are additive (a new function, `ListHosts`, and
+  `with_list_hosts`), and none of these packages snapshots the function list.
+- `just publish-skills` in `darkmatter/` and `claudine/` (repository-built `md`)
+  published `use-darkmatter`, `use-dmls`, and `use-claudine`. Checked in the
+  published text:
+  - `{{ slug }}` and the list sections render as intended
+  - `{{{ name }}}` in `use-claudine/lifecycle.md` is an existing fenced
+    triple-brace example
+- No live registration publication was run; the isolated-home fixtures cover
+  it.
+- Cross-OS check not run: no path, process, or OS-specific code changed.
+
+### Requirement → test mapping (Phase 6)
+
+| Requirement | Test |
+| --- | --- |
+| ConEmu composes with the rendered real roster; Wezterm and ConEmu URLs and OS | `conemu_roster::the_apps_step_lists_rendered_roster_rows` |
+| optional URL rendered conditionally | `conemu_roster::a_roster_row_without_a_url_is_listed_by_name` |
+| `seq.name` guards select the branch | `conemu_roster::the_research_step_omits_the_roster_list` |
+| format 3 control: the mapping is refused at `/apps` | `conemu_roster::under_a_format_3_registration_apps_refuses_the_roster_mapping` |
+| a Claudine composition renders via its compiled registration | `conemu_roster::claudine_compositions_render_the_roster_from_the_compiled_registration` |
+| installed format 3 validates, format 4 renders in `load_data` | `registration_formats::registration_formats_only_format_4_renders_a_sequence_file_in_load_data`, `registered_list_kinds::load_data_returns_the_mapping_of_a_kind_a_format_3_registration_declares`, `registered_list_kinds::load_data_renders_a_registered_list_kind_into_rows` |
+| schema-root shadow | `registered_list_kinds::load_data_reads_a_kind_a_schema_root_shadows_as_data` |
+| two competing registered definitions | `registered_list_kinds::load_data_refuses_a_list_kind_two_registered_definitions_claim` |
+| `dasherize` is the ID token rule; null passes through; type and conversion row | `functions::…::dasherize_is_the_list_id_token`, `transforms_pass_null_through`, `function_binding_registry::rows::dasherize` |
+| list hosts load lazily, only for a candidate kind | `registered_list_kinds::deferred_list_hosts_load_only_when_a_read_meets_a_host_list_kind` |
+
+### Definition of Done against public-path evidence
+
+- A built-in list, a registered YAML sequence, and a Claudine reference give
+  equal rows. Phases 2–4 cover this with the sequence parity tests. Phase 6
+  adds rendering of a registered sequence through `md`'s installed format 4
+  route and Claudine's compiled route (`conemu_roster`, `registered_list_kinds`).
+- Typed, located errors, grants, limits, and the read set: covered by earlier
+  phases. Phase 6 adds `dm.list.invalid_root` naming both competing
+  definitions.
+- Format 3 still loads; format 4 adds rendering; the embedded and installed
+  paths both work: `registration_formats::*`, `conemu_roster::*`.
+- The ConEmu document composes with the rendered roster:
+  `conemu_roster::the_apps_step_lists_rendered_roster_rows`, on the unchanged
+  real roster. The fleet was not edited. Its dry run before and after is
+  recorded above, not asserted.
+- Public docs, shipped artifacts, and canonical and published caller skills
+  reflect the behavior: done above.
+
+Phase 6 is implementation complete, ready for review. All plan tasks are checked
+off.
+
+### 2026-12-01 review verification note
+
+The diagnostic choice above had said that an error inside a referenced schema
+reported the external pointer with no line or column. Review 1 ran
+`md compose <document> --output json` in a fixture home with a local
+`kind: list`. The list's `$state`, and then its `$schema`, pointed to a
+schema file with an invalid declaration. Both reports carried
+`dm.list.invalid_declaration`. Their `data_location` pointed to the reference
+in the list file, with the list file's line and column. The external schema
+appeared in the message and read set. Claudine's dry run also placed the
+diagnostic at the list reference. The decision entry now records the
+observed behavior.
