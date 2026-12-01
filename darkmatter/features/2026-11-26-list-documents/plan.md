@@ -385,7 +385,7 @@ two refused invocations per CLI loader route for wiring.
 
 ### Wave 1
 
-- [ ] Version registrations
+- [x] Version registrations
   - Admit and retain formats 3 and 4 through `manifest::read`, `bundle::attempt`,
     `admit_manifest`, `admit_installed_manifest`, and `VerifiedSnapshot::from_embedded`.
     Keep v2 cleanup separate. Extend the shipped manifest schema and the Simplified
@@ -394,7 +394,7 @@ two refused invocations per CLI loader route for wiring.
   - Exercise the manifest/metadata matrix and kind precedence with verified fixtures.
     Use realistic directories, matching digests, and the existing registration/companion
     test helpers. Keep this task out of `embedded.rs` and artifact generation.
-- [ ] Register list codes
+- [x] Register list codes
   - Add the canonical code/detail declarations and `ListError` in
     `markdown/lists/error.rs`. Export the module once in `markdown/mod.rs`. Project a
     shared lifecycle `DiagnosticSnapshot` through `lifecycle/md_host.rs::MdDiagnostics`
