@@ -946,19 +946,30 @@ pub struct PropertyAtom {
     pub ty: TypeExpr,
 
     /// Whether the type was suffixed with `[]`.
+    #[serde(default, skip_serializing_if = "is_false")]
     pub is_array: bool,
 
     /// Constraints inside the parens that precede `[]` (or the only paren list
     /// when `is_array` is `false`). These bind to *items* for arrays and to
     /// the value otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<Constraint>,
 
     /// Constraints in the parens that follow `[]`. Empty for non-array atoms.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub array_constraints: Vec<Constraint>,
 
     /// Optional human-readable description supplied via `-> {description}`.
-    #[serde(deserialize_with = "crate::shipped::wire_support::present")]
+    /// An empty string is an explicit description and is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+}
+
+// The serialized atom is a shipped-artifact wire form: a field at its
+// default value is omitted, and an omitted (or, for `description`, `null`)
+// field reads back as that default.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl PropertyAtom {

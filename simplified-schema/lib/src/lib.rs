@@ -127,7 +127,7 @@ pub use simplified::{
     Alternative, AlphanumericOption, AlphanumericOptions, AsciiCharSet, CompositionOperand, Constraint, DARKMATTER_ISOLATED_KEYWORD, DRAFT_2020_12, DecodedScalar,
     Extends, InlineSpread, KeyDeclarations, ObjectComposition,
     DynamicElement, DynamicKind, DynamicList, Slot, TemplateConstraintKind,
-    DefKey, DefNamespace, Definition, DefinitionOuter, DefinitionTable, LocatedDefinitionFailure, LocatedRelated,
+    DefKey, DefNamespace, Definition, DefinitionOuter, DefinitionTable, DefinitionTableError, LocatedDefinitionFailure, LocatedRelated,
     PatternKey, PatternKeyDef, PropertyAtom, PropertyDef, Requiredness, SchemaArm, SchemaCategory, SchemaConstraintConflictKind,
     SchemaConstraintOrigin, SchemaConstraintParticipant, SchemaCursor, SchemaCursorRole, CompositionOperandPart, SchemaDeclaration,
     SchemaReferenceSite, SchemaRoot, SchemaShape, SchemaSourceId, SchemaSourceMap, SchemaSourcePath,

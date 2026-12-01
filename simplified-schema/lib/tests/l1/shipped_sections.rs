@@ -8,12 +8,15 @@
 //! or member list: the whole artifact is refused before any section is read.
 //! Listed exception: a section whose JSON or record is invalid refuses only
 //! that section (the others still serve), with the section's pointer and its
-//! line and column in the artifact.
+//! line and column in the artifact. A section whose validator depends on
+//! another section (`Section::get_with_dependencies`) is refused with that
+//! section's refusal unchanged.
 
 use serde::Serialize;
 use simplified_schema::embedded::EmbeddedDocument;
 use simplified_schema::shipped::{
-    self, Acceptance, AcceptedArtifact, ArtifactDescriptor, FallbackReason, RecordError, Refusal, Section, Sections,
+    self, Acceptance, AcceptedArtifact, ArtifactDescriptor, FallbackReason, RecordError, Refusal, Section, SectionError,
+    Sections,
 };
 
 const SOURCES: &[EmbeddedDocument<'static>] = &[EmbeddedDocument { path: "host/a.yaml", text: "a: 1\n" }];
@@ -56,10 +59,24 @@ fn limit(loaded: &Loaded) -> Result<&u32, &Refusal> {
     loaded.limit.get(|_, limit: u32| Ok(limit))
 }
 
+/// `names` read as records that depend on the `limit` section: each name
+/// must be at most `limit` bytes long. `validations` counts the validator's
+/// runs.
+fn dependent_names<'a>(loaded: &'a Loaded, validations: &std::cell::Cell<usize>) -> Result<&'a Vec<String>, &'a Refusal> {
+    loaded.names.get_with_dependencies(|_, names: Vec<String>| {
+        validations.set(validations.get() + 1);
+        let limit = *limit(loaded).map_err(|refusal| SectionError::Dependency(refusal.clone()))?;
+        if let Some(index) = names.iter().position(|name| name.len() > limit as usize) {
+            Err(RecordError::new(format!("/{index}"), "the name is longer than the limit"))?;
+        }
+        Ok(names)
+    })
+}
+
 #[test]
 fn each_payload_member_is_written_on_its_own_line() {
     let text = generated();
-    assert!(text.starts_with("{\n\"header\": {\n  \"wire_version\": 1,"), "{text}");
+    assert!(text.starts_with("{\n\"header\": {\n  \"wire_version\": 2,"), "{text}");
     assert!(text.ends_with("\"payload\": {\n\"names\":[\"b\",\"a\"],\n\"limit\":7\n}\n}\n"), "{text}");
 }
 
@@ -115,6 +132,56 @@ fn a_refused_section_is_counted_once() {
     assert_eq!(snapshot().since(&before).get(Work::ArtifactFallbackMalformed), 1);
 }
 
+#[test]
+fn a_section_depending_on_an_accepted_section_serves_its_records() {
+    let accepted = load(&generated()).expect("the control is accepted");
+    let validations = std::cell::Cell::new(0);
+    let served = dependent_names(accepted.payload(), &validations).expect("both sections are accepted");
+    assert_eq!(served.as_slice(), ["b".to_string(), "a".to_string()].as_slice());
+}
+
+#[test]
+fn a_record_error_in_a_dependent_section_is_located_in_that_section() {
+    let text = generated().replace("\"names\":[\"b\",\"a\"]", "\"names\":[\"b\",\"aaaaaaaa\"]");
+    let accepted = load(&text).expect("accepted");
+    let validations = std::cell::Cell::new(0);
+    let refusal = dependent_names(accepted.payload(), &validations).expect_err("the long name is refused");
+    assert_eq!((refusal.reason, refusal.pointer.as_deref()), (FallbackReason::UnusableRecord, Some("/payload/names/1")));
+    assert_eq!(refusal.detail, "the name is longer than the limit");
+}
+
+#[test]
+fn a_refused_dependency_is_the_dependent_sections_refusal_unchanged_and_cached() {
+    let text = generated().replace("\"limit\":7", "\"limit\":\"7\"");
+    let accepted = load(&text).expect("accepted");
+    let loaded = accepted.payload();
+    let validations = std::cell::Cell::new(0);
+    let refusal = dependent_names(loaded, &validations).expect_err("the dependency is refused").clone();
+    let dependency = limit(loaded).expect_err("the dependency itself is refused");
+    assert_eq!(&refusal, dependency, "reason, pointer, coordinates, and detail are kept verbatim");
+    assert_eq!(refusal.reason, FallbackReason::MalformedArtifact);
+    assert_eq!(refusal.pointer.as_deref(), Some("/payload/limit"));
+    assert!(refusal.line.is_some() && refusal.column.is_some(), "{refusal}");
+
+    assert_eq!(dependent_names(loaded, &validations), Err(&refusal));
+    assert_eq!(validations.get(), 1, "a repeat read neither decodes nor validates again");
+}
+
+#[cfg(feature = "work-counters")]
+#[test]
+fn a_dependency_refusal_is_counted_once_for_each_section() {
+    use simplified_schema::work_counters::{Work, snapshot};
+    let text = generated().replace("\"limit\":7", "\"limit\":\"7\"");
+    let accepted = load(&text).expect("accepted");
+    let validations = std::cell::Cell::new(0);
+    let before = snapshot();
+    for _ in 0..3 {
+        assert!(dependent_names(accepted.payload(), &validations).is_err());
+        assert!(limit(accepted.payload()).is_err());
+    }
+    assert_eq!(snapshot().since(&before).get(Work::ArtifactFallbackMalformed), 2, "the dependency and the dependent once apiece");
+}
+
 /// Each row edits the generated text once; every one refuses the whole
 /// artifact before any section is read.
 macro_rules! refused {
@@ -143,5 +210,5 @@ refused! {
     an_unknown_member: |text| text.replace("\"limit\":7", "\"limit\":7,\n\"extra\":1") => UnusableRecord at Some("/payload/extra");
     a_missing_member: |text| text.replace(",\n\"limit\":7", "") => UnusableRecord at Some("/payload/limit");
     a_header_digest_mismatch: |text| text.replace(&shipped::Digest::of(b"a: 1\n").to_string(), "0000000000000000") => SourceMismatch at Some("/header/sources/0/digest");
-    a_malformed_header_member: |text| text.replace("\"wire_version\": 1", "\"wire_version\": \"1\"") => MalformedArtifact at Some("/header/wire_version");
+    a_malformed_header_member: |text| text.replace("\"wire_version\": 2", "\"wire_version\": \"2\"") => MalformedArtifact at Some("/header/wire_version");
 }

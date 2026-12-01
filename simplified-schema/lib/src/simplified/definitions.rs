@@ -153,11 +153,60 @@ pub struct DefinitionTable {
     by_json_key: BTreeMap<String, DefKey>,
 }
 
+/// Why [`DefinitionTable::try_from_ordered_entries`] refused its entries.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DefinitionTableError {
+    /// Two entries carry the same generated `$defs` key.
+    #[error("`$defs` key `{key}` is stored twice")]
+    DuplicateJsonKey {
+        /// The zero-based position of the second entry.
+        index: usize,
+        /// The repeated `$defs` key.
+        key: String,
+    },
+    /// Two entries carry the same identity.
+    #[error("definition `{}` is stored twice", key.name)]
+    DuplicateIdentity {
+        /// The zero-based position of the second entry.
+        index: usize,
+        /// The repeated identity.
+        key: DefKey,
+    },
+}
+
+impl DefinitionTableError {
+    /// The zero-based position of the entry that repeated an earlier one.
+    pub fn index(&self) -> usize {
+        match self {
+            Self::DuplicateJsonKey { index, .. } | Self::DuplicateIdentity { index, .. } => *index,
+        }
+    }
+}
+
 impl DefinitionTable {
-    /// A table from decoded entries and their `$defs`-key index (a shipped
-    /// record; see `crate::shipped::wire_support`).
-    pub(crate) fn from_parts(entries: IndexMap<DefKey, Definition>, by_json_key: BTreeMap<String, DefKey>) -> Self {
-        Self { entries, by_json_key }
+    /// A table holding `entries` in the order given, which becomes the
+    /// allocation (and `$defs` emission) order, with each definition's
+    /// generated `$defs` key kept as written.
+    ///
+    /// An entry is refused when its `$defs` key repeats an earlier entry's
+    /// (checked first) or its identity does.
+    pub fn try_from_ordered_entries(entries: impl IntoIterator<Item = (DefKey, Definition)>) -> Result<Self, DefinitionTableError> {
+        let entries = entries.into_iter();
+        let mut table = Self {
+            entries: IndexMap::with_capacity(entries.size_hint().0),
+            by_json_key: BTreeMap::new(),
+        };
+        for (index, (key, definition)) in entries.enumerate() {
+            if table.by_json_key.contains_key(&definition.json_key) {
+                return Err(DefinitionTableError::DuplicateJsonKey { index, key: definition.json_key });
+            }
+            if table.entries.contains_key(&key) {
+                return Err(DefinitionTableError::DuplicateIdentity { index, key });
+            }
+            table.by_json_key.insert(definition.json_key.clone(), key.clone());
+            table.entries.insert(key, definition);
+        }
+        Ok(table)
     }
 
     /// Whether the table holds no definition (nothing recurses or is shared).
@@ -351,6 +400,54 @@ mod tests {
         assert_eq!(table.insert(inline.clone(), body(), origin("item")), "item", "a key is allocated once");
         assert_eq!(table.key_for_json("item-2"), Some(&file));
         assert_eq!(table.len(), 2);
+    }
+
+    fn definition(name: &str, json_key: &str) -> (DefKey, Definition) {
+        let key = DefKey::new(DefNamespace::InlineRoot, name);
+        let definition = Definition {
+            body: body(),
+            origin: origin(name),
+            json_key: json_key.to_string(),
+        };
+        (key, definition)
+    }
+
+    #[test]
+    fn ordered_entries_keep_their_order_and_generated_keys() {
+        let entries = vec![definition("zeta", "zeta-3"), definition("alpha", "alpha")];
+        let table = DefinitionTable::try_from_ordered_entries(entries).expect("distinct entries");
+        let order: Vec<(&str, &str)> = table.iter().map(|(key, definition)| (key.name.as_str(), definition.json_key.as_str())).collect();
+        assert_eq!(order, [("zeta", "zeta-3"), ("alpha", "alpha")]);
+        assert_eq!(table.key_for_json("zeta-3"), Some(&DefKey::new(DefNamespace::InlineRoot, "zeta")));
+        assert_eq!(table.key_for_json("zeta"), None, "a generated key is never reallocated");
+
+        let empty = DefinitionTable::try_from_ordered_entries(Vec::new()).expect("no entries");
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn a_repeated_generated_key_is_refused_at_its_index() {
+        let entries = vec![definition("a", "a"), definition("b", "b"), definition("c", "a")];
+        let error = DefinitionTable::try_from_ordered_entries(entries).unwrap_err();
+        assert_eq!(error, DefinitionTableError::DuplicateJsonKey { index: 2, key: "a".into() });
+        assert_eq!(error.index(), 2);
+        assert_eq!(error.to_string(), "`$defs` key `a` is stored twice");
+    }
+
+    #[test]
+    fn a_repeated_identity_is_refused_at_its_index() {
+        let entries = vec![definition("a", "a"), definition("a", "a-2")];
+        let error = DefinitionTable::try_from_ordered_entries(entries).unwrap_err();
+        assert_eq!(error, DefinitionTableError::DuplicateIdentity { index: 1, key: DefKey::new(DefNamespace::InlineRoot, "a") });
+        assert_eq!(error.index(), 1);
+        assert_eq!(error.to_string(), "definition `a` is stored twice");
+    }
+
+    #[test]
+    fn the_generated_key_is_checked_before_the_identity() {
+        let entries = vec![definition("a", "a"), definition("a", "a")];
+        let error = DefinitionTable::try_from_ordered_entries(entries).unwrap_err();
+        assert!(matches!(error, DefinitionTableError::DuplicateJsonKey { index: 1, .. }), "{error:?}");
     }
 
     #[test]

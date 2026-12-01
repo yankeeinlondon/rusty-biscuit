@@ -1,6 +1,6 @@
 {
 "header": {
-  "wire_version": 1,
+  "wire_version": 2,
   "owner": "simplified-schema",
   "preparation_revision": 6,
   "sources": [

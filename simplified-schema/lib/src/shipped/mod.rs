@@ -59,7 +59,7 @@ pub use records::{NamedTypeTableRecord, PreparedNamedTypes, PreparedSourcesDescr
 pub use wire_support::present;
 
 /// The artifact wire-format version this library reads and writes.
-pub const WIRE_VERSION: u32 = 1;
+pub const WIRE_VERSION: u32 = 2;
 
 /// An xxHash-64 digest (`biscuit_hash::xx_hash_bytes`), written on the wire
 /// as exactly sixteen lowercase hexadecimal digits.
@@ -433,6 +433,26 @@ impl RecordError {
     }
 }
 
+/// Why a deferred section's validator ([`Section::get_with_dependencies`])
+/// refused its entries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SectionError {
+    /// A record of this section breaks an invariant; it is refused as
+    /// [`FallbackReason::UnusableRecord`] at the record's pointer, prefixed
+    /// with the section's.
+    Record(RecordError),
+    /// A section this one depends on (such as a pool its records reference)
+    /// was refused; this section is refused with that refusal unchanged:
+    /// its reason, pointer, coordinates, and detail.
+    Dependency(Refusal),
+}
+
+impl From<RecordError> for SectionError {
+    fn from(error: RecordError) -> Self {
+        Self::Record(error)
+    }
+}
+
 /// The scope of one artifact's acceptance, handed to its payload
 /// validation: the header already matched. Only [`accept`] constructs one,
 /// so a record type that takes it (such as
@@ -684,11 +704,32 @@ impl<T> Section<T> {
         &self,
         validate: impl FnOnce(&Acceptance<'_>, R) -> Result<T, RecordError>,
     ) -> Result<&T, &Refusal> {
+        self.get_with_dependencies(|acceptance, record| validate(acceptance, record).map_err(SectionError::Record))
+    }
+
+    /// [`Self::get`] for a section whose records depend on another section:
+    /// `validate` may read that section and return its refusal as
+    /// [`SectionError::Dependency`], which becomes this section's cached
+    /// refusal verbatim. Like every refusal it is computed (and counted)
+    /// once; later calls return it without decoding or validating again.
+    ///
+    /// ## Errors
+    ///
+    /// As [`Self::get`], plus a dependency's [`Refusal`].
+    pub fn get_with_dependencies<R: serde::de::DeserializeOwned>(
+        &self,
+        validate: impl FnOnce(&Acceptance<'_>, R) -> Result<T, SectionError>,
+    ) -> Result<&T, &Refusal> {
         self.value
             .get_or_init(|| {
                 let decoded = wire::decode_section::<R>(&self.text, &self.pointer, self.line, self.column).and_then(|record| {
-                    validate(&Acceptance { header: &self.header }, record).map_err(|error| {
-                        Refusal::at(FallbackReason::UnusableRecord, format!("{}{}", self.pointer, error.pointer), error.message)
+                    validate(&Acceptance { header: &self.header }, record).map_err(|error| match error {
+                        SectionError::Record(error) => Refusal::at(
+                            FallbackReason::UnusableRecord,
+                            format!("{}{}", self.pointer, error.pointer),
+                            error.message,
+                        ),
+                        SectionError::Dependency(refusal) => refusal,
                     })
                 });
                 if let Err(refusal) = &decoded {

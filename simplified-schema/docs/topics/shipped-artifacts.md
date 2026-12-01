@@ -188,7 +188,7 @@ line; the file ends with one line feed:
 ```json
 {
 "header": {
-  "wire_version": 1,
+  "wire_version": 2,
   "owner": "simplified-schema",
   "preparation_revision": 1,
   "sources": [
@@ -211,12 +211,12 @@ The layout keeps two things cheap. A diff of a regenerated artifact shows
 which header field or which payload member changed, line by line, and a
 loader can find each payload member without scanning the JSON of the others
 (see [Deferred sections](#deferred-sections)). Payloads are large: Darkmatter's
-is about 1.8 MB, and indenting it would quadruple both its size and the time
+is about 1.2 MB, and indenting it would quadruple both its size and the time
 to scan it.
 
 | Header member | Meaning |
 | --- | --- |
-| `wire_version` | The artifact format; this library reads version `1` only. |
+| `wire_version` | The artifact format; this library reads version `2` only. An artifact of any other version is refused before anything else in its header is checked, and its owner prepares from the compiled text. |
 | `owner` | The crate the artifact belongs to. |
 | `preparation_revision` | The owner's revision when the artifact was generated (at least 1). |
 | `sources` | Every compiled-in text the preparation read: its repository-relative path and the xxHash-64 digest of its exact bytes, as sixteen lowercase hex digits. Sorted by path. |
@@ -232,6 +232,15 @@ records them: Darkmatter's artifact holds them as `kind_definitions`. Payloads k
 (properties, named types, definitions) because consumers observe it; only
 the header's lists are sorted. Artifacts hold no host path, timestamp, or
 machine-sized integer, so the same bytes are produced on every OS.
+
+A typed property definition in a payload writes only what differs from the
+default. A property `count: number` is stored as `{"ty":{"Primitive":"Number"}}`,
+and `tags: string(min(1))[] -> labels` as its type plus `"is_array":true`,
+its `constraints`, and `"description":"labels"`. A reader restores an omitted
+`is_array` as `false`, an omitted `constraints` or `array_constraints` as
+empty, and an omitted or `null` `description` as none. An empty description
+(`-> ` with nothing after it) is written as `""` and kept. `ty` is always
+written, and an unknown member is refused.
 
 The owners and their artifacts, in dependency order:
 
@@ -280,7 +289,17 @@ flowchart TD
 ```
 
 A section refused on first read refuses only itself; the owner prepares that
-one item from text, and the other sections still serve. This keeps a
+one item from text, and the other sections still serve.
+
+A section whose records point into another section (for example, records
+that name shared entries kept once in a pool section) reads it with
+`Section::get_with_dependencies`. Its validator returns
+`SectionError::Record` for a record of its own, located under its own
+pointer, or `SectionError::Dependency` with the other section's refusal.
+That refusal becomes this section's refusal unchanged: same reason, pointer,
+line, column, and detail. Either way the refusal is cached with the section,
+so a later read neither decodes nor validates it again, and it is counted
+once. This keeps a
 process's cost proportional to what it reads: `md compose` on a plain
 document decodes Darkmatter's catalog and baseline sections, never its
 function catalog. The refusal names the section's JSON pointer
@@ -295,7 +314,7 @@ member when known, and the parser's line and column:
 | --- | --- |
 | `MissingArtifact` | no bytes were supplied |
 | `MalformedArtifact` | not UTF-8, not JSON, a repeated key, content after the document, a JSON5 comment, a member of the wrong type, a zero revision, a digest that is not sixteen lowercase hex digits |
-| `UnsupportedWireVersion` | `"wire_version": 2` |
+| `UnsupportedWireVersion` | `"wire_version": 1` |
 | `PreparationRevisionMismatch` | the owner's revision changed since generation |
 | `SourceMismatch` | a compiled-in text changed, or a source was added or removed |
 | `DependencyMismatch` | a lower artifact changed, changed revision, or was itself refused |

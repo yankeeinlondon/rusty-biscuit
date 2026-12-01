@@ -31,7 +31,7 @@ pub use subtype::{
 };
 pub use convert::{DARKMATTER_DEFERRED_KEYWORD, DARKMATTER_ISOLATED_KEYWORD, DARKMATTER_OPERANDS_KEYWORD, DARKMATTER_UNCOUNTED_KEYWORD, DRAFT_2020_12, declaration_options_payload, to_json_schema, to_json_schema_with_definitions};
 pub use definitions::{
-    DefKey, DefNamespace, Definition, DefinitionOuter, DefinitionTable, definition_pointer,
+    DefKey, DefNamespace, Definition, DefinitionOuter, DefinitionTable, DefinitionTableError, definition_pointer,
 };
 pub use cursor::{
     CompositionOperandPart, SchemaCursor, SchemaCursorRole, is_union_arm_path, locate_composition_operand_cursor,

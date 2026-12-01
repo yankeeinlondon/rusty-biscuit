@@ -24,8 +24,21 @@ touching this crate's); see
 The encoder writes the header pretty and each payload member compact on its
 own line; a large payload loads with `accept_deferred` (`Sections::take` →
 `Section::get`), which checks only layout, header, and member list at load
-and decodes each member on first read, refusing that member alone. Tests that
+and decodes each member on first read, refusing that member alone. A member
+whose records reference another member uses `Section::get_with_dependencies`
+(validator returns `SectionError::{Record, Dependency(Refusal)}`; a
+dependency's refusal is cached verbatim as the referrer's, counted once;
+`get` delegates with `Record`). Tests that
 hand-edit an artifact must re-encode it in that layout (or edit the text).
+`WIRE_VERSION` is 2: `PropertyAtom` omits `is_array: false`, empty
+`constraints`/`array_constraints`, and `description: None` (absent or `null`
+reads back as the default; `""` is kept), so the atom's Serde attributes are
+a wire contract — changing them needs a wire-version bump and regeneration
+(tests: `tests/l1/shipped_artifacts.rs::compact_atom_*`). A decoded
+`DefinitionTable` is built by `DefinitionTable::try_from_ordered_entries`
+(keeps order and generated `$defs` keys; `DefinitionTableError` with the
+offending `index()`, `$defs` key checked before identity); hosts rebuilding
+a table from their own records call it too.
 
 ## Validator identities
 
