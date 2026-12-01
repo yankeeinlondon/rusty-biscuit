@@ -1,8 +1,8 @@
 kind: sequence
 template:
     summary: "{{name}}{{desc ? '(_' + desc + '_)': ''}}"
-    agent: "{{agent ? agent : 'opencode'}}"
     model: "{{agent ? '' : 'minimax/MiniMax-M3'}}"
+    agent: "{{agent ? agent : 'opencode'}}"
     image: "@biscuit-tui/docs/style-guide/examples/{{name}}.png"
 sequence:
     - name: Design Language
