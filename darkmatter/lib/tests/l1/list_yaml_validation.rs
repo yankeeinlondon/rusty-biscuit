@@ -3,7 +3,7 @@
 //! typed `dm.list.*` findings beside the selected definition's verdict,
 //! located in the text as written, without reading or evaluating anything a
 //! declaration names; a generic schema problem at a finding's pointer is not
-//! repeated.
+//! repeated, but a removed key outranks the list kind's reservation of it.
 //!
 //! Every document is written under the fixture's temporary `work/` folder
 //! and judged in a context built from it.
@@ -246,4 +246,42 @@ fn a_registered_list_kind_gets_the_row_checks_beside_its_definition() {
     fixture.write("work/schemas/crew.yaml", "kind: yaml-schema\n$schema:\n    kind: literal(crew; required)\n    members: unknown[]\n");
     let shadowed = validate_with(&fixture, Some(&hosts), text);
     assert!(shadowed.list_findings.is_empty(), "{:#?}", shadowed.list_findings);
+}
+
+#[test]
+fn a_removed_key_the_list_kind_also_reserves_keeps_its_removal() {
+    // A host reserves its retired row keys and its definition declares them
+    // `removed(…)`: the removal names the replacement, so it is the one
+    // report, and the reservation of the same key adds nothing.
+    let crew = "\
+kind: yaml-schema
+$schema:
+    kind: literal(crew; required)
+    members: \"member[](required)@./member.yaml\"
+list-rendering:
+    rows-property: members
+    execution-keys: []
+    reserved-keys: [run_id, setup]
+    execution-only-keys: [run_id]
+    reserved-template-keys: []
+";
+    let fixture = Fixture::new();
+    let member = "kind: schema\ntypes:\n    member:\n        name: string(required)\n        setup: \"removed(use a side effect)\"\n";
+    let bundle = Bundle::acme().with_format(4).with_file("schemas/crew.yaml", crew).with_file("schemas/member.yaml", member);
+    fixture.install_bundle("host", &bundle);
+    let hosts = fixture.hosts(&[HOST]);
+    assert!(hosts.diagnostics().is_empty(), "{:#?}", hosts.diagnostics());
+    let text = "kind: crew\nmembers:\n    - name: ada\n      setup: null\n    - name: bo\n      run_id: 7\n";
+    let validation = validate_with(&fixture, Some(&hosts), text);
+    assert_eq!(validation.route, Route::Kind("crew".into()));
+    assert_eq!(findings(&validation), [(ListErrorCode::ReservedField, "/members/1/run_id".into(), Some(ListReason::Reserved))]);
+    let removed: Vec<_> = validation
+        .report
+        .problems
+        .iter()
+        .filter(|problem| problem.code == simplified_schema::ValidationProblemCode::RemovedKey)
+        .map(|problem| (problem.path.as_str(), problem.offending_properties.clone()))
+        .collect();
+    assert_eq!(removed, [("/members/0", vec!["setup".to_string()])], "{:#?}", validation.report.problems);
+    assert!(!validation.report.valid);
 }

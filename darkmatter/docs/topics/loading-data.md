@@ -1141,6 +1141,12 @@ empty list. What only a call can judge (a `$schema` requirement, a row
 against `$state`, a template expression's result, what a referenced schema
 file holds) is left to the call. A registered host's list kind gets the same
 checks for its rows and declarations, beside its own definition's verdict.
+Where both judge the same value, the list problem is the one reported, with
+one exception: a key the definition declares `removed(…)` is reported as
+removed, with its replacement, even when the list kind also reserves it.
+For example, Claudine's `kind: sequence` reserves the retired task key
+`setup`, and a row writing `setup:` reads "key `setup` has been removed"
+rather than a reserved-key error.
 In `--output json`, a list problem carries its `code` and `detail`.
 
 ## When loading fails

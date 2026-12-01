@@ -566,7 +566,9 @@ impl YamlContract {
     /// parse, the problem is narrowed to the failing declaration
     /// ([`LoadedYamlDocument::locate_declaration_problems`]). A list document
     /// also gets its structural list findings over the original values
-    /// ([`YamlValidation::list_findings`]). Passive unless
+    /// ([`YamlValidation::list_findings`]); a schema problem at the same
+    /// value is dropped, except a removed key, which outranks the list
+    /// kind's reservation of that key. Passive unless
     /// [`Self::checks_read_files`].
     #[must_use]
     pub fn validate(&self, document: &LoadedYamlDocument) -> YamlValidation {
@@ -593,10 +595,22 @@ impl YamlContract {
                 document.locate_declaration_problems(kind, &mut report.problems);
             }
         }
-        let list_findings = match (&self.list, &loaded.json) {
+        let mut list_findings = match (&self.list, &loaded.json) {
             (Some(kind), serde_json::Value::Object(root)) => structural_findings(root, document.path(), kind),
             _ => Vec::new(),
         };
+        // A host may reserve a key its definition also declares `removed`
+        // (Claudine's retired task keys): the removal names the replacement,
+        // so it stays and the reservation of the same key is not reported.
+        let removed: std::collections::HashSet<String> = report
+            .problems
+            .iter()
+            .filter(|problem| problem.code == ValidationProblemCode::RemovedKey)
+            .flat_map(subject_pointers)
+            .collect();
+        list_findings.retain(|finding| {
+            finding.reason() != Some(ListReason::Reserved) || !removed.contains(finding.property())
+        });
         if !list_findings.is_empty() {
             let pointers: std::collections::HashSet<&str> = list_findings.iter().map(ListError::property).collect();
             report.problems.retain(|problem| !subject_pointers(problem).iter().all(|pointer| pointers.contains(pointer.as_str())));
