@@ -1,0 +1,1899 @@
+{
+  "file": "<repo>/biscuit-terminal/docs/research/terminals/_fleet.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Wezterm",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Wezterm",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Wezterm",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Ghostty",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Ghostty",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Ghostty",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Rex",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Rex",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Rex",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "iTerm2",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "iTerm2",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "iTerm2",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "cmux",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "cmux",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "cmux",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "kitty",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "kitty",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "kitty",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "konsole",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "konsole",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "konsole",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "AppleTerminal",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "AppleTerminal",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "AppleTerminal",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Alacritty",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Alacritty",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Alacritty",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Contour",
+          "property": "sequence[9]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Contour",
+          "property": "sequence[9]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Contour",
+          "property": "sequence[9]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Foot",
+          "property": "sequence[10]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Foot",
+          "property": "sequence[10]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Foot",
+          "property": "sequence[10]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "GNOME Terminal",
+          "property": "sequence[11]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "GNOME Terminal",
+          "property": "sequence[11]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "GNOME Terminal",
+          "property": "sequence[11]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Termius",
+          "property": "sequence[12]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Termius",
+          "property": "sequence[12]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Termius",
+          "property": "sequence[12]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Warp",
+          "property": "sequence[13]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Warp",
+          "property": "sequence[13]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Warp",
+          "property": "sequence[13]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Windows Terminal",
+          "property": "sequence[14]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Windows Terminal",
+          "property": "sequence[14]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Windows Terminal",
+          "property": "sequence[14]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Tabby",
+          "property": "sequence[15]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Tabby",
+          "property": "sequence[15]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Tabby",
+          "property": "sequence[15]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Hyper",
+          "property": "sequence[16]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Hyper",
+          "property": "sequence[16]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Hyper",
+          "property": "sequence[16]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "PuTTY",
+          "property": "sequence[17]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "PuTTY",
+          "property": "sequence[17]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "PuTTY",
+          "property": "sequence[17]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "MobaXterm",
+          "property": "sequence[18]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "MobaXterm",
+          "property": "sequence[18]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "MobaXterm",
+          "property": "sequence[18]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "SecureCRT",
+          "property": "sequence[19]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "SecureCRT",
+          "property": "sequence[19]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "SecureCRT",
+          "property": "sequence[19]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "ConEmu",
+          "property": "sequence[20]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "ConEmu",
+          "property": "sequence[20]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "ConEmu",
+          "property": "sequence[20]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Cmder",
+          "property": "sequence[21]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Cmder",
+          "property": "sequence[21]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Cmder",
+          "property": "sequence[21]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "mintty",
+          "property": "sequence[22]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "mintty",
+          "property": "sequence[22]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "mintty",
+          "property": "sequence[22]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Terminator",
+          "property": "sequence[23]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Terminator",
+          "property": "sequence[23]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Terminator",
+          "property": "sequence[23]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Tilix",
+          "property": "sequence[24]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Tilix",
+          "property": "sequence[24]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Tilix",
+          "property": "sequence[24]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Xfce Terminal",
+          "property": "sequence[25]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Xfce Terminal",
+          "property": "sequence[25]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Xfce Terminal",
+          "property": "sequence[25]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "GNOME Console",
+          "property": "sequence[26]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "GNOME Console",
+          "property": "sequence[26]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "GNOME Console",
+          "property": "sequence[26]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Guake",
+          "property": "sequence[27]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Guake",
+          "property": "sequence[27]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Guake",
+          "property": "sequence[27]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Yakuake",
+          "property": "sequence[28]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Yakuake",
+          "property": "sequence[28]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Yakuake",
+          "property": "sequence[28]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "xterm",
+          "property": "sequence[29]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "xterm",
+          "property": "sequence[29]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "xterm",
+          "property": "sequence[29]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "rxvt-unicode",
+          "property": "sequence[30]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "rxvt-unicode",
+          "property": "sequence[30]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "rxvt-unicode",
+          "property": "sequence[30]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-terminal/docs/research/terminals/_fleet.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Terminology",
+          "property": "sequence[31]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _fleet.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag  not given",
+        "2. _fleet.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Terminology",
+          "property": "sequence[31]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Terminology",
+          "property": "sequence[31]"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 32,
+    "warnings": 0,
+    "info": 64
+  }
+}

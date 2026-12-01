@@ -7,6 +7,14 @@ status: planned
 phase: 1
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1: []
+docs_updated_during_phase_1: []
+docs_created_during_phase_1:
+    - claudine/features/2026-11-26-markdown-sequence-states/implementation-log.md
+    - claudine/features/2026-11-26-markdown-sequence-states/baseline/capture.sh
+    - claudine/features/2026-11-26-markdown-sequence-states/baseline/before/
+skills_files_updated_during_phase_1: []
+packages: []
 ---
 
 # Markdown sequence states implementation plan
@@ -273,7 +281,7 @@ the existing fleet behavior.
 
 ### Wave 1
 
-- [ ] **Capture Fleet Plans**
+- [x] **Capture Fleet Plans**
   - Build the pre-change Claudine CLI and stubs in the session worktree
     with `cargo build --locked -p claudine-cli --features test-fixtures --bins`.
     In a hermetic fixture with the existing provider stubs, run
@@ -292,7 +300,7 @@ the existing fleet behavior.
     and invocation-generated IDs. Keep these before/after records in the
     implementation log or its temporary evidence referenced by the log.
 
-- [ ] **Map Fixture Coverage**
+- [x] **Map Fixture Coverage**
   - Record the fixture-to-test mapping for the named corpus and L1
     modules in Phase 4 in the implementation log. Use the existing
     positive and negative assertions as the migration oracle. Write the

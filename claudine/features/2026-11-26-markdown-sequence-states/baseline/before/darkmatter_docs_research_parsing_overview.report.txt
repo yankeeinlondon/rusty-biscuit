@@ -1,0 +1,43 @@
+Dry run of darkmatter/docs/research/parsing/overview.md (no commands run)
+
+task nom (sequence[0])
+  ℹ this task has no executable, so it composes the body of
+    darkmatter/docs/research/parsing/overview.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag    not given
+      2. overview.md agent  not set
+      hint: add `agent: <provider>` to overview.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task logos (sequence[1])
+  ℹ this task has no executable, so it composes the body of
+    darkmatter/docs/research/parsing/overview.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag    not given
+      2. overview.md agent  not set
+      hint: add `agent: <provider>` to overview.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task rowan (sequence[2])
+  ℹ this task has no executable, so it composes the body of
+    darkmatter/docs/research/parsing/overview.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag    not given
+      2. overview.md agent  not set
+      hint: add `agent: <provider>` to overview.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task others (sequence[3])
+  ℹ this task has no executable, so it composes the body of
+    darkmatter/docs/research/parsing/overview.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag    not given
+      2. overview.md agent  not set
+      hint: add `agent: <provider>` to overview.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+Dry run found 4 errors and 0 warnings; 4 checks not run. Previewed 4 of 4 tasks.

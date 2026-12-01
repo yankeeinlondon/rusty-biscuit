@@ -1,0 +1,350 @@
+Dry run of biscuit-tui/docs/style-guide/_style-guide.md (no commands run)
+
+task Design Language (sequence[0])
+  ⚠ `agent: claude` is step data (read as `seq.agent`), not the task's provider
+      at biscuit-tui/docs/style-guide/style-guide.yaml:9:7
+      hint: to choose the provider, set `agent:` in the frontmatter of
+            the document this step composes
+  ⚠ `model: ` is step data (read as `seq.model`), not the task's model
+      at biscuit-tui/docs/style-guide/style-guide.yaml:4:5
+      hint: to choose the model, set `model:` in the frontmatter of the
+            document this step composes
+  ℹ this task has no executable, so it composes the body of biscuit-
+    tui/docs/style-guide/_style-guide.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag        not given
+      2. _style-guide.md agent  not set
+      hint: add `agent: <provider>` to _style-guide.md, or run with `--
+            provider <provider>`
+  ✗ Page block error: Unterminated ::block starting at line 8
+      at biscuit-tui/docs/style-guide/_style-guide.md:8:1
+      hint: add a matching `::end-block` directive to close the block
+  ℹ not checked: model requirement (no provider)
+
+task apisnip (sequence[1])
+  ⚠ `agent: opencode` is step data (read as `seq.agent`), not the task's
+    provider
+      at biscuit-tui/docs/style-guide/style-guide.yaml:5:5
+      hint: to choose the provider, set `agent:` in the frontmatter of
+            the document this step composes
+  ⚠ `model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the
+    task's model
+      at biscuit-tui/docs/style-guide/style-guide.yaml:4:5
+      hint: to choose the model, set `model:` in the frontmatter of the
+            document this step composes
+  ℹ this task has no executable, so it composes the body of biscuit-
+    tui/docs/style-guide/_style-guide.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag        not given
+      2. _style-guide.md agent  not set
+      hint: add `agent: <provider>` to _style-guide.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task mqttui (sequence[2])
+  ⚠ `agent: opencode` is step data (read as `seq.agent`), not the task's
+    provider
+      at biscuit-tui/docs/style-guide/style-guide.yaml:5:5
+      hint: to choose the provider, set `agent:` in the frontmatter of
+            the document this step composes
+  ⚠ `model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the
+    task's model
+      at biscuit-tui/docs/style-guide/style-guide.yaml:4:5
+      hint: to choose the model, set `model:` in the frontmatter of the
+            document this step composes
+  ℹ this task has no executable, so it composes the body of biscuit-
+    tui/docs/style-guide/_style-guide.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag        not given
+      2. _style-guide.md agent  not set
+      hint: add `agent: <provider>` to _style-guide.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task outside (sequence[3])
+  ⚠ `agent: opencode` is step data (read as `seq.agent`), not the task's
+    provider
+      at biscuit-tui/docs/style-guide/style-guide.yaml:5:5
+      hint: to choose the provider, set `agent:` in the frontmatter of
+            the document this step composes
+  ⚠ `model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the
+    task's model
+      at biscuit-tui/docs/style-guide/style-guide.yaml:4:5
+      hint: to choose the model, set `model:` in the frontmatter of the
+            document this step composes
+  ℹ this task has no executable, so it composes the body of biscuit-
+    tui/docs/style-guide/_style-guide.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag        not given
+      2. _style-guide.md agent  not set
+      hint: add `agent: <provider>` to _style-guide.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task pqviewer (sequence[4])
+  ⚠ `agent: opencode` is step data (read as `seq.agent`), not the task's
+    provider
+      at biscuit-tui/docs/style-guide/style-guide.yaml:5:5
+      hint: to choose the provider, set `agent:` in the frontmatter of
+            the document this step composes
+  ⚠ `model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the
+    task's model
+      at biscuit-tui/docs/style-guide/style-guide.yaml:4:5
+      hint: to choose the model, set `model:` in the frontmatter of the
+            document this step composes
+  ℹ this task has no executable, so it composes the body of biscuit-
+    tui/docs/style-guide/_style-guide.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag        not given
+      2. _style-guide.md agent  not set
+      hint: add `agent: <provider>` to _style-guide.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task fx (sequence[5])
+  ⚠ `agent: opencode` is step data (read as `seq.agent`), not the task's
+    provider
+      at biscuit-tui/docs/style-guide/style-guide.yaml:5:5
+      hint: to choose the provider, set `agent:` in the frontmatter of
+            the document this step composes
+  ⚠ `model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the
+    task's model
+      at biscuit-tui/docs/style-guide/style-guide.yaml:4:5
+      hint: to choose the model, set `model:` in the frontmatter of the
+            document this step composes
+  ℹ this task has no executable, so it composes the body of biscuit-
+    tui/docs/style-guide/_style-guide.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag        not given
+      2. _style-guide.md agent  not set
+      hint: add `agent: <provider>` to _style-guide.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task lazygit (sequence[6])
+  ⚠ `agent: opencode` is step data (read as `seq.agent`), not the task's
+    provider
+      at biscuit-tui/docs/style-guide/style-guide.yaml:5:5
+      hint: to choose the provider, set `agent:` in the frontmatter of
+            the document this step composes
+  ⚠ `model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the
+    task's model
+      at biscuit-tui/docs/style-guide/style-guide.yaml:4:5
+      hint: to choose the model, set `model:` in the frontmatter of the
+            document this step composes
+  ℹ this task has no executable, so it composes the body of biscuit-
+    tui/docs/style-guide/_style-guide.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag        not given
+      2. _style-guide.md agent  not set
+      hint: add `agent: <provider>` to _style-guide.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task forgit (sequence[7])
+  ⚠ `agent: opencode` is step data (read as `seq.agent`), not the task's
+    provider
+      at biscuit-tui/docs/style-guide/style-guide.yaml:5:5
+      hint: to choose the provider, set `agent:` in the frontmatter of
+            the document this step composes
+  ⚠ `model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the
+    task's model
+      at biscuit-tui/docs/style-guide/style-guide.yaml:4:5
+      hint: to choose the model, set `model:` in the frontmatter of the
+            document this step composes
+  ℹ this task has no executable, so it composes the body of biscuit-
+    tui/docs/style-guide/_style-guide.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag        not given
+      2. _style-guide.md agent  not set
+      hint: add `agent: <provider>` to _style-guide.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task wiper (sequence[8])
+  ⚠ `agent: opencode` is step data (read as `seq.agent`), not the task's
+    provider
+      at biscuit-tui/docs/style-guide/style-guide.yaml:5:5
+      hint: to choose the provider, set `agent:` in the frontmatter of
+            the document this step composes
+  ⚠ `model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the
+    task's model
+      at biscuit-tui/docs/style-guide/style-guide.yaml:4:5
+      hint: to choose the model, set `model:` in the frontmatter of the
+            document this step composes
+  ℹ this task has no executable, so it composes the body of biscuit-
+    tui/docs/style-guide/_style-guide.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag        not given
+      2. _style-guide.md agent  not set
+      hint: add `agent: <provider>` to _style-guide.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task trippy (sequence[9])
+  ⚠ `agent: opencode` is step data (read as `seq.agent`), not the task's
+    provider
+      at biscuit-tui/docs/style-guide/style-guide.yaml:5:5
+      hint: to choose the provider, set `agent:` in the frontmatter of
+            the document this step composes
+  ⚠ `model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the
+    task's model
+      at biscuit-tui/docs/style-guide/style-guide.yaml:4:5
+      hint: to choose the model, set `model:` in the frontmatter of the
+            document this step composes
+  ℹ this task has no executable, so it composes the body of biscuit-
+    tui/docs/style-guide/_style-guide.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag        not given
+      2. _style-guide.md agent  not set
+      hint: add `agent: <provider>` to _style-guide.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task Style Guide (sequence[10])
+  ⚠ `agent: claude` is step data (read as `seq.agent`), not the task's provider
+      at biscuit-tui/docs/style-guide/style-guide.yaml:38:7
+      hint: to choose the provider, set `agent:` in the frontmatter of
+            the document this step composes
+  ⚠ `model: ` is step data (read as `seq.model`), not the task's model
+      at biscuit-tui/docs/style-guide/style-guide.yaml:4:5
+      hint: to choose the model, set `model:` in the frontmatter of the
+            document this step composes
+  ℹ this task has no executable, so it composes the body of biscuit-
+    tui/docs/style-guide/_style-guide.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag        not given
+      2. _style-guide.md agent  not set
+      hint: add `agent: <provider>` to _style-guide.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task boolean_switch (sequence[11])
+  ⚠ `agent: opencode` is step data (read as `seq.agent`), not the task's
+    provider
+      at biscuit-tui/docs/style-guide/style-guide.yaml:5:5
+      hint: to choose the provider, set `agent:` in the frontmatter of
+            the document this step composes
+  ⚠ `model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the
+    task's model
+      at biscuit-tui/docs/style-guide/style-guide.yaml:4:5
+      hint: to choose the model, set `model:` in the frontmatter of the
+            document this step composes
+  ℹ this task has no executable, so it composes the body of biscuit-
+    tui/docs/style-guide/_style-guide.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag        not given
+      2. _style-guide.md agent  not set
+      hint: add `agent: <provider>` to _style-guide.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task choose_many (sequence[12])
+  ⚠ `agent: codex` is step data (read as `seq.agent`), not the task's provider
+      at biscuit-tui/docs/style-guide/style-guide.yaml:52:7
+      hint: to choose the provider, set `agent:` in the frontmatter of
+            the document this step composes
+  ⚠ `model: ` is step data (read as `seq.model`), not the task's model
+      at biscuit-tui/docs/style-guide/style-guide.yaml:4:5
+      hint: to choose the model, set `model:` in the frontmatter of the
+            document this step composes
+  ℹ this task has no executable, so it composes the body of biscuit-
+    tui/docs/style-guide/_style-guide.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag        not given
+      2. _style-guide.md agent  not set
+      hint: add `agent: <provider>` to _style-guide.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task choose_one (sequence[13])
+  ⚠ `agent: codex` is step data (read as `seq.agent`), not the task's provider
+      at biscuit-tui/docs/style-guide/style-guide.yaml:61:7
+      hint: to choose the provider, set `agent:` in the frontmatter of
+            the document this step composes
+  ⚠ `model: ` is step data (read as `seq.model`), not the task's model
+      at biscuit-tui/docs/style-guide/style-guide.yaml:4:5
+      hint: to choose the model, set `model:` in the frontmatter of the
+            document this step composes
+  ℹ this task has no executable, so it composes the body of biscuit-
+    tui/docs/style-guide/_style-guide.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag        not given
+      2. _style-guide.md agent  not set
+      hint: add `agent: <provider>` to _style-guide.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task text_area_input (sequence[14])
+  ⚠ `agent: codex` is step data (read as `seq.agent`), not the task's provider
+      at biscuit-tui/docs/style-guide/style-guide.yaml:69:7
+      hint: to choose the provider, set `agent:` in the frontmatter of
+            the document this step composes
+  ⚠ `model: ` is step data (read as `seq.model`), not the task's model
+      at biscuit-tui/docs/style-guide/style-guide.yaml:4:5
+      hint: to choose the model, set `model:` in the frontmatter of the
+            document this step composes
+  ℹ this task has no executable, so it composes the body of biscuit-
+    tui/docs/style-guide/_style-guide.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag        not given
+      2. _style-guide.md agent  not set
+      hint: add `agent: <provider>` to _style-guide.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task text_input (sequence[15])
+  ⚠ `agent: codex` is step data (read as `seq.agent`), not the task's provider
+      at biscuit-tui/docs/style-guide/style-guide.yaml:77:7
+      hint: to choose the provider, set `agent:` in the frontmatter of
+            the document this step composes
+  ⚠ `model: ` is step data (read as `seq.model`), not the task's model
+      at biscuit-tui/docs/style-guide/style-guide.yaml:4:5
+      hint: to choose the model, set `model:` in the frontmatter of the
+            document this step composes
+  ℹ this task has no executable, so it composes the body of biscuit-
+    tui/docs/style-guide/_style-guide.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag        not given
+      2. _style-guide.md agent  not set
+      hint: add `agent: <provider>` to _style-guide.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task input_table (sequence[16])
+  ⚠ `agent: claude` is step data (read as `seq.agent`), not the task's provider
+      at biscuit-tui/docs/style-guide/style-guide.yaml:85:7
+      hint: to choose the provider, set `agent:` in the frontmatter of
+            the document this step composes
+  ⚠ `model: ` is step data (read as `seq.model`), not the task's model
+      at biscuit-tui/docs/style-guide/style-guide.yaml:4:5
+      hint: to choose the model, set `model:` in the frontmatter of the
+            document this step composes
+  ℹ this task has no executable, so it composes the body of biscuit-
+    tui/docs/style-guide/_style-guide.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag        not given
+      2. _style-guide.md agent  not set
+      hint: add `agent: <provider>` to _style-guide.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task frame_chrome (sequence[17])
+  ⚠ `agent: claude` is step data (read as `seq.agent`), not the task's provider
+      at biscuit-tui/docs/style-guide/style-guide.yaml:93:7
+      hint: to choose the provider, set `agent:` in the frontmatter of
+            the document this step composes
+  ⚠ `model: ` is step data (read as `seq.model`), not the task's model
+      at biscuit-tui/docs/style-guide/style-guide.yaml:4:5
+      hint: to choose the model, set `model:` in the frontmatter of the
+            document this step composes
+  ℹ this task has no executable, so it composes the body of biscuit-
+    tui/docs/style-guide/_style-guide.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag        not given
+      2. _style-guide.md agent  not set
+      hint: add `agent: <provider>` to _style-guide.md, or run with `--
+            provider <provider>`
+  ℹ not checked: model requirement (no provider)
+
+Dry run found 19 errors and 36 warnings; 18 checks not run. Previewed 0 of 18 tasks.
