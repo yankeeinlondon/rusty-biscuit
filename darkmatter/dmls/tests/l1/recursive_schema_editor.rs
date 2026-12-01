@@ -716,9 +716,11 @@ fn the_shared_fixture_stores_entry_once_and_references_it_at_every_use() {
     let schema = &resolved.json_schema;
     let pointer = refs_below(&schema["properties"]["first"]);
     assert_eq!(pointer.len(), 1, "{schema:#}");
-    for property in ["second", "items"] {
-        assert_eq!(refs_below(&schema["properties"][property]), pointer, "{property}: {schema:#}");
-    }
+    assert_eq!(refs_below(&schema["properties"]["second"]), pointer, "second: {schema:#}");
+    // The list item goes through the alias `item`, itself stored now that a
+    // structured type is stored even when used once.
+    assert_eq!(refs_below(&schema["properties"]["items"]), ["#/$defs/item"], "items: {schema:#}");
+    assert_eq!(refs_below(&schema["$defs"]["item"]), pointer, "item: {schema:#}");
     let key = pointer[0].strip_prefix("#/$defs/").unwrap();
     let mut keys: Vec<&String> = schema["$defs"][key]["properties"].as_object().unwrap().keys().collect();
     keys.sort_unstable();
@@ -779,8 +781,9 @@ fn a_failure_through_each_shared_use_is_published_at_its_value() {
 }
 
 /// Key completion inside an incomplete object at either use and in an empty
-/// list item offers the shared type's keys, opening only `entry`: never
-/// `spare`, which the schema stores too but the cursor path does not reach.
+/// list item offers the shared type's keys, opening only `entry` and the
+/// stored alias `item` that leads to it: never `spare`, which the schema
+/// stores too but the document does not reach.
 #[test]
 fn completion_offers_the_shared_keys_at_each_use_and_in_an_empty_item() {
     let workspace = LspWorkspace::new();
@@ -800,7 +803,7 @@ fn completion_offers_the_shared_keys_at_each_use_and_in_an_empty_item() {
         let opened = dmls::work_counters::definition_lookups();
         assert_eq!(item_keys(&items), expected, "{case}: {items:?}");
         assert!(opened.contains(&"entry".to_string()), "{case} opens the reference: {opened:?}");
-        assert!(opened.iter().all(|name| name == "entry"), "{case} opens only `entry`: {opened:?}");
+        assert!(opened.iter().all(|name| name == "entry" || name == "item"), "{case} opens only `entry` and `item`: {opened:?}");
     }
 
     fixture.shutdown();
@@ -910,12 +913,18 @@ fn a_shared_union_hovers_as_its_inlined_alternatives() {
     let single = "$schema:\n  left: \"shape(required)@./types.yaml\"\n";
     let values = "left:\n  side: 1\nright: none\n";
     let context = biscuit_file::FileResolutionContext::new(workspace.path());
-    for (schema, stored) in [(shared, true), (single, false)] {
+    // Ordinary preparation stores the union however often it is used; the
+    // editor's compatibility projection keeps only the repeated one stored.
+    for (schema, projected_stored) in [(shared, true), (single, false)] {
         let document: serde_yaml_ng::Value = serde_yaml_ng::from_str(schema).unwrap();
-        let resolved =
+        let resolve = || {
             darkmatter::markdown::schemas::resolve::resolve_yaml_schema(&document["$schema"], workspace.path(), &context)
-                .unwrap();
-        assert_eq!(!refs_below(&resolved.json_schema["properties"]["left"]).is_empty(), stored, "{schema}");
+                .unwrap()
+        };
+        let ordinary = resolve();
+        assert!(!refs_below(&ordinary.json_schema["properties"]["left"]).is_empty(), "{schema}");
+        let projected = simplified_schema::resolve::presentation::with_legacy_sharing(resolve);
+        assert_eq!(!refs_below(&projected.json_schema["properties"]["left"]).is_empty(), projected_stored, "{schema}");
     }
     let mut fixture = session(&workspace);
 

@@ -1,14 +1,17 @@
 //! Every consumer of a shared acyclic named type sees what the inlined type gave.
 //!
-//! A structured type with two authored uses is stored once in `$defs` and
-//! referenced at each use; with one use it is inlined, as every acyclic type
-//! was before sharing. Most tests here build both forms of the same schema
-//! (`a` typed once, and `a` beside a second use `b`) and require each
-//! consumer's answer for `a` to be identical: lowering, launch and completion
+//! A value-reachable, acyclic, structured named type is stored once in
+//! `$defs` and referenced at each use, even when it is used once. The inlined
+//! control is the single-use form prepared inside the editor's compatibility
+//! projection (`with_legacy_sharing`), which inlines one use exactly as every
+//! acyclic type was inlined before sharing. Most tests here build three forms
+//! of the same schema (`a` typed once and inlined, `a` typed once and stored,
+//! and `a` beside a second use `b`) and require each consumer's answer for
+//! `a` to be identical in all three: lowering, launch and completion
 //! presence, conversion, validation with positions, eager-file
 //! normalization, deferred templates, completion, the call check, and
-//! subtyping. Each also asserts that the two-use form really holds a
-//! definition, so it cannot pass with both forms inlined.
+//! subtyping. Each also asserts that the control holds no definition and
+//! both ordinary forms do, so it cannot pass with every form inlined.
 //!
 //! The remaining tests cover what has no inlined counterpart: merging layers
 //! that share types (equal-body reuse, rekeying of different bodies together
@@ -35,6 +38,7 @@ use simplified_schema::validate::build_position_map;
 use darkmatter::markdown::schemas::catalog::{DARKMATTER_GLOBALS, GlobalCatalog};
 use darkmatter::markdown::schemas::{DarkmatterSchemas, EffectiveSchema, ValidationOptions, ValidationReport, darkmatter_base_json_schema, darkmatter_base_schema};
 use simplified_schema::embedded::EmbeddedSchemaBundle;
+use simplified_schema::resolve::presentation::with_legacy_sharing;
 use simplified_schema::{
     PropertyAtom, PropertyDef, SchemaArm, SchemaPhase, SchemaRoot, TypeExpr, ValidationProblemCode,
     is_definition_subtype_with_definitions, to_json_schema, to_json_schema_with_definitions,
@@ -168,13 +172,16 @@ types:
     tags: \"string[]\"
 ";
 
-/// The two forms of one schema: `a` typed `use_a` alone (inlined), and `a`
-/// beside a second use `b` of `entry` (shared). Both documents sit in
-/// `docs/` beside `types.yaml`, so every relative value means the same.
+/// The forms of one schema: `a` typed `use_a` alone, prepared inside the
+/// compatibility projection (`inlined`) and ordinarily (`once`, stored), and
+/// `a` beside a second use `b` of `entry` (`twice`, shared). Every document
+/// sits in `docs/` beside `types.yaml`, so every relative value means the
+/// same.
 struct Forms {
     repo: Repo,
     use_a: &'static str,
     schemas: DarkmatterSchemas,
+    inlined: EffectiveSchema,
     once: EffectiveSchema,
     twice: EffectiveSchema,
 }
@@ -185,11 +192,20 @@ impl Forms {
         repo.write("docs/types.yaml", TYPES);
         repo.write("docs/notes/x.md", "# x\n");
         let schemas = repo.schemas(false);
-        let once = effective(&schemas, &repo.document("docs/once.md", &format!("---\n{}---\n", Self::schema(use_a, false))));
+        let single = repo.document("docs/once.md", &format!("---\n{}---\n", Self::schema(use_a, false)));
+        let inlined = with_legacy_sharing(|| effective(&schemas, &single));
+        let once = effective(&schemas, &single);
         let twice = effective(&schemas, &repo.document("docs/twice.md", &format!("---\n{}---\n", Self::schema(use_a, true))));
-        assert!(!has_definitions(&once), "one use inlines: {:#}", once.json_schema);
+        assert!(!has_definitions(&inlined), "the projection inlines one use: {:#}", inlined.json_schema);
+        assert!(has_definitions(&once), "one use is stored: {:#}", once.json_schema);
         assert!(has_definitions(&twice), "two uses share: {:#}", twice.json_schema);
-        Self { repo, use_a, schemas, once, twice }
+        assert_eq!(dereferenced(&once.json_schema), *inlined.json_schema, "the stored use stands for the inlined one");
+        Self { repo, use_a, schemas, inlined, once, twice }
+    }
+
+    /// The ordinary forms, each with its label, to compare with `inlined`.
+    fn stored(&self) -> [(&'static str, &EffectiveSchema); 2] {
+        [("one use", &self.once), ("two uses", &self.twice)]
     }
 
     fn schema(use_a: &str, twice: bool) -> String {
@@ -211,10 +227,12 @@ impl Forms {
 fn each_use_lowers_to_the_inlined_type_once_its_reference_is_followed() {
     for use_a in ["entry@./types.yaml", "entry(required)@./types.yaml", "entry[]@./types.yaml"] {
         let forms = Forms::new(use_a);
-        let inlined = &forms.once.json_schema["properties"]["a"];
-        let shared = dereferenced(&forms.twice.json_schema);
-        assert_eq!(&shared["properties"]["a"], inlined, "{use_a}: defaults, eager files, deferral, descriptions");
-        assert_eq!(shared["required"], forms.once.json_schema["required"], "{use_a}");
+        let inlined = &forms.inlined.json_schema["properties"]["a"];
+        for (form, schema) in forms.stored() {
+            let stored = dereferenced(&schema.json_schema);
+            assert_eq!(&stored["properties"]["a"], inlined, "{use_a}, {form}: defaults, eager files, deferral, descriptions");
+            assert_eq!(stored["required"], forms.inlined.json_schema["required"], "{use_a}, {form}");
+        }
         for keyword in ["default", "x-darkmatter-deferred", "darkmatter-file", "the entry name"] {
             assert!(inlined.to_string().contains(keyword), "{use_a}: the fixture exercises `{keyword}`");
         }
@@ -240,12 +258,14 @@ fn launch_and_completion_presence_is_unchanged_at_each_use() {
         (&list, json!({ "a": null })),
     ];
     for (forms, value) in cases {
-        for phase in [SchemaPhase::Launch, SchemaPhase::Completion] {
-            let inlined = forms.once.validate_for_phase(&value, phase).expect("inlined phase schema");
-            let shared = forms.twice.validate_for_phase(&value, phase).expect("shared phase schema");
-            assert_eq!(outcome(&shared), outcome(&inlined), "{phase:?} {value}");
+        for (form, stored) in forms.stored() {
+            for phase in [SchemaPhase::Launch, SchemaPhase::Completion] {
+                let inlined = forms.inlined.validate_for_phase(&value, phase).expect("inlined phase schema");
+                let shared = stored.validate_for_phase(&value, phase).expect("stored phase schema");
+                assert_eq!(outcome(&shared), outcome(&inlined), "{form}, {phase:?} {value}");
+            }
+            assert_eq!(outcome(&stored.validate(&value)), outcome(&forms.inlined.validate(&value)), "{form}, {value}");
         }
-        assert_eq!(outcome(&forms.twice.validate(&value)), outcome(&forms.once.validate(&value)), "{value}");
     }
 
     // The captured rules themselves: `name` is eager, so launch requires it;
@@ -278,9 +298,11 @@ fn conversion_reaches_each_use_as_it_reached_the_inlined_type() {
         (&scalar, json!({ "a": { "name": "n", "size": "big", "stamp": "2026-01-02" } })),
         (&list, json!({ "a": [{ "name": "n", "size": "5", "stamp": "2026-01-02" }, { "size": "6" }] })),
     ] {
-        let inlined = forms.once.coerce_frontmatter_with_pending(&value, &pending);
-        let shared = forms.twice.coerce_frontmatter_with_pending(&value, &pending);
-        assert_eq!(shared.value, inlined.value, "{value}");
+        let inlined = forms.inlined.coerce_frontmatter_with_pending(&value, &pending);
+        for (form, stored) in forms.stored() {
+            let shared = stored.coerce_frontmatter_with_pending(&value, &pending);
+            assert_eq!(shared.value, inlined.value, "{form}, {value}");
+        }
     }
     let converted = scalar.twice.coerce_frontmatter_with_pending(
         &json!({ "a": { "name": "n", "size": "3", "stamp": "2026-01-02" }, "b": { "name": "m", "size": "4", "stamp": "2026-01-02" } }),
@@ -300,13 +322,19 @@ fn invalid_values_are_located_at_each_use_as_the_inlined_type_located_them() {
         (&list, "list-items", "a:\n  - name: n\n    stamp: 2026-01-02\n    tags: [x, { y: 1 }]\n  - size: 2\n"),
     ];
     for (forms, name, body) in cases {
-        let inlined_doc = forms.document(false, name, body);
+        let once_doc = forms.document(false, name, body);
         let shared_doc = forms.document(true, name, body);
-        let inlined = forms.schemas.validate(&inlined_doc).expect("inlined resolves");
+        // Validation prepares the schema again, so the control validates
+        // inside the projection.
+        let inlined = with_legacy_sharing(|| forms.schemas.validate(&once_doc)).expect("inlined resolves");
+        let once = forms.schemas.validate(&once_doc).expect("stored resolves");
         let shared = forms.schemas.validate(&shared_doc).expect("shared resolves");
         assert!(!inlined.valid, "{name}: the fixture fails");
         assert!(inlined.problems.iter().all(|problem| problem.line.is_some()), "{name}: {:#?}", inlined.problems);
+        assert!(!has_definitions(&with_legacy_sharing(|| effective(&forms.schemas, &once_doc))), "{name}");
+        assert!(has_definitions(&effective(&forms.schemas, &once_doc)), "{name}");
         assert!(has_definitions(&effective(&forms.schemas, &shared_doc)), "{name}");
+        assert_eq!(located(&once), located(&inlined), "{name}: one stored use");
         // The shared document has one more schema line before the values,
         // so its problems sit one line lower.
         let expected: Vec<Located> =
@@ -328,10 +356,12 @@ fn eager_files_are_normalized_at_each_use() {
         (&scalar, json!({ "a": { "name": "n", "stamp": "2026-01-02", "spec": "./notes/x.md" } })),
         (&list, json!({ "a": [{ "name": "n", "stamp": "2026-01-02", "spec": "./notes/x.md" }] })),
     ] {
-        let inlined = forms.once.normalize_frontmatter(&value, &pending);
-        let shared = forms.twice.normalize_frontmatter(&value, &pending);
+        let inlined = forms.inlined.normalize_frontmatter(&value, &pending);
         assert!(inlined.changed, "{value}: the fixture is normalized");
-        assert_eq!((shared.value, shared.changed), (inlined.value, inlined.changed), "{value}");
+        for (form, stored) in forms.stored() {
+            let shared = stored.normalize_frontmatter(&value, &pending);
+            assert_eq!((shared.value, shared.changed), (inlined.value.clone(), inlined.changed), "{form}, {value}");
+        }
     }
     let both = json!({ "a": { "spec": "./notes/x.md" }, "b": { "spec": "./notes/x.md" } });
     let normalized = scalar.twice.normalize_frontmatter(&both, &pending).value;
@@ -339,9 +369,11 @@ fn eager_files_are_normalized_at_each_use() {
     assert_eq!(normalized["b"]["spec"], normalized["a"]["spec"], "the second use is normalized too");
 
     let missing = json!({ "a": { "name": "n", "stamp": "2026-01-02", "spec": "./notes/none.md" } });
-    let inlined = scalar.once.validate(&missing);
+    let inlined = scalar.inlined.validate(&missing);
     assert!(!inlined.valid, "a missing eager file fails");
-    assert_eq!(outcome(&scalar.twice.validate(&missing)), outcome(&inlined));
+    for (form, stored) in scalar.stored() {
+        assert_eq!(outcome(&stored.validate(&missing)), outcome(&inlined), "{form}");
+    }
 }
 
 #[test]
@@ -355,16 +387,18 @@ fn deferred_templates_and_pending_values_are_judged_as_before() {
         json!({ "a": { "name": "n", "stamp": "2026-01-02", "size": "{{ 1 + }}" } }),
         json!({ "a": "{{ fm.whole }}" }),
     ] {
-        let inlined = forms.once.validate_with_options(&value, &positions, &options);
-        let shared = forms.twice.validate_with_options(&value, &positions, &options);
+        let inlined = forms.inlined.validate_with_options(&value, &positions, &options);
         let pending = |report: &ValidationReport| -> Vec<String> {
             report.pending.iter().map(|pending| pending.key.clone()).collect()
         };
-        assert_eq!(
-            (shared.valid, outcome(&shared), shared.deferred.clone(), pending(&shared)),
-            (inlined.valid, outcome(&inlined), inlined.deferred.clone(), pending(&inlined)),
-            "{value}"
-        );
+        for (form, stored) in forms.stored() {
+            let shared = stored.validate_with_options(&value, &positions, &options);
+            assert_eq!(
+                (shared.valid, outcome(&shared), shared.deferred.clone(), pending(&shared)),
+                (inlined.valid, outcome(&inlined), inlined.deferred.clone(), pending(&inlined)),
+                "{form}, {value}"
+            );
+        }
     }
     let deferred = forms.twice.validate_with_options(
         &json!({ "b": { "name": "n", "stamp": "2026-01-02", "later": "{{ fm.count }}" } }),
@@ -412,9 +446,11 @@ fn completion_offers_the_inlined_choices_at_each_use() {
         (&list, &items, vec![PathStep::Key("a"), PathStep::Index(0), PathStep::Key("kind")]),
     ];
     for (forms, frontmatter, path) in cases {
-        let inlined = for_path(&forms.once, frontmatter, &path).unwrap_or_else(|| panic!("{path:?}: inlined"));
-        let shared = for_path(&forms.twice, frontmatter, &path).unwrap_or_else(|| panic!("{path:?}: shared"));
-        assert_eq!(format!("{shared:?}"), format!("{inlined:?}"), "{path:?}");
+        let inlined = for_path(&forms.inlined, frontmatter, &path).unwrap_or_else(|| panic!("{path:?}: inlined"));
+        for (form, stored) in forms.stored() {
+            let shared = for_path(stored, frontmatter, &path).unwrap_or_else(|| panic!("{path:?}: {form}"));
+            assert_eq!(format!("{shared:?}"), format!("{inlined:?}"), "{form}, {path:?}");
+        }
         assert!(!inlined.keys.is_empty() || !inlined.values.is_empty(), "{path:?}: something is offered");
     }
     let b = for_path(&scalar.twice, &json!({ "b": {} }), &[PathStep::Key("b")]).expect("the second use completes");
@@ -437,15 +473,18 @@ fn the_call_check_sees_through_each_use() {
         ("length(a.tags)", ArgumentCategory::NullableMatch),
         ("min(a.size, 5)", ArgumentCategory::NullableMatch),
     ] {
-        assert_eq!(category(&forms.once, expression), expected, "inlined {expression}");
-        assert_eq!(category(&forms.twice, expression), expected, "shared {expression}");
+        assert_eq!(category(&forms.inlined, expression), expected, "inlined {expression}");
+        for (form, stored) in forms.stored() {
+            assert_eq!(category(stored, expression), expected, "{form}: {expression}");
+        }
     }
 }
 
 /// Subtyping and structural identity open a shared reference: a list of a
 /// shared type, a shared type inside an object, two shared types with one
 /// body, and a list of a shared union each relate to their inlined
-/// counterpart exactly as the single-use form did.
+/// counterpart exactly as the projection's inlined single-use form does,
+/// whether the type is used once or twice.
 #[test]
 fn subtyping_compares_a_shared_type_as_its_inlined_copy() {
     let dir = TempDir::new().expect("tempdir");
@@ -488,11 +527,14 @@ fn subtyping_compares_a_shared_type_as_its_inlined_copy() {
         ),
         ("a list of a union", "u: choice[]@./types.yaml\nv: \"({ n: number } | string)[]\"\n", "z: choice@./types.yaml\n", "u", "v"),
     ] {
+        let inlined = with_legacy_sharing(|| resolve(base));
         let once = resolve(base);
         let twice = resolve(&format!("{base}{more}"));
-        assert!(once.definitions.is_empty() && !twice.definitions.is_empty(), "{case}");
-        assert_eq!(relations(&once, left, right), (true, true), "{case}: the fixture relates them");
-        assert_eq!(relations(&twice, left, right), relations(&once, left, right), "{case}");
+        assert!(inlined.definitions.is_empty(), "{case}: the control is inlined");
+        assert!(!once.definitions.is_empty() && !twice.definitions.is_empty(), "{case}: both ordinary forms store");
+        assert_eq!(relations(&inlined, left, right), (true, true), "{case}: the fixture relates them");
+        assert_eq!(relations(&once, left, right), (true, true), "{case}: one use");
+        assert_eq!(relations(&twice, left, right), (true, true), "{case}: two uses");
     }
 }
 
@@ -502,7 +544,9 @@ fn subtyping_compares_a_shared_type_as_its_inlined_copy() {
 /// only suggests, as it did inlined, while one reached through a recursive
 /// definition is enforced by the arm's copy. A repeated type holding a glob
 /// is stored like the same shape without it, and its glob keeps suggesting
-/// at both uses.
+/// at both uses; so does a type used once, which is stored too. Each is
+/// judged in the arm's enforcing view and, declared as a single schema, in
+/// the suggesting view.
 #[test]
 fn a_root_union_arm_keeps_a_suggestion_only_match_through_a_repeated_type() {
     let repo = Repo::new();
@@ -518,17 +562,27 @@ fn a_root_union_arm_keeps_a_suggestion_only_match_through_a_repeated_type() {
         ("union with a file list", "GLOB[] | { n: number }", json!([file])),
     ] {
         for (matched, ty) in [(true, ty.replace("GLOB", glob)), (false, ty.replace("GLOB", "file"))] {
-            let schema = format!("$schema:\n  - entry: \"{ty}\"\n    spec: entry\n    other: entry\n  - spec: boolean\n");
-            let document = repo.document(&format!("b/{}-{matched}.md", shape.replace(' ', "-")), &format!("---\n{schema}spec: {value}\n---\n"));
-            let effective = effective(&schemas, &document);
-            let lowered = effective.json_schema.to_string();
-            assert!(has_definitions(&effective), "{shape}, glob {matched}: {lowered}");
-            assert!(!lowered.contains("x-darkmatter-match"), "{shape}: an acyclic glob only suggests: {lowered}");
-            let report = schemas.validate(&document).expect("validates");
-            assert!(report.valid, "{shape}, glob {matched}: {:#?}", report.problems);
-            for phase in [SchemaPhase::Launch, SchemaPhase::Completion] {
-                let verdict = effective.validate_for_phase(&json!({ "spec": value }), phase).expect("phase schema");
-                assert!(verdict.valid, "{shape}, {phase:?}: {:#?}", verdict.problems);
+            for (uses, names) in [("repeated", vec!["spec", "other"]), ("single-use", vec!["spec"])] {
+                let arm: String = names.iter().map(|name| format!("    {name}: entry\n")).collect();
+                let flat: String = names.iter().map(|name| format!("  {name}: entry\n")).collect();
+                for (view, schema) in [
+                    ("enforcing", format!("$schema:\n  - entry: \"{ty}\"\n{arm}  - spec: boolean\n")),
+                    ("suggesting", format!("$schema:\n  entry: \"{ty}\"\n{flat}")),
+                ] {
+                    let case = format!("{shape}, glob {matched}, {uses}, {view}");
+                    let name = format!("b/{}-{matched}-{uses}-{view}.md", shape.replace(' ', "-"));
+                    let document = repo.document(&name, &format!("---\n{schema}spec: {value}\n---\n"));
+                    let effective = effective(&schemas, &document);
+                    let lowered = effective.json_schema.to_string();
+                    assert!(has_definitions(&effective), "{case}: {lowered}");
+                    assert!(!lowered.contains("x-darkmatter-match"), "{case}: an acyclic glob only suggests: {lowered}");
+                    let report = schemas.validate(&document).expect("validates");
+                    assert!(report.valid, "{case}: {:#?}", report.problems);
+                    for phase in [SchemaPhase::Launch, SchemaPhase::Completion] {
+                        let verdict = effective.validate_for_phase(&json!({ "spec": value }), phase).expect("phase schema");
+                        assert!(verdict.valid, "{case}, {phase:?}: {:#?}", verdict.problems);
+                    }
+                }
             }
         }
     }
@@ -582,7 +636,8 @@ fn a_root_union_arm_enforces_a_recursive_glob_reached_through_a_shared_type() {
 }
 
 /// A caller's file value is judged by the file alternatives a property
-/// offers. A shared acyclic type offers what its inlined value offered, so a
+/// offers. A stored acyclic type, used once or twice, offers what its value
+/// inlined by the projection offers, so a
 /// union with a file list (a suggestion-only alternative written on the
 /// property) is still not read as a file, whether the list is matched or
 /// eager; a recursive definition is still entered, and its glob judged.
@@ -610,11 +665,14 @@ fn a_shared_type_offers_the_file_alternatives_of_its_inlined_value() {
         ("an eager file list", "file(eager)[] | { n: number }", false),
         ("a recursive file", "file(match('*.md')) | { children: entry[] }", true),
     ] {
-        let once = resolve(&format!("entry: \"{ty}\"\na: entry\n"));
+        let single = format!("entry: \"{ty}\"\na: entry\n");
+        let inlined = with_legacy_sharing(|| resolve(&single));
+        let once = resolve(&single);
         let twice = resolve(&format!("entry: \"{ty}\"\na: entry\nb: entry\n"));
-        assert!(!twice.definitions.is_empty(), "{case}: stored");
-        assert_eq!(offered(&twice), offered(&once), "{case}");
-        assert_eq!(offered(&once).0.is_some(), expected_is_file, "{case}: {:?}", offered(&once));
+        assert!(!once.definitions.is_empty() && !twice.definitions.is_empty(), "{case}: stored");
+        assert_eq!(offered(&once), offered(&inlined), "{case}: one use");
+        assert_eq!(offered(&twice), offered(&inlined), "{case}: two uses");
+        assert_eq!(offered(&inlined).0.is_some(), expected_is_file, "{case}: {:?}", offered(&inlined));
     }
 }
 
@@ -627,10 +685,11 @@ fn file_entry_schema(ty: &str, file: &str, uses: &str) -> String {
     format!("entry: \"{}\"\n{uses}", ty.replace("FILE", file))
 }
 
-/// A repeated type holding `file(match(...))` in an ordinary schema is stored
-/// once, as the same type with a plain `file` is, and its glob keeps only
-/// suggesting: a file outside it validates at both uses, and both uses
-/// suggest what the type's single, inlined use suggests at `path` below it.
+/// A type holding `file(match(...))` in an ordinary schema is stored once, as
+/// the same type with a plain `file` is, and its glob keeps only suggesting:
+/// a file outside it validates at both uses of a repeated type and at a
+/// single stored use, and each of those uses suggests at `path` below it what
+/// the single use inlined by the projection suggests.
 fn assert_a_matched_file_type_is_shared_like_a_plain_one(ty: &str, value: Value, path: &[PathStep<'_>]) {
     let repo = Repo::new();
     repo.write("a/notes/x.md", "# x\n");
@@ -661,8 +720,14 @@ fn assert_a_matched_file_type_is_shared_like_a_plain_one(ty: &str, value: Value,
         assert!(verdict.valid, "{ty}, {phase:?}: {:#?}", verdict.problems);
     }
 
-    let inlined = effective(&schemas, &document("once", "a: entry\n", &format!("a: {value}\n")));
-    assert!(!has_definitions(&inlined), "{ty}: one use is inlined");
+    let single = document("once", "a: entry\n", &format!("a: {value}\n"));
+    let inlined = with_legacy_sharing(|| effective(&schemas, &single));
+    assert!(!has_definitions(&inlined), "{ty}: the projection inlines one use");
+    let once = effective(&schemas, &single);
+    assert!(has_definitions(&once), "{ty}: one use is stored");
+    assert!(!once.json_schema.to_string().contains("x-darkmatter-match"), "{ty}: the stored glob only suggests");
+    let report = schemas.validate(&single).expect("validates");
+    assert!(report.valid, "{ty}, one use: {:#?}", report.problems);
     let suggestion = |effective: &EffectiveSchema, property: &'static str| {
         let steps: Vec<PathStep<'_>> = std::iter::once(PathStep::Key(property)).chain(path.iter().copied()).collect();
         let schema = effective.simplified.as_ref().expect("a simplified schema");
@@ -672,6 +737,7 @@ fn assert_a_matched_file_type_is_shared_like_a_plain_one(ty: &str, value: Value,
     };
     let expected = suggestion(&inlined, "a");
     assert!(expected.contains("notes/*.md"), "{ty}: the inlined use suggests the glob: {expected}");
+    assert_eq!(suggestion(&once, "a"), expected, "{ty}: single stored use");
     assert_eq!(suggestion(&shared, "a"), expected, "{ty}: first use");
     assert_eq!(suggestion(&shared, "b"), expected, "{ty}: second use");
 }
@@ -863,6 +929,37 @@ fn root_union_arms_sharing_same_named_types_keep_their_own_bodies() {
     assert_eq!(again.json_schema.to_string(), first.json_schema.to_string(), "deterministic bytes");
 }
 
+/// A lower layer's single use of a structured type is stored, so a higher
+/// layer that redeclares the property replaces the whole reference: the
+/// unused definition is pruned from the merged root, and the `isolated`
+/// marker the lower layer wrote stays in force for the key.
+#[test]
+fn a_higher_layer_replaces_a_single_use_lower_reference_and_keeps_its_isolation() {
+    let repo = Repo::new();
+    repo.write("schemas/types.yaml", "kind: schema\ntypes:\n  entry: \"{ n: number(required) }\"\n");
+    repo.write("schemas/payload.trigger.yaml", &prompt_trigger("\n  spec: \"entry(isolated)@./types.yaml\"\n  note: string\n"));
+    let schemas = repo.schemas(true);
+
+    let lower = effective(&schemas, &repo.document("docs/lower.md", "---\nprompt: x\n---\n"));
+    let defs = lower.json_schema["$defs"].as_object().expect("the single use is stored");
+    assert_eq!(defs.len(), 1, "{:?}", defs.keys().collect::<Vec<_>>());
+    let key = reference_key(&lower.json_schema["properties"]["spec"]);
+    assert!(defs.contains_key(&key), "{key}");
+    assert!(lower.json_schema["properties"]["spec"].to_string().contains("x-darkmatter-isolated"));
+    assert!(lower.isolated_keys().contains("spec"));
+    assert!(!lower.validate(&json!({ "prompt": "x", "spec": { "n": "one" } })).valid);
+
+    let document = repo.document("docs/higher.md", "---\nprompt: x\n$schema:\n  spec: string\n---\n");
+    let higher = effective(&schemas, &document);
+    assert!(higher.json_schema.get("$defs").is_none(), "the replaced use's definition is pruned: {:#}", higher.json_schema);
+    let spec = &higher.json_schema["properties"]["spec"];
+    assert!(!spec.to_string().contains("$ref"), "the whole property is replaced: {spec:#}");
+    assert!(higher.isolated_keys().contains("spec"), "the lower layer's isolation stays: {:?}", higher.isolated_keys());
+    assert!(schemas.isolated_keys_for(&document).contains("spec"));
+    assert!(higher.validate(&json!({ "prompt": "x", "spec": "text", "note": "n" })).valid);
+    assert!(!higher.validate(&json!({ "prompt": "x", "spec": { "n": 1 } })).valid, "the lower body no longer applies");
+}
+
 // ── Imports: dependency invalidation, embedded, and reserved ──────────────
 
 #[test]
@@ -916,10 +1013,13 @@ fn a_reserved_partial_type_is_shared_at_each_use() {
         "docs/twice.md",
         "---\n$schema:\n  first: timing@darkmatter:timing\n  second: timing@darkmatter:timing\n---\n",
     );
-    let once = repo.document("docs/once.md", "---\n$schema:\n  first: timing@darkmatter:timing\n---\n");
-    let (twice, once) = (effective(&schemas, &twice), effective(&schemas, &once));
-    assert!(has_definitions(&twice) && !has_definitions(&once));
-    assert_eq!(dereferenced(&twice.json_schema)["properties"]["first"], once.json_schema["properties"]["first"]);
+    let single = repo.document("docs/once.md", "---\n$schema:\n  first: timing@darkmatter:timing\n---\n");
+    let inlined = with_legacy_sharing(|| effective(&schemas, &single));
+    let (twice, once) = (effective(&schemas, &twice), effective(&schemas, &single));
+    assert!(has_definitions(&twice) && has_definitions(&once) && !has_definitions(&inlined));
+    for (form, stored) in [("one use", &once), ("two uses", &twice)] {
+        assert_eq!(dereferenced(&stored.json_schema)["properties"]["first"], inlined.json_schema["properties"]["first"], "{form}");
+    }
 
     for property in ["first", "second"] {
         let report = twice.validate(&json!({ property: { "total_ms": -1, "step_ms": 1.5 } }));
@@ -995,10 +1095,11 @@ fn a_disk_catalog_declaration_stores_a_repeated_type_once_like_ordinary_resoluti
         &context,
     )
     .expect("the ordinary resolver control");
-    assert_eq!(control.definitions.len(), 1);
+    // `fm`'s single use of `group` is stored beside the repeated `entry`.
+    assert_eq!(control.definitions.len(), 2);
 
     let catalog = GlobalCatalog::from_file(&path, DARKMATTER_GLOBALS, &context).expect("the disk catalog loads");
-    assert_eq!(checked_fm(&catalog), ["entry"]);
+    assert_eq!(checked_fm(&catalog), ["entry", "group"]);
     assert_eq!(catalog.global("fm").expect("fm").definitions().len(), control.definitions.len());
 
     let lowered = lowered_baseline(&catalog);
@@ -1017,7 +1118,7 @@ fn an_embedded_catalog_declaration_selects_what_the_disk_catalog_selects() {
         DARKMATTER_GLOBALS,
     )
     .expect("the embedded catalog loads");
-    assert_eq!(checked_fm(&embedded), ["entry"]);
+    assert_eq!(checked_fm(&embedded), ["entry", "group"]);
     assert_eq!(lowered_baseline(&embedded), lowered_baseline(&disk), "the same selection and bytes");
 }
 

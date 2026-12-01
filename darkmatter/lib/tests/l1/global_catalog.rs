@@ -17,9 +17,12 @@ use darkmatter::markdown::Markdown;
 use darkmatter::markdown::compose::context::context_variable_descriptors;
 use darkmatter::markdown::compose::{ComposeContext, ComposeOptions};
 use darkmatter::markdown::schemas::catalog::{
-    CatalogError, CatalogErrorReason, DARKMATTER_CATALOG_PATH, DARKMATTER_GLOBALS, GlobalCatalog,
+    CatalogError, CatalogErrorReason, DARKMATTER_CATALOG_PATH, DARKMATTER_GLOBALS, GlobalCatalog, GlobalCatalogRecord,
+    GlobalRequirement,
 };
 use darkmatter::markdown::schemas::{DarkmatterSchemas, darkmatter_base_json_schema, darkmatter_base_schema};
+use simplified_schema::resolve::substitute_acyclic_definitions;
+use simplified_schema::shipped::RecordError;
 use simplified_schema::{
     Constraint, PropertyDef, SchemaError, SchemaOriginKind, SchemaRoot, SimplifiedType, TypeExpr, to_json_schema,
     to_json_schema_with_definitions,
@@ -105,20 +108,30 @@ fn the_shipped_files_load_from_texts_alone_and_equal_the_embedded_catalog() {
     assert_eq!(loaded.description(), Some("the shapes of every Darkmatter global"));
 }
 
+/// Read from the source texts, so it holds the current resolver's
+/// selection: a structured object member type is stored as a definition of
+/// `fm`, even when `fm` uses it once, and opening the reference gives the
+/// body.
 #[test]
 fn imports_resolve_transitively_through_every_partial() {
-    let catalog = GlobalCatalog::darkmatter();
+    let catalog = shipped!().load().expect("the shipped catalog loads");
     let fm = catalog.global("fm").expect("fm");
+    let member = |name: &str| fm.member(name).unwrap_or_else(|| panic!("fm.{name}"));
+    for name in ["style", "ctx"] {
+        assert!(matches!(single(member(name)).ty, TypeExpr::Ref(_)), "fm.{name} is stored: {:?}", member(name));
+    }
+    let opened = |name: &str| substitute_acyclic_definitions(member(name), fm.definitions());
     // `fm` → `style@./style.yaml` → its nested `page` shape.
-    let style = single(fm.member("style").expect("style"));
-    let TypeExpr::InlineObject(style) = &style.ty else { panic!("style is a shape: {style:?}") };
+    let style = opened("style");
+    let TypeExpr::InlineObject(style) = &single(&style).ty else { panic!("style is a shape: {style:?}") };
     assert!(style.properties.contains_key("page") && style.properties.contains_key("markdown"));
     // `fm` → `context@./context-variables.yaml`, the same type as the `ctx` global.
-    let fm_ctx = single(fm.member("ctx").expect("fm.ctx"));
-    let TypeExpr::InlineObject(fm_ctx) = &fm_ctx.ty else { panic!("fm.ctx is a shape") };
+    let fm_ctx = opened("ctx");
+    let TypeExpr::InlineObject(fm_ctx) = &single(&fm_ctx).ty else { panic!("fm.ctx is a shape") };
     assert_eq!(Some(fm_ctx), catalog.global("ctx").and_then(|ctx| ctx.shape()));
     // `fm` → `policy@../../../content-policy/…`, climbing out of the area.
-    let policy = single(fm.member("content_policy").expect("content_policy"));
+    let policy = opened("content_policy");
+    let policy = single(&policy);
     assert!(policy.is_array && matches!(policy.ty, TypeExpr::Union(_)), "{policy:?}");
 }
 
@@ -155,6 +168,12 @@ fn the_runtime_baseline_is_the_catalogs_fm_definition() {
     };
     assert!(shared.properties.keys().eq(inline.properties.keys()));
     assert!(to_json_schema(&darkmatter_base_schema()).is_ok());
+    // Prepared from the source texts, with every structured member stored,
+    // the baseline declares the same properties.
+    let (source, source_definitions) = shipped!().load().expect("the shipped catalog loads").baseline().expect("fm");
+    let SchemaRoot::Single(source) = &source else { panic!("the baseline is an object shape") };
+    assert!(source.properties.keys().eq(inline.properties.keys()));
+    assert!(!source_definitions.is_empty(), "the source baseline stores its structured members");
 }
 
 #[test]
@@ -647,6 +666,95 @@ fn a_current_shape_differing_from_ctx_is_a_mismatch() {
     let error = texts.load().expect_err("current differs from ctx");
     assert_eq!(error.field, "$schema.current");
     assert!(matches!(&error.reason, CatalogErrorReason::Mismatch(target) if target == "ctx"), "{error}");
+}
+
+// ── shared shapes across definition tables ──────────────────────────────────
+
+/// A library whose `context` holds a structured `inner` used once, which is
+/// stored as its own definition. `bound` is `inner`'s lower bound.
+fn shape_library(bound: u32) -> String {
+    format!("kind: schema\ntypes:\n    inner: \"{{ n: number(min({bound})) }}\"\n    context: \"{{ a: string, box: inner }}\"\n")
+}
+
+/// A catalog declaring every Darkmatter global, `ctx` and `current` as given.
+fn shape_catalog(ctx: &str, current: &str) -> String {
+    format!(
+        "kind: schema\n$schema:\n    fm: \"{{ title: string }}\"\n    ctx: \"{ctx} -> the start\"\n    current: \"{current} -> \
+         lazily\"\n    env: object\n    err: \"{{ message: string }}\"\n    timing: \"{{ ms: number }}\"\n"
+    )
+}
+
+/// `host/catalog.yaml` loaded from its texts beside `host/types.yaml` (bound
+/// 1), `host/copy.yaml` (an equal copy), and `host/other.yaml` (bound 2).
+fn load_shapes(ctx: &str, current: &str, requirements: &[GlobalRequirement]) -> Result<GlobalCatalog, CatalogError> {
+    let (catalog, equal, other) = (shape_catalog(ctx, current), shape_library(1), shape_library(2));
+    GlobalCatalog::from_documents(
+        "host/catalog.yaml",
+        &[
+            ("host/catalog.yaml", catalog.as_str()),
+            ("host/types.yaml", equal.as_str()),
+            ("host/copy.yaml", equal.as_str()),
+            ("host/other.yaml", other.as_str()),
+        ],
+        requirements,
+    )
+}
+
+/// The Darkmatter requirements without `current`'s shared-shape rule.
+fn unchecked_requirements() -> Vec<GlobalRequirement> {
+    DARKMATTER_GLOBALS.iter().cloned().map(|requirement| GlobalRequirement { same_as: None, ..requirement }).collect()
+}
+
+const BACKED: &str = "context@./types.yaml";
+const COPIED: &str = "context@./copy.yaml";
+const INLINE: &str = "{ a: string, box: inner@./types.yaml }";
+const BOUND_TWO: &str = "context@./other.yaml";
+
+/// `ctx` and `current` are equal when their resolved values are, wherever
+/// each stores its bodies: one imported and one written inline, or each
+/// imported from its own copy of the type. The stored `context` and the
+/// single-use `inner` are each a definition of the importing declaration.
+#[test]
+fn equal_bodies_in_separate_definition_tables_declare_the_same_shape() {
+    for (ctx, current) in [(BACKED, INLINE), (INLINE, BACKED), (BACKED, COPIED)] {
+        let catalog = load_shapes(ctx, current, DARKMATTER_GLOBALS).unwrap_or_else(|error| panic!("{ctx} / {current}: {error}"));
+        let record = GlobalCatalogRecord::of("host/catalog.yaml", &catalog);
+        let accepted = GlobalCatalog::from_record(record, DARKMATTER_GLOBALS)
+            .unwrap_or_else(|error| panic!("{ctx} / {current}: the record is accepted: {error:?}"));
+        assert_eq!(accepted, catalog, "{ctx} / {current}");
+        for name in ["ctx", "current"] {
+            let declaration = catalog.global(name).expect("declared");
+            let stored: BTreeSet<&str> = declaration.definitions().iter().map(|(key, _)| key.name.as_str()).collect();
+            let written = if name == "ctx" { ctx } else { current };
+            let outer = single(declaration.definition());
+            if written == INLINE {
+                assert!(matches!(outer.ty, TypeExpr::InlineObject(_)), "{name}: {outer:?}");
+                assert_eq!(stored, BTreeSet::from(["inner"]), "{name}");
+            } else {
+                assert!(matches!(outer.ty, TypeExpr::Ref(ref key) if key.name == "context"), "{name}: {outer:?}");
+                assert_eq!(stored, BTreeSet::from(["context", "inner"]), "{name}");
+            }
+            let shape = declaration.shape().expect("an object shape");
+            assert_eq!(shape.properties.keys().collect::<Vec<_>>(), ["a", "box"], "{name}");
+        }
+    }
+}
+
+/// One nested bound that differs (`min(1)` against `min(2)` inside the
+/// stored `inner`) is a different shape, through source loading and through
+/// record acceptance alike.
+#[test]
+fn a_differing_nested_bound_is_a_different_shape() {
+    for (ctx, current) in [(BACKED, BOUND_TWO), (INLINE, BOUND_TWO)] {
+        let error = load_shapes(ctx, current, DARKMATTER_GLOBALS).expect_err("the nested bound differs");
+        assert_eq!(error.field, "$schema.current", "{ctx} / {current}");
+        assert!(matches!(&error.reason, CatalogErrorReason::Mismatch(target) if target == "ctx"), "{ctx} / {current}: {error}");
+
+        let unchecked = load_shapes(ctx, current, &unchecked_requirements()).expect("each declaration is valid alone");
+        let record = GlobalCatalogRecord::of("host/catalog.yaml", &unchecked);
+        let error = GlobalCatalog::from_record(record, DARKMATTER_GLOBALS).expect_err("the record is refused");
+        assert_eq!(error, RecordError::new("/globals/2", "`current` must declare the same shape as `ctx`"), "{ctx} / {current}");
+    }
 }
 
 #[test]
