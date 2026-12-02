@@ -334,6 +334,26 @@ no longer watches files, so its user docs no longer describe fseventsd.
   there, not fails. Inject a fake tool's reply in-process
   (`patch.object(module.subprocess, "run", …)`, as `scripts/test-sweep.py`'s
   `CargoMetadataShapeTests` does), or invoke the fake through its interpreter.
+    - Re-checked 2026-12-02 on macOS 27.2.1: the file carries no extended
+      attributes, and a copy cleared with `xattr -c` stalls the same way.
+    - Every `scripts/test-sweep.py` class that puts stub tools on `PATH`
+      (`DispatcherTests`, `WindowsDispatchTests`, `ScheduleTests`,
+      `PreflightTests`) hangs there for this reason, so the whole suite does
+      not finish. Run it with a wall-clock limit, and afterwards kill the
+      stalled stubs left under `$TMPDIR/tmp*/bin/`: they outlive the run.
+      They need `kill -9`, and `$TMPDIR` already ends in `/`, so match
+      `pgrep -fl "${TMPDIR}tmp"` rather than `"$TMPDIR/tmp.*/bin/"`.
+    - Re-checked 2026-12-02: it is not only fresh files. Any non-system
+      script run by path from an SSH session stalled, in `/tmp`, `$TMPDIR`,
+      and `$HOME`: a 10-minute-old tar-staged `scripts/sweep.sh`, a
+      3-week-old `~/.local/bin` script, and `#!/bin/sh`,
+      `#!/bin/bash`, or `#!/usr/bin/env bash` alike. System scripts
+      (`/usr/bin/zless`) and `/bin/bash <file>` run at once. The stalled
+      process has `/bin/bash` and dyld loaded but no descriptor open on
+      the script. For `scripts/test-sweep.py`, run only the classes that
+      need no stub on `PATH` there: `EstimateTests WorktreeScopeTests
+      WorktreeListShapeTests CargoMetadataShapeTests EngineTests
+      LauncherTests` (34 tests).
 - **A GUI backend over SSH has no window server.** A process started over
   SSH (a push or `just test-l2` on `BUILD_MACOS`) runs in launchd's
   `Background` session (`launchctl managername`); only the desktop login's

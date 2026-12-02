@@ -63,8 +63,8 @@ use it. Rationale and measurements: `fixes/2026-07-30-ci-cd-stabilization/plan.m
   ad hoc-signed by construction) is the fallback. The re-sign is probe-first so an
   already-re-signed binary is never rewritten needlessly (replacing the binary makes the running
   daemon exit).
-- **Sweep:** version-controlled at `scripts/sweep.sh` (four per-root passes + an orphan pass +
-  census below), run via
+- **Sweep:** version-controlled at `scripts/sweep.sh` (four per-target passes over every
+  live worktree + a stale-external-target pass + census below), run via
   `just sweep [host|all]`. Use `just install-sweep` to register the local
   schedule. Target hygiene matters with or without a cache.
 - **CI: kache removed.** `Swatinem/rust-cache@v2` remains on the legs that still
@@ -190,73 +190,412 @@ steady-state win, prototype B on one Windows leg and compare wall time against O
 
 ## Run and inspect Cargo sweeps
 
-Run `just sweep` from the repository root to apply this machine's Cargo
-cleanup policy. Run `just sweep-status` to compare available space now and
-after a sweep, see which passes are expected to free space, and check the
-schedule. The report does not remove files. On Linux, WSL, and macOS it
-requires Python 3 and estimates savings from allocated blocks, counts each
-candidate once, and selects the size cap using the projected space after
-earlier passes. On native Windows it uses Cargo artifact sizes. Shared
-blocks and snapshots can reduce the actual gain on any platform. macOS
-volumes with the same APFS container capacity share a row in the report.
-The interactive command shows scan progress and uses terminal styling.
-Redirected output stays plain, and `NO_COLOR=1` disables terminal colors.
+Cargo never deletes old build output, so every `target/` directory grows until
+something prunes it. The sweep is that pruning. Run these commands from any
+checkout or worktree of this repository:
 
-On Linux and macOS, the manual sweep defaults to the current checkout. To select other roots, run `bash scripts/sweep.sh PATH...`
-with Cargo and cargo-sweep on your path. Manual and scheduled sweeps defer
-when a build is active. If a directory changes during removal, the sweep
-retries once if no build is active.
+| Command | What it does |
+| --- | --- |
+| `just sweep-status` | Previews this machine without changing anything: the checkouts and targets in scope, what each pass is expected to free, free space now and after, and the state of the installed schedule |
+| `just sweep` | Applies the cleanup policy on this machine |
+| `just install-sweep` | Registers the scheduled sweep for this machine |
+| `just uninstall-sweep` | Removes the scheduled sweep from this machine |
 
-Pass an SSH destination to run either command on another machine, for example
-`just sweep build-win` or `just sweep-status build-win`. Remote commands use
-the target host's `$CODING_DIR/rusty-biscuit` checkout, with `~/coding/rusty-biscuit`
-as the default. On native Windows, the installed Cargo sweep task can also
-provide the checkout path. If those paths are missing, both commands look for
-the cross-check clone for this worktree. The target needs the sweep scripts
-and noninteractive SSH access. A WSL SSH destination uses the Linux guest's
-policy.
+`just sweep` and `just sweep-status` also accept an SSH destination or `all`;
+see [Sweep another machine](#sweep-another-machine).
 
-Use `just sweep-status all` to preview the local machine and the SSH destinations
-set in `BUILD_WIN`, `BUILD_WSL`, `BUILD_MACOS`, and `BUILD_LINUX`.
-`just sweep all` runs the cleanup on the same machines. Blank variables are
-skipped and repeated SSH destinations are visited once. Both commands report
-individual host failures and continue through the list.
+On Linux, WSL2, and macOS the sweep needs Python 3.9 or later and
+`cargo-sweep`. `just sweep` installs `cargo-sweep` when it is missing; the
+scheduled job and `scripts/sweep.sh` do not, so run `just sweep` or
+`just _ensure-cargo-sweep` once on a new machine. Native Windows uses Windows
+PowerShell 5.1 and expects `cargo-sweep.exe` in `%USERPROFILE%\.cargo\bin`. The
+interactive preview shows scan progress and terminal styling. Redirected output
+stays plain, and `NO_COLOR=1` disables terminal colors.
+
+### Which checkouts a sweep covers
+
+By default a sweep covers every live worktree that Git has registered for the
+repository you run it from: the primary checkout first, then the linked
+worktrees in the order `git worktree list` prints them. Running it from a
+linked worktree therefore covers the primary checkout and every sibling too.
+The preview lists the selection first:
+
+```text
+Checkouts:
+  ~/coding/rusty-biscuit (primary)
+  ~/wt/rusty-biscuit/feat-a (linked)
+  ~/wt/rusty-biscuit/fix-b (linked, detached)
+```
+
+- Detached and locked worktrees are included and labeled as such.
+- Bare, missing, and prunable registrations are skipped and listed as
+  `Skipped` with the reason. A registration Git calls prunable is skipped only
+  when its `.git` entry is confirmed absent. If that entry cannot be read, the
+  sweep stops with an error instead of silently dropping a live checkout.
+- A registered path that now belongs to another repository, or that repeats
+  an earlier worktree through another spelling (a symlink, for example), is
+  skipped.
+- An independent clone is never in scope, even when it sits under
+  `CODING_DIR` or inside a worktree. That covers a second standalone clone of
+  this repository, the cross-check clones, and checkouts such as
+  `~/.cache/rb-p7/repo`. They are not registered worktrees, and the project
+  search inside a checkout does not descend into a nested Git checkout. Clean
+  or retire those yourself (`cross-check-refresh` retires cross-check clones).
+- If Git cannot list the worktrees, or the directory you run from is not
+  inside a Git repository, the sweep stops before it cleans anything and says
+  why.
+
+To sweep only particular directories, name them. This explicit scope cleans
+the directories you list and nothing else:
+
+```bash
+bash scripts/sweep.sh --dry-run ~/wt/rusty-biscuit/feat-a          # preview one worktree
+bash scripts/sweep.sh ~/wt/rusty-biscuit/feat-a ~/scratch/bench-ws  # clean two directories
+```
+
+The other registered worktrees of each repository you name stay protected:
+none of their targets is treated as stale. A directory outside Git is
+accepted, and Cargo runs from it. A directory that does not exist or is not a
+directory stops the run before any cleanup, so a typo cannot turn into a
+partial sweep. Run the explicit form with `cargo` and `cargo-sweep` on your
+`PATH`.
+
+On native Windows, `-RepoRoot` selects one checkout and `-MaxSizeGB` changes the
+80 GB cap. Add `-DryRun` to preview:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/windows-cargo-sweep.ps1 -RepoRoot C:\coding\rusty-biscuit -MaxSizeGB 60 -DryRun
+```
+
+The Windows build preflight uses this form and passes only its own checkout;
+see [Native Windows policy](#native-windows-policy).
+
+### Which target directories it cleans
+
+A sweep asks Cargo where each selected checkout's build output actually goes,
+so a `target-dir` set in `.cargo/config.toml` or in `CARGO_TARGET_DIR` is
+honored, including one outside the checkout. Nested Cargo projects inside a
+checkout are found as well. Each physical target directory is processed once,
+however many checkouts build into it, and the preview names every user:
+
+```text
+Targets:
+  ~/wt/rusty-biscuit/feat-a/target  ~211.8 GiB
+    used by ~/wt/rusty-biscuit/feat-a
+  ~/.cache/shared-target  ~40.1 GiB
+    used by ~/coding/rusty-biscuit, ~/wt/rusty-biscuit/fix-b
+```
+
+A configured target is listed as `Skipped`, with the reason, and left alone
+when it lies inside a checkout that is not selected (for example another
+worktree's `target/` when you named explicit roots), when it is itself a Git
+checkout, or when it contains one. External targets that are in use are also
+protected from the [stale-target pass](#sweep-script), which only removes
+directories that nothing in scope uses.
+
+### Read the preview
+
+`just sweep-status` estimates and never removes anything. Every figure that
+starts with `~` is an estimate. This is a trimmed preview from a Linux host
+with three worktrees on one volume:
+
+```text
+Sweep preview: build-linux
+
+Checkouts:
+  ~/coding/rusty-biscuit (primary)
+  ~/wt/rusty-biscuit/feat-a (linked)
+  ~/wt/rusty-biscuit/fix-b (linked)
+
+Targets:
+  ~/coding/rusty-biscuit/target  ~0.0 B
+    used by ~/coding/rusty-biscuit
+  ~/wt/rusty-biscuit/feat-a/target  ~211.8 GiB
+    used by ~/wt/rusty-biscuit/feat-a
+  ~/wt/rusty-biscuit/fix-b/target  ~42.7 GiB
+    used by ~/wt/rusty-biscuit/fix-b
+
+Disk space:
+  Volume                      Total         Used     Free now     Free after
+  /                       450.0 GiB    416.8 GiB     33.2 GiB     ~287.6 GiB
+
+Expected to reclaim:
+  Incremental caches                     ~215.2 GiB
+  Artifacts older than 14 days            ~81.0 KiB
+  Cargo size cap (200 GB) (estimated share)    ~39.2 GiB
+  Estimated reclaim                      ~254.4 GiB
+
+No savings expected:
+  Artifacts from removed toolchains
+  Cargo size cap (120 GB)
+  Stale external targets
+
+Schedule: Systemd timer loaded | Next Wed 2026-12-02 04:26:00 UTC | Last result: success
+    Runner     ~/coding/rusty-biscuit/scripts/linux-cargo-sweep.sh
+    Directory  ~/coding/rusty-biscuit
+    Settings   same as the manual preview
+Shared blocks and snapshots can reduce actual savings.
+```
+
+- **Disk space** has one row per volume that a selected checkout, target, or
+  stale candidate touches, labeled by its mount point. On macOS, APFS volumes
+  that share one container's free space share one row, labeled with the
+  container. `Free after` is free space now plus the estimated reclaim on that
+  volume, so several worktrees on one disk add up to one projection.
+- **Expected to reclaim** lists the passes that should free space. A size cap
+  is marked `(estimated share)` when earlier passes already remove part of the
+  overage; the preview then credits only the remaining part.
+- **No savings expected** lists passes that run but should free nothing. Here
+  the primary checkout's empty target got the 120 GB cap: its cap was chosen
+  from the volume's projected free space before the later worktrees' reclaim
+  was counted (see [cap selection](#sweep-script)).
+- **Stale external targets** lists directories the stale-target pass would
+  remove, and those it keeps with the reason (`Kept <path>: <reason>`).
+- **Not assessed** and `Estimate incomplete` name anything that could not be
+  read. The command then exits nonzero, and the affected volume's `Free after`
+  reads `Incomplete`.
+
+On Linux, WSL2, and macOS the estimate uses allocated disk blocks and counts
+each file once across all passes and targets; a file with several hard links
+counts only when its last link would be removed. Native Windows estimates from
+the artifact sizes Cargo reports. On every platform, blocks shared with
+another file (reflinks, ReFS block clones, a kache store) and snapshots can
+make the real gain smaller than the estimate.
+
+The **Schedule** line reports the registered job as the scheduler sees it,
+which can differ from what the manual preview uses:
+
+| Detail | Meaning |
+| --- | --- |
+| `Systemd timer`, `Cron entry`, or `Launch agent`, then `loaded` or `installed but not loaded` | Which scheduler holds the job. Two headlines mean two registrations, for example a leftover cron line beside a timer; reinstall to leave one |
+| `Next …`, `Last result: …` | The next run and the outcome of the last one (`none recorded` before the first) |
+| `Cannot start: runner missing: <path>`, `working directory missing: <path>`, `no command is registered` | The job is registered but cannot start; see [Repair a schedule that cannot start](#repair-a-schedule-that-cannot-start) |
+| `Runner`, `Directory` | The script and working directory the job runs |
+| `Roots … (registered explicitly; …)` | An older registration that froze a root list instead of discovering worktrees |
+| `Settings SWEEP_MAX_SIZE=100GB (manual 120GB)` | A registered `SWEEP_*` setting that differs from the manual invocation. Only differences are shown; `same as the manual preview` means none |
+| `Settings … inherited from the scheduler: unknown` | Settings the registration does not set, so the scheduler's own environment decides them |
+| `Also sets …` | Other registered `SWEEP_*`, `CARGO*`, or `RUST*` variables, such as `SWEEP_LOG` |
+| `Not installed` | No job is registered; run `just install-sweep` |
+
+On native Windows the schedule is one line of fields separated by `|`: the
+task state (for example `Ready`), `Next …`, any `Runner missing` or
+`Directory missing` blocker, `Legacy root <path>` for an older task that
+froze `-RepoRoot`, `Cap N GB (manual M GB)` when the registered cap differs
+from the manual one, `Last result` in hexadecimal when it was not a success,
+and the last outcome found in the log. A task that cannot be read shows
+`Unknown | Registration unreadable: <message>` rather than `Not installed`.
+
+### Run a sweep
+
+`just sweep` applies the same passes the preview estimated, in the same order:
+the selected checkouts in turn, then one stale-target pass for the machine. A
+real run prints each pass as it goes and finishes with the free-space change
+it observed on each volume it touched:
+
+```text
+Sweeping 1 checkout(s):
+  /tmp/sweep-proof/ws (explicit)
+[census]      0.0 GiB  /tmp/sweep-proof/ws/target
+[Artifacts from removed toolchains] /tmp/sweep-proof/ws/target
+[Artifacts older than 14 days] /tmp/sweep-proof/ws/target
+[capacity] 172.8 GiB free >= 100.0 GiB floor at /tmp/sweep-proof/ws/target -- applying unconditional cap
+[Cargo size cap (200 GB)] /tmp/sweep-proof/ws/target
+[volume] /tmp: 172.8 GiB free before, 172.8 GiB after (observed change +120.0 KiB)
+Passes applied:
+  Artifacts from removed toolchains: /tmp/sweep-proof/ws/target (checkout /tmp/sweep-proof/ws)
+  ...
+Sweep complete.
+```
+
+The `[volume]` line is measured, not estimated. It includes anything else
+that wrote to or freed space on that volume while the sweep ran, and it
+excludes freed blocks that a snapshot still holds, so it can differ from the
+preview in either direction. On native Windows the log carries the same
+measurement as `volume <root> free_gib=… freed_gib=…`.
+
+A sweep checks for running build processes before each destructive step:
+`cargo`, `rustc`, `clippy-driver`, and `cargo-nextest` on Linux, WSL2, and
+macOS; `cargo`, `rustc`, `clippy-driver`, `link`, and `lld-link` on native
+Windows. When one is running, the sweep stops cleanly and exits 0. On Linux,
+WSL2, and macOS it prints `Sweep deferred because build processes are active.`
+followed by what it already applied, or `No passes were applied.` If a
+directory changes while it is being removed, the sweep retries once when no
+build is active. A failed pass stops all further cleanup on that machine and
+exits 1, as does a run that left any part unassessed.
+
+### Sweep another machine
+
+Pass an SSH destination to preview or clean another machine, or `all` to
+visit several:
+
+```bash
+just sweep-status build-win
+just sweep build-macos
+just sweep-status all
+```
+
+The destination needs noninteractive SSH access. It runs the **calling
+checkout's** sweep scripts, not its own: they are sent over SSH as a bundle,
+staged in a temporary directory, and removed afterwards, so a destination
+whose checkout is older still runs the current policy. The destination's
+checkout only decides which repository's worktrees are in scope, and the
+preview's schedule line describes the destination's own registration.
+
+The destination picks that checkout in this order:
+
+| Destination | 1st | 2nd | 3rd |
+| --- | --- | --- | --- |
+| Linux, WSL2, macOS | `$CODING_DIR/rusty-biscuit` (`~/coding` when `CODING_DIR` is unset in the destination's login shell) | `$CODING_DIR/<host>--<worktree>/rusty-biscuit`, the cross-check clone for the calling worktree | — |
+| Native Windows | `%CODING_DIR%\rusty-biscuit` (`%USERPROFILE%\coding` when unset) | the working directory of the installed `RustyBiscuit-CargoSweep` task | the cross-check clone for the calling worktree |
+
+When none exists, the command fails with `No sweep checkout found on <host>`.
+A native Windows destination is recognized whether its SSH shell is PowerShell
+or `cmd.exe`. The fixed loader `scripts/windows-sweep-remote.ps1` travels as
+`-EncodedCommand` and the bundle on standard input, which needs `python3` on
+the calling machine. A WSL destination sweeps inside the Linux guest with the
+Linux policy. `just sweep HOST` also installs `cargo-sweep` on a Unix
+destination when it is missing. Schedules are local only: `just install-sweep`
+and `just uninstall-sweep` take no host.
+
+`all` visits this machine, then the SSH destinations in `BUILD_WIN`,
+`BUILD_WSL`, `BUILD_MACOS`, and `BUILD_LINUX`, in that order. Blank variables
+are skipped, a destination repeated across variables is visited once, and a
+variable set to `all` is reported as an error. Each host's failure is reported
+and the list continues; the command exits nonzero if any host failed.
 
 ### Install the local schedule
 
-Run `just install-sweep` from a checkout that will remain in place. It registers
-a daily 04:00 task in Windows Task Scheduler, a daily 04:00 Linux or WSL timer
-with cron as the fallback, or a Sunday and Wednesday 04:00 launch agent on macOS.
-On Linux and WSL, the systemd timer can run while you are logged out when
-linger is enabled. If the installer says sweeps may stop after sign-out, an
-administrator can enable background runs with `sudo loginctl enable-linger "$(id -un)"`.
-Run `just uninstall-sweep` to remove the local schedule.
+Run `just install-sweep` on the machine you want swept, from any of its
+worktrees. It registers one job with the platform's scheduler:
+
+| Platform | Scheduler | When it runs | Log |
+| --- | --- | --- | --- |
+| Linux, WSL2 | systemd user timer `rusty-biscuit-sweep.timer`, units in `~/.local/share/systemd/user` | daily 04:00, up to 30 minutes late (randomized); a run missed while the machine was off happens at next boot | `~/.local/state/rusty-biscuit-sweep.log` |
+| Linux, WSL2 without a usable systemd user manager | a cron line under the `# rusty-biscuit-sweep (managed by scripts/linux-cargo-sweep.sh)` marker | daily 04:00; a missed run is skipped | `~/.local/state/rusty-biscuit-sweep.log` |
+| macOS | launch agent `com.ken.rusty-biscuit-sweep`, `~/Library/LaunchAgents/com.ken.rusty-biscuit-sweep.plist` | Sunday and Wednesday 04:00 (launchd cannot express "every 3 days at a fixed time"; twice weekly keeps the 04:00 window) | `~/Library/Logs/rusty-biscuit-sweep.log` |
+| Native Windows | Task Scheduler task `RustyBiscuit-CargoSweep` | daily 04:00; runs when next possible after a missed start, whether or not you are signed in | `%LOCALAPPDATA%\rusty-biscuit\logs\cargo-sweep.log` |
+
+On Linux and macOS, setting `SWEEP_LOG` when you install moves the log, and
+`XDG_STATE_HOME` moves the Linux default. On Linux and WSL2 the systemd timer
+keeps running after you sign out only when linger is enabled. If the installer
+says sweeps may stop after sign-out, an administrator can enable it with
+`sudo loginctl enable-linger "$(id -un)"`.
+
+The job is always anchored to the repository's **primary checkout**, whichever
+worktree you install from. The registered runner is the primary's
+`scripts/linux-cargo-sweep.sh`, `scripts/macos-cargo-sweep.sh`, or
+`scripts/windows-cargo-sweep.ps1`, the working directory is the primary
+checkout, and no list of checkouts is stored. Each run discovers the live
+worktrees again, as a manual `just sweep` does:
+
+```mermaid
+flowchart LR
+    A["just install-sweep<br/>(from any worktree)"] --> B{"primary checkout has<br/>the current sweep scripts?"}
+    B -- no --> R["refused, naming the primary path"]
+    B -- yes --> C["job registered:<br/>runner and directory in the primary"]
+    C --> D["each scheduled run"]
+    D --> E["discover live worktrees<br/>(primary first)"]
+    E --> F["sweep their targets,<br/>then stale external targets"]
+```
+
+That anchoring gives the schedule these properties:
+
+- **It survives the worktree that installed it.** Removing that worktree does
+  not break the job.
+- **New worktrees are covered without reinstalling.** A worktree added later is
+  swept at the next run.
+- **Policy updates arrive with the primary.** The job runs the primary
+  checkout's scripts, so pulling a newer revision there updates the scheduled
+  policy.
+- **Install refuses a primary it cannot use.** When the primary checkout is
+  bare, missing, or a stale registration, or its scripts predate the current
+  sweep, `just install-sweep` changes nothing and prints the primary's path and
+  the files that are out of date, for example
+  `the primary checkout lacks the current sweep scripts (scripts/sweep_scope.py). Update the primary checkout at <path> …`.
+- **Settings are recorded at install time.** The job carries the `SWEEP_*`
+  values of the shell that installed it, or their defaults. To change one,
+  reinstall with the new value, for example
+  `SWEEP_MIN_FREE_GIB=150 just install-sweep`. Native Windows records its cap
+  (`-MaxSizeGB`, 80 GB by default).
+- **There is one managed schedule.** Installing replaces any earlier
+  registration, and a failed replacement restores the previous one and says
+  what is registered now. Switching between the systemd timer and cron removes
+  the other. An older cron line without its marker comment
+  (`0 4 * * * <checkout>/scripts/linux-cargo-sweep.sh run <checkout>`) is
+  recognized and removed along with the marked one, and every other cron line
+  is kept.
+
+Run `just uninstall-sweep` to remove the job: the timer and its unit files, the
+managed cron lines, the launch agent, or the scheduled task.
+
+### Repair a schedule that cannot start
+
+A schedule registered by older scripts points at the worktree it was installed
+from. Once that worktree is removed, the job can stay loaded while every run
+fails, and `just sweep-status` shows it:
+
+```text
+Schedule: Systemd timer loaded | Next Wed 2026-12-02 04:26:00 UTC | Last result: failed with exit status 203/EXEC
+    Cannot start: runner missing: ~/wt/rusty-biscuit/old-branch/scripts/linux-cargo-sweep.sh
+    Cannot start: working directory missing: ~/wt/rusty-biscuit/old-branch
+    Runner     ~/wt/rusty-biscuit/old-branch/scripts/linux-cargo-sweep.sh
+    Directory  ~/wt/rusty-biscuit/old-branch
+    Roots      ~/wt/rusty-biscuit/old-branch (registered explicitly; the manual preview covers every worktree)
+    Settings   SWEEP_TIME_DAYS, SWEEP_MAX_SIZE, … inherited from the scheduler: unknown
+```
+
+Repair it on that machine:
+
+```bash
+git -C ~/coding/rusty-biscuit pull   # 1. bring the primary checkout up to date
+just install-sweep                   # 2. from any worktree; re-anchors the job in the primary
+just sweep-status                    # 3. confirm
+```
+
+```mermaid
+flowchart TD
+    S["sweep-status shows<br/>Cannot start, or Roots …"] --> U["update the primary checkout<br/>git -C &lt;primary&gt; pull"]
+    U --> I["just install-sweep"]
+    I -->|refused: primary has older scripts| U
+    I --> V["just sweep-status"]
+    V --> OK["Runner and Directory in the primary,<br/>no Cannot start lines"]
+```
+
+After the repair the schedule line has no `Cannot start` or `Roots` details,
+and `Runner` and `Directory` name the primary checkout. The same three steps
+apply on native Windows, where the blockers read `Runner missing` and
+`Directory missing`.
 
 ## Sweep script
 
-**What:** The launch agent runs `scripts/macos-cargo-sweep.sh run` from the
-checkout used to install it. Output goes to `~/Library/Logs/rusty-biscuit-sweep.log`.
+**What:** Every scheduler and `just sweep` on Linux, WSL2, and macOS run the
+same policy through `scripts/sweep.sh`; the scheduled runners
+(`scripts/linux-cargo-sweep.sh`, `scripts/macos-cargo-sweep.sh`) only add the
+log and the Cargo `PATH`. Native Windows applies its own policy, described in
+[Native Windows policy](#native-windows-policy).
 
-**Frequency:** `com.ken.rusty-biscuit-sweep` launchd agent, **Sun + Wed 04:00**.
-(launchd can't do "every 3 days at a fixed time"; twice weekly keeps the 04:00 window.)
+**Frequency:** See [Install the local schedule](#install-the-local-schedule).
 
-**Root:** The checkout used to install the launch agent.
+**Scope:** Every live worktree of the repository, or the directories you name;
+see [Which checkouts a sweep covers](#which-checkouts-a-sweep-covers).
 
 **Strategy — four escalating passes, most-targeted first:**
 
 ```bash
+# For each selected checkout in order: passes 1-3 on each of its targets, then its caps.
+# Passes 2-4 run from the owning project with CARGO_TARGET_DIR=<target>, never -r.
 # When their combined size per target exceeds SWEEP_INCREMENTAL_MAX_GIB (default 15):
-rm -rf <target>/*/incremental <target>/*/incremental.kache-auto
-cargo sweep -r --installed      "$root"   # drop artifacts from uninstalled toolchains
-cargo sweep -r --time 14        "$root"   # drop artifacts untouched >14 days
+rm -rf <target>/**/incremental <target>/**/incremental.kache-auto
+cargo sweep --installed      <project>   # drop artifacts from uninstalled toolchains
+cargo sweep --time 14        <project>   # drop artifacts untouched >14 days (SWEEP_TIME_DAYS)
 # Every sweep uses a size cap, oldest-first:
-cargo sweep -r --maxsize 200GB  "$root"
-# Below SWEEP_MIN_FREE_GIB (default 100 GiB), use 120GB instead:
-cargo sweep -r --maxsize 120GB  "$root"
+cargo sweep --maxsize 200GB  <project>
+# Below SWEEP_MIN_FREE_GIB (default 100 GiB) on the target's volume, use 120GB instead:
+cargo sweep --maxsize 120GB  <project>
 ```
 
-Plus a `[census]` line logging the 10 largest `target/` dirs before sweeping, and
-`tmutil thinlocalsnapshots` afterwards so freed blocks actually return to the volume.
+Plus a `[census]` line logging the 10 largest selected targets before sweeping, and,
+on macOS, `tmutil thinlocalsnapshots` afterwards so freed blocks actually return to the volume.
 
 Passes 2–3 do the routine work (50–100+ GiB per run historically). Pass 4 caps
 each target at 200 GB regardless of available disk space, tightening to 120 GB
@@ -268,25 +607,48 @@ unconditional cap, `SWEEP_MAX_SIZE` for the pressure cap, and `SWEEP_MIN_FREE_GI
 for the free-space floor. These are sweep-time limits; builds can exceed them
 between sweeps.
 
-**Pass 5 — out-of-tree orphans (added 2026-08-02).** Runs once for the host, not per root:
+**The cap is chosen per target from its own volume.** A sweep reads the free
+space of the volume that holds each target just before that target's cap, so
+space already reclaimed by earlier passes and by earlier checkouts on the same
+volume counts toward the floor. The preview projects the same choice from the
+volume's free space plus its estimated savings so far. Targets on different
+volumes are judged independently. When free space cannot be read, the tighter
+`SWEEP_MAX_SIZE` cap applies. Native Windows keeps its size-only 80 GB cap and
+does not switch on free space.
+
+**Pass 5 — stale external targets (added 2026-08-02).** Runs once per sweep, after every
+checkout's passes:
 
 ```bash
-rm -rf <dir>   # cargo CACHEDIR.TAG + untouched > SWEEP_ORPHAN_DAYS (default: SWEEP_TIME_DAYS)
-               # scanned under SWEEP_ORPHAN_DIRS (default: ${XDG_CACHE_HOME:-~/.cache})
+rm -rf <dir>   # cargo CACHEDIR.TAG + nothing in its top levels newer than SWEEP_ORPHAN_DAYS
+               #   (default: SWEEP_TIME_DAYS)
+               # searched one or two levels below each SWEEP_ORPHAN_DIRS entry
+               #   (colon-separated; default: ${XDG_CACHE_HOME:-~/.cache})
 ```
 
-Passes 1–4 can only reach target dirs *inside* a root, and only ones literally named `target`.
-A build invoked with an explicit `--target-dir` elsewhere — what agent sessions and one-off
-benchmark runs do routinely — lands outside every root under an arbitrary name, so no pass ever
-sees it. On the WSL host three such directories (`~/.cache/rb-wsl-target`,
+Passes 1–4 reach only the targets Cargo reports for the selected checkouts. A build invoked
+with an explicit `--target-dir` elsewhere — what agent sessions and one-off benchmark runs do
+routinely — lands outside every checkout under an arbitrary name, and before this pass existed
+nothing saw it. On the WSL host three such directories (`~/.cache/rb-wsl-target`,
 `~/.cache/rusty-biscuit-claudine-linux-target`, `~/.cache/rusty-biscuit-claudine-linux-native-target`)
 reached **119 GiB** and took `/` to 92% full while `just sweep` reported success on every run.
 
-Such a directory is an orphan by construction — no Cargo project points at it, so a stale one is
-never reused and there is nothing worth sweeping incrementally; the whole directory goes. Candidates
-are identified by the `CACHEDIR.TAG` Cargo writes into every target dir (matched on its
-`created by cargo` line, so another tool's cache tag is not a candidate). Anything under a sweep root
-or under `$CARGO_TARGET_DIR` is excluded and left to passes 1–4.
+Candidates are identified by the `CACHEDIR.TAG` Cargo writes into every target dir (matched on
+its `created by cargo` line, so another tool's cache tag is not a candidate). A stale candidate
+that nothing in scope uses is not worth sweeping incrementally, so the whole directory goes. A
+candidate is kept, and listed with its reason, when it:
+
+- was touched within the age limit;
+- is inside a Git checkout or contains one, so a standing clone under `~/.cache` (such as
+  `~/.cache/rb-p7/repo`) is never removed by this pass;
+- overlaps a selected or registered worktree, any target those worktrees resolve to (including
+  an external or shared configured target), or `$CARGO_TARGET_DIR`;
+- cannot be confirmed safe, for example because a path is unreadable. Only this case marks the
+  sweep incomplete.
+
+When discovery reported a problem with any checkout, the whole pass is skipped (the preview
+marks it not assessed): an unassessed checkout may configure a target the pass could not
+protect.
 
 **Why incremental needs its own size-triggered pass (added 2026-08-01).** Cargo never
 garbage-collects incremental state, and the `--time` pass structurally *cannot* reach it: every
@@ -308,19 +670,24 @@ incremental directories are absent.
 
 ### Native Windows policy
 
-`scripts/windows-cargo-sweep.ps1` provides the Windows scheduler integration.
-It skips safely while Cargo, rustc, Clippy, or a linker is active, caps the
-resolved target tree at 80 GB, and logs before/after capacity to
-`%LOCALAPPDATA%\rusty-biscuit\logs\cargo-sweep.log`. Run
+`scripts/windows-cargo-sweep.ps1` provides the Windows policy and scheduler
+integration. It selects checkouts and targets the same way as the Unix sweep
+(every live worktree, or the one `-RepoRoot`), and applies one pass: an 80 GB
+size cap on each target (`-MaxSizeGB`). It skips safely while Cargo, rustc,
+Clippy, or a linker is active, and logs each target's free space and the
+per-volume change to `%LOCALAPPDATA%\rusty-biscuit\logs\cargo-sweep.log`. Run
 `just install-sweep` once to register the current-user task for every
-day at 04:00. Inspect it with `just sweep-status`. The daily task is a
+day at 04:00 (see [Install the local schedule](#install-the-local-schedule)).
+Inspect it with `just sweep-status`. The daily task is a
 backstop: this target has grown by more than 50 GiB between two scheduled runs,
 so schedule frequency alone cannot guarantee headroom.
 
 The shared Cargo gate recipes also run `scripts/storage-preflight.sh`. It is a
 no-op off Windows. Below 50 GiB free on Cargo's actual target volume, it first
-runs the native 80 GB artifact cap and measures again; it refuses to start only
-when that reclaim cannot restore the required headroom. With the current volume
+runs the native 80 GB artifact cap on the checkout the build runs from, and only
+that checkout (`-RepoRoot`), then measures again; it refuses to start only
+when that reclaim cannot restore the required headroom. A build outside any Git
+checkout skips the automatic reclaim and says so. With the current volume
 layout, the cap restores roughly 83 GiB free and leaves about 33 GiB of
 hysteresis before another reclaim. A higher floor would repeatedly discard and
 rebuild artifacts without fixing the underlying capacity shortage.
@@ -462,14 +829,17 @@ Swept artifacts come back as link-restores, not recompiles.
   package feature only bypasses the release build and changes test coverage;
   it does not repair cache drift. The host's
   `~/.cargo/config.toml` also records that activation disables incremental compilation at ~670 ms
-  per edit-rebuild. Sweep is scheduled here by **cron, daily 04:00** (`crontab -l`), logging to
-  `~/.local/state/rusty-biscuit-sweep.log`, and it sweeps `~/coding/rusty-biscuit`, not
-  the standing `cross-check` clones. Two host constraints to know:
+  per edit-rebuild. Sweep is scheduled here **daily 04:00** by a systemd user timer (cron was
+  used earlier; `just sweep-status` shows which is registered), logging to
+  `~/.local/state/rusty-biscuit-sweep.log`. It covers every live worktree of
+  `~/coding/rusty-biscuit`; the standing `cross-check` clones and any other independent clone
+  are outside the scheduled scan. Two host constraints to know:
   - `~/.config` is a **read-only CIFS mount** (`//192.168.100.97/config`, `uid=0,gid=0`), so
     `just install-kache` reports (no longer fails on) its config-seeding step — and on this host
     init's config write cannot land either, which is one more reason the probe keeps it off — and
-    `~/.config/systemd/user` is unavailable — hence cron rather than a systemd user timer. The
-    kache store therefore sits at kache's own 50 GiB default cap.
+    `~/.config/systemd/user` is unavailable, which is why this host first used cron. The installer
+    now writes the user units to `~/.local/share/systemd/user` (local disk), so a working user
+    manager is enough for the timer. The kache store sits at kache's own 50 GiB default cap.
   - The volume reported **200 G**, with 101 G available on 2026-10-06; the
     retained kache store was 44.9 GiB. A 120GB target backstop must account for
     that store and the rest of the system, not just target bytes.
@@ -479,15 +849,16 @@ Swept artifacts come back as link-restores, not recompiles.
   qualify, so init leaves kache off there).
   Sweep is scheduled **inside the WSL guest** by a systemd user timer, **daily 04:00** with
   `Persistent=true`, logging to `~/.local/state/rusty-biscuit-sweep.log`. Three things to know:
-  - The Windows Task Scheduler policy on the same machine does **not** cover this. It sweeps `C:\`
-    and cannot see the guest's ext4 filesystem, which is where `target/` actually lives. Until
+  - The Windows Task Scheduler policy on the same machine does **not** cover this. It sweeps the
+    Windows checkouts' targets and cannot see the guest's ext4 filesystem, which is where the
+    guest's `target/` actually lives. Until
     2026-08-02 the guest had no schedule at all and reached 92% full.
   - `Persistent=true` is the point of choosing a timer over cron here: a dev box is routinely
     powered off at 04:00, and cron silently skips those days rather than catching up at next boot.
   - `systemctl --user enable` **fails** on this host — it writes its `.wants` symlink under
     `~/.config`, a CIFS mount with no symlink support. The units therefore live in
-    `~/.local/share/systemd/user` (local disk) and `linux-cargo-sweep.sh` links them into
-    `timers.target.wants/` there by hand, which systemd honours identically.
+    `~/.local/share/systemd/user` (local disk) and `just install-sweep` links them into
+    `timers.target.wants/` there by hand, which systemd honors identically.
 - Install the latest release (floor **0.23.0**) by hand where wanted, not a package-repo
   default (`just install-kache`). Verify with the two-directory test:
   build a small crate in dir A, copy to B, `rm B/target`, rebuild — B should hit every entry and
@@ -496,19 +867,28 @@ Swept artifacts come back as link-restores, not recompiles.
 ## Files and backups
 
 ```
-scripts/sweep.sh                                              (version-controlled; `just sweep`)
-scripts/linux-cargo-sweep.sh                        (version-controlled; `just install-sweep`)
-scripts/macos-cargo-sweep.sh                        (version-controlled; `just install-sweep`)
-scripts/windows-cargo-sweep.ps1                   (version-controlled; `just install-sweep`)
-scripts/wsl-vhdx-compact.ps1                        (version-controlled; `just install-wsl-compact`)
-~/.local/bin/rusty-biscuit-sweep.sh                      (+ .bak)   [Mac]
-~/Library/LaunchAgents/com.ken.rusty-biscuit-sweep.plist  (+ .bak)  [Mac]
+scripts/sweep.sh                    (version-controlled; Unix entry point for `just sweep` and the schedulers)
+scripts/sweep-report.py             (version-controlled; Unix policy, preview, and cleanup)
+scripts/sweep_scope.py              (version-controlled; Unix worktree and target discovery)
+scripts/sweep-host.sh               (version-controlled; local, SSH, and `all` dispatch for the just recipes)
+scripts/sweep-schedule.py           (version-controlled; Unix `just install-sweep`, status, uninstall)
+scripts/linux-cargo-sweep.sh        (version-controlled; Linux/WSL2 scheduled runner)
+scripts/macos-cargo-sweep.sh        (version-controlled; macOS scheduled runner)
+scripts/windows-cargo-sweep.ps1     (version-controlled; Windows runner, with windows-sweep-*.ps1)
+scripts/wsl-vhdx-compact.ps1        (version-controlled; `just install-wsl-compact`)
+~/Library/LaunchAgents/com.ken.rusty-biscuit-sweep.plist            [Mac schedule; written by `just install-sweep`]
+~/Library/Logs/rusty-biscuit-sweep.log                              [Mac log]
+~/.local/bin/rusty-biscuit-sweep.sh                      (+ .bak)   [Mac; legacy hand-made wrapper]
 ~/.config/kache/config.toml                                         [Mac; unwritable on build-linux]
-crontab -l                                                          [build-linux schedule]
-~/.local/share/systemd/user/rusty-biscuit-sweep.{service,timer}     [build-win WSL schedule]
-~/.local/state/rusty-biscuit-sweep.log                              [Linux log, both hosts]
+~/.local/share/systemd/user/rusty-biscuit-sweep.{service,timer}     [Linux/WSL2 systemd schedule]
+crontab -l  (marker comment + one line)                             [Linux/WSL2 cron fallback]
+~/.local/state/rusty-biscuit-sweep.log                              [Linux/WSL2 log]
+Task Scheduler: RustyBiscuit-CargoSweep                             [Windows schedule]
+%LOCALAPPDATA%\rusty-biscuit\logs\cargo-sweep.log                  [Windows log]
 ```
 
-The Mac launchd wrapper and plist predate `scripts/sweep.sh` and remain unversioned — only the
-`.bak` copies beside them. The sweep logic itself now lives in the repo; the host-specific pieces
-are only the scheduler entry and the roots list.
+The Mac launchd wrapper in `~/.local/bin` and the `.bak` copies predate `scripts/sweep.sh` and
+remain unversioned. A launch agent written by `just install-sweep` runs the primary checkout's
+`scripts/macos-cargo-sweep.sh` directly, so once the agent is reinstalled nothing runs that
+wrapper. Every scheduler entry is now generated by `just install-sweep` and carries no roots
+list; the only host-specific piece left is which scheduler holds it.
