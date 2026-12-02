@@ -212,7 +212,8 @@ from saved frontmatter. See [sequence bindings](docs/topics/flow-control/sequenc
 A Markdown sequence runs the document prompt for each state row. Put the
 rows inline or read a shared Darkmatter `kind: list` file with
 `sequence: ./roster.yaml`. YAML sequence files dispatch tasks and can call
-Markdown sequences. See [Sequences → Reading a whole file](docs/topics/flow-control/sequences.md#reading-a-whole-file-list-sequence-document-or-data).
+Markdown sequences. See [Sequences](docs/topics/flow-control/sequences.md#run-one-markdown-action-for-each-state)
+and the [runnable YAML example](docs/examples/sequence-containers.yaml).
 
 ### Performance Reporting
 

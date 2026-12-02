@@ -57,12 +57,7 @@ Error: missing file reference: expected exactly one file reference plus optional
 
 ## The sequence file
 
-The file can be either of these:
-
-- a **Markdown document** whose frontmatter has a `sequence:` key;
-- a **`.yaml` / `.yml` file**, whose top-level mapping is read as frontmatter.
-  A top-level step without an executable can compose an inline `prompt:`,
-  `prologue:`, or `epilogue:` from that mapping.
+Save a Markdown document with a prompt and a `sequence:` of state rows.
 
 ```markdown
 ---
@@ -71,25 +66,36 @@ sequence:
     - name: research
       topic: parsing
     - name: review
-      prompt: "@prompts/review.md"
-      with:
-          topic: "{{ seq.topic }}"
-    - name: stage
-      shell: git add .
+      topic: validation
 ---
-Research {{ seq.topic }} and write up what you find.
+Work on {{ seq.topic }}.
 ```
 
-The `research` step has no executable, so it composes this document's body.
-`review` composes `prompts/review.md` with `topic` set, and `stage` runs a
-shell command. The step fields, the ways to supply a list (`sources`), and
-groups are covered in [Sequences](../topics/flow-control/sequences.md).
+Use `sequence: ./roster.yaml` to read the rendered rows of a Darkmatter
+`kind: list` file. An explicit selection such as
+`./roster.yaml -> list` reads the rows as written. A reference to a whole
+`kind: sequence` file or an unkinded `sequence:` wrapper keeps that file's
+executable tasks.
 
-For a nested task with `sequence: './child.md -> rows'`, a body step in
-`rows` uses `child.md`'s Markdown body and sections. If the same graph
-also has a `prompt: ./child.md` task and `child.md` has a string
-`prompt:`, both tasks use inline composition. Dry runs use that same
-mode for the preview, required inputs, references, and launch checks.
+Save a `.yaml` or `.yml` workflow when steps need different actions. The
+following YAML sequence calls the Markdown file above as `./review.md`,
+then runs a shell command.
+
+```yaml
+kind: sequence
+sequence:
+    - name: review
+      sequence: ./review.md
+    - name: check
+      shell: just check
+```
+
+The Markdown child starts from its own frontmatter and inherits caller
+values that its schema and the caller's schema allow to pass down.
+An executable `prompt: ./review.md` can call it too. Whole list files
+are refused at executable targets with `composition.list_not_runnable`.
+See [Sequences](../topics/flow-control/sequences.md) for source and task
+options.
 
 ### A file with no `sequence`
 
@@ -97,8 +103,9 @@ A file without a `sequence` key is not a sequence, whatever else it holds.
 `claudine sequence` refuses it after its `initialize` event and before any
 task, with the code `composition.sequence_undefined`; `--dry-run` reports the
 same error and checks no tasks. An empty list (`sequence: []`) is a sequence
-with no steps and runs nothing successfully. To run a prompt document on its
-own, use `claudine compose`.
+with no steps and runs nothing successfully. An empty Markdown sequence
+still needs an authored body, document-level `prompt:`, `prologue:`, or
+`epilogue:`. To run a prompt document on its own, use `claudine compose`.
 
 The refusal happens before `start`, so a `blocked` handler sees it:
 

@@ -1,41 +1,47 @@
 # Sequences and groups
 
-`claudine sequence workflow.md` runs a list of tasks from one document, in
-order. A task can be:
+Run `claudine sequence review.md` to apply one Markdown prompt to each state.
 
-- a prompt;
-- a shell command;
-- a side effect;
-- a nested sequence;
-- a **group** of tasks that run at the same time.
+```markdown
+---
+sequence:
+  - { name: api, path: src/api }
+  - { name: cli, path: src/cli }
+---
+Review the {{ seq.name }} changes under {{ seq.path }}.
+```
 
-Every shell command in the whole tree is approved before the first task
-starts.
+To share the rows, put them under `list:` in `roster.yaml` with
+`kind: list` and use `sequence: ./roster.yaml` in the Markdown.
+
+Use `claudine sequence workflow.yaml` for executable tasks. This workflow
+runs the Markdown sequence above, then runs a group concurrently.
 
 ```yaml
----
+kind: sequence
 agent: claude
 sequence:
-  - name: research                 # no executable: composes this document's own body
   - name: review
-    prompt: "@prompts/review.md"
-    when: "length(seq.outputs) > 0"
-    with: { topic: "{{ seq.name }}", agent: codex }
+    prompt: ./review.md
   - name: checks
     group:
       name: checks
       fail_fast: false
       max_parallel: 2
       tasks:
-        - { name: lint,  shell: just lint }
+        - { name: lint, shell: just lint }
         - { name: tests, shell: just test }
   - name: mark-done
     side_effect: { set_frontmatter: ["status.md", "state", "done"] }
 finalize:
   - info: "Workflow settled"
----
-Body used by the `research` step.
 ```
+
+Claudine approves the workflow's shell commands before its first task
+starts. A YAML task can also call the Markdown sequence using
+`sequence: ./review.md`. The child starts with its authored frontmatter and
+inherits values subject to schema isolation. Use `prompt:` with a sibling
+`with:` to supply an explicit value, including one marked `isolated`.
 
 ## Tasks
 
@@ -45,7 +51,7 @@ A task can name one executable.
 |---|---|
 | `compose: <file-ref>` | a compose document (no `prompt` or `sequence` in its frontmatter), composed whole |
 | `inline-compose: <file-ref>` | an inline-compose document (`prompt` and no `sequence`), run inline |
-| `prompt: <file-ref>` | a prompt document, through the full compose pipeline and lifecycle |
+| `prompt: <file-ref>` | a prompt document or a Markdown sequence, with its own lifecycle |
 | `shell: "cmd"` or `["cmd1", "cmd2"]` | shell commands (default `timeout:` 30s each) |
 | `side_effect: { verb: … }` | one lifecycle side-effect verb |
 | `sequence: [...]` or `<file-ref>` | a nested sequence; it may have its own `loop:` and lifecycle events |
@@ -53,9 +59,12 @@ A task can name one executable.
 | `task: <file-ref>` | a `kind: task` file |
 | *(none)* | compose the invocation document for a top-level step or the enclosing sequence document for a nested step |
 
-A top-level step keeps the invocation's prompt even when its row comes
-from a separate list such as `sequence: ./tasks.yaml`. A document's
-`prologue:` or `epilogue:` can supply the entire prompt.
+Markdown state rows use the document's body, document-level `prompt:`,
+`prologue:`, or `epilogue:`. An empty sequence still needs an authored
+action. A row or template containing a key such as `shell:` or `prompt:`
+is refused with `composition.markdown_row_action`, including a null-valued
+key. Claudine checks authored inline rows before lifecycle entry and
+checks computed rows during preflight after `initialize`.
 
 Other task keys (each executable accepts only its own, and any other is
 `composition.task_option_invalid`; see the options table in
@@ -195,15 +204,14 @@ templates read the referencing document's prepared values, except the keys
 its schema isolates. The list is data: it brings no lifecycle events and no
 `sequence:` of its own (a stray one is `dm.list.invalid_root`).
 
-- An inline list and the same rows moved into a `kind: list` file give the
-  same steps; only whose values the templates read differs (the list file
-  reads the referencing document's).
-- A whole `kind: sequence` file (or a YAML file with no `kind` and a root
+- Moving states from an inline list into a `kind: list` file gives the
+  same steps with the same prepared inputs.
+- A whole `kind: sequence` file (or an unkinded file with a root
   `sequence:`) is not a list: `sequence: ./steps.yaml` still runs it as a
   sequence document with its own values, `$schema`, events, and executable
   rows.
-- An offset or operator (`./roster.yaml -> list`, `::map(…)`) reads the same
-  file as plain data, with no template filled.
+- An offset or operator (`./roster.yaml -> list`, `::map(…)`) reads the file
+  as plain data. This also applies to a selection from a `sequence:` wrapper.
 - `load_data('./roster.yaml')` returns a `kind: list` file's rendered rows.
   Under Claudine, `load_data` of a `kind: sequence` file always returns
   rendered rows (Claudine's compiled registration). In `md` and DMLS it
@@ -223,8 +231,10 @@ its schema isolates. The list is data: it brings no lifecycle events and no
   starts, so the root's `blocked` handler (never `failure`) matches
   `err.code == 'dm.list.requirement'`. A dry run reports every bad row at
   its row.
-- `claudine sequence ./roster.yaml` runs nothing: it reports the list's
-  findings, or that the file defines no `sequence`.
+- `claudine sequence ./roster.yaml` reports
+  `composition.list_not_runnable`. A YAML task targeting the whole list
+  reports the same code. See `darkmatter/docs/topics/list-documents.md`
+  and `darkmatter/docs/topics/loading-data.md` for rendering rules.
 
 ## Results
 
@@ -356,4 +366,4 @@ the replacement above. A near miss for a key the task accepts, such as
 `wth:` on a prompt step, is a warning. The step still runs.
 
 A runnable nesting example is in
-`claudine/docs/examples/sequence-containers.md`.
+`claudine/docs/examples/sequence-containers.yaml`.

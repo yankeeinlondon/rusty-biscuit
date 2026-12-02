@@ -33,16 +33,28 @@ This page covers every event, how to write its actions, and what each action
 can read. [Flow Control](flow-control.md) explains the directives (`retry`,
 `proxy`, …) in depth.
 
-A sequence can handle a row refusal discovered after `initialize` using the
-typed code and property. For example, when a sequence expression produces
-a row containing an action key, the `blocked` handler can name that key.
+A Markdown sequence can handle a computed row refusal with the registered
+error code and its typed property detail. In this example `initialize` supplies
+a row whose `shell` key is refused during preflight. The `blocked` handler
+reports `shell` and no row action starts.
 
-```yaml
+```markdown
+---
+sequence: '{{ rows }}'
+initialize:
+    - set: { rows: [{ name: review, shell: null }] }
 blocked:
     - when: "err.code == 'composition.markdown_row_action'"
       then:
           - warn: "Move {{ err.detail.property }} to a YAML task."
+---
+Review {{ seq.name }}.
 ```
+
+For a refusal raised while running a child, the enclosing sequence can
+use the same `err.code` predicate in its `failure` handler. See
+[Markdown sequence checks](sequences.md#run-one-markdown-action-for-each-state)
+for when Claudine can refuse an authored key before entering the lifecycle.
 
 ## Claudine Is a Lifecycle Host
 

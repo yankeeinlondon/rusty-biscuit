@@ -1473,15 +1473,17 @@ forbidden option is `composition.task_option_invalid`. `default-values` is
 a sequence declaration (`SEQUENCE_DECLARATION_KEYS`); a non-mapping value or
 a reserved key inside it is `composition.default_values_invalid`.
 
-Sequence tasks accept an exclusive `sequence:` list or file reference (source
-suffix grammar applies). A file reference takes one of three routes in
-`sequence/source.rs`: `is_list_document` (whole local YAML, not Markdown,
-`kind: list`, no offset or operator) → `plan_list_document`, rows from
-Darkmatter's shared renderer under the referrer's owner values;
-`is_formal_sequence` (whole file with a root `sequence:` and no
-`kind: list`, so `kind: sequence` or unkinded) → the runnable
-sequence-document route, its own values and events; anything with an
-offset/operator → lenient foreign data. Inside a Claudine run `load_data`
+Sequence tasks accept an exclusive `sequence:` list or file reference. At
+a Markdown owner's `sequence:` source, `is_list_document` recognizes a
+whole local `kind: list` YAML file and `plan_list_document` renders its states
+under the owner's prepared values. A whole `kind: sequence` or unkinded
+`sequence:` wrapper takes the legacy executable route, with its own values
+and events. A selector always reads foreign data. The source role controls
+whether those rows declare states or executable tasks. Executable dispatch
+to a whole list is `composition.list_not_runnable`, including a group
+catalog reference. The fixture corpus exercises executable tasks as whole
+YAML files and keeps Markdown trigger, completion, state, and refusal
+controls on the Markdown route. Inside a Claudine run `load_data`
 of a `kind: sequence` file returns rendered rows whatever is installed:
 `composition::compose_options_with_context` puts `claudine_hosts()` on
 `ComposeOptions::with_list_hosts` as a deferred `lists::ListHosts` (list

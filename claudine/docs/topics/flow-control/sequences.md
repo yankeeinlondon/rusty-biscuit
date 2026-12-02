@@ -39,14 +39,29 @@ A non-null document-level `prompt:` uses inline composition. A body,
 `prologue:`, or `epilogue:` supplies the compose prompt when `prompt:` is
 absent or null. An empty list still requires a prompt source. The code
 `composition.markdown_sequence_without_action` points to the `sequence:`
-declaration when the source is missing.
+declaration when the source is missing. With an inline list, expression,
+shell source, or explicit data selection, Claudine can check for a declared
+prompt before `initialize`. For a whole-file reference, it checks when
+preflight reads and classifies the file. A whole `kind: sequence` file
+or an unkinded file with a top-level `sequence:` keeps its executable tasks
+and can run without a Markdown prompt.
 
 Keep executable fields such as `shell:` and `prompt:` in YAML tasks.
 Claudine reports `composition.markdown_row_action` on every offending
 Markdown row or template key it can observe, including a key set to null.
 A YAML task can call the Markdown document with either `prompt: ./review.md`
 or `sequence: ./review.md`. The child runs its own container lifecycle and
-returns the array of row outputs.
+returns the array of row outputs. For example, save the Markdown above
+as `review.md` and call it from this YAML workflow.
+
+```yaml
+kind: sequence
+sequence:
+    - name: review
+      prompt: ./review.md
+    - name: check
+      shell: just check
+```
 
 The child starts with its authored frontmatter and inherits the caller's
 values. Properties declared `isolated` by either document stay at the call
@@ -57,7 +72,10 @@ Use `claudine sequence ./review.md --dry-run --json` to check the
 sequence without launching it. Each forbidden key gets its own diagnostic
 at the original row. A refused row has no prompt preview, and the report
 can still preview a readable sibling. Values written by `initialize`
-and rows from a shell command stay deferred. A local list finding names
+and rows from a shell command stay deferred. An authored inline row or
+template action is refused before lifecycle entry. A forbidden key first
+found while evaluating a sequence expression is reported in preflight,
+after `initialize` and before any row runs. A local list finding names
 both the source key and the Markdown reference that uses it.
 
 ## Container grammar
@@ -342,20 +360,20 @@ is `composition.default_values_invalid`. **Planned:** applying
 checked and then not read.
 
 ```yaml
----
+kind: sequence
 sequence:
-    - name: alpha            # no executable → composes this document's body
+    - name: alpha
+      prompt: ./research.md
       topic: parsing
     - name: run-tests
       shell: just test
     - name: review
       prompt: "@prompts/review.md"
+      topic: parsing
       with:
           topic: "{{ seq.topic }}"
     - name: build-phase
       group: build-group@my-catalog.yaml
----
-Work on {{ seq.topic }}.
 ```
 
 ### Document classes
@@ -371,7 +389,8 @@ authored frontmatter, never from values a caller passes; a key holding
 | Inline-compose document | Markdown with `prompt` and no `sequence` | refused | runs it inline | runs it inline |
 | Compose sequence | Markdown with `sequence` and no `prompt` | refused | refused | calls the sequence |
 | Inline sequence | Markdown with `sequence` and `prompt` | refused | refused | calls the sequence |
-| Data file | YAML (`.yaml`, `.yml`, or no extension), JSON, JSON5, JSONL, NDJSON | refused | refused | refused |
+| Whole list document | YAML with `kind: list` | `composition.list_not_runnable` | `composition.list_not_runnable` | `composition.list_not_runnable` |
+| Other data file | YAML (`.yaml`, `.yml`, or no extension), JSON, JSON5, JSONL, NDJSON | refused | refused | refused |
 
 A file of any other format is refused by both. A refusal is
 `composition.operation_mismatch`, located at the executable, in the dry run
@@ -419,7 +438,8 @@ task runs, for that run only. It is the same word, and the same rules, as the
 ([Passing values with `with:`](flow-control-reference.md#passing-values-with-with)).
 
 ```yaml
-# sequences/review.md
+# sequences/review.yaml
+kind: sequence
 sequence:
     - name: review
       prompt: "@prompts/_reviews/feature-review.md"
@@ -778,8 +798,10 @@ is unaffected by an error report about an earlier one.
 A local YAML file whose `kind` is `list` is a **list document**: a list of
 rows with an optional `template:`, `$state`, and `$schema`, written once and
 read by any document. Darkmatter defines the format and renders it; see
-[Lists](../../../../darkmatter/docs/topics/loading-data.md#lists). When a
-sequence references a list document whole, each rendered row becomes a step.
+[List documents](darkmatter/docs/topics/list-documents.md) for the file
+format and [Loading data](darkmatter/docs/topics/loading-data.md#lists) for
+`load_data`. When a Markdown sequence references a list document whole, its
+document action runs once per rendered row.
 
 ```yaml
 # roster.yaml
@@ -807,7 +829,7 @@ and `Ghostty` (`slug: ghost`, `file: ghost.md`), and both have
 `about: terminals`. A row's `id`, `index`, `count`, `is_first`, `is_last`,
 and `sequence_id` are the step's usual [state](#step-state).
 
-What a list document reads, and what it is not:
+The list document uses the referencing sequence’s prepared inputs.
 
 - **Its templates and `$schema` read the referencing document's values**:
   its prepared frontmatter, with `--set` values and `initialize` writes
@@ -829,16 +851,15 @@ What a list document reads, and what it is not:
   no template filled, like any other YAML file.
 - **Only YAML is a list document.** A Markdown or JSON file that declares
   `kind: list` is read as ordinary data.
-- **Run directly, it has no steps.** `claudine sequence ./roster.yaml`
-  checks the file's structure (a stray `sequence:` fails with
-  `dm.list.invalid_root`) and then reports that the file declares no
-  sequence.
+- **Direct dispatch is refused.** `claudine sequence ./roster.yaml` reports
+  `composition.list_not_runnable` at `kind:`. An executable task targeting
+  the whole file reports the same code and identifies the calling property.
 
 A list that cannot be rendered fails the run with its `dm.list.*` code,
 unchanged; Claudine adds no code of its own. The error names the list file
 and the property, such as `list[1].id` for the pointer `/list/1/id`, and
 `err.detail` carries the fields Darkmatter documents for that code (see
-[List errors](../../../../darkmatter/docs/topics/loading-data.md#list-errors)).
+[List errors](darkmatter/docs/topics/loading-data.md#list-errors)).
 A dry run reports every bad row, each at its row, and still checks the rows
 that render.
 
@@ -886,7 +907,7 @@ offset reads the selected data without the file's list declarations.
 | The reference | Read as | What runs |
 | --- | --- | --- |
 | `sequence: ./roster.yaml`, the file declares `kind: list` | a list document | Darkmatter renders the rows under the referencing document's values; each row is a step of the referencing sequence |
-| `sequence: ./steps.yaml`, the file declares `kind: sequence`, or has no `kind` and a root `sequence:` | a sequence document | the file runs as a sequence of its own: its values, `$schema`, events, and rows that carry executables, (see [What a referenced sequence reads](#what-a-referenced-sequence-reads)) |
+| `sequence: ./steps.yaml`, the file declares `kind: sequence`, or has no `kind` and a root `sequence:` | a sequence document | the file runs as a sequence of its own: its values, `$schema`, events, and rows that carry executables (see [What a referenced sequence reads](#what-a-referenced-sequence-reads)) |
 | either file with an offset or operator (`./roster.yaml -> list`, `::map(…)`) | data | the rows as written, with the [lenient](#strictness-depends-on-provenance) rules and no template |
 
 Both whole-file routes render their rows with the same renderer, so moving
@@ -1586,7 +1607,8 @@ task that edits a later container's file. Here the `added` step never runs,
 even though its command is already approved:
 
 ```yaml
-# root.md frontmatter
+# root.yaml
+kind: sequence
 sequence:
   - name: rewrite
     side_effect: { append_line: [child.yaml, "  - { name: added, shell: echo child }"] }
@@ -1630,15 +1652,14 @@ refusal, not a generic one: an OpenCode task with no model is
 `err.detail` are the refusal's own, so a handler can pick out one cause:
 
 ```yaml
----
+kind: sequence
 sequence:
   - name: child
-    prompt: child.md   # agent: opencode, and no model anywhere
+    prompt: child.md   # child.md sets agent: opencode
 failure:
   - when: "err.code == 'composition.model_required'"
     then:
       - append_line: [needs-model.txt, "{{ err.detail.provider }} needs a model"]
----
 ```
 
 Here the run still stops with exit `1`, and `needs-model.txt` gets the line
@@ -2250,14 +2271,13 @@ on what such a file holds, or on whether it exists, is reported as
 as it is now:
 
 ```yaml
----
+kind: sequence
 agent: claude
 initialize:
   - ensure_file: [gen/notes.md, "Notes."]
 sequence:
   - name: review
     prompt: review.md        # review.md has `::file gen/notes.md`
----
 ```
 
 ```text
@@ -2401,70 +2421,13 @@ and a step that only declares `name: review` previews the text of
 `intro.md` even when the invocation has no body. A section the root's
 `initialize` creates stays unchecked in the dry run.
 
-With every task running `child.md`, the probe still checks the invocation:
-
-```markdown
----
-divisor: 0
-sequence:
-  - name: child
-    prompt: child.md
----
-
-::file gen/notes.md
-
-{{ 10 / divisor }}
-```
-
-the dry run reports the missing `gen/notes.md`
-(`dm.reference.missing_transclusion`) and the division by zero
-(`dm.expression.evaluation_failure`), and exits `2`. The real run stops at
-the missing file, which its pre-flight walk meets first, but the division
-does not read that file, so the dry run composes the rest without it and
-reports both. A target the root's
-`initialize` creates is `ℹ not checked`; one its `start` or a task writes
-comes after the probe, so it is still missing. An empty body is accepted,
-and `sequence: []` probes nothing.
-
-The probe runs at each root step's position in order, and the run stops at
-the first position it refuses. A step with no executable composes the
-document's own body, so its preview is the probe at its position and its
-row is under that step; every other step's position is probed under the
-document, whatever it names (`prompt:`, `shell:`, `side_effect:`, `group:`,
-`sequence:`, or `task:`). A plan mixing the two still checks every
-position:
-
-```markdown
----
-divisor: 0
-sequence:
-  - name: body
-  - name: child
-    prompt: child.md
----
-
-{{ seq.index == 2 ? 10 / divisor : 1 }}
-```
-
-stops the real run at the second step's probe, and the dry run reports the
-division by zero under the document; moved to `seq.index == 1`, it is the
-`body` step's own row. A cause every position meets alike (a missing
-`::file`) is one row, wherever it is first reported.
-
-The real run stops at the first position that refuses, but no position's
-composition reads another's, so the dry run probes every position and
-reports each one's own failure. Each row under the document names, as a
-related location, the step it was met at:
+A Markdown state sequence probes its document action at each row's position.
 
 ```markdown
 ---
 first: 0
 second: 0
-sequence:
-  - name: one
-    prompt: child.md
-  - name: two
-    prompt: child.md
+sequence: [one, two]
 ---
 
 {{ seq.index == 1 ? 10 / first : 1 }}
@@ -2472,9 +2435,10 @@ sequence:
 {{ seq.index == 2 ? 10 / second : 1 }}
 ```
 
-reports both divisions, one met at step `one` (`sequence[0]`) and one at
-step `two` (`sequence[1]`); the real run stops at the first. Correcting
-`first` leaves only the second.
+The dry run reports both divisions, one at state `one` (`sequence[0]`)
+and one at state `two` (`sequence[1]`). The live run stops at the first
+refusal. Correcting `first` leaves only the second. A missing inclusion
+the root's `initialize` creates stays unchecked in the dry run.
 
 When the document's own values fail their checks (an inline
 `prompt: "{{ 10 / divisor }}"` with `divisor: 0` is evaluated as a value),
@@ -2682,7 +2646,7 @@ implemented.
 
 ## Container lifecycle and recovery
 
-Try the [executable container example](../../examples/sequence-containers.md)
+Try the [executable container example](claudine/docs/examples/sequence-containers.yaml)
 for a sequence containing both a nested sequence and a group.
 
 Root sequences initialize before static preflight. Nested containers initialize
