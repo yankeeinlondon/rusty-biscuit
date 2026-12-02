@@ -353,7 +353,9 @@ no longer watches files, so its user docs no longer describe fseventsd.
       the script. For `scripts/test-sweep.py`, run only the classes that
       need no stub on `PATH` there: `EstimateTests WorktreeScopeTests
       WorktreeListShapeTests CargoMetadataShapeTests EngineTests
-      LauncherTests` (34 tests).
+      LauncherTests` (34 tests). A `ScheduleTests` case that drives the in-memory
+      scheduler and starts no stub (`-k relative_launchd`, for example)
+      also runs there.
 - **A GUI backend over SSH has no window server.** A process started over
   SSH (a push or `just test-l2` on `BUILD_MACOS`) runs in launchd's
   `Background` session (`launchctl managername`); only the desktop login's
@@ -626,3 +628,9 @@ fixture that reaches `apfs_container` without patching it spends most of its
 time there; patch it everywhere except the test that is about APFS rows. The
 first run of freshly extracted scripts on that host also took 51 s, and the
 same run was fast afterwards, so read staged files once before timing a run.
+
+`launchd` accepts a relative `StandardOutPath` and opens it under the job's
+`WorkingDirectory`, while `launchctl print` preserves the relative spelling.
+A status reader must supply that base rather than opening the path from its
+own launch directory. Verified 2026-12-02 with temporary agents in `gui/501`:
+both absolute and relative output paths wrote the expected file and exited 0.

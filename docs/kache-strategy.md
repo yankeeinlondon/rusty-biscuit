@@ -409,7 +409,13 @@ Shared blocks and snapshots can reduce actual savings.
   remove, and those it keeps with the reason (`Kept <path>: <reason>`).
 - **Not assessed** and `Estimate incomplete` name anything that could not be
   read. The command then exits nonzero, and the affected volume's `Free after`
-  reads `Incomplete`.
+  reads `Incomplete`. A volume is affected when the unassessed part is on it
+  (a target counts as being on the volume where the sweep found it, even if
+  it has since moved); on macOS, an APFS volume whose capacity cannot be read
+  also affects the other volumes in its container. When the volume cannot be
+  known, for example a project directory the sweep could not search, every
+  volume is affected. A later target on an affected volume is previewed with
+  the 120 GB pressure cap, because its projected free space is unknown.
 - A worktree that is removed, replaced, or made unreadable after the sweep
   found it (for example, its `.git` entry is deleted while the preview runs)
   is named in the same way, beside its entry under **Checkouts** and as
@@ -456,6 +462,9 @@ which can differ from what the manual preview uses:
 | `Cannot start: runner missing: <path>`, `working directory missing: <path>`, `interpreter missing: <path>`, `no command is registered` | The job is registered but cannot start; see [Repair a schedule that cannot start](#repair-a-schedule-that-cannot-start) |
 | `Cannot start: the registered command could not be read`, with the reason on the next line, for example `could not read the loaded command: ExecStart.data[1]: not an (sasb...) entry` | The job is registered, but the scheduler described its command in a shape status cannot trust, so what it starts is unknown and `Runner` reads `unknown`. The reason names the field and entry, here the second `ExecStart` command systemd reported: every command is checked, not only the first. Reinstall to replace it |
 | `Runner`, `Directory` | The script and working directory the job runs |
+| `Log` | The log the job itself writes and that `Last result` and `Last logged` are read from: the registered `SWEEP_LOG`, else the runner's default as the scheduler would start it (see the log paragraph below). A `SWEEP_LOG` set only in the shell running status describes a manual run and never changes it. On Linux and WSL2, `bash scripts/linux-cargo-sweep.sh status` ends with the last five lines of each such log under `--- last run: <registration> log <path> ---`; a log that is absent or cannot be read has no tail |
+| `History unavailable: the log path is unknown: …`, `History unavailable: the loaded job has no stdout path, …` | Where the job logs cannot be told: its own environment could not be read, or it leaves the log to the scheduler's environment (systemd's user manager) and that could not be read, or (macOS) the loaded job has no output file, so launchd discards its output, or the registered log path is relative and the directory the job runs in is not registered. `Last result` shows the scheduler's own result alone |
+| `Then runs <command>` (native Windows: `Then runs:`) | The job runs more than one command in turn, for example a systemd drop-in added an `ExecStart` or a Windows task holds a second action. `Runner` and `Directory` describe the first command, which starts the job; each later one is listed in order. Install and rollback compare the whole list, so reinstall to leave the sweep command alone |
 | `Roots … (registered explicitly; …)` | An older registration that froze a root list instead of discovering worktrees |
 | `Settings SWEEP_MAX_SIZE=100GB (manual 120GB)` | A registered `SWEEP_*` setting that differs from the manual invocation. Only differences are shown; `same as the manual preview` means none |
 | `Settings … inherited from the scheduler: unknown` | Settings the registration does not set, so the scheduler's own environment decides them |
@@ -469,8 +478,12 @@ which can differ from what the manual preview uses:
 process exited cleanly. A run that found a build in progress exits 0 so the
 scheduler does not count it as a failure, yet it cleaned nothing. Only the
 run's own log tells these apart: on Linux and WSL2 the runner's log
-(`SWEEP_LOG` or `~/.local/state/rusty-biscuit-sweep.log`), on macOS the
-launch agent's configured output log. The runner writes each run into that
+(the `SWEEP_LOG` registered with the job, else
+`rusty-biscuit-sweep.log` in the state directory the scheduler gives the job,
+usually `~/.local/state`; see the log paragraph below), on macOS the launch agent's
+configured output log. Status reads the log of the registered job, so
+running it with a different `SWEEP_LOG` (for example, after directing a
+manual sweep elsewhere) does not change what it reports. The runner writes each run into that
 log between a start line and an exit line, with the outcome in between:
 
 ```text
@@ -553,11 +566,16 @@ Schedule: Ready | Next 12/03/2026 04:00:00 | Last result success 2026-12-02T04:0
 ```
 
 A log that exists but cannot be read, for example while another process holds
-it open exclusively, replaces `Last logged` with
+it open exclusively or when a directory stands at its path, replaces
+`Last logged` with
 `History unavailable: could not read <path>: <reason>`. The rest of the line,
 `Last result` included, is unchanged, and the preview exits as it would
 without the problem. `windows-cargo-sweep.ps1 -Operation status` prints the
-same line in place of the log's last lines and still succeeds.
+same line in place of the log's last lines and still succeeds. A task whose
+`-LogPath` is relative is read in the task's working directory; one with no
+working directory shows
+`History unavailable: the log path is unknown: logs\sweep.log is relative and the task has no working directory`
+in the same place and reads no log.
 
 A task that cannot be read shows
 `Unknown | Registration unreadable: <message>` rather than `Not installed`,
@@ -685,17 +703,86 @@ worktrees. It registers one job with the platform's scheduler:
 | macOS | launch agent `com.ken.rusty-biscuit-sweep`, `~/Library/LaunchAgents/com.ken.rusty-biscuit-sweep.plist` | Sunday and Wednesday 04:00 (launchd cannot express "every 3 days at a fixed time"; twice weekly keeps the 04:00 window) | `~/Library/Logs/rusty-biscuit-sweep.log` |
 | Native Windows | Task Scheduler task `RustyBiscuit-CargoSweep` | daily 04:00; runs when next possible after a missed start, whether or not you are signed in | `%LOCALAPPDATA%\rusty-biscuit\logs\cargo-sweep.log` |
 
-On Linux and macOS, setting `SWEEP_LOG` when you install moves the log, and
-`XDG_STATE_HOME` moves the Linux default.
+On Linux and macOS, setting `SWEEP_LOG` when you install moves the log: the
+installer registers it with the job, and a log the job names itself always
+wins. Otherwise a Linux job writes `rusty-biscuit-sweep.log` in its
+`XDG_STATE_HOME`, else in `$HOME/.local/state`, using the values the job
+starts with. Status works out that path the same way; the shell you run it
+from never changes it. Each scheduler starts its job with different values:
 
-If a scheduled run on Linux, WSL2, or native Windows cannot append to its log
-(for example, the path is a directory, or another process holds the file), it
-still cleans up, because skipping the cleanup would let the disk fill. It
-prints `sweep: history unavailable: could not append to <path>: <reason>`
-with the run's output, which reaches the systemd journal or cron's mail
-(Task Scheduler keeps none), and exits nonzero even after a clean run, so the
-scheduler's `Last result` shows that the run left no log entry. On macOS,
-launchd itself writes the job's output to the log. On Linux and WSL2 the systemd timer
+- **systemd timer:** the job inherits the user manager's environment, and
+  settings in the service unit take precedence. Status reads the manager's
+  environment from its structured `Environment` D-Bus property (what
+  `busctl --user get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager Environment`
+  prints), so a value containing spaces is read exactly.
+- **cron:** the job inherits the crontab's `NAME=value` lines above its entry
+  (cron itself sets `HOME` and no `XDG_STATE_HOME`), and the entry's own
+  `env NAME=value` settings take precedence. Install keeps those lines and
+  adds the entry below them, so they apply to it. With this crontab the job
+  logs to `/home/me/job state/rusty-biscuit-sweep.log`, and status reads and
+  tails that file:
+
+  ```text
+  MAILTO=me@example.com
+  XDG_STATE_HOME="/home/me/job state"
+  # rusty-biscuit-sweep (managed by scripts/linux-cargo-sweep.sh)
+  0 4 * * * cd /home/me/rusty-biscuit && env SWEEP_TIME_DAYS=14 ... /bin/bash /home/me/rusty-biscuit/scripts/linux-cargo-sweep.sh run
+  ```
+
+When the job does not name its log and status cannot read the scheduler's
+environment (for example, the user manager refuses its `Environment`
+property), status does not guess: it shows
+`History unavailable: the log path is unknown: <reason>`, with no `Log` row
+and no log tail.
+
+A relative log path names a file only together with the directory the job
+runs in, never the one you run status from. Install therefore stores a
+relative `SWEEP_LOG` (or a relative Windows `-LogPath`) as an absolute path
+under the primary checkout, so `SWEEP_LOG=logs/sweep.log just install-sweep`
+from any worktree registers `<primary checkout>/logs/sweep.log`. A
+registration that already holds a relative path (in `SWEEP_LOG`,
+`XDG_STATE_HOME`, or `HOME`, a launchd output path, or a task's `-LogPath`)
+is read relative to the job's own directory: the runner's checkout for a
+current Linux job, the registered working directory for a legacy job with
+explicit roots, a launch agent, or a scheduled task. When the registration
+does not say that directory, status reports
+`History unavailable: the log path is unknown: logs/sweep.log is relative and …`
+and shows the scheduler's own result alone.
+
+A scheduled run that cannot record its history still cleans up, because
+skipping the cleanup would let the disk fill. That holds both when the log
+cannot be opened (the path is a directory, or another process holds the file)
+and when it stops accepting writes partway through the run, for example
+because its volume is full. The run then prints one of these lines on
+standard error and exits nonzero even after a clean run, so the scheduler's
+`Last result` shows that the run's history is missing or incomplete. A failed
+cleanup keeps its own nonzero exit status.
+
+| Message | Platform and cause |
+| --- | --- |
+| `sweep: history unavailable: could not append to <path>: <reason>` | Linux, WSL2, native Windows: the log could not be opened. The run's output goes to the systemd journal or cron's mail instead (Task Scheduler keeps none) |
+| `sweep: history unavailable: could not write to <path>: <reason>` | Linux, WSL2, native Windows: a write to the log failed after it was opened. The rest of the output is dropped, and the log keeps what it received before, without the run's exit line, so status never reads it as a finished run |
+| `sweep: history unavailable: could not write to the scheduler output: <reason>` | Linux, WSL2: the log could not be opened, and the journal or cron's mail then stopped accepting output too |
+| `sweep: history unavailable: could not write the run's output: <reason>` | macOS: launchd opens the log and hands it to the run, and a write to it failed. launchd sends this line to the same log, so the exit status may be all that remains |
+
+For example, a Linux run whose log volume fills up while it cleans prints the
+line below, and `just sweep-status` then shows the systemd timer's
+`Last result: exit-code (exit status 1)`:
+
+```text
+sweep: history unavailable: could not write to /home/me/.local/state/rusty-biscuit-sweep.log: No space left on device
+```
+
+On Linux and WSL2 the runner keeps the log to its newest 1,000 lines once it
+passes 2,000. A trim that fails prints
+`sweep: <path> was not trimmed: <reason>` and leaves the run's exit status
+unchanged, because the run's own result was already recorded.
+
+A manual `just sweep` on Linux or macOS whose output stops accepting writes
+also finishes its cleanup, then prints
+`sweep: output unavailable: <reason>` and exits nonzero.
+
+On Linux and WSL2 the systemd timer
 keeps running after you sign out only when linger is enabled. If the installer
 says sweeps may stop after sign-out, an administrator can enable it with
 `sudo loginctl enable-linger "$(id -un)"`.
@@ -743,7 +830,12 @@ That anchoring gives the schedule these properties:
   with a command it cannot fully check (for example
   `the new registration does not read back cleanly: could not read the loaded command: ExecStart.data[1]: …`,
   or on native Windows `the task did not read back as written: Action unknown: Actions[1] is null`),
-  or cannot read it back at all. It also fails when the job would run with
+  or cannot read it back at all. Every command the job runs counts, not only
+  the first: a systemd drop-in that adds an `ExecStart` after the sweep fails
+  install with `the scheduler reports [[…], ['/bin/false']] in …, expected […] in …`,
+  and on native Windows a second action fails it with
+  `the task did not read back as written: later actions requested none, registered …`.
+  It also fails when the job would run with
   other settings than the ones installed, each named with both values. On
   Linux and macOS these are the `SWEEP_*` settings and `SWEEP_LOG`, read from
   what the scheduler will start the job with, so a systemd drop-in that
@@ -772,15 +864,17 @@ That anchoring gives the schedule these properties:
   is kept.
 - **A rollback is checked, not assumed.** After a failed replacement the
   restored job is read back and compared with the job read before the change:
-  its command, directory, and the same settings as above. A difference is
+  every command in order, its directory, and the same settings as above. A difference is
   named with both values instead of being reported as restored, for example
   on Linux
   `sweep: rollback could not restore the previous rusty-biscuit-sweep.timer: it runs with other settings: SWEEP_MAX_SIZE previously 80GB, restored 8GB`
   (a unit file edited without `systemctl --user daemon-reload` returns its
   edited settings when the rollback reloads it), or
   `sweep: rollback could not restore the previous cron entry: …`. On native
-  Windows the whole action is compared, cap arguments included, and the
-  scheduler's own error is kept:
+  Windows every action is compared, cap arguments included, both to decide
+  whether the task a failed replacement left behind is still the previous one
+  and to report the restore (`later actions previously none, restored …`), and
+  the scheduler's own error is kept:
   `Installing the sweep schedule failed: Access is denied. The previous definition was registered again but reads back differently: -MaxSizeGB previously 80, restored 8. Now registered: …`;
   a restored task that cannot be read is reported as
   `… registered again but could not be read back. Now registered: unknown, …`.
@@ -1124,7 +1218,8 @@ fails in ways that read as a missing key or a missing mount point.
   package area only) and would have fought every full build.
 - Every sweep applies a 200 GB cap (`SWEEP_HARD_MAX_SIZE`), regardless of free
   space. Below 100 GiB free (`SWEEP_MIN_FREE_GIB`), it uses the tighter 120 GB
-  cap (`SWEEP_MAX_SIZE`); unreadable free space also selects the tighter cap.
+  cap (`SWEEP_MAX_SIZE`); unreadable free space also selects the tighter cap,
+  and so does, in the preview, a volume whose projection is `Incomplete`.
 
 **Revisit when:** representative build and edit cycles repeatedly exceed a cap
 and cleanup causes costly rebuilds. Measure the useful working set before

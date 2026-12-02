@@ -482,6 +482,12 @@ The repository's Windows sweep scripts target `powershell.exe` (5.1, .NET
 Framework), but an SSH session to `BUILD_WIN` opens PowerShell 7. Run a 5.1
 script there as `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy
 Bypass -File <script>`, or a 7-only construct passes and 5.1 fails later.
+To run `scripts/test-sweep-windows.ps1` there, `scp` every top-level file of
+`scripts/` into one fresh `$env:TEMP` directory, not only the `.ps1` files the
+suite dot-sources: it copies its whole directory as the shipped scripts, and
+its remote-loader and preflight cases read `windows-sweep-remote.ps1` and
+`storage-preflight.sh` from it, failing with "Could not find file" otherwise
+(2026-12-02). Remove that directory afterwards.
 Traps 5.1 sets that 7 does not (found 2026-12-01 writing
 `scripts/windows-sweep-scope.ps1`):
 
@@ -541,6 +547,15 @@ Traps 5.1 sets that 7 does not (found 2026-12-01 writing
   `icacls /deny (RX)` ACE for its own user, so a fixture cannot produce an
   unreadable directory that way on this rig. Probe whether the deny took
   effect before asserting on it.
+- A write that fails after a successful open, as one to a full volume does,
+  needs no admin rights or small disk: open the file from the test with
+  `[System.IO.File]::Open($path, "Open", "ReadWrite", "ReadWrite")` and call
+  `.Lock(0, 1TB)` on it. The process under test still opens the file for
+  append, and each write then fails with "The process cannot access the file
+  because another process has locked a portion of the file." An exclusive
+  (`FileShare.None`) handle instead makes the open itself fail. `Tee-Object
+  -Append` terminates its pipeline, and the producer feeding it, on such a
+  write (measured 2026-12-02 on `build-win`, 5.1; `scripts/test-sweep-windows.ps1`).
 
 ## POSIX tools shadowed on PATH inside recipes
 
