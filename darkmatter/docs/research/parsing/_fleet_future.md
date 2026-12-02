@@ -31,3 +31,5 @@ sequence:
         name: Summarize Research
         
 ---
+
+> **Proposed syntax.** This sketch cannot be run as a Claudine sequence.
