@@ -272,6 +272,16 @@ decisions-for-review:
       directory (Claude, Gemini, Qwen, Pi), not only for the walking providers.
     Redo: one line each in `plan.rs` or `read.rs`, plus the matching test
     rows.
+  - |-
+    The shared schema had isolated argv as if it were a document control.
+    The existing CLI gives bare positional arguments to every sequence step
+    and keeps them across a proxy. I made argv inheritable in the shared
+    schema so the new uniform call rule preserves that behavior. Authors
+    can still isolate argv in their document schema. Keeping shared
+    isolation would make each child define or explicitly receive argv and
+    would change existing calls. To choose that alternative, restore the
+    schema's isolation, regenerate the shipped schema, and update the CLI
+    documentation and positional argument tests.
 source_files_during_phase_2:
 - claudine/cli/tests/l1/dry_run_independent_references.rs
 - claudine/cli/tests/l1/dry_run_one_row_per_cause.rs
@@ -367,34 +377,119 @@ docs_created_during_phase_3: []
 skills_files_updated_during_phase_3:
 - .claude/skills/claudine/module-map.md
 message-to-agent: |-
-  Resume at Phase 4. Both `2026-11-26-list-documents` and
-  `2026-11-26-markdown-sequence-states` cleared review. Reuse the existing
-  source classification in `sequence/source.rs` and the graph's
-  `Loader::load_markdown_sequence` route for YAML `prompt:` and `sequence:`
-  calls. Apply the shared caller-value fold and use the existing dispatch
-  when a deferred target resolves. Preserve the whole executable wrapper
-  route and the state-only Markdown row schema.
+  Phase 5 connects the passive default-model reader to provider selection.
+  Use InvocationContext::default_model(provider, &DefaultModelContext) and
+  take_unreported to emit each unreadable source once. Build the same context in
+  prediction and execution, including project_config_included or the structured
+  format variant. Use OverlayPlan::hides_native_config() for forwarding after
+  overlay materialization. Never report raw model values or config contents in
+  the unreadable-source finding.
 
-  Phase 5 wires the passive model reader into model selection. Its API:
-  - `InvocationContext::default_model(provider, &DefaultModelContext)`
-    returns a cached `Arc<DefaultModelLookup>` (`model()`, `source()`,
-    `outcome`, `unreadable`).
-  - `ctx.default_models().take_unreported(&lookup)` yields each unreadable
-    source once per invocation, for the info finding.
-  - `DefaultModelContext::new(&home_baseline, &env)`, followed by
-    `.with_project(cwd, repo_root)` and
-    `.with_project_config(provider::project_config_included(provider, args))`.
-    Use `project_config_included_in_format` for structured launches.
-    Prediction and execution must build the context the same way.
-  - `OverlayPlan::hides_native_config()` tells you when the native config
-    cannot be what the provider will read.
-  - When the dry run reports `config.provider_default_unreadable`, set its
-    `dry_run_report` to true in `registry/codes.rs` and add the check-code
-    fixtures.
-  - A found model is a value only: the `"default"` placeholder and the
-    forwarding rules in the spec still apply.
-  Never put a model value or config text in a diagnostic; `reason` is
-  already safe.
+  Phase 4 adds defined caller inputs and data defaults to CallerInputLayers.
+  Read the selection hints through the graph and preserve their calling source
+  when replacing provider and model selection. Warnings for ordered agent writes
+  and dynamic targets are registered. Phase 5 owns the dry-run status mapping.
+source_files_during_phase_4:
+- claudine/cli/src/commands/compose/mod.rs
+- claudine/cli/src/commands/compose/prep.rs
+- claudine/cli/src/commands/document_check/keys.rs
+- claudine/cli/src/commands/document_check/mod.rs
+- claudine/cli/src/commands/document_check/preview.rs
+- claudine/cli/src/commands/document_check/tasks.rs
+- claudine/cli/src/commands/sequence.rs
+- claudine/cli/src/commands/wrap/sequence/container.rs
+- claudine/cli/src/commands/wrap/sequence/iterate.rs
+- claudine/cli/src/commands/wrap/sequence/jit.rs
+- claudine/cli/src/commands/wrap/sequence/jit/tests.rs
+- claudine/cli/src/commands/wrap/sequence/mod.rs
+- claudine/cli/src/commands/wrap/sequence/phase1c.rs
+- claudine/cli/src/commands/wrap/sequence/providers.rs
+- claudine/cli/src/commands/wrap/sequence/resolve.rs
+- claudine/cli/src/commands/wrap/sequence/review/tests.rs
+- claudine/cli/src/commands/wrap/sequence/task_run.rs
+- claudine/cli/src/commands/wrap/sequence/task_run/tests.rs
+- claudine/cli/tests/fixtures/check/codes/agent_conditional_set/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/agent_conditional_set/control/ask.md
+- claudine/cli/tests/fixtures/check/codes/agent_conditional_set/control/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/agent_conditional_set/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/agent_conditional_set/finding/ask.md
+- claudine/cli/tests/fixtures/check/codes/agent_conditional_set/finding/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/agent_unverifiable_target/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/agent_unverifiable_target/control/seq.yaml
+- claudine/cli/tests/fixtures/check/codes/agent_unverifiable_target/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/agent_unverifiable_target/finding/seq.yaml
+- claudine/cli/tests/l1/compose_caller_file_provenance.rs
+- claudine/cli/tests/l1/dry_run_body_mode.rs
+- claudine/cli/tests/l1/dry_run_body_source.rs
+- claudine/cli/tests/l1/dry_run_check.rs
+- claudine/cli/tests/l1/dry_run_interactive_session.rs
+- claudine/cli/tests/l1/dry_run_launch_hints.rs
+- claudine/cli/tests/l1/main.rs
+- claudine/cli/tests/l1/provider_tail_launch.rs
+- claudine/cli/tests/l1/provider_tail_ownership.rs
+- claudine/cli/tests/l1/sequence_frozen_graph.rs
+- claudine/cli/tests/l1/sequence_list_parity.rs
+- claudine/cli/tests/l1/sequence_planned_model.rs
+- claudine/cli/tests/l1/sequence_referenced_state.rs
+- claudine/cli/tests/l1/sequence_sources_cli.rs
+- claudine/cli/tests/l1/sequence_task_providers.rs
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_conditional_set_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_conditional_set_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_unverifiable_target_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_unverifiable_target_json.snap
+- claudine/cli/tests/l1/supplied_launch_origin.rs
+- claudine/cli/tests/l1/task_input_precedence.rs
+- claudine/lib/generated/globals.lifecycle.json
+- claudine/lib/generated/shipped.json
+- claudine/lib/src/composition/error/tests.rs
+- claudine/lib/src/composition/lifecycle/executor.rs
+- claudine/lib/src/composition/lifecycle/prewarm/sequence.rs
+- claudine/lib/src/composition/looping/container.rs
+- claudine/lib/src/composition/mismatch.rs
+- claudine/lib/src/composition/mod.rs
+- claudine/lib/src/composition/preflight.rs
+- claudine/lib/src/composition/prepare.rs
+- claudine/lib/src/composition/resolve.rs
+- claudine/lib/src/composition/runtime_state.rs
+- claudine/lib/src/composition/sequence/caller_values.rs
+- claudine/lib/src/composition/sequence/data.rs
+- claudine/lib/src/composition/sequence/document/tests.rs
+- claudine/lib/src/composition/sequence/grammar.rs
+- claudine/lib/src/composition/sequence/mod.rs
+- claudine/lib/src/composition/sequence/model.rs
+- claudine/lib/src/composition/sequence/preflight/check.rs
+- claudine/lib/src/composition/sequence/preflight/inputs.rs
+- claudine/lib/src/composition/sequence/preflight/inputs/tests.rs
+- claudine/lib/src/composition/sequence/preflight/mod.rs
+- claudine/lib/src/composition/sequence/preflight/providers.rs
+- claudine/lib/src/composition/sequence/preflight/providers/tests.rs
+- claudine/lib/src/composition/sequence/preflight/providers/tests/literal_hints.rs
+- claudine/lib/src/composition/sequence/preflight/shape.rs
+- claudine/lib/src/composition/sequence/preflight/tests.rs
+- claudine/lib/src/composition/sequence/preflight/tests/prepared_shell_values.rs
+- claudine/lib/src/composition/sequence/preflight/tests/provider_dependencies.rs
+- claudine/lib/src/composition/sequence/source.rs
+- claudine/lib/src/composition/sequence/task/group.rs
+- claudine/lib/src/composition/sequence/task/mod.rs
+- claudine/lib/src/composition/sequence/task/sequence.rs
+- claudine/lib/src/composition/sequence/task/tests.rs
+- claudine/lib/src/composition/types.rs
+- claudine/lib/src/diagnostics/registry.rs
+- claudine/lib/src/diagnostics/registry/codes.rs
+- claudine/lib/tests/l1/claudine_schemas.rs
+- claudine/lib/tests/l1/list_sequence_routes.rs
+- claudine/lib/tests/l1/sequence_schema.rs
+- claudine/registration/shared.yaml
+docs_updated_during_phase_4:
+- claudine/README.md
+- claudine/docs/cli/sequence.md
+- claudine/docs/topics/composition.md
+- claudine/docs/topics/flow-control/sequences.md
+- claudine/docs/providers/dispatch-inventory.json
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+- .claude/skills/claudine/SKILL.md
+- claudine/docs/use-skills/use-claudine/sequences.md
 ---
 
 # Implementation Log for 2026-11-18-ergonomic-sequences (7 phases)
@@ -947,3 +1042,183 @@ selection.
   resolution from the authoring file, and validation before child effects.
   Agent availability is checked on the public graph and through headless CLI
   preflight before the first task.
+- The focused L1 run passed all nine Phase 4 cases. It exercised rank and
+  explicit-null fallback on the public graph, branch-local agent evidence,
+  direct JSON5 and NDJSON roots, duplicate-key refusal, a late standalone task
+  reference, mixed cycles, matching inline and referenced runtime values, and
+  refusal before the root initializer for a known missing descendant.
+- The branch advanced during implementation. Commit `fafe6c8a8` included
+  earlier Phase 4 changes already written in the shared worktree. The file
+  inventory covers those changes in addition to the later working-tree edits.
+- Verified the inline and whole-list versions of both Markdown call routes
+  with the real CLI and fake provider. The fixtures check both emitted
+  prompts, inherited defaults, explicit isolated inputs, initialization,
+  sequence outputs, and inline write-back. In-process tests check that input
+  discovery reaches the same targets through inline and referenced scopes.
+- The 117-case recovery slice passed the executable-wrapper probe and retry
+  suites. Five focused newer cases passed with no slow tests. They cover
+  input discovery, missing and invalid descendants before initialization,
+  inherited agent defaults, and independent schema and body findings.
+- The CI scope calculator (`git status --porcelain --untracked-files=all |
+  awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py`) selected
+  `claudine`, `claudine-cli`, `test-toolkit`, `darkmatter`,
+  `darkmatter-cli`, and `darkmatter-lsp` with `change_class=package`.
+  Claudine packages have source changes. The other packages were selected
+  by the calculator's suite-input and test-input mappings. Cargo manifests
+  identify only `claudine-cli` and `claudine-contract` as direct
+  dependents, and the Claudine gate runs both.
+- Published the caller skill and regenerated the lifecycle diagnostic
+  catalog. Tier coverage reported no stranded tests. The Windows
+  comparison recipe creates a temporary commit, so Windows evidence is
+  left to CI under this phase's instruction against staging and committing.
+- The schema validator matrix measured 4.663 s in the focused rerun and
+  crossed 5 s in the package run. Split it into two bounded batches
+  with every existing case retained.
+- Targeted CLI coverage in `sequence_frozen_graph` includes
+  `data_root_json5_mapping_runs_nested_generic_prompt`,
+  `data_root_ndjson_rows_run_in_file_order`,
+  `data_root_rejects_duplicate_keys_before_a_task_runs`,
+  `caller_values_rank_equally_in_inline_and_referenced_sequences`,
+  `fallback_file_values_keep_the_origin_of_their_author`, and
+  `an_authored_value_equal_to_a_fallback_remains_defined_on_the_next_call`.
+  The data readers and schema validators retain their existing format and
+  input-shape tests. The CLI tests verify the new entry-point wiring against
+  those shipped readers, including written output and refusal before an effect.
+- The deferred dispatch cases check the task-file origin, mixed and
+  same-executable cycles, unapproved shells, and known missing descendants
+  before child initialization. The public graph test
+  `agent_evidence_respects_order_and_parallel_sibling_scope` checks prior
+  writes, a null clear, isolated call boundaries, and parallel siblings.
+  The dry-run fixtures cover both warning codes and a control for each.
+- The 152-test initialization slice passed, including
+  `a_known_nested_shape_error_precedes_root_initialize` and both cases of
+  `known_agent_refusal_blocks_root_initialize_and_earlier_tasks`. The
+  earlier schema matrix was replaced by `task_when_schema_shapes` (2.760 s)
+  and `container_loop_schema_shapes` (2.712 s) with no lost cases.
+- An intermediate broad run shared the build target with lint and began
+  recording missing fixture observations after lint replaced the CLI binary.
+  It was interrupted after 10,886 tests. The observation tests passed when
+  rerun with the correct build. Final build-dependent gates run serially.
+- The fallback rank regression exercises both native and quoted numbers.
+  A child can coerce the fallback for its own use while the next document's
+  authored number still takes precedence. The updated inline and referenced
+  template test also proves both templates read the same call-site default.
+- A manual run reproduced a later file input resolving a runtime write from
+  the sequence's directory. The two L1 cases of
+  `a_runtime_file_value_keeps_its_writers_directory` now pass in 0.828 s and
+  0.991 s. Runtime snapshots, group merge, and pass checkpoints carry the
+  author's source. A container preserves the prepared file projection
+  until a subsequent runtime write changes the input.
+- Updated the existing provider and referenced-state tests whose fixtures
+  expected a caller setter to override `with:` or a nested document's
+  authored value to override its caller. Tests of document-owned provider
+  selection now supply a sequence fallback. The whole executable wrapper
+  tests retain their existing coverage and behavior.
+- The executable dispatch tests in `sequence_frozen_graph` are
+  `deferred_sequence_resolves_from_the_task_file_at_its_turn`,
+  `deferred_sequence_detects_a_mixed_prompt_and_sequence_cycle`,
+  `deferred_sequence_detects_a_cycle_of_sequence_calls`,
+  `a_deferred_target_cannot_run_an_unapproved_shell_or_initialize`, and
+  `a_deferred_sequence_checks_known_agents_before_its_initializer`.
+  They observe the executed step or the refusal and absence of child effects.
+- The post-launch state tests include
+  `a_task_file_input_shadows_the_same_named_runtime_write`,
+  `a_task_file_input_shadows_the_same_named_sequence_cli_setter`,
+  `a_nested_documents_rows_read_caller_values_then_runtime_writes`, and
+  `a_coerced_fallback_stays_a_fallback_on_the_next_call`. The public graph
+  test `caller_fold_clears_pins_before_using_task_and_owner_defaults`
+  checks explicit null against a pinned selection. The Markdown route tests
+  `yaml_prompt_call_runs_a_markdown_sequence_with_filtered_caller_inputs`
+  and `yaml_sequence_call_runs_an_inline_markdown_sequence_after_its_initialize`
+  run inline and whole-list cases. Provider coverage includes
+  `a_called_markdown_body_uses_the_inherited_agent_default_without_a_provider_flag`
+  and the human and JSON snapshots for both agent availability codes.
+- The first full run stopped at its failure limit after 13,353 of 16,263
+  tests, with 20 failures and no slow tests. Updated the provider-tail,
+  model, derived-provider, and explicit-input expectations to exercise
+  the Phase 4 precedence. Renamed the explicit-input test module to
+  `task_input_precedence` and kept coverage for sections, file targets,
+  standalone task files, groups, nested calls, lifecycle shell approval,
+  and the blacklist. The model and provider-tail fixtures now place the
+  sequence's selection in the fallback channel.
+- Reproduced `argv_reaches_every_sequence_step_and_a_proxy_target` alone
+  and restored positional argument inheritance through the shared schema.
+  `an_isolated_argv_keeps_the_tasks_own_positional_value` proves that a
+  child can still isolate this input. The shipped schema isolation tests,
+  `claudine_document_controls_are_isolated` and
+  `a_yaml_sequence_root_isolates_its_controls_and_accepts_default_values`,
+  cover the Markdown and YAML declarations. `just shipped-schemas`
+  regenerated the Claudine schema artifact.
+- `a_late_with_shadows_the_setter` reproduced a discovery failure when a
+  caller supplied a missing file but the task's explicit input would
+  choose a valid one from a prior step's output. The exact test now passes
+  in 2.269 s and checks dry-run and live execution. Approval defers the
+  explicit input during discovery, and the task uses the actual output.
+  The full 30-test recovery slice passed.
+- The post-recovery affected-scope result adds `simplified-schema` through
+  schema artifact test inputs. The directly changed packages, Cargo
+  reverse dependency, and change class are unchanged.
+- The 103-test compatibility slice passed across preflight and execution
+  parity, referenced prompt checks, provider tails, and wrapper sequences.
+  Its first candidate selected 629 tests, so the filter was narrowed to
+  modules and cases that exercise the changed paths.
+- Before restarting the suite, ran the existing schema supplier test
+  `a_schema_row_for_a_sequence_supplied_value_has_no_document_position`
+  alone. Its CLI setter case was mislabeled as a task `with:` value. The
+  caller fold now preserves the supplier along with the file origin, and
+  the test passed unchanged in 2.017 s. The three old launch-origin cases
+  now check that schema-isolated `interactive` and `timeout` values stay
+  with the caller when supplied by initialization, a prior task, or a
+  setter. Their input fixtures are unchanged. A 53-test slice passed for
+  launch, retry, and file provenance and for preflight of late inputs.
+- The public graph assertions are L1 synthetic tests for precedence,
+  isolation, ordered agent evidence, and malformed tasks. The L1 CLI
+  fixtures exercise the real binary, shipped schema, file loader, and
+  filesystem. They verify selected prompts, output written to disk, and
+  refusal before side effects at those boundaries. Provider processes in
+  these fixtures are controlled recorders. The phase does not change their
+  wire protocols. The existing malformed-source matrix checks the four
+  loader coordinates and a previewable control. The root loader tests
+  exercise JSON5 comments and trailing commas, newline-delimited records,
+  YAML duplicate rejection, and a nested JSON call through the new entry.
+- The next full run completed all 16,265 selected tests in 10m 39s.
+  It found five outdated provider review fixtures and recorded no slow
+  tests. Each failure reproduced in isolation. Updated the tests for
+  nearest sequence defaults, late explicit inputs, model override
+  precedence, editable rows with null agent hints, and empty-list refusal.
+  The additional CLI case
+  `identity_dynamic_with_null_agent_uses_default` verifies that a late null
+  clears both pinned agents and that the composed prompt and launched
+  provider use the declared fallback. The review slice passed all 18 tests.
+- The review fixture updates also changed the provider references recorded by
+  the generated dispatch inventory. The drift check reproduced in isolation.
+  Regenerated `claudine/docs/providers/dispatch-inventory.json` with the
+  documented update switch and reran the same test normally. It passed in
+  0.316 s. The reference change is in the review tests.
+- Final Linux gates: `just lint` passed, including the 15 diagnostic
+  guards. Claudine's `just test --max-fail 20` passed all 16,266 selected
+  tests in 10m 41s, with none at or above 5 s. The separate
+  `just test-slice 'package(=claudine-contract)'` run passed all 48
+  tests for the direct dependent.
+- `just check-tier-coverage claudine` found zero stranded tests. Nextest
+  listed the 16 existing ignored L1 tests below. They are measurement
+  tests and the doctor lookup subprocess fixture.
+  - `claudine composition::sequence::task::tests::pipeline_spike::pipeline_spike_a4_group_step`
+  - `claudine composition::sequence::task::tests::pipeline_spike::pipeline_spike_c1_group_leg_state`
+  - `claudine composition::sequence::task::tests::pipeline_spike::pipeline_spike_c3_container_snapshots`
+  - `claudine doctor::path::tests::child_reports_its_lookup`
+  - `claudine pipeline_spike::tests::prediction::pipeline_spike_c7_literal_hint_prediction`
+  - `claudine pipeline_spike::tests::prewarm::pipeline_spike_c6_prewarm_batch`
+  - `claudine-cli::l1 completion_perf::perf_compose_empty_partial_meets_target`
+  - `claudine-cli::l1 completion_perf::perf_compose_long_prefix_meets_target`
+  - `claudine-cli::l1 completion_perf::perf_enter_compose_partial_meets_target`
+  - `claudine-cli::l1 completion_perf::perf_inline_compose_empty_partial_meets_target`
+  - `claudine-cli::l1 compose_ttff_perf::compose_emits_first_stderr_byte_within_budget`
+  - `claudine-cli::l1 system_prompt_perf_bench::bench_raw_darkmatter_compose_passes`
+  - `claudine-cli::l1 system_prompt_perf_bench::bench_request_topology_probe_and_reuse`
+  - `claudine-cli::l1 system_prompt_perf_bench::bench_resolve_and_prepare_step_by_step`
+  - `claudine-cli::l1 system_prompt_perf_bench::bench_system_prompt_resolution_cold_and_warm`
+  - `claudine-cli::bin/claudine completion::schema_completion::tests::x2_spike::x2_spike_alternative_walks`
+- The full Linux run had zero remaining failures. Phase 4's four plan
+  tasks, implementation log, source inventory, and Phase 5 handoff are
+  complete. Both frontmatter blocks parsed through `md get`.
