@@ -3208,7 +3208,8 @@ pub(crate) fn rehome_returned_examples(
     })
 }
 
-/// Whether an expansion stores repeated acyclic structured definitions once.
+/// Whether an expansion stores the acyclic structured definitions a value
+/// reaches, or inlines them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sharing {
     /// Store each definition discovery selects (see `graph`). Every

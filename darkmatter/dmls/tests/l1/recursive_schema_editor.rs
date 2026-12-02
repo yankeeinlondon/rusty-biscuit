@@ -1163,3 +1163,36 @@ fn a_single_use_type_hovers_inline_while_completion_opens_its_stored_body() {
 
     fixture.shutdown();
 }
+
+/// A use whose `max-keys(2)` must merge with the stored type's own
+/// `max-keys(3)` is copied, so a four-key value publishes one
+/// `dm.schema.constraint` at the effective bound, on both the Markdown and
+/// the whole-YAML route.
+#[test]
+fn a_size_constraint_over_a_bounded_shared_type_publishes_one_diagnostic() {
+    let workspace = LspWorkspace::new();
+    write(
+        &workspace,
+        "bounded.yaml",
+        "kind: schema\ntypes:\n  Settings:\n    $constraints: { max-keys: 3 }\n    a: number\n    b: string\n    c: string\n    d: string\n",
+    );
+    let mut fixture = session(&workspace);
+    let document = "$schema:\n  settings: \"Settings(required; max-keys(2))@./bounded.yaml\"\nsettings:\n  a: 1\n  b: b\n  c: c\n  d: d\n";
+
+    for (name, text) in [("bounded.md", markdown(document)), ("bounded-data.yaml", document.to_string())] {
+        let (_, diagnostics) = open_text(&mut fixture, &workspace, name, &text);
+        let published: Vec<(Value, Value, bool)> = diagnostics
+            .iter()
+            .map(|diagnostic| {
+                (
+                    diagnostic["code"].clone(),
+                    diagnostic["data"]["instance_path"].clone(),
+                    diagnostic["message"].as_str().is_some_and(|message| message.contains("more than 2")),
+                )
+            })
+            .collect();
+        assert_eq!(published, [(json!("dm.schema.constraint"), json!("/settings"), true)], "{name}: {diagnostics:#?}");
+    }
+
+    fixture.shutdown();
+}

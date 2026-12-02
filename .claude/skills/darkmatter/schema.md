@@ -877,7 +877,12 @@ Baseline, Selecting the Baseline; both stay Darkmatter's); Content Policy's typi
   use under that use's import stack, so the 32-level limit is unchanged. Each
   use keeps a `Ref` only if `recursive.rs::use_is_representable` and the
   union-arm and alias checks prove that inlining would give the same result.
-  Otherwise that one use inlines; errors are never retried as inlining. Only
+  Otherwise that one use inlines; errors are never retried as inlining. A
+  size constraint at a use (or inherited through an alias) over a body that
+  carries one of the same family (`UseSummary::sized`: key counts and
+  `uncounted-keys`, item counts and `unique`, `not-empty`) always inlines, so
+  the two merge into one assertion instead of being judged apart
+  (`simplified-schema/lib/tests/l1/shared_merged_constraints.rs`). Only
   definitions that a surviving reference reaches are published. Catalog
   declarations share too (`GlobalDeclaration::definitions`; `ctx`,
   `current`, `err`, `timing`, and `fm` all store their top-level type, so

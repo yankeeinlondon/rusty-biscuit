@@ -1251,3 +1251,58 @@ fn the_shipped_baseline_shares_its_lifecycle_types_and_validates_as_its_inlined_
     }
     assert!(invalid > 0, "an invalid lifecycle value is reported");
 }
+
+// ── Size constraints that merge at a use ──────────────────────────────────
+
+/// One problem per entry as `(code, instance path, root-union arm, message)`,
+/// in report order.
+fn ordered(report: &ValidationReport) -> Vec<(ValidationProblemCode, String, Option<usize>, String)> {
+    report
+        .problems
+        .iter()
+        .map(|problem| (problem.code, problem.path.clone(), problem.arm_index, problem.message.clone()))
+        .collect()
+}
+
+#[test]
+fn a_use_site_size_constraint_over_a_bounded_type_reports_one_effective_bound_in_every_phase() {
+    let repo = Repo::new();
+    repo.write(
+        "docs/types.yaml",
+        "kind: schema\ntypes:\n  Settings:\n    $constraints: { max-keys: 3 }\n    a: number\n    b: string\n    c: string\n    d: string\n  Noted:\n    $constraints: { max-keys: 3, uncounted-keys: [note] }\n    a: number\n    b: string\n    c: string\n    note: string\n",
+    );
+    let schemas = repo.schemas(false);
+    let four = "  a: 1\n  b: b\n  c: c\n  d: d\n";
+    // (name, `$schema` block, values, problems expected per phase)
+    let cases = [
+        ("tighter", "$schema:\n  settings: Settings(required; eager; max-keys(2))@./types.yaml\n", four, 1),
+        ("exclusion", "$schema:\n  settings: Noted(required; eager; uncounted-keys(note))@./types.yaml\n", "  a: 1\n  b: b\n  c: c\n  note: n\n", 0),
+        (
+            "root union",
+            "$schema:\n  - settings: Settings(required; eager; max-keys(2))@./types.yaml\n  - settings: number(required)\n",
+            four,
+            1,
+        ),
+    ];
+    for (name, schema, values, expected) in cases {
+        let document = repo.document(&format!("docs/{}.md", name.replace(' ', "-")), &format!("---\n{schema}settings:\n{values}---\nbody\n"));
+        let unphased = schemas.validate(&document).unwrap_or_else(|error| panic!("{name}: prepares: {error}"));
+        let control = with_legacy_sharing(|| schemas.validate(&document)).expect("the inlined control prepares");
+        assert_eq!(ordered(&unphased), ordered(&control), "{name}, unphased");
+        assert_eq!(unphased.problems.len(), expected, "{name}, unphased: {:#?}", unphased.problems);
+        for phase in [SchemaPhase::Launch, SchemaPhase::Completion] {
+            let report = schemas.validate_for_phase(&document, phase).unwrap_or_else(|error| panic!("{name}: {error}"));
+            let control = with_legacy_sharing(|| schemas.validate_for_phase(&document, phase)).expect("control");
+            assert_eq!(ordered(&report), ordered(&control), "{name}, {phase:?}");
+            assert_eq!(report.problems.len(), expected, "{name}, {phase:?}: {:#?}", report.problems);
+            if let Some(problem) = report.problems.first() {
+                assert_eq!(problem.code, ValidationProblemCode::ConstraintViolation, "{name}, {phase:?}");
+                assert_eq!(problem.path, "/settings", "{name}, {phase:?}");
+                assert!(problem.message.contains("more than 2"), "{name}, {phase:?}: {}", problem.message);
+                if name == "root union" {
+                    assert_eq!(problem.arm_index, Some(0), "{name}, {phase:?}: the first arm on a tie");
+                }
+            }
+        }
+    }
+}

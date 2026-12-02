@@ -806,20 +806,66 @@ copy to make it pass.
 
 A use keeps its reference when it adds only presence and annotation markers
 (`required`, `generated`, `eager`, `default(...)`, `example(...)`, a
-description) and, on an object, `min-keys`/`max-keys`, or on a list,
-`min`/`max`/`unique`. A use is copied when it:
+description), or a size constraint the body has nothing of its own to merge
+with: on an object, `min-keys`/`max-keys`/`uncounted-keys` over a body with no
+key count or exclusion; on a list, `min`/`max`/`unique` over a list declared
+with no item count or `unique`. A use is copied when it:
 
-- adds `suggest(...)` or any other value constraint;
-- adds `uncounted-keys(...)` that changes how the body's own key bounds count;
+- adds `suggest(...)`, `not-empty`, or any other value constraint;
+- adds a size constraint that must merge with the body's own (see below);
 - is an arm of a union and either carries a postfix or names a union, a list,
   or a type with presence markers. Copying keeps the enclosing union's
   alternatives one flat list, with markers hoisted as usual (see
   [Named Union References](unions.md#named-union-references));
-- names an alias of a shared type with a postfix the reference cannot carry.
-  The whole alias chain down to the body is copied.
+- names an alias of a shared type with a postfix the reference cannot carry,
+  such as `narrow(max-keys(1))`. The whole alias chain down to the body is
+  copied. An alias declared with such a postfix
+  (`narrow: settings(max-keys(2))`) copies `settings` into its own declaration
+  instead, so the stored `narrow` body holds the merged bound and a plain use
+  of `narrow` refers to it.
 
-Key exclusion shows why a reference cannot always stand in for a copy. In a
-type library:
+**Size constraints merge in a copy.** On one object, every `min-keys`,
+`max-keys`, `not-empty`, and `uncounted-keys` is a single assertion: one
+effective minimum, one effective maximum, and one set of keys left out of the
+count. On one list, every `min`, `max`, `not-empty`, and `unique` is too.
+Beside a reference, the stored body would check its own bounds and the use
+would check its bounds separately. So when the use and the body (or an alias
+between them) both carry a constraint of the same kind, the use is copied and
+the two merge as an inlined type always has. With this library:
+
+```yaml
+# types.yaml
+kind: schema
+types:
+    settings:
+        $constraints: { max-keys: 3 }
+        a: number
+        b: string
+        c: string
+        d: string
+        note: string
+    narrow: settings(max-keys(2))
+    rows: "row[](max(3))"
+    row: "{ width: number }"
+```
+
+| Use | Refers to the stored body? | Effective constraint |
+|---|---|---|
+| `settings@./types.yaml` | yes | `max-keys(3)` |
+| `settings(required)@./types.yaml` | yes | `max-keys(3)` |
+| `settings(max-keys(2))@./types.yaml` | no, copied | `max-keys(2)` |
+| `settings(max-keys(5))@./types.yaml` | no, copied | `max-keys(3)` |
+| `narrow@./types.yaml` | yes, the stored `narrow` body; the `settings(max-keys(2))` inside its declaration is copied | `max-keys(2)` |
+| `rows(max(2))@./types.yaml` | no, copied | at most 2 items |
+| `settings[](max(1))@./types.yaml` | yes: `max(1)` counts the list, not the object | at most 1 item, each `max-keys(3)` |
+
+A four-key `settings` value at `settings(max-keys(2))` gets exactly one
+problem, "has more than 2 properties", and a `default(...)` at that use is
+judged against the same single bound. A contradiction, such as
+`max-keys(2)` at a use of a body with `min-keys(3)`, is still a
+`SchemaError::ConstraintConflict`.
+
+Key exclusion shows why the merge matters. In a type library:
 
 ```yaml
 # types.yaml
@@ -843,8 +889,14 @@ Copied, `annotated` merges its `uncounted-keys(note)` with the inherited
 `max-keys(1)` into one count. A reference cannot: the stored body keeps
 counting `note`, and a sibling constraint cannot loosen a bound inside the
 definition. So `annotated` is copied and `ordinary` stays a reference. Had the
-body already declared `uncounted-keys(note)`, the same use would keep its
-reference.
+body already declared `uncounted-keys(note)`, the same use is still copied:
+the repeated exclusion merges into the body's one exclusion, so the value
+above stays valid. A tighter `max-keys` written beside the repeated exclusion
+merges the same way and reports a single count.
+
+A recursive type cannot be copied, so a size constraint at a use of one always
+sits beside its reference (see [the use-site rules](#recursive-named-types)
+above).
 
 ```mermaid
 flowchart TD

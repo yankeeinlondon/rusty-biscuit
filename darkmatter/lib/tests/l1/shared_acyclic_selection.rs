@@ -368,14 +368,15 @@ fn a_key_exclusion_that_changes_the_body_bound_inlines_that_use_only() {
     assert!(!accepts(&schema, json!({ "ordinary": both })));
     assert!(accepts(&schema, json!({ "ordinary": { "value": "v" } })));
 
-    // The same exclusion as the body's keeps the reference.
+    // Repeating the body's exclusion beside a key bound is copied too, so the
+    // use's `min-keys` and the body's `max-keys` count one scope.
     std::fs::write(
         root.join("types.yaml"),
         "kind: schema\ntypes:\n    entry: \"{ value: string, note: string }(max-keys(1); uncounted-keys(note))\"\n",
     )
     .expect("rewrite types");
     let same = resolved(&root, "ordinary: entry@./types.yaml\nrepeated: entry(uncounted-keys(note); min-keys(1))@./types.yaml\n");
-    assert_eq!(refs_to(&same, "entry"), 2);
+    assert_eq!(refs_to(&same, "entry"), 1, "only `ordinary` is a reference");
     assert!(accepts(&same, json!({ "repeated": both })));
     assert!(!accepts(&same, json!({ "repeated": { "note": "n" } })));
 }
