@@ -17,6 +17,8 @@ pub(crate) use shell::run_owned_lifecycle_command;
 mod sequence;
 mod templates;
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -191,6 +193,8 @@ pub struct PromptTaskRequest {
     pub sequence_caller_inputs: Option<darkmatter::markdown::compose::CallerInputRecords>,
     /// Default data for this call, below defined and document-authored values.
     pub data_defaults: darkmatter::markdown::compose::CallerInputRecords,
+    /// The shell approvals for this occurrence's resolved graph.
+    pub approved_shell_commands: Option<darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals>,
     /// Established lexical group variables; absent outside groups.
     pub lifecycle_group: Option<Map<String, Value>>,
     /// The context captured by the document barrier, reused without a second capture.
@@ -205,6 +209,8 @@ pub struct PromptTaskRequest {
     pub path: std::path::PathBuf,
     /// The reference as authored, for diagnostics.
     pub reference: String,
+    /// The executable as authored at the task site.
+    pub executable: super::model::ExecutableField,
     /// `true` when the document's own frontmatter carries a string `prompt:`,
     /// making this an inline-compose run that rewrites the document's body.
     pub inline_compose: bool,
@@ -295,6 +301,17 @@ pub trait PromptTaskRunner: Sync {
         Ok(())
     }
 
+    /// Admit work discovered when a deferred sequence target resolves.
+    fn admit_deferred_graph(
+        &self, graph: &PreflightGraph, task: &PreflightTask, _state: &EffectiveState,
+    ) -> Result<(), CompositionError> {
+        if graph.shell_commands.is_empty() && graph.template_candidates.is_empty() && graph.prompt_documents.is_empty() {
+            Ok(())
+        } else {
+            Err(CompositionError::sequence_invalid("deferred target requires command or document approval", task.error_site()))
+        }
+    }
+
     /// The runtime cap override (`--max-iterations`, then
     /// `CLAUDINE_MAX_ITERATIONS`) for the loop authored in `source`. It
     /// applies to each loop independently.
@@ -315,7 +332,10 @@ pub trait PromptTaskRunner: Sync {
     fn run(&self, request: &PromptTaskRequest) -> Result<PromptRunOutcome, CompositionError>;
 
     /// Expand a sequence's shell source after the caller approved its command.
-    fn expand_sequence_source(&self, command: &str, path: &std::path::Path) -> Result<String, CompositionError> {
+    fn expand_sequence_source(
+        &self, command: &str, path: &std::path::Path,
+        _approved: Option<&darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals>,
+    ) -> Result<String, CompositionError> {
         Err(CompositionError::SequenceShellFailed {
             command: command.to_owned(),
             source: crate::composition::SequenceShellCause::Unavailable,
@@ -443,7 +463,7 @@ pub struct TaskExecution<'a> {
     /// wrapper pipeline, so the document's own lifecycle `set` lands in the
     /// task's buffer rather than in the sequence's.
     pub runtime: Option<&'a std::sync::Arc<RuntimeState>>,
-    /// Sequence user setters (`--set` / `key=value`), which outrank `with`.
+    /// Sequence user setters (`--set` / `key=value`) used to recover input origins.
     pub user_setters: Option<&'a Value>,
     /// The reserved per-step overlay, which outranks everything.
     pub overlay: Option<&'a Value>,
@@ -586,6 +606,26 @@ impl TaskExecution<'_> {
     }
 
     fn run_validated(&self, validated: Option<&ValidatedTask>) -> TaskOutcome {
+        if let PreflightAction::Deferred(target) = &self.task.action {
+            let admitted = (|| {
+                let value = self.resolve_value(&target.authored, target.field.key())?;
+                if !value.is_string() {
+                    return Err(CompositionError::SequenceReferenceInvalid {
+                        context: target.field.key().into(), path: self.task.origin_path.clone(),
+                        problem: "a task target expression must produce a file reference string".into(),
+                        site: Box::new(self.task.error_site()),
+                    });
+                }
+                let (task, graph) = super::preflight::prepare_deferred_target(
+                    self.task, target, &value, self.state, self.graph, self.stack.file_resolution_context,
+                    self.document, self.stack.group.is_some(),
+                )?;
+                self.prompt.admit_deferred_graph(&graph, &task, self.state)?;
+                Ok((TaskExecution { task: &task, graph: &graph, ..*self }).run_validated(None))
+            })();
+            return admitted.unwrap_or_else(|error| self.unstarted_outcome(TaskStatus::Failed,
+                Some(TaskDiagnostic::from_composition(TaskStage::Primary, &error))));
+        }
         // An inline container's `$schema`, as its file reads now, is judged
         // once its guard admitted it and before its run opens: a refusal
         // starts nothing, not even its `initialize`, and the enclosing
@@ -893,6 +933,7 @@ impl TaskExecution<'_> {
                 request.frame_writer = self.live.map(|live| live.rendered_writer());
                 self.run_prompt_request(&request)
             },
+            PreflightAction::Deferred(_) => unreachable!("the task turn admits the target before execution"),
             PreflightAction::Shell { commands } => self.run_shell(commands, late),
             PreflightAction::SideEffect {
                 action,
@@ -970,6 +1011,7 @@ impl TaskExecution<'_> {
         Ok(PromptTaskRequest {
             body_only: false, authored_sequence: None, sequence_caller_inputs: Some(layers.caller_input_records.clone()),
             data_defaults: layers.data_defaults.clone(),
+            approved_shell_commands: self.graph.approved_shell_commands(),
             lifecycle_group: self.stack.group.cloned(),
             prepared_context: Default::default(),
             document_epoch: Default::default(),
@@ -980,6 +1022,8 @@ impl TaskExecution<'_> {
                 .unwrap_or_else(super::preflight::sequence_deferred_roots),
             path: path.to_path_buf(),
             reference: reference.to_string(),
+            executable: self.task.diagnostic.action_property.rsplit('.').next()
+                .and_then(super::model::ExecutableField::from_key).unwrap_or(super::model::ExecutableField::Prompt),
             inline_compose: self.graph.prompt_mode(path) == crate::composition::CompositionMode::InlineFrontmatterPrompt,
             set_overrides: self.with_lexical_binding(layers.layered_overrides()),
             with,
@@ -1519,18 +1563,30 @@ impl TaskExecution<'_> {
         let fallback = crate::composition::CallerInputLayers::from_caller_overrides(
             self.user_setters.cloned(), origin.as_ref().clone(),
         );
-        let parent = self.task.caller_layers.as_ref().or(self.graph.caller_layers()).unwrap_or(&fallback);
-        let mut parent = parent.clone();
+        let recorded = self.task.caller_layers.as_ref().or(self.graph.caller_layers());
+        let mut parent = recorded.unwrap_or(&fallback).clone();
+        let mut defined = self.task.caller_defined.clone();
         let mut state = self.state.data().clone();
+        if recorded.is_none() && let Some(Value::Object(setters)) = self.user_setters {
+            state.extend(setters.clone());
+        }
         if let Some(runtime) = self.runtime {
-            let writes = runtime.mutations();
-            for key in writes.keys() {
+            let (writes, sources) = runtime.mutations_with_sources();
+            for (key, value) in &writes {
                 parent.caller_input_records.remove(key);
+                parent.value_suppliers.insert(key.clone(), crate::composition::runtime_set_supplier());
+                if let Some(path) = sources.get(key) {
+                    parent.caller_input_records.insert(key.clone(), darkmatter::markdown::compose::CallerInputRecord::new(
+                        value.clone(), origin.for_source(path),
+                    ));
+                }
             }
+            defined.extend(writes.keys().cloned());
             state.extend(writes);
         }
         Ok(super::caller_values::called_layers(
-            state.iter(), with, isolated, &origin, Some(&parent), self.task.data_defaults.clone(),
+            state.iter(), with, isolated, &origin, &origin.for_source(&self.task.caller_owner), Some(&parent), self.task.data_defaults.clone(), &defined,
+            state.get("default-values"),
         ))
     }
 
@@ -1606,23 +1662,24 @@ impl TaskExecution<'_> {
     }
 
     /// The runtime mutation map as it stands right now.
-    fn mutation_snapshot(&self) -> Map<String, Value> {
+    fn mutation_snapshot(&self) -> (darkmatter::markdown::FrontmatterMap, BTreeMap<String, PathBuf>) {
         self.runtime
-            .map(|runtime| runtime.mutations().into_iter().collect())
+            .map(|runtime| runtime.mutations_with_sources())
             .unwrap_or_default()
     }
 
     /// Everything this task wrote to the runtime layer, in first-write order.
-    fn mutation_delta(&self, before: &Map<String, Value>) -> Vec<RuntimeMutation> {
+    fn mutation_delta(&self, (before, before_sources): &(darkmatter::markdown::FrontmatterMap, BTreeMap<String, PathBuf>)) -> Vec<RuntimeMutation> {
         let Some(runtime) = self.runtime else {
             return Vec::new();
         };
-        runtime
-            .mutations()
+        let (after, sources) = runtime.mutations_with_sources();
+        after
             .into_iter()
-            .filter(|(key, value)| before.get(key) != Some(value))
+            .filter(|(key, value)| before.get(key) != Some(value) || before_sources.get(key) != sources.get(key))
             .map(|(key, value)| RuntimeMutation {
                 prior: before.get(&key).cloned().unwrap_or(Value::Null),
+                source: sources.get(&key).cloned(),
                 key,
                 value,
             })

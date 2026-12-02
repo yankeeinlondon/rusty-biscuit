@@ -172,7 +172,7 @@ fn yaml_prompt_call_runs_a_markdown_sequence_with_filtered_caller_inputs(#[case]
     let workspace = CliProcessFixture::named("sequence-states-prompt-call");
     write(&workspace, "rows.yaml", "kind: list\nlist: [draft, final]\n");
     write(&workspace, "child.md", &format!("---\n$schema:\n  private: 'string(isolated)'\nprivate: child\nsequence: {rows}\ninitialize:\n  - set: {{stage: ready}}\n  - append_line: [child-events.log, initialized]\n---\nStep {{{{ seq.name }}}} {{{{ team }}}} {{{{ region }}}} {{{{ private }}}} {{{{ stage }}}}.\n"));
-    let root = write(&workspace, "flow.yaml", "team: parent\nregion: inherited\nprivate: hidden\ninitialize: [{set: {private: hidden-at-runtime}}]\nsuccess: [{append_line: [outputs.log, '{{ as_json(seq.outputs) }}']}]\nsequence:\n  - name: call\n    prompt: ./child.md\n    with: {team: explicit}\n");
+    let root = write(&workspace, "flow.yaml", "team: parent\ndefault-values: {region: inherited, private: rejected}\nprivate: hidden\ninitialize: [{set: {private: hidden-at-runtime}}]\nsuccess: [{append_line: [outputs.log, '{{ as_json(seq.outputs) }}']}]\nsequence:\n  - name: call\n    prompt: ./child.md\n    with: {team: explicit}\n");
     let (success, stderr, prompts) = run(&workspace, &root, &[]);
     assert!(success, "{stderr}");
     assert_eq!(step_lines(&prompts), ["draft explicit inherited child ready", "final explicit inherited child ready"]);
@@ -190,11 +190,23 @@ fn yaml_sequence_call_runs_an_inline_markdown_sequence_after_its_initialize(#[ca
     let workspace = CliProcessFixture::named("sequence-states-sequence-call");
     write(&workspace, "rows.yaml", "kind: list\nlist: [draft, final]\ntemplate: { stage_label: '{{ stage }}' }\n");
     let child = write(&workspace, "child.md", &format!("---\n$schema:\n  private: string(isolated)\nprivate: child\nprompt: 'Step {{{{ seq.name }}}} {{{{ seq.stage_label }}}} {{{{ region }}}} {{{{ private }}}}.'\n{rows}initialize:\n  - set: {{stage: ready}}\n---\n"));
-    let root = write(&workspace, "flow.yaml", "region: inherited\nprivate: hidden\nsequence: [{name: call, sequence: ./child.md}]\n");
+    let root = write(&workspace, "flow.yaml", "default-values: {region: inherited, private: rejected}\nprivate: hidden\nsequence: [{name: call, sequence: ./child.md, with: {private: explicit}}]\n");
     let (success, stderr, prompts) = run_with_writes(&workspace, &root, &[], Some(&child));
     assert!(success, "{stderr}");
-    assert_eq!(step_lines(&prompts), ["draft ready inherited child", "final ready inherited child"]);
+    assert_eq!(step_lines(&prompts), ["draft ready inherited explicit", "final ready inherited explicit"]);
     assert!(fs::read_to_string(&child).unwrap().contains("Second reply."));
+}
+
+#[test]
+fn a_called_markdown_body_uses_the_inherited_agent_default_without_a_provider_flag() {
+    let workspace = CliProcessFixture::named("sequence-body-agent-default");
+    install_goose(&workspace);
+    write(&workspace, "child.md", "---\nsequence: [draft]\n---\nStep {{ seq.name }} via {{ agent }}.\n");
+    let root = write(&workspace, "flow.yaml", "default-values: {agent: goose}\nsequence: [{name: call, prompt: ./child.md}]\n");
+    let launches = workspace.home().join("fake-goose");
+    let output = workspace.command().env("FAKE_DIR", &launches).args(["sequence", "--yolo"]).arg(root).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(step_lines(&[fs::read_to_string(launches.join("launch-1.txt")).unwrap()]), ["draft via goose"]);
 }
 
 #[test]

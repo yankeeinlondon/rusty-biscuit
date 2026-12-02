@@ -519,6 +519,7 @@ fn run_one_step(
         shell_approvals: Some(run.approved.clone()),
         lifecycle_group: None,
         caller_overrides: set_overrides,
+        data_defaults: run.compose.data_defaults.clone(),
         runtime_state: Arc::clone(runtime_state),
         suppress_output_commit: false,
         task_frame_writer: None,

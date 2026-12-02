@@ -401,6 +401,7 @@ mod layering {
         RuntimeSnapshot {
             seq: None,
             proxy_chain: Vec::new(),
+            mutation_sources: Default::default(),
             mutations: mutations
                 .iter()
                 .map(|(k, v)| ((*k).to_string(), v.clone()))

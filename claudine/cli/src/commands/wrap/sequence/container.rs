@@ -227,7 +227,7 @@ impl<'a> RootRun<'a> {
             }
             _ => self.runtime.clear_outputs(),
         }
-        if let Err(error) = self.runtime.set_batch(self.stack.effect_engine, overlay, self.stack.frontmatter) {
+        if let Err(error) = self.runtime.set_batch_from(self.stack.effect_engine, overlay, self.stack.frontmatter, self.stack.source_path) {
             let info = LifecycleErrorInfo::from_error_or_action("retry", &error);
             self.event(LifecycleSignal::Blocked, Some(info))?;
             return Err(error.into());
@@ -281,7 +281,7 @@ pub(super) fn run_proxy(
         location, vec![source.resolved_path.clone()]);
     let mut handoff = SurfacedHandoff::Request(composition::EvaluatedProxyRequest::new(target, overlay, provenance));
     let overrides = composition::layered_set_overrides(composition::LayeredOverrides::authored(setters), Some(&runtime.snapshot()), None);
-    let scope = StepScope { shell_approvals: approved.cloned(), caller_overrides: overrides.clone(), lifecycle_group: None, runtime_state: Arc::clone(runtime), suppress_output_commit: false,
+    let scope = StepScope { shell_approvals: approved.cloned(), caller_overrides: overrides.clone(), data_defaults: Default::default(), lifecycle_group: None, runtime_state: Arc::clone(runtime), suppress_output_commit: false,
         task_frame_writer: None, env_overrides: Default::default(), operation: shared.operation.clone(),
         // The root's own handoff reports no step status line.
         launch_log: None };

@@ -70,6 +70,8 @@ pub struct InputOwner {
     /// not changed by preparing them, and a caller file value among them
     /// keeps its caller's origin.
     pub values: Arc<super::super::document::OwnerValues>,
+    layers: Option<CallerInputLayers>,
+    authored: std::collections::BTreeSet<String>,
 }
 
 /// A prompt document a task references, with the context it was reached in.
@@ -263,9 +265,9 @@ impl<'a> InputDiscoveryOptions<'a> {
 /// (inline, file, or catalog entry), and `kind: task` files. A `template:`
 /// default is merged into an item before its executable is read. A
 /// reference that reads a template while its owner is missing an input is
-/// left [pending](PendingReference) rather than resolved; every other
-/// reference is resolved, and discovery continues past an owner's missing
-/// inputs so independent owners report theirs in the same pass.
+/// left [pending](PendingReference). References whose values are known only
+/// at the task's turn are deferred. Discovery continues past an owner's
+/// missing inputs so independent owners report theirs in the same pass.
 ///
 /// Declaration syntax and placement are judged as the walk reads them, behind
 /// a false `when:` too.
@@ -310,11 +312,11 @@ pub(super) fn discover_inputs(
     loader.ancestry.push((loader.source_path.clone(), None));
     let mut discovery = Discovery { loader, options, inventory: SequenceInputInventory::default() };
     discovery.inventory.sources = discovery.loader.graph.nested_sources.clone();
-    let root = discovery.push_owner(source, InputOwnerRole::Root, None, String::new())?;
+    let root = discovery.push_owner(source, InputOwnerRole::Root, None, String::new(), None)?;
     match root_discovery {
         RootDiscovery::OwnersOnly(referenced) => {
             if let Some(referenced) = referenced {
-                discovery.push_owner(referenced, InputOwnerRole::RootReference, Some(root_path), "sequence".into())?;
+                discovery.push_owner(referenced, InputOwnerRole::RootReference, Some(root_path), "sequence".into(), None)?;
             }
             return Ok(discovery.inventory);
         }
@@ -338,11 +340,12 @@ pub(super) fn discover_inputs(
             let Some(keys) = discovery.recovered(formal::formal_keys(&authored, &root_path))? else {
                 return Ok(discovery.inventory);
             };
-            let scope = Scope { owner: root, template: keys.template, values: Arc::clone(&discovery.inventory.owners[root].values) };
+            let scope = Scope { owner: root, template: keys.template, values: Arc::clone(&discovery.inventory.owners[root].values), layers: None };
             discovery.walk_owner_list(&items, &root_path, "sequence", &scope)?;
         }
         SequenceSourceSpec::Reference(reference) => {
-            let walked = discovery.walk_reference(&reference, &root_path, "sequence", root, InputOwnerRole::RootReference);
+            let scope = Scope { owner: root, template: None, values: Arc::clone(&discovery.inventory.owners[root].values), layers: None };
+            let walked = discovery.walk_reference(&reference, &root_path, "sequence", &scope, InputOwnerRole::RootReference, &Map::new());
             discovery.recovered(walked)?;
         }
         // A dynamic source has no authored rows until it runs.
@@ -356,6 +359,7 @@ struct Scope<'s> {
     owner: usize,
     template: Option<&'s Map<String, Value>>,
     values: Arc<super::super::document::OwnerValues>,
+    layers: Option<Arc<CallerInputLayers>>,
 }
 
 struct Discovery<'a> {
@@ -393,7 +397,7 @@ impl Discovery<'_> {
     /// which is its own.
     fn push_owner(
         &mut self, source: &ResolvedCompositionSource, role: InputOwnerRole,
-        referenced_from: Option<PathBuf>, property: String,
+        referenced_from: Option<PathBuf>, property: String, layers: Option<CallerInputLayers>,
     ) -> Result<usize, CompositionError> {
         let document = match role {
             InputOwnerRole::Root => None,
@@ -403,6 +407,9 @@ impl Discovery<'_> {
         let options_for = |defer| {
             // The caller's values keep their recorded origins either way.
             let mut options = self.options_for(defer);
+            if let Some(layers) = &layers {
+                options = layers.apply_to(options);
+            }
             if let Some(document) = &document {
                 options = options.resolving_document_from(document.clone());
             }
@@ -453,7 +460,9 @@ impl Discovery<'_> {
             Err(other) => return Err(other),
         };
         self.inventory.owners.push(InputOwner {
-            role, path: source.resolved_path.clone(), referenced_from, property, missing, values: Arc::new(values),
+            role, path: source.resolved_path.clone(), referenced_from, property, missing, values: Arc::new(values), layers,
+            authored: source.markdown.frontmatter().as_map().iter()
+                .filter(|(_, value)| !value.is_null()).map(|(key, _)| key.clone()).collect(),
         });
         Ok(self.inventory.owners.len() - 1)
     }
@@ -612,17 +621,22 @@ impl Discovery<'_> {
                 if self.pending(&reference, scope, origin, action_property) {
                     return Ok(());
                 }
+                let reference = if reads_template(&reference) {
+                    let state = super::reapproval::early_binding_state(&scope.values.values.clone().into(), self.options.compose_context.clone())?;
+                    let Some(value) = self.loader.resolve_target_value(&Value::String(reference), &state, origin)? else { return Ok(()) };
+                    expect_reference(&value, field, property, origin, action_property)?
+                } else { reference };
                 let path = self.loader.resolve_reference(&reference, origin, field)?;
                 if let Some(source) = self.loader.called_markdown(&path, field, origin, action_property)? {
-                    super::super::admit_authored_sequence(&source)?;
-                    return Ok(());
+                    super::reject_prompt_sequence_options(options, origin, property)?;
+                    return self.walk_markdown_call(&source, origin, action_property, scope, options);
                 }
                 if field == ExecutableField::Prompt
                     && crate::composition::classify_document(&path, None) == Some(crate::composition::DocumentClass::DataSequence)
                 {
                     super::reject_prompt_sequence_options(options, origin, property)?;
                     let reference = SequenceReference { reference, offset: None, operator: None };
-                    return self.walk_reference(&reference, origin, action_property, scope.owner, InputOwnerRole::Nested);
+                    return self.walk_reference(&reference, origin, action_property, scope, InputOwnerRole::Nested, options);
                 }
                 let path = self.loader.load_prompt(&reference, path, field)?;
                 let prompt = InputPrompt {
@@ -633,21 +647,27 @@ impl Discovery<'_> {
                     self.inventory.prompts.push(prompt);
                 }
             }
-            ExecutableField::Sequence => match grammar::classify_source(value)? {
+            ExecutableField::Sequence => {
+                let resolved;
+                let value = if value.as_str().is_some_and(reads_template) {
+                    let state = super::reapproval::early_binding_state(&scope.values.values.clone().into(), self.options.compose_context.clone())?;
+                    let Some(target) = self.loader.resolve_target_value(value, &state, origin)? else { return Ok(()) };
+                    resolved = target;
+                    &resolved
+                } else { value };
+                match grammar::classify_source(value)? {
                 SequenceSourceSpec::Inline(items) => {
                     let declarations = declarations::inline_container_declarations(options, origin, property)?;
                     self.inventory.inline_containers.push(InlineContainer {
                         source_path: origin.to_path_buf(), property: property.to_string(),
                         owner: scope.owner, checks: declarations.check.is_some(),
                     });
-                    // The container's own template, never its parent's,
-                    // fills its rows, from the values its owner sees.
-                    let inner = Scope { owner: scope.owner, template: declarations.template, values: Arc::clone(&scope.values) };
+                    let inner = self.selection_scope(origin, scope, options, declarations.template)?;
                     self.walk_items(&items, origin, origin, action_property, &inner)?;
                 }
                 SequenceSourceSpec::Reference(reference) => {
                     if !self.pending(&reference.reference, scope, origin, action_property) {
-                        self.walk_reference(&reference, origin, action_property, scope.owner, InputOwnerRole::Nested)?;
+                        self.walk_reference(&reference, origin, action_property, scope, InputOwnerRole::Nested, options)?;
                     }
                 }
                 SequenceSourceSpec::Expression(_) | SequenceSourceSpec::Shell(_) => {
@@ -656,13 +676,19 @@ impl Discovery<'_> {
                         crate::composition::SequenceSite::at(origin, action_property),
                     ));
                 }
-            },
+                }
+            }
             ExecutableField::Group => self.walk_group(value, origin, action_property, scope)?,
             ExecutableField::Task => {
                 let reference = expect_reference(value, field, property, origin, action_property)?;
                 if self.pending(&reference, scope, origin, action_property) {
                     return Ok(());
                 }
+                let reference = if reads_template(&reference) {
+                    let state = super::reapproval::early_binding_state(&scope.values.values.clone().into(), self.options.compose_context.clone())?;
+                    let Some(value) = self.loader.resolve_target_value(&Value::String(reference), &state, origin)? else { return Ok(()) };
+                    expect_reference(&value, field, property, origin, action_property)?
+                } else { reference };
                 let path = self.loader.resolve_reference(&reference, origin, ExecutableField::Task)?;
                 let (document, _) = self.loader.load_data_document(&path, ExecutableField::Task, None)?;
                 source_resolution::reject_list_dispatch(&document.value, &path, document.text(), origin, action_property)?;
@@ -670,7 +696,7 @@ impl Discovery<'_> {
                 expect_kind(root, "task", &path)?;
                 let (field, value, options) = parse_task_object(root, &path, "", self.options.recover)?;
                 self.loader.enter(&path)?;
-                let leaf = Scope { owner: scope.owner, template: None, values: Arc::clone(&scope.values) };
+                let leaf = Scope { owner: scope.owner, template: None, values: Arc::clone(&scope.values), layers: scope.layers.clone() };
                 let result = self.walk_executable(field, &value, &options, &path, "", &leaf);
                 self.loader.leave();
                 result?;
@@ -683,7 +709,7 @@ impl Discovery<'_> {
     fn walk_group(
         &mut self, value: &Value, origin: &Path, property: &str, scope: &Scope<'_>,
     ) -> Result<(), CompositionError> {
-        let leaf = Scope { owner: scope.owner, template: None, values: Arc::clone(&scope.values) };
+        let leaf = Scope { owner: scope.owner, template: None, values: Arc::clone(&scope.values), layers: scope.layers.clone() };
         match value {
             Value::Object(group) => self.walk_legs(group, origin, property, &leaf),
             Value::String(raw) => {
@@ -733,18 +759,20 @@ impl Discovery<'_> {
     /// `origin`. A whole document becomes an owner of its own; a selection is
     /// data of the enclosing `owner`.
     fn walk_reference(
-        &mut self, reference: &SequenceReference, origin: &Path, property: &str, owner: usize, role: InputOwnerRole,
+        &mut self, reference: &SequenceReference, origin: &Path, property: &str, scope: &Scope<'_>, role: InputOwnerRole,
+        options: &Map<String, Value>,
     ) -> Result<(), CompositionError> {
         let path = self.loader.resolve_reference(&reference.reference, origin, ExecutableField::Sequence)?;
         self.loader.enter(&path)?;
-        let result = self.walk_referenced(reference, &path, origin, property, owner, role);
+        let result = self.walk_referenced(reference, &path, origin, property, scope, role, options);
         self.loader.leave();
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn walk_referenced(
-        &mut self, reference: &SequenceReference, path: &Path, origin: &Path, property: &str, owner: usize,
-        role: InputOwnerRole,
+        &mut self, reference: &SequenceReference, path: &Path, origin: &Path, property: &str, scope: &Scope<'_>,
+        role: InputOwnerRole, options: &Map<String, Value>,
     ) -> Result<(), CompositionError> {
         let unread_owner = self.options.recover.then_some(reference);
         let (document, _) = self.loader.load_data_document(path, ExecutableField::Sequence, unread_owner)?;
@@ -761,20 +789,20 @@ impl Discovery<'_> {
             if role == InputOwnerRole::Nested && document.value.get("sequence").is_some()
                 && let Some(source) = document.markdown_source(path)
             {
-                super::super::admit_authored_sequence(&source)?;
-                return Ok(());
+                return self.walk_markdown_owner(&source, origin, property, scope, options);
             }
         }
         if source_role.formal(&document.value, reference) {
             let root = document.value.as_object().expect("a formal sequence has an object root");
             let keys = self.recovered(grammar::validate_sequence_root(root, path).and_then(|()| formal::formal_keys(root, path)))?;
-            let source = source_resolution::whole_document_source(path, root, &document.orders)?;
-            let owner = self.push_owner(&source, role, Some(origin.to_path_buf()), property.to_string())?;
+            let mut source = source_resolution::whole_document_source(path, root, &document.orders)?;
+            source.original_text = document.text().unwrap_or_default().into();
+            let layers = (role == InputOwnerRole::Nested).then(|| self.call_layers(Some(&source), origin, scope, options))
+                .transpose()?;
+            let owner = self.push_owner(&source, role, Some(origin.to_path_buf()), property.to_string(), layers)?;
             let Some(keys) = keys else { return Ok(()) };
             let items = source_resolution::formal_sequence_items(root, path)?;
-            // The template reads only this owner's prepared values, as the
-            // plan does; the referrer's never enter them.
-            let scope = Scope { owner, template: keys.template, values: Arc::clone(&self.inventory.owners[owner].values) };
+            let scope = Scope { owner, template: keys.template, values: Arc::clone(&self.inventory.owners[owner].values), layers: None };
             // A whole document's rows resolve their references from it, a
             // root reference's included, as the graph resolves them.
             return self.walk_owner_list(items, path, "sequence", &scope);
@@ -784,23 +812,93 @@ impl Discovery<'_> {
         // reference's selection runs as the root's rows, from the root's
         // directory; a nested container's from the selected file's.
         let rows_origin = if role == InputOwnerRole::RootReference { origin.to_path_buf() } else { path.to_path_buf() };
-        let values = Arc::clone(&self.inventory.owners[owner].values);
-        let mut options = super::super::SequenceSourceOptions::new(self.options.file_resolution_context);
-        if let Some(session) = self.options.slot_session { options = options.with_slot_session(session); }
+        let selected = if role == InputOwnerRole::Nested {
+            self.selection_scope(origin, scope, options, None)?
+        } else {
+            Scope { owner: scope.owner, template: None, values: Arc::clone(&scope.values), layers: scope.layers.clone() }
+        };
+        let mut source_options = super::super::SequenceSourceOptions::new(self.options.file_resolution_context);
+        if let Some(session) = self.options.slot_session { source_options = source_options.with_slot_session(session); }
         // A recovering discovery skips a selected row that does not read, or
         // whose executable fails, as it skips an authored one; the graph walk
         // reports it.
         let recovered = if self.options.recover {
             source_resolution::plan_referenced_sequence_recovering(
-                reference, path, &document.value, Arc::clone(&document.orders), origin, &*values, true, &options, &mut Vec::new(),
+                reference, path, &document.value, Arc::clone(&document.orders), origin, &*selected.values, true, &source_options, &mut Vec::new(),
             )?.0
         } else {
             super::super::normalize::RecoveredPlan::whole(source_resolution::plan_referenced_sequence(
-                reference, path, &document.value, Arc::clone(&document.orders), origin, &*values, true, &options,
+                reference, path, &document.value, Arc::clone(&document.orders), origin, &*selected.values, true, &source_options,
             )?)
         };
-        let scope = Scope { owner, template: None, values };
-        self.walk_plan_steps(&recovered.plan, recovered.ordinals, &rows_origin, &scope)
+        self.walk_plan_steps(&recovered.plan, recovered.ordinals, &rows_origin, &selected)
+    }
+
+    fn call_layers(
+        &mut self, source: Option<&ResolvedCompositionSource>, origin: &Path, scope: &Scope<'_>, options: &Map<String, Value>,
+    ) -> Result<CallerInputLayers, CompositionError> {
+        let parent = &self.inventory.owners[scope.owner];
+        let resolution = self.options.file_resolution_context.for_source(origin);
+        let upstream = scope.layers.as_deref().or(parent.layers.as_ref()).or(self.options.caller_layers);
+        let mut defaults = upstream.map(|layers| layers.data_defaults.clone()).unwrap_or_default();
+        defaults.extend(super::super::caller_values::defaults_at(
+            scope.values.values.get("default-values"), &self.options.file_resolution_context.for_source(&parent.path),
+        ));
+        defaults.extend(super::super::caller_values::defaults_at(options.get("default-values"), &resolution));
+        let with = option_map(options, "with");
+        let mut explicit = Map::new();
+        if !with.is_empty() {
+            let state = super::reapproval::early_binding_state(&scope.values.values.clone().into(), self.options.compose_context.clone())?;
+            for (key, value) in with {
+                if let Some(value) = self.loader.resolve_target_value(&value, &state, origin)? {
+                    explicit.insert(key, value);
+                } else if value.is_null() {
+                    explicit.insert(key, Value::Null);
+                }
+            }
+        }
+        let isolated = super::super::caller_values::isolated_keys(&parent.path, source, &resolution);
+        Ok(super::super::caller_values::called_layers(
+            scope.values.values.iter(), &explicit, &isolated, &resolution, &resolution.for_source(&parent.path), upstream, defaults, &parent.authored,
+            scope.values.values.get("default-values"),
+        ))
+    }
+
+    fn selection_scope<'s>(
+        &mut self, origin: &Path, scope: &Scope<'_>, options: &Map<String, Value>,
+        template: Option<&'s Map<String, Value>>,
+    ) -> Result<Scope<'s>, CompositionError> {
+        if !options.contains_key("with") && !options.contains_key("default-values") {
+            return Ok(Scope { owner: scope.owner, template, values: Arc::clone(&scope.values), layers: scope.layers.clone() });
+        }
+        let layers = self.call_layers(None, origin, scope, options)?;
+        let mut values = layers.layered_overrides().values().clone();
+        for (key, record) in &layers.data_defaults {
+            if values.get(key).is_none_or(Value::is_null) {
+                values.insert(key.clone(), record.raw().clone());
+            }
+        }
+        Ok(Scope { owner: scope.owner, template, values: Arc::new(super::super::document::OwnerValues::authored(values)), layers: Some(Arc::new(layers)) })
+    }
+
+    fn walk_markdown_call(
+        &mut self, source: &ResolvedCompositionSource, origin: &Path, property: &str, scope: &Scope<'_>,
+        options: &Map<String, Value>,
+    ) -> Result<(), CompositionError> {
+        self.loader.enter(&source.resolved_path)?;
+        let result = self.walk_markdown_owner(source, origin, property, scope, options);
+        self.loader.leave();
+        result
+    }
+
+    fn walk_markdown_owner(
+        &mut self, source: &ResolvedCompositionSource, origin: &Path, property: &str, scope: &Scope<'_>,
+        options: &Map<String, Value>,
+    ) -> Result<(), CompositionError> {
+        super::super::admit_authored_sequence(source)?;
+        let layers = self.call_layers(Some(source), origin, scope, options)?;
+        self.push_owner(source, InputOwnerRole::Nested, Some(origin.to_path_buf()), property.into(), Some(layers))?;
+        Ok(())
     }
 
     fn walk_plan_steps(

@@ -132,6 +132,20 @@
       ]
     },
     {
+      "code": "composition.agent_conditional_set",
+      "detail": [
+        "property",
+        "source_path"
+      ]
+    },
+    {
+      "code": "composition.agent_unverifiable_target",
+      "detail": [
+        "property",
+        "source_path"
+      ]
+    },
+    {
       "code": "composition.body_unchanged",
       "detail": [
         "source_path",

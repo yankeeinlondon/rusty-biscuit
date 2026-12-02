@@ -267,6 +267,10 @@ pub struct CheckedTask {
     /// A `prompt:` task's provider prediction, as the real run's selector
     /// reads it.
     pub provider: Option<super::providers::ProviderPrediction>,
+    /// Availability advisory from the graph walk.
+    pub agent_advisory: Option<super::providers::AgentAdvisory>,
+    /// Whether the task's target is first read at its turn.
+    pub deferred_target: bool,
     /// A `sequence:` task's sequence document and its frontmatter, whose
     /// `agent` its children fall back to; `None` for an inline list.
     pub sequence_document: Option<(PathBuf, Map<String, Value>)>,
@@ -678,6 +682,8 @@ impl CheckState {
             with_late: Vec::new(),
             reference: None,
             provider: None,
+            agent_advisory: None,
+            deferred_target: false,
             sequence_document: None,
             seq: seed.seq,
             failures: Vec::new(),
@@ -739,6 +745,14 @@ impl Loader<'_> {
         check.with_scopes.insert(slot, scopes);
     }
 
+    pub(super) fn note_prompt_call_inputs(&mut self, call: super::PromptCallInputs) {
+        let Some(check) = self.check.as_mut() else { return };
+        let Some(slot) = check.open.last().copied() else { return };
+        if let Some(reference) = &mut check.tasks[slot].reference {
+            reference.call = Some(call);
+        }
+    }
+
     /// In check mode, records the open task's `with:` entries that failed
     /// with an expression defect ([`fails_whatever_it_reads`]), each with its
     /// message. Once the whole graph is known, one whose value reads nothing
@@ -786,7 +800,7 @@ impl Loader<'_> {
             super::PreflightAction::Sequence(sequence) => {
                 (stack_writes(&sequence.lifecycle, &CONTAINER_COMPLETION), sequence.origin_path.clone())
             }
-            super::PreflightAction::Shell { .. } => return,
+            super::PreflightAction::Shell { .. } | super::PreflightAction::Deferred(_) => return,
         };
         self.declare_turn_writes(&created, &source);
     }
@@ -860,6 +874,17 @@ impl Loader<'_> {
         let Some(check) = self.check.as_mut() else { return };
         check.pending_finding = None;
         check.pending_created = Some(reason);
+    }
+
+    pub(super) fn note_deferred_target(&mut self, origin: &Path, property: &str, raw: &str) {
+        use darkmatter::markdown::compose::passive::DeferralReason;
+        let Some(check) = self.check.as_mut() else { return };
+        let Some(slot) = check.open.last().copied() else { return };
+        check.tasks[slot].failures.push(CheckFailure {
+            error: CompositionError::sequence_invalid("task target is resolved at its turn", crate::composition::SequenceSite::at(origin, property)),
+            finding: None,
+            pending: Some(DeferralReason::DependsOn { name: raw.into() }),
+        });
     }
 
     /// In check mode, record `error` at the task being read and continue;
@@ -1084,6 +1109,8 @@ impl Loader<'_> {
                         _ => {}
                     }
                     record.provider = task.provider.clone();
+                    record.agent_advisory = task.agent_advisory;
+                    record.deferred_target = matches!(task.action, PreflightAction::Deferred(_));
                     record.with = task.with.clone();
                 }
                 Ok(if refused_container { None } else { task })
@@ -1095,6 +1122,23 @@ impl Loader<'_> {
                 task.failures.push(failure);
                 Ok(None)
             }
+        }
+    }
+
+    pub(super) fn record_body_provider(
+        &mut self, provider: super::providers::ProviderPrediction,
+        advisory: Option<super::providers::AgentAdvisory>,
+        path: &Path, layers: &crate::composition::CallerInputLayers, placement: super::Placement,
+    ) {
+        if let Some(check) = &mut self.check && let Some(slot) = check.open.last() {
+            let task = &mut check.tasks[*slot];
+            task.provider = Some(provider);
+            task.agent_advisory = advisory;
+            task.reference = Some(super::PromptReference {
+                in_group: placement.in_group, path: path.to_path_buf(), position: placement.position,
+                with: Map::new(), with_origin: path.to_path_buf(), deferred_with: Vec::new(),
+                call: Some(layers.into()),
+            });
         }
     }
 }
@@ -1285,8 +1329,11 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
     // The real graph's `finish`: a prediction reading a key some lifecycle
     // may write before the task launches is decided at launch, not now.
     let written = loader.runtime_written_keys();
+    let mut dependencies = written.clone();
+    dependencies.remove("agent");
+    dependencies.remove("model");
     for prediction in state.tasks.iter_mut().filter_map(|task| task.provider.as_mut()) {
-        prediction.defer_runtime_written(&written);
+        prediction.defer_runtime_written(&dependencies);
     }
     // The same rule for the values a task's prompt reads: a `with:` value
     // evaluated from such a key is the value before the write, so it is

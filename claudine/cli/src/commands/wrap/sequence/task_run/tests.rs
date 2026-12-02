@@ -86,6 +86,7 @@ impl Fixture {
             data_defaults: Default::default(),
             caller_layers: None,
             isolated_call_keys: Default::default(),
+            caller_defined: Default::default(),
             with: Map::new(),
             timeout: None,
             when: None,
@@ -95,6 +96,7 @@ impl Fixture {
             teardown: None,
             origin_dir: self.task_dir.clone(),
             origin_path: self.origin_path(),
+            caller_owner: self.origin_path(),
             authored: claudine::composition::AuthoredOrder::default(),
             diagnostic: claudine::composition::sequence::preflight::TaskDiagnosticProvenance {
                 source_path: self.origin_path(),
@@ -108,6 +110,7 @@ impl Fixture {
             approved_set_values: Vec::new(),
             identity: Default::default(),
             provider: None,
+            agent_advisory: None,
         }
     }
 }

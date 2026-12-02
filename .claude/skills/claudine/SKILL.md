@@ -1864,46 +1864,34 @@ top-level texts whose runtime reader refuses a non-string (`prompt`,
 `description`, `argv`, a task `timeout`) stays a converting `string`
 ([Schemas → Text that must be written as text](topics/schemas.md#text-that-must-be-written-as-text)).
 
-## Per-task provider selection
+## Sequence call inputs and provider evidence
 
-A sequence has no single planned target. Preflight predicts each `prompt:`
-task's provider from its own `agent` (`PreflightTask.provider`, computed in
-`composition/sequence/preflight/providers.rs` without running or composing
-anything; a literal hint is classified before any state is built, so only a
-document hint that reads an expression builds `PredictionStateBuild` state;
-`ProviderPrediction.dependencies` is per task and per owner, recorded at
-construction: one `DependencyScope` closure for the hint over the scope that
-evaluates it (a `with:` value over the step view, following
-`HintLayers::step_authored` in place of prepared values; a document value
-over the document under the setters, where an un-set `with:` key has no
-value), plus a `feeds` closure in step scope for each `with:` key a document
-closure reads. Names never cross owners, so a prompt's literal `choice` is
-not a sequence's derived `choice`. `defer_runtime_written` moves both
-`agent` and `model` to launch when either reaches a runtime-written key
-(`Loader::runtime_written_keys`, applied by the graph's `finish` and by
-`check_sequence_tree` to every `CheckedTask.provider`, so the dry run's
-provider and model rows read the same launch-time decision);
-`preflight/tests/provider_dependencies.rs` covers the placements) and keys every task by its graph `TaskIdentity`. The CLI
-(`wrap/sequence/providers.rs`) turns predictions into per-task targets
-(own / enclosing-document fallback / decided at launch / unresolved), fails an
-unusable static hint with `SequenceTaskProviderSelection` before any task
-starts, and gates only on unresolved tasks (review on a terminal, else
-`AgentResolutionFailed`). `WrapperPromptRunner::document_target` prepares
-each task under its own target; `launch_target` mirrors the rebuild's rule over
-the document's effective hints, and `jit::compose_step_selecting` calls it
-twice: on a frontmatter-only read (`composition::read_selection_hints`, no
-shells) so frontmatter values see the choice, and inside the one full
-preparation (`prepare_{direct,inline}_with_schema_selecting` →
-`ResolvedIdentitySelector`, over Darkmatter's
-`Markdown::compose_with_frontmatter_hook`) after frontmatter `$(…)` runs and
-before the body renders, so the prompt's `env.AGENT`/`env.MODEL`, the child
-environment, and the spawn agree with each command run once. The selected
-overrides replace `CallerInputLayers.env_overrides`, so a retry/resume reread
-keeps them. The launch rebuild
-(`select_rebuilt_provider`) stays authoritative, and status lines read the
-spawned attempts from the run's `LaunchLog`, never the plan. Review rows map
-back by identity; read-only rows use `CellValue::StaticText` in an editable
-`InputTable` column. User docs: [`claudine sequence` → Choosing providers](../../../claudine/docs/cli/sequence.md#choosing-providers).
+`sequence/caller_values.rs` folds live caller values and evaluated `with`
+at each call. Filter the caller and callee’s isolated keys before applying
+explicit inputs. Keep fallback records in `CallerInputLayers::data_defaults`
+through preparation and lifecycle handoffs. Darkmatter installs those
+values before schema defaults and resolves file leaves using the records’
+authoring contexts.
+
+`Loader::load_task` classifies static targets. A `DeferredTarget` retains
+its authored executable and active file ancestry until execution resolves it
+from the task’s authoring document. The resulting graph goes through the
+same shell admission as a static graph before any child starts. Root
+source loading uses the existing data readers and keeps the original text.
+
+`sequence/preflight/providers.rs` predicts hints from the folded values.
+The enclosing initializers and prior sequential `side_effect.set.agent`
+can cover a missing hint. Copy that evidence at container entry and restore
+it on exit. The CLI uses that prediction for headless admission and the
+interactive review. See [Choosing providers](claudine/docs/cli/sequence.md#choosing-providers).
+
+`ProviderPrediction` records which authored expressions select each hint.
+Follow `with:` dependencies in the caller’s scope and document expressions
+in the callee’s scope. Keep `agent` and `model` dependencies independent.
+`jit::compose_step_selecting` checks the target on a frontmatter-only read
+and again before rendering the body. It carries the resolved identity into
+`CallerInputLayers.env_overrides` for retries and reports spawned attempts
+from `LaunchLog`. Review rows map back by `TaskIdentity`.
 
 ## Lexical sequence bindings
 

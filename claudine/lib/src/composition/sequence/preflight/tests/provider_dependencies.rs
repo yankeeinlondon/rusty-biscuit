@@ -51,11 +51,11 @@ const PROMPTS: [(&str, &str); 13] = [
     ("owned_model_1.md", "---\nm1: \"{{ pick }}\"\nmodel: \"{{ m1 }}\"\n---\n\nOwned.\n"),
     ("owned_model_3.md", "---\nm1: \"{{ pick }}\"\nm2: \"{{ m1 }}\"\nm3: \"{{ m2 }}\"\nmodel: \"{{ m3 }}\"\n---\n\nOwned.\n"),
     // The document's own `choice` is literal; its hint reads a `with:` entry.
-    ("via_with_agent.md", "---\nchoice: claude\nagent: \"{{ who }}\"\n---\n\nVia.\n"),
-    ("via_with_model.md", "---\nchoice: claude\nmodel: \"{{ who }}\"\n---\n\nVia.\n"),
+    ("via_with_agent.md", "---\n$schema: {choice: string(isolated)}\nchoice: claude\nagent: \"{{ who }}\"\n---\n\nVia.\n"),
+    ("via_with_model.md", "---\n$schema: {choice: string(isolated)}\nchoice: claude\nmodel: \"{{ who }}\"\n---\n\nVia.\n"),
     // The document's hint reads its own literal `choice`.
-    ("reads_agent.md", "---\nchoice: claude\nagent: \"{{ choice }}\"\n---\n\nRead.\n"),
-    ("reads_model.md", "---\nchoice: claude\nmodel: \"{{ choice }}\"\n---\n\nRead.\n"),
+    ("reads_agent.md", "---\n$schema: {choice: string(isolated)}\nchoice: claude\nagent: \"{{ choice }}\"\n---\n\nRead.\n"),
+    ("reads_model.md", "---\n$schema: {choice: string(isolated)}\nchoice: claude\nmodel: \"{{ choice }}\"\n---\n\nRead.\n"),
     ("owned_agent_2.md", "---\nm1: \"{{ pick }}\"\nm2: \"{{ m1 }}\"\nagent: \"{{ m2 }}\"\n---\n\nOwned.\n"),
 ];
 

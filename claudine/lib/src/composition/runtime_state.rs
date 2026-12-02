@@ -13,6 +13,7 @@
 //! the whole state, because it copies the whole output history.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use darkmatter::effects::{EffectEngine, EffectError};
@@ -67,6 +68,8 @@ pub enum RuntimeMutationError {
 pub struct RuntimeSnapshot {
     /// Accumulated `set` writes, in first-write order.
     pub mutations: FrontmatterMap,
+    /// File that authored each recorded runtime write.
+    pub mutation_sources: BTreeMap<String, PathBuf>,
     /// Committed output entries, in execution order.
     pub outputs: Vec<Value>,
     /// Innermost sequence position, separate from authored mutations.
@@ -78,6 +81,7 @@ pub struct RuntimeSnapshot {
 pub(crate) struct IsolatedMutations<'a> {
     runtime: &'a RuntimeState,
     withheld: FrontmatterMap,
+    sources: BTreeMap<String, PathBuf>,
 }
 
 impl Drop for IsolatedMutations<'_> {
@@ -87,7 +91,12 @@ impl Drop for IsolatedMutations<'_> {
         }
         let mut inner = self.runtime.inner.lock().expect(POISONED);
         for (key, value) in std::mem::take(&mut self.withheld) {
-            inner.mutations.entry(key).or_insert(value);
+            if !inner.mutations.contains_key(&key) {
+                if let Some(source) = self.sources.remove(&key) {
+                    inner.mutation_sources.insert(key.clone(), source);
+                }
+                inner.mutations.insert(key, value);
+            }
         }
     }
 }
@@ -162,8 +171,13 @@ impl RuntimeState {
     /// mutation layer it entered with and the first `outputs` entries, which
     /// earlier passes committed. Position and active handoffs are kept.
     pub fn restore_pass(&self, mutations: FrontmatterMap, outputs: usize) {
+        self.restore_pass_with_sources(mutations, BTreeMap::new(), outputs);
+    }
+
+    pub(crate) fn restore_pass_with_sources(&self, mutations: FrontmatterMap, sources: BTreeMap<String, PathBuf>, outputs: usize) {
         let mut inner = self.inner.lock().expect(POISONED);
         inner.mutations = mutations;
+        inner.mutation_sources = sources;
         inner.outputs.truncate(outputs);
     }
 
@@ -174,7 +188,8 @@ impl RuntimeState {
         let withheld = keys.iter().filter_map(|key| {
             inner.mutations.shift_remove(key).map(|value| (key.clone(), value))
         }).collect();
-        IsolatedMutations { runtime: self, withheld }
+        let sources = keys.iter().filter_map(|key| inner.mutation_sources.remove(key).map(|path| (key.clone(), path))).collect();
+        IsolatedMutations { runtime: self, withheld, sources }
     }
 
     /// Swap in a lexical accumulator without undoing child mutations, and
@@ -232,6 +247,16 @@ impl RuntimeState {
     /// The accumulated `set` writes, in first-write order.
     pub fn mutations(&self) -> FrontmatterMap {
         self.inner.lock().expect(POISONED).mutations.clone()
+    }
+
+    pub(crate) fn mutations_with_sources(&self) -> (FrontmatterMap, BTreeMap<String, PathBuf>) {
+        let inner = self.inner.lock().expect(POISONED);
+        (inner.mutations.clone(), inner.mutation_sources.clone())
+    }
+
+    pub(crate) fn checkpoint(&self) -> (FrontmatterMap, BTreeMap<String, PathBuf>, usize) {
+        let inner = self.inner.lock().expect(POISONED);
+        (inner.mutations.clone(), inner.mutation_sources.clone(), inner.outputs.len())
     }
 
     /// The keys of the accumulated `set` writes, without their values.
@@ -310,6 +335,28 @@ impl RuntimeState {
         updates: &IndexMap<String, Value>,
         prior_base: &dyn crate::composition::sequence::expr::DocumentFrontmatter,
     ) -> Result<IndexMap<String, Value>, RuntimeMutationError> {
+        self.set_batch_with_sources(engine, updates, prior_base, |_| None)
+    }
+
+    /// Commit an authored batch with the file resolution origin of its values.
+    pub fn set_batch_from(
+        &self, engine: &EffectEngine, updates: &IndexMap<String, Value>,
+        prior_base: &dyn crate::composition::sequence::expr::DocumentFrontmatter,
+        source: &Path,
+    ) -> Result<IndexMap<String, Value>, RuntimeMutationError> {
+        self.set_batch_with_sources(engine, updates, prior_base, |_| Some(source.to_path_buf()))
+    }
+
+    pub(crate) fn merge_mutations_from(&self, engine: &EffectEngine, other: &Self) -> Result<(), RuntimeMutationError> {
+        let (values, sources) = other.mutations_with_sources();
+        self.set_batch_with_sources(engine, &values, &Map::new(), |key| sources.get(key).cloned()).map(|_| ())
+    }
+
+    pub(crate) fn set_batch_with_sources(
+        &self, engine: &EffectEngine, updates: &IndexMap<String, Value>,
+        prior_base: &dyn crate::composition::sequence::expr::DocumentFrontmatter,
+        source: impl Fn(&str) -> Option<PathBuf>,
+    ) -> Result<IndexMap<String, Value>, RuntimeMutationError> {
         let mut validated = FrontmatterMap::new();
         for (key, value) in updates {
             if ROOT_OVERLAY_KEYS.contains(&key.as_str()) {
@@ -335,6 +382,11 @@ impl RuntimeState {
                     .unwrap_or(Value::Null),
             );
             next.insert(key.clone(), value.clone());
+            if let Some(path) = source(key) {
+                inner.mutation_sources.insert(key.clone(), path);
+            } else {
+                inner.mutation_sources.remove(key);
+            }
         }
         inner.mutations = next;
         Ok(prior)
@@ -561,6 +613,13 @@ impl LayeredOverrides {
         &self.suppliers
     }
 
+    pub(super) fn supplier_for(&self, key: &str, value: &Value) -> Supplier {
+        self.suppliers.get(key).cloned().unwrap_or_else(|| match self.origin_of(key) {
+            OverrideOrigin::Authored => setter_supplier(key, value),
+            OverrideOrigin::Data => data_supplier(),
+        })
+    }
+
     /// These overrides with `suppliers` naming the keys they still hold.
     #[must_use]
     pub fn with_suppliers(mut self, suppliers: &BTreeMap<String, Supplier>) -> Self {
@@ -622,11 +681,7 @@ impl LayeredOverrides {
         let mut suppliers = Vec::with_capacity(self.values.len());
         for (key, value) in &self.values {
             let origin = self.origin_of(key);
-            let supplier = self.suppliers.get(key).cloned().unwrap_or_else(|| match origin {
-                OverrideOrigin::Authored => setter_supplier(key, value),
-                OverrideOrigin::Data => data_supplier(),
-            });
-            suppliers.push((key.clone(), supplier));
+            suppliers.push((key.clone(), self.supplier_for(key, value)));
             match origin {
                 OverrideOrigin::Authored => authored.insert(key.clone(), value.clone()),
                 OverrideOrigin::Data => data.insert(key.clone(), value.clone()),

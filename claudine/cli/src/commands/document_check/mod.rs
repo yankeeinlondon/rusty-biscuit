@@ -197,6 +197,8 @@ struct PromptTask<'a> {
     with_source: Option<(&'a Path, Vec<YamlPathSegment>)>,
     /// The `with:` keys known only at the task's turn.
     with_late: Vec<String>,
+    /// Defined values and fallbacks admitted by the sequence walk.
+    caller_inputs: Option<&'a composition::sequence::preflight::PromptCallInputs>,
     /// The task's step-level `agent:` as written, which it reads as data.
     step_agent: Option<&'a Value>,
     /// The file owning the prompt task when this occurrence uses `task:`.
@@ -231,7 +233,7 @@ struct PromptTask<'a> {
     drops_invalid_optionals: bool,
     /// The pass that composes this prompt in a real run before any task
     /// starts, against the state the run has then.
-    earlier: EarlierCheck,
+    earlier: EarlierCheck<'a>,
     /// The invocation's observations with the files tasks that run before
     /// this one write declared too ([`CheckedTask::turn_writes`]), which
     /// the checks made at the task's turn read ([`Check::turn_session`]);
@@ -355,7 +357,7 @@ impl RetiredReadRow {
 /// a value the run writes first (`seq.outputs`, a key a lifecycle `set`
 /// writes) is known only at launch there, but holds its value before the
 /// run here, so what this pass refuses with it stops the run first.
-enum EarlierCheck {
+enum EarlierCheck<'a> {
     /// No such pass: a task whose prompt first composes at its turn.
     None,
     /// `compose` or `inline-compose`: the approval discovery of the
@@ -365,7 +367,7 @@ enum EarlierCheck {
     /// A `prompt:` task: the approval discovery of its document
     /// ([`composition::prompt_discovery_failure`]), with no `seq`, `loop`,
     /// or `group` bound.
-    Discovery(claudine::composition::PromptReference),
+    Discovery(&'a claudine::composition::PromptReference),
     /// A root step composing the root: Phase 1c's probe, with the step's
     /// position, no outputs yet, and the root `initialize` writes, which
     /// a dry run does not make, so each key of `written` is known only at
@@ -1484,6 +1486,7 @@ impl Check {
             with_evaluated: Map::new(),
             with_source: None,
             with_late: Vec::new(),
+            caller_inputs: None,
             step_agent: None,
             referenced_prompt: None,
             selection: selection::TaskHints::Document,

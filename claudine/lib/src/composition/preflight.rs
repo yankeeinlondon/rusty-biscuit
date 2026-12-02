@@ -252,11 +252,9 @@ pub fn resolve_graph_shell_approvals(
 /// sequence makes of every prompt before any task runs: the document `mode`
 /// composes, walked by Darkmatter's condition-blind
 /// [`Markdown::compose_preflight`] under `request`, whose override layers are
-/// the ones the task composes under (its `with:`, then the caller's values and
-/// runtime writes, which win). No `seq`, `loop`, or `group` value is bound
-/// yet, so a value
-/// derived from one reads `null` here. A dry run makes the same walk, under
-/// a passive request, to report what stops the run here.
+/// the ones the task composes under. An explicit `with:` value that reads
+/// task-time state is deferred even when the caller already has that key.
+/// No `seq`, `loop`, or `group` value is bound here.
 ///
 /// ## Errors
 ///

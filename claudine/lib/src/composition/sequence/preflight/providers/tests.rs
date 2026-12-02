@@ -83,7 +83,7 @@ fn a_task_with_agent_outranks_the_document_and_names_its_property() {
 }
 
 #[test]
-fn a_caller_setter_outranks_the_task_with() {
+fn task_with_outranks_a_caller_setter() {
     let dir = TempDir::new().unwrap();
     write(dir.path(), "review.md", "---\nagent: opencode\n---\n\nReview.\n");
     let path = sequence(
@@ -92,7 +92,7 @@ fn a_caller_setter_outranks_the_task_with() {
         "",
     );
     let graph = build(&path, json!({ "agent": "gemini" }));
-    assert_eq!(static_agent(&prediction(&graph, 0).agent), (&json!("gemini"), HintLayer::CallerSetter, "agent"));
+    assert_eq!(static_agent(&prediction(&graph, 0).agent), (&json!("codex"), HintLayer::With, "tasks[0].with.agent"));
 }
 
 #[test]
@@ -159,10 +159,10 @@ fn a_hint_reading_a_key_the_graph_writes_at_runtime_is_decided_at_launch() {
         "{:?}",
         prediction(&graph, 1)
     );
-    // A runtime write of `agent` itself moves every static `agent` to the launch.
+    // The first task must select its own provider before its success handler can write `agent`.
     write(dir.path(), "first.md", "---\nagent: claude\nsuccess:\n  - set:\n      agent: opencode\n---\n\nFirst.\n");
     let graph = build(&path, json!({}));
-    assert!(matches!(prediction(&graph, 0).agent, HintState::DecidedAtLaunch { reason: LaunchDecision::RuntimeWritten, .. }));
+    assert_eq!(static_agent(&prediction(&graph, 0).agent).0, &json!("claude"));
 }
 
 #[test]
@@ -325,9 +325,11 @@ fn a_document_hint_reading_a_failed_with_entry_is_that_entrys_failure() {
     let (property, cause) = failed_at(&prediction(&graph, 0).agent);
     assert_eq!(property, "tasks[0].with.pick");
     assert!(cause.contains("no_such_function"), "{cause}");
-    // A caller setter replacing the entry means the document never reads it.
+    // A caller setter cannot replace an explicit input on the call.
     let graph = build(&path, json!({ "pick": "codex" }));
-    assert_eq!(static_agent(&prediction(&graph, 0).agent).0, &json!("codex"));
+    let (property, cause) = failed_at(&prediction(&graph, 0).agent);
+    assert_eq!(property, "tasks[0].with.pick");
+    assert!(cause.contains("no_such_function"), "{cause}");
 }
 
 /// A failed `with` entry no selection input reads changes no prediction.
@@ -416,7 +418,7 @@ fn an_empty_agent_hint_is_missing_a_provider_or_a_located_failure() {
         let empty_list = empty == json!([]);
         // The prompt document's own frontmatter.
         write(dir.path(), "empty.md", &format!("---\nagent: {flow}\nmodel: {flow}\n---\n\nEmpty.\n"));
-        let path = sequence(dir.path(), json!([{ "name": "a", "prompt": "empty.md" }]), "agent: claude\n");
+        let path = sequence(dir.path(), json!([{ "name": "a", "prompt": "empty.md" }]), "");
         let graph = build(&path, json!({}));
         let task = prediction(&graph, 0);
         assert_eq!(task.class(), expected, "document {flow}: {task:?}");
@@ -448,10 +450,11 @@ fn an_empty_agent_hint_is_missing_a_provider_or_a_located_failure() {
             assert_eq!(static_agent(&task.agent).1, HintLayer::With, "with {flow}");
             assert!(task.failure().is_none(), "with {flow}");
         }
-        // A caller setter, over both: `[]` is no hint here.
+        // A caller setter over the document: `[]` is no hint here.
+        let path = sequence(dir.path(), json!([{ "name": "a", "prompt": "named.md" }]), "agent: claude\n");
         let graph = build(&path, json!({ "agent": empty.clone() }));
         let task = prediction(&graph, 0);
-        let setter_expected = if empty_list { TaskProviderClass::Missing } else { expected };
+        let setter_expected = if empty_list { TaskProviderClass::Missing } else { TaskProviderClass::Predicted };
         assert_eq!(task.class(), setter_expected, "setter {flow}: {task:?}");
         assert!(task.failure().is_none(), "{flow}");
     }

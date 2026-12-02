@@ -383,9 +383,9 @@ fn validate_task_grammar_at(
             Value::Array(_) => {}
             Value::String(_) => {
                 let spec = classify_source(value).map_err(|error| error.locate_sequence(origin, &sequence_property, None))?;
-                if !matches!(spec, SequenceSourceSpec::Reference(_)) {
+                if matches!(spec, SequenceSourceSpec::Shell(_)) {
                     return Err(CompositionError::sequence_invalid(
-                        "task `sequence` must be a list or file reference; dynamic sources belong on the sequence document",
+                        "task `sequence` must be a list or resolve to a file reference",
                         SequenceSite::at(origin, &sequence_property),
                     ));
                 }

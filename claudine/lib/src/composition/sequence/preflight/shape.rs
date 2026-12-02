@@ -26,6 +26,10 @@ pub struct PreflightStep {
     pub name: String,
     /// The step's task, or `None` when the step runs the source document body.
     pub task: Option<PreflightTask>,
+    /// Selection hints for a body step of a called Markdown sequence.
+    pub body_provider: Option<super::providers::ProviderPrediction>,
+    /// Availability advisory for a body step of a called Markdown sequence.
+    pub body_agent_advisory: Option<super::providers::AgentAdvisory>,
 }
 
 /// One atomic unit of potentially executable work.
@@ -47,6 +51,8 @@ pub struct PreflightTask {
     pub caller_layers: Option<crate::composition::CallerInputLayers>,
     /// Schema isolation on implicit caller inputs at this call.
     pub isolated_call_keys: std::collections::BTreeSet<String>,
+    /// Authored caller properties whose values must retain their defined rank.
+    pub caller_defined: std::collections::BTreeSet<String>,
     /// The authored `timeout:` value, parsed as a duration at execution time.
     pub timeout: Option<Value>,
     /// The authored `when:` guard, already checked to parse as a condition.
@@ -65,6 +71,8 @@ pub struct PreflightTask {
     pub origin_dir: PathBuf,
     /// The document that authored this task.
     pub origin_path: PathBuf,
+    /// The sequence document whose live state supplies the call.
+    pub caller_owner: PathBuf,
     /// Authored mapping order of the owning document, positioned at this task.
     ///
     /// `setup:`/`teardown:` are parsed at execution time from the raw values
@@ -98,6 +106,8 @@ pub struct PreflightTask {
     /// What preflight predicts this task's provider from, for a `prompt:` task.
     /// `None` for every executable that launches no provider of its own.
     pub provider: Option<super::providers::ProviderPrediction>,
+    /// Availability advisory for this task occurrence.
+    pub agent_advisory: Option<super::providers::AgentAdvisory>,
 }
 
 /// A task's position in the preflight graph, from the root sequence down:
@@ -358,6 +368,8 @@ pub enum PreflightAction {
         /// The reference as authored, retained for diagnostics.
         reference: String,
     },
+    /// Resolve a task target against the live state before admitting its work.
+    Deferred(Box<DeferredTarget>),
     /// Run one or more commands.
     Shell {
         /// The commands in declaration order: the bytes preflight resolved, or
@@ -378,6 +390,23 @@ pub enum PreflightAction {
     Sequence(Box<PreflightSequence>),
 }
 
+/// An authored task target whose value is known only at the task's turn.
+#[derive(Debug, Clone)]
+pub struct DeferredTarget {
+    pub(in crate::composition::sequence) field: super::super::model::ExecutableField,
+    pub(in crate::composition::sequence) authored: Value,
+    pub(super) options: Map<String, Value>,
+    pub(super) ancestry: Vec<(PathBuf, Option<String>)>,
+    pub(super) group_defaults: Option<super::GroupDefaults>,
+}
+
+impl DeferredTarget {
+    /// The unevaluated value, used when scanning context requirements.
+    pub fn authored_value(&self) -> &Value {
+        &self.authored
+    }
+}
+
 /// A nested sequence with its frozen approval graph and authoring source.
 #[derive(Debug, Clone)]
 pub struct PreflightSequence {
@@ -392,12 +421,10 @@ pub struct PreflightSequence {
     /// The referenced sequence document's authored root properties, for a
     /// reference that names a whole document (no offset or operator).
     ///
-    /// When present, this container's events and children run on the
-    /// document's own state instead of the caller's: at run time, its values
-    /// as the document's preparation produces them, under the invocation
-    /// setters and runtime mutations (preflight binds shells against the
-    /// same preparation, under the setters). `None` (inline lists, offset
-    /// and operator references) keeps the enclosing scope's state.
+    /// When present, the authored properties form the base of this
+    /// container's state. Its events and children read the document prepared
+    /// with the folded caller inputs. Inline lists and selected data rows
+    /// use the enclosing document's properties as their base.
     pub frontmatter: Option<Map<String, Value>>,
     /// The authored action run for each Markdown state row.
     pub markdown_action: Option<crate::composition::CompositionMode>,
@@ -407,6 +434,8 @@ pub struct PreflightSequence {
     pub(crate) isolated_call_keys: std::collections::BTreeSet<String>,
     /// Whether this container establishes its own live state on entry.
     pub(crate) scoped_values: bool,
+    /// Resolved coordinates of a dynamically selected file or slice.
+    pub(crate) resolved_reference: Option<super::super::SequenceReference>,
     /// The sequence's `loop:` controls, when it repeats. Its gate is
     /// [`Self::lifecycle`]'s `loop` stack.
     pub loop_config: Option<PreflightLoop>,

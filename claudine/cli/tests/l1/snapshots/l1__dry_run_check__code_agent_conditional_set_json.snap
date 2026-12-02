@@ -1,0 +1,92 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: envelope
+---
+{
+  "file": "/work/seq.yaml",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: side effect (a dry run dispatches no side effects)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "choose",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "composition.agent_conditional_set",
+      "severity": "warning",
+      "message": "This task relies on a runtime set to supply its agent.",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "detail": {
+        "source_path": "/work/seq.yaml",
+        "property": "sequence[1]"
+      },
+      "hint": "Supply an agent in the caller or target document.",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "run",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (known only at launch: the task's `agent` reads a value a lifecycle `set` may write before it runs)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "run",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (known only at launch: the task's `agent` reads a value a lifecycle `set` may write before it runs)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "run",
+          "property": "sequence[1]"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 0,
+    "warnings": 1,
+    "info": 3
+  }
+}

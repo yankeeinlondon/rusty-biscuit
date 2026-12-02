@@ -1588,10 +1588,10 @@ mod derived_provider_reads {
     /// derived `choice` reads: its fixed, unavailable provider is refused
     /// before the writer runs.
     #[test]
-    fn a_prompts_own_property_is_not_the_sequences_derived_one() {
+    fn an_isolated_prompt_property_keeps_its_own_provider_dependency() {
         let (success, stderr, launches) = run(
             "kind: sequence\npick: goose\nchoice: \"{{ pick }}\"\nsequence:\n  - { name: writer, prompt: writes.md }\n  - { name: reader, prompt: reads.md }\n",
-            &[("reads.md", "---\nchoice: claude\nagent: \"{{ choice }}\"\n---\nRead.\n")],
+            &[("reads.md", "---\n$schema: {choice: 'string(isolated)'}\nchoice: claude\nagent: \"{{ choice }}\"\n---\nRead.\n")],
         );
         assert!(!success, "{stderr}");
         assert!(stderr.contains("the Claude provider (reads.md frontmatter agent) is not installed"), "{stderr}");

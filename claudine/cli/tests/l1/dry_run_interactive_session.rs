@@ -225,8 +225,8 @@ rows! {
         OPENCODE_SEQUENCE, ["sequence", "seq.yaml", "-i"], [], Expect::Clean;
     a_sequence_without_the_flag_needs_a_model:
         OPENCODE_SEQUENCE, ["sequence", "seq.yaml"], [], Expect::Refused(MODEL);
-    a_sequence_with_an_interactive_setter_needs_no_model:
-        OPENCODE_SEQUENCE, ["sequence", "seq.yaml", "interactive=true"], [], Expect::Clean;
+    a_sequence_interactive_setter_does_not_pass_an_isolated_key:
+        OPENCODE_SEQUENCE, ["sequence", "seq.yaml", "interactive=true"], [], Expect::Refused(MODEL);
     a_sequence_task_document_interactive_needs_no_model:
         OPENCODE_INTERACTIVE_TASK, ["sequence", "seq.yaml"], [], Expect::Clean;
     a_sequence_task_document_interactive_under_no_interactive_needs_a_model:

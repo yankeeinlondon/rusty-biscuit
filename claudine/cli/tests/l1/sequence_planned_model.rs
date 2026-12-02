@@ -3,7 +3,7 @@
 //!
 //! The sequence plans one target per step before any step runs: from the
 //! review screen, or, as here, from the sequence document's own `agent` and
-//! `model`. Each launch then rebuilds its identity from the document it runs,
+//! `default-values.model`. Each launch then rebuilds its identity from the document it runs,
 //! with `--model` first, the launched document's own `model:` next, and the
 //! planned model as the fallback for a document that names none. These tests
 //! run the shipped binary against a recording `claude` stub and read the
@@ -75,7 +75,7 @@ fn stage(name: &str) -> CliProcessFixture {
         &cwd.join("seq.yaml"),
         "kind: sequence\n\
          agent: claude\n\
-         model: planned-model\n\
+         default-values: {model: planned-model}\n\
          sequence:\n\
          \x20   - name: no-model\n\
          \x20     prompt: \"./no-model.md\"\n\

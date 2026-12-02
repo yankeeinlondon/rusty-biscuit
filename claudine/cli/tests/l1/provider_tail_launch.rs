@@ -198,10 +198,9 @@ fn a_resume_carries_the_tail_exactly_once() {
 }
 
 /// Each step of a sequence whose steps launch different providers gets the
-/// same tail, and each provider gets its own notice. Sequence steps share the
-/// sequence's `agent`, so step `b` reaches Claude by handing off to a document
-/// that names it. `--add-dir` takes one value for Codex and a list for Claude,
-/// so the one value it was given is right for both.
+/// same tail, and each provider gets its own notice. The sequence fallback
+/// selects Codex for step `a`, and the proxy target's authored Claude wins
+/// for step `b`. Both accept one `--add-dir` value.
 #[test]
 fn each_step_of_a_multi_provider_sequence_carries_the_tail_once() {
     let fixture = CliProcessFixture::named("tail-launch-multi");
@@ -217,7 +216,7 @@ fn each_step_of_a_multi_provider_sequence_carries_the_tail_once() {
     let seq = doc(
         &fixture,
         "seq.yaml",
-        "kind: sequence\nagent: codex\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n",
+        "kind: sequence\ndefault-values: {agent: codex}\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n",
     );
 
     let (code, _, stderr) = run(&fixture, &["sequence", &seq, "--add-dir", "x"]);
@@ -251,7 +250,7 @@ fn a_proxy_to_a_provider_that_types_the_tail_differently_fails_before_its_spawn(
     let seq = doc(
         &fixture,
         "seq.yaml",
-        "kind: sequence\nagent: codex\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n",
+        "kind: sequence\ndefault-values: {agent: codex}\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n",
     );
 
     let (code, _, stderr) = run(&fixture, &["sequence", &seq, "-c", "x=y"]);

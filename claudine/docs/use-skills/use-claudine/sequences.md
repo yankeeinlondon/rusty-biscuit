@@ -51,7 +51,7 @@ A task can name one executable.
 |---|---|
 | `compose: <file-ref>` | a compose document (no `prompt` or `sequence` in its frontmatter), composed whole |
 | `inline-compose: <file-ref>` | an inline-compose document (`prompt` and no `sequence`), run inline |
-| `prompt: <file-ref>` | a prompt document or a Markdown sequence, with its own lifecycle |
+| `prompt: <file-ref>` | a prompt document or a Markdown or data sequence, with its own lifecycle |
 | `shell: "cmd"` or `["cmd1", "cmd2"]` | shell commands (default `timeout:` 30s each) |
 | `side_effect: { verb: … }` | one lifecycle side-effect verb |
 | `sequence: [...]` or `<file-ref>` | a nested sequence; it may have its own `loop:` and lifecycle events |
@@ -72,9 +72,8 @@ Other task keys (each executable accepts only its own, and any other is
 - `name`;
 - `when` (false means the task is skipped, not failed);
 - `with`, `default-values` (on `compose`, `inline-compose`, `prompt`, and
-  `sequence`; each must be a mapping; a `sequence:` child does not read
-  them yet, and `default-values` is not yet layered under the target's
-  own values);
+  `sequence`; explicit `with` values win, implicit live caller values are
+  subject to schema isolation, and defaults apply below authored values);
 - `$schema`, `$state`, `template` (inline nested sequences only; see below);
 - `timeout` (`shell` only);
 - `operation`, `flow` (`compose`, `inline-compose`, `prompt`).
@@ -89,6 +88,10 @@ A relative path in a task (`prompt: ./draft.md`, `task:`, `sequence:`,
 folder of the file that wrote the task, never the launch folder. A shared
 `sub/child.yaml` finds its own neighbors whether it runs directly, is named
 by a root (`sequence: sub/child.yaml`), or is nested as a task.
+
+A task can use an expression such as `sequence: "{{{ fm.next }}}"` for its
+target. A path known only at the task’s turn is reported as unchecked in a
+dry run. Direct data roots support YAML, JSON, JSON5, JSONL, and NDJSON.
 
 ## Document inputs, step types, and templates
 
@@ -281,13 +284,15 @@ its schema isolates. The list is data: it brings no lifecycle events and no
 A sequence has no single provider. For each prompt task, the provider comes
 from the highest of these that sets one:
 1. the CLI provider flag;
-2. the caller's `agent=`;
-3. the task's `with.agent`;
-4. the prompt document's `agent`;
-5. the sequence document's `agent`;
+2. the task's `with.agent`;
+3. the caller's live `agent`, including an `agent=` setter or a runtime write;
+4. the target document's `agent`;
+5. `default-values.agent`, with the nearest fallback first;
 6. a review screen, on a terminal only.
 
-An unusable hint fails before any task starts.
+Use `with: {agent: null}` to clear a defined agent and use a fallback.
+When the graph knows an agent is missing or invalid, it refuses the run
+before the first task in headless or `--silent` mode.
 
 ## Previewing
 

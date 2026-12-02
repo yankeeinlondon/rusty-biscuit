@@ -1,0 +1,56 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: envelope
+---
+{
+  "file": "/work/seq.yaml",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "composition.agent_unverifiable_target",
+      "severity": "warning",
+      "message": "The target is resolved at execution time and no upstream value supplies an agent.",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "detail": {
+        "source_path": "/work/seq.yaml",
+        "property": "sequence[0]"
+      },
+      "hint": "Supply an agent in the caller or target document.",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "run",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: task (reads `{{ seq.outputs[0] }}`, which is not known until the document runs)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "run",
+          "property": "sequence[0]"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 0,
+    "warnings": 1,
+    "info": 1
+  }
+}

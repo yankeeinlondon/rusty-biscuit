@@ -99,7 +99,7 @@ pub fn finish_container_pass(
                 .collect();
             if !changed.is_empty() {
                 runtime
-                    .set_batch(gate.effect_engine, &changed, frontmatter)
+                    .set_batch_from(gate.effect_engine, &changed, frontmatter, gate.source_path)
                     .map_err(|source| CompositionError::LoopActionWriteRefused {
                         source_path: gate.source_path.to_path_buf(),
                         property: frame.action_property(),
@@ -121,14 +121,15 @@ pub fn finish_container_pass(
 #[derive(Debug, Clone)]
 pub struct PassCheckpoint {
     mutations: darkmatter::markdown::FrontmatterMap,
+    sources: std::collections::BTreeMap<String, std::path::PathBuf>,
     outputs: usize,
 }
 
 impl PassCheckpoint {
     /// Record the pass entry state of `runtime`.
     pub fn take(runtime: &RuntimeState) -> Self {
-        let (mutations, outputs) = runtime.mutations_and_output_count();
-        Self { mutations, outputs }
+        let (mutations, sources, outputs) = runtime.checkpoint();
+        Self { mutations, sources, outputs }
     }
 
     /// How many output entries earlier passes committed.
@@ -138,7 +139,7 @@ impl PassCheckpoint {
 
     /// Return `runtime` to this pass's entry state.
     pub fn restore(&self, runtime: &RuntimeState) {
-        runtime.restore_pass(self.mutations.clone(), self.outputs);
+        runtime.restore_pass_with_sources(self.mutations.clone(), self.sources.clone(), self.outputs);
     }
 }
 

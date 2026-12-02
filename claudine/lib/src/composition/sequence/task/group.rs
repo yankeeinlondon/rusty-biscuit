@@ -276,8 +276,7 @@ impl TaskExecution<'_> {
                         }
                         Ok(crate::composition::looping::ContainerPassEnd::Complete | crate::composition::looping::ContainerPassEnd::Broken(_)) => {
                             if let Some(parent) = self.runtime
-                                && let Err(failure) = parent.set_batch(self.stack.effect_engine,
-                                    &runtime.mutations(), &Map::new())
+                                && let Err(failure) = parent.merge_mutations_from(self.stack.effect_engine, &runtime)
                             {
                                 return PrimaryOutcome::failed(TaskDiagnostic {
                                     stage: TaskStage::Primary,
@@ -303,8 +302,7 @@ impl TaskExecution<'_> {
                             TaskDiagnostic { stage: TaskStage::Primary, info }));
                         result.result = super::PrimaryResult::Failed(TaskDiagnostic { stage: TaskStage::Primary, info });
                     } else if let Some(parent) = self.runtime
-                        && let Err(failure) = parent.set_batch(self.stack.effect_engine,
-                            &runtime.mutations(), &Map::new())
+                        && let Err(failure) = parent.merge_mutations_from(self.stack.effect_engine, &runtime)
                     {
                         return PrimaryOutcome::failed(TaskDiagnostic {
                             stage: TaskStage::Primary,
@@ -322,7 +320,7 @@ impl TaskExecution<'_> {
                         frame.retry_pass();
                         checkpoint.restore(&runtime);
                     }
-                    if let Err(failure) = runtime.set_batch(self.stack.effect_engine, &overlay, &Map::new()) {
+                    if let Err(failure) = runtime.set_batch_from(self.stack.effect_engine, &overlay, &Map::new(), &group.origin_path) {
                         let diagnostic = TaskDiagnostic {
                             stage: TaskStage::Primary,
                             info: LifecycleErrorInfo::from_error_or_action("set", &failure),
@@ -356,8 +354,7 @@ impl TaskExecution<'_> {
                     let result = execution.run_container_proxy(&target, overlay);
                     if matches!(result.result, super::PrimaryResult::Succeeded)
                         && let Some(parent) = self.runtime
-                        && let Err(failure) = parent.set_batch(self.stack.effect_engine,
-                            &runtime.mutations(), &Map::new())
+                        && let Err(failure) = parent.merge_mutations_from(self.stack.effect_engine, &runtime)
                     {
                         return PrimaryOutcome::failed(TaskDiagnostic {
                             stage: TaskStage::Primary,
@@ -764,11 +761,9 @@ impl TaskExecution<'_> {
                     );
                 }
                 written.insert(mutation.key.as_str(), name.clone());
-                if let Err(error) = runtime.set(
-                    self.stack.effect_engine,
-                    &mutation.key,
-                    mutation.value.clone(),
-                    &Map::new(),
+                let write = indexmap::IndexMap::from([(mutation.key.clone(), mutation.value.clone())]);
+                if let Err(error) = runtime.set_batch_with_sources(
+                    self.stack.effect_engine, &write, &Map::new(), |_| mutation.source.clone(),
                 ) {
                     refused.push(TaskDiagnostic {
                         stage: TaskStage::Primary,

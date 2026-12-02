@@ -1,43 +1,7 @@
-//! Selection-hint helpers for the sequence orchestrator: the caller's `--set`
-//! over the sequence document's hints, and a planned target's model
-//! re-selected under the map of the document that runs it. Per-task provider
-//! selection is [`super::providers`].
+//! Re-select a planned target's model under the document that runs it.
+//! Per-task provider selection is [`super::providers`].
 
-use color_eyre::eyre::{Result, WrapErr, eyre};
-
-use claudine::composition;
-
-/// Apply user `--set` overrides to raw selection hints.
-///
-/// Frontmatter `agent`/`model` can be overridden at the top level of
-/// `--set`. The override is interpreted with the same parsing rules
-/// (`agent` may be a string or array of strings; `model` may be a string
-/// or array of strings).
-pub(super) fn apply_user_set_to_hints(
-    mut hints: claudine::composition::EffectiveSelectionHints,
-    user_set_overrides: Option<&serde_json::Value>,
-) -> Result<claudine::composition::EffectiveSelectionHints> {
-    let Some(serde_json::Value::Object(map)) = user_set_overrides else {
-        return Ok(hints);
-    };
-
-    if let Some(agent_value) = map.get("agent") {
-        let mut fm = darkmatter::markdown::Frontmatter::new();
-        fm.insert("agent", agent_value.clone())
-            .wrap_err("invalid --set agent")?;
-        let parsed = composition::parse_selection_hints_from_frontmatter(&fm)?;
-        hints.agent = parsed.agent;
-    }
-    if let Some(model_value) = map.get("model") {
-        let mut fm = darkmatter::markdown::Frontmatter::new();
-        fm.insert("model", model_value.clone())
-            .wrap_err("invalid --set model")?;
-        let parsed = composition::parse_selection_hints_from_frontmatter(&fm)?;
-        hints.model = parsed.model;
-    }
-
-    Ok(hints)
-}
+use color_eyre::eyre::{Result, eyre};
 
 /// What a step's planned target is re-selected from when the document that
 /// runs it enters: the model catalog and `--model`, with the sequence's

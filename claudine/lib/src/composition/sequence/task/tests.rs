@@ -3441,7 +3441,7 @@ mod prompt_tasks {
     }
 
     #[test]
-    fn layered_overrides_run_with_then_setters_then_mutations_then_overlay() {
+    fn task_inputs_override_setters_and_runtime_mutations() {
         let (dir, source) = prompt_fixture(json!({
             "only_with": "from-with",
             "shared": "from-with",
@@ -3469,13 +3469,13 @@ mod prompt_tasks {
         assert_eq!(overrides["only_with"], json!("from-with"));
         assert_eq!(
             overrides["shared"],
-            json!("from-setters"),
-            "sequence user setters outrank task `with`",
+            json!("from-with"),
+            "explicit inputs win over setters",
         );
         assert_eq!(
             overrides["mutated"],
-            json!("from-mutation"),
-            "accumulated runtime mutations outrank user setters",
+            json!("from-with"),
+            "explicit inputs win over runtime mutations",
         );
         assert_eq!(
             request.set_overrides.sequence_value().unwrap()["name"],
@@ -3489,7 +3489,7 @@ mod prompt_tasks {
             OverrideOrigin::Data,
             "an evaluated `with` value is data",
         );
-        assert_eq!(request.set_overrides.origin_of("shared"), OverrideOrigin::Authored);
+        assert_eq!(request.set_overrides.origin_of("shared"), OverrideOrigin::Data);
         assert_eq!(request.set_overrides.origin_of("mutated"), OverrideOrigin::Data);
         assert!(!overrides.contains_key("seq"));
     }

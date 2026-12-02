@@ -691,7 +691,9 @@ pub(crate) fn caller_isolated_keys(
     let markdown = if data::is_markdown(invocation_path) {
         darkmatter::markdown::Markdown::try_from(invocation_path).ok()
     } else {
-        crate::composition::load_yaml_document(invocation_path).ok()
+        crate::composition::read_local_text(invocation_path).ok().and_then(|text| {
+            crate::composition::load_sequence_data_from_text(invocation_path, &text).ok().map(|(markdown, _)| markdown)
+        })
     };
     match markdown {
         Some(markdown) => {

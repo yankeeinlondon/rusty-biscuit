@@ -319,7 +319,7 @@ fn nested_list_body_falls_back_to_the_enclosing_agent() {
 
 #[test]
 fn nested_list_body_preserves_its_empty_agent_refusal() {
-    let root = "kind: sequence\nagent: goose\nsequence: [{name: nested, sequence: ./list.md}]\n";
+    let root = "kind: sequence\ndefault-values: {agent: goose}\nsequence: [{name: nested, sequence: ./list.md}]\n";
     let nested = format!("---\nkind: sequence\nagent: []\n{LIST}---\n{LIST_BODY}");
     let fixture = staged("nested-body-empty-agent", root, &[("list.md", nested)]);
     let report = report(&fixture, 2);

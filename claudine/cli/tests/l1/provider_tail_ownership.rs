@@ -435,6 +435,23 @@ fn argv_reaches_every_sequence_step_and_a_proxy_target() {
 }
 
 #[test]
+fn an_isolated_argv_keeps_the_tasks_own_positional_value() {
+    let fixture = CliProcessFixture::named("own-argv-sequence-isolated");
+    stub(&fixture, "codex", "exit 0");
+    doc(
+        &fixture,
+        "task.md",
+        "---\n$schema: {argv: 'string[](isolated)'}\nargv: [local]\nsuccess:\n  - {append_line: ['probe.log', 'argv={{ argv }}']}\n---\nTask.\n",
+    );
+    let seq = doc(&fixture, "seq.yaml", "kind: sequence\nagent: codex\nsequence: [{name: task, prompt: task.md}]\n");
+
+    let (code, stderr) = run(&fixture, &["sequence", &seq, "one", "two"]);
+
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(probe(&fixture).trim(), r#"argv=["local"]"#);
+}
+
+#[test]
 fn inline_compose_never_persists_argv() {
     let fixture = CliProcessFixture::named("own-argv-inline");
     let path = fixture.cwd().join("plan.md");

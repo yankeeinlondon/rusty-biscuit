@@ -434,4 +434,6 @@ pub struct RuntimeMutation {
     pub value: Value,
     /// The value present before the write (`null` when the key was absent).
     pub prior: Value,
+    /// The file that authored the value, if the mutation came from a stack.
+    pub source: Option<std::path::PathBuf>,
 }

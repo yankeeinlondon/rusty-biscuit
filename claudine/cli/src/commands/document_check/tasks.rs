@@ -419,11 +419,14 @@ impl Check {
     /// nearest first, ending with the root, as `collect_sites` gathers them.
     fn task_hints(&self, task: &CheckedTask) -> selection::TaskHints {
         let documents: Vec<_> = self.enclosing_sequence_documents(&task.site).collect();
-        let mut enclosing: Vec<_> =
-            documents.iter().filter_map(|(path, frontmatter)| hints_of(path, frontmatter)).collect();
-        enclosing.extend(self.root_hints());
         let mut consulted: Vec<_> = documents.into_iter().map(|(path, _)| path.clone()).collect();
         consulted.push(self.root_ref().resolved_path.clone());
+        let outer_file = task.site.frames.first().map_or(task.site.file.as_path(), |frame| frame.file.as_path());
+        let enclosing = if outer_file != self.root_ref().resolved_path {
+            self.root_hints().into_iter().collect()
+        } else {
+            Vec::new()
+        };
         selection::TaskHints::Task { prediction: task.provider.clone().map(Box::new), enclosing, consulted }
     }
 
@@ -436,9 +439,13 @@ impl Check {
     /// A nested body selects the nearest sequence agent even when it
     /// composes a different document. A root body uses the invocation's
     /// hints under the caller's setters.
-    fn body_hints(&self, site: &TaskSite) -> selection::TaskHints {
+    fn body_hints(&self, task: &CheckedTask) -> selection::TaskHints {
         use crate::commands::wrap::sequence::providers::OwnHints;
 
+        if let Some(prediction) = &task.provider {
+            return selection::TaskHints::Body(Box::new(OwnHints::Task(prediction.clone())));
+        }
+        let site = &task.site;
         let own = if let Some(container) = site.frames.last() {
             let nearest = self.enclosing_sequence_documents(site)
                 .find_map(|(path, frontmatter)| hints_of(path, frontmatter))
@@ -895,8 +902,30 @@ impl Check {
         for owner in check.owner_failures.iter().filter(|owner| owner.task.as_ref().is_some_and(|own| own.as_str() == identity)) {
             let Some(&subject) = self.task_subjects.get(identity) else { continue };
             let trail = site_trail(&task.site);
-            if let Some(id) = self.push_owner_failure(subject, owner, trail, child_grammar, &[]) {
-                self.owner_blocks.push((Some(identity.to_string()), id, owner.document.clone()));
+            let body_provider = check.tasks.iter().find_map(|body| {
+                (body.executable.is_none() && body.site.file == owner.document
+                    && body.site.frames.last().is_some_and(|frame| frame.identity.as_str() == identity))
+                    .then_some(body.provider.as_ref()).flatten()
+            });
+            let selection_owns_empty_agent = body_provider.is_some_and(|provider| matches!(
+                &provider.agent, claudine::composition::sequence::preflight::providers::HintState::EmptyAgentList { source }
+                    if source.source_path == owner.document && source.property == "agent"
+            ));
+            let selected = match owner.failure.error.presented() {
+                CompositionError::SchemaValidation { violations, .. } if selection_owns_empty_agent => {
+                    violations.iter().filter(|problem| problem.path == "/agent").collect::<Vec<_>>()
+                }
+                _ => Vec::new(),
+            };
+            if let Some(id) = self.push_owner_failure(subject, owner, trail, child_grammar, &selected) {
+                // A called Markdown sequence can still preview independent body expressions.
+                if body_provider.is_some() && let CompositionError::SchemaValidation { violations, .. } = owner.failure.error.presented() {
+                    self.covered_owner_schemas.push(CoveredOwnerSchema {
+                        occurrence: Some(identity.to_string()), document: owner.document.clone(), problems: violations.clone(),
+                    });
+                } else {
+                    self.owner_blocks.push((Some(identity.to_string()), id, owner.document.clone()));
+                }
             }
         }
     }
@@ -1094,6 +1123,17 @@ impl Check {
         self.task_subjects.insert(site.identity.as_str().to_string(), subject);
         let trail = site_trail(site);
         self.subject_trails.insert(subject, trail.clone());
+        if let Some(advisory) = task.agent_advisory
+            && self.shared.explicit_provider().is_none()
+        {
+            let mut finding = Diagnostic::actionable(advisory.code(), Severity::Warning, advisory.message(),
+                "Supply an agent in the caller or target document.").with_trail(trail.clone());
+            finding.detail = Some(serde_json::json!({
+                "source_path": biscuit_file::to_forward_slash_string(authored_file),
+                "property": authored_property,
+            }));
+            self.sink.push(subject, finding);
+        }
         // A verdict on an object this task's file authors names its key in
         // the trail; one on a file the task's reference read names the task.
         let (inside, read): (Vec<&KeyVerdict>, Vec<&KeyVerdict>) =
@@ -1210,6 +1250,10 @@ impl Check {
             }
         }
 
+        if task.deferred_target {
+            return;
+        }
+
         let step_agent = step.get("agent");
         match (terminal, &task.prompt) {
             (None, _) => self.check_body_task(task, subject, trail, rows),
@@ -1237,6 +1281,7 @@ impl Check {
                     with_evaluated: task.with_evaluated.clone(),
                     with_source: (!with_source.1.is_empty()).then_some(with_source),
                     with_late: task.with_late.clone(),
+                    caller_inputs: task.reference.as_ref().and_then(|reference| reference.call.as_ref()),
                     step_agent,
                     referenced_prompt,
                     selection: self.task_hints(task),
@@ -1250,7 +1295,7 @@ impl Check {
                     // A prompt task's barrier composes its document before
                     // the run drops anything, and refuses an invalid value.
                     drops_invalid_optionals: false,
-                    earlier: task.reference.clone().map_or(EarlierCheck::None, EarlierCheck::Discovery),
+                    earlier: task.reference.as_ref().map_or(EarlierCheck::None, EarlierCheck::Discovery),
                     turn_writes: task.turn_writes.clone(),
                     allow_empty_body: false,
                     launch: LaunchStage::Task,
@@ -1396,9 +1441,10 @@ impl Check {
             with_evaluated: Map::new(),
             with_source: None,
             with_late: Vec::new(),
+            caller_inputs: task.reference.as_ref().and_then(|reference| reference.call.as_ref()),
             step_agent: None,
             referenced_prompt: None,
-            selection: self.body_hints(site),
+            selection: self.body_hints(task),
             label: site.name.clone(),
             task_path: document.resolved_path.clone(),
             written: self.written_before(task),
@@ -1452,6 +1498,7 @@ impl Check {
             with_evaluated: Map::new(),
             with_source: None,
             with_late: Vec::new(),
+            caller_inputs: None,
             step_agent: None,
             referenced_prompt: None,
             selection: selection::TaskHints::Document,
@@ -1600,6 +1647,7 @@ impl Check {
             with_evaluated: Map::new(),
             with_source: None,
             with_late: Vec::new(),
+            caller_inputs: None,
             step_agent: None,
             referenced_prompt: None,
             selection: selection::TaskHints::Document,

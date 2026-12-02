@@ -132,7 +132,7 @@ impl Walk<'_> {
                 queued += sequence.steps.iter().filter_map(|step| step.task.as_ref())
                     .map(|child| self.task(child, frontmatter)).sum::<usize>();
             }
-            PreflightAction::Shell { .. } | PreflightAction::SideEffect { .. } => {}
+            PreflightAction::Shell { .. } | PreflightAction::SideEffect { .. } | PreflightAction::Deferred(_) => {}
         }
         queued
     }

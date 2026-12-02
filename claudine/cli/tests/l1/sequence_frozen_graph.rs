@@ -17,7 +17,9 @@ fn run_sequence(root: &str, files: &[(&str, &str)]) -> (String, String, i32) {
     #[cfg(feature = "test-fixtures")]
     fixture.install_echo();
     for (name, contents) in files {
-        fs::write(fixture.cwd().join(name), contents).unwrap();
+        let path = fixture.cwd().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
     }
     let output = fixture.command().args(["sequence", "--goose", "--yolo", "--silent"])
         .arg(fixture.cwd().join(root)).assert().get_output().clone();
@@ -345,20 +347,23 @@ fn an_unedited_check_admits_the_container() {
 #[test]
 fn data_root_json5_mapping_runs_nested_generic_prompt() {
     let (stdout, stderr, code) = run_sequence("run.JSON5", &[
-        ("run.JSON5", "// Formal data root\n{kind: 'sequence', sequence: [{name: 'call', prompt: './child.json'},],}\n"),
-        ("child.json", r#"{"kind":"sequence","sequence":[{"name":"child","side_effect":{"stdout":"child ran"}}]}"#),
+        ("run.JSON5", "// Formal data root\n{kind: 'sequence', success: [{stdout: '{{ seq.outputs }}'}], sequence: [{name: 'call', prompt: './child.json'},],}\n"),
+        ("child.json", r#"{"kind":"sequence","sequence":[{"name":"child","shell":"echo child ran"}]}"#),
     ]);
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(stdout.trim(), "child ran");
+    assert!(stdout.contains("child ran"), "{stdout}");
 }
 
 #[test]
 fn data_root_ndjson_rows_run_in_file_order() {
-    let (stdout, stderr, code) = run_sequence("run.ndjson", &[
-        ("run.ndjson", "{\"side_effect\":{\"stdout\":\"first\"}}\n\n{\"side_effect\":{\"stdout\":\"second\"}}\n"),
-    ]);
-    assert_eq!(code, 0, "{stderr}");
-    assert_eq!(stdout.lines().collect::<Vec<_>>(), ["first", "second"]);
+    let fixture = CliProcessFixture::named("sequence-ndjson");
+    fs::write(fixture.cwd().join("run.ndjson"), concat!(
+        "{\"side_effect\":{\"append_line\":[\"order.txt\",\"first\"]}}\n\n",
+        "{\"side_effect\":{\"append_line\":[\"order.txt\",\"second\"]}}\n",
+    )).unwrap();
+    fixture.command().args(["sequence", "--silent", "./run.ndjson"]).assert().success();
+    let order = fs::read_to_string(fixture.cwd().join("order.txt")).unwrap();
+    assert_eq!(order.lines().collect::<Vec<_>>(), ["first", "second"]);
 }
 
 #[test]
@@ -375,14 +380,190 @@ fn data_root_rejects_duplicate_keys_before_a_task_runs() {
 fn caller_values_rank_equally_in_inline_and_referenced_sequences() {
     let (stdout, stderr, code) = run_sequence("run.yaml", &[
         ("run.yaml", concat!(
-            "topic: outer\nsequence:\n",
-            "  - name: inline\n    with: {topic: inline}\n    sequence:\n",
-            "      - name: report\n        side_effect: {stdout: '{{ fm.topic }}'}\n",
-            "  - name: external\n    with: {topic: external}\n    sequence: ./child.yaml\n",
-            "  - name: report\n    side_effect: {stdout: '{{ fm.topic }}'}\n",
+            "topic: outer\nsuccess: [{stdout: \"{{ seq.outputs }}\"}]\nsequence:\n",
+            "  - name: inline\n    with: {topic: inline}\n    default-values: {tag: chosen}\n",
+            "    template: {label: '{{ tag }}'}\n    sequence:\n",
+            "      - name: report\n        shell: \"echo {{ fm.topic }} {{ seq.label }}\"\n",
+            "  - name: external\n    with: {topic: external}\n    default-values: {tag: chosen}\n    sequence: ./child.yaml\n",
+            "  - name: report\n    shell: \"echo {{ fm.topic }}\"\n",
         )),
-        ("child.yaml", "topic: child\nsequence:\n  - name: report\n    side_effect: {stdout: '{{ fm.topic }}'}\n"),
+        ("child.yaml", "topic: child\ntemplate: {label: '{{ tag }}'}\nsequence:\n  - name: report\n    shell: \"echo {{ fm.topic }} {{ seq.label }}\"\n"),
     ]);
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(stdout.lines().collect::<Vec<_>>(), ["inline", "external", "outer"]);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(stdout.trim()).unwrap(), serde_json::json!([["inline chosen"], ["external chosen"], "outer"]));
+}
+
+#[test]
+fn deferred_sequence_resolves_from_the_task_file_at_its_turn() {
+    let (stdout, stderr, code) = run_sequence("run.yaml", &[
+        ("run.yaml", concat!(
+            "success: [{stdout: \"{{ seq.outputs }}\"}]\nsequence:\n",
+            "  - name: select\n    side_effect: {set: {target: './child.yaml'}}\n",
+            "  - name: call\n    task: ./nested/call.yaml\n",
+        )),
+        ("nested/call.yaml", "kind: task\nprompt: '{{ fm.target }}'\n"),
+        ("nested/child.yaml", "kind: sequence\nsequence:\n  - name: reached\n    shell: echo dynamic child\n"),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("dynamic child"), "{stdout}");
+}
+
+#[test]
+fn a_deferred_target_cannot_run_an_unapproved_shell_or_initialize() {
+    let fixture = CliProcessFixture::named("sequence-deferred-shell-admission");
+    #[cfg(feature = "test-fixtures")]
+    fixture.install_echo();
+    fs::write(fixture.cwd().join("run.yaml"), concat!(
+        "sequence:\n",
+        "  - name: select\n    side_effect: {set: {target: './child.yaml'}}\n",
+        "  - name: call\n    prompt: '{{ fm.target }}'\n",
+    )).unwrap();
+    fs::write(fixture.cwd().join("child.yaml"), concat!(
+        "initialize: [{append_line: [child-started.log, started]}]\n",
+        "sequence: [{name: command, shell: 'echo dynamic-only'}]\n",
+    )).unwrap();
+    let output = fixture.command().args(["sequence", "./run.yaml"]).assert().failure().get_output().clone();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(stderr.contains("dynamic-only") && stderr.contains("approval"), "{stderr}");
+    assert!(!fixture.cwd().join("child-started.log").exists());
+}
+
+#[test]
+fn a_deferred_sequence_checks_known_agents_before_its_initializer() {
+    let fixture = CliProcessFixture::named("sequence-deferred-agent-admission");
+    fs::write(fixture.cwd().join("run.yaml"), concat!(
+        "sequence:\n",
+        "  - name: select\n    side_effect: {set: {target: './child.yaml'}}\n",
+        "  - name: call\n    sequence: '{{ fm.target }}'\n",
+    )).unwrap();
+    fs::write(fixture.cwd().join("child.yaml"), concat!(
+        "initialize: [{append_line: [child-started.log, started]}]\n",
+        "sequence: [{name: missing, prompt: './leaf.md'}]\n",
+    )).unwrap();
+    fs::write(fixture.cwd().join("leaf.md"), "Prompt body.\n").unwrap();
+    let output = fixture.command().args(["sequence", "./run.yaml"]).assert().failure().get_output().clone();
+    assert!(String::from_utf8_lossy(&output.stderr).contains("leaf.md"));
+    assert!(!fixture.cwd().join("child-started.log").exists());
+}
+
+#[test]
+fn deferred_sequence_detects_a_mixed_prompt_and_sequence_cycle() {
+    let (stdout, stderr, code) = run_sequence("run.yaml", &[
+        ("run.yaml", concat!(
+            "failure: [{stderr: \"{{ err.msg }}\"}]\nsequence:\n",
+            "  - name: select\n    side_effect: {set: {target: './child.yaml'}}\n",
+            "  - name: call\n    sequence: '{{ fm.target }}'\n",
+        )),
+        ("child.yaml", "sequence:\n  - name: cycle\n    prompt: ./run.yaml\n"),
+    ]);
+    assert_ne!(code, 0, "{stdout}");
+    assert!(stderr.to_ascii_lowercase().contains("cycle"), "{stderr}");
+    assert!(stdout.trim().is_empty(), "{stdout}");
+}
+
+#[rstest::rstest]
+#[case::missing("Prompt.\n", "didn't suggest any Agents")]
+#[case::invalid("---\nagent: unrecognized-provider\n---\nPrompt.\n", "unrecognized-provider")]
+fn known_agent_refusal_blocks_root_initialize_and_earlier_tasks(#[case] prompt: &str, #[case] reason: &str) {
+    let fixture = CliProcessFixture::named("sequence-missing-descendant");
+    fs::write(fixture.cwd().join("run.yaml"), concat!(
+        "initialize: [{stdout: 'initialized'}]\nsequence:\n",
+        "  - name: first\n    side_effect: {set: {started: true}}\n",
+        "  - name: descend\n    sequence: ./child.yaml\n",
+    )).unwrap();
+    fs::write(fixture.cwd().join("child.yaml"), "sequence:\n  - {name: missing, prompt: ./leaf.md}\n").unwrap();
+    fs::write(fixture.cwd().join("leaf.md"), prompt).unwrap();
+    let output = fixture.command().args(["sequence", "--silent", "./run.yaml"]).assert().failure().get_output().clone();
+    assert!(output.stdout.is_empty(), "{:?}", output.stdout);
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(stderr.contains("descend") && stderr.contains("leaf.md") && stderr.contains(reason), "{stderr}");
+}
+
+#[test]
+fn a_known_nested_shape_error_precedes_root_initialize() {
+    let fixture = CliProcessFixture::named("sequence-nested-shape-before-initialize");
+    fs::write(fixture.cwd().join("run.yaml"), concat!(
+        "initialize: [{append_line: [root-started.log, started]}]\n",
+        "sequence: [{name: call, sequence: ./child.yaml}]\n",
+    )).unwrap();
+    fs::write(fixture.cwd().join("child.yaml"), "kind: sequence\nsequence: [{name: malformed, shell: echo refuse, side_effect: {set: {flag: true}}}]\n").unwrap();
+    let output = fixture.command().args(["sequence", "./run.yaml"]).assert().failure().get_output().clone();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(stderr.contains("child.yaml") && stderr.contains("executable"), "{stderr}");
+    assert!(!fixture.cwd().join("root-started.log").exists());
+}
+
+#[test]
+fn fallback_file_values_keep_the_origin_of_their_author() {
+    let fixture = CliProcessFixture::named("sequence-file-fallback");
+    fs::create_dir_all(fixture.cwd().join("children")).unwrap();
+    fs::write(fixture.cwd().join("run.yaml"), concat!(
+        "default-values: {input: './data.json'}\nsequence:\n",
+        "  - {name: authored, sequence: ./children/authored.yaml}\n",
+        "  - {name: inherited, sequence: ./children/inherited.yaml}\n",
+    )).unwrap();
+    fs::write(fixture.cwd().join("data.json"), r#"{"origin":"caller"}"#).unwrap();
+    fs::write(fixture.cwd().join("children/data.json"), r#"{"origin":"child"}"#).unwrap();
+    let body = concat!(
+        "$schema: {input: 'file(required)'}\n",
+        "start: [{stdout: '{{ load_data(input).origin }}'}]\nsequence: []\n",
+    );
+    fs::write(fixture.cwd().join("children/authored.yaml"), format!("input: ./data.json\n{body}")).unwrap();
+    fs::write(fixture.cwd().join("children/inherited.yaml"), body).unwrap();
+    let output = fixture.command().args(["sequence", "--silent", "./run.yaml"]).assert().success().get_output().clone();
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().collect::<Vec<_>>(), ["child", "caller"]);
+}
+
+#[rstest::rstest]
+#[case::serial("task: ./nested/mutate.yaml")]
+#[case::parallel("group: {tasks: [{name: writer, task: ./nested/mutate.yaml}]}")]
+fn a_runtime_file_value_keeps_its_writers_directory(#[case] route: &str) {
+    let (stdout, stderr, code) = run_sequence("run.yaml", &[
+        ("run.yaml", &format!("sequence:\n  - name: write\n    {route}\n  - name: read\n    sequence: ./leaf.yaml\n")),
+        ("nested/mutate.yaml", "kind: task\nside_effect: {set: {input: ./data.json}}\n"),
+        ("leaf.yaml", "$schema: {input: file}\nstart: [{stdout: '{{ load_data(input).origin }}'}]\nsequence: []\n"),
+        ("data.json", r#"{"origin":"root"}"#),
+        ("nested/data.json", r#"{"origin":"task"}"#),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout.trim(), "task");
+}
+
+#[test]
+fn an_authored_value_equal_to_a_fallback_remains_defined_on_the_next_call() {
+    let (stdout, stderr, code) = run_sequence("run.yaml", &[
+        ("run.yaml", "default-values: {topic: shared}\nsequence: [{name: child, sequence: ./child.yaml}]\n"),
+        ("child.yaml", "topic: shared\nsequence: [{name: leaf, sequence: ./leaf.yaml}]\n"),
+        ("leaf.yaml", "topic: leaf\nstart: [{stdout: '{{ topic }}'}]\nsequence: []\n"),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout.trim(), "shared");
+}
+
+#[rstest::rstest]
+#[case::native("4")]
+#[case::quoted("'4'")]
+fn a_coerced_fallback_stays_a_fallback_on_the_next_call(#[case] rank: &str) {
+    let (stdout, stderr, code) = run_sequence("run.yaml", &[
+        ("run.yaml", &format!("default-values: {{rank: {rank}}}\nsequence: [{{name: child, sequence: ./child.yaml}}]\n")),
+        ("child.yaml", "$schema: {rank: 'number(required)'}\nstart: [{stdout: '{{ as_json([rank]) }}'}]\nsequence: [{name: leaf, sequence: ./leaf.yaml}]\n"),
+        ("leaf.yaml", "rank: 11\nstart: [{stdout: '{{ as_json([rank]) }}'}]\nsequence: []\n"),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout.lines().collect::<Vec<_>>(), ["[4]", "[11]"]);
+}
+
+#[test]
+fn deferred_sequence_detects_a_cycle_of_sequence_calls() {
+    let (stdout, stderr, code) = run_sequence("run.yaml", &[
+        ("run.yaml", concat!(
+            "failure: [{stderr: \"{{ err.msg }}\"}]\nsequence:\n",
+            "  - name: select\n    side_effect: {set: {target: './child.yaml'}}\n",
+            "  - name: call\n    sequence: '{{ fm.target }}'\n",
+        )),
+        ("child.yaml", "sequence:\n  - name: cycle\n    sequence: ./run.yaml\n"),
+    ]);
+    assert_ne!(code, 0, "{stdout}");
+    assert!(stderr.to_ascii_lowercase().contains("cycle"), "{stderr}");
+    assert!(stdout.trim().is_empty(), "{stdout}");
 }

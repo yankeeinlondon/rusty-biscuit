@@ -109,10 +109,9 @@ fn tasks_name_their_providers_in_a_looping_sequence_with_no_document_agent() {
     assert_eq!(run.stderr.matches("step 2/2 succeeded (via Claude)").count(), 2, "stderr:\n{}", run.stderr);
 }
 
-/// Acceptance 5, the caller row: a caller setter `agent` outranks a task's
-/// `with.agent`, and a nested file-reference sequence's own `agent` applies
-/// to its tasks ahead of the root's.
-mod a_caller_agent_outranks_with_and_a_nested_sequence_agent_applies_to_its_tasks {
+/// An explicit task input wins, and the caller's live agent overrides the
+/// authored agent in a referenced child sequence.
+mod task_with_and_caller_agent_precedence {
     use super::*;
 
     const FILES: &[(&str, &str)] = &[
@@ -129,7 +128,7 @@ mod a_caller_agent_outranks_with_and_a_nested_sequence_agent_applies_to_its_task
         let (fixture, record) = stage("seq-task-providers-precedence", FILES, &["claude", "goose"]);
         let plain = run(&fixture, &record, &[]);
         assert_eq!(plain.code, Some(0), "stderr:\n{}", plain.stderr);
-        assert_eq!(binaries(&plain), ["goose", "claude", "goose"], "stderr:\n{}", plain.stderr);
+        assert_eq!(binaries(&plain), ["goose", "claude", "claude"], "stderr:\n{}", plain.stderr);
     }
 
     #[test]
@@ -137,15 +136,14 @@ mod a_caller_agent_outranks_with_and_a_nested_sequence_agent_applies_to_its_task
         let (fixture, record) = stage("seq-task-providers-caller", FILES, &["claude", "goose"]);
         let caller = run(&fixture, &record, &["--set", r#"{"agent":"claude"}"#]);
         assert_eq!(caller.code, Some(0), "stderr:\n{}", caller.stderr);
-        assert_eq!(binaries(&caller), ["claude", "claude", "claude"], "stderr:\n{}", caller.stderr);
+        assert_eq!(binaries(&caller), ["goose", "claude", "claude"], "stderr:\n{}", caller.stderr);
     }
 }
 
-/// Acceptance 5, model rows: switching provider drops the sequence's model,
-/// which belongs to the provider it names, and no stale `MODEL` reaches the
-/// child; a task's own `model` still applies.
+/// The fallback model applies independently of the provider hint. An
+/// authored model in the selected prompt takes precedence.
 #[test]
-fn a_provider_switch_drops_the_inherited_model() {
+fn a_model_fallback_applies_after_a_provider_switch() {
     let (fixture, record) = stage(
         "seq-task-providers-model",
         &[
@@ -153,7 +151,7 @@ fn a_provider_switch_drops_the_inherited_model() {
             ("own.md", "---\nmodel: own-model\n---\nToken OWN.\n"),
             (
                 "seq.yaml",
-                "kind: sequence\nagent: claude\nmodel: claude-model\nsequence:\n  - name: same\n    prompt: plain.md\n  - name: switched\n    prompt: plain.md\n    with:\n      agent: goose\n  - name: owned\n    prompt: own.md\n    with:\n      agent: goose\n",
+                "kind: sequence\nagent: claude\ndefault-values: {model: claude-model}\nsequence:\n  - name: same\n    prompt: plain.md\n  - name: switched\n    prompt: plain.md\n    with:\n      agent: goose\n  - name: owned\n    prompt: own.md\n    with:\n      agent: goose\n",
             ),
         ],
         &["claude", "goose"],
@@ -161,7 +159,7 @@ fn a_provider_switch_drops_the_inherited_model() {
     let run = run(&fixture, &record, &[]);
     assert_eq!(run.code, Some(0), "stderr:\n{}", run.stderr);
     let envs: Vec<&str> = run.launches.iter().map(|(_, env, _)| env.as_str()).collect();
-    assert_eq!(envs, ["claude|claude-model", "goose|unset", "goose|own-model"], "stderr:\n{}", run.stderr);
+    assert_eq!(envs, ["claude|claude-model", "goose|claude-model", "goose|own-model"], "stderr:\n{}", run.stderr);
 }
 
 /// Acceptance 6: a task naming a provider that is not installed fails
@@ -311,7 +309,7 @@ fn a_dry_run_judges_each_tasks_predicted_provider() {
         ("own.md", "---\nagent: goose\n---\nToken OWN.\n"),
         (
             "seq.yaml",
-            "kind: sequence\nagent: claude\nsequence:\n  - name: own\n    prompt: own.md\n  - name: inherits\n    prompt: plain.md\n  - name: pick\n    shell: echo goose\n  - name: dynamic\n    prompt: plain.md\n    with:\n      agent: \"{{ seq.outputs[2] }}\"\n",
+            "kind: sequence\ndefault-values: {agent: claude}\nsequence:\n  - name: own\n    prompt: own.md\n  - name: inherits\n    prompt: plain.md\n  - name: pick\n    shell: echo goose\n  - name: dynamic\n    prompt: plain.md\n    with:\n      agent: \"{{ seq.outputs[2] }}\"\n",
         ),
     ];
     let (fixture, record) = stage("seq-task-providers-dry-run", &files, &["claude", "goose"]);
@@ -414,7 +412,7 @@ fn an_invalid_document_selection_expression_fails_before_any_task_launches() {
                 ("bad.md", &format!("---\n{key}: '{{{{ no_such_function() }}}}'\n---\nToken BAD.\n")),
                 (
                     "seq.yaml",
-                    "kind: sequence\nagent: claude\nsequence:\n  - name: first\n    prompt: plain.md\n  - name: second\n    prompt: bad.md\n",
+                    "kind: sequence\ndefault-values: {agent: claude}\nsequence:\n  - name: first\n    prompt: plain.md\n  - name: second\n    prompt: bad.md\n",
                 ),
             ],
             &["claude"],
@@ -435,7 +433,7 @@ enum Expect {
     FailsBeforeLaunch(&'static str),
 }
 
-/// One edit of a single fixture: the sequence names `agent: claude`, and one
+/// One edit of a single fixture: the sequence defaults to Claude, and one
 /// task runs `task.md` with `frontmatter` and `with:` entries `with` (YAML
 /// flow), under caller `args`. Claude and Goose are installed; Gemini is not.
 fn selection_cell(name: &str, frontmatter: &str, with: &str, args: &[&str], expect: Expect) {
@@ -444,7 +442,7 @@ fn selection_cell(name: &str, frontmatter: &str, with: &str, args: &[&str], expe
         &format!("seq-task-providers-cell-{name}"),
         &[
             ("task.md", &format!("---\ntitle: t\n{frontmatter}---\nToken TASK.\n")),
-            ("seq.yaml", &format!("kind: sequence\nagent: claude\nsequence:\n  - name: only\n    prompt: task.md\n{with}")),
+            ("seq.yaml", &format!("kind: sequence\ndefault-values: {{agent: claude}}\nsequence:\n  - name: only\n    prompt: task.md\n{with}")),
         ],
         &["claude", "goose"],
     );
@@ -474,19 +472,16 @@ macro_rules! selection_cells {
     };
 }
 
-// `null` is no `agent` of the task's own, wherever it is written: provider
-// selection gives the task the enclosing sequence's provider. A caller setter
-// (`null` or `[]`) also clears the sequence's own hint, so nothing is left to
-// inherit and the ordinary missing-provider gate fails without a terminal. An
-// empty string is an invalid name, never absence. `model: null`/`[]` is no
-// model hint. A document or `with` `agent: []` is covered below.
+// A missing or cleared defined agent can use the sequence's fallback.
+// An empty string remains an invalid name, and an empty list supplied by a
+// caller setter contributes no provider.
 selection_cells! {
     empty_hint_frontmatter_null_inherits: "agent: null\n", "", &[] => Expect::Launches(&["claude"]);
     empty_hint_with_null_inherits: "agent: gemini\n", "{ agent: null }", &[] => Expect::Launches(&["claude"]);
-    empty_hint_setter_null_uses_the_missing_provider_gate: "agent: goose\n", "", &["agent=null"]
-        => Expect::FailsBeforeLaunch("agent resolution failed");
+    empty_hint_setter_null_leaves_the_documents_agent: "agent: goose\n", "", &["agent=null"]
+        => Expect::Launches(&["goose"]);
     empty_hint_setter_list_uses_the_missing_provider_gate: "agent: goose\n", "", &["agent=[]"]
-        => Expect::FailsBeforeLaunch("agent resolution failed");
+        => Expect::FailsBeforeLaunch("it names no provider");
     empty_hint_absent_inherits: "", "", &[] => Expect::Launches(&["claude"]);
     empty_hint_empty_string_is_an_invalid_name: "", "{ agent: '' }", &[]
         => Expect::FailsBeforeLaunch("cannot select a provider from");
@@ -511,7 +506,7 @@ fn assert_empty_agent_list_fails_preflight(name: &str, frontmatter: &str, with: 
             (
                 "seq.yaml",
                 &format!(
-                    "kind: sequence\nagent: claude\nsequence:\n  - name: first\n    prompt: plain.md\n  - name: second\n    prompt: task.md\n{with}"
+                    "kind: sequence\ndefault-values: {{agent: claude}}\nsequence:\n  - name: first\n    prompt: plain.md\n  - name: second\n    prompt: task.md\n{with}"
                 ),
             ),
         ],
@@ -556,7 +551,7 @@ fn empty_hint_nested_sequence_list_fails_its_body_step_before_any_task_launches(
         ("inner.md", "---\nagent: []\nsequence:\n  - name: body\n---\nToken INNER.\n"),
         (
             "seq.yaml",
-            "kind: sequence\nagent: claude\nsequence:\n  - name: first\n    prompt: plain.md\n  - name: second\n    sequence: inner.md\n",
+            "kind: sequence\ndefault-values: {agent: claude}\nsequence:\n  - name: first\n    prompt: plain.md\n  - name: second\n    sequence: inner.md\n",
         ),
     ];
     let (fixture, record) = stage("seq-task-providers-empty-list-nested", files, &["claude"]);
@@ -875,7 +870,7 @@ macro_rules! identity_rows {
 }
 
 identity_rows! {
-    /// R2-F1.1: `with.agent` from an earlier shell output, root fallback Claude.
+    /// `with.agent` reads an earlier shell output and overrides a defined agent.
     identity_dynamic_with_agent: [
         "body.md" => IDENTITY_BODY,
         "seq.yaml" => r#"kind: sequence
@@ -890,10 +885,26 @@ sequence:
 "#,
     ] => &["goose"], ["step 2/2 succeeded (via Goose)"];
 
+    /// A late null clears both defined agents and reaches the sequence default.
+    identity_dynamic_with_null_agent_uses_default: [
+        "body.md" => format!("---\nagent: claude\n---\n{IDENTITY_BODY}"),
+        "seq.yaml" => r#"kind: sequence
+agent: claude
+default-values: {agent: goose}
+sequence:
+  - name: pick
+    shell: echo clear
+  - name: run
+    prompt: body.md
+    with:
+      agent: "{{ seq.outputs[0] == 'clear' ? null : 'claude' }}"
+"#,
+    ] => &["goose"], ["step 2/2 succeeded (via Goose)"];
+
     /// R2-F1.2: the same expression in the prompt's own frontmatter.
     identity_dynamic_document_agent: [
         "body.md" => format!("---\nagent: \"{{{{ seq.outputs[0] }}}}\"\n---\n{IDENTITY_BODY}"),
-        "seq.yaml" => "kind: sequence\nagent: claude\nsequence:\n  - name: pick\n    shell: echo goose\n  - name: run\n    prompt: body.md\n",
+        "seq.yaml" => "kind: sequence\ndefault-values: {agent: claude}\nsequence:\n  - name: pick\n    shell: echo goose\n  - name: run\n    prompt: body.md\n",
     ] => &["goose"], ["step 2/2 succeeded (via Goose)"];
 
     /// R2-F1.4: a concurrent leg's `with.agent` from a group variable.
@@ -919,13 +930,13 @@ sequence:
     identity_rewritten_document_agent: [
         "task.md" => format!("---\nagent: claude\n---\n{IDENTITY_BODY}"),
         "goose.md" => format!("---\nagent: goose\n---\n{IDENTITY_BODY}"),
-        "seq.yaml" => "kind: sequence\nagent: claude\nsequence:\n  - name: swap\n    shell: cp goose.md task.md\n  - name: run\n    prompt: task.md\n",
+        "seq.yaml" => "kind: sequence\ndefault-values: {agent: claude}\nsequence:\n  - name: swap\n    shell: cp goose.md task.md\n  - name: run\n    prompt: task.md\n",
     ] => &["goose"], ["step 2/2 succeeded (via Goose)"];
 
     /// R2-F1.6 (control): a static own provider.
     identity_static_own_agent: [
         "task.md" => format!("---\nagent: goose\n---\n{IDENTITY_BODY}"),
-        "seq.yaml" => "kind: sequence\nagent: claude\nsequence:\n  - name: run\n    prompt: task.md\n",
+        "seq.yaml" => "kind: sequence\ndefault-values: {agent: claude}\nsequence:\n  - name: run\n    prompt: task.md\n",
     ] => &["goose"], ["step 1/1 succeeded (via Goose)"];
 
     /// R2-F1.7 (control): an external `kind: task` file with a static
@@ -939,7 +950,7 @@ sequence:
     /// R2-F1.8 (control): a looping prompt with a static own provider.
     identity_looping_prompt_static_agent: [
         "task.md" => format!("---\nagent: goose\nloop:\n  max: 1\n  until: 'loop.count >= 1'\n---\n{IDENTITY_BODY}"),
-        "seq.yaml" => "kind: sequence\nagent: claude\nsequence:\n  - name: run\n    prompt: task.md\n",
+        "seq.yaml" => "kind: sequence\ndefault-values: {agent: claude}\nsequence:\n  - name: run\n    prompt: task.md\n",
     ] => &["goose"], [];
 
     /// R2-F1.9 (control): a Claude prompt proxies to a Goose prompt; each
@@ -1051,39 +1062,39 @@ identity_rows! {
     /// R3-F1.1: the prompt's own `agent` command, root fallback Claude.
     identity_shell_document_agent: [
         "task.md" => shell_agent_task(),
-        "seq.yaml" => "kind: sequence\nagent: claude\nsequence:\n  - name: run\n    prompt: task.md\n",
+        "seq.yaml" => "kind: sequence\ndefault-values: {agent: claude}\nsequence:\n  - name: run\n    prompt: task.md\n",
     ] => &["goose"], ["step 1/1 succeeded (via Goose)"];
 
     /// R3-F1.3: a frontmatter key runs the command and `agent` reads it.
     identity_shell_indirect_document_agent: [
         "task.md" => format!("---\nchoice: '$(echo goose)'\nagent: '{{{{ choice }}}}'\n---\n{IDENTITY_BODY}"),
-        "seq.yaml" => "kind: sequence\nagent: claude\nsequence:\n  - name: run\n    prompt: task.md\n",
+        "seq.yaml" => "kind: sequence\ndefault-values: {agent: claude}\nsequence:\n  - name: run\n    prompt: task.md\n",
     ] => &["goose"], ["step 1/1 succeeded (via Goose)"];
 
     /// R3-F1.4: the same prompt as a concurrent group leg.
     identity_shell_group_leg_agent: [
         "task.md" => shell_agent_task(),
-        "seq.yaml" => "kind: sequence\nagent: claude\nsequence:\n  - name: batch\n    group:\n      tasks:\n        - name: leg\n          prompt: task.md\n",
+        "seq.yaml" => "kind: sequence\ndefault-values: {agent: claude}\nsequence:\n  - name: batch\n    group:\n      tasks:\n        - name: leg\n          prompt: task.md\n",
     ] => &["goose"], [];
 
     /// R3-F1.5: the same prompt through an external `kind: task` file.
     identity_shell_external_task_agent: [
         "task.md" => shell_agent_task(),
         "task.yaml" => "kind: task\nprompt: task.md\n",
-        "seq.yaml" => "kind: sequence\nagent: claude\nsequence:\n  - name: run\n    task: task.yaml\n",
+        "seq.yaml" => "kind: sequence\ndefault-values: {agent: claude}\nsequence:\n  - name: run\n    task: task.yaml\n",
     ] => &["goose"], [];
 
     /// R3-F1.6: the same prompt inside an inline nested sequence.
     identity_shell_inline_nested_agent: [
         "task.md" => shell_agent_task(),
-        "seq.yaml" => "kind: sequence\nagent: claude\nsequence:\n  - name: inner\n    sequence:\n      - name: run\n        prompt: task.md\n",
+        "seq.yaml" => "kind: sequence\ndefault-values: {agent: claude}\nsequence:\n  - name: inner\n    sequence:\n      - name: run\n        prompt: task.md\n",
     ] => &["goose"], [];
 
     /// R3-F1.7: the same prompt inside a file-reference nested sequence.
     identity_shell_file_nested_agent: [
         "task.md" => shell_agent_task(),
         "nested/inner.yaml" => "kind: sequence\nsequence:\n  - name: run\n    prompt: ../task.md\n",
-        "seq.yaml" => "kind: sequence\nagent: claude\nsequence:\n  - name: inner\n    sequence: nested/inner.yaml\n",
+        "seq.yaml" => "kind: sequence\ndefault-values: {agent: claude}\nsequence:\n  - name: inner\n    sequence: nested/inner.yaml\n",
     ] => &["goose"], [];
 
     /// R3-F1.8: R3-F1.1 with no root `agent` to fall back on.
@@ -1175,7 +1186,7 @@ fn identity_shell_selection_runs_each_command_once() {
             ("pick.sh", "#!/bin/sh\necho fm >> runs.log\necho goose\n"),
             ("body.sh", "#!/bin/sh\necho body >> runs.log\necho from-body\n"),
             ("task.md", &format!("---\nagent: '$(./pick.sh)'\n---\n{IDENTITY_BODY}\n::shell ./body.sh\n")),
-            ("seq.yaml", "kind: sequence\nagent: claude\nsequence:\n  - name: run\n    prompt: task.md\n"),
+            ("seq.yaml", "kind: sequence\ndefault-values: {agent: claude}\nsequence:\n  - name: run\n    prompt: task.md\n"),
         ],
         &["claude", "goose"],
     );
@@ -1208,7 +1219,7 @@ fn identity_shell_document_agent_on_retry() {
         format!("---\nagent: '$(echo goose)'\nfailure:\n  - {{retry: {{max_attempts: 1}}}}\n---\n{IDENTITY_BODY}"),
     )
     .unwrap();
-    fs::write(fixture.cwd().join("seq.yaml"), "kind: sequence\nagent: claude\nsequence:\n  - name: flaky\n    prompt: flaky.md\n").unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), "kind: sequence\ndefault-values: {agent: claude}\nsequence:\n  - name: flaky\n    prompt: flaky.md\n").unwrap();
     let output = fixture.command().args(["sequence", "seq.yaml", "--yolo"]).output().unwrap();
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.status.code(), Some(0), "stderr:\n{stderr}");

@@ -914,6 +914,8 @@ mod codes {
         task_option_invalid,
         default_values_invalid,
         task_target_invalid,
+        agent_conditional_set,
+        agent_unverifiable_target,
     );
 
     /// The scope comes from the registry: every code it marks
@@ -1678,7 +1680,7 @@ fn an_unknown_task_field_near_nothing_is_one_row() {
 }
 
 /// `agent: []` in a prompt document: one row, the provider selection's.
-const EMPTY_AGENT_SEQ: &str = "kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: ./task.md\n";
+const EMPTY_AGENT_SEQ: &str = "kind: sequence\ndefault-values: {agent: goose}\nsequence:\n  - name: one\n    prompt: ./task.md\n";
 
 /// `args` over a document whose `agent: []` is reported once, by the provider
 /// selection row, and not again as a schema row.

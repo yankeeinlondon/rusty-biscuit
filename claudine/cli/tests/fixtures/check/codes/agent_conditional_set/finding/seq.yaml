@@ -1,0 +1,6 @@
+sequence:
+  - name: choose
+    when: "false"
+    side_effect: {set: {agent: claude}}
+  - name: run
+    prompt: ./ask.md

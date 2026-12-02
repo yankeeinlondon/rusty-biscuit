@@ -383,7 +383,7 @@ fn a_whole_owner_still_reports_its_own_required_input() {
         ("seq.yaml", workflow(WHOLE)),
         ("child.md", doc(&format!("{LIST}$schema: {{topic: 'string(required)'}}\n"), "Topic is {{ topic }}.")),
     ]);
-    missing_topic(&fixture, &["outer", "inner"], "topic");
+    missing_topic(&fixture, &["outer"], "topic");
 }
 
 const PARALLEL: &str = "  - name: box\n    group:\n      tasks:\n        - {name: left, sequence: './child.md -> rows'}\n        - {name: right, sequence: 'child.md -> rows'}\n";

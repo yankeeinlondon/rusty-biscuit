@@ -439,6 +439,24 @@ pub const CODES: &[CodeSpec] = &[
         severity_override: None,
         detail: &["source_path", "property", "executable", "target", "class"],
     },
+    CodeSpec {
+        code: "composition.agent_conditional_set",
+        category: Category::Composition,
+        disposition: Disposition::Correctable,
+        origin: Origin::Author,
+        dry_run_report: true,
+        severity_override: Some(Severity::Warning),
+        detail: &["property", "source_path"],
+    },
+    CodeSpec {
+        code: "composition.agent_unverifiable_target",
+        category: Category::Composition,
+        disposition: Disposition::Correctable,
+        origin: Origin::Author,
+        dry_run_report: true,
+        severity_override: Some(Severity::Warning),
+        detail: &["property", "source_path"],
+    },
     // A task option its executable and authored form do not take (`with:`
     // on a `task:` reference, `timeout:` on `compose:`, any option on a step
     // that runs the document body); `executable` is `null` for that step.

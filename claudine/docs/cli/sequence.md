@@ -12,8 +12,10 @@ blast_radius:
 # Claudine's `sequence` command
 
 `claudine sequence` runs the action of a Markdown document once for each
-state row. A YAML sequence dispatches its tasks in order, including prompt
-documents, commands, and groups. Later steps can read earlier outputs.
+state row. A YAML or JSON-family sequence dispatches its tasks in order,
+including prompt documents, commands, and groups. Data files can hold a
+root `sequence:` mapping entry or a bare array of rows. For JSONL and NDJSON,
+each non-empty line supplies one row. Later steps can read earlier outputs.
 
 Use this page for invocation and flags. The
 [Sequences guide](claudine/docs/topics/flow-control/sequences.md) covers
@@ -150,30 +152,31 @@ and [Requiring caller input](../topics/flow-control/sequences.md#requiring-calle
 
 ## Choosing providers
 
-Every task that launches a provider (a `prompt:` task, or a step that runs
-the sequence body) chooses its own. Before any task starts, preflight
-predicts each one's provider from its own `agent`, the same way its launch
-will choose it:
+Each prompt task or Markdown body step needs an agent. Claudine checks the
+reachable tasks before starting the sequence. A sequence that only runs
+shell commands and side effects needs no agent.
 
 ```mermaid
 flowchart TD
-    A["provider flag given? (--claude, --provider …)"] -- yes --> F["every task uses it; no review screen"]
-    A -- no --> B{"does the task name its own agent?"}
-    B -- "yes, a static value" --> P["predicted: resolved now"]
-    P -- "not installed, unknown, or wrong type" --> X["run fails before any task starts"]
-    B -- "yes, but it reads a later value" --> D["decided at launch"]
-    B -- no --> N{"does an enclosing sequence document's agent resolve?"}
-    N -- yes --> S["the task runs on that agent"]
-    N -- no --> C{"stderr is a terminal?"}
-    C -- yes --> R["review screen: an editable row for this task"]
-    C -- no --> E["run fails before any task starts"]
+    A[Prompt task or Markdown body step] --> B{Provider flag given?}
+    B -->|yes| C[Use that provider]
+    B -->|no| D{Agent from defined values or defaults?}
+    D -->|known| E[Check the provider now]
+    D -->|depends on runtime state| F[Resolve at the task's turn]
+    D -->|missing| G{Interactive terminal and silent off?}
+    G -->|yes| H[Review and choose a provider]
+    G -->|no| I[Fail before the first task]
 ```
 
-A task's own `agent` comes, lowest first, from its prompt document's
-frontmatter, its `with:`, and a caller setter (`agent=…` or
-`--set '{"agent": …}'`, which therefore overrides every task). A runtime
-`set` of `agent` outranks all three when the task runs. `--claude`,
-`--codex`, …, or `--provider <name>` decides every task and skips the rest.
+A task’s `with.agent` takes precedence over inherited live `agent` and the
+prompt’s authored `agent`. A cleared or missing value can use
+`default-values.agent`. See [task inputs](claudine/docs/topics/flow-control/sequences.md#task-inputs-with).
+
+A task that relies on its own or an ancestor’s `initialize`, or an earlier
+sequential `set: { agent: ... }`, reports
+`composition.agent_conditional_set`. Claudine resolves the agent at the
+task’s turn. A deferred file target without upstream agent evidence reports
+`composition.agent_unverifiable_target`.
 
 ```yaml
 # No document `agent`: every task names its own, so the run just starts.
@@ -193,10 +196,10 @@ Each task falls into one of three classes:
 | :--- | :--- | :--- |
 | **predicted** | its `agent` is known now | checked now; an unusable one fails the run, naming the task, the property, and the enclosing containers |
 | **decided at launch** | its `agent` reads `seq.outputs`, `loop.*`, `group.*`, `current.*`, a key a lifecycle `set` writes (even one with no value before that write), or a `$( … )` | evaluated when the task is prepared; an unusable value fails that task before it spawns, after earlier tasks ran |
-| **missing a provider** | no `agent` of its own: absent, or `null` in whichever layer decides it (a caller's `agent=[]` too) | takes the nearest enclosing sequence document's `agent` (a referenced sequence file's own first, then outward to the root); with none, a terminal reviews it and anything else fails |
+| **missing a provider** | no `agent` of its own: absent, or `null` in whichever layer decides it (a caller's `agent=[]` too) | an interactive terminal reviews the missing choice; a headless or `--silent` run fails |
 
-`null` is not a hint, so an `agent: null` in a task's `with:` or a caller's
-`agent=null` hides a lower layer's `agent` and leaves the task missing one.
+Use `with: {agent: null}` to clear the defined agent for one call. Claudine
+then checks that call's `default-values.agent` and any inherited fallback.
 An empty string `""` is an invalid provider name, not an empty hint. A caller
 setter also applies to the sequence document, so `agent=null` or `agent=[]`
 leaves nothing to inherit.
@@ -246,18 +249,17 @@ A hint written as a plain value, with no `{{ … }}` and no `$( … )`, is
 taken as written: `agent: codex` in any layer is predicted without
 evaluating anything. Only a hint that reads another value is evaluated, and
 only against what is known before the run: the prompt document's
-frontmatter under the task's evaluated `with:` and the caller's setters. A
+frontmatter under the caller’s live values and the task’s evaluated `with:`. A
 plain value is still decided at launch when a lifecycle `set` writes that
 key, and a hint that reads a plain-text key a lifecycle `set` writes is
-decided at launch too, whatever that key holds now. That second rule covers
-the task as a whole: once either hint reads a key a lifecycle `set` writes,
-both `agent` and `model` are decided at launch, plain values included:
+decided at launch too, whatever that key holds now. Provider and model
+dependencies are checked independently.
 
 ```yaml
 # prompts/review.md
 pick: codex
 agent: "{{ pick }}"   # decided at launch if any lifecycle `set` writes `pick`
-model: big            # predicted as written, unless `agent` is decided at launch
+model: big            # predicted as written
 ```
 
 A hint is followed through every value it reads, in the place that value
@@ -276,11 +278,9 @@ sequence:
   - { name: reader, prompt: plain.md, with: { agent: "{{ choice }}" } }
 ```
 
-A prompt's own properties are its own. A prompt whose frontmatter says
-`choice: claude` and `agent: "{{ choice }}"` is predicted as `claude` even
-when the sequence, or any other document in the run, has a `choice` that
-reads a written key; if Claude is not installed, the run fails before the
-writer starts. A prompt hint that reads a `with:` key (`agent: "{{ who }}"`
+A prompt whose schema marks `choice` as isolated uses its own `choice`
+when predicting `agent: "{{ choice }}"`. A prompt hint that reads a `with:`
+key (`agent: "{{ who }}"`
 with `with: { who: "{{ choice }}" }`) follows that key into the sequence's
 properties, where `with:` is evaluated.
 
@@ -289,30 +289,28 @@ provider at all.
 
 A top-level body step composes the invocation document and reads its
 `agent`, even when that document references an entire task list in another
-file. A nested body step composes its enclosing sequence document and uses
-the nearest enclosing sequence's agent hint. A group has no `agent`.
-Each task in it chooses its own.
+file. A called Markdown sequence uses the call’s folded values and
+fallbacks for each body step. Each group leg resolves its own agent.
 
 **The model** follows its own order: `--model` first, then the selected
 provider's model environment variable (for example, `CLAUDE_MODEL`), then
-the generic `MODEL`, then the task's own `model`, then a compatible inherited
-or review-selected model, and finally the provider's default. Environment
+the generic `MODEL`, then the task's effective `model`, and finally the
+provider's default. Environment
 values come from the map captured for that document, so a later task can see
 a file-backed environment change without changing an earlier task's choice.
 An empty model value leaves the next source in this order available.
-An inherited model goes only with the provider it belongs to: a
-task that switches provider gets that provider's own default, and its
-process gets no stale `MODEL`.
+An enclosing sequence can supply a model fallback. A task that needs a
+different model can supply it in `with.model`.
 
 ```yaml
 agent: claude
-model: claude-opus-4-8              # Claude's model
+default-values: {model: claude-opus-4-8}
 sequence:
     - name: draft
       prompt: "@prompts/draft.md"   # runs claude-opus-4-8
     - name: other
       prompt: "@prompts/draft.md"
-      with: { agent: codex }        # Codex's default model, not Claude's
+      with: {agent: codex, model: gpt-5}
 ```
 
 **What a step reports is what launched.** The step's status line names the

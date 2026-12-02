@@ -443,6 +443,7 @@ impl Check {
             EarlierCheck::Discovery(reference) => {
                 let Some(invocation) = self.invocation.clone() else { return false };
                 let session = preflight_session(self.session(), task, missing);
+                reference.defer_approval_inputs(&session);
                 let epoch = invocation.begin_document_epoch();
                 let graph_context = invocation.capture_launch_context(&ContextRequirements::for_document(&task.prompt.markdown));
                 let mode = task.mode;
@@ -502,9 +503,7 @@ impl Check {
         }
     }
 
-    /// The caller's values the real run's approval discovery layers over a
-    /// task's `with:` ([`ApprovalValues`](crate::commands::wrap::sequence::ApprovalValues)):
-    /// the setters, and, in a real run's report, its runtime writes.
+    /// Caller values for approval discovery without a graph-backed call.
     fn approval_values(&self, invocation: &claudine::invocation_context::InvocationContext) -> crate::commands::wrap::sequence::ApprovalValues {
         let layers = self.caller_layers(invocation.launch_file_resolution_context());
         crate::commands::wrap::sequence::ApprovalValues {
@@ -699,10 +698,9 @@ impl Check {
     }
 
     /// The canonical preparation options of `task`'s prompt as a dry run
-    /// recording into `session`: the task's evaluated `with:` values as data
-    /// beneath the caller's setters, as the task's turn layers them, and,
-    /// with `launch`, the environment its stage installs for its selected
-    /// target ([`Self::launch_env`]). `None` once an error is recorded.
+    /// recording into `session`: the caller fold with explicit `with:` data
+    /// above inherited values. With `launch`, it also sets the selected
+    /// target's environment ([`Self::launch_env`]).
     pub(super) fn passive_prepare_options(
         &mut self,
         task: &PromptTask<'_>,
@@ -717,10 +715,16 @@ impl Check {
                 return None;
             }
         };
-        let mut overrides = task.with_evaluated.clone();
-        let data_keys: std::collections::BTreeSet<String> =
-            overrides.keys().filter(|key| !self.setters.contains_key(*key)).cloned().collect();
-        overrides.extend(self.setters.clone());
+        let call = task.caller_inputs;
+        let (overrides, data_keys) = if let Some(call) = call {
+            let mut values = call.overrides.values().clone();
+            values.retain(|key, _| !task.with_late.contains(key));
+            (values, call.overrides.data_keys().clone())
+        } else {
+            let mut values = self.setters.clone();
+            values.extend(task.with_evaluated.clone());
+            (values, task.with_evaluated.keys().cloned().collect())
+        };
         // A task's own file can change independently of its caller's
         // values. Expressions and schema checks read the same rewrite
         // facts as the structural prompt fields.
@@ -729,10 +733,16 @@ impl Check {
                 session.defer_written(&key, reason);
             }
         }
-        let layers = CallerInputLayers::from_caller_overrides(
+        let mut layers = CallerInputLayers::from_caller_overrides(
             Some(Value::Object(overrides)),
             invocation.launch_file_resolution_context().clone(),
         );
+        if let Some(call) = call {
+            layers.caller_input_records.clone_from(&call.records);
+            layers.caller_input_records.retain(|key, _| !task.with_late.contains(key));
+            layers.data_defaults.clone_from(&call.defaults);
+            layers.value_suppliers.clone_from(call.overrides.suppliers());
+        }
         let epoch = invocation.begin_document_epoch();
         // The source repository anchors the document's own references, as
         // `compose/prep.rs` sets it for a real run.
@@ -745,11 +755,14 @@ impl Check {
         options.file_resolution_context = context;
         options.source_repo_root = source_repo_root;
         options.file_ref_fallback_dir = Some(invocation.launch_cwd().to_path_buf());
-        // The task's `with:` won each of these keys, as at its turn.
-        options.value_suppliers.extend(data_keys.iter().map(|key| (key.clone(), composition::task_with_supplier(key))));
+        options.value_suppliers.extend(
+            task.with_evaluated.keys().map(|key| (key.clone(), composition::task_with_supplier(key))),
+        );
         options.data_override_keys.extend(data_keys);
-        // A runtime write wins over every caller value, as at the task's turn.
-        for key in &self.assigned_at_run {
+        // Runtime writes replace caller values below explicit task inputs.
+        for key in self.assigned_at_run.iter().filter(|key| {
+            !task.with_evaluated.contains_key(*key) && !task.with_late.contains(key)
+        }) {
             options.caller_input_records.remove(key);
             options.data_override_keys.insert(key.clone());
             options.value_suppliers.insert(key.clone(), composition::runtime_set_supplier());

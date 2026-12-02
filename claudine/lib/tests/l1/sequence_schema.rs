@@ -421,20 +421,16 @@ fn sequence_declarations_are_typed_alike_on_disk_and_embedded() {
 
 /// The keys the shared attributes leave inheritable: a sequence's provider
 /// and model choice reaches its tasks.
-const INHERITABLE: [&str; 2] = ["agent", "model"];
+const INHERITABLE: [&str; 3] = ["agent", "model", "argv"];
 
 /// A removed key's declaration takes no constraint; a document writing one is
 /// refused before any value passes on.
 const REMOVED: [&str; 1] = ["fail_fast"];
 
-/// Every key a Claudine trigger declares is `isolated` but `agent` and
-/// `model`, for each document class, including the composition and
-/// sequence-document overlap: the two co-matching triggers declare no key
-/// twice (no host conflict), and the isolated set equals the declared set
-/// less `agent`, `model`, and the removed `fail_fast`. The set found without assembling the schema
-/// is the same one.
+/// In each document class, the co-matching Claudine triggers agree on
+/// which keys are controls. Provider hints and positional inputs inherit.
 #[test]
-fn every_claudine_control_is_isolated_but_agent_and_model() {
+fn claudine_document_controls_are_isolated() {
     let repo = SchemaRepo::new(&shipped_bundle!());
     let discovered = repo.discover().expect("the shipped bundle loads");
     let sequence_controls = ["sequence", "template", "$state", "kind", "replace", "tags", "draft"];
@@ -460,7 +456,7 @@ fn every_claudine_control_is_isolated_but_agent_and_model() {
         assert!(judged.report.valid, "{name}: {:?}", problems(&judged.report));
         let expected: BTreeSet<String> =
             judged.properties.iter().filter(|key| !INHERITABLE.contains(&key.as_str()) && !REMOVED.contains(&key.as_str())).cloned().collect();
-        assert_eq!(judged.isolated, expected, "{name}: every declared control but agent and model");
+        assert_eq!(judged.isolated, expected, "{name}: every declared control is isolated");
         for key in ["title", "description", "metadata", "name", "hash", "last_updated", "default-values", "start", "loop"]
             .iter()
             .chain(specific)
@@ -475,8 +471,7 @@ fn every_claudine_control_is_isolated_but_agent_and_model() {
 }
 
 /// A YAML sequence file is judged by `formal-sequence-file.yaml` alone, so it
-/// carries the shared attributes itself: every control it declares is
-/// `isolated` but `agent` and `model`, and it accepts `default-values`.
+/// carries the shared attributes itself, including isolation and fallbacks.
 #[test]
 fn a_yaml_sequence_root_isolates_its_controls_and_accepts_default_values() {
     let kind = claudine::composition::schema::shipped::formal_sequence_kind();
@@ -486,7 +481,7 @@ fn a_yaml_sequence_root_isolates_its_controls_and_accepts_default_values() {
     let isolated = darkmatter::markdown::schemas::isolated_keys_in_json(json);
     let expected: BTreeSet<String> =
         declared.iter().filter(|key| !INHERITABLE.contains(&key.as_str()) && !REMOVED.contains(&key.as_str())).cloned().collect();
-    assert_eq!(isolated, expected, "every control but agent and model (and the removed fail_fast)");
+    assert_eq!(isolated, expected, "every declared control is isolated");
     for key in ["sequence", "template", "$state", "$schema", "kind", "default-values", "description", "start", "loop", "timeout"] {
         assert!(isolated.contains(key), "`{key}` is isolated on a YAML root");
     }

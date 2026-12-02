@@ -124,9 +124,8 @@ pub(super) fn step_set_overrides(
 
 /// This step's lexical `seq` payload, without any frontmatter layers.
 ///
-/// A task executor needs it unmixed: it folds its own layers (`with` <
-/// user setters < mutations < overlay), and handing it the already-folded object
-/// would raise user setters above the runtime mutations that must outrank them.
+/// A task executor folds its own frontmatter inputs and binds this separate
+/// lexical value without admitting it as a caller input.
 pub(super) fn reserved_overlay(plan: &SequencePlan, step_index: usize) -> Value {
     composition::sequence::build_step_overlay(plan, step_index).as_set_overrides(None)
 }

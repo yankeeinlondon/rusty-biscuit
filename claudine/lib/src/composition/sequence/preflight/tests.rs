@@ -2983,7 +2983,7 @@ mod phase7 {
     }
 
     #[test]
-    fn referenced_sequence_shells_resolve_against_the_referenced_document() {
+    fn referenced_sequence_shells_use_defined_caller_values() {
         let dir = TempDir::new().unwrap();
         write_yaml(dir.path(), "child.json", &json!({"value":"child","start":[{"shell":"echo {{ value }}"}],
             "sequence":[{"name":"leaf","shell":"echo {{ value }}-leaf"}]}));
@@ -2992,7 +2992,7 @@ mod phase7 {
         ]))]);
         let graph = graph_for(&path).unwrap();
         let commands = graph.shell_commands.iter().map(|command| command.command.as_str()).collect::<Vec<_>>();
-        assert_eq!(commands, ["echo child", "echo child-leaf"], "the root's later step offers only a template");
+        assert_eq!(commands, ["echo caller", "echo caller-leaf"], "the root's later step offers only a template");
         assert_eq!(graph.steps[0].task.as_ref().map(|task| matches!(&task.action,
             PreflightAction::Sequence(sequence) if sequence.frontmatter.as_ref().and_then(|fm| fm.get("value")) == Some(&json!("child")))),
             Some(true));

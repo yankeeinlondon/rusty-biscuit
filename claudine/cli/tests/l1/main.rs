@@ -235,7 +235,7 @@ mod wrapper_memory_harness;
 mod supplied_value_origin;
 // Uses the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
-mod setter_over_task_with;
+mod task_input_precedence;
 // Uses the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod supplied_retry_origin;

@@ -59,9 +59,10 @@ Arguments: {{ argv }}
 - `argv` is reserved: an `argv=…` setter, or a `--set` object holding `argv`,
   is an error before `--` (with or without positionals). Pass the values as
   bare words instead.
-- `sequence` applies `argv` to every step, and it stays caller input through
-  retries and `proxy` hand-offs. `inline-compose` never writes it into the
-  document.
+- `argv` stays caller input through sequence steps, retries, and `proxy`
+  hand-offs. A sequence caller or child can declare `argv` as
+  `string[](isolated)` to block implicit inheritance at that call.
+  `inline-compose` never writes it into the document.
 - A document that declares `argv` in its `$schema` validates the effective
   array like any other value (declare it as `string[]`).
 

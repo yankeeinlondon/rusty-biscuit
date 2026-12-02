@@ -479,12 +479,12 @@ fn collect_sequence_missing_values(
             // status report. The library helper expects a resolved source
             // so we re-resolve here; if that fails we fall through with
             // a header-only note.
-            if let Ok(source) = composition::resolve_composition_source_in_context(
+            if let Ok(source) = crate::commands::sequence::resolve_sequence_source(
                 &failure.source_path.display().to_string(),
                 file_resolution_context,
             )
                 && let Ok(Some(report)) = composition::build_schema_status_report(
-                    &source,
+                    &source.document,
                     ctx.effective_overrides.as_ref(),
                     launch_area,
                     file_resolution_context,

@@ -490,6 +490,8 @@ mod key_owner_tests {
             with_late: Vec::new(),
             reference: None,
             provider: None,
+            agent_advisory: None,
+            deferred_target: false,
             sequence_document: None,
             seq: None,
             failures: Vec::new(),

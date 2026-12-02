@@ -590,3 +590,54 @@ fn passive_yaml_call_retains_the_markdown_rows_and_their_authored_ordinals() {
     assert_eq!(refused.failures[0].error.detail(), live.detail());
     assert_eq!(refused.failures[0].error.sequence_site(), live.sequence_site());
 }
+
+#[test]
+fn caller_fold_clears_pins_before_using_task_and_owner_defaults() {
+    let repo = Repo::new();
+    repo.write("leaf.md", "---\nagent: gemini\nmodel: leaf\n---\nPrompt.\n");
+    repo.write("child.yaml", concat!(
+        "default-values: {agent: goose, model: child-default}\nsequence:\n",
+        "  - name: leaf\n    prompt: ./leaf.md\n    with: {agent: null, model: null}\n",
+        "    default-values: {model: 'task-default'}\n",
+    ));
+    let path = repo.write("run.yaml", concat!(
+        "agent: codex\nmodel: root\ndefault-values: {agent: claude, model: outer}\nsequence:\n",
+        "  - name: child\n    sequence: ./child.yaml\n    default-values: {agent: pi}\n",
+    ));
+    let check = repo.check(&path);
+    let leaf = check.tasks.iter().find(|task| task.site.name == "leaf").expect("leaf is reachable");
+    assert!(leaf.failures.is_empty(), "{leaf:?}");
+    assert_eq!(leaf.provider.as_ref().unwrap().static_hints(), json!({
+        "agent": "goose", "model": "task-default",
+    }).as_object().unwrap().clone());
+}
+
+#[test]
+fn agent_evidence_respects_order_and_parallel_sibling_scope() {
+    use claudine::composition::sequence::preflight::providers::{AgentAdvisory, TaskProviderClass};
+
+    let repo = Repo::new();
+    repo.write("leaf.md", "Prompt.\n");
+    repo.write("isolated.yaml", "$schema: {agent: 'string(isolated)'}\nsequence: [{name: isolated, prompt: ./leaf.md}]\n");
+    let path = repo.write("run.yaml", concat!(
+        "sequence:\n",
+        "  - name: before\n    prompt: ./leaf.md\n",
+        "  - name: write\n    when: 'false'\n    side_effect: {set: {agent: goose}}\n",
+        "  - name: covered\n    prompt: ./leaf.md\n",
+        "  - name: boundary\n    sequence: ./isolated.yaml\n",
+        "  - name: clear\n    side_effect: {set: {agent: null}}\n",
+        "  - name: parallel\n    group:\n      tasks:\n",
+        "        - {name: sibling-write, side_effect: {set: {agent: goose}}}\n",
+        "        - {name: uncovered, prompt: ./leaf.md}\n",
+        "  - name: dynamic\n    prompt: '{{ seq.outputs[0].target }}'\n",
+    ));
+    let check = repo.check(&path);
+    let task = |name| check.tasks.iter().find(|task| task.site.name == name).expect("task is reachable");
+    assert_eq!(task("before").provider.as_ref().unwrap().class(), TaskProviderClass::Missing);
+    assert_eq!(task("covered").agent_advisory, Some(AgentAdvisory::ConditionalSet));
+    assert_eq!(task("covered").provider.as_ref().unwrap().class(), TaskProviderClass::DecidedAtLaunch);
+    assert_eq!(task("isolated").provider.as_ref().unwrap().class(), TaskProviderClass::Missing);
+    assert_eq!(task("uncovered").provider.as_ref().unwrap().class(), TaskProviderClass::Missing);
+    assert_eq!(task("dynamic").agent_advisory, Some(AgentAdvisory::UnverifiableTarget));
+    assert!(task("dynamic").deferred_target);
+}

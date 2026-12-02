@@ -199,7 +199,7 @@ fn late_model_files(model: &str) -> Vec<(&'static str, String)> {
     vec![
         (
             "seq.yaml",
-            "kind: sequence\nagent: opencode\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: reader.md\n".into(),
+            "kind: sequence\ndefault-values: {agent: opencode}\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: reader.md\n".into(),
         ),
         ("writer.md", writer("pick")),
         ("reader.md", format!("---\n{model}---\n\nRead.\n")),
@@ -235,7 +235,7 @@ fn a_late_model_under_a_settled_provider_leaves_only_the_model_unchecked() {
 fn a_nested_reader_under_an_enclosing_agent_is_unchecked() {
     let files = vec![
         ("seq.yaml", "kind: sequence\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: outer\n    sequence: ./child.yaml\n".to_string()),
-        ("child.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: reader\n    prompt: reader.md\n".to_string()),
+        ("child.yaml", "kind: sequence\ndefault-values: {agent: goose}\nsequence:\n  - name: reader\n    prompt: reader.md\n".to_string()),
         ("writer.md", writer("pick")),
         ("reader.md", "---\npick: nosuch\nagent: \"{{ pick }}\"\n---\n\nRead.\n".to_string()),
     ];

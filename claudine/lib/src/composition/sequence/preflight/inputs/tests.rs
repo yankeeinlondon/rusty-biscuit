@@ -180,17 +180,16 @@ sequence:
     write(&caller, "work/spec.md", "# spec\n");
     write(&caller, "work/step.md", "---\ntitle: step\n---\nS.\n");
     let resolved = discover(&root, &caller, json!({"spec": "work/spec.md"}));
-    // Supplied, nothing is pending: the template default resolves, and an
-    // authored reference is read as the literal file name it always was.
+    // An authored interpolation resolves against the supplied file's folder.
     assert!(matches!(
         resolved,
-        Err(CompositionError::SequenceReferenceResolution { ref reference, .. }) if reference.contains("{{ plan }}")
+        Err(CompositionError::SequenceReferenceResolution { ref reference, .. }) if reference.ends_with("plan.md")
     ), "{resolved:?}");
-    fs::write(&root, fs::read_to_string(&root).unwrap().replace("  - name: nested\n    prompt: \"{{ plan }}\"\n", "")).unwrap();
+    write(&caller, "work/plan.md", "Plan.\n");
     let resolved = discover(&root, &caller, json!({"spec": "work/spec.md"})).unwrap();
     assert!(resolved.pending.is_empty() && resolved.missing_error().is_none());
     let names: Vec<&str> = resolved.prompts.iter().filter_map(|prompt| prompt.path.file_name()?.to_str()).collect();
-    assert_eq!(names, ["step.md", "literal.md"]);
+    assert_eq!(names, ["step.md", "plan.md", "literal.md"]);
 }
 
 /// A root that references a whole document is judged by that document's
@@ -234,6 +233,24 @@ fn malformed_declarations_and_invalid_values_fail_discovery() {
 
     let cycle = write(dir.path(), "cycle.yaml", "kind: sequence\nsequence:\n  - name: again\n    sequence: cycle.yaml\n");
     assert!(matches!(discover(&cycle, dir.path(), json!({})), Err(CompositionError::SequenceReferenceCycle { .. })));
+}
+
+#[test]
+fn inline_and_file_calls_discover_targets_from_explicit_inputs() {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "chosen.md", "Prompt.\n");
+    write(dir.path(), "task.yaml", "kind: task\nprompt: '{{ target }}'\n");
+    write(dir.path(), "inner.yaml", "kind: sequence\nsequence: [{name: nested, task: '{{ task_file }}'}]\n");
+    for source in ["[{name: nested, task: '{{ task_file }}'}]", "./inner.yaml"] {
+        let root = write(dir.path(), "root.yaml", &format!(
+            "kind: sequence\nsequence:\n  - name: call\n    with: {{target: ./chosen.md, task_file: ./task.yaml}}\n    sequence: {source}\n"
+        ));
+        let inventory = discover(&root, dir.path(), json!({})).unwrap();
+        assert!(inventory.pending.is_empty());
+        assert_eq!(inventory.prompts.len(), 1);
+        assert!(inventory.prompts[0].path.ends_with("chosen.md"));
+        assert!(inventory.prompts[0].source_path.ends_with("task.yaml"));
+    }
 }
 
 /// Discovery runs no lifecycle action, frontmatter shell, or prompt-document
@@ -290,12 +307,10 @@ mod counted {
     }
 }
 
-/// A referenced document's `template:` reads only its own values in
-/// discovery, as the plan does: a prompt path only the referrer defines never
-/// selects the referenced rows' prompt, through a root or a nested reference,
-/// while the document's own value and a caller setter do.
+/// A whole root reference keeps its own template. A called sequence's
+/// template reads the caller's defined value before its own authored value.
 #[test]
-fn a_referenced_template_never_selects_a_prompt_from_its_referrers_values() {
+fn a_called_templates_prompt_reads_the_callers_values() {
     let dir = TempDir::new().unwrap();
     let leaked = write(dir.path(), "elsewhere/leaked.md", "---\ntitle: l\n---\nLeaked.\n");
     let fallback = write(dir.path(), "fallback.md", "---\ntitle: f\n---\nFallback.\n");
@@ -315,7 +330,7 @@ fn a_referenced_template_never_selects_a_prompt_from_its_referrers_values() {
         let root = write(dir.path(), "root.md", &format!("---\nsequence: \"{roster}\"\n{referrer}---\n"));
         assert_eq!(prompts(&root, json!({})), vec![std::ffi::OsString::from(expected)], "root reference to {roster}");
         let nested = write(dir.path(), "nested.yaml", &format!("kind: sequence\nsequence:\n  - name: child\n    sequence: \"{roster}\"\n{referrer}"));
-        assert_eq!(prompts(&nested, json!({})), vec![std::ffi::OsString::from(expected)], "nested reference to {roster}");
+        assert_eq!(prompts(&nested, json!({})), vec![std::ffi::OsString::from("leaked.md")], "nested reference to {roster}");
     }
     let root = write(dir.path(), "root.md", &format!("---\nsequence: roster.yaml\nprompt_path: {}\n---\n", leaked.display()));
     assert_eq!(prompts(&root, json!({"prompt_path": own.display().to_string()})), vec![std::ffi::OsString::from("own.md")], "a setter selects it");
@@ -433,7 +448,7 @@ fn graph_prompts(graph: &PreflightGraph) -> Vec<(PathBuf, PathBuf)> {
             PreflightAction::Group(group) => group.tasks.iter().for_each(|task| visit(task, found)),
             PreflightAction::Sequence(sequence) => sequence.steps.iter()
                 .filter_map(|step| step.task.as_ref()).for_each(|task| visit(task, found)),
-            PreflightAction::Shell { .. } | PreflightAction::SideEffect { .. } => {}
+            PreflightAction::Shell { .. } | PreflightAction::SideEffect { .. } | PreflightAction::Deferred(_) => {}
         }
     }
     let mut found = Vec::new();

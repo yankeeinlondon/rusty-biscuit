@@ -13,7 +13,7 @@ use tracing::info_span;
 use super::compose::SharedComposeArgs;
 use super::schema_interactive::emit_dropped_optional_warnings;
 
-/// Run a Markdown document as a serial sequence of composition steps.
+/// Run a Markdown state sequence or a sequence of tasks in a data file.
 ///
 /// Positional tokens are one file reference plus optional `key=value` setters
 /// in any order. Inline setters override `--set` on overlapping keys; reserved

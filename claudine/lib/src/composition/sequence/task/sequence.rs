@@ -90,6 +90,7 @@ impl TaskExecution<'_> {
         let mut interrupted_stdout = String::new();
         let mut prepared = None;
         let mut called_inputs = None;
+        let mut prepared_writes = base.as_ref().map(|_| runtime.mutations());
         // A referenced document's events share their own live state, as a
         // directly run document's events do, rather than the caller's.
         let own_live = sequence.frontmatter.is_some().then(|| std::sync::Mutex::new(SharedFrontmatter::default()));
@@ -131,6 +132,7 @@ impl TaskExecution<'_> {
                 match prepared_run {
                     Ok((fresh, values)) => {
                         base = values;
+                        prepared_writes = base.as_ref().map(|_| runtime.mutations());
                         runner.guard_mut().set_config((*fresh.lifecycle).clone());
                         prepared = Some(fresh);
                         shell_enabled = true;
@@ -153,7 +155,8 @@ impl TaskExecution<'_> {
             let (mutations, outputs) = runtime.mutations_and_outputs();
             let seq = SequenceBinding::container(run_id, outputs).to_value();
             let mut event_frontmatter = base.clone().unwrap_or_else(|| self.stack.frontmatter.clone());
-            event_frontmatter.extend(mutations.clone());
+            event_frontmatter.extend(mutations.iter().filter(|(key, value)| prepared_writes.as_ref()
+                .is_none_or(|prepared| prepared.get(*key) != Some(*value))).map(|(key, value)| (key.clone(), value.clone())));
             if let Some(live) = &own_live {
                 layer_onto(&mut live.lock().expect("sequence live frontmatter poisoned"), &event_frontmatter);
             }
@@ -196,10 +199,13 @@ impl TaskExecution<'_> {
                             break;
                         }
                         let overlay = crate::composition::sequence::build_step_overlay(&plan, index);
-                        let (mutations, outputs) = runtime.mutations_and_outputs();
+                        let (mut mutations, outputs) = runtime.mutations_and_outputs();
                         let seq = SequenceBinding::step(&overlay, outputs).to_value();
                         runtime.set_sequence_binding(seq.clone());
                         let mut data = base.clone().unwrap_or_else(|| self.state.data().clone());
+                        if let Some(prepared) = &prepared_writes {
+                            mutations.retain(|key, value| prepared.get(key) != Some(value));
+                        }
                         data.extend(mutations);
                         let state = match EffectiveStateBuilder::new().with_shared_frontmatter(data)
                             .with_context(self.state.context().clone()).with_allow_ctx_override(true)
@@ -226,6 +232,8 @@ impl TaskExecution<'_> {
                                         path: sequence.origin_path.clone(), reference: sequence.origin_path.display().to_string(),
                                     };
                                     task.with.clear(); task.setup = None; task.teardown = None;
+                                    task.isolated_call_keys.clear();
+                                    task.agent_advisory = None;
                                     task.shell_sites.clear(); task.preflight_approvals.clear();
                                     task.identity = self.task.identity.sequence_child(index);
                                     task.provider = None;
@@ -263,9 +271,11 @@ impl TaskExecution<'_> {
                                 request.inline_compose = mode == crate::composition::CompositionMode::InlineFrontmatterPrompt;
                                 request.authored_sequence = sequence.markdown_source.clone();
                                 if let Some(inputs) = &called_inputs {
-                                    request.sequence_caller_inputs = Some(inputs.caller_input_records.clone());
-                                    let mut overrides = inputs.layered_overrides();
-                                    overrides.extend(&request.set_overrides);
+                                    let mut records = inputs.caller_input_records.clone();
+                                    request.data_defaults.clone_from(&inputs.data_defaults);
+                                    let mut overrides = inputs.layered_overrides().with_sequence_value(Some(seq.clone()));
+                                    overlay_runtime_writes(runtime, &mut overrides, &mut records, file_resolution_context);
+                                    request.sequence_caller_inputs = Some(records);
                                     request.set_overrides = overrides;
                                 }
                             }
@@ -351,7 +361,10 @@ impl TaskExecution<'_> {
                     if let Some(frame) = frame.as_deref_mut() {
                         let ambient = frame.ambient();
                         let mut gate_frontmatter = base.clone().unwrap_or_else(|| self.stack.frontmatter.clone());
-                        let (mutations, outputs) = runtime.mutations_and_outputs();
+                        let (mut mutations, outputs) = runtime.mutations_and_outputs();
+                        if let Some(prepared) = &prepared_writes {
+                            mutations.retain(|key, value| prepared.get(key) != Some(value));
+                        }
                         gate_frontmatter.extend(mutations);
                         let gate_seq = SequenceBinding::container(run_id, outputs).to_value();
                         let gate = StackExecutionContext {
@@ -412,7 +425,7 @@ impl TaskExecution<'_> {
                         }
                         None => runtime.clear_outputs(),
                     }
-                    if let Err(failure) = runtime.set_batch(self.stack.effect_engine, &overlay, &state) {
+                    if let Err(failure) = runtime.set_batch_from(self.stack.effect_engine, &overlay, &state, &sequence.origin_path) {
                         let diagnostic = TaskDiagnostic { stage: TaskStage::Primary,
                             info: crate::composition::lifecycle::context::LifecycleErrorInfo::from_error_or_action("retry", &failure) };
                         runner.set_error(diagnostic.info.clone()); error = Some(diagnostic.info);
@@ -559,10 +572,7 @@ impl TaskExecution<'_> {
             None => options.set_overrides = self.user_setters.cloned(),
         }
         let mut overrides = options.layered_overrides();
-        for (key, value) in runtime.mutations() {
-            options.caller_input_records.remove(&key);
-            overrides.insert_supplied(darkmatter::markdown::compose::OverrideOrigin::Data, key, value, crate::composition::runtime_set_supplier());
-        }
+        overlay_runtime_writes(runtime, &mut overrides, &mut options.caller_input_records, self.stack.file_resolution_context);
         options.set_layered_overrides(overrides);
         options.prepared_context = Some(self.stack.prepared_context.cloned().unwrap_or_else(|| self.state.context().clone()));
         options.defer_schema_verdict = !verdict;
@@ -591,10 +601,7 @@ impl TaskExecution<'_> {
     ) -> Result<(PreflightSequence, SharedFrontmatter, crate::composition::CallerInputLayers), CompositionError> {
         let mut layers = called.cloned().unwrap_or_else(|| crate::composition::CallerInputLayers::new(resolution.clone()));
         let mut overrides = layers.layered_overrides();
-        for (key, value) in runtime.mutations() {
-            layers.caller_input_records.remove(&key);
-            overrides.insert_supplied(darkmatter::markdown::compose::OverrideOrigin::Data, key, value, crate::composition::runtime_set_supplier());
-        }
+        overlay_runtime_writes(runtime, &mut overrides, &mut layers.caller_input_records, resolution);
         layers.set_layered_overrides(overrides);
         let mut options = layers.apply_to(crate::composition::PrepareOptions::new(resolution.clone()))
             .resolving_document_from(resolution.clone());
@@ -605,7 +612,8 @@ impl TaskExecution<'_> {
         if let Some(frozen) = frozen {
             return Ok((frozen.clone(), values.values.into(), layers));
         }
-        let run_shell = |command: &str, path: &std::path::Path| self.prompt.expand_sequence_source(command, path);
+        let approved = self.graph.approved_shell_commands();
+        let run_shell = |command: &str, path: &std::path::Path| self.prompt.expand_sequence_source(command, path, approved.as_ref());
         let options = crate::composition::SequenceSourceOptions::new(resolution)
             .with_compose_context(&context).with_caller_layers(&layers).with_shell_runner(&run_shell);
         let plan = crate::composition::resolve_sequence_plan_with(source, options)?
@@ -614,6 +622,7 @@ impl TaskExecution<'_> {
         if sequence.markdown_action.is_some() && plan.steps.iter().all(|step| step.executable.is_none()) {
             fresh.steps = plan.steps.iter().enumerate().map(|(index, step)| super::super::preflight::PreflightStep {
                 index, id: step.state.id.clone(), name: step.name.clone(), task: None,
+                body_provider: None, body_agent_advisory: None,
             }).collect();
             fresh.plan = plan;
         }
@@ -669,7 +678,7 @@ impl TaskExecution<'_> {
             let runtime = self.runtime.unwrap_or(&owned_runtime);
             let _chain = runtime.enter_container_proxy(source, &path, target)?;
             if let Some(runtime) = self.runtime
-                && let Err(error) = runtime.set_batch(self.stack.effect_engine, &overlay, self.state.data())
+                && let Err(error) = runtime.set_batch_from(self.stack.effect_engine, &overlay, self.state.data(), source)
             {
                 return Ok(PrimaryOutcome::failed(TaskDiagnostic { stage: TaskStage::Primary,
                     info: crate::composition::lifecycle::context::LifecycleErrorInfo::from_error_or_action("proxy", &error) }));
@@ -704,6 +713,21 @@ impl TaskExecution<'_> {
             Ok(execution.run_prompt_request(&request))
         })();
         result.unwrap_or_else(|error| PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)))
+    }
+}
+
+fn overlay_runtime_writes(
+    runtime: &RuntimeState, overrides: &mut crate::composition::LayeredOverrides,
+    records: &mut darkmatter::markdown::compose::CallerInputRecords,
+    resolution: &biscuit_file::FileResolutionContext,
+) {
+    let (writes, sources) = runtime.mutations_with_sources();
+    for (key, value) in writes {
+        records.remove(&key);
+        if let Some(path) = sources.get(&key) {
+            records.insert(key.clone(), darkmatter::markdown::compose::CallerInputRecord::new(value.clone(), resolution.for_source(path)));
+        }
+        overrides.insert_supplied(darkmatter::markdown::compose::OverrideOrigin::Data, key, value, crate::composition::runtime_set_supplier());
     }
 }
 

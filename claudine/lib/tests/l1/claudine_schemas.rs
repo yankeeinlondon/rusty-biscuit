@@ -2239,16 +2239,27 @@ fn sequence_container_schema_contract() {
     }
 }
 
-/// A task guard is typed `expression`, so the editor reads it as one: text
-/// that parses as an expression, as the task parser requires. A container's loop
-/// (on a group object, or beside an inline nested sequence) uses the shared
-/// `loop` type at every depth. The task and loop parsers judge the rest.
-#[test]
-fn task_when_and_container_loop_schema_shapes() {
-    let files = shipped_bundle!();
-    let repo = SchemaRepo::new(&files);
-    let discovered = repo.discover().expect("shipped schema corpus loads");
-    for (name, yaml, valid) in [
+// Bound each batch of schema evaluations so the L1 test stays below the time limit.
+macro_rules! sequence_schema_shape_tests {
+    ($test:ident, [$(($name:literal, $yaml:literal, $valid:literal)),+ $(,)?]) => {
+        #[test]
+        fn $test() {
+            let files = shipped_bundle!();
+            let repo = SchemaRepo::new(&files);
+            let discovered = repo.discover().expect("shipped schema corpus loads");
+            let cases = [$(($name, $yaml, $valid)),+];
+            assert!(cases.len() <= 8, "split this group before adding another case");
+            for (name, yaml, valid) in cases {
+                let text = format!("kind: sequence\n{yaml}\n");
+                let path = repo.write_document(&format!("shape-{name}.yaml"), &text);
+                let report = crate::sequence_schema::yaml_contract(&discovered, &path, &text).report;
+                assert_eq!(report.valid, valid, "{name}: {report:?}");
+            }
+        }
+    };
+}
+
+sequence_schema_shape_tests!(task_when_schema_shapes, [
         ("task-when", "cancelled: []\nsequence: [{name: a, shell: x, when: 'ready && n > 1'}]", true),
         ("task-when-unparsable", "cancelled: []\nsequence: [{name: a, shell: x, when: 'n >='}]", false),
         ("leg-when-unparsable", "cancelled: []\nsequence: [{group: {tasks: [{name: leg, shell: x, when: 'n >='}]}}]", false),
@@ -2259,6 +2270,9 @@ fn task_when_and_container_loop_schema_shapes() {
         ("task-when-list", "cancelled: []\nsequence: [{name: a, shell: x, when: [ready]}]", false),
         ("task-when-empty", "cancelled: []\nsequence: [{name: a, shell: x, when: ''}]", false),
         ("leg-when-map", "cancelled: []\nsequence: [{group: {tasks: [{name: leg, shell: x, when: {a: 1}}]}}]", false),
+]);
+
+sequence_schema_shape_tests!(container_loop_schema_shapes, [
         ("group-loop", "cancelled: []\nsequence: [{group: {tasks: [{name: leg, shell: x}], loop: {until: 'true'}}}]", true),
         ("group-loop-scalar", "cancelled: []\nsequence: [{group: {tasks: [{name: leg, shell: x}], loop: 5}}]", false),
         ("nested-loop-list", "cancelled: []\nsequence: [{name: child, sequence: [], loop: [until]}]", false),
@@ -2267,13 +2281,7 @@ fn task_when_and_container_loop_schema_shapes() {
         ("deeper-loop-max-zero", "cancelled: []\nsequence: [{name: a, sequence: [{name: b, sequence: [], loop: {until: 'true', max: 0}}]}]", false),
         ("deeper-group-loop-gate", "cancelled: []\nsequence: [{name: a, sequence: [{group: {tasks: [{name: leg, shell: x}], loop: {until: 'true', gate: [{inf0: hi}]}}}]}]", false),
         ("root-loop", "loop: {until: 'true'}\nsequence: [{name: a, shell: x, when: ready}]", true),
-    ] {
-        let text = format!("kind: sequence\n{yaml}\n");
-        let path = repo.write_document(&format!("shape-{name}.yaml"), &text);
-        let report = crate::sequence_schema::yaml_contract(&discovered, &path, &text).report;
-        assert_eq!(report.valid, valid, "{name}: {report:?}");
-    }
-}
+]);
 
 // ── Forbidden cancellation actions at every container boundary ─────────────
 

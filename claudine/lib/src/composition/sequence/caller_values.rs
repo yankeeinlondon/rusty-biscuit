@@ -31,33 +31,48 @@ pub(super) fn isolated_keys(
 
 /// The defined channel overlays the callee's authored state. Defaults reach
 /// preparation separately so a callee's authored value can still win.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn called_layers<'a>(
     inherited: impl Iterator<Item = (&'a String, &'a Value)>,
     explicit: &Map<String, Value>,
     isolated: &BTreeSet<String>,
     origin: &FileResolutionContext,
+    caller_origin: &FileResolutionContext,
     parent: Option<&CallerInputLayers>,
     defaults: CallerInputRecords,
+    defined: &BTreeSet<String>,
+    owner_defaults: Option<&Value>,
 ) -> CallerInputLayers {
     let mut layers = CallerInputLayers::new(origin.clone());
     let parent_overrides = parent.map(CallerInputLayers::layered_overrides);
+    let owner_defaults = owner_defaults.and_then(Value::as_object);
     let mut overrides = LayeredOverrides::default();
     for (key, value) in inherited {
-        if isolated.contains(key) || value.is_null() {
+        if isolated.contains(key) || value.is_null() || super::reserved::ROOT_OVERLAY_KEYS.contains(&key.as_str())
+            || super::reserved::is_declaration_write(key)
+        {
             continue;
         }
-        let parent_record = parent.and_then(|parent| parent.caller_input_records.get(key));
-        if parent_record.is_none() && defaults.get(key).is_some_and(|record| record.raw() == value) {
+        let parent_record = parent.and_then(|parent| parent.caller_input_records.get(key)).filter(|record| !record.raw().is_null());
+        let is_fallback = parent.is_some_and(|parent| parent.data_defaults.contains_key(key))
+            || owner_defaults.and_then(|values| values.get(key)).is_some_and(|value| !value.is_null());
+        // Preparation can coerce a default before the next call reads it.
+        if parent_record.is_none() && !defined.contains(key) && is_fallback {
             continue;
         }
         let record = parent_record.filter(|record| {
             parent_overrides.as_ref().and_then(|parent| parent.values().get(key)) == Some(value)
                 || record.raw() == value
         });
-        let context = record.map_or(origin, CallerInputRecord::origin);
+        let context = record.map_or(caller_origin, CallerInputRecord::origin);
         layers.caller_input_records.insert(key.clone(), CallerInputRecord::new(value.clone(), context.clone()));
-        if let Some(supplier) = parent_overrides.as_ref().and_then(|parent| parent.suppliers().get(key)) {
-            overrides.insert_supplied(OverrideOrigin::Data, key.clone(), value.clone(), supplier.clone());
+        let supplier = parent.and_then(|parent| parent.value_suppliers.get(key).cloned()).or_else(|| {
+            parent_overrides.as_ref().and_then(|parent| {
+                parent.values().get(key).map(|raw| parent.supplier_for(key, raw))
+            })
+        });
+        if let Some(supplier) = supplier {
+            overrides.insert_supplied(OverrideOrigin::Data, key.clone(), value.clone(), supplier);
         } else {
             overrides.insert(OverrideOrigin::Data, key.clone(), value.clone());
         }

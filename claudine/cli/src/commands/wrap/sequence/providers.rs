@@ -7,8 +7,8 @@
 //! - **own** — the task's static `agent` (or `--<provider>`), resolved now
 //!   by the canonical non-interactive rule; a hint it cannot resolve fails
 //!   the run before any task starts;
-//! - **fallback** — no `agent` of its own: the nearest enclosing sequence
-//!   document's `agent`, or the review screen's choice;
+//! - **fallback** — the graph resolves inherited values and defaults. The
+//!   review screen can supply a choice when no authored hint resolves;
 //! - **at launch** — an `agent` only the task's turn can evaluate; it is
 //!   resolved from the document's evaluated frontmatter before its body
 //!   renders.
@@ -61,12 +61,9 @@ pub(crate) struct SelectionSite {
     /// The enclosing containers, outermost first.
     pub(crate) containers: Vec<String>,
     pub(crate) own: OwnHints,
-    /// Enclosing sequence documents' hints, nearest first, each with the
-    /// document that wrote it.
+    /// Fallback hints for tasks in a whole executable wrapper, nearest first.
     pub(crate) enclosing: Vec<(PathBuf, EffectiveSelectionHints)>,
-    /// Every enclosing sequence document, nearest first, whether or not it
-    /// writes an `agent`: the fallback reads each in turn, and the selection
-    /// record names each one it read.
+    /// Enclosing sequence documents consulted by the selection trace.
     pub(crate) consulted: Vec<PathBuf>,
 }
 
@@ -234,10 +231,17 @@ pub(crate) fn collect_sites(
             }),
             Some(task) => {
                 let root = [root_path.to_path_buf()];
-                visit(task, index, &step.name, &[], (root_document.as_slice(), &root), caller_sets_agent, &mut sites);
+                let wrapper = plan.document_scope.as_deref().is_some_and(|owner| owner.declaring_path != root_path);
+                visit(task, index, &step.name, &[], (root_document.as_slice(), &root), (caller_sets_agent, wrapper), &mut sites);
             }
         }
     }
+    sites
+}
+
+pub(super) fn collect_deferred_sites(task: &PreflightTask) -> Vec<SelectionSite> {
+    let mut sites = Vec::new();
+    visit(task, 0, &task.label, &[], (&[], &[]), (false, false), &mut sites);
     sites
 }
 
@@ -250,7 +254,7 @@ fn visit(
     step_name: &str,
     containers: &[String],
     outer: (&[(PathBuf, EffectiveSelectionHints)], &[PathBuf]),
-    caller_sets_agent: bool,
+    (caller_sets_agent, wrapper): (bool, bool),
     sites: &mut Vec<SelectionSite>,
 ) {
     let name = task.name.clone().unwrap_or_else(|| step_name.to_string());
@@ -267,7 +271,7 @@ fn visit(
                 prompt: Some(path.clone()),
                 containers: containers.to_vec(),
                 own: OwnHints::Task(prediction.clone()),
-                enclosing: enclosing.to_vec(),
+                enclosing: if wrapper { enclosing.to_vec() } else { Vec::new() },
                 consulted: consulted.to_vec(),
             });
         }
@@ -305,12 +309,12 @@ fn visit(
                         task_path: sequence.origin_path.clone(),
                         prompt: None,
                         containers: nested.clone(),
-                        own: body_hints.clone(),
+                        own: step.body_provider.clone().map_or_else(|| body_hints.clone(), OwnHints::Task),
                         enclosing: Vec::new(),
                         consulted: Vec::new(),
                     }),
                     Some(child) => {
-                        visit(child, root_step, &step.name, &nested, (&inner, &inner_consulted), caller_sets_agent, sites);
+                        visit(child, root_step, &step.name, &nested, (&inner, &inner_consulted), (caller_sets_agent, wrapper), sites);
                     }
                 }
             }
@@ -319,10 +323,10 @@ fn visit(
             let mut nested = containers.to_vec();
             nested.push(format!("group `{}`", group.name));
             for leg in &group.tasks {
-                visit(leg, root_step, &leg.label, &nested, outer, caller_sets_agent, sites);
+                visit(leg, root_step, &leg.label, &nested, outer, (caller_sets_agent, wrapper), sites);
             }
         }
-        PreflightAction::Shell { .. } | PreflightAction::SideEffect { .. } => {}
+        PreflightAction::Shell { .. } | PreflightAction::SideEffect { .. } | PreflightAction::Deferred(_) => {}
     }
 }
 
@@ -616,7 +620,9 @@ fn own_hints(site: &SelectionSite) -> Result<OwnSelection, CompositionError> {
                     CompositionError::ModelHintWrongType(found) => ("model", found),
                     other => return other,
                 };
-                task_error(site, hint_path.clone(), property.clone(), SequenceTaskProviderProblem::WrongType { key, found })
+                let state = if key == "agent" { &prediction.agent } else { &prediction.model };
+                let (path, property) = state_location(state).unwrap_or_else(|| (hint_path.clone(), property.clone()));
+                task_error(site, path, property, SequenceTaskProviderProblem::WrongType { key, found })
             })?;
             Ok(OwnSelection {
                 class: prediction.class(),
@@ -630,12 +636,51 @@ fn own_hints(site: &SelectionSite) -> Result<OwnSelection, CompositionError> {
     }
 }
 
+/// Refusals that the passive graph proves before the root's initializer runs.
+#[allow(clippy::result_large_err)]
+pub(super) fn check_early_agent(
+    task: &claudine::composition::sequence::preflight::CheckedTask,
+    snapshot: &InstalledProviderSnapshot,
+) -> Result<(), CompositionError> {
+    let Some(prediction) = &task.provider else { return Ok(()) };
+    let (file, property) = task.site.authored();
+    let site = SelectionSite {
+        identity: task.site.identity.clone(), step: 0, name: task.site.name.clone(), label: task.site.name.clone(),
+        task_path: file.to_path_buf(), prompt: task.prompt.clone(),
+        containers: task.site.frames.iter().map(|frame| frame.name.clone()).collect(),
+        own: OwnHints::Task(prediction.clone()), enclosing: Vec::new(), consulted: Vec::new(),
+    };
+    let locate = |mut error| {
+        if let CompositionError::SequenceTaskProviderSelection { site, .. } = &mut error {
+            **site = claudine::composition::SequenceSite::at(file, property);
+        }
+        error
+    };
+    let own = own_hints(&site).map_err(locate)?;
+    if let Some(circular) = own.circular_agent.as_ref() {
+        return Err(locate(circular.error(&site)));
+    }
+    if own.class == TaskProviderClass::DecidedAtLaunch { return Ok(()) }
+    let state = composition::classify_agent_resolution(&own.hints, snapshot);
+    if auto_selected(&state).is_some() { return Ok(()) }
+    let mut error = selection_error(&site, &own, SequenceTaskProviderProblem::Unresolvable {
+        state, installed: snapshot.runnable.clone(),
+    });
+    if let CompositionError::SequenceTaskProviderSelection { hint_path, .. } = &mut error
+        && matches!(prediction.agent, HintState::Absent)
+        && let Some(path) = &task.prompt
+    {
+        hint_path.clone_from(path);
+    }
+    Err(locate(error))
+}
+
 /// The file and property of the hint that decides `prediction`: its
 /// `agent`'s, or its `model`'s when the task names no `agent`.
 fn hint_location(prediction: &ProviderPrediction, site: &SelectionSite) -> (PathBuf, String) {
     state_location(&prediction.agent)
         .or_else(|| state_location(&prediction.model))
-        .unwrap_or_else(|| (site.task_path.clone(), "agent".into()))
+        .unwrap_or_else(|| (site.prompt.as_ref().unwrap_or(&site.task_path).clone(), "agent".into()))
 }
 
 fn state_location(state: &HintState) -> Option<(PathBuf, String)> {
@@ -761,8 +806,9 @@ fn picker_plan(
 #[allow(clippy::result_large_err)]
 pub(crate) fn hints_from_map(map: &Map<String, Value>) -> Result<EffectiveSelectionHints, CompositionError> {
     let mut frontmatter = darkmatter::markdown::Frontmatter::new();
+    let defaults = map.get("default-values").and_then(Value::as_object);
     for key in ["agent", "model"] {
-        if let Some(value) = map.get(key) {
+        if let Some(value) = map.get(key).filter(|value| !value.is_null()).or_else(|| defaults.and_then(|map| map.get(key))) {
             // A value the frontmatter cannot hold is a hint of the wrong type.
             frontmatter
                 .insert(key, value.clone())

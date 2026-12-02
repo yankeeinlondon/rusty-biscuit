@@ -38,7 +38,7 @@ types:
         hash: hash(isolated)@./document.yaml
         last_updated: last_updated@./document.yaml
         loop: "loop(isolated)@./lifecycle-events.yaml -> run the prompt repeatedly; beside `sequence:`, the sequence's loop"
-        argv: "string[](isolated) -> arguments passed through to the agent"
+        argv: "string[] -> positional arguments supplied to the composition"
         title: "string(isolated) -> the document's title"
         description: "string(isolated) -> the document's summary, shown by dry runs"
         initialize: "initialize-stack(isolated)@./lifecycle-events.yaml -> actions run before preflight; shell-free"

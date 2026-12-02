@@ -147,6 +147,8 @@ pub(crate) struct StepScope {
     /// The step's caller layers, origin kept: only the user's setters are
     /// authored, every run-produced value is data.
     pub(crate) caller_overrides: claudine::composition::LayeredOverrides,
+    /// Default data retained across a task document’s lifecycle handoffs.
+    pub(crate) data_defaults: darkmatter::markdown::compose::CallerInputRecords,
     pub(crate) lifecycle_group: Option<serde_json::Map<String, serde_json::Value>>,
     pub(crate) runtime_state: Arc<claudine::composition::RuntimeState>,
     pub(crate) suppress_output_commit: bool,
@@ -790,6 +792,7 @@ pub(crate) fn prepare_and_run_active_document(
             ).with_suppliers(&step_scope.map(|scope| scope.caller_overrides.suppliers().clone()).unwrap_or_default())
             .with_sequence_value(step_scope.and_then(|scope| scope.caller_overrides.sequence_value().cloned())),
             &caller_input_records,
+            step_scope.map(|scope| &scope.data_defaults),
             &approval_options,
             kind.mode(),
             &mut prep_substages,
@@ -868,6 +871,7 @@ fn eager_shell_preflight(
     proxy_overlay: &claudine::composition::AnchoredOverlay,
     caller_overrides: &claudine::composition::LayeredOverrides,
     caller_input_records: &darkmatter::markdown::compose::CallerInputRecords,
+    data_defaults: Option<&darkmatter::markdown::compose::CallerInputRecords>,
     approval_options: &claudine::harness::ShellApprovalOptions,
     mode: claudine::composition::CompositionMode,
     prep_substages: &mut Vec<crate::perf::SubstageTiming>,
@@ -880,6 +884,7 @@ fn eager_shell_preflight(
         invocation_context: Some(prep_context.invocation.clone()),
         document_epoch: Some(document_epoch.clone()),
         caller_input_records: caller_input_records.clone(),
+        data_defaults: data_defaults.cloned().unwrap_or_default(),
         source_repo_root: prep_context.source_repo_root.clone(),
         shell_working_directory: Some(prep_context.launch_workspace.child_cwd.clone()),
         prepared_context: Some(prepared_context.clone()),
@@ -1711,6 +1716,7 @@ fn execute_loop_or_single(
         invocation_context: Some(prep_context.invocation.clone()),
         document_epoch: Some(document_epoch.clone()),
         set_overrides: set_overrides.clone(),
+        data_defaults: step_scope.map(|scope| scope.data_defaults.clone()).unwrap_or_default(),
         caller_input_records: caller_input_records.clone(),
         pre_approved_commands: eager_approved.clone(),
         deferred_shell_roots: Default::default(),

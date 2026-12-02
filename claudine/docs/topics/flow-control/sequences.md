@@ -358,10 +358,8 @@ events and declarations keep their own placement errors.
 `default-values:` must be a mapping (`null` is the same as leaving it out);
 another value, or a key that sequences reserve (`seq`, `group`, `loop`, a
 generated step field such as `index`, or a declaration such as `template`),
-is `composition.default_values_invalid`. **Planned:** applying
-`default-values:` beneath the target's own values, and passing `with:` and
-`default-values:` to a `sequence:` child, is not built yet; today both are
-checked and then not read.
+is `composition.default_values_invalid`. See [Task inputs](#task-inputs-with)
+for precedence and examples.
 
 ```yaml
 kind: sequence
@@ -394,7 +392,7 @@ authored frontmatter, never from values a caller passes; a key holding
 | Compose sequence | Markdown with `sequence` and no `prompt` | refused | refused | calls the sequence |
 | Inline sequence | Markdown with `sequence` and `prompt` | refused | refused | calls the sequence |
 | Whole list document | YAML with `kind: list` | `composition.list_not_runnable` | `composition.list_not_runnable` | `composition.list_not_runnable` |
-| Other data file | YAML (`.yaml`, `.yml`, or no extension), JSON, JSON5, JSONL, NDJSON | refused | refused | refused |
+| Data sequence | YAML (`.yaml`, `.yml`, or no extension), JSON, JSON5, JSONL, NDJSON | refused | refused | calls the sequence |
 
 A file of any other format is refused by both. A refusal is
 `composition.operation_mismatch`, located at the executable, in the dry run
@@ -434,12 +432,28 @@ reference. `sequence:`'s `-> offset` and `::operator` suffixes are refused
 there (`composition.task_target_invalid`), and so is a whole `$( … )`
 expansion; an `->` or `::` inside quotes or inside `{{ … }}` is ordinary text.
 
+A task target can come from a frontmatter expression. Claudine classifies a
+target as soon as it can resolve the path. For example, the second task here
+resolves its target after the first task sets it.
+
+```yaml
+sequence:
+    - name: pick
+      side_effect: { set: { next: ./checks.yaml } }
+    - name: run
+      sequence: "{{ next }}"
+```
+
+At its turn the expression must produce a file reference. The resolved
+target goes through the same class, cycle, and shell approval checks as a
+literal target. Use `sequence:` if the reference selects an offset or uses
+an operator. A dry run reports a target it cannot read yet as
+`dm.check.not_checked`.
+
 ### Task inputs (`with:`)
 
-A prompt task's `with:` sets top-level frontmatter values on the document the
-task runs, for that run only. It is the same word, and the same rules, as the
-`with:` on `proxy`, `retry`, and `prep`
-([Passing values with `with:`](flow-control-reference.md#passing-values-with-with)).
+Use a task’s `with:` to set top-level frontmatter for the document or
+sequence it calls. Those values apply to that call.
 
 ```yaml
 # sequences/review.yaml
@@ -456,20 +470,30 @@ sequence:
   state (step values, `seq.*`, runtime `set` writes, `ctx.*`, `env.*`); a
   group leg reads the group's start snapshot. A value that is exactly one
   `{{ … }}` keeps the expression's type; text around a span makes a string.
+  If an expression needs a task-time value such as `seq.outputs`,
+  preflight defers reads of that input until the task can evaluate it.
   The first value that fails stops the task before its document is composed
   (`LifecycleWithEvaluationFailed`, located at the task's `with`).
-- **Precedence**, lowest first: the task document's own frontmatter, `with`,
-  the caller's setters (`agent=codex`, `--set`), runtime `set` writes, and
-  the generated `seq`/`group`/`loop` roots. A `with` key naming one of those
-  roots or a generated step field (`index`, `outputs`, …) is refused.
-- **Relative files resolve from the file that wrote them**: the sequence
-  document for an inline task, the `kind: task` or `kind: group` file for a
-  task written there. Only values the document's schema types as `file` are
-  resolved; other strings stay strings.
-- **Only where the target reads it.** `compose:`, `inline-compose:`, and
-  `prompt:` tasks pass it to their document; a `sequence:` task accepts it
-  (passing it to the child is planned). On `shell:`, `side_effect:`,
-  `group:`, or `task:` it is `composition.task_option_invalid`. A
+- **Precedence.** The task’s `with:` wins over live caller values, which win
+  over the target’s authored values. The caller’s live state includes its
+  own frontmatter, CLI setters, and runtime writes in that order. When
+  those layers leave a property unset, Claudine tries the task’s
+  `default-values:`, the nearest sequence’s defaults outward through its
+  ancestors, a prompt’s document-local defaults, then schema defaults.
+- **Isolation.** The caller and target schemas can mark properties
+  `isolated`. Those keys stay local during implicit inheritance.
+  Explicit `with:` can still supply them. `seq`, `group`, `loop`,
+  generated fields such as `index`, and sequence declarations are
+  reserved.
+- **Relative file inputs keep their authoring directory.** If
+  `tasks/pick.yaml` writes `set: {spec: ./spec.md}`, a later document that
+  types `spec` as `file` reads `tasks/spec.md`. Defaults and `with:` inputs
+  also resolve from the file that supplies them. CLI setters resolve from
+  the launch directory. Values typed as ordinary strings stay strings.
+- **Where to write it.** Use it beside `compose:`, `inline-compose:`,
+  `prompt:`, or `sequence:`. A child sequence’s own defaults take
+  precedence over incoming defaults for the tasks it calls. On `shell:`,
+  `side_effect:`, `group:`, or `task:` the option is refused. A
   `task: file` reference cannot carry one beside it; put `with:` inside the
   task file beside its executable. The dry-run report names that file when
   it suggests supplying an input there.
@@ -478,6 +502,19 @@ sequence:
   `with: "{{ payload }}"` is `LifecycleWithWholeMapping`, and a key holding
   `{{ … }}` or `$( … )` is `LifecycleWithDynamicKey`. `with: {}` is the same
   as no `with`.
+
+A null entry in the mapping clears a pin, so fallback can select the
+property. Here `review` uses `claude` even when the prompt authors an agent
+of its own.
+
+```yaml
+agent: codex
+default-values: { agent: claude }
+sequence:
+    - name: review
+      prompt: ./review.md
+      with: { agent: null }
+```
 
 `params:` is not a task field. On a step it is ordinary step data, read as
 `seq.params` like any other key.
@@ -1406,8 +1443,9 @@ Sequence execution is two phases.
 
 ### Phase 1 — Static preflight
 
-After the root sequence’s shell-free `initialize`, and before children start,
-Claudine walks the **entire task graph**:
+Claudine checks known task shapes and agent hints before the root
+sequence’s `initialize`. It walks the full graph before children start,
+including sources made available by `initialize`:
 
 - **Dynamic sources resolve exactly once.** The resulting step list is a
   snapshot; it never re-evaluates mid-run, even if the environment changes.
@@ -1416,14 +1454,11 @@ Claudine walks the **entire task graph**:
   document. Reference cycles are rejected with the complete active chain. Reusing a
   sequence later is legal, as is nesting distinct groups from the same catalog.
   Catalog entries appear as `catalog.json#group-name` in cycle diagnostics.
-- **Every task's provider is predicted** from its own `agent`, the same way its
-  launch chooses it: its prompt document's frontmatter, then its `with:`, then
-  the caller's setters. A sequence whose tasks all name providers runs with no
-  document-level `agent` and no review screen; a task with none (`null`
-  counts as none; an `agent: []` fails here, because an agent list needs at
-  least one entry) takes the
-  nearest enclosing sequence document's `agent`, and only a task left without
-  one opens the review screen (or fails the run without a terminal). A task
+- **Every task's provider is predicted** from the same call inputs used at
+  launch. Explicit `with.agent` wins over the caller’s live agent, which
+  wins over the target’s `agent`. A missing or cleared agent can use
+  `default-values.agent`. A task that still needs an agent can enter review
+  on a terminal. A headless or `--silent` run fails before task one. A task
   naming a provider that is not installed fails here, before any task launches,
   even behind a false `when:`. A hint that reads a later value (`seq.outputs`,
   `loop`, `group`, `current`, a key a lifecycle `set` writes, or a `$( … )`) is
@@ -1432,7 +1467,7 @@ Claudine walks the **entire task graph**:
   here like an uninstalled provider. A plain value (no `{{ … }}` or
   `$( … )`) is predicted as written, with nothing evaluated. Prediction runs
   nothing and composes nothing. Each step's status line names the provider that
-  ran. See [`claudine sequence` → Choosing providers](../../cli/sequence.md#choosing-providers).
+  ran. See [Choosing providers](claudine/docs/cli/sequence.md#choosing-providers).
 - **Schemas validate and missing properties aggregate** across all steps, all
   referenced prompt documents, and every owning sequence document (the root
   and each referenced one), with one interactive collection pass. Each owner's
@@ -2653,7 +2688,8 @@ implemented.
 Try the [executable container example](claudine/docs/examples/sequence-containers.yaml)
 for a sequence containing both a nested sequence and a group.
 
-Root sequences initialize before static preflight. Nested containers initialize
+Claudine checks statically reachable task agents before root initialization,
+then revisits the plan with the initializer’s writes. Nested containers initialize
 when reached and prepare just before their children start. A body-only step
 composes the sequence document body without entering another lifecycle.
 

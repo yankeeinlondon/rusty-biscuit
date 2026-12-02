@@ -39,7 +39,6 @@ use jit::StepComposeContext;
 use phase1c::find_first_unsupported;
 use phase1c::{RootPlanRequest, prepare_root_plan, run_phase_1c_with_schema};
 pub(crate) use phase1c::RootSequence;
-use resolve::apply_user_set_to_hints;
 
 /// Exit code emitted when Ctrl+C is observed during a sequence run.
 /// Matches the standard `128 + SIGINT(2)` convention used by shells.
@@ -84,7 +83,7 @@ fn approve_preflight_graph(
     graph_context: &darkmatter::markdown::compose::ComposeContext,
     closed: Option<&darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals>,
     caller: &ApprovalValues,
-) -> Result<darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals> {
+) -> std::result::Result<darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals, CompositionError> {
     if graph.shell_commands.is_empty()
         && graph.template_candidates.is_empty()
         && graph.prompt_documents.is_empty()
@@ -153,10 +152,8 @@ pub(crate) fn task_env(
     task_run::identity_env(jit::step_env_overrides(false, shared, None), target)
 }
 
-/// The caller's values approval discovery layers over a task's `with:`, as
-/// the task's turn does: the setters (with any value collected for them),
-/// then the runtime writes made before approval, and the records that
-/// resolve the setters' file values.
+/// Caller values and authoring origins for approval discovery when there is
+/// no graph-backed call projection.
 #[derive(Clone, Default)]
 pub(crate) struct ApprovalValues {
     pub(crate) overrides: composition::LayeredOverrides,
@@ -167,10 +164,9 @@ pub(crate) struct ApprovalValues {
 /// document with ([`composition::resolve_graph_shell_approvals`]): the
 /// graph's launch snapshot extended for the document, the lifecycle subtree
 /// excluded, the schema verdict deferred, the sequence's late roots and the
-/// task's late `with` keys declared, and its approval-time `with` as data
-/// beneath the `caller`'s values, which win. No `seq`, `loop`, or `group`
-/// value is bound. A dry run builds its own discovery with this request too,
-/// made passive.
+/// task's late `with` keys declared. The graph's projection gives explicit
+/// inputs priority over caller values. No `seq`, `loop`, or `group` value is
+/// bound. A dry run uses its own passive observations over the same inputs.
 #[allow(clippy::result_large_err)]
 pub(crate) fn approval_compose_request(
     invocation: &claudine::invocation_context::InvocationContext,
@@ -210,24 +206,35 @@ pub(crate) fn approval_compose_request(
         // not created yet.
         .with_exclude_keys(claudine::composition::claudine_registry().authored_event_keys())
         .with_deferred_shell_roots(reference.deferred_shell_roots());
+    if !reference.deferred_with.is_empty() {
+        let session = darkmatter::markdown::compose::passive::PassiveSession::new();
+        reference.defer_approval_inputs(&session);
+        opts = opts.with_passive_session(session);
+    }
+    if let Some(call) = &reference.call {
+        opts = call.overrides.apply_to(opts)
+            .with_caller_input_records(call.records.clone())
+            .with_data_defaults(call.defaults.clone());
+        if let Some(area) = launch_area {
+            opts = opts.with_file_ref_fallback_dir(area.to_path_buf());
+        }
+        return Ok(claudine::composition::compose_request(opts, source_context.file_resolution_context().clone())?);
+    }
     // The task's approval-time `with` reaches its document as data, as
     // it does at the task's turn, and a relative file value in it
     // resolves from the file that authored it, never the launch folder.
-    // The caller's values win over it, as at the turn.
     let with_source_context = invocation
         .derive_source(&reference.with_origin)
         .expect("a preflight task always has an authoring source");
-    let mut records = composition::CallerInputLayers::from_caller_overrides(
+    let with_records = composition::CallerInputLayers::from_caller_overrides(
         Some(serde_json::Value::Object(reference.with.clone())),
         with_source_context.file_resolution_context().clone(),
     )
     .caller_input_records;
-    let mut layers = composition::LayeredOverrides::task_with(&reference.with);
-    for key in caller.overrides.values().keys() {
-        records.remove(key);
-    }
-    records.extend(caller.records.clone());
-    layers.extend(&caller.overrides);
+    let mut records = caller.records.clone();
+    records.extend(with_records);
+    let mut layers = caller.overrides.clone();
+    layers.extend(&composition::LayeredOverrides::task_with(&reference.with));
     if !layers.values().is_empty() {
         opts = layers.apply_to(opts).with_caller_input_records(records);
     }
@@ -374,6 +381,47 @@ pub(crate) fn execute_sequence(
     // A looping root allocates its loop before `initialize`, which already
     // reads the first pass's values.
     let frame = root_loop_frame(source, &frontmatter, shared, &invocation, &file_resolution_context, &context)?;
+    if !lifecycle.stacks.initialize.is_empty() {
+        let mut layers = composition::CallerInputLayers::from_caller_overrides(
+            user_set_overrides.clone(), invocation.launch_file_resolution_context().clone(),
+        );
+        layers.caller_input_records.clone_from(&caller_input_records);
+        let mut checked = composition::check_sequence_tree(composition::SequenceCheckRequest {
+            source: &root_sequence.authored, compose_context: context.clone(),
+            invocation: &invocation, source_context: &source_context, caller_layers: Some(&layers),
+            launch_dir: Some(invocation.launch_cwd()), session: None,
+        });
+        for task in &mut checked.tasks {
+            if let Some(index) = task.admission_failure
+                && task.failures.get(index).is_some_and(|failure| failure.pending.is_none() && matches!(
+                    failure.error.presented(),
+                    CompositionError::SequenceExclusiveExecutable { .. } | CompositionError::SequenceOperationMismatch { .. }
+                    | CompositionError::MarkdownRowAction { .. } | CompositionError::SequenceReferenceCycle { .. }
+                    | CompositionError::SequenceTaskTargetInvalid { .. } | CompositionError::SequenceTaskOptionInvalid { .. }
+                    | CompositionError::SequenceExternalWrongType { .. } | CompositionError::SequenceSourceShape { .. }
+                    | CompositionError::SequenceSourceParse { .. }
+                ))
+            {
+                return Err(task.failures.swap_remove(index).error.into());
+            }
+        }
+        if shared.explicit_provider().is_none() && (shared.silent || !std::io::stderr().is_terminal()) {
+            let prep = super::composition::CompositionPrepContext::from_invocation(
+                invocation.clone(), source_context.clone(), &shared.excluded(),
+            )?;
+            let wrapper_fallback = composition::parse_selection_hints_from_frontmatter(source.markdown.frontmatter())?
+                .names_agent() && checked.inventory.as_ref().is_ok_and(|inventory| inventory.owners.iter()
+                    .any(|owner| owner.role == composition::InputOwnerRole::RootReference));
+            for task in &checked.tasks {
+                if wrapper_fallback && task.provider.as_ref().is_some_and(|prediction| {
+                    prediction.class() == composition::sequence::preflight::providers::TaskProviderClass::Missing
+                }) {
+                    continue;
+                }
+                providers::check_early_agent(task, &prep.installed_snapshot)?;
+            }
+        }
+    }
     let prewarm = invocation.prewarm().with_injected_keys(
         composition::sequence::reserved::ROOT_OVERLAY_KEYS.iter().map(|key| (*key).to_string())
             .chain(user_set_overrides.as_ref().and_then(serde_json::Value::as_object).into_iter().flat_map(|map| map.keys().cloned())),
@@ -595,9 +643,12 @@ fn execute_sequence_inner(
     // The sequence document's own hints, with `--set` `agent`/`model` above
     // them: what its body steps run on, and the outermost fallback for a
     // task with no `agent` of its own (Phase 1a/1b below).
-    let raw_hints =
-        composition::parse_selection_hints_from_frontmatter(source.markdown.frontmatter())?;
-    let raw_hints = apply_user_set_to_hints(raw_hints, user_set_overrides.as_ref())?;
+    let mut hint_values: serde_json::Map<String, serde_json::Value> = source.markdown.frontmatter().as_map()
+        .iter().map(|(key, value)| (key.clone(), value.clone())).collect();
+    if let Some(setters) = user_set_overrides.as_ref().and_then(serde_json::Value::as_object) {
+        hint_values.extend(setters.clone());
+    }
+    let raw_hints = providers::hints_from_map(&hint_values)?;
 
     // Phase 2 (2026-05-09-slow-prep): build the per-invocation prep context
     // once. Later phases (per-step compose, harness preflight, execution
@@ -758,6 +809,7 @@ fn execute_sequence_inner(
                 root.approved.as_ref(),
                 &approval_values,
             )
+            .map_err(color_eyre::eyre::Report::from)
         })
         .map_err(|failure| failure.error)?;
     root.approved = Some(preflight_approved.clone());
@@ -791,7 +843,7 @@ fn execute_sequence_inner(
     // `decide_target`. A redirected stdout (`sequence doc.md >
     // out.md`) must still prompt as long as stderr is a terminal; gating on
     // stdout would wrongly abort that normal CLI pattern.
-    let is_tty = std::io::stderr().is_terminal();
+    let is_tty = !silent && std::io::stderr().is_terminal();
 
     // ── Phase 1a/1b: decide every task's provider ─────────────────────────
     //
@@ -807,6 +859,27 @@ fn execute_sequence_inner(
         .as_ref()
         .and_then(serde_json::Value::as_object)
         .is_some_and(|setters| setters.contains_key("agent"));
+    if first_preflight && !silent {
+        fn warn(task: &composition::PreflightTask) {
+            if let Some(advisory) = task.agent_advisory {
+                log::warn(&format!("{} in {} ({})", advisory.message(), task.label, advisory.code()));
+            }
+            match &task.action {
+                composition::PreflightAction::Group(group) => group.tasks.iter().for_each(warn),
+                composition::PreflightAction::Sequence(sequence) => {
+                    for step in &sequence.steps {
+                        if let Some(child) = &step.task {
+                            warn(child);
+                        } else if let Some(advisory) = step.body_agent_advisory {
+                            log::warn(&format!("{} in {} → {} ({})", advisory.message(), task.label, step.name, advisory.code()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        graph.steps.iter().filter_map(|step| step.task.as_ref()).for_each(warn);
+    }
     let sites = providers::collect_sites(&graph, &plan, &source.resolved_path, &raw_hints, caller_sets_agent);
     let mut selections = preflight
         .check(AGENT_RESOLUTION, CheckStage::InRun, || -> Result<_> {
@@ -826,9 +899,7 @@ fn execute_sequence_inner(
                 let providers::TaskTarget::Unresolved { state, own_hint, .. } = &unresolved.target else {
                     unreachable!("first_unresolved returns an unresolved target");
                 };
-                // A task naming an ambiguous list fails as that task; a task missing
-                // a provider fails as the sequence document that names none.
-                return Err(if *own_hint {
+                return Err(if *own_hint || unresolved.site.prompt.is_some() || !unresolved.site.containers.is_empty() {
                     providers::launch_error(
                         unresolved,
                         claudine::composition::SequenceTaskProviderProblem::Unresolvable {
@@ -839,11 +910,10 @@ fn execute_sequence_inner(
                 } else {
                     CompositionError::AgentResolutionFailed {
                         source_path: source.resolved_path.clone(),
-                        state: claudine::composition::classify_agent_resolution(&raw_hints, snapshot),
+                        state: state.clone(),
                         installed: snapshot.runnable.clone(),
                     }
-                }
-                .into());
+                }.into());
             }
             Ok(selections)
         })

@@ -465,7 +465,7 @@ fn authored_file_values_keep_their_text_and_setters_are_converted_from_the_calle
 /// schema instance: a required input only the referrer defines is still
 /// missing for the referenced document.
 #[test]
-fn a_referrers_property_never_satisfies_a_referenced_documents_input() {
+fn a_referrers_property_satisfies_a_called_sequence_input() {
     let dir = TempDir::new().unwrap();
     write(dir.path(), "lists/child.yaml", "kind: sequence\n$schema:\n  spec: string(required)\nsequence:\n  - one\n");
     let referrer = write(dir.path(), "run.yaml", "kind: sequence\nspec: from-referrer\nsequence:\n  - name: nested\n    sequence: lists/child.yaml\n");
@@ -480,8 +480,8 @@ fn a_referrers_property_never_satisfies_a_referenced_documents_input() {
     .unwrap();
     let child = &inventory.owners[1];
     assert!(child.path.ends_with("lists/child.yaml"));
-    let missing: Vec<&str> = child.missing.iter().flat_map(|entry| entry.missing.iter().map(|property| property.name.as_str())).collect();
-    assert_eq!(missing, ["spec"], "the referrer's `spec` is not the child's");
+    assert!(child.missing.is_none());
+    assert_eq!(child.values.values["spec"], json!("from-referrer"));
     assert!(inventory.owners[0].missing.is_none(), "the referrer itself needs nothing");
 }
 
