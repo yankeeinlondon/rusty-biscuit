@@ -153,14 +153,14 @@ fn sequence_outputs_with_template_syntax_stay_raw() {
         "---\ntitle: reader\n---\nEntry: [{{ fm.entry }}]\nLast: [{{ last(seq.outputs) }}]\n",
     )
     .unwrap();
-    let md = fixture.cwd().join("seq.md");
+    let sequence = fixture.cwd().join("seq.yaml");
     fs::write(
-        &md,
-        "---\nsequence:\n  - name: alpha\n    prompt: producer.md\n  - name: beta\n    prompt: reader.md\n    with:\n      entry: \"{{ last(seq.outputs) }}\"\n---\nBody.\n",
+        &sequence,
+        "kind: sequence\nsequence:\n  - name: alpha\n    prompt: producer.md\n  - name: beta\n    prompt: reader.md\n    with:\n      entry: \"{{ last(seq.outputs) }}\"\n",
     )
     .unwrap();
 
-    let (code, stderr) = run(&fixture, &["sequence", "--goose", md.to_str().unwrap()]);
+    let (code, stderr) = run(&fixture, &["sequence", "--goose", sequence.to_str().unwrap()]);
 
     assert_eq!(code, 0, "stderr:\n{stderr}");
     let prompts = later_prompts(&fixture);
@@ -182,10 +182,10 @@ fn sequence_parallel_group_nested_output_stays_raw() {
         "---\ntitle: reader\n---\nEntry: [{{ fm.entry }}]\nNested: [{{ last(seq.outputs).templated }}]\n",
     )
     .unwrap();
-    let md = fixture.cwd().join("seq.md");
+    let sequence = fixture.cwd().join("seq.yaml");
     fs::write(
-        &md,
-        r#"---
+        &sequence,
+        r#"kind: sequence
 sequence:
   - name: alpha
     group:
@@ -199,15 +199,13 @@ sequence:
     prompt: reader.md
     with:
       entry: "{{ last(seq.outputs).templated }}"
----
-Body.
 "#,
     )
     .unwrap();
 
     let (code, stderr) = run(
         &fixture,
-        &["sequence", "--goose", "--yolo", md.to_str().unwrap()],
+        &["sequence", "--goose", "--yolo", sequence.to_str().unwrap()],
     );
 
     assert_eq!(code, 0, "stderr:\n{stderr}");
@@ -842,10 +840,10 @@ fn task_with_and_group_variables_from_outputs_stay_raw() {
         "---\ntitle: reader-title\n---\nGroup: [{{ group.prev }}]\nParam: [{{ fm.entry }}]\n",
     )
     .unwrap();
-    let md = fixture.cwd().join("seq.md");
+    let sequence = fixture.cwd().join("seq.yaml");
     fs::write(
-        &md,
-        r#"---
+        &sequence,
+        r#"kind: sequence
 sequence:
   - name: alpha
     shell: "/bin/sh emit.sh"
@@ -859,15 +857,13 @@ sequence:
           prompt: reader.md
           with:
             entry: "{{ last(seq.outputs) }}"
----
-Body.
 "#,
     )
     .unwrap();
 
     let (code, stderr) = run(
         &fixture,
-        &["sequence", "--goose", "--yolo", md.to_str().unwrap()],
+        &["sequence", "--goose", "--yolo", sequence.to_str().unwrap()],
     );
 
     assert_eq!(code, 0, "stderr:\n{stderr}");

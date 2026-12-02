@@ -86,7 +86,7 @@ sequence:
 #[test]
 fn every_owning_document_is_inventoried_with_its_file_and_container() {
     let dir = TempDir::new().unwrap();
-    for (name, text) in [("root.yaml", ROOT_YAML.to_string()), ("root.md", format!("---\n{ROOT_YAML}---\nBody.\n"))] {
+    for (name, text) in [("root.yaml", ROOT_YAML.to_string()), ("root.yml", ROOT_YAML.trim_start_matches("kind: sequence\n").to_string())] {
         let root = owners_fixture(dir.path(), name, &text);
         let inventory = discover(&root, dir.path(), json!({})).unwrap();
 
@@ -269,7 +269,7 @@ mod counted {
     fn the_graph_walk_reuses_the_parses_discovery_made() {
         let dir = TempDir::new().unwrap();
         write(dir.path(), "child.yaml", "kind: sequence\nsequence:\n  - name: one\n    shell: echo one\n");
-        let root = write(dir.path(), "root.md", "---\nsequence:\n  - name: nested\n    sequence: child.yaml\n---\nBody.\n");
+        let root = write(dir.path(), "root.yaml", "kind: sequence\nsequence:\n  - name: nested\n    sequence: child.yaml\n");
         let source = load(&root);
         let invocation = crate::invocation_context::InvocationContext::capture_at(&crate::test_support::snapshot(), dir.path()).unwrap();
         let source_context = invocation.derive_source(&source.resolved_path).unwrap();
@@ -314,7 +314,7 @@ fn a_referenced_template_never_selects_a_prompt_from_its_referrers_values() {
         let referrer = format!("prompt_path: {}\n", leaked.display());
         let root = write(dir.path(), "root.md", &format!("---\nsequence: \"{roster}\"\n{referrer}---\n"));
         assert_eq!(prompts(&root, json!({})), vec![std::ffi::OsString::from(expected)], "root reference to {roster}");
-        let nested = write(dir.path(), "nested.md", &format!("---\nsequence:\n  - name: child\n    sequence: \"{roster}\"\n{referrer}---\n"));
+        let nested = write(dir.path(), "nested.yaml", &format!("kind: sequence\nsequence:\n  - name: child\n    sequence: \"{roster}\"\n{referrer}"));
         assert_eq!(prompts(&nested, json!({})), vec![std::ffi::OsString::from(expected)], "nested reference to {roster}");
     }
     let root = write(dir.path(), "root.md", &format!("---\nsequence: roster.yaml\nprompt_path: {}\n---\n", leaked.display()));

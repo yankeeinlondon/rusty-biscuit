@@ -44,29 +44,29 @@ fn a_looping_document_runs_three_passes_under_compose() {
 
 #[test]
 fn a_looping_document_runs_three_passes_as_the_only_sequence_step() {
-    let seq = "---\nsequence:\n  - name: counting\n    prompt: \"@count.md\"\n---\n";
-    let (prompts, output) = run("sequence", &[("count.md", COUNT), ("seq.md", seq)], "seq.md");
+    let seq = "kind: sequence\nsequence:\n  - name: counting\n    prompt: \"@count.md\"\n";
+    let (prompts, output) = run("sequence", &[("count.md", COUNT), ("seq.yaml", seq)], "seq.yaml");
     assert_counts_to_three(&prompts, &output);
 }
 
 #[test]
 fn a_looping_document_runs_three_passes_as_the_only_group_leg() {
-    let seq = "---\nsequence:\n  - name: batch\n    group:\n      tasks:\n        - name: counting\n          prompt: \"@count.md\"\n---\n";
-    let (prompts, output) = run("sequence", &[("count.md", COUNT), ("seq.md", seq)], "seq.md");
+    let seq = "kind: sequence\nsequence:\n  - name: batch\n    group:\n      tasks:\n        - name: counting\n          prompt: \"@count.md\"\n";
+    let (prompts, output) = run("sequence", &[("count.md", COUNT), ("seq.yaml", seq)], "seq.yaml");
     assert_counts_to_three(&prompts, &output);
 }
 
-/// Run `claudine sequence` on `seq.md`, returning the recorded event lines
+/// Run `claudine sequence` on `seq.yaml`, returning the recorded event lines
 /// and the process output. Shell tasks only: nothing is launched.
 fn run_sequence_events(seq: &str, extra: &[&str]) -> (Vec<String>, std::process::Output) {
     let fixture = CliProcessFixture::named("loop-primitives");
-    fs::write(fixture.cwd().join("seq.md"), seq).unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), seq).unwrap();
     let recordings = launch_recorder::install(&fixture, "claude", "exit 0");
     let output = fixture
         .command()
         .args(["sequence", "--claude", "--yolo", "--silent"])
         .args(extra)
-        .arg(fixture.cwd().join("seq.md"))
+        .arg(fixture.cwd().join("seq.yaml"))
         .output()
         .unwrap();
     assert!(launch_recorder::launches(&recordings).is_empty(), "shell-only sequences launch no provider");
@@ -83,7 +83,7 @@ fn stderr_of(output: &std::process::Output) -> String {
 /// passes while `loop.last_output` holds only the pass's own array.
 #[test]
 fn a_looping_sequence_runs_three_passes_with_per_pass_events_and_flat_outputs() {
-    let seq = r#"---
+    let seq = r#"kind: sequence
 loop:
   until: "loop.count >= 3"
   max: 3
@@ -104,7 +104,6 @@ sequence:
     shell: "echo b{{ loop.count }}"
   - name: c
     shell: "echo c{{ loop.count }}"
----
 "#;
     let (events, output) = run_sequence_events(seq, &[]);
     assert!(output.status.success(), "status {:?}; stderr:\n{}", output.status, stderr_of(&output));
@@ -134,7 +133,7 @@ sequence:
 /// each pass, and the parent reads only the final pass's dictionary.
 #[test]
 fn a_looping_group_runs_three_passes_and_publishes_its_final_dictionary() {
-    let seq = r#"---
+    let seq = r#"kind: sequence
 sequence:
   - name: batch
     group:
@@ -155,7 +154,6 @@ sequence:
           shell: "echo R{{ loop.count }}"
 finalize:
   - append_line: ["events.log", "root {{ length(seq.outputs) }} {{ seq.outputs[0].left }} {{ seq.outputs[0].right }}"]
----
 "#;
     let (events, output) = run_sequence_events(seq, &[]);
     assert!(output.status.success(), "status {:?}; stderr:\n{}", output.status, stderr_of(&output));
@@ -220,7 +218,7 @@ fn a_document_pass_reads_its_own_result_from_its_terminal_events() {
 /// read the root's values.
 #[test]
 fn nested_loops_shadow_the_outer_loop_and_restart_on_each_outer_pass() {
-    let seq = r#"---
+    let seq = r#"kind: sequence
 loop:
   until: "loop.count >= 2"
   gate:
@@ -238,7 +236,6 @@ sequence:
     sequence:
       - name: work
         shell: "echo w{{ loop.count }}"
----
 "#;
     let (events, output) = run_sequence_events(seq, &[]);
     assert!(output.status.success(), "status {:?}; stderr:\n{}", output.status, stderr_of(&output));
@@ -268,18 +265,18 @@ fn check_outcome(primitive: &str, until: &str, max: usize, succeeds: bool, passe
     let gate = r#"["events.log", "pass {{ loop.count }} n={{ n }}"]"#;
     let doc = match primitive {
         "sequence" => format!(
-            "---\nn: 1\nloop:\n  until: \"{until}\"\n  max: {max}\n  action: \"increment(n)\"\n  gate:\n    - append_line: {gate}\nsequence:\n  - name: s\n    shell: \"echo s\"\n---\n"
+            "kind: sequence\nn: 1\nloop:\n  until: \"{until}\"\n  max: {max}\n  action: \"increment(n)\"\n  gate:\n    - append_line: {gate}\nsequence:\n  - name: s\n    shell: \"echo s\"\n"
         ),
         _ => format!(
-            "---\nn: 1\nsequence:\n  - name: g\n    group:\n      loop:\n        until: \"{until}\"\n        max: {max}\n        action: \"increment(n)\"\n        gate:\n          - append_line: {gate}\n      tasks:\n        - name: leg\n          shell: \"echo leg\"\n---\n"
+            "kind: sequence\nn: 1\nsequence:\n  - name: g\n    group:\n      loop:\n        until: \"{until}\"\n        max: {max}\n        action: \"increment(n)\"\n        gate:\n          - append_line: {gate}\n      tasks:\n        - name: leg\n          shell: \"echo leg\"\n"
         ),
     };
     let fixture = CliProcessFixture::named("loop-primitives");
-    fs::write(fixture.cwd().join("seq.md"), doc).unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), doc).unwrap();
     let output = fixture
         .command()
         .args(["sequence", "--claude", "--yolo"])
-        .arg(fixture.cwd().join("seq.md"))
+        .arg(fixture.cwd().join("seq.yaml"))
         .output()
         .unwrap();
     let stderr = stderr_of(&output);
@@ -322,7 +319,7 @@ outcome_cells! {
 /// to the invocation, an atomic group withholds its legs' writes.
 fn check_failed_loop_publishes_nothing(step: &str, touched: &str) {
     let seq = format!(
-        "---\ntouched: none\nsequence:\n{step}failure:\n  - append_line: [\"events.log\", \"root outputs={{{{ seq.outputs }}}} touched={{{{ touched }}}}\"]\n---\n"
+        "kind: sequence\ntouched: none\nsequence:\n{step}failure:\n  - append_line: [\"events.log\", \"root outputs={{{{ seq.outputs }}}} touched={{{{ touched }}}}\"]\n"
     );
     let (events, output) = run_sequence_events(&seq, &[]);
     assert_eq!(output.status.code(), Some(1), "stderr:\n{}", stderr_of(&output));
@@ -349,7 +346,7 @@ fn a_failed_group_loop_publishes_nothing_to_its_parent() {
 /// fails the loop, located at the block and the pass.
 #[test]
 fn a_failed_container_action_commits_nothing_and_names_the_pass() {
-    let seq = r#"---
+    let seq = r#"kind: sequence
 n: 1
 label: text
 loop:
@@ -363,11 +360,10 @@ failure:
 sequence:
   - name: s
     shell: "echo s"
----
 "#;
     let fixture = CliProcessFixture::named("loop-primitives");
-    fs::write(fixture.cwd().join("seq.md"), seq).unwrap();
-    let output = fixture.command().args(["sequence", "--claude", "--yolo"]).arg(fixture.cwd().join("seq.md")).output().unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), seq).unwrap();
+    let output = fixture.command().args(["sequence", "--claude", "--yolo"]).arg(fixture.cwd().join("seq.yaml")).output().unwrap();
     let stderr = stderr_of(&output);
     assert_eq!(output.status.code(), Some(1), "stderr:\n{stderr}");
     assert!(stderr.contains("`loop.action` failed after pass 1"), "located at the block and pass:\n{stderr}");
@@ -378,7 +374,7 @@ sequence:
 /// The condition reads the file system fresh after every pass.
 #[test]
 fn a_container_condition_reads_files_written_by_the_pass() {
-    let seq = r#"---
+    let seq = r#"kind: sequence
 loop:
   until: "file_exists('done.txt')"
   max: 5
@@ -387,15 +383,14 @@ loop:
 sequence:
   - name: maybe-finish
     shell: "finish-at-two {{ loop.count }}"
----
 "#;
     let fixture = CliProcessFixture::named("loop-primitives");
-    fs::write(fixture.cwd().join("seq.md"), seq).unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), seq).unwrap();
     crate::common::write_executable(
         &fixture.bin_dir().join("finish-at-two"),
         "#!/bin/sh\nif [ \"$1\" -ge 2 ]; then echo done > done.txt; fi\necho ok\n",
     );
-    let output = fixture.command().args(["sequence", "--claude", "--yolo", "--silent"]).arg(fixture.cwd().join("seq.md")).output().unwrap();
+    let output = fixture.command().args(["sequence", "--claude", "--yolo", "--silent"]).arg(fixture.cwd().join("seq.yaml")).output().unwrap();
     assert!(output.status.success(), "stderr:\n{}", stderr_of(&output));
     let events = fs::read_to_string(fixture.cwd().join("events.log")).unwrap();
     assert_eq!(events.lines().collect::<Vec<_>>(), ["pass 1", "pass 2"]);

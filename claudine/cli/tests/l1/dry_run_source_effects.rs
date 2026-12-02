@@ -49,16 +49,15 @@ fn case(name: &str) -> Case {
     Case { fixture, marker }
 }
 
-/// The dry run of `seq.md` (written as `frontmatter` plus `body`): its exit
-/// code and its report as one line of prose.
+/// The dry run of a YAML sequence and its report as one line of prose.
 fn dry_run(case: &Case, frontmatter: &str) -> (Option<i32>, String, String) {
-    fs::write(case.fixture.cwd().join("seq.md"), format!("---\n{frontmatter}---\nBody.\n")).unwrap();
+    fs::write(case.fixture.cwd().join("seq.yaml"), frontmatter).unwrap();
     let bash = case.marker.with_file_name("bash");
     let output = case
         .fixture
         .command()
         .env("SHELL", &bash)
-        .args(["sequence", "seq.md", "--dry-run"])
+        .args(["sequence", "seq.yaml", "--dry-run"])
         .output()
         .unwrap();
     assert!(!case.fixture.audio_spool().exists());
@@ -199,8 +198,7 @@ fn live_collision_lookahead_does_not_execute_later_expression_probes() {
     let shell = case.marker.with_file_name("bash");
     fs::write(&shell, format!("#!/bin/sh\nprintf '%s\\n' \"$DARKMATTER_SHELL_PROBE_NAME\" >> '{}'\nprintf 'darkmatter-shell-probe:alias\\n'\n", case.marker.display())).unwrap();
     fs::write(case.fixture.cwd().join("child.md"), "---\nprompt: Rewrite\nrows: [{name: body}]\n---\nBefore.\n").unwrap();
-    fs::write(case.fixture.cwd().join("seq.md"), r#"---
-agent: claude
+    fs::write(case.fixture.cwd().join("seq.yaml"), r#"agent: claude
 start: [{shell: "echo {{ has_alias('root-probe') }}"}]
 sequence:
   - name: readers
@@ -216,11 +214,10 @@ sequence:
   - {name: writer, prompt: ./child.md}
 finalize:
   - append_line: [cause.log, '{{ err.msg }}']
----
 "#).unwrap();
     let result = case.fixture.command()
         .env("SHELL", case.marker.with_file_name("bash"))
-        .args(["sequence", "seq.md"])
+        .args(["sequence", "seq.yaml"])
         .output().unwrap();
     assert_eq!(result.status.code(), Some(1), "{result:?}");
     let cause = fs::read_to_string(case.fixture.cwd().join("cause.log")).unwrap_or_else(|error| panic!("{error}: {result:?}"));

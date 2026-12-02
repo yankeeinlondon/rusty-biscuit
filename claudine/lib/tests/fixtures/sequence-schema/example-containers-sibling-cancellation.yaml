@@ -1,7 +1,8 @@
 kind: sequence
 # 2026-10-24-sequence-containers: sibling cancellation (the group, as a step)
 sequence:
-    - group:
+    - name: fan-out
+      group:
           name: fan-out
           fail_fast: true
           tasks:

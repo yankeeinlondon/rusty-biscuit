@@ -25,11 +25,32 @@ expression: envelope
         "property": "sequence"
       },
       "hint": "Add a body, prologue, epilogue, or an inline prompt to run for each row."
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: tasks (`sequence` could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "Markdown sequence declares no prompt source",
+          "source": {
+            "file": "/work/review.md",
+            "line": 3,
+            "column": 1,
+            "inserted": false
+          }
+        }
+      ]
     }
   ],
   "summary": {
     "errors": 1,
     "warnings": 0,
-    "info": 0
+    "info": 1
   }
 }

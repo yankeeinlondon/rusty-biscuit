@@ -71,7 +71,7 @@ fn append(target: &str, lines: &[&str]) -> String {
 /// `child.md`.
 fn sequence_with_child(init: &str, child: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", format!("---\nagent: goose\n{init}sequence:\n  - name: child\n    prompt: child.md\n---\n")),
+        ("seq.yaml", format!("kind: sequence\nagent: goose\n{init}sequence:\n  - name: child\n    prompt: child.md\n")),
         ("child.md", child.to_string()),
     ]
 }
@@ -111,7 +111,7 @@ fn graph(field: &'static str, lines: &'static [&'static str]) -> impl Fn(&str) -
             field => format!("sequence:\n  - name: t\n    {field}: {file}\n"),
         };
         vec![
-            ("seq.md", format!("---\nagent: goose\n{}{list}---\n", append(writes, lines))),
+            ("seq.yaml", format!("kind: sequence\nagent: goose\n{}{list}", append(writes, lines))),
             ("p.md", "Do it.\n".to_string()),
         ]
     }
@@ -213,7 +213,7 @@ fn existing_reader(child: &'static str, file: &'static str, action: &'static str
 fn appended_root_list(target: &str) -> Vec<(&'static str, String)> {
     let writes = if target == GENERATED { "list.yaml" } else { "other.yaml" };
     vec![
-        ("seq.md", format!("---\nagent: goose\n{}sequence: list.yaml\n---\n", append(writes, &["- name: two", "  prompt: missing.md"]))),
+        ("seq.yaml", format!("kind: sequence\nagent: goose\n{}sequence: list.yaml\n", append(writes, &["- name: two", "  prompt: missing.md"]))),
         ("list.yaml", "- name: one\n  prompt: p.md\n".to_string()),
         ("p.md", "Do it.\n".to_string()),
     ]
@@ -351,7 +351,8 @@ macro_rules! initialized {
     )*};
 }
 
-const SEQUENCE: [&str; 2] = ["sequence", "seq.md"];
+const SEQUENCE: [&str; 2] = ["sequence", "seq.yaml"];
+const MARKDOWN_SEQUENCE: [&str; 2] = ["sequence", "seq.md"];
 const COMPOSE: [&str; 2] = ["compose", "doc.md"];
 const INLINE_COMPOSE: [&str; 2] = ["inline-compose", "doc.md"];
 const MISSING_INCLUSION: &str = "dm.reference.missing_transclusion";
@@ -369,7 +370,7 @@ initialized! {
     // R3-F3.1
     a_direct_compose_inclusion_of_an_initialized_file_is_not_checked: direct_compose, COMPOSE,
         generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(MISSING_INCLUSION);
-    a_root_body_inclusion_of_an_initialized_file_is_not_checked: root_body, SEQUENCE,
+    a_root_body_inclusion_of_an_initialized_file_is_not_checked: root_body, MARKDOWN_SEQUENCE,
         generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(MISSING_INCLUSION);
     // R3-F3.2: the real run reads the file, launches, and then stops at
     // the inline artifact's completion check, which the fake provider
@@ -432,7 +433,7 @@ initialized! {
     // R4-F1.1
     a_templated_direct_compose_inclusion_is_not_checked: templated(direct_compose), COMPOSE,
         generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(MISSING_INCLUSION);
-    a_templated_root_body_inclusion_is_not_checked: templated(root_body), SEQUENCE,
+    a_templated_root_body_inclusion_is_not_checked: templated(root_body), MARKDOWN_SEQUENCE,
         generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(MISSING_INCLUSION);
     a_templated_inline_compose_inclusion_is_not_checked: templated(inline_compose), INLINE_COMPOSE,
         generated: Side { dry: Dry::Unchecked(&["transclusion"]), real: 1, launched: 1 }, unrelated: refuses(MISSING_INCLUSION);
@@ -547,7 +548,7 @@ not_initialized! {
     }, SEQUENCE,
         Side { dry: Dry::Refused(MISSING_INCLUSION, &[]), real: 1, launched: 0 };
     an_earlier_tasks_initializer_does_not_create_the_file_before_preflight: |target: &str| vec![
-        ("seq.md", "---\nagent: goose\nsequence:\n  - name: writer\n    prompt: writer.md\n  - name: child\n    prompt: child.md\n---\n".to_string()),
+        ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: writer\n    prompt: writer.md\n  - name: child\n    prompt: child.md\n".to_string()),
         ("writer.md", format!("---\n{}---\n\nWrite.\n", ensure(target))),
         ("child.md", INCLUDES.to_string()),
     ], SEQUENCE,
@@ -589,7 +590,7 @@ macro_rules! existing {
 existing! {
     an_existing_initialized_inclusion_is_checked_as_it_is: referenced(INCLUDES), ("gen/notes.md", "Notes.\n".to_string());
     an_existing_initialized_prompt_file_is_checked_as_it_is: |_: &str| vec![
-        ("seq.md", format!("---\nagent: goose\n{}sequence:\n  - name: t\n    prompt: gen.md\n---\n", ensure("gen.md"))),
+        ("seq.yaml", format!("kind: sequence\nagent: goose\n{}sequence:\n  - name: t\n    prompt: gen.md\n", ensure("gen.md"))),
     ], ("gen.md", "Generated prompt.\n".to_string());
     // R4-F1.6: an append changes what the file holds, never whether it
     // exists.
@@ -639,7 +640,7 @@ outside_root! {
     a_direct_compose_initializer_outside_the_mutation_root_creates_nothing:
         [("doc.md", format!("---\nagent: goose\n{}---\n\n{READS_OUTSIDE}", ensure(OUTSIDE)))], COMPOSE;
     a_root_body_initializer_outside_the_mutation_root_creates_nothing:
-        [("seq.md", format!("---\nagent: goose\n{}sequence:\n  - name: body\n---\n\n{READS_OUTSIDE}", ensure(OUTSIDE)))], SEQUENCE;
+        [("seq.md", format!("---\nagent: goose\n{}sequence:\n  - name: body\n---\n\n{READS_OUTSIDE}", ensure(OUTSIDE)))], MARKDOWN_SEQUENCE;
     a_sequence_initializer_outside_the_mutation_root_creates_nothing_for_a_prompt:
         sequence_with_child(&ensure(OUTSIDE), READS_OUTSIDE), SEQUENCE;
 }
@@ -710,7 +711,7 @@ initialized! {
         generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: MISSING_TOC;
     an_inline_compose_toc_target_the_initializer_creates_is_not_checked: toc_inline_compose, INLINE_COMPOSE,
         generated: Side { dry: Dry::Unchecked(&["transclusion"]), real: 1, launched: 1 }, unrelated: MISSING_TOC;
-    a_root_body_toc_target_the_initializer_creates_is_not_checked: toc_root_body, SEQUENCE,
+    a_root_body_toc_target_the_initializer_creates_is_not_checked: toc_root_body, MARKDOWN_SEQUENCE,
         generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: MISSING_TOC;
     a_toc_chain_selects_its_created_primary_at_launch_or_its_fallback: toc_compose(TOC_CHAIN), COMPOSE,
         generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: reads(Dry::Proven);

@@ -104,8 +104,8 @@ fn sequence_forwards_the_headline_tail_to_each_step_and_applies_no_setter() {
     doc(&fixture, "b.md", SETTER_PROBE);
     let seq = doc(
         &fixture,
-        "seq.md",
-        "---\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n---\nBody\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n",
     );
 
     let (code, _, stderr) = run(&fixture, &["sequence", &seq, "--codex", HEADLINE[0], HEADLINE[1]]);
@@ -216,8 +216,8 @@ fn each_step_of_a_multi_provider_sequence_carries_the_tail_once() {
     doc(&fixture, "b-claude.md", "---\nagent: claude\n---\nTask B on Claude\n");
     let seq = doc(
         &fixture,
-        "seq.md",
-        "---\nagent: codex\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n---\nBody\n",
+        "seq.yaml",
+        "kind: sequence\nagent: codex\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n",
     );
 
     let (code, _, stderr) = run(&fixture, &["sequence", &seq, "--add-dir", "x"]);
@@ -250,8 +250,8 @@ fn a_proxy_to_a_provider_that_types_the_tail_differently_fails_before_its_spawn(
     doc(&fixture, "b-claude.md", "---\nagent: claude\n---\nTask B on Claude\n");
     let seq = doc(
         &fixture,
-        "seq.md",
-        "---\nagent: codex\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n---\nBody\n",
+        "seq.yaml",
+        "kind: sequence\nagent: codex\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n",
     );
 
     let (code, _, stderr) = run(&fixture, &["sequence", &seq, "-c", "x=y"]);
@@ -416,7 +416,7 @@ mod embedded_credentials_reach_the_child_and_no_display_surface {
             "inline-compose" => doc(&fixture, "inline.md", "---\ntitle: plan\nprompt: Write the plan.\n---\nOld body\n"),
             "sequence" => {
                 doc(&fixture, "plan.md", "---\ntitle: plan\n---\nPlan body\n");
-                doc(&fixture, "seq.md", "---\nsequence:\n  - name: plan\n    prompt: plan.md\n---\nBody\n")
+                doc(&fixture, "seq.yaml", "kind: sequence\nsequence:\n  - name: plan\n    prompt: plan.md\n")
             }
             _ => "do the thing".to_string(),
         };

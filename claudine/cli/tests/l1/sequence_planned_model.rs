@@ -65,14 +65,15 @@ fn stage(name: &str) -> CliProcessFixture {
     fixture.seed_user_config();
     install_recording_claude(&fixture);
     let cwd = fixture.cwd();
+    write(&cwd.join("body.md"), "Token BODY-STEP.\n");
     write(&cwd.join("no-model.md"), "Token NO-MODEL-STEP.\n");
     write(
         &cwd.join("own-model.md"),
         "---\nmodel: own-model\n---\nToken OWN-MODEL-STEP.\n",
     );
     write(
-        &cwd.join("seq.md"),
-        "---\n\
+        &cwd.join("seq.yaml"),
+        "kind: sequence\n\
          agent: claude\n\
          model: planned-model\n\
          sequence:\n\
@@ -81,8 +82,7 @@ fn stage(name: &str) -> CliProcessFixture {
          \x20   - name: own-model\n\
          \x20     prompt: \"./own-model.md\"\n\
          \x20   - name: body\n\
-         ---\n\
-         Token BODY-STEP.\n",
+         \x20     prompt: \"./body.md\"\n",
     );
     fixture
 }
@@ -94,7 +94,7 @@ fn some(value: &str) -> Option<String> {
 #[test]
 fn a_prompt_step_without_a_model_launches_the_planned_model() {
     let fixture = stage("sequence-planned-model");
-    let output = fixture.command().args(["sequence", "seq.md"]).output().unwrap();
+    let output = fixture.command().args(["sequence", "seq.yaml"]).output().unwrap();
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -118,7 +118,7 @@ fn an_explicit_model_outranks_every_document_and_the_plan() {
     let fixture = stage("sequence-planned-model-cli");
     let output = fixture
         .command()
-        .args(["sequence", "--claude", "--model", "cli-model", "seq.md"])
+        .args(["sequence", "--claude", "--model", "cli-model", "seq.yaml"])
         .output()
         .unwrap();
     let text = format!(

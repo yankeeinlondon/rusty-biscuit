@@ -4,7 +4,8 @@ sequence:
       prompt: "@prompts/one.md"
       with: { topic: parsing }
       when: "ready"
-    - group:
+    - name: pair
+      group:
           name: pair
           max_parallel: 2
           loop: { until: "done", max: 3 }

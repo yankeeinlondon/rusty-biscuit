@@ -237,7 +237,14 @@ mod tests {
         // A launch-only refusal: the dry run reports a slot by its own code.
         assert!(!code_spec("composition.schema_slot_failed").unwrap().dry_run_report);
         assert!(!code_spec("internal.bug").unwrap().dry_run_report);
-        assert_eq!(scoped.len(), 22, "{scoped:?}");
+        for code in [
+            "composition.markdown_row_action",
+            "composition.markdown_sequence_without_action",
+            "composition.list_not_runnable",
+        ] {
+            assert!(scoped.contains(&code), "{scoped:?}");
+        }
+        assert_eq!(scoped.len(), 25, "{scoped:?}");
     }
 
     #[test]
@@ -270,7 +277,8 @@ mod tests {
         // and `composition.task_target_invalid` → 72, plus the default-model
         // lookup's informational `config.provider_default_unreadable` → 73,
         // plus a `current` read naming no member
-        // (`composition.unknown_current_member`) → 74.
+        // (`composition.unknown_current_member`) → 74, plus the three
+        // Markdown-sequence and list dispatch refusals → 77.
         // This pins the count so an accidental drop or duplicate is caught.
         assert_eq!(CODES.len(), 77);
     }

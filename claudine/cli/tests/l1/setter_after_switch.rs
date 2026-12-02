@@ -194,8 +194,8 @@ mod launched {
         doc(&fixture, "b.md", "---\nphase: 1\n---\nStep B phase {{ phase }}\n");
         let seq = doc(
             &fixture,
-            "seq.md",
-            "---\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n---\nBody\n",
+            "seq.yaml",
+            "kind: sequence\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n",
         );
 
         let (code, _, stderr) = run(&fixture, &["sequence", &seq, "--codex", "-c", "x=y", "phase=2"]);

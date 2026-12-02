@@ -39,8 +39,8 @@ fn stage(fixture: &CliProcessFixture, route: &str, condition: &str) -> (&'static
         }
         _ => {
             fs::write(fixture.cwd().join("ask.md"), format!("---\nagent: claude\n---\n{body}")).unwrap();
-            fs::write(fixture.cwd().join("seq.md"), "---\nsequence:\n  - name: ask\n    prompt: ./ask.md\n---\nBody.\n").unwrap();
-            ("sequence", "seq.md")
+            fs::write(fixture.cwd().join("seq.yaml"), "kind: sequence\nsequence:\n  - name: ask\n    prompt: ./ask.md\n").unwrap();
+            ("sequence", "seq.yaml")
         }
     }
 }

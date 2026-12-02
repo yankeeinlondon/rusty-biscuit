@@ -9,5 +9,6 @@ review.md
       at review.md:3:1
       hint: Add a body, prologue, epilogue, or an inline prompt to run
             for each row.
+  ℹ not checked: tasks (`sequence` could not be read)
 
-Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 0 of 0 tasks.
+Dry run found 1 error and 0 warnings; 1 check not run. Previewed 0 of 0 tasks.

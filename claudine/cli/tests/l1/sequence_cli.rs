@@ -969,7 +969,7 @@ fn sequence_rejects_explicit_compose_of_a_markdown_sequence() {
 
     let (stderr, launched) = run_preflight(&fixture, &md_file, &[]);
     assert!(
-        stderr.contains("operation does not match") && stderr.contains("sequence:"),
+        stderr.contains("`compose:` cannot run") && stderr.contains("sequence:"),
         "stderr: {stderr}"
     );
     assert!(!launched, "preflight must abort before any launch");
@@ -1092,7 +1092,7 @@ fn preflight_failure_aborts_before_any_valid_step() {
 
     let (stderr, launched) = run_preflight(&fixture, &md_file, &[]);
     assert!(
-        stderr.contains("operation does not match") && stderr.contains("sequence:"),
+        stderr.contains("`compose:` cannot run") && stderr.contains("sequence:"),
         "stderr: {stderr}"
     );
     assert!(
@@ -1121,7 +1121,7 @@ fn dry_run_performs_the_same_preflight() {
 
     let (stderr, launched) = run_preflight(&fixture, &md_file, &["--dry-run"]);
     assert!(
-        stderr.contains("operation does not match") && stderr.contains("sequence:"),
+        stderr.contains("`compose:` cannot run") && stderr.contains("sequence:"),
         "--dry-run must run the same preflight; stderr: {stderr}"
     );
     assert!(!launched);

@@ -34,7 +34,15 @@ fn write_legacy_sequence(dir: &Path, name: &str, frontmatter: &[(&str, Value)]) 
     let frontmatter: Vec<_> = frontmatter.iter().map(|(key, value)| {
         let mut value = value.clone(); name_fixture_legs(&mut value); (*key, value)
     }).collect();
-    write_sequence_fixture(dir, name, &frontmatter)
+    write_parser_sequence(dir, name, &frontmatter)
+}
+
+/// An unkinded YAML program reaches the graph's task parser even where a
+/// formal sequence's schema would report a shape error first.
+fn write_parser_sequence(dir: &Path, name: &str, values: &[(&str, Value)]) -> String {
+    let body = values.iter().map(|(key, value)| (key.to_string(), value.clone())).collect();
+    write_yaml(dir, name, &Value::Object(body));
+    dir.join(name).display().to_string()
 }
 
 fn write_source(dir: &Path, name: &str, frontmatter: &[(&str, Value)], body: &str) -> String {
@@ -1183,7 +1191,7 @@ mod write_back {
             if let Some(cap) = cap {
                 registering["max_parallel"] = cap;
             }
-            let source = write_sequence_fixture(root, "seq.yaml", &[("sequence", json!([
+            let source = write_parser_sequence(root, "seq.yaml", &[("sequence", json!([
                 first, {"name":"registering","group":registering}
             ]))]);
             let source = load_sequence_fixture(&source).unwrap();
@@ -1219,7 +1227,7 @@ mod write_back {
         ]}});
         let broken = json!({"name":"broken","group":{"tasks":[]}});
         let register = json!({"name":"register","prompt":"./child.md"});
-        let source = write_sequence_fixture(root, "seq.yaml", &[("sequence", json!([first, broken, register]))]);
+        let source = write_parser_sequence(root, "seq.yaml", &[("sequence", json!([first, broken, register]))]);
         let CompositionError::SequenceWriteBackCollision { target, first, second, site, .. } = err_for(&source)
             else { panic!("earlier collision should take precedence") };
         assert_eq!(target.file_name().unwrap(), "child.md");
@@ -2772,12 +2780,12 @@ mod container_grammar {
         ];
         for (key, value, valid) in cases {
             let mut group = control.clone(); group[key] = value.clone();
-            let path = write_sequence_fixture(dir.path(), "seq.yaml", &[("sequence", json!([{"name":"work", "group": group}]))]);
+            let path = write_parser_sequence(dir.path(), "seq.yaml", &[("sequence", json!([{"name":"work", "group": group}]))]);
             assert_eq!(graph_for(&path).is_ok(), valid, "{key}={value}");
         }
         for key in ["legs", "succeeded", "failed", "cancelled"] {
             let mut group = control.clone(); group["variables"] = json!({key: "reserved"});
-            let path = write_sequence_fixture(dir.path(), "seq.yaml", &[("sequence", json!([{"name":"work", "group": group}]))]);
+            let path = write_parser_sequence(dir.path(), "seq.yaml", &[("sequence", json!([{"name":"work", "group": group}]))]);
             assert!(err_for(&path).to_string().contains(key));
         }
     }
@@ -2786,11 +2794,11 @@ mod container_grammar {
     fn group_legs_require_unique_nonempty_names_and_execution_is_removed() {
         let dir = TempDir::new().unwrap();
         for tasks in [json!([{"shell":"untouched"}]), json!([{"name":"", "shell":"untouched"}]), json!([{"name":null, "shell":"untouched"}]), json!([{"name":123, "shell":"untouched"}]), json!([{"name":"same", "shell":"untouched"}, {"name":"same", "shell":"untouched"}])] {
-            let path = write_sequence_fixture(dir.path(), "seq.yaml", &[("sequence", json!([{"name":"work", "group":{"name":"bundle", "tasks":tasks}}]))]);
+            let path = write_parser_sequence(dir.path(), "seq.yaml", &[("sequence", json!([{"name":"work", "group":{"name":"bundle", "tasks":tasks}}]))]);
             assert!(err_for(&path).to_string().contains("bundle"));
         }
         for execution in [Value::Null, json!("parallel"), json!("serial"), json!(123)] {
-            let path = write_sequence_fixture(dir.path(), "seq.yaml", &[("sequence", json!([{"name":"work", "group":{"name":"bundle", "execution":execution, "tasks":[{"name":"leg", "shell":"untouched"}]}}]))]);
+            let path = write_parser_sequence(dir.path(), "seq.yaml", &[("sequence", json!([{"name":"work", "group":{"name":"bundle", "execution":execution, "tasks":[{"name":"leg", "shell":"untouched"}]}}]))]);
             assert!(matches!(err_for(&path), CompositionError::RemovedGrammar {..}));
         }
     }
@@ -3873,7 +3881,7 @@ mod schema_typed_holes {
         if let Some(when) = when {
             typed["when"] = json!(when);
         }
-        let source = write_sequence_fixture(
+        let source = write_parser_sequence(
             dir.path(),
             "seq.yaml",
             &[

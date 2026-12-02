@@ -19,7 +19,7 @@ fn staged(name: &str, document: &str) -> CliProcessFixture {
     )
     .expect("the fake provider is built with `test-fixtures`");
     fs::write(fixture.cwd().join("c.md"), CHILD).unwrap();
-    fs::write(fixture.cwd().join("doc.md"), document).unwrap();
+    fs::write(fixture.cwd().join("doc.yaml"), document).unwrap();
     fixture
 }
 
@@ -27,7 +27,7 @@ fn staged(name: &str, document: &str) -> CliProcessFixture {
 /// the real run of the same files succeeds.
 fn dry_and_real(name: &str, document: &str, extra: &[&str]) -> (Vec<(Option<u64>, String)>, bool) {
     let dry = staged(&format!("{name}-dry"), document);
-    let output = dry.command().args(["sequence", "doc.md"]).args(extra).args(["--dry-run", "--json"]).output().unwrap();
+    let output = dry.command().args(["sequence", "doc.yaml"]).args(extra).args(["--dry-run", "--json"]).output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let envelope: Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{name}: {error}: {stdout}"));
     let errors = envelope["diagnostics"]
@@ -42,54 +42,57 @@ fn dry_and_real(name: &str, document: &str, extra: &[&str]) -> (Vec<(Option<u64>
         .collect();
     let real = staged(&format!("{name}-real"), document);
     let marker = real.cwd().join("provider-launched.txt");
-    let output = real.command().env("PROVIDER_MARKER", marker).args(["sequence", "doc.md", "-y"]).args(extra).output().unwrap();
+    let output = real.command().env("PROVIDER_MARKER", marker).args(["sequence", "doc.yaml", "-y"]).args(extra).output().unwrap();
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(output.status.success() || stderr.contains("could not be resolved"), "{name}: {stderr}");
     (errors, output.status.success())
 }
 
 fn task(value: &str) -> String {
-    format!("---\nagent: goose\nd: 0\nsequence:\n  - name: a\n    prompt: ./c.md\n    with:\n      v: \"{value}\"\n---\n")
+    format!("kind: sequence\nagent: goose\nd: 0\nsequence:\n  - name: a\n    prompt: ./c.md\n    with:\n      v: \"{value}\"\n")
 }
 
-#[test]
-fn a_with_entry_that_fails_over_known_values_is_a_finding() {
-    let group = "---\nagent: goose\nd: 0\nsequence:\n  - name: g\n    group:\n      name: legs\n      tasks:\n        - name: l\n          prompt: ./c.md\n          with:\n            v: \"{{ 3 / d }}\"\n---\n";
-    let cases: [(&str, String, u64, &[&str]); 5] = [
-        ("unknown-function", task("{{ nosuchfn(1) }}"), 8, &[]),
-        ("division", task("{{ 3 / d }}"), 8, &[]),
-        ("arity", task("{{ upper(1, 2, 3) }}"), 8, &[]),
-        // A caller's value replaces what the document reads, but the task's
-        // turn still evaluates the entry.
-        ("under-a-setter", task("{{ 3 / 0 }}"), 8, &["v=ok"]),
-        ("group-leg", group.to_string(), 12, &[]),
-    ];
-    std::thread::scope(|scope| {
-        for (name, document, line, extra) in &cases {
-            scope.spawn(move || {
-                let (errors, ran) = dry_and_real(&format!("with-defect-{name}"), document, extra);
-                assert!(!ran, "{name}: the real run succeeds");
-                let [(at, message)] = errors.as_slice() else { panic!("{name}: {errors:?}") };
-                assert_eq!(*at, Some(*line), "{name}: {message}");
-                assert!(message.contains("with.v` could not be resolved"), "{name}: {message}");
-            });
+const GROUP: &str = "kind: sequence\nagent: goose\nd: 0\nsequence:\n  - name: g\n    group:\n      name: legs\n      tasks:\n        - name: l\n          prompt: ./c.md\n          with:\n            v: \"{{ 3 / d }}\"\n";
+
+macro_rules! known_defects {
+    ($($name:ident: $document:expr, $line:literal, $args:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            let (errors, ran) = dry_and_real(stringify!($name), &$document, $args);
+            assert!(!ran, "the real run succeeds");
+            let [(line, message)] = errors.as_slice() else { panic!("{errors:?}") };
+            assert_eq!(*line, Some($line), "{message}");
+            assert!(message.contains("with.v` could not be resolved"), "{message}");
         }
-    });
+    )*};
 }
 
-#[test]
-fn a_with_entry_the_run_may_change_or_skip_is_not_a_finding() {
-    let written = "---\nagent: goose\nd: 0\nsequence:\n  - name: set\n    side_effect:\n      set: {d: 1}\n  - name: a\n    prompt: ./c.md\n    with:\n      v: \"{{ 3 / d }}\"\n---\n";
-    let created = "---\nagent: goose\nsequence:\n  - name: write\n    shell: \"echo {} > data.json\"\n  - name: a\n    prompt: ./c.md\n    with:\n      v: \"{{ load_data('./data.json') }}\"\n---\n";
-    let guarded = "---\nagent: goose\nsequence:\n  - name: skipped\n    prompt: ./c.md\n    when: \"false\"\n    with:\n      v: \"{{ nosuchfn(1) }}\"\n  - name: a\n    prompt: ./c.md\n---\n";
-    let cases = [("runtime-write", written), ("created-by-a-command", created), ("guarded", guarded)];
-    std::thread::scope(|scope| {
-        for (name, document) in cases {
-            scope.spawn(move || {
-                let (errors, ran) = dry_and_real(&format!("with-late-{name}"), document, &[]);
-                assert!(ran, "{name}: the real run fails");
-                assert!(errors.is_empty(), "{name}: {errors:?}");
-            });
+known_defects! {
+    unknown_function_in_with_is_located: task("{{ nosuchfn(1) }}"), 8, &[];
+    division_by_zero_in_with_is_located: task("{{ 3 / d }}"), 8, &[];
+    invalid_arity_in_with_is_located: task("{{ upper(1, 2, 3) }}"), 8, &[];
+    // A supplied value still leaves the task responsible for evaluating with.
+    overridden_with_is_still_evaluated: task("{{ 3 / 0 }}"), 8, &["v=ok"];
+    a_group_legs_with_failure_is_located: GROUP.to_string(), 12, &[];
+}
+
+const WRITTEN: &str = "kind: sequence\nagent: goose\nd: 0\nsequence:\n  - name: set\n    side_effect:\n      set: {d: 1}\n  - name: a\n    prompt: ./c.md\n    with:\n      v: \"{{ 3 / d }}\"\n";
+const CREATED: &str = "kind: sequence\nagent: goose\nsequence:\n  - name: write\n    shell: \"echo {} > data.json\"\n  - name: a\n    prompt: ./c.md\n    with:\n      v: \"{{ load_data('./data.json') }}\"\n";
+const GUARDED: &str = "kind: sequence\nagent: goose\nsequence:\n  - name: skipped\n    prompt: ./c.md\n    when: \"false\"\n    with:\n      v: \"{{ nosuchfn(1) }}\"\n  - name: a\n    prompt: ./c.md\n";
+
+macro_rules! deferred_defects {
+    ($($name:ident: $document:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            let (errors, ran) = dry_and_real(stringify!($name), $document, &[]);
+            assert!(ran, "the real run fails");
+            assert!(errors.is_empty(), "{errors:?}");
         }
-    });
+    )*};
+}
+
+deferred_defects! {
+    with_can_read_a_value_changed_by_an_earlier_step: WRITTEN;
+    with_can_read_a_file_created_by_an_earlier_step: CREATED;
+    with_is_not_evaluated_on_a_skipped_step: GUARDED;
 }

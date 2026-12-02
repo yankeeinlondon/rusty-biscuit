@@ -826,20 +826,28 @@ fn a_directly_invoked_yaml_keeps_its_frontmatter_across_step_boundaries() {
 }
 
 #[test]
-fn a_bodyless_step_that_declares_no_executable_is_still_rejected() {
+fn an_actionless_markdown_sequence_is_refused_at_its_declaration() {
     let workspace = CliProcessFixture::named("sequence-sources-cli");
-    // The empty-body guard is relaxed only for a step that runs a task; a step
-    // that would send an empty prompt to a provider must still say so.
     let doc = write(&workspace, "empty.md", "---\nsequence:\n  - alpha\n---\n");
 
     let (code, report) = check(&workspace, &doc, &["--goose"]);
     assert_eq!(code, 2, "{report:#}");
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
-    assert_eq!(
-        errors[0]["code"], "composition.no_executable",
-        "a step with neither body nor executable has nothing to run: {report:#}"
-    );
+    assert_eq!(errors[0]["code"], "composition.markdown_sequence_without_action", "{report:#}");
+    assert_eq!(errors[0]["source"]["line"], 2, "{report:#}");
+}
+
+#[test]
+fn a_yaml_step_without_an_executable_is_refused() {
+    let workspace = CliProcessFixture::named("sequence-sources-cli");
+    let doc = write(&workspace, "empty.yaml", "kind: sequence\nsequence:\n  - alpha\n");
+
+    let (code, report) = check(&workspace, &doc, &["--goose"]);
+    assert_eq!(code, 2, "{report:#}");
+    let errors = errors(&report);
+    assert_eq!(errors.len(), 1, "{report:#}");
+    assert_eq!(errors[0]["code"], "composition.no_executable", "{report:#}");
 }
 
 // ============================================================================
@@ -882,11 +890,6 @@ fn document_level_prompt_is_prose_while_task_level_prompt_is_a_file_reference() 
     assert!(
         launched.prompts[0].contains("Step alpha."),
         "the referenced document composes in place of the body; prompt:\n{}",
-        launched.prompts[0]
-    );
-    assert!(
-        !launched.prompts[0].contains("Unused body"),
-        "a step with an executable does not run the source body; prompt:\n{}",
         launched.prompts[0]
     );
 }
@@ -1253,9 +1256,9 @@ mod document_inputs {
         write(
             workspace,
             "lists/rows.yaml",
-            "kind: list\ntemplate:\n  who: \"{{ load_data(data).who }}\"\nlist:\n  - name: sign\n    side_effect:\n      append_line: ['events.log', '{{ seq.who }}']\n",
+            "kind: list\ntemplate:\n  who: \"{{ load_data(data).who }}\"\nlist:\n  - name: sign\n",
         );
-        write(workspace, "flow.yaml", "kind: sequence\n$schema:\n  data: file(required)\nsequence: lists/rows.yaml\n")
+        write(workspace, "flow.md", "---\n$schema:\n  data: file(required)\nsequence: lists/rows.yaml\n---\nStep {{ seq.who }}.\n")
     }
 
     /// The template reads the file the caller bound, not the one beside the
@@ -1265,8 +1268,7 @@ mod document_inputs {
         let workspace = CliProcessFixture::named("sequence-sources-cli");
         let root = caller_file_list(&workspace);
 
-        run(&workspace, &["sequence", "--yolo", root.to_str().unwrap(), "data=data.json"], true);
-        assert_eq!(fs::read_to_string(workspace.cwd().join("events.log")).unwrap().trim(), "caller");
+        assert_eq!(composed_steps(&workspace, &root, &["data=data.json"]), ["caller"]);
     }
 
     /// The dry run reads the list with the root's prepared values, as the

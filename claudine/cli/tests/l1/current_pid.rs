@@ -339,13 +339,12 @@ fn sequence_steps_read_their_own_child_and_container_events_read_none() {
     }
     let doc = write_doc(
         &fixture,
-        "flow.md",
+        "flow.yaml",
         &format!(
-            "---\n\
+            "kind: sequence\n\
 start:\n  - append_line: [events.log, {}]\n\
 finalize:\n  - append_line: [events.log, {}]\n\
-sequence:\n  - name: one\n    prompt: ./one.md\n  - name: two\n    prompt: ./two.md\n\
----\n",
+sequence:\n  - name: one\n    prompt: ./one.md\n  - name: two\n    prompt: ./two.md\n",
             reads("sequence-start"),
             reads("sequence-finalize"),
         ),
@@ -377,8 +376,8 @@ fn overlapping_group_legs_each_read_their_own_child() {
     );
     let doc = write_doc(
         &fixture,
-        "flow.md",
-        "---\nsequence:\n  - name: legs\n    group:\n      name: legs\n      tasks:\n        - name: a\n          prompt: ./leg.md\n        - name: b\n          prompt: ./leg.md\n---\n",
+        "flow.yaml",
+        "kind: sequence\nsequence:\n  - name: legs\n    group:\n      name: legs\n      tasks:\n        - name: a\n          prompt: ./leg.md\n        - name: b\n          prompt: ./leg.md\n",
     );
     // Both legs sleep, so the two children are alive at the same time.
     let run = run(&fixture, "sequence", &doc, "sleep:400,sleep:400", &[]);
@@ -521,7 +520,8 @@ mod shell_approval_boundary {
     /// runs, so the refusal is the PID read's alone.
     fn assert_refused_then_control_runs(name: &str, subcommand: &str, doc: impl Fn(&str) -> String, member: &str) {
         let fixture = shell_fixture(name);
-        let path = write_doc(&fixture, "doc.md", &doc(&format!("current.{member}")));
+        let name = if subcommand == "sequence" { "doc.yaml" } else { "doc.md" };
+        let path = write_doc(&fixture, name, &doc(&format!("current.{member}")));
 
         let refused = run_shell(&fixture, subcommand, &path);
 
@@ -540,7 +540,7 @@ mod shell_approval_boundary {
             refused.stderr
         );
 
-        let path = write_doc(&fixture, "doc.md", &doc("label"));
+        let path = write_doc(&fixture, name, &doc("label"));
         let admitted = run_shell(&fixture, subcommand, &path);
         assert_eq!(admitted.code, Some(0), "{}", admitted.stderr);
         assert!(
@@ -553,20 +553,20 @@ mod shell_approval_boundary {
 
     fn first_task(read: &str) -> String {
         format!(
-            "---\nlabel: x\n$schema:\n    label: string\nsequence:\n    - name: one\n      shell: \"argv-recorder pid {{{{ {read} }}}}\"\n---\n"
+            "kind: sequence\nlabel: x\n$schema:\n    label: string\nsequence:\n    - name: one\n      shell: \"argv-recorder pid {{{{ {read} }}}}\"\n"
         )
     }
 
     fn later_task(read: &str) -> String {
         format!(
-            "---\nlabel: x\n$schema:\n    label: string\nsequence:\n    - name: one\n      shell: argv-recorder one\n    - name: two\n      shell: \"argv-recorder pid {{{{ {read} }}}}\"\n---\n"
+            "kind: sequence\nlabel: x\n$schema:\n    label: string\nsequence:\n    - name: one\n      shell: argv-recorder one\n    - name: two\n      shell: \"argv-recorder pid {{{{ {read} }}}}\"\n"
         )
     }
 
     fn sequence_event(event: &str) -> impl Fn(&str) -> String {
         move |read| {
             format!(
-                "---\nlabel: x\n$schema:\n    label: string\n{event}:\n    - shell: \"argv-recorder pid {{{{ {read} }}}}\"\nsequence:\n    - name: one\n      shell: argv-recorder one\n---\n"
+                "kind: sequence\nlabel: x\n$schema:\n    label: string\n{event}:\n    - shell: \"argv-recorder pid {{{{ {read} }}}}\"\nsequence:\n    - name: one\n      shell: argv-recorder one\n"
             )
         }
     }
@@ -612,7 +612,8 @@ mod shell_approval_boundary {
                 fixture.bin_dir().join(format!("argv-recorder{}", std::env::consts::EXE_SUFFIX)),
             )
             .unwrap();
-            let path = write_doc(&fixture, "doc.md", &doc);
+            let name = if subcommand == "sequence" { "doc.yaml" } else { "doc.md" };
+            let path = write_doc(&fixture, name, &doc);
             let output = fixture
                 .command_std()
                 .env("FAKE_DIR", fake_dir(&fixture))
@@ -669,8 +670,8 @@ Say hello.
         write_doc(&fixture, "step.md", "---\ntitle: step\n---\nStep.\n");
         let doc = write_doc(
             &fixture,
-            "flow.md",
-            r#"---
+            "flow.yaml",
+            r#"kind: sequence
 finalize:
   - when: "current.claudine_pid > 0 && current.agent_pid == null"
     append_line: [events.log, finalize-guarded]
@@ -679,7 +680,6 @@ finalize:
 sequence:
   - name: one
     prompt: ./step.md
----
 "#,
         );
         let run = run(&fixture, "sequence", &doc, "ok", &[]);
@@ -1180,14 +1180,14 @@ mod sequence_values {
 
     fn prompt_body() -> Vec<(&'static str, String)> {
         vec![
-            ("flow.md", "---\nsequence:\n  - name: one\n    prompt: ./p.md\n---\n".into()),
+            ("flow.yaml", "kind: sequence\nsequence:\n  - name: one\n    prompt: ./p.md\n".into()),
             ("p.md", "value={{ EXPR }}\n".into()),
         ]
     }
 
     fn compose_body() -> Vec<(&'static str, String)> {
         vec![
-            ("flow.md", "---\nsequence:\n  - name: one\n    compose: ./p.md\n---\n".into()),
+            ("flow.yaml", "kind: sequence\nsequence:\n  - name: one\n    compose: ./p.md\n".into()),
             ("p.md", "value={{ EXPR }}\n".into()),
         ]
     }
@@ -1195,14 +1195,14 @@ mod sequence_values {
     /// An explicit `agent:` takes the CLI's provider out of the choice.
     fn agent_prompt_body() -> Vec<(&'static str, String)> {
         vec![
-            ("flow.md", "---\nsequence:\n  - name: one\n    prompt: ./p.md\n---\n".into()),
+            ("flow.yaml", "kind: sequence\nsequence:\n  - name: one\n    prompt: ./p.md\n".into()),
             ("p.md", "---\nagent: goose\n---\nvalue={{ EXPR }}\n".into()),
         ]
     }
 
     fn inline_compose_prompt() -> Vec<(&'static str, String)> {
         vec![
-            ("flow.md", "---\nsequence:\n  - name: one\n    inline-compose: ./p.md\n---\n".into()),
+            ("flow.yaml", "kind: sequence\nsequence:\n  - name: one\n    inline-compose: ./p.md\n".into()),
             ("p.md", "---\nprompt: \"value={{ EXPR }}\"\n---\n".into()),
             // The provider's edit: an inline prompt fails when its body stays empty.
             ("edited.md", "---\nprompt: \"value={{ EXPR }}\"\n---\nAnswered.\n".into()),
@@ -1212,8 +1212,8 @@ mod sequence_values {
     fn root_with() -> Vec<(&'static str, String)> {
         vec![
             (
-                "flow.md",
-                "---\nsequence:\n  - name: one\n    prompt: ./t.md\n    with:\n      tag: \"{{ EXPR }}\"\n---\n".into(),
+                "flow.yaml",
+                "kind: sequence\nsequence:\n  - name: one\n    prompt: ./t.md\n    with:\n      tag: \"{{ EXPR }}\"\n".into(),
             ),
             ("t.md", SHOW_TAG.into()),
         ]
@@ -1223,8 +1223,8 @@ mod sequence_values {
     fn later_root_with() -> Vec<(&'static str, String)> {
         vec![
             (
-                "flow.md",
-                "---\nsequence:\n  - name: zero\n    side_effect:\n      ensure_file: [zero.txt]\n  - name: one\n    prompt: ./t.md\n    with:\n      tag: \"{{ EXPR }}\"\n---\n"
+                "flow.yaml",
+                "kind: sequence\nsequence:\n  - name: zero\n    side_effect:\n      ensure_file: [zero.txt]\n  - name: one\n    prompt: ./t.md\n    with:\n      tag: \"{{ EXPR }}\"\n"
                     .into(),
             ),
             ("t.md", SHOW_TAG.into()),
@@ -1234,8 +1234,8 @@ mod sequence_values {
     fn nested_child_with() -> Vec<(&'static str, String)> {
         vec![
             (
-                "flow.md",
-                "---\nsequence:\n  - name: outer\n    sequence:\n      - name: one\n        prompt: ./t.md\n        with:\n          tag: \"{{ EXPR }}\"\n---\n"
+                "flow.yaml",
+                "kind: sequence\nsequence:\n  - name: outer\n    sequence:\n      - name: one\n        prompt: ./t.md\n        with:\n          tag: \"{{ EXPR }}\"\n"
                     .into(),
             ),
             ("t.md", SHOW_TAG.into()),
@@ -1245,8 +1245,8 @@ mod sequence_values {
     fn group_leg_with() -> Vec<(&'static str, String)> {
         vec![
             (
-                "flow.md",
-                "---\nsequence:\n  - name: legs\n    group:\n      name: legs\n      tasks:\n        - name: one\n          prompt: ./t.md\n          with:\n            tag: \"{{ EXPR }}\"\n---\n"
+                "flow.yaml",
+                "kind: sequence\nsequence:\n  - name: legs\n    group:\n      name: legs\n      tasks:\n        - name: one\n          prompt: ./t.md\n          with:\n            tag: \"{{ EXPR }}\"\n"
                     .into(),
             ),
             ("t.md", SHOW_TAG.into()),
@@ -1255,7 +1255,7 @@ mod sequence_values {
 
     fn task_file_with() -> Vec<(&'static str, String)> {
         vec![
-            ("flow.md", "---\nsequence:\n  - name: one\n    task: ./one.yaml\n---\n".into()),
+            ("flow.yaml", "kind: sequence\nsequence:\n  - name: one\n    task: ./one.yaml\n".into()),
             ("one.yaml", "kind: task\nprompt: ./t.md\nwith:\n  tag: \"{{ EXPR }}\"\n".into()),
             ("t.md", SHOW_TAG.into()),
         ]
@@ -1264,8 +1264,8 @@ mod sequence_values {
     fn group_variables() -> Vec<(&'static str, String)> {
         vec![
             (
-                "flow.md",
-                "---\nsequence:\n  - name: legs\n    group:\n      name: legs\n      variables:\n        tag: \"{{ EXPR }}\"\n      tasks:\n        - name: one\n          prompt: ./g.md\n---\n"
+                "flow.yaml",
+                "kind: sequence\nsequence:\n  - name: legs\n    group:\n      name: legs\n      variables:\n        tag: \"{{ EXPR }}\"\n      tasks:\n        - name: one\n          prompt: ./g.md\n"
                     .into(),
             ),
             ("g.md", "value={{ group.tag }}\n".into()),
@@ -1437,9 +1437,9 @@ mod sequence_values {
         fn timeout_flow(fixture: &CliProcessFixture, condition: &str) -> PathBuf {
             write_doc(
                 fixture,
-                "flow.md",
+                "flow.yaml",
                 &format!(
-                    "---\nsequence:\n  - name: one\n    shell: \"argv-recorder ran\"\n    timeout: \"{{{{ {condition} ? '5s' : 'never' }}}}\"\n---\n"
+                    "kind: sequence\nsequence:\n  - name: one\n    shell: \"argv-recorder ran\"\n    timeout: \"{{{{ {condition} ? '5s' : 'never' }}}}\"\n"
                 ),
             )
         }
@@ -1489,8 +1489,8 @@ mod sequence_values {
             let fixture = shell_fixture("pid-timeout-bytes");
             let flow = write_doc(
                 &fixture,
-                "flow.md",
-                "---\nsequence:\n  - name: one\n    shell: \"argv-recorder {{ current.claudine_pid }}\"\n    timeout: \"{{ current.claudine_pid > 0 ? '5s' : 'never' }}\"\n---\n",
+                "flow.yaml",
+                "kind: sequence\nsequence:\n  - name: one\n    shell: \"argv-recorder {{ current.claudine_pid }}\"\n    timeout: \"{{ current.claudine_pid > 0 ? '5s' : 'never' }}\"\n",
             );
             let run = run_flow(&fixture, &flow);
             assert_ne!(run.code, Some(0), "{}", run.stderr);

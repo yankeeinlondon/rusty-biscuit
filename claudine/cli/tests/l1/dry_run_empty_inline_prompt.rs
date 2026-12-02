@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::common::{CliProcessFixture, strip_ansi};
 
 const ROOT: &str = "root.md";
+const ROOT_TASK: &str = "tasks.yaml";
 const CHILD: &str = "prompt.md";
 const BODY: &str = "Text already in the Markdown body.\n";
 const BODY_TASK: &str = "sequence: [{name: body-step}]\n";
@@ -114,13 +115,17 @@ fn a_corrected_inline_value_reaches_the_provider() {
 #[case::body_step(BODY_TASK, ROOT)]
 #[case::prompt_document(PROMPT_TASK, CHILD)]
 fn sequence_uses_the_document_that_supplies_the_inline_prompt(#[case] tasks: &str, #[case] supplier: &str) {
-    let root = if supplier == ROOT { format!("prompt: \"\"\n{tasks}") } else { tasks.to_string() };
-    let fixture = stage(&[(ROOT, document(&root, BODY)), (CHILD, document("prompt: \"\"\n", BODY))]);
-    let report = dry(&fixture, "sequence", &[], 2);
+    let (entry, root) = if supplier == ROOT {
+        (ROOT, document(&format!("prompt: \"\"\n{tasks}"), BODY))
+    } else {
+        (ROOT_TASK, format!("kind: sequence\nagent: goose\n{tasks}"))
+    };
+    let fixture = stage(&[(entry, root), (CHILD, document("prompt: \"\"\n", BODY))]);
+    let report = dry_file(&fixture, "sequence", entry, &[], 2);
     let row = empty_row(&report);
     prompt_finding(row, "is empty");
     location(row, supplier, 3);
-    let live = refusal(&fixture, &["sequence", ROOT]);
+    let live = refusal(&fixture, &["sequence", entry]);
     assert!(live.contains("inline prompt") && live.contains("`prompt:`"), "{live}");
     if supplier == ROOT {
         assert!(live.contains("The run stopped at:"), "{live}");
@@ -130,11 +135,11 @@ fn sequence_uses_the_document_that_supplies_the_inline_prompt(#[case] tasks: &st
 #[test]
 fn a_separate_executable_can_run_with_an_empty_root_prompt() {
     let fixture = stage(&[
-        (ROOT, document(&format!("prompt: \"\"\n{PROMPT_TASK}"), BODY)),
+        (ROOT_TASK, format!("kind: sequence\nagent: goose\nprompt: \"\"\n{PROMPT_TASK}")),
         (CHILD, "This task has its own prompt body.\n".to_string()),
     ]);
-    dry(&fixture, "sequence", &[], 0);
-    let output = run(&fixture, &["sequence", ROOT, "--silent"]);
+    dry_file(&fixture, "sequence", ROOT_TASK, &[], 0);
+    let output = run(&fixture, &["sequence", ROOT_TASK, "--silent"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(fs::read_to_string(fixture.cwd().join("launches")).unwrap().lines().count(), 1);
 }
@@ -178,7 +183,7 @@ fn a_chained_block_keeps_its_file_line_and_body_hint() {
 fn mixed_inline(through_sequence: bool) -> (CliProcessFixture, &'static str, &'static str) {
     let fields = "review: false\nblank: ''\nprompt: |-\n  ::block when=\"review\"\n  Review it.\n  ::end-block\n  ::block when=\"true\"\n  {{ blank }}\n  ::end-block\n";
     if through_sequence {
-        (stage(&[(ROOT, document(PROMPT_TASK, BODY)), (CHILD, document(fields, BODY))]), "sequence", CHILD)
+        (stage(&[(ROOT_TASK, format!("kind: sequence\nagent: goose\n{PROMPT_TASK}")), (CHILD, document(fields, BODY))]), "sequence", CHILD)
     } else {
         (stage(&[(ROOT, document(fields, BODY))]), "inline-compose", ROOT)
     }
@@ -189,7 +194,8 @@ fn mixed_inline(through_sequence: bool) -> (CliProcessFixture, &'static str, &'s
 #[case::task(true)]
 fn a_mixed_inline_prompt_keeps_its_authored_value_in_the_dry_report(#[case] through_sequence: bool) {
     let (fixture, command, file) = mixed_inline(through_sequence);
-    let report = dry(&fixture, command, &[], 2);
+    let entry = if through_sequence { ROOT_TASK } else { ROOT };
+    let report = dry_file(&fixture, command, entry, &[], 2);
     let row = empty_row(&report);
     prompt_finding(row, "rendered to nothing.");
     assert_eq!(row["hint"], PROMPT_EDIT, "{row}");
@@ -203,7 +209,8 @@ fn a_mixed_inline_prompt_keeps_its_authored_value_in_the_dry_report(#[case] thro
 #[case::task(true)]
 fn a_mixed_inline_prompt_keeps_its_authored_value_in_live_failure(#[case] through_sequence: bool) {
     let (fixture, command, file) = mixed_inline(through_sequence);
-    let live = refusal(&fixture, &[command, ROOT]);
+    let entry = if through_sequence { ROOT_TASK } else { ROOT };
+    let live = refusal(&fixture, &[command, entry]);
     assert!(live.contains(&format!("{file}:5:9")), "{live}");
     assert!(live.contains("rendered to nothing.") && live.contains(PROMPT_EDIT), "{live}");
     assert!(live.contains("`prompt:`") && !live.contains("every block"), "{live}");
@@ -223,8 +230,8 @@ fn an_inline_expression_rendering_nothing_points_to_its_prompt_value() {
 #[rstest]
 #[case::direct_prologue("inline-compose", ROOT, ROOT, "prologue: ./section.md\n")]
 #[case::direct_epilogue("inline-compose", ROOT, ROOT, "epilogue: ./section.md\n")]
-#[case::task_prologue("sequence", ROOT, CHILD, "prologue: ./section.md\n")]
-#[case::task_epilogue("sequence", ROOT, CHILD, "epilogue: ./section.md\n")]
+#[case::task_prologue("sequence", ROOT_TASK, CHILD, "prologue: ./section.md\n")]
+#[case::task_epilogue("sequence", ROOT_TASK, CHILD, "epilogue: ./section.md\n")]
 #[case::yaml_prologue("sequence", "root.yaml", "root.yaml", "prologue: ./section.md\n")]
 #[case::yaml_epilogue("sequence", "root.yaml", "root.yaml", "epilogue: ./section.md\n")]
 #[case::inline_section("inline-compose", ROOT, ROOT, "prologue: '{{ blank }}'\nblank: ''\n")]
@@ -242,7 +249,7 @@ fn an_empty_inline_section_points_to_the_prompt_value(
         document(&format!("prompt: \"\"\n{section}"), "")
     };
     if supplier == CHILD {
-        write(&fixture, ROOT, &document(PROMPT_TASK, BODY));
+        write(&fixture, ROOT_TASK, &format!("kind: sequence\nagent: goose\n{PROMPT_TASK}"));
     }
     write(&fixture, supplier, &doc);
     if live {
@@ -290,30 +297,30 @@ fn an_empty_caller_prompt_attributes_the_winning_input() {
 fn stage_task_overlay(prompt: &str) -> CliProcessFixture {
     let task = format!("sequence:\n  - name: prompt-step\n    prompt: ./prompt.md\n    with:\n      prompt: {prompt}\n");
     let child = document("prompt: Authored text.\n", BODY);
-    stage(&[(ROOT, document(&task, BODY)), (CHILD, child)])
+    stage(&[(ROOT_TASK, format!("kind: sequence\nagent: goose\n{task}")), (CHILD, child)])
 }
 
 #[test]
 fn an_empty_task_overlay_locates_its_winning_input() {
     let fixture = stage_task_overlay("\"\"");
-    let report = dry(&fixture, "sequence", &[], 2);
+    let report = dry_file(&fixture, "sequence", ROOT_TASK, &[], 2);
     let row = empty_row(&report);
     assert!(row["message"].as_str().unwrap().contains("inline prompt supplied by `with.prompt`"), "{row}");
     assert!(row["hint"].as_str().unwrap().contains("`with.prompt`"), "{row}");
-    location(row, ROOT, 7);
+    location(row, ROOT_TASK, 7);
 }
 
 #[test]
 fn a_live_empty_task_overlay_names_its_winning_input() {
     let fixture = stage_task_overlay("\"\"");
-    let live = refusal(&fixture, &["sequence", ROOT]);
+    let live = refusal(&fixture, &["sequence", ROOT_TASK]);
     assert!(live.contains("inline prompt supplied by an overlay") && live.contains("overlay's `prompt` value"), "{live}");
 }
 
 #[test]
 fn a_corrected_task_overlay_previews_cleanly() {
     let fixture = stage_task_overlay("Replacement text.");
-    dry(&fixture, "sequence", &[], 0);
+    dry_file(&fixture, "sequence", ROOT_TASK, &[], 0);
 }
 
 #[rstest]

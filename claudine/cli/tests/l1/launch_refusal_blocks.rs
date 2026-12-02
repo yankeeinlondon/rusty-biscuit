@@ -189,7 +189,7 @@ mod sequence_tasks {
 
     fn sequence(task: &str, prompt: &'static str) -> Vec<(&'static str, String)> {
         vec![
-            ("seq.md", format!("---\nsequence:\n  - name: child\n    prompt: child.md\n{task}---\n")),
+            ("seq.yaml", format!("kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n{task}")),
             ("child.md", prompt.to_string()),
         ]
     }
@@ -206,14 +206,14 @@ mod sequence_tasks {
         refused(
             "seq-model",
             &files(&owned),
-            &["sequence", "seq.md"],
+            &["sequence", "seq.yaml"],
             &[],
             "OpenCode needs a model",
             &[STEP_FAILED, "provider: from `agent` at", "child.md:2:1", IN_TASK, "prompt:"],
             "pass `-m <model>`, set `OPENCODE_MODEL`, or add `model:` to the prompt's frontmatter",
         );
         let control = sequence("", "---\nagent: opencode\nmodel: some/model\n---\nDo it.\n");
-        launches("seq-model-control", &files(&control), &["sequence", "seq.md"]);
+        launches("seq-model-control", &files(&control), &["sequence", "seq.yaml"]);
     }
 
     #[test]
@@ -223,14 +223,14 @@ mod sequence_tasks {
         refused(
             "seq-inline",
             &files(&owned),
-            &["sequence", "seq.md"],
+            &["sequence", "seq.yaml"],
             &[],
             "Goose cannot run an interactive inline composition",
             &[STEP_FAILED, "interactive: supplied by the sequence that runs this task", IN_TASK],
             "or choose another provider",
         );
         let control = sequence("", inline);
-        launches("seq-inline-control", &files(&control), &["sequence", "seq.md"]);
+        launches("seq-inline-control", &files(&control), &["sequence", "seq.yaml"]);
     }
 
     #[test]
@@ -239,14 +239,14 @@ mod sequence_tasks {
         refused(
             "seq-timeout",
             &files(&owned),
-            &["sequence", "seq.md"],
+            &["sequence", "seq.yaml"],
             &[],
             "interactive session given a timeout",
             &[STEP_FAILED, "interactive: from `interactive` at", "child.md:3:1", "timeout: from `timeout` at", "child.md:4:1", IN_TASK],
             "drop the timeout",
         );
         let control = sequence("", "---\nagent: goose\ninteractive: true\n---\nDo it.\n");
-        launches("seq-timeout-control", &files(&control), &["sequence", "seq.md"]);
+        launches("seq-timeout-control", &files(&control), &["sequence", "seq.yaml"]);
     }
 
     /// A task whose provider is decided at launch (its `agent` reads a value
@@ -256,21 +256,21 @@ mod sequence_tasks {
     fn a_provider_tail_mismatch_decided_at_launch_names_the_task() {
         let owned = vec![
             (
-                "seq.md",
-                "---\npick: codex\nstart:\n  - set: { pick: claude }\nsequence:\n  - name: child\n    prompt: child.md\n    with: { pick: \"{{ pick }}\" }\n---\n".to_string(),
+                "seq.yaml",
+                "kind: sequence\npick: codex\nstart:\n  - set: { pick: claude }\nsequence:\n  - name: child\n    prompt: child.md\n    with: { pick: \"{{ pick }}\" }\n".to_string(),
             ),
             ("child.md", "---\nagent: \"{{ pick }}\"\npick: codex\n---\nDo it.\n".to_string()),
         ];
         refused(
             "seq-tail",
             &files(&owned),
-            &["sequence", "seq.md", "-c", "x=y"],
+            &["sequence", "seq.yaml", "-c", "x=y"],
             &[],
             "provider argument does not fit Claude",
             &[STEP_FAILED, "argument: `-c x=y` supplied by the command line, before `--`", IN_TASK],
             "pass the provider arguments after `--` to forward them as written",
         );
-        launches("seq-tail-control", &files(&owned), &["sequence", "seq.md", "--", "-c", "x=y"]);
+        launches("seq-tail-control", &files(&owned), &["sequence", "seq.yaml", "--", "-c", "x=y"]);
     }
 
     /// A root step that composes the document's own body is its own task.

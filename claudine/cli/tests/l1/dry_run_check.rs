@@ -157,11 +157,11 @@ fn commands_and_side_effects_never_run() {
     fs::write(fixture.cwd().join("prompt.md"), "---\nagent: claude\nstamp: $(touch shell-marker)\n---\nstamp {{ stamp }}\n")
         .unwrap();
     fs::write(
-        fixture.cwd().join("seq.md"),
-        "---\nsequence:\n  - name: run\n    shell: \"touch task-marker\"\n  - name: write\n    side_effect: { append_line: [effect-marker, a] }\n  - name: ask\n    prompt: ./prompt.md\n---\n",
+        fixture.cwd().join("seq.yaml"),
+        "kind: sequence\nsequence:\n  - name: run\n    shell: \"touch task-marker\"\n  - name: write\n    side_effect: { append_line: [effect-marker, a] }\n  - name: ask\n    prompt: ./prompt.md\n",
     )
     .unwrap();
-    let run = run(&fixture, &["sequence", "seq.md", "--dry-run"]);
+    let run = run(&fixture, &["sequence", "seq.yaml", "--dry-run"]);
     assert_eq!(run.status.code(), Some(0), "stderr:\n{}", run.stderr);
     assert!(run.stderr.contains("not checked: command (a dry run runs no commands)"), "stderr:\n{}", run.stderr);
     assert!(run.stderr.contains("not checked: side effect (a dry run dispatches no side effects)"), "stderr:\n{}", run.stderr);
@@ -321,11 +321,11 @@ fn a_missing_root_document_is_a_finding() {
 #[test]
 fn dry_run_shell_is_refused_by_the_passive_check() {
     let fixture = CliProcessFixture::named("dry-run-shell-removed");
-    fs::write(fixture.cwd().join("seq.md"), "---\nsequence:\n  - name: a\n    shell: \"touch marker\"\n---\n").unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), "kind: sequence\nsequence:\n  - name: a\n    shell: \"touch marker\"\n").unwrap();
     for command in ["sequence", "compose", "inline-compose"] {
         for args in [
-            vec![command, "--dry-run-shell", "--dry-run", "seq.md"],
-            vec![command, "seq.md", "--dry-run", "--dry-run-shell"],
+            vec![command, "--dry-run-shell", "--dry-run", "seq.yaml"],
+            vec![command, "seq.yaml", "--dry-run", "--dry-run-shell"],
         ] {
             let run = run(&fixture, &args);
             assert_eq!(run.status.code(), Some(2), "{args:?}: stderr:\n{}", run.stderr);
@@ -348,11 +348,11 @@ fn removed_unknown_and_near_miss_keys_are_findings_with_their_hints() {
     install_provider_binary(&fixture, "claude");
     fs::write(fixture.cwd().join("ask.md"), "ask\n").unwrap();
     fs::write(
-        fixture.cwd().join("seq.md"),
-        "---\nfail_fast: null\nsequence:\n  - name: ask\n    promt: ./other.md\n    prompt: ./ask.md\n    wth: {}\n    agent: claude\n  - name: checks\n    group:\n      fail_fast: false\n      execution: parallel\n      max_paralel: 2\n      tasks:\n        - name: lint\n          shell: just lint\n          teardown: ./clean.md\n---\n",
+        fixture.cwd().join("seq.yaml"),
+        "kind: sequence\nfail_fast: null\nsequence:\n  - name: ask\n    promt: ./other.md\n    prompt: ./ask.md\n    wth: {}\n    agent: claude\n  - name: checks\n    group:\n      fail_fast: false\n      execution: parallel\n      max_paralel: 2\n      tasks:\n        - name: lint\n          shell: just lint\n          teardown: ./clean.md\n",
     )
     .unwrap();
-    let run = run(&fixture, &["sequence", "seq.md", "--dry-run"]);
+    let run = run(&fixture, &["sequence", "seq.yaml", "--dry-run"]);
     let stderr = prose(&run.stderr);
     assert_eq!(run.status.code(), Some(2), "stderr:\n{}", run.stderr);
     for expected in [
@@ -398,8 +398,8 @@ fn malformed_sequence_sources() -> CliProcessFixture {
         fs::write(fixture.cwd().join(name), text).unwrap();
     }
     fs::write(
-        fixture.cwd().join("seq.md"),
-        "---\nagent: claude\nsequence:\n  - name: yaml\n    sequence: ./child.yaml\n  - name: json5\n    sequence: ./rows.json5\n  - name: jsonl\n    sequence: ./rows.jsonl\n  - name: markdown\n    sequence: ./child.md\n  - name: mark\n    shell: touch marker\n  - name: tail\n    prompt: ./ok.md\n---\n",
+        fixture.cwd().join("seq.yaml"),
+        "kind: sequence\nagent: claude\nsequence:\n  - name: yaml\n    sequence: ./child.yaml\n  - name: json5\n    sequence: ./rows.json5\n  - name: jsonl\n    sequence: ./rows.jsonl\n  - name: markdown\n    sequence: ./child.md\n  - name: mark\n    shell: touch marker\n  - name: tail\n    prompt: ./ok.md\n",
     )
     .unwrap();
     fixture
@@ -409,7 +409,7 @@ fn malformed_sequence_sources() -> CliProcessFixture {
 #[test]
 fn malformed_sources_leave_the_healthy_task_previewable() {
     let fixture = malformed_sequence_sources();
-    let human = run(&fixture, &["sequence", "seq.md", "--dry-run"]);
+    let human = run(&fixture, &["sequence", "seq.yaml", "--dry-run"]);
     let stderr = prose(&human.stderr);
     assert_eq!(human.status.code(), Some(2), "stderr:\n{}", human.stderr);
     // Each parser's coordinate is the row's location, in the file's frame
@@ -433,7 +433,7 @@ fn malformed_sources_leave_the_healthy_task_previewable() {
 #[test]
 fn malformed_sources_keep_their_loader_coordinates_in_json() {
     let fixture = malformed_sequence_sources();
-    let json = run(&fixture, &["sequence", "seq.md", "--dry-run", "--json"]);
+    let json = run(&fixture, &["sequence", "seq.yaml", "--dry-run", "--json"]);
     assert_eq!(json.status.code(), Some(2), "{}", json.stdout);
     let envelope: Value = serde_json::from_str(&json.stdout).unwrap();
     let located: Vec<(String, Value, Value)> = envelope["diagnostics"]
@@ -465,11 +465,11 @@ fn a_malformed_executable_reference_is_located_at_its_value() {
     install_provider_binary(&fixture, "claude");
     fs::write(fixture.cwd().join("ok.md"), "the control prompt\n").unwrap();
     fs::write(
-        fixture.cwd().join("seq.md"),
-        "---\nagent: claude\nsequence:\n  - name: number\n    prompt: 42\n  - name: empty\n    prompt: \"\"\n  - name: task\n    task: \"\"\n  - name: group\n    group: 3\n  - name: sequence\n    sequence: \"\"\n  - name: tail\n    prompt: ./ok.md\n---\n",
+        fixture.cwd().join("seq.yaml"),
+        "kind: sequence\nagent: claude\nsequence:\n  - name: number\n    prompt: 42\n  - name: empty\n    prompt: \"\"\n  - name: task\n    task: \"\"\n  - name: group\n    group: 3\n  - name: sequence\n    sequence: \"\"\n  - name: tail\n    prompt: ./ok.md\n",
     )
     .unwrap();
-    let json = run(&fixture, &["sequence", "seq.md", "--dry-run", "--json"]);
+    let json = run(&fixture, &["sequence", "seq.yaml", "--dry-run", "--json"]);
     assert_eq!(json.status.code(), Some(2), "{}", json.stdout);
     let envelope: Value = serde_json::from_str(&json.stdout).unwrap();
     let located: Vec<(Value, Value)> = envelope["diagnostics"]
@@ -512,7 +512,7 @@ mod a_bad_row_in_a_root_source_leaves_its_siblings_previewed {
     // Rows an expression computed have no proven place of their own.
     #[test]
     fn expression() {
-        assert_route("expression", &format!("sequence: \"{{{{ rows }}}}\"\n{}", under("rows")), "sequence", Some("in seq.md"));
+        assert_route("expression", &format!("sequence: \"{{{{ rows }}}}\"\n{}", under("rows")), "sequence", Some("in seq.yaml"));
     }
 
     fn assert_route(route: &str, root: &str, property: &str, at: Option<&str>) {
@@ -522,8 +522,8 @@ mod a_bad_row_in_a_root_source_leaves_its_siblings_previewed {
         fs::write(fixture.cwd().join("three.md"), "third prompt\n").unwrap();
         fs::write(fixture.cwd().join("child.yaml"), format!("kind: sequence\n{}", under("sequence"))).unwrap();
         fs::write(fixture.cwd().join("rows.yaml"), ROWS).unwrap();
-        fs::write(fixture.cwd().join("seq.md"), format!("---\nagent: claude\n{root}---\n")).unwrap();
-        let run = run(&fixture, &["sequence", "seq.md", "--dry-run"]);
+        fs::write(fixture.cwd().join("seq.yaml"), format!("agent: claude\n{root}")).unwrap();
+        let run = run(&fixture, &["sequence", "seq.yaml", "--dry-run"]);
         let stderr = prose(&run.stderr);
         assert_eq!(run.status.code(), Some(2), "{route} stderr:\n{}", run.stderr);
         for expected in [
@@ -548,11 +548,11 @@ fn nested_occurrences_and_missing_inputs_are_reported_under_their_task() {
     fs::write(fixture.cwd().join("needs.md"), "---\n$schema:\n  topic: string(required)\n---\nAbout {{ topic }}\n").unwrap();
     fs::write(fixture.cwd().join("child.yaml"), "kind: sequence\nsequence:\n  - name: inner\n    prompt: ./gone.md\n").unwrap();
     fs::write(
-        fixture.cwd().join("seq.md"),
-        "---\nagent: claude\nsequence:\n  - name: first\n    sequence: ./child.yaml\n  - name: again\n    sequence: ./child.yaml\n  - name: need\n    prompt: ./needs.md\n---\n",
+        fixture.cwd().join("seq.yaml"),
+        "kind: sequence\nagent: claude\nsequence:\n  - name: first\n    sequence: ./child.yaml\n  - name: again\n    sequence: ./child.yaml\n  - name: need\n    prompt: ./needs.md\n",
     )
     .unwrap();
-    let run = run(&fixture, &["sequence", "seq.md", "--dry-run", "--json"]);
+    let run = run(&fixture, &["sequence", "seq.yaml", "--dry-run", "--json"]);
     assert_eq!(run.status.code(), Some(2), "stdout:\n{}", run.stdout);
     let report: Value = serde_json::from_str(&run.stdout).unwrap();
     let diagnostics = report["diagnostics"].as_array().unwrap();
@@ -574,8 +574,8 @@ fn a_nested_lifecycle_literal_is_a_finding() {
     install_provider_binary(&fixture, "claude");
     fs::write(fixture.cwd().join("ok.md"), "---\nagent: claude\n---\nfine\n").unwrap();
     fs::write(fixture.cwd().join("bad.md"), "---\nagent: claude\nsuccess:\n    say: \"{{ ok ? 'done in {{area}}' : 'failed' }}\"\n---\nBody\n").unwrap();
-    fs::write(fixture.cwd().join("seq.md"), "---\nsequence:\n  - name: fine\n    prompt: ./ok.md\n  - name: nested\n    prompt: ./bad.md\n---\n").unwrap();
-    for args in [&["sequence", "seq.md", "--dry-run"][..], &["compose", "bad.md", "--dry-run"][..]] {
+    fs::write(fixture.cwd().join("seq.yaml"), "kind: sequence\nsequence:\n  - name: fine\n    prompt: ./ok.md\n  - name: nested\n    prompt: ./bad.md\n").unwrap();
+    for args in [&["sequence", "seq.yaml", "--dry-run"][..], &["compose", "bad.md", "--dry-run"][..]] {
         let run = run(&fixture, args);
         let stderr = prose(&run.stderr);
         assert_eq!(run.status.code(), Some(2), "{args:?}; stderr:\n{}", run.stderr);
@@ -700,8 +700,8 @@ fn a_nested_task_previews_with_values_known_at_launch_and_marks_a_missing_input(
     let fixture = CliProcessFixture::named("dry-run-passive-with");
     install_provider_binary(&fixture, "claude");
     fs::write(
-        fixture.cwd().join("seq.md"),
-        "---\nagent: claude\n$schema:\n    spec: string(required)\nplan: \"{{ spec + '-plan' }}\"\nsequence:\n    - name: outer\n      sequence:\n          - name: plan\n            prompt: ./plan.md\n            with: { plan: \"{{ plan }}\" }\n---\n",
+        fixture.cwd().join("seq.yaml"),
+        "kind: sequence\nagent: claude\n$schema:\n    spec: string(required)\nplan: \"{{ spec + '-plan' }}\"\nsequence:\n    - name: outer\n      sequence:\n          - name: plan\n            prompt: ./plan.md\n            with: { plan: \"{{ plan }}\" }\n",
     )
     .unwrap();
     fs::write(
@@ -710,11 +710,11 @@ fn a_nested_task_previews_with_values_known_at_launch_and_marks_a_missing_input(
     )
     .unwrap();
 
-    let given = run(&fixture, &["sequence", "seq.md", "spec=work", "--dry-run"]);
+    let given = run(&fixture, &["sequence", "seq.yaml", "spec=work", "--dry-run"]);
     assert_eq!(given.status.code(), Some(0), "stderr:\n{}", given.stderr);
     assert_eq!(given.stdout.trim(), "Plan [work-plan] from [work]", "stderr:\n{}", given.stderr);
 
-    let missing = run(&fixture, &["sequence", "seq.md", "--dry-run"]);
+    let missing = run(&fixture, &["sequence", "seq.yaml", "--dry-run"]);
     assert_eq!(missing.status.code(), Some(2), "stdout:\n{}", missing.stdout);
     let report = prose(&missing.stderr);
     assert_eq!(report.matches("`spec` (string) is required and has no value").count(), 1, "{report}");
@@ -1187,8 +1187,8 @@ mod a_dry_run_writes_nothing_anywhere {
     }
 
     no_write_routes! {
-        sequence => ["sequence", "seq.md", "--dry-run"],
-        sequence_json_yolo => ["sequence", "seq.md", "--dry-run", "--json", "--yolo"],
+        sequence => ["sequence", "seq.yaml", "--dry-run"],
+        sequence_json_yolo => ["sequence", "seq.yaml", "--dry-run", "--json", "--yolo"],
         compose_yolo => ["compose", "prompt.md", "--dry-run", "--yolo"],
         inline_compose => ["inline-compose", "prompt.md", "--dry-run"],
     }
@@ -1204,8 +1204,8 @@ mod a_dry_run_writes_nothing_anywhere {
         )
         .unwrap();
         fs::write(
-            fixture.cwd().join("seq.md"),
-            "---\nagent: claude\ninitialize:\n  - append_line: [sequence-marker, a]\nsequence:\n  - name: run\n    shell: \"touch task-marker\"\n  - name: write\n    side_effect: { append_line: [effect-marker, a] }\n  - name: ask\n    prompt: ./prompt.md\n---\n",
+            fixture.cwd().join("seq.yaml"),
+            "kind: sequence\nagent: claude\ninitialize:\n  - append_line: [sequence-marker, a]\nsequence:\n  - name: run\n    shell: \"touch task-marker\"\n  - name: write\n    side_effect: { append_line: [effect-marker, a] }\n  - name: ask\n    prompt: ./prompt.md\n",
         )
         .unwrap();
         let workspace = fixture.cwd().parent().unwrap().to_path_buf();
@@ -1264,20 +1264,20 @@ fn sequence_fixture(name: &str, files: &[(&str, &str)]) -> CliProcessFixture {
     fixture
 }
 
-/// The passive check of `seq.md`: the human report, and the JSON envelope
+/// The passive check of `seq.yaml`: the human report, and the JSON envelope
 /// with the launch directory made portable.
 fn sequence_reports(fixture: &CliProcessFixture) -> (Run, Value) {
-    let human = run(fixture, &["sequence", "seq.md", "--dry-run"]);
-    let json = run(fixture, &["sequence", "seq.md", "--dry-run", "--json"]);
+    let human = run(fixture, &["sequence", "seq.yaml", "--dry-run"]);
+    let json = run(fixture, &["sequence", "seq.yaml", "--dry-run", "--json"]);
     let mut envelope: Value = serde_json::from_str(&json.stdout).unwrap_or_else(|error| panic!("{error}: {}", json.stdout));
     portable(&mut envelope, &launch_spellings(fixture));
     (human, envelope)
 }
 
-/// The JSON envelope of the passive check of `seq.md`, for a control that
+/// The JSON envelope of the passive check of `seq.yaml`, for a control that
 /// needs only its rows.
 fn sequence_json(fixture: &CliProcessFixture) -> (Run, Value) {
-    let json = run(fixture, &["sequence", "seq.md", "--dry-run", "--json"]);
+    let json = run(fixture, &["sequence", "seq.yaml", "--dry-run", "--json"]);
     let envelope: Value = serde_json::from_str(&json.stdout).unwrap_or_else(|error| panic!("{error}: {}", json.stdout));
     (json, envelope)
 }
@@ -1330,9 +1330,9 @@ fn linked_unchecked(envelope: &Value, occurrence: &str, check: &str) {
 
 #[test]
 fn unavailable_work_keeps_prompt_checks_at_the_task_occurrence() {
-    let seq = "---\nagent: goose\nsequence:\n  - { name: first, prompt: ./ok.md }\n  - { name: direct, prompt: ./missing.md }\n  - { name: moved, task: ./task.yaml }\n  - { name: last, prompt: ./ok.md }\n---\n";
+    let seq = "kind: sequence\nagent: goose\nsequence:\n  - { name: first, prompt: ./ok.md }\n  - { name: direct, prompt: ./missing.md }\n  - { name: moved, task: ./task.yaml }\n  - { name: last, prompt: ./ok.md }\n";
     let fixture = sequence_fixture("dry-run-moved-missing", &[
-        ("seq.md", seq), ("task.yaml", "kind: task\nprompt: ./missing.md\n"), ("ok.md", "available prompt\n"),
+        ("seq.yaml", seq), ("task.yaml", "kind: task\nprompt: ./missing.md\n"), ("ok.md", "available prompt\n"),
     ]);
     let (human, envelope) = sequence_reports(&fixture);
     assert_eq!(human.status.code(), Some(2), "{}", human.stderr);
@@ -1348,9 +1348,9 @@ fn unavailable_work_keeps_prompt_checks_at_the_task_occurrence() {
 
 #[test]
 fn unavailable_work_uses_only_proven_task_executables() {
-    let seq = "---\nagent: goose\nsequence:\n  - { name: missing, task: ./missing.yaml }\n  - { name: malformed, task: ./malformed.yaml }\n  - { name: unknown, task: ./unknown.yaml }\n  - { name: ambiguous, shell: echo no, side_effect: { set: { a: 3 } } }\n  - { name: admitted, task: ./admitted.yaml }\n---\n";
+    let seq = "kind: sequence\nagent: goose\nsequence:\n  - { name: missing, task: ./missing.yaml }\n  - { name: malformed, task: ./malformed.yaml }\n  - { name: unknown, task: ./unknown.yaml }\n  - { name: ambiguous, shell: echo no, side_effect: { set: { a: 3 } } }\n  - { name: admitted, task: ./admitted.yaml }\n";
     let fixture = sequence_fixture("dry-run-refused-task", &[
-        ("seq.md", seq), ("ok.md", "available prompt\n"),
+        ("seq.yaml", seq), ("ok.md", "available prompt\n"),
         ("malformed.yaml", "kind: task\nprompt: ./ok.md\nwith: 3\n"),
         ("unknown.yaml", "kind: task\nprompt: ./ok.md\nunknown: true\n"),
         ("admitted.yaml", "kind: task\nprompt: ./ok.md\nwith: {}\n"),
@@ -1371,9 +1371,9 @@ fn unavailable_work_uses_only_proven_task_executables() {
 
 #[test]
 fn unavailable_work_reports_one_status_per_unread_container() {
-    let seq = "---\nagent: goose\nsequence:\n  - { name: missing-group, group: ./missing-group.yaml }\n  - { name: missing-sequence, sequence: ./missing-sequence.yaml }\n  - { name: missing-catalog, group: lint@./missing-catalog.yaml }\n  - { name: missing-entry, group: lint@./catalog.yaml }\n  - { name: inline, group: { tasks: 3 } }\n  - { name: referenced, group: ./group.yaml }\n  - { name: moved-group, task: ./group-task.yaml }\n  - { name: moved-sequence, task: ./sequence-task.yaml }\n  - { name: empty, sequence: [] }\n  - { name: admitted, group: { tasks: [{ name: child, shell: touch marker }] } }\n---\n";
+    let seq = "kind: sequence\nagent: goose\nsequence:\n  - { name: missing-group, group: ./missing-group.yaml }\n  - { name: missing-sequence, sequence: ./missing-sequence.yaml }\n  - { name: missing-catalog, group: lint@./missing-catalog.yaml }\n  - { name: missing-entry, group: lint@./catalog.yaml }\n  - { name: inline, group: { tasks: 3 } }\n  - { name: referenced, group: ./group.yaml }\n  - { name: moved-group, task: ./group-task.yaml }\n  - { name: moved-sequence, task: ./sequence-task.yaml }\n  - { name: empty, sequence: [] }\n  - { name: admitted, group: { tasks: [{ name: child, shell: touch marker }] } }\n";
     let fixture = sequence_fixture("dry-run-unread-containers", &[
-        ("seq.md", seq), ("ok.md", "available child\n"),
+        ("seq.yaml", seq), ("ok.md", "available child\n"),
         ("catalog.yaml", "kind: group-catalog\ngroups: [{ name: other, tasks: [{ name: child, prompt: ./ok.md }] }]\n"),
         ("group.yaml", "kind: group\ntasks: 3\n"),
         ("group-task.yaml", "kind: task\ngroup: ./missing-group.yaml\n"),
@@ -1394,9 +1394,9 @@ fn unavailable_work_reports_one_status_per_unread_container() {
 
 #[test]
 fn unavailable_work_keeps_the_sibling_of_a_refused_task_file_child() {
-    let seq = "---\nagent: goose\nsequence: [{ name: moved, task: ./task.yaml }]\n---\n";
+    let seq = "kind: sequence\nagent: goose\nsequence: [{ name: moved, task: ./task.yaml }]\n";
     let fixture = sequence_fixture("dry-run-task-file-siblings", &[
-        ("seq.md", seq), ("ok.md", "independent child prompt\n"),
+        ("seq.yaml", seq), ("ok.md", "independent child prompt\n"),
         ("task.yaml", "kind: task\nsequence:\n  - { name: malformed, prompt: ./ok.md, when: 3 }\n  - { name: admitted, prompt: ./ok.md }\n"),
     ]);
     let (human, envelope) = sequence_reports(&fixture);
@@ -1411,7 +1411,7 @@ fn unavailable_work_keeps_the_sibling_of_a_refused_task_file_child() {
 
 #[test]
 fn unavailable_work_links_root_parse_failure_to_the_task_walk() {
-    let fixture = sequence_fixture("dry-run-root-read", &[("seq.md", "---\nsequence: [\n---\n")]);
+    let fixture = sequence_fixture("dry-run-root-read", &[("seq.yaml", "sequence: [\n")]);
     let (json, envelope) = sequence_json(&fixture);
     assert_eq!(json.status.code(), Some(2), "{}", json.stdout);
     assert_eq!(error_rows(&envelope).len(), 1, "{envelope:#}");
@@ -1421,7 +1421,7 @@ fn unavailable_work_links_root_parse_failure_to_the_task_walk() {
 
 #[test]
 fn unavailable_work_leaves_an_empty_root_list_clean() {
-    let fixture = sequence_fixture("dry-run-root-empty", &[("seq.md", "---\nsequence: []\n---\n")]);
+    let fixture = sequence_fixture("dry-run-root-empty", &[("seq.yaml", "kind: sequence\nsequence: []\n")]);
     let (json, envelope) = sequence_json(&fixture);
     assert_eq!(json.status.code(), Some(0), "{}", json.stdout);
     assert!(envelope["diagnostics"].as_array().unwrap().is_empty(), "{envelope:#}");
@@ -1430,7 +1430,7 @@ fn unavailable_work_leaves_an_empty_root_list_clean() {
 #[test]
 fn unavailable_work_links_the_refused_command_backed_root_list() {
     let fixture = sequence_fixture("dry-run-refused-source", &[
-        ("seq.md", "---\nsequence: $(dd if=seq.md of=marker)\n---\n"),
+        ("seq.yaml", "sequence: $(dd if=seq.yaml of=marker)\n"),
     ]);
     let (json, envelope) = sequence_json(&fixture);
     assert_eq!(json.status.code(), Some(2), "{}", json.stdout);
@@ -1442,9 +1442,9 @@ fn unavailable_work_links_the_refused_command_backed_root_list() {
 
 #[test]
 fn unavailable_work_links_refused_direct_and_referenced_commands() {
-    let seq = "---\nsequence:\n  - { name: direct, shell: dd if=seq.md of=marker }\n  - { name: moved, task: ./task.yaml }\n---\n";
+    let seq = "kind: sequence\nsequence:\n  - { name: direct, shell: dd if=seq.yaml of=marker }\n  - { name: moved, task: ./task.yaml }\n";
     let fixture = sequence_fixture("dry-run-refused-command", &[
-        ("seq.md", seq), ("task.yaml", "kind: task\nshell: dd if=seq.md of=marker\n"),
+        ("seq.yaml", seq), ("task.yaml", "kind: task\nshell: dd if=seq.yaml of=marker\n"),
     ]);
     let (json, envelope) = sequence_json(&fixture);
     assert_eq!(json.status.code(), Some(2), "{}", json.stdout);
@@ -1457,9 +1457,9 @@ fn unavailable_work_links_refused_direct_and_referenced_commands() {
 
 #[test]
 fn unavailable_work_describes_referenced_shells_and_effects_without_dispatch() {
-    let seq = "---\nsequence:\n  - { name: command, task: ./command.yaml }\n  - { name: action, task: ./action.yaml }\n---\n";
+    let seq = "kind: sequence\nsequence:\n  - { name: command, task: ./command.yaml }\n  - { name: action, task: ./action.yaml }\n";
     let fixture = sequence_fixture("dry-run-moved-effects", &[
-        ("seq.md", seq), ("command.yaml", "kind: task\nshell: touch task-marker\n"),
+        ("seq.yaml", seq), ("command.yaml", "kind: task\nshell: touch task-marker\n"),
         ("action.yaml", "kind: task\nside_effect: { append_line: [effect-marker, a] }\n"),
     ]);
     let (human, envelope) = sequence_reports(&fixture);
@@ -1476,12 +1476,12 @@ fn unavailable_work_describes_referenced_shells_and_effects_without_dispatch() {
 
 #[test]
 fn unavailable_work_retains_group_scope_through_a_task_file() {
-    let seq = "---\nagent: goose\nsequence:\n  - name: direct\n    group:\n      variables: { topic: review }\n      operation: review\n      tasks:\n        - { name: direct-body, sequence: ./nested.md }\n        - { name: direct-loop, prompt: ./loop.md }\n  - { name: moved, task: ./task.yaml }\n---\n";
+    let seq = "kind: sequence\nagent: goose\nsequence:\n  - name: direct\n    group:\n      variables: { topic: review }\n      operation: review\n      tasks:\n        - { name: direct-body, sequence: ./nested.md }\n        - { name: direct-loop, prompt: ./loop.md }\n  - { name: moved, task: ./task.yaml }\n";
     let task = "kind: task\ngroup:\n  variables: { topic: review }\n  operation: review\n  tasks:\n    - { name: moved-body, sequence: ./nested.md }\n    - { name: moved-loop, prompt: ./loop.md }\n";
     let nested = "---\nkind: sequence\nsequence: [{ name: body }]\n---\n::block when=\"group.topic == 'review'\"\nAvailable at launch.\n::end-block\n";
     let looping = "---\nloop: { max: 1, until: 'loop.count >= 1' }\n---\n::block when=\"env.OPERATION == 'review'\"\nAvailable at launch.\n::end-block\n";
     let fixture = sequence_fixture("dry-run-task-file-group-scope", &[
-        ("seq.md", seq), ("task.yaml", task), ("nested.md", nested), ("loop.md", looping),
+        ("seq.yaml", seq), ("task.yaml", task), ("nested.md", nested), ("loop.md", looping),
     ]);
     let (json, envelope) = sequence_json(&fixture);
     assert_eq!(json.status.code(), Some(0), "{}", json.stdout);
@@ -1502,11 +1502,11 @@ fn unavailable_work_retains_group_scope_through_a_task_file() {
 
 #[test]
 fn unavailable_work_uses_terminal_prompt_operation_before_group_default() {
-    let seq = "---\nagent: goose\nsequence:\n  - name: group\n    group:\n      operation: review\n      tasks:\n        - { name: direct, prompt: ./loop.md, operation: override }\n        - { name: moved, task: ./task.yaml }\n---\n";
+    let seq = "kind: sequence\nagent: goose\nsequence:\n  - name: group\n    group:\n      operation: review\n      tasks:\n        - { name: direct, prompt: ./loop.md, operation: override }\n        - { name: moved, task: ./task.yaml }\n";
     let task = "kind: task\nprompt: ./loop.md\noperation: override\n";
     let looping = "---\nloop: { max: 1, until: 'loop.count >= 1' }\n---\n::block when=\"env.OPERATION == 'override'\"\nThe explicitly selected operation.\n::end-block\n";
     let fixture = sequence_fixture("dry-run-task-file-operation", &[
-        ("seq.md", seq), ("task.yaml", task), ("loop.md", looping),
+        ("seq.yaml", seq), ("task.yaml", task), ("loop.md", looping),
     ]);
     let (json, envelope) = sequence_json(&fixture);
     assert_eq!(json.status.code(), Some(0), "{}", json.stdout);
@@ -1518,8 +1518,8 @@ fn unavailable_work_uses_terminal_prompt_operation_before_group_default() {
 /// present, nothing is reported.
 #[test]
 fn a_missing_prompt_file_is_named_by_its_noun_and_cause() {
-    let seq = "---\nagent: goose\nsequence:\n  - name: find\n    prompt: ./missing.md\n---\n";
-    let fixture = sequence_fixture("seq-site-missing-prompt", &[("seq.md", seq)]);
+    let seq = "kind: sequence\nagent: goose\nsequence:\n  - name: find\n    prompt: ./missing.md\n";
+    let fixture = sequence_fixture("seq-site-missing-prompt", &[("seq.yaml", seq)]);
     let (human, envelope) = sequence_reports(&fixture);
     assert_eq!(human.status.code(), Some(2), "{}", human.stderr);
     insta::assert_snapshot!("seq_site_missing_prompt_human", portable_text(&fixture, &human.stderr));
@@ -1530,9 +1530,9 @@ fn a_missing_prompt_file_is_named_by_its_noun_and_cause() {
 /// its stop line names the prompt file and the proven cause.
 #[test]
 fn a_real_run_stops_at_the_missing_prompt_file() {
-    let seq = "---\nagent: goose\nsequence:\n  - name: find\n    prompt: ./missing.md\n---\n";
-    let fixture = sequence_fixture("seq-site-missing-prompt-real", &[("seq.md", seq)]);
-    let real = run(&fixture, &["sequence", "seq.md"]);
+    let seq = "kind: sequence\nagent: goose\nsequence:\n  - name: find\n    prompt: ./missing.md\n";
+    let fixture = sequence_fixture("seq-site-missing-prompt-real", &[("seq.yaml", seq)]);
+    let real = run(&fixture, &["sequence", "seq.yaml"]);
     assert_eq!(real.status.code(), Some(1), "{}", real.stderr);
     assert!(!real.stderr.contains("not checked"), "{}", real.stderr);
     assert!(
@@ -1546,8 +1546,8 @@ fn a_real_run_stops_at_the_missing_prompt_file() {
 /// the file present, nothing is reported.
 #[test]
 fn a_present_prompt_file_is_not_reported() {
-    let seq = "---\nagent: goose\nsequence:\n  - name: find\n    prompt: ./missing.md\n---\n";
-    let control = sequence_fixture("seq-site-missing-prompt-control", &[("seq.md", seq), ("missing.md", "find it\n")]);
+    let seq = "kind: sequence\nagent: goose\nsequence:\n  - name: find\n    prompt: ./missing.md\n";
+    let control = sequence_fixture("seq-site-missing-prompt-control", &[("seq.yaml", seq), ("missing.md", "find it\n")]);
     let (json, envelope) = sequence_json(&control);
     assert_eq!(json.status.code(), Some(0), "{}", json.stdout);
     assert!(error_rows(&envelope).is_empty(), "{envelope:#}");
@@ -1558,8 +1558,8 @@ fn a_present_prompt_file_is_not_reported() {
 /// Control: valid YAML reports nothing.
 #[test]
 fn a_task_file_yaml_error_names_the_file_and_the_parse_stage() {
-    let seq = "---\nagent: goose\nsequence:\n  - name: t\n    task: ./bad.yaml\n---\n";
-    let fixture = sequence_fixture("seq-site-yaml", &[("seq.md", seq), ("bad.yaml", "kind: task\nprompt: [unclosed\n")]);
+    let seq = "kind: sequence\nagent: goose\nsequence:\n  - name: t\n    task: ./bad.yaml\n";
+    let fixture = sequence_fixture("seq-site-yaml", &[("seq.yaml", seq), ("bad.yaml", "kind: task\nprompt: [unclosed\n")]);
     let (human, envelope) = sequence_reports(&fixture);
     assert_eq!(human.status.code(), Some(2), "{}", human.stderr);
     // The row holds the absolute path, so its wrapping varies by host: the
@@ -1578,9 +1578,9 @@ fn a_task_file_yaml_error_names_the_file_and_the_parse_stage() {
 /// stops on the same parse failure.
 #[test]
 fn a_real_run_stops_at_the_task_file_yaml_error() {
-    let seq = "---\nagent: goose\nsequence:\n  - name: t\n    task: ./bad.yaml\n---\n";
-    let fixture = sequence_fixture("seq-site-yaml-real", &[("seq.md", seq), ("bad.yaml", "kind: task\nprompt: [unclosed\n")]);
-    let real = run(&fixture, &["sequence", "seq.md"]);
+    let seq = "kind: sequence\nagent: goose\nsequence:\n  - name: t\n    task: ./bad.yaml\n";
+    let fixture = sequence_fixture("seq-site-yaml-real", &[("seq.yaml", seq), ("bad.yaml", "kind: task\nprompt: [unclosed\n")]);
+    let real = run(&fixture, &["sequence", "seq.yaml"]);
     assert!(prose(&real.stderr).contains("is not valid YAML"), "{}", real.stderr);
 }
 
@@ -1588,10 +1588,10 @@ fn a_real_run_stops_at_the_task_file_yaml_error() {
 /// valid YAML reports nothing.
 #[test]
 fn a_valid_task_file_is_not_reported() {
-    let seq = "---\nagent: goose\nsequence:\n  - name: t\n    task: ./bad.yaml\n---\n";
+    let seq = "kind: sequence\nagent: goose\nsequence:\n  - name: t\n    task: ./bad.yaml\n";
     let control = sequence_fixture(
         "seq-site-yaml-control",
-        &[("seq.md", seq), ("bad.yaml", "kind: task\nprompt: ./p.md\n"), ("p.md", "do it\n")],
+        &[("seq.yaml", seq), ("bad.yaml", "kind: task\nprompt: ./p.md\n"), ("p.md", "do it\n")],
     );
     let (json, envelope) = sequence_json(&control);
     assert_eq!(json.status.code(), Some(0), "{}", json.stdout);
@@ -1602,8 +1602,8 @@ fn a_valid_task_file_is_not_reported() {
 /// that lists every executable a step may declare. Control: one executable.
 #[test]
 fn an_exclusive_executable_names_the_one_based_step_and_the_choices() {
-    let seq = "---\nagent: goose\nsequence:\n  - name: both\n    prompt: ./x.md\n    sequence: ./y.md\n---\n";
-    let fixture = sequence_fixture("seq-site-exclusive", &[("seq.md", seq), ("x.md", "x\n")]);
+    let seq = "kind: sequence\nagent: goose\nsequence:\n  - name: both\n    prompt: ./x.md\n    sequence: ./y.md\n";
+    let fixture = sequence_fixture("seq-site-exclusive", &[("seq.yaml", seq), ("x.md", "x\n")]);
     let (human, envelope) = sequence_reports(&fixture);
     assert_eq!(human.status.code(), Some(2), "{}", human.stderr);
     insta::assert_snapshot!("seq_site_exclusive_human", portable_text(&fixture, &human.stderr));
@@ -1614,9 +1614,9 @@ fn an_exclusive_executable_names_the_one_based_step_and_the_choices() {
 /// its stop line names the one-based step and the choices.
 #[test]
 fn a_real_run_stops_at_the_exclusive_executable_step() {
-    let seq = "---\nagent: goose\nsequence:\n  - name: both\n    prompt: ./x.md\n    sequence: ./y.md\n---\n";
-    let fixture = sequence_fixture("seq-site-exclusive-real", &[("seq.md", seq), ("x.md", "x\n")]);
-    let real = run(&fixture, &["sequence", "seq.md"]);
+    let seq = "kind: sequence\nagent: goose\nsequence:\n  - name: both\n    prompt: ./x.md\n    sequence: ./y.md\n";
+    let fixture = sequence_fixture("seq-site-exclusive-real", &[("seq.yaml", seq), ("x.md", "x\n")]);
+    let real = run(&fixture, &["sequence", "seq.yaml"]);
     assert!(
         prose(&real.stderr).contains(
             "The run stopped at: step 1 declares more than one executable field (prompt, sequence); \
@@ -1633,7 +1633,7 @@ fn a_real_run_stops_at_the_exclusive_executable_step() {
 fn a_single_executable_is_not_reported() {
     let control = sequence_fixture(
         "seq-site-exclusive-control",
-        &[("seq.md", "---\nagent: goose\nsequence:\n  - name: both\n    prompt: ./x.md\n---\n"), ("x.md", "x\n")],
+        &[("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: both\n    prompt: ./x.md\n"), ("x.md", "x\n")],
     );
     let (json, envelope) = sequence_json(&control);
     assert_eq!(json.status.code(), Some(0), "{}", json.stdout);
@@ -1646,10 +1646,10 @@ fn a_single_executable_is_not_reported() {
 /// a key near nothing gets the schema's row with no did-you-mean.
 #[test]
 fn an_unknown_task_field_offers_its_near_miss() {
-    let seq = "---\nagent: goose\nsequence:\n  - name: t\n    task: ./t.yaml\n---\n";
+    let seq = "kind: sequence\nagent: goose\nsequence:\n  - name: t\n    task: ./t.yaml\n";
     let fixture = sequence_fixture(
         "seq-site-unknown-field",
-        &[("seq.md", seq), ("t.yaml", "kind: task\nprompt: ./x.md\nwhem: \"true\"\n"), ("x.md", "x\n")],
+        &[("seq.yaml", seq), ("t.yaml", "kind: task\nprompt: ./x.md\nwhem: \"true\"\n"), ("x.md", "x\n")],
     );
     let (human, envelope) = sequence_reports(&fixture);
     assert_eq!(human.status.code(), Some(2), "{}", human.stderr);
@@ -1664,10 +1664,10 @@ fn an_unknown_task_field_offers_its_near_miss() {
 /// A key with no close candidate still produces one row with a removal hint.
 #[test]
 fn an_unknown_task_field_near_nothing_is_one_row() {
-    let seq = "---\nagent: goose\nsequence:\n  - name: t\n    task: ./t.yaml\n---\n";
+    let seq = "kind: sequence\nagent: goose\nsequence:\n  - name: t\n    task: ./t.yaml\n";
     let control = sequence_fixture(
         "seq-site-unknown-field-control",
-        &[("seq.md", seq), ("t.yaml", "kind: task\nprompt: ./x.md\nzzzzzz: \"true\"\n"), ("x.md", "x\n")],
+        &[("seq.yaml", seq), ("t.yaml", "kind: task\nprompt: ./x.md\nzzzzzz: \"true\"\n"), ("x.md", "x\n")],
     );
     let (_, envelope) = sequence_json(&control);
     let rows = error_rows(&envelope);
@@ -1678,12 +1678,12 @@ fn an_unknown_task_field_near_nothing_is_one_row() {
 }
 
 /// `agent: []` in a prompt document: one row, the provider selection's.
-const EMPTY_AGENT_SEQ: &str = "---\nagent: goose\nsequence:\n  - name: one\n    prompt: ./task.md\n---\n";
+const EMPTY_AGENT_SEQ: &str = "kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: ./task.md\n";
 
 /// `args` over a document whose `agent: []` is reported once, by the provider
 /// selection row, and not again as a schema row.
 fn assert_empty_agent_reported_once(name: &str, args: &[&str]) {
-    let fixture = sequence_fixture(name, &[("seq.md", EMPTY_AGENT_SEQ), ("task.md", "---\nagent: []\n---\nTask body\n")]);
+    let fixture = sequence_fixture(name, &[("seq.yaml", EMPTY_AGENT_SEQ), ("task.md", "---\nagent: []\n---\nTask body\n")]);
     let run = run(&fixture, args);
     let stderr = prose(&run.stderr);
     assert!(stderr.contains("an `agent` list needs at least one entry"), "{args:?}: {}", run.stderr);
@@ -1693,12 +1693,12 @@ fn assert_empty_agent_reported_once(name: &str, args: &[&str]) {
 
 #[test]
 fn an_empty_agent_list_is_reported_once_in_a_dry_run() {
-    assert_empty_agent_reported_once("seq-agent-empty-dry", &["sequence", "seq.md", "--dry-run"]);
+    assert_empty_agent_reported_once("seq-agent-empty-dry", &["sequence", "seq.yaml", "--dry-run"]);
 }
 
 #[test]
 fn an_empty_agent_list_is_reported_once_when_a_real_run_stops() {
-    assert_empty_agent_reported_once("seq-agent-empty-real", &["sequence", "seq.md"]);
+    assert_empty_agent_reported_once("seq-agent-empty-real", &["sequence", "seq.yaml"]);
 }
 
 /// The same value supplied by a task's `with:` is one row too.
@@ -1706,9 +1706,9 @@ fn an_empty_agent_list_is_reported_once_when_a_real_run_stops() {
 fn an_empty_agent_list_from_with_is_reported_once() {
     let inline = sequence_fixture(
         "seq-agent-empty-with",
-        &[("seq.md", "---\nagent: goose\nsequence:\n  - name: one\n    prompt: ./p.md\n    with: { agent: [] }\n---\n"), ("p.md", "hi\n")],
+        &[("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: ./p.md\n    with: { agent: [] }\n"), ("p.md", "hi\n")],
     );
-    let inline_run = run(&inline, &["sequence", "seq.md", "--dry-run"]);
+    let inline_run = run(&inline, &["sequence", "seq.yaml", "--dry-run"]);
     assert!(prose(&inline_run.stderr).contains("found 1 error"), "{}", inline_run.stderr);
 }
 
@@ -1719,9 +1719,9 @@ fn an_empty_agent_list_from_with_is_reported_once() {
 fn another_schema_problem_beside_an_empty_agent_list_keeps_its_row() {
     let control = sequence_fixture(
         "seq-agent-empty-control",
-        &[("seq.md", EMPTY_AGENT_SEQ), ("task.md", "---\nagent: []\nyolo: maybe\n---\nTask body\n")],
+        &[("seq.yaml", EMPTY_AGENT_SEQ), ("task.md", "---\nagent: []\nyolo: maybe\n---\nTask body\n")],
     );
-    let control_run = run(&control, &["sequence", "seq.md", "--dry-run"]);
+    let control_run = run(&control, &["sequence", "seq.yaml", "--dry-run"]);
     let stderr = prose(&control_run.stderr);
     assert!(stderr.contains("an `agent` list needs at least one entry"), "{}", control_run.stderr);
     assert!(stderr.contains("/yolo: \"maybe\" is not of type \"boolean\""), "{}", control_run.stderr);
@@ -1793,5 +1793,41 @@ fn markdown_state_actions_each_report_once_and_keep_the_valid_sibling_preview() 
         assert_eq!(action["source"]["column"], 5);
     }
     assert!(diagnostics.iter().any(|d| d["code"] == "composition.no_executable" && d["trail"][0]["label"] == "kept"));
+    assert!(!fixture.cwd().join("effects.log").exists());
+}
+
+#[test]
+fn whole_list_state_actions_keep_their_typed_sites_in_the_passive_report() {
+    let fixture = CliProcessFixture::named("dry-run-list-state-actions");
+    install_provider_binary(&fixture, "goose");
+    let list = fixture.cwd().join("rows.yaml");
+    fs::write(&list, include_str!("../fixtures/sequence-states/forbidden-actions.yaml")).unwrap();
+    let owner = fixture.cwd().join("run.md");
+    fs::write(&owner, "---\nagent: goose\nsequence: ./rows.yaml\ninitialize: [{append_line: [effects.log, initialized]}]\n---\nReview {{ seq.name }}.\n").unwrap();
+
+    let dry = run(&fixture, &["sequence", "run.md", "--dry-run", "--json"]);
+    assert_eq!(dry.status.code(), Some(2), "{}", dry.stderr);
+    let report: Value = serde_json::from_str(&dry.stdout).unwrap();
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    let actions: Vec<_> = diagnostics.iter().filter(|d| d["code"] == "composition.markdown_row_action").collect();
+    assert_eq!(actions.len(), 4, "{report:#}");
+    for (property, line, column, row, name) in [
+        ("shell", 3, 3, Value::Null, Value::Null),
+        ("prompt", 4, 3, Value::Null, Value::Null),
+        ("task", 7, 5, Value::from(1), Value::from("draft")),
+        ("group", 8, 5, Value::from(1), Value::from("draft")),
+    ] {
+        let action = actions.iter().find(|action| action["detail"]["property"] == property).unwrap();
+        assert_eq!(action["source"]["line"], line, "{action:#}");
+        assert_eq!(action["source"]["column"], column, "{action:#}");
+        assert_eq!(action["detail"], serde_json::json!({
+            "document": biscuit_file::to_forward_slash_string(&owner),
+            "source": biscuit_file::to_forward_slash_string(&list),
+            "property": property, "row": row, "name": name,
+        }), "{action:#}");
+        assert_eq!(action["related"][0]["source"]["line"], 3, "{action:#}");
+        assert_eq!(action["related"][0]["source"]["column"], 1, "{action:#}");
+    }
+    assert!(diagnostics.iter().all(|d| d["code"] != "dm.list.template"), "{report:#}");
     assert!(!fixture.cwd().join("effects.log").exists());
 }

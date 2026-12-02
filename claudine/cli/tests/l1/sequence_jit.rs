@@ -391,7 +391,7 @@ exit 3"#,
 /// no provider is launched for it — and its stdout becomes the step's `outputs`
 /// entry, visible to the next step.
 #[test]
-fn a_shell_task_step_replaces_the_body_and_contributes_its_stdout() {
+fn a_shell_task_contributes_its_stdout_to_a_later_prompt() {
     let fixture = CliProcessFixture::named("sequence-jit");
     fake_goose(
         &fixture,

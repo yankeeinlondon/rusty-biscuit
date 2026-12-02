@@ -163,7 +163,7 @@ const INLINE_REWRITES_ANOTHER: &[(&str, &str)] = &[
 ];
 /// A sequence whose task composes an interactive inline document.
 const SEQUENCE_INLINE_INTERACTIVE: &[(&str, &str)] = &[
-    ("seq.md", "---\nsequence:\n  - name: child\n    prompt: child.md\n---\n"),
+    ("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n"),
     ("child.md", "---\nagent: goose\ninteractive: true\nprompt: Say hi.\n---\n"),
 ];
 
@@ -182,9 +182,9 @@ rows! {
     inline_compose_no_interactive_flag_launches:
         INLINE_INTERACTIVE, ["inline-compose", "doc.md", "--no-interactive"], [], Expect::Clean;
     a_sequence_task_composing_inline_interactively_is_refused:
-        SEQUENCE_INLINE_INTERACTIVE, ["sequence", "seq.md"], [], Expect::Refused(INLINE);
+        SEQUENCE_INLINE_INTERACTIVE, ["sequence", "seq.yaml"], [], Expect::Refused(INLINE);
     a_sequence_task_composing_inline_without_interactive_launches:
-        SEQUENCE_INLINE_INTERACTIVE, ["sequence", "seq.md", "--no-interactive"], [], Expect::Clean;
+        SEQUENCE_INLINE_INTERACTIVE, ["sequence", "seq.yaml", "--no-interactive"], [], Expect::Clean;
     // The run reads `interactive` from the document its `initialize` left
     // behind.
     an_inline_interactive_rewritten_in_the_document_itself_is_not_checked:
@@ -199,19 +199,19 @@ const OPENCODE_ROOT_BODY: &[(&str, &str)] = &[
     ("seq.md", "---\nagent: opencode\nsequence:\n  - name: child\n---\nDo it.\n"),
 ];
 const OPENCODE_INLINE_TASK: &[(&str, &str)] = &[
-    ("seq.md", "---\nsequence:\n  - name: child\n    prompt: child.md\n---\n"),
+    ("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n"),
     ("child.md", "---\nagent: opencode\nprompt: Say hi.\n---\n"),
 ];
 const OPENCODE_SEQUENCE: &[(&str, &str)] = &[
-    ("seq.md", "---\nsequence:\n  - name: child\n    prompt: child.md\n---\n"),
+    ("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n"),
     ("child.md", "---\nagent: opencode\n---\nDo it.\n"),
 ];
 const OPENCODE_INTERACTIVE_TASK: &[(&str, &str)] = &[
-    ("seq.md", "---\nsequence:\n  - name: child\n    prompt: child.md\n---\n"),
+    ("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n"),
     ("child.md", "---\nagent: opencode\ninteractive: true\n---\nDo it.\n"),
 ];
 const OPENCODE_INTERACTIVE_WITH: &[(&str, &str)] = &[
-    ("seq.md", "---\nsequence:\n  - name: child\n    prompt: child.md\n    with:\n      interactive: true\n---\n"),
+    ("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n    with:\n      interactive: true\n"),
     ("child.md", "---\nagent: opencode\n---\nDo it.\n"),
 ];
 
@@ -222,17 +222,17 @@ rows! {
     compose_non_interactive_setter_needs_a_model:
         OPENCODE, ["compose", "doc.md", "interactive=false"], [], Expect::Refused(MODEL);
     a_sequence_with_the_interactive_flag_needs_no_model:
-        OPENCODE_SEQUENCE, ["sequence", "seq.md", "-i"], [], Expect::Clean;
+        OPENCODE_SEQUENCE, ["sequence", "seq.yaml", "-i"], [], Expect::Clean;
     a_sequence_without_the_flag_needs_a_model:
-        OPENCODE_SEQUENCE, ["sequence", "seq.md"], [], Expect::Refused(MODEL);
+        OPENCODE_SEQUENCE, ["sequence", "seq.yaml"], [], Expect::Refused(MODEL);
     a_sequence_with_an_interactive_setter_needs_no_model:
-        OPENCODE_SEQUENCE, ["sequence", "seq.md", "interactive=true"], [], Expect::Clean;
+        OPENCODE_SEQUENCE, ["sequence", "seq.yaml", "interactive=true"], [], Expect::Clean;
     a_sequence_task_document_interactive_needs_no_model:
-        OPENCODE_INTERACTIVE_TASK, ["sequence", "seq.md"], [], Expect::Clean;
+        OPENCODE_INTERACTIVE_TASK, ["sequence", "seq.yaml"], [], Expect::Clean;
     a_sequence_task_document_interactive_under_no_interactive_needs_a_model:
-        OPENCODE_INTERACTIVE_TASK, ["sequence", "seq.md", "--no-interactive"], [], Expect::Refused(MODEL);
+        OPENCODE_INTERACTIVE_TASK, ["sequence", "seq.yaml", "--no-interactive"], [], Expect::Refused(MODEL);
     a_sequence_task_with_interactive_needs_no_model:
-        OPENCODE_INTERACTIVE_WITH, ["sequence", "seq.md"], [], Expect::Clean;
+        OPENCODE_INTERACTIVE_WITH, ["sequence", "seq.yaml"], [], Expect::Clean;
 }
 
 mod model_presence {
@@ -256,11 +256,11 @@ mod model_presence {
         compose: OPENCODE, ["compose", "doc.md"];
         inline: OPENCODE_INLINE, ["inline-compose", "doc.md"];
         root_body: OPENCODE_ROOT_BODY, ["sequence", "seq.md"];
-        chained_task: OPENCODE_SEQUENCE, ["sequence", "seq.md"];
-        inline_task: OPENCODE_INLINE_TASK, ["sequence", "seq.md"];
+        chained_task: OPENCODE_SEQUENCE, ["sequence", "seq.yaml"];
+        inline_task: OPENCODE_INLINE_TASK, ["sequence", "seq.yaml"];
     }
 
-    const ENCLOSING_MODEL: &str = "---\nagent: opencode\nmodel: opencode/model\nsequence:\n  - name: child\n    prompt: child.md\n---\n";
+    const ENCLOSING_MODEL: &str = "kind: sequence\nagent: opencode\nmodel: opencode/model\nsequence:\n  - name: child\n    prompt: child.md\n";
 
     rows! {
         empty_provider_environment: OPENCODE, ["compose", "doc.md"], ["OPENCODE_MODEL" => ""], Expect::Refused(MODEL);
@@ -279,11 +279,11 @@ mod model_presence {
             OPENCODE, ["compose", "doc.md", "--", "--", "--model=opencode/model"], [], Expect::Refused(MODEL);
         attached_short_forwarded_model: OPENCODE, ["compose", "doc.md", "--", "-mopencode/model"], [], Expect::Clean;
         a_task_with_an_empty_hint_can_use_its_enclosing_model:
-            &[("seq.md", ENCLOSING_MODEL), ("child.md", "---\nmodel: ''\n---\nDo it.\n")],
-            ["sequence", "seq.md"], [], Expect::Clean;
+            &[("seq.yaml", ENCLOSING_MODEL), ("child.md", "---\nmodel: ''\n---\nDo it.\n")],
+            ["sequence", "seq.yaml"], [], Expect::Clean;
         a_task_without_a_hint_can_use_its_enclosing_model:
-            &[("seq.md", ENCLOSING_MODEL), ("child.md", "Do it.\n")],
-            ["sequence", "seq.md"], [], Expect::Clean;
+            &[("seq.yaml", ENCLOSING_MODEL), ("child.md", "Do it.\n")],
+            ["sequence", "seq.yaml"], [], Expect::Clean;
     }
 
     #[test]
@@ -344,7 +344,7 @@ const GOOSE_INTERACTIVE_TIMEOUT: &[(&str, &str)] =
     &[("doc.md", "---\nagent: goose\ninteractive: true\ntimeout: 5m\n---\nBody.\n")];
 const GOOSE_TIMEOUT: &[(&str, &str)] = &[("doc.md", "---\nagent: goose\ntimeout: 5m\n---\nBody.\n")];
 const GOOSE_INTERACTIVE_TASK: &[(&str, &str)] = &[
-    ("seq.md", "---\nsequence:\n  - name: child\n    prompt: child.md\n---\n"),
+    ("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n"),
     ("child.md", "---\nagent: goose\ninteractive: true\n---\nDo it.\n"),
 ];
 
@@ -367,7 +367,7 @@ rows! {
     compose_interactive_with_an_environment_timeout_of_zero_launches:
         GOOSE_INTERACTIVE, ["compose", "doc.md"], ["CLAUDINE_TIMEOUT" => "0s"], Expect::Clean;
     a_sequence_task_interactive_with_a_timeout_flag_is_refused:
-        GOOSE_INTERACTIVE_TASK, ["sequence", "seq.md", "--timeout", "30s"], [], Expect::Refused(TIMEOUT);
+        GOOSE_INTERACTIVE_TASK, ["sequence", "seq.yaml", "--timeout", "30s"], [], Expect::Refused(TIMEOUT);
 }
 
 /// Defect C: `-i` beside `--timeout` or `--step-timeout` is a usage
@@ -377,7 +377,7 @@ fn usage(name: &str, command_name: &str, file: &str, flags: &[&str]) {
     let files: &[(&str, &str)] = &[
         ("doc.md", "---\nagent: goose\n---\nHello.\n"),
         ("inline.md", "---\nagent: goose\nprompt: Say hello.\n---\n"),
-        ("seq.md", "---\nagent: goose\nsequence:\n  - name: child\n    prompt: child.md\n---\n"),
+        ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: child\n    prompt: child.md\n"),
         ("child.md", "Do it.\n"),
     ];
     for dry_run in [&["--dry-run", "--json"][..], &[]] {
@@ -410,5 +410,5 @@ macro_rules! usage_rows {
 usage_rows! {
     compose_flags: "compose", "doc.md";
     inline_compose_flags: "inline-compose", "inline.md";
-    sequence_flags: "sequence", "seq.md";
+    sequence_flags: "sequence", "seq.yaml";
 }

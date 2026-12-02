@@ -176,7 +176,8 @@ cases! {
 /// `child.md` with Goose, so Phase 1c probes the body at that step.
 fn probed(condition: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", format!("---\nsequence:\n  - name: child\n    prompt: child.md\n---\nStep {}.\n", unless(condition, "1"))),
+        ("seq.md", format!("---\nsequence: ./steps.yaml\n---\nStep {}.\n", unless(condition, "1"))),
+        ("steps.yaml", "sequence:\n  - name: child\n    prompt: child.md\n".to_string()),
         ("child.md", "---\nagent: goose\n---\nDo it.\n".to_string()),
     ]
 }
@@ -185,8 +186,8 @@ fn probed(condition: &str) -> Vec<(&'static str, String)> {
 fn probed_inline(condition: &str) -> Vec<(&'static str, String)> {
     vec![
         (
-            "seq.md",
-            format!("---\nprompt: \"Step {}.\"\nsequence:\n  - name: child\n    prompt: child.md\n---\n", unless(condition, "1")),
+            "seq.yaml",
+            format!("kind: sequence\nprompt: \"Step {}.\"\nsequence:\n  - name: child\n    prompt: child.md\n", unless(condition, "1")),
         ),
         ("child.md", "---\nagent: goose\n---\nDo it.\n".to_string()),
     ]
@@ -201,8 +202,8 @@ cases! {
     probe_model_differs: probed("env.MODEL == 'other'"), ["sequence", "seq.md", "-m", "fake-model"], refused(EVALUATION);
     probe_yolo_matches: probed("env.YOLO == 'true'"), ["sequence", "seq.md", "--yolo"], clean();
     probe_yolo_differs: probed("env.YOLO == 'true'"), ["sequence", "seq.md"], refused(EVALUATION);
-    probe_inline_agent_matches: probed_inline("ctx.agent == 'goose'"), ["sequence", "seq.md"], clean();
-    probe_inline_agent_differs: probed_inline("ctx.agent == 'claude'"), ["sequence", "seq.md"], refused(EVALUATION);
+    probe_inline_agent_matches: probed_inline("ctx.agent == 'goose'"), ["sequence", "seq.yaml"], clean();
+    probe_inline_agent_differs: probed_inline("ctx.agent == 'claude'"), ["sequence", "seq.yaml"], refused(EVALUATION);
 }
 
 /// A Goose sequence whose one step composes its own body, guarded by
@@ -223,7 +224,7 @@ fn body_step_inline(condition: &str) -> Vec<(&'static str, String)> {
 /// `condition`.
 fn chained(condition: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", "---\nsequence:\n  - name: child\n    prompt: child.md\n---\n".to_string()),
+        ("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n".to_string()),
         ("child.md", format!("---\nagent: goose\n---\n{}", guarded(condition))),
     ]
 }
@@ -233,8 +234,8 @@ fn chained(condition: &str) -> Vec<(&'static str, String)> {
 fn decided_late(condition: &str) -> Vec<(&'static str, String)> {
     vec![
         (
-            "seq.md",
-            "---\nchoice: claude\nstart:\n  - set:\n      choice: goose\nsequence:\n  - name: child\n    prompt: child.md\n    with:\n      agent: \"{{ choice }}\"\n---\n"
+            "seq.yaml",
+            "kind: sequence\nchoice: claude\nstart:\n  - set:\n      choice: goose\nsequence:\n  - name: child\n    prompt: child.md\n    with:\n      agent: \"{{ choice }}\"\n"
                 .to_string(),
         ),
         ("child.md", format!("---\n---\n{}", guarded(condition))),
@@ -248,17 +249,17 @@ cases! {
     body_step_differs: body_step("env.AGENT == 'claude'"), ["sequence", "seq.md"], refused(EMPTY);
     body_step_inline_matches: body_step_inline("env.AGENT == 'goose'"), ["sequence", "seq.md"], launched_inline();
     body_step_inline_differs: body_step_inline("env.AGENT == 'claude'"), ["sequence", "seq.md"], refused(EVALUATION);
-    chained_task_matches: chained("env.AGENT == 'goose'"), ["sequence", "seq.md"], clean();
-    chained_task_ctx_matches: chained("ctx.agent == 'goose'"), ["sequence", "seq.md"], clean();
-    chained_task_differs: chained("env.AGENT == 'claude'"), ["sequence", "seq.md"], refused(EMPTY);
-    decided_at_launch_defers: decided_late("env.AGENT == 'goose'"), ["sequence", "seq.md"], unchecked("`::block` condition");
+    chained_task_matches: chained("env.AGENT == 'goose'"), ["sequence", "seq.yaml"], clean();
+    chained_task_ctx_matches: chained("ctx.agent == 'goose'"), ["sequence", "seq.yaml"], clean();
+    chained_task_differs: chained("env.AGENT == 'claude'"), ["sequence", "seq.yaml"], refused(EMPTY);
+    decided_at_launch_defers: decided_late("env.AGENT == 'goose'"), ["sequence", "seq.yaml"], unchecked("`::block` condition");
 }
 
 /// A sequence whose one task runs `child.md`, a Goose inline document whose
 /// prompt fails unless `condition`.
 fn referenced_inline(condition: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", "---\nsequence:\n  - name: child\n    prompt: child.md\n---\n".to_string()),
+        ("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n".to_string()),
         ("child.md", format!("---\nagent: goose\nprompt: \"{}\"\n---\n", unless(condition, "'Read.'"))),
     ]
 }
@@ -266,15 +267,15 @@ fn referenced_inline(condition: &str) -> Vec<(&'static str, String)> {
 // R7-F2.5: a referenced inline prompt's approval discovery runs before any
 // task, with no launch identity, so both comparisons fail there.
 cases! {
-    referenced_inline_matching_is_refused_early: referenced_inline("env.AGENT == 'goose'"), ["sequence", "seq.md"], refused(EVALUATION);
-    referenced_inline_differing_is_refused_early: referenced_inline("env.AGENT == 'claude'"), ["sequence", "seq.md"], refused(EVALUATION);
+    referenced_inline_matching_is_refused_early: referenced_inline("env.AGENT == 'goose'"), ["sequence", "seq.yaml"], refused(EVALUATION);
+    referenced_inline_differing_is_refused_early: referenced_inline("env.AGENT == 'claude'"), ["sequence", "seq.yaml"], refused(EVALUATION);
 }
 
 /// A task with `operation` running `child.md`, a Goose document with its
 /// own `loop:` whose body fails unless `env.OPERATION` is `review`.
 fn looping_operation(operation: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", format!("---\nsequence:\n  - name: child\n    prompt: child.md\n{operation}---\n")),
+        ("seq.yaml", format!("kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n{operation}")),
         (
             "child.md",
             format!("---\nagent: goose\nloop:\n  max: 1\n  until: \"loop.count >= 1\"\n---\nOp {}.\n", unless("env.OPERATION == 'review'", "1")),
@@ -285,6 +286,6 @@ fn looping_operation(operation: &str) -> Vec<(&'static str, String)> {
 // R7-F2.S1: a looping prompt document composes inside its task's scope,
 // whose environment names the task's `operation`.
 cases! {
-    looping_operation_matches: looping_operation("    operation: review\n"), ["sequence", "seq.md"], clean();
-    looping_operation_absent: looping_operation(""), ["sequence", "seq.md"], refused(EVALUATION);
+    looping_operation_matches: looping_operation("    operation: review\n"), ["sequence", "seq.yaml"], clean();
+    looping_operation_absent: looping_operation(""), ["sequence", "seq.yaml"], refused(EVALUATION);
 }

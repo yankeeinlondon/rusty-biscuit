@@ -3,7 +3,7 @@ source: claudine/cli/tests/l1/dry_run_check.rs
 expression: envelope
 ---
 {
-  "file": "/work/seq.md",
+  "file": "/work/seq.yaml",
   "outcome": "failure",
   "diagnostics": [
     {

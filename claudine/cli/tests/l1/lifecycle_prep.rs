@@ -122,7 +122,7 @@ initialize:
 ---
 Helper body
 "#;
-    let seq = r#"---
+    let seq = r#"kind: sequence
 leak: unchanged
 sequence:
   - name: first
@@ -131,9 +131,8 @@ sequence:
     prompt: "@caller.md"
   - name: after
     side_effect: { append_line: [trace.log, "outputs {{ length(seq.outputs) }} {{ leak }}"] }
----
 "#;
-    let run = run("sequence", &[("caller.md", caller), ("helper.md", helper), ("seq.md", seq)], "seq.md");
+    let run = run("sequence", &[("caller.md", caller), ("helper.md", helper), ("seq.yaml", seq)], "seq.yaml");
     assert_eq!(run.status.code(), Some(0), "stderr:\n{}", run.stderr);
     assert_eq!(run.trace, ["first", "helper outputs 0", "outputs 2 unchanged"]);
     assert_eq!(run.prompts, ["Helper body", "Caller sees unchanged"]);
@@ -201,7 +200,7 @@ mod a_targets_break_stays_in_the_target_and_its_code_decides_the_call {
         format!("---\nloop:\n  until: \"false\"\n  max: 5\nstart:\n  - break: {{ code: {code} }}\n---\nNever sent\n")
     }
 
-    const SEQ: &str = r#"---
+    const SEQ: &str = r#"kind: sequence
 loop:
   until: "loop.count >= 2"
   max: 3
@@ -210,13 +209,12 @@ sequence:
     side_effect: { append_line: [trace.log, "pass {{ loop.count }}"] }
   - name: caller
     prompt: "@caller.md"
----
 "#;
     const CALLER: &str = "---\nstart:\n  - prep: \"@target.md\"\n---\nCaller {{ loop.count }}\n";
 
     #[test]
     fn code_zero_returns_and_the_callers_loop_goes_on() {
-        let returns = run("sequence", &[("seq.md", SEQ), ("caller.md", CALLER), ("target.md", &looping_target(0))], "seq.md");
+        let returns = run("sequence", &[("seq.yaml", SEQ), ("caller.md", CALLER), ("target.md", &looping_target(0))], "seq.yaml");
         assert_eq!(returns.status.code(), Some(0), "stderr:\n{}", returns.stderr);
         assert_eq!(returns.trace, ["pass 1", "pass 2"], "the caller's loop ran both passes");
         assert_eq!(returns.prompts, ["Caller 1", "Caller 2"]);
@@ -224,7 +222,7 @@ sequence:
 
     #[test]
     fn a_non_zero_code_fails_the_call() {
-        let fails = run("sequence", &[("seq.md", SEQ), ("caller.md", CALLER), ("target.md", &looping_target(5))], "seq.md");
+        let fails = run("sequence", &[("seq.yaml", SEQ), ("caller.md", CALLER), ("target.md", &looping_target(5))], "seq.yaml");
         assert_eq!(fails.status.code(), Some(1), "stderr:\n{}", fails.stderr);
         assert!(fails.prose().contains("it exited with status 5"), "stderr:\n{}", fails.stderr);
         assert_eq!(fails.trace, ["pass 1"]);
@@ -294,18 +292,17 @@ Caller
 /// call returned and released its place in the chain.
 #[test]
 fn a_helper_called_on_every_outer_pass_runs_each_time() {
-    let seq = r#"---
+    let seq = r#"kind: sequence
 loop:
   until: "loop.count >= 3"
   max: 3
 sequence:
   - name: caller
     prompt: "@caller.md"
----
 "#;
     let caller = "---\nstart:\n  - prep: \"@helper.md\"\n---\nCaller {{ loop.count }}\n";
     let helper = "---\nfinalize:\n  - append_line: [trace.log, \"helper\"]\n---\nHelper\n";
-    let run = run("sequence", &[("seq.md", seq), ("caller.md", caller), ("helper.md", helper)], "seq.md");
+    let run = run("sequence", &[("seq.yaml", seq), ("caller.md", caller), ("helper.md", helper)], "seq.yaml");
     assert_eq!(run.status.code(), Some(0), "stderr:\n{}", run.stderr);
     assert_eq!(run.trace, ["helper", "helper", "helper"]);
     assert_eq!(run.prompts, ["Helper", "Caller 1", "Helper", "Caller 2", "Helper", "Caller 3"]);

@@ -294,7 +294,7 @@ fn a_sequence_document_selects_composition_and_its_sequence_trigger_and_types_it
     for valid in [
         "sequence: [plan, implement]\n",
         "sequence: ./steps.yaml\n",
-        "sequence:\n    - name: plan\n      prompt: ./plan.md\n      when: \"{{ true }}\"\n",
+        "sequence:\n    - name: plan\n      topic: review\n",
         "kind: sequence\nsequence: []\n",
         // A sequence document is never an inline composition, so it may carry
         // both keys the inline union tells apart.
@@ -307,7 +307,8 @@ fn a_sequence_document_selects_composition_and_its_sequence_trigger_and_types_it
     // A missing required key is reported on the root.
     assert_eq!(installed.problems("kind: sequence\n"), [""], "an explicit sequence kind requires `sequence`");
     assert_eq!(installed.problems("sequence:\n    - name: { a: 1 }\n"), ["/sequence/0/name"]);
-    assert_eq!(installed.problems("sequence:\n    - name: a\n      group: { tasks: [] }\n"), ["/sequence/0/group/tasks"]);
+    let (_, problems) = installed.yaml_problems("kind: sequence\nsequence:\n    - name: a\n      group: { tasks: [] }\n");
+    assert_eq!(problems, ["/sequence/0/group/tasks"]);
     // A removed key's problem points at its owner (the root), naming the key.
     assert_eq!(installed.problems("sequence: [plan]\nfail_fast: true\n"), [""]);
     assert_eq!(installed.problems("sequence: [plan]\nagent: { a: 1 }\n"), ["/agent"], "composition types its controls");

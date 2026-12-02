@@ -18,7 +18,7 @@ use crate::common::CliProcessFixture;
 const DOCUMENTS: &[(&str, &str)] = &[
     ("doc.md", "---\nagent: goose\n---\nHello.\n"),
     ("inline.md", "---\nagent: goose\nprompt: Say hello.\n---\n"),
-    ("seq.md", "---\nagent: goose\nsequence:\n  - name: child\n    prompt: child.md\n---\n"),
+    ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: child\n    prompt: child.md\n"),
     ("child.md", "Do it.\n"),
 ];
 
@@ -114,5 +114,5 @@ macro_rules! commands {
 commands! {
     compose: "compose", "doc.md";
     inline_compose: "inline-compose", "inline.md";
-    sequence: "sequence", "seq.md";
+    sequence: "sequence", "seq.yaml";
 }

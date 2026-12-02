@@ -71,8 +71,12 @@ an isolated property.
 Use `claudine sequence ./review.md --dry-run --json` to check the
 sequence without launching it. Each forbidden key gets its own diagnostic
 at the original row. A refused row has no prompt preview, and the report
-can still preview a readable sibling. Values written by `initialize`
-and rows from a shell command stay deferred. An authored inline row or
+can still preview a readable sibling. Markdown state rows that depend on
+`initialize` writes or on a shell command stay deferred. If a Markdown
+document calls a whole executable workflow, supply its inputs as setters
+to preview its tasks. For example, if the caller sets `research_prompt`
+in `initialize`, run `claudine sequence ./fleet.md --dry-run research_prompt=./research.md`.
+An authored inline row or
 template action is refused before lifecycle entry. A forbidden key first
 found while evaluating a sequence expression is reported in preflight,
 after `initialize` and before any row runs. A local list finding names
@@ -820,8 +824,8 @@ list:
 ---
 topic: terminals
 sequence: ./roster.yaml
-prompt: ./write-notes.md
 ---
+Write {{ seq.file }} about {{ seq.about }}.
 ```
 
 The two steps are `WezTerm` (`slug: WezTerm-notes`, `file: WezTerm-notes.md`)

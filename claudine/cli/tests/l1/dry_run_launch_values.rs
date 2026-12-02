@@ -210,7 +210,7 @@ macro_rules! doc {
 /// A sequence whose one task composes `child.md`.
 macro_rules! task {
     ($text:expr) => {
-        &[("seq.md", "---\nsequence:\n  - name: child\n    prompt: child.md\n---\n"), ("child.md", $text)]
+        &[("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n"), ("child.md", $text)]
     };
 }
 
@@ -282,10 +282,10 @@ mod independent_timeouts {
             ["sequence", "doc.md", "--interactive"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("interactive session given a timeout"));
         warning_does_not_hide_a_referenced_body_timeout:
             task!("---\nagent: codex\ninteractive: true\ntimeout: 25s\nstep_timeout_warn: banana\n---\nB.\n"),
-            ["sequence", "seq.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("interactive session given a timeout"));
+            ["sequence", "seq.yaml"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("interactive session given a timeout"));
         referenced_inline_warning_leaves_both_launch_refusals:
             task!("---\nagent: goose\ninteractive: true\ntimeout: 25s\nstep_timeout_warn: banana\nprompt: Hi.\n---\n"),
-            ["sequence", "seq.md"], [], Expect::Independent(&[(INLINE_UNSUPPORTED, Some(3)), (TIMEOUT, Some(4)), (DURATION, Some(5))], Some("Goose cannot run an interactive inline composition"));
+            ["sequence", "seq.yaml"], [], Expect::Independent(&[(INLINE_UNSUPPORTED, Some(3)), (TIMEOUT, Some(4)), (DURATION, Some(5))], Some("Goose cannot run an interactive inline composition"));
         valid_step_timeout_survives_invalid_wall_clock:
             doc!("---\nagent: codex\ninteractive: true\ntimeout: banana\nstep_timeout: 25s\n---\nB.\n"),
             ["compose", "doc.md"], [], Expect::Independent(&[(DURATION, Some(4)), (TIMEOUT, Some(5))], Some("interactive session given a timeout"));
@@ -373,28 +373,28 @@ mod task_timeout {
 
     rows! {
         literal_timeout:
-            task!("---\nagent: goose\ninteractive: true\ntimeout: 5m\n---\nDo it.\n"), ["sequence", "seq.md"], [], Expect::Refused(TIMEOUT);
+            task!("---\nagent: goose\ninteractive: true\ntimeout: 5m\n---\nDo it.\n"), ["sequence", "seq.yaml"], [], Expect::Refused(TIMEOUT);
         literal_step_timeout:
-            task!("---\nagent: goose\ninteractive: true\nstep_timeout: 5m\n---\nDo it.\n"), ["sequence", "seq.md"], [], Expect::Refused(TIMEOUT);
+            task!("---\nagent: goose\ninteractive: true\nstep_timeout: 5m\n---\nDo it.\n"), ["sequence", "seq.yaml"], [], Expect::Refused(TIMEOUT);
         interpolated_timeout:
             task!("---\nagent: goose\ninteractive: true\nduration: 5m\ntimeout: \"{{ duration }}\"\n---\nDo it.\n"),
-            ["sequence", "seq.md"], [], Expect::Refused(TIMEOUT);
+            ["sequence", "seq.yaml"], [], Expect::Refused(TIMEOUT);
         interpolated_step_timeout:
             task!("---\nagent: goose\ninteractive: true\nduration: 5m\nstep_timeout: \"{{ duration }}\"\n---\nDo it.\n"),
-            ["sequence", "seq.md"], [], Expect::Refused(TIMEOUT);
+            ["sequence", "seq.yaml"], [], Expect::Refused(TIMEOUT);
         defaulted_timeout:
             task!("---\nagent: goose\ninteractive: true\n$schema:\n  timeout: string(default(5m))\n---\nDo it.\n"),
-            ["sequence", "seq.md"], [], Expect::Refused(TIMEOUT);
+            ["sequence", "seq.yaml"], [], Expect::Refused(TIMEOUT);
         defaulted_step_timeout:
             task!("---\nagent: goose\ninteractive: true\n$schema:\n  step_timeout: string(default(5m))\n---\nDo it.\n"),
-            ["sequence", "seq.md"], [], Expect::Refused(TIMEOUT);
+            ["sequence", "seq.yaml"], [], Expect::Refused(TIMEOUT);
         // The task's own `initialize` edits the file on disk; the launch
         // keeps the timeout it loaded.
         its_own_initialize_deleting_the_timeout_keeps_the_conflict:
             task!("---\nagent: goose\ninteractive: true\ntimeout: 5m\ninitialize:\n  - delete_frontmatter: [child.md, timeout]\n---\nDo it.\n"),
-            ["sequence", "seq.md"], [], Expect::Refused(TIMEOUT);
+            ["sequence", "seq.yaml"], [], Expect::Refused(TIMEOUT);
         absent_timeout_launches:
-            task!("---\nagent: goose\ninteractive: true\n---\nDo it.\n"), ["sequence", "seq.md"], [], Expect::Clean;
+            task!("---\nagent: goose\ninteractive: true\n---\nDo it.\n"), ["sequence", "seq.yaml"], [], Expect::Clean;
     }
 }
 
@@ -407,35 +407,35 @@ mod session_mode {
 
     rows! {
         a_task_defaulted_interactive_needs_no_model:
-            task!(DEFAULT_TRUE), ["sequence", "seq.md"], [], Expect::Clean;
+            task!(DEFAULT_TRUE), ["sequence", "seq.yaml"], [], Expect::Clean;
         a_task_defaulted_non_interactive_needs_a_model:
-            task!(DEFAULT_FALSE), ["sequence", "seq.md"], [], Expect::Refused(MODEL);
+            task!(DEFAULT_FALSE), ["sequence", "seq.yaml"], [], Expect::Refused(MODEL);
         a_task_interpolated_interactive_needs_no_model:
-            task!("---\nagent: opencode\nchat: true\ninteractive: \"{{ chat }}\"\n---\nDo it.\n"), ["sequence", "seq.md"], [], Expect::Clean;
+            task!("---\nagent: opencode\nchat: true\ninteractive: \"{{ chat }}\"\n---\nDo it.\n"), ["sequence", "seq.yaml"], [], Expect::Clean;
         a_task_interpolated_non_interactive_needs_a_model:
             task!("---\nagent: opencode\nchat: false\ninteractive: \"{{ chat }}\"\n---\nDo it.\n"),
-            ["sequence", "seq.md"], [], Expect::Refused(MODEL);
+            ["sequence", "seq.yaml"], [], Expect::Refused(MODEL);
         a_compose_defaulted_interactive_needs_no_model:
             doc!(DEFAULT_TRUE), ["compose", "doc.md"], [], Expect::Clean;
         a_compose_defaulted_non_interactive_needs_a_model:
             doc!(DEFAULT_FALSE), ["compose", "doc.md"], [], Expect::Refused(MODEL);
         a_task_defaulted_interactive_with_a_timeout_is_refused:
             task!("---\nagent: goose\ntimeout: 5m\n$schema:\n  interactive: boolean(default(true))\n---\nDo it.\n"),
-            ["sequence", "seq.md"], [], Expect::Refused(TIMEOUT);
+            ["sequence", "seq.yaml"], [], Expect::Refused(TIMEOUT);
         a_compose_defaulted_interactive_with_a_timeout_is_refused:
             doc!("---\nagent: goose\ntimeout: 5m\n$schema:\n  interactive: boolean(default(true))\n---\nB.\n"),
             ["compose", "doc.md"], [], Expect::Refused(TIMEOUT);
         // The explicit mode overrides keep their precedence over a default.
         the_no_interactive_flag_overrides_a_default:
-            task!(DEFAULT_TRUE), ["sequence", "seq.md", "--no-interactive"], [], Expect::Refused(MODEL);
+            task!(DEFAULT_TRUE), ["sequence", "seq.yaml", "--no-interactive"], [], Expect::Refused(MODEL);
         a_setter_overrides_a_default:
             doc!(DEFAULT_TRUE), ["compose", "doc.md", "interactive=false"], [], Expect::Refused(MODEL);
         a_with_value_overrides_a_default:
             &[
-                ("seq.md", "---\nsequence:\n  - name: child\n    prompt: child.md\n    with:\n      interactive: false\n---\n"),
+                ("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n    with:\n      interactive: false\n"),
                 ("child.md", DEFAULT_TRUE),
             ],
-            ["sequence", "seq.md"], [], Expect::Refused(MODEL);
+            ["sequence", "seq.yaml"], [], Expect::Refused(MODEL);
     }
 }
 
@@ -517,11 +517,11 @@ mod durations {
         inline_invalid_step_timeout:
             doc!("---\nagent: goose\nprompt: Hi.\nstep_timeout: banana\n---\n"), ["inline-compose", "doc.md"], [], Expect::RefusedAt(DURATION, 4);
         task_invalid_timeout:
-            task!("---\nagent: goose\ntimeout: banana\n---\nDo it.\n"), ["sequence", "seq.md"], [], Expect::RefusedAt(DURATION, 3);
+            task!("---\nagent: goose\ntimeout: banana\n---\nDo it.\n"), ["sequence", "seq.yaml"], [], Expect::RefusedAt(DURATION, 3);
         task_invalid_step_timeout:
-            task!("---\nagent: goose\nstep_timeout: banana\n---\nDo it.\n"), ["sequence", "seq.md"], [], Expect::RefusedAt(DURATION, 3);
+            task!("---\nagent: goose\nstep_timeout: banana\n---\nDo it.\n"), ["sequence", "seq.yaml"], [], Expect::RefusedAt(DURATION, 3);
         task_valid_timeout_launches:
-            task!("---\nagent: goose\ntimeout: 5m\n---\nDo it.\n"), ["sequence", "seq.md"], [], Expect::Clean;
+            task!("---\nagent: goose\ntimeout: 5m\n---\nDo it.\n"), ["sequence", "seq.yaml"], [], Expect::Clean;
     }
 }
 
@@ -533,10 +533,10 @@ mod earlier_values {
     rows! {
         a_sequence_root_interactive_is_refused:
             &[
-                ("seq.md", "---\ninteractive: true\nsequence:\n  - name: child\n    prompt: child.md\n---\n"),
+                ("seq.yaml", "kind: sequence\ninteractive: true\nsequence:\n  - name: child\n    prompt: child.md\n"),
                 ("child.md", "---\nagent: goose\ninteractive: false\n---\nDo it.\n"),
             ],
-            ["sequence", "seq.md"], [], Expect::Refused("composition.failed");
+            ["sequence", "seq.yaml"], [], Expect::Refused("composition.failed");
     }
 }
 
@@ -574,17 +574,17 @@ mod controls {
             doc!("---\nagent: goose\nprompt: Hi.\nchoice: true\nmode: \"{{ choice }}\"\n---\n"),
             ["inline-compose", "doc.md"], [], Expect::RefusedAt(SCHEMA, 5);
         task_literal_exit_expressions:
-            task!("---\nagent: goose\nexit_expressions: 5\n---\nDo it.\n"), ["sequence", "seq.md"], [], Expect::RefusedAt(SCHEMA, 3);
+            task!("---\nagent: goose\nexit_expressions: 5\n---\nDo it.\n"), ["sequence", "seq.yaml"], [], Expect::RefusedAt(SCHEMA, 3);
         task_interpolated_mode:
-            task!("---\nagent: goose\nchoice: true\nmode: \"{{ choice }}\"\n---\nDo it.\n"), ["sequence", "seq.md"], [], Expect::RefusedAt(SCHEMA, 4);
+            task!("---\nagent: goose\nchoice: true\nmode: \"{{ choice }}\"\n---\nDo it.\n"), ["sequence", "seq.yaml"], [], Expect::RefusedAt(SCHEMA, 4);
         task_valid_mode_launches:
-            task!("---\nagent: goose\nmode: replace\n---\nDo it.\n"), ["sequence", "seq.md"], [], Expect::Clean;
+            task!("---\nagent: goose\nmode: replace\n---\nDo it.\n"), ["sequence", "seq.yaml"], [], Expect::Clean;
         a_with_value_is_judged:
             &[
-                ("seq.md", "---\nsequence:\n  - name: child\n    prompt: child.md\n    with:\n      mode: true\n---\n"),
+                ("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n    with:\n      mode: true\n"),
                 ("child.md", "---\nagent: goose\nmode: append\n---\nDo it.\n"),
             ],
-            ["sequence", "seq.md"], [], Expect::Refused(SCHEMA);
+            ["sequence", "seq.yaml"], [], Expect::Refused(SCHEMA);
         rewriting_an_invalid_mode_is_not_checked:
             doc!("---\nagent: goose\nmode: true\ninitialize:\n  - set_frontmatter: [doc.md, mode, append]\n---\nB.\n"),
             ["compose", "doc.md"], [], Expect::NotChecked("launch control `mode`", Live::Launches);
@@ -626,10 +626,10 @@ mod failed_preview {
     #[test]
     fn failed_previews_of_the_same_prompt_keep_each_tasks_schema_finding() {
         let fixture = staged("each-early-verdict", &[
-            ("seq.md", "---\nsequence:\n  - name: first\n    prompt: ./child.md\n  - name: second\n    prompt: ./child.md\n---\n"),
+            ("seq.yaml", "kind: sequence\nsequence:\n  - name: first\n    prompt: ./child.md\n  - name: second\n    prompt: ./child.md\n"),
             ("child.md", "---\nagent: goose\nmode: true\n---\n{{ 3 / 0 }}\n"),
         ]);
-        let run = command(&fixture, &[]).args(["sequence", "seq.md", "--dry-run", "--json"]).output().unwrap();
+        let run = command(&fixture, &[]).args(["sequence", "seq.yaml", "--dry-run", "--json"]).output().unwrap();
         let envelope: Value = serde_json::from_slice(&run.stdout).unwrap();
         assert_eq!(run.status.code(), Some(2), "{envelope:#}");
         assert_eq!(launches(&fixture), 0);
@@ -652,10 +652,10 @@ mod failed_preview {
             ["inline-compose", "doc.md"], [], Expect::Independent(&[(SCHEMA, Some(3)), (EVALUATION, Some(4))], Some("/mode"));
         chained_task_literal_mode:
             task!("---\nagent: goose\nmode: true\n---\n{{ 3 / 0 }}\n"),
-            ["sequence", "seq.md"], [], Expect::Independent(&[(SCHEMA, Some(3)), (EVALUATION, Some(5))], Some("/mode"));
+            ["sequence", "seq.yaml"], [], Expect::Independent(&[(SCHEMA, Some(3)), (EVALUATION, Some(5))], Some("/mode"));
         inline_task_literal_mode:
             task!("---\nagent: goose\nmode: true\nprompt: '{{ 3 / 0 }}'\n---\n"),
-            ["sequence", "seq.md"], [], Expect::Independent(&[(SCHEMA, Some(3)), (EVALUATION, Some(4))], None);
+            ["sequence", "seq.yaml"], [], Expect::Independent(&[(SCHEMA, Some(3)), (EVALUATION, Some(4))], None);
         valid_mode_and_broken_body:
             doc!("---\nagent: goose\nmode: append\n---\n{{ 3 / 0 }}\n"),
             ["compose", "doc.md"], [], Expect::Independent(&[(EVALUATION, Some(5))], None);
@@ -670,17 +670,17 @@ mod failed_preview {
             ["compose", "doc.md", "mode=append"], [], Expect::Independent(&[(EVALUATION, Some(5))], None);
         with_mode_is_used:
             &[
-                ("seq.md", "---\nsequence:\n  - name: child\n    prompt: child.md\n    with:\n      mode: true\n---\n"),
+                ("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n    with:\n      mode: true\n"),
                 ("child.md", "---\nagent: goose\nmode: append\n---\n{{ 3 / 0 }}\n"),
             ],
-            ["sequence", "seq.md"], [], Expect::Independent(&[(SCHEMA, Some(6)), (EVALUATION, Some(5))], Some("/mode"));
+            ["sequence", "seq.yaml"], [], Expect::Independent(&[(SCHEMA, Some(6)), (EVALUATION, Some(5))], Some("/mode"));
         with_mode_is_located_in_the_selected_data_row:
             &[
-                ("seq.md", "---\nsequence: './data.yaml -> rows'\n---\n"),
+                ("seq.yaml", "sequence: './data.yaml -> rows'\n"),
                 ("data.yaml", "rows:\n  - name: child\n    prompt: child.md\n    with:\n      mode: true\n"),
                 ("child.md", "---\nagent: goose\nmode: append\n---\n{{ 3 / 0 }}\n"),
             ],
-            ["sequence", "seq.md"], [], Expect::Independent(&[(SCHEMA, Some(5)), (EVALUATION, Some(5))], Some("/mode"));
+            ["sequence", "seq.yaml"], [], Expect::Independent(&[(SCHEMA, Some(5)), (EVALUATION, Some(5))], Some("/mode"));
         known_independent_controls:
             doc!("---\nagent: goose\nmode: true\nstep_timeout_warn: true\n---\n{{ 3 / 0 }}\n"),
             ["compose", "doc.md"], [], Expect::Independent(&[(SCHEMA, Some(3)), (SCHEMA, Some(4)), (EVALUATION, Some(6))], Some("/mode"));
@@ -707,22 +707,23 @@ mod failed_preview {
             ["sequence", "doc.md"], [], Expect::Owner("doc.md", 3);
         explicit_step_root_owner:
             &[
-                ("seq.md", "---\nagent: goose\nmode: true\nsequence:\n  - name: child\n    prompt: child.md\n---\n{{ 3 / 0 }}\n"),
+                ("seq.md", "---\nagent: goose\nmode: true\nsequence: ./steps.yaml\n---\n{{ 3 / 0 }}\n"),
+                ("steps.yaml", "sequence:\n  - name: child\n    prompt: child.md\n"),
                 ("child.md", "---\nagent: goose\n---\nBody.\n"),
             ],
             ["sequence", "seq.md"], [], Expect::Owner("seq.md", 3);
         root_owner_does_not_hide_its_childs_schema_refusal:
             &[
-                ("seq.md", "---\nagent: goose\nmode: true\nsequence:\n  - name: child\n    prompt: child.md\n---\n"),
+                ("seq.yaml", "kind: sequence\nagent: goose\nmode: true\nsequence:\n  - name: child\n    prompt: child.md\n"),
                 ("child.md", "---\nagent: goose\nmode: true\n---\n{{ 3 / 0 }}\n"),
             ],
-            ["sequence", "seq.md"], [], Expect::Independent(&[(SCHEMA, Some(3)), (SCHEMA, Some(3))], Some("/mode"));
-        nested_body_owner:
+            ["sequence", "seq.yaml"], [], Expect::Independent(&[(SCHEMA, Some(3)), (SCHEMA, Some(3))], Some("/mode"));
+        nested_body_keeps_its_schema_and_preview_errors:
             &[
-                ("seq.md", "---\nagent: goose\nsequence:\n  - name: nested\n    sequence: child.md\n---\n"),
+                ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: nested\n    sequence: child.md\n"),
                 ("child.md", "---\nagent: goose\nmode: true\nsequence:\n  - name: body\n---\n{{ 3 / 0 }}\n"),
             ],
-            ["sequence", "seq.md"], [], Expect::Owner("child.md", 3);
+            ["sequence", "seq.yaml"], [], Expect::Independent(&[(EVALUATION, Some(7)), (SCHEMA, Some(3))], None);
         fixed_root_owner_reaches_the_body:
             doc!("---\nagent: goose\nmode: append\nsequence:\n  - name: body\n---\n{{ 3 / 0 }}\n"),
             ["sequence", "doc.md"], [], Expect::Independent(&[(EVALUATION, Some(7))], None);
@@ -778,7 +779,7 @@ mod defaults_after_preview_failure {
             (vec![("doc.md", $prompt)], vec![if $inline { "inline-compose" } else { "compose" }, "doc.md"])
         };
         (referenced, $prompt:expr, $inline:expr) => {
-            (task!($prompt).to_vec(), vec!["sequence", "seq.md"])
+            (task!($prompt).to_vec(), vec!["sequence", "seq.yaml"])
         };
     }
 
@@ -843,9 +844,9 @@ mod defaults_after_preview_failure {
 
     fn body(name: &str, settings: &str, prompt: &str, nested: bool, agent: &str, flags: &[&str], expected: &[&str]) {
         let document = document(agent, &format!("{settings}sequence:\n  - name: body\n"), false, prompt);
-        let root = "---\nsequence:\n  - name: nested\n    sequence: child.md\n---\n";
-        let files = if nested { vec![("seq.md", root), ("child.md", document.as_str())] } else { vec![("seq.md", document.as_str())] };
-        let mut args = vec!["sequence", "seq.md"];
+        let root = "kind: sequence\nsequence:\n  - name: nested\n    sequence: child.md\n";
+        let files = if nested { vec![("seq.yaml", root), ("child.md", document.as_str())] } else { vec![("seq.md", document.as_str())] };
+        let mut args = vec!["sequence", files[0].0];
         args.extend_from_slice(flags);
         dry(name, &files, &args, expected);
     }
@@ -902,10 +903,10 @@ mod defaults_after_preview_failure {
     #[test]
     fn a_root_probe_has_no_timeout_check_of_its_own() {
         let files = [
-            ("seq.md", "---\n$schema:\n  timeout: string(default(5m))\nsequence:\n  - name: child\n    prompt: child.md\n---\n{{ 2 / 0 }}\n"),
+            ("seq.yaml", "kind: sequence\n$schema:\n  timeout: string(default(5m))\nprompt: '{{ 2 / 0 }}'\nsequence:\n  - name: child\n    prompt: child.md\n"),
             ("child.md", "---\nagent: codex\n---\nDo it.\n"),
         ];
-        dry("root-probe-no-launch-defaults", &files, &["sequence", "seq.md", "--interactive"], &[EVALUATION]);
+        dry("root-probe-no-launch-defaults", &files, &["sequence", "seq.yaml", "--interactive"], &[EVALUATION]);
     }
 
     #[test]
@@ -919,7 +920,7 @@ mod defaults_after_preview_failure {
     #[test]
     fn a_malformed_interactive_hint_does_not_choose_non_interactive_mode() {
         let prompt = document("opencode", "interactive: 5\n", false, BAD);
-        let report = dry("malformed-session", task!(prompt.as_str()), &["sequence", "seq.md"], &[SCHEMA, EVALUATION]);
+        let report = dry("malformed-session", task!(prompt.as_str()), &["sequence", "seq.yaml"], &[SCHEMA, EVALUATION]);
         unchecked(&report, "model requirement");
     }
 
@@ -927,10 +928,10 @@ mod defaults_after_preview_failure {
     fn a_tasks_with_value_wins_over_the_default_after_a_failed_preview() {
         let prompt = document("opencode", INTERACTIVE, false, BAD);
         let files = [
-            ("seq.md", "---\nsequence:\n  - name: child\n    prompt: child.md\n    with:\n      interactive: false\n---\n"),
+            ("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n    with:\n      interactive: false\n"),
             ("child.md", prompt.as_str()),
         ];
-        dry("with-session", &files, &["sequence", "seq.md"], &[EVALUATION, MODEL]);
+        dry("with-session", &files, &["sequence", "seq.yaml"], &[EVALUATION, MODEL]);
     }
 }
 
@@ -957,7 +958,7 @@ mod guards {
             doc!("---\nagent: goose\nprompt: Hi.\nexit_expressions:\n  - patterns: []\n---\n"),
             ["inline-compose", "doc.md"], [], Expect::RefusedAt(GUARD, 4);
         task_no_pattern:
-            task!("---\nagent: goose\nexit_expressions:\n  - patterns: []\n---\nDo it.\n"), ["sequence", "seq.md"], [], Expect::RefusedAt(GUARD, 3);
+            task!("---\nagent: goose\nexit_expressions:\n  - patterns: []\n---\nDo it.\n"), ["sequence", "seq.yaml"], [], Expect::RefusedAt(GUARD, 3);
         rewriting_the_rules_is_not_checked:
             doc!("---\nagent: goose\nexit_expressions:\n  - patterns: []\ninitialize:\n  - delete_frontmatter: [doc.md, exit_expressions]\n---\nB.\n"),
             ["compose", "doc.md"], [], Expect::NotChecked("launch control `exit_expressions`", Live::Launches);
@@ -1051,17 +1052,17 @@ mod raw_hints {
             doc!("---\nagent: goose\nyolo: 5\ninitialize:\n  - say: hi\n---\nB.\n"), ["compose", "doc.md"],
             FAILED, None, Some(FAILED), "`yolo` must be a boolean (true/false), got number";
         a_tasks_literal_yolo_is_its_barriers_schema_verdict:
-            task!("---\nagent: goose\nyolo: 5\n---\nB.\n"), ["sequence", "seq.md"],
+            task!("---\nagent: goose\nyolo: 5\n---\nB.\n"), ["sequence", "seq.yaml"],
             SCHEMA, Some(3), None, "/yolo: 5 is not of type \"boolean\"";
         a_tasks_yolo_from_with_is_its_barriers_schema_verdict:
-            &[("seq.md", "---\nsequence:\n  - name: child\n    prompt: child.md\n    with: { yolo: 5 }\n---\n"),
+            &[("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n    with: { yolo: 5 }\n"),
               ("child.md", "---\nagent: goose\nyolo: true\n---\nB.\n")],
-            ["sequence", "seq.md"], SCHEMA, None, None, "/yolo: 5 is not of type \"boolean\"";
+            ["sequence", "seq.yaml"], SCHEMA, None, None, "/yolo: 5 is not of type \"boolean\"";
         a_tasks_templated_yolo_is_one_row_for_the_composed_value:
-            task!("---\nagent: goose\nn: 5\nyolo: \"{{ n }}\"\n---\nB.\n"), ["sequence", "seq.md"],
+            task!("---\nagent: goose\nn: 5\nyolo: \"{{ n }}\"\n---\nB.\n"), ["sequence", "seq.yaml"],
             FAILED, None, None, "`yolo` must be a boolean (true/false), got number";
         a_tasks_templated_model_is_one_row_for_its_selection:
-            task!("---\nagent: goose\nn: 5\nmodel: \"{{ n }}\"\n---\nB.\n"), ["sequence", "seq.md"],
+            task!("---\nagent: goose\nn: 5\nmodel: \"{{ n }}\"\n---\nB.\n"), ["sequence", "seq.yaml"],
             FAILED, None, None, "`model` must be a string or a list of strings, got number";
     }
 

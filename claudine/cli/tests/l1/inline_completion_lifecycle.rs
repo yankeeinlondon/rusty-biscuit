@@ -40,12 +40,16 @@ impl Fixture {
     /// A workspace whose active document lives in its own directory, so a test
     /// can make *only* the document's directory unwritable.
     fn new(document_text: &str) -> Self {
+        Self::with_document("doc.md", document_text)
+    }
+
+    fn with_document(name: &str, document_text: &str) -> Self {
         let workspace = CliProcessFixture::named("inline-completion-lifecycle");
         let bin = workspace.bin_dir().to_path_buf();
         let docs = workspace.cwd().join("docs");
         fs::create_dir_all(&docs).unwrap();
         workspace.seed_user_config();
-        let document = docs.join("doc.md");
+        let document = docs.join(name);
         fs::write(&document, document_text).unwrap();
         Self {
             workspace,
@@ -651,11 +655,11 @@ fn a_refused_body_fires_failure_with_the_body_unchanged_code() {
 /// `fail_fast` stops the run before step 3 launches.
 #[test]
 fn a_sequence_applies_the_verdict_per_step_and_fail_fast_stops_at_step_two() {
-    let fixture = Fixture::new(concat!(
-        "---\nagent: goose\nsequence:\n",
+    let fixture = Fixture::with_document("sequence.yaml", concat!(
+        "kind: sequence\nagent: goose\nsequence:\n",
         "  - {name: alpha, prompt: step.md}\n",
         "  - {name: beta, prompt: step.md}\n",
-        "  - {name: gamma, prompt: step.md}\n---\n",
+        "  - {name: gamma, prompt: step.md}\n",
     ));
     fs::write(
         fixture.document.parent().unwrap().join("step.md"),
@@ -889,17 +893,15 @@ mod sequence_task_with_satisfies_the_referenced_documents_completion_schema {
     /// The plan, its referenced `research.md` member, and the rewriting agent stub.
     fn staged() -> (Fixture, std::path::PathBuf) {
         let plan = concat!(
-            "---\n",
+            "kind: sequence\n",
             "agent: goose\n",
             "sequence:\n",
             "  - name: research\n",
             "    prompt: research.md\n",
             "    with:\n",
             "      researched_by: \"{{ seq.name }}\"\n",
-            "---\n",
-            "plan body\n",
         );
-        let fixture = Fixture::new(plan);
+        let fixture = Fixture::with_document("sequence.yaml", plan);
         let member = fixture.document.parent().unwrap().join("research.md");
         let member_source = concat!(
             "---\n",

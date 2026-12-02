@@ -13,21 +13,22 @@ use tempfile::TempDir;
 
 use super::providers::{HintState, LaunchDecision};
 use super::*;
+use crate::composition::sequence::preflight::runtime_fixture::load_sequence_fixture;
 use crate::composition::sequence::resolve_sequence_plan;
 
-/// Write `seq.md` with `extra` frontmatter lines above `sequence: steps`.
+/// Write `seq.yaml` with `extra` frontmatter lines above `sequence: steps`.
 fn sequence_document(dir: &Path, extra: &str, steps: &[Value]) -> String {
-    let path = dir.join("seq.md");
+    let path = dir.join("seq.yaml");
     fs::write(
         &path,
-        format!("---\n{extra}sequence: {}\n---\n\nBody.\n", serde_json::to_string(steps).unwrap()),
+        format!("kind: sequence\n{extra}sequence: {}\n", serde_json::to_string(steps).unwrap()),
     )
     .unwrap();
     path.display().to_string()
 }
 
 fn graph(path: &str) -> PreflightGraph {
-    let source = crate::composition::resolve_fixture_source(path).unwrap();
+    let source = load_sequence_fixture(path).unwrap();
     let resolution = crate::test_support::context_for(&source.resolved_path);
     let plan = resolve_sequence_plan(&source, &resolution).unwrap().expect("a sequence");
     build_preflight_graph(&plan, &source, &resolution).unwrap()
@@ -394,7 +395,7 @@ mod counted {
 fn every_root_step_state_shares_the_preparation_seed() {
     let dir = TempDir::new().unwrap();
     let path = ten_hole_steps(dir.path(), 5);
-    let source = crate::composition::resolve_fixture_source(&path).unwrap();
+    let source = load_sequence_fixture(&path).unwrap();
     let resolution = crate::test_support::context_for(&source.resolved_path);
     let plan = resolve_sequence_plan(&source, &resolution).unwrap().unwrap();
     let context = darkmatter::markdown::compose::ComposeContext::capture_for_content(dir.path(), "");

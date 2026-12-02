@@ -179,9 +179,9 @@ fn trail_then_proxy(event: &str, label: &str) -> String {
 fn successive_sequence_steps_each_read_the_map_they_captured() {
     let fixture = Fixture::new("doc-env-steps", &["a", "b"]);
     let sequence = fixture.write_doc(
-        "seq.md",
+        "seq.yaml",
         &format!(
-            "---\nsequence:\n  - name: first\n    {}  - name: second\n    {}---\n",
+            "kind: sequence\nsequence:\n  - name: first\n    {}  - name: second\n    {}",
             appending_task("first"),
             appending_task("second"),
         ),
@@ -220,9 +220,9 @@ fn group_legs_row(name: &str, execution: &str) {
     let execution = if execution == "serial" { "max_parallel: 1\n      " } else { "" };
     let fixture = Fixture::new(name, &["step", "left", "right"]);
     let sequence = fixture.write_doc(
-        "seq.md",
+        "seq.yaml",
         &format!(
-            "---\nsequence:\n  - name: grouped\n    group:\n      name: legs\n      {execution}tasks:\n        - name: left\n          {}        - name: right\n          {}---\n",
+            "kind: sequence\nsequence:\n  - name: grouped\n    group:\n      name: legs\n      {execution}tasks:\n        - name: left\n          {}        - name: right\n          {}",
             appending_task("left").replace("\n  ", "\n          "),
             appending_task("right").replace("\n  ", "\n          "),
         ),
@@ -354,9 +354,9 @@ mod a_step_runs_approved_text_only_while_its_map_leaves_it_unchanged {
     fn staged() -> (Fixture, std::path::PathBuf) {
         let fixture = Fixture::new("doc-env-approval", &["a"]);
         let sequence = fixture.write_doc(
-            "seq.md",
+            "seq.yaml",
             &format!(
-                "---\nsequence:\n  - name: first\n    shell: '{COMMAND}'\n  - name: second\n    {}---\n",
+                "kind: sequence\nsequence:\n  - name: first\n    shell: '{COMMAND}'\n  - name: second\n    {}",
                 appending_task("second"),
             ),
         );
@@ -417,8 +417,8 @@ fn a_prompt_task_and_its_transclusion_read_their_legs_map() {
     fixture.write_doc("child.md", &format!("child {READS}\n"));
     fixture.write_doc("prompt.md", &format!("---\n---\nprompt {READS}\n\n::file ./child.md\n"));
     let sequence = fixture.write_doc(
-        "seq.md",
-        "---\nsequence:\n  - name: grouped\n    group:\n      name: legs\n      max_parallel: 1\n      tasks:\n        - name: left\n          prompt: ./prompt.md\n        - name: right\n          prompt: ./prompt.md\n---\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: grouped\n    group:\n      name: legs\n      max_parallel: 1\n      tasks:\n        - name: left\n          prompt: ./prompt.md\n        - name: right\n          prompt: ./prompt.md\n",
     );
 
     let run = fixture.run(
@@ -519,9 +519,9 @@ fn shell_task_events(_fixture: &Fixture, label: &str, map: &str) -> Vec<String> 
 fn task_shells_start_from_the_map_their_step_captured() {
     let fixture = Fixture::new("doc-env-task-shell", &["a", "b"]);
     let sequence = fixture.write_doc(
-        "seq.md",
+        "seq.yaml",
         &format!(
-            "---\nsequence:\n  - name: first\n    {}  - name: second\n    {}---\n",
+            "kind: sequence\nsequence:\n  - name: first\n    {}  - name: second\n    {}",
             shell_task("first", "    "),
             shell_task("second", "    "),
         ),
@@ -554,9 +554,9 @@ fn group_leg_shells_row(name: &str, execution: &str) {
     let execution = if execution == "serial" { "max_parallel: 1\n      " } else { "" };
     let fixture = Fixture::new(name, &["step", "left", "right"]);
     let sequence = fixture.write_doc(
-        "seq.md",
+        "seq.yaml",
         &format!(
-            "---\nsequence:\n  - name: grouped\n    group:\n      name: legs\n      {execution}tasks:\n        - name: left\n          {}        - name: right\n          {}---\n",
+            "kind: sequence\nsequence:\n  - name: grouped\n    group:\n      name: legs\n      {execution}tasks:\n        - name: left\n          {}        - name: right\n          {}",
             // One log per leg: on Windows, two legs appending to one file at
             // once fail with a sharing violation.
             shell_task("left", "          ").replace("events.log", "left.log"),
@@ -604,8 +604,8 @@ fn a_later_step_selects_its_model_and_starts_its_shells_from_its_own_map() {
         ),
     );
     let sequence = fixture.write_doc(
-        "seq.md",
-        "---\nsequence:\n  - { name: first, prompt: step.md }\n  - { name: second, prompt: step.md }\n---\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - { name: first, prompt: step.md }\n  - { name: second, prompt: step.md }\n",
     );
     let map = |name: &str, model: &str| {
         let mut map = fixture.map(name);
@@ -662,8 +662,8 @@ fn each_prompt_leg_selects_its_model_from_its_own_map() {
     );
     fixture.write_doc("prompt.md", "---\n---\nmodel={{ env.MODEL }}\n");
     let sequence = fixture.write_doc(
-        "seq.md",
-        "---\nsequence:\n  - name: grouped\n    group:\n      name: legs\n      max_parallel: 1\n      tasks:\n        - name: left\n          prompt: ./prompt.md\n        - name: right\n          prompt: ./prompt.md\n---\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: grouped\n    group:\n      name: legs\n      max_parallel: 1\n      tasks:\n        - name: left\n          prompt: ./prompt.md\n        - name: right\n          prompt: ./prompt.md\n",
     );
     let map = |name: &str, model: &str| {
         let mut map = fixture.map(name);

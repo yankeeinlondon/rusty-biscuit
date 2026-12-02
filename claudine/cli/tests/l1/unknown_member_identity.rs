@@ -120,9 +120,13 @@ fn doc(fm: &str, body: &str) -> String {
     format!("---\n{fm}{HANDLERS}---\n{body}")
 }
 
+fn workflow(fm: &str) -> String {
+    format!("kind: sequence\n{fm}{HANDLERS}")
+}
+
 /// A sequence whose one step writes `ran.txt`, with `fm` beside it.
 fn flow(fm: &str) -> String {
-    doc(&format!("{fm}sequence:\n  - name: one\n    side_effect: {{ append_line: [ran.txt, ok] }}\n"), "")
+    workflow(&format!("{fm}sequence:\n  - name: one\n    side_effect: {{ append_line: [ran.txt, ok] }}\n"))
 }
 
 /// A caller that `prep`s `helper.md` (the helper's own effect writes
@@ -144,23 +148,17 @@ mod sites {
     // R4-F2.1: task `when:` and a nested sequence's loop gate.
     pub fn task_when(expr: &str) -> Vec<(&'static str, String)> {
         vec![(
-            "flow.md",
-            doc(
-                &format!("sequence:\n  - name: one\n    when: \"{expr} > 0\"\n    side_effect: {{ append_line: [ran.txt, ok] }}\n"),
-                "",
-            ),
+            "flow.yaml",
+            workflow(&format!("sequence:\n  - name: one\n    when: \"{expr} > 0\"\n    side_effect: {{ append_line: [ran.txt, ok] }}\n")),
         )]
     }
 
     pub fn nested_loop_gate(expr: &str) -> Vec<(&'static str, String)> {
         vec![(
-            "flow.md",
-            doc(
-                &format!(
-                    "sequence:\n  - name: outer\n    loop:\n      until: \"true\"\n      max: 1\n      gate:\n        - when: \"{expr} > 0\"\n          then:\n            - append_line: [ran.txt, ok]\n    sequence:\n      - name: one\n        side_effect: {{ append_line: [step.txt, ok] }}\n"
-                ),
-                "",
-            ),
+            "flow.yaml",
+            workflow(&format!(
+                "sequence:\n  - name: outer\n    loop:\n      until: \"true\"\n      max: 1\n      gate:\n        - when: \"{expr} > 0\"\n          then:\n            - append_line: [ran.txt, ok]\n    sequence:\n      - name: one\n        side_effect: {{ append_line: [step.txt, ok] }}\n"
+            )),
         )]
     }
 
@@ -181,11 +179,11 @@ mod sites {
     }
 
     pub fn sequence_start_when(expr: &str) -> Vec<(&'static str, String)> {
-        vec![("flow.md", flow(&format!("start:\n  - when: \"{expr} > 0\"\n    then:\n      - append_line: [ran.txt, ok]\n")))]
+        vec![("flow.yaml", flow(&format!("start:\n  - when: \"{expr} > 0\"\n    then:\n      - append_line: [ran.txt, ok]\n")))]
     }
 
     pub fn sequence_start_action(expr: &str) -> Vec<(&'static str, String)> {
-        vec![("flow.md", flow(&format!("start:\n  - append_line: [ran.txt, \"{{{{ {expr} }}}}\"]\n")))]
+        vec![("flow.yaml", flow(&format!("start:\n  - append_line: [ran.txt, \"{{{{ {expr} }}}}\"]\n")))]
     }
 
     // R4-F2.3: `with:` and task values.
@@ -202,8 +200,8 @@ mod sites {
     pub fn task_with(expr: &str) -> Vec<(&'static str, String)> {
         vec![
             (
-                "flow.md",
-                doc(&format!("sequence:\n  - name: one\n    prompt: ./t.md\n    with:\n      tag: \"{{{{ {expr} }}}}\"\n"), ""),
+                "flow.yaml",
+                workflow(&format!("sequence:\n  - name: one\n    prompt: ./t.md\n    with:\n      tag: \"{{{{ {expr} }}}}\"\n")),
             ),
             ("t.md", "---\nstart:\n  - append_line: [ran.txt, \"{{ tag }}\"]\n---\nvalue={{ tag }}\n".to_string()),
         ]
@@ -212,26 +210,20 @@ mod sites {
     pub fn group_variables(expr: &str) -> Vec<(&'static str, String)> {
         vec![
             (
-                "flow.md",
-                doc(
-                    &format!(
-                        "sequence:\n  - name: legs\n    group:\n      name: legs\n      variables:\n        tag: \"{{{{ {expr} }}}}\"\n      tasks:\n        - name: one\n          side_effect: {{ append_line: [ran.txt, \"{{{{ group.tag }}}}\"] }}\n"
-                    ),
-                    "",
-                ),
+                "flow.yaml",
+                workflow(&format!(
+                    "sequence:\n  - name: legs\n    group:\n      name: legs\n      variables:\n        tag: \"{{{{ {expr} }}}}\"\n      tasks:\n        - name: one\n          side_effect: {{ append_line: [ran.txt, \"{{{{ group.tag }}}}\"] }}\n"
+                )),
             ),
         ]
     }
 
     pub fn task_timeout(expr: &str) -> Vec<(&'static str, String)> {
         vec![(
-            "flow.md",
-            doc(
-                &format!(
-                    "sequence:\n  - name: one\n    shell: \"argv-recorder ran\"\n    timeout: \"{{{{ {expr} > 0 ? '5s' : 'never' }}}}\"\n"
-                ),
-                "",
-            ),
+            "flow.yaml",
+            workflow(&format!(
+                "sequence:\n  - name: one\n    shell: \"argv-recorder ran\"\n    timeout: \"{{{{ {expr} > 0 ? '5s' : 'never' }}}}\"\n"
+            )),
         )]
     }
 
@@ -239,7 +231,7 @@ mod sites {
     // a group, and a document.
     fn root_loop(expr: &str, control: &str) -> Vec<(&'static str, String)> {
         let loop_block = loop_block(expr, control, "");
-        vec![("flow.md", flow(&loop_block))]
+        vec![("flow.yaml", flow(&loop_block))]
     }
 
     fn loop_block(expr: &str, control: &str, indent: &str) -> String {
@@ -271,13 +263,10 @@ mod sites {
     fn inline_loop(expr: &str, control: &str) -> Vec<(&'static str, String)> {
         let block = loop_block(expr, control, "    ");
         vec![(
-            "flow.md",
-            doc(
-                &format!(
-                    "sequence:\n  - name: outer\n{block}    sequence:\n      - name: one\n        side_effect: {{ append_line: [ran.txt, ok] }}\n"
-                ),
-                "",
-            ),
+            "flow.yaml",
+            workflow(&format!(
+                "sequence:\n  - name: outer\n{block}    sequence:\n      - name: one\n        side_effect: {{ append_line: [ran.txt, ok] }}\n"
+            )),
         )]
     }
 
@@ -297,13 +286,10 @@ mod sites {
     fn group_loop(expr: &str, control: &str) -> Vec<(&'static str, String)> {
         let block = loop_block(expr, control, "      ");
         vec![(
-            "flow.md",
-            doc(
-                &format!(
-                    "sequence:\n  - name: legs\n    group:\n      name: legs\n{block}      tasks:\n        - name: one\n          side_effect: {{ append_line: [ran.txt, ok] }}\n"
-                ),
-                "",
-            ),
+            "flow.yaml",
+            workflow(&format!(
+                "sequence:\n  - name: legs\n    group:\n      name: legs\n{block}      tasks:\n        - name: one\n          side_effect: {{ append_line: [ran.txt, ok] }}\n"
+            )),
         )]
     }
 
@@ -334,7 +320,7 @@ mod sites {
 
     pub fn referenced_prompt(expr: &str) -> Vec<(&'static str, String)> {
         vec![
-            ("flow.md", doc("sequence:\n  - name: one\n    prompt: ./p.md\n", "")),
+            ("flow.yaml", workflow("sequence:\n  - name: one\n    prompt: ./p.md\n")),
             ("p.md", format!("---\nstart:\n  - append_line: [ran.txt, ok]\n---\nvalue={{{{ {expr} }}}}\n")),
         ]
     }

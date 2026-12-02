@@ -521,8 +521,8 @@ task one (sequence[0])
 task two (sequence[1])
   ✗ the prompt file does not exist
       prompt: ./missing.md
-      resolved to missing.md (relative to seq.md)
-      at seq.md:7:13
+      resolved to missing.md (relative to seq.yaml)
+      at seq.yaml:7:13
       hint: create missing.md before a real run, or correct the
             `prompt:` reference
 
@@ -533,6 +533,11 @@ One report pass reuses the observed source for each file. For example, when
 two tasks select rows from the same JSON5 file, both can report a typo at
 the same authored key. Each finding keeps its own task trail and the
 coordinates come from one source index.
+
+When `initialize` writes a value the schema refuses, the report names the
+lifecycle `set` that supplied it. For example, if `set: {count: abc}`
+writes to a property declared `number(required)`, the finding identifies
+`count` and its supplier.
 
 These are the points where preflight can refuse a run, in the order it
 meets them, and what the report collects beside the failure:

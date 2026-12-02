@@ -215,7 +215,7 @@ launches, even when its `when:` is false:
 
 ```text
 ⤫ CompositionError: task provider selection failed
-  step 2 (`later`) in seq.md names its provider with tasks[1].with.agent in seq.md.
+  step 2 (`later`) in seq.yaml names its provider with tasks[1].with.agent in seq.yaml.
 ```
 
 A hint that reads the provider it selects (`agent: "{{ env.AGENT }}"`, or
@@ -229,7 +229,7 @@ decides that key. That includes a read through another value: with
 | `agent: "{{ env.AGENT }}"` (or `ctx.agent`) | `--claude`, `--provider claude`, or a caller's `agent=` |
 | `model: "{{ env.MODEL }}"` (or `ctx.model`) | `--model`, a `MODEL` or provider-specific model variable (`CLAUDE_MODEL` for Claude), or a caller's `model=` |
 
-So `claudine sequence seq.md --claude` runs a task whose prompt says
+So `claudine sequence seq.yaml --claude` runs a task whose prompt says
 `agent: "{{ env.AGENT }}"` on Claude, and the prompt reads `claude` there.
 A provider flag does not excuse a circular `model`.
 
@@ -429,8 +429,8 @@ task one (sequence[0])
 task two (sequence[1])
   ✗ the prompt file does not exist
       prompt: ./missing.md
-      resolved to missing.md (relative to seq.md)
-      at seq.md:7:13
+      resolved to missing.md (relative to seq.yaml)
+      at seq.yaml:7:13
       hint: create missing.md before a real run, or correct the
             `prompt:` reference
 
@@ -911,7 +911,7 @@ What the check does:
   ```
 
   ```text
-  seq.md
+  seq.yaml
     ℹ not checked: tasks (`has_alias()` starts the login shell, which a dry run
       does not do)
   ```

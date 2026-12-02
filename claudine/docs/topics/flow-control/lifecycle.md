@@ -51,9 +51,22 @@ blocked:
 Review {{ seq.name }}.
 ```
 
-For a refusal raised while running a child, the enclosing sequence can
-use the same `err.code` predicate in its `failure` handler. See
-[Markdown sequence checks](sequences.md#run-one-markdown-action-for-each-state)
+Save the Markdown as `review.md` to catch the same refusal in a YAML caller.
+The child computes its rows when called. The caller handles the child's
+preflight refusal in its `failure` event.
+
+```yaml
+kind: sequence
+sequence:
+    - name: review
+      sequence: ./review.md
+failure:
+    - when: "err.code == 'composition.markdown_row_action'"
+      then:
+          - warn: "The review row cannot declare {{ err.detail.property }}."
+```
+
+See [Markdown sequence checks](sequences.md#run-one-markdown-action-for-each-state)
 for when Claudine can refuse an authored key before entering the lifecycle.
 
 ## Claudine Is a Lifecycle Host

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::*;
+use super::runtime_fixture::load_sequence_fixture;
 use darkmatter::markdown::lists::ListErrorCode;
 use crate::composition::sequence::resolve_sequence_plan;
 
@@ -19,7 +20,7 @@ fn write(dir: &Path, name: &str, text: &str) -> String {
 }
 
 fn build(path: &str) -> Result<(PreflightGraph, SequencePlan), CompositionError> {
-    let source = crate::composition::resolve_fixture_source(path)?;
+    let source = load_sequence_fixture(path)?;
     let resolution = crate::test_support::context_for(&source.resolved_path);
     let plan = resolve_sequence_plan(&source, &resolution)?.expect("a sequence");
     let graph = build_preflight_graph(&plan, &source, &resolution)?;
@@ -47,7 +48,7 @@ fn states(sequence: &PreflightSequence) -> Vec<Value> {
 #[test]
 fn each_inline_list_is_filled_by_its_own_template_from_the_enclosing_values() {
     let dir = TempDir::new().unwrap();
-    let path = write(dir.path(), "seq.md", r#"---
+    let path = write(dir.path(), "seq.yaml", r#"kind: sequence
 reviewer: ada
 template:
   owner: root
@@ -61,8 +62,6 @@ sequence:
       - name: red
         desc: authored
         shell: echo red
----
-Body.
 "#);
     let (graph, plan) = build(&path).unwrap();
     assert_eq!(plan.steps[0].state.extra.get("owner"), Some(&json!("root")), "the root row is the root's");
@@ -84,14 +83,14 @@ fn each_state_contract_judges_only_its_immediate_rows() {
     let child = "    $state:\n      rank: number(required)\n";
 
     // The parent's contract reaches the container row but not its children.
-    let path = write(dir.path(), "a.md", &format!(
-        "---\n{parent}sequence:\n  - name: outer\n    color: blue\n{child}    sequence:\n      - name: one\n        rank: 1\n        shell: echo one\n---\nBody.\n"
+    let path = write(dir.path(), "a.yaml", &format!(
+        "kind: sequence\n{parent}sequence:\n  - name: outer\n    color: blue\n{child}    sequence:\n      - name: one\n        rank: 1\n        shell: echo one\n"
     ));
     let (graph, _) = build(&path).unwrap();
     assert_eq!(states(root_container(&graph, 0))[0]["rank"], json!(1));
 
-    let path = write(dir.path(), "b.md", &format!(
-        "---\n{parent}sequence:\n  - name: outer\n{child}    sequence:\n      - name: one\n        rank: 1\n        shell: echo one\n---\nBody.\n"
+    let path = write(dir.path(), "b.yaml", &format!(
+        "kind: sequence\n{parent}sequence:\n  - name: outer\n{child}    sequence:\n      - name: one\n        rank: 1\n        shell: echo one\n"
     ));
     let error = build(&path).unwrap_err();
     let state = crate::test_support::list_failure(&error, ListErrorCode::State);
@@ -101,18 +100,18 @@ fn each_state_contract_judges_only_its_immediate_rows() {
         let state = crate::test_support::list_failure(&error, ListErrorCode::State);
         (state.source_file().unwrap().to_path_buf(), state.property().to_string(), state.key().unwrap().to_string())
     };
-    let path = write(dir.path(), "c.md", &format!(
-        "---\nsequence:\n  - name: outer\n{child}    sequence:\n      - name: one\n        shell: echo one\n---\nBody.\n"
+    let path = write(dir.path(), "c.yaml", &format!(
+        "kind: sequence\nsequence:\n  - name: outer\n{child}    sequence:\n      - name: one\n        shell: echo one\n"
     ));
     let (file, at, property) = violation(build(&path).unwrap_err());
-    assert_eq!((file.file_name().unwrap().to_str().unwrap(), at.as_str(), property.as_str()), ("c.md", "/tasks/0/sequence/0", "rank"));
+    assert_eq!((file.file_name().unwrap().to_str().unwrap(), at.as_str(), property.as_str()), ("c.yaml", "/tasks/0/sequence/0", "rank"));
 
-    let path = write(dir.path(), "d.md", "---\nsequence:\n  - name: fan\n    group:\n      tasks:\n        - name: leg\n          $state:\n            rank: number(required)\n          sequence:\n            - name: one\n              shell: echo one\n---\nBody.\n");
+    let path = write(dir.path(), "d.yaml", "kind: sequence\nsequence:\n  - name: fan\n    group:\n      tasks:\n        - name: leg\n          $state:\n            rank: number(required)\n          sequence:\n            - name: one\n              shell: echo one\n");
     let (_, at, _) = violation(build(&path).unwrap_err());
     assert_eq!(at, "/tasks/0/group/tasks/0/sequence/0");
 
     write(dir.path(), "task.yaml", "kind: task\n$state:\n  rank: number(required)\nsequence:\n  - name: one\n    shell: echo one\n");
-    let path = write(dir.path(), "e.md", "---\nsequence:\n  - name: external\n    task: task.yaml\n---\nBody.\n");
+    let path = write(dir.path(), "e.yaml", "kind: sequence\nsequence:\n  - name: external\n    task: task.yaml\n");
     let (file, at, _) = violation(build(&path).unwrap_err());
     assert_eq!((file.file_name().unwrap().to_str().unwrap(), at.as_str()), ("task.yaml", "/sequence/0"));
 }
@@ -124,7 +123,7 @@ fn each_state_contract_judges_only_its_immediate_rows() {
 #[test]
 fn an_inline_check_is_prepared_beside_its_container_and_not_a_document_schema() {
     let dir = TempDir::new().unwrap();
-    let path = write(dir.path(), "seq.md", "---\nsequence:\n  - name: outer\n    $schema:\n      ready: boolean(required)\n    sequence:\n      - name: one\n        shell: echo one\n---\nBody.\n");
+    let path = write(dir.path(), "seq.yaml", "kind: sequence\nsequence:\n  - name: outer\n    $schema:\n      ready: boolean(required)\n    sequence:\n      - name: one\n        shell: echo one\n");
     let (graph, _) = build(&path).unwrap();
     let outer = root_container(&graph, 0);
     let check = outer.inline_schema.as_ref().expect("the check is prepared");
@@ -134,13 +133,13 @@ fn an_inline_check_is_prepared_beside_its_container_and_not_a_document_schema() 
     assert!(outer.document_scope().is_none(), "an inline list owns no document");
 
     write(dir.path(), "child.yaml", "kind: sequence\n$schema:\n  spec: string\nsequence:\n  - name: one\n    shell: echo one\n");
-    let path = write(dir.path(), "ref.md", "---\nsequence:\n  - name: outer\n    sequence: child.yaml\n---\nBody.\n");
+    let path = write(dir.path(), "ref.yaml", "kind: sequence\nsequence:\n  - name: outer\n    sequence: child.yaml\n");
     let (graph, _) = build(&path).unwrap();
     let referenced = root_container(&graph, 0);
     assert!(referenced.inline_schema.is_none());
     assert!(referenced.document_scope().is_some_and(|scope| scope.declaring_path.ends_with("child.yaml")));
 
-    let path = write(dir.path(), "bad.md", "---\nsequence:\n  - name: outer\n    $schema: ./missing-schema.yaml\n    sequence: []\n---\nBody.\n");
+    let path = write(dir.path(), "bad.yaml", "kind: sequence\nsequence:\n  - name: outer\n    $schema: ./missing-schema.yaml\n    sequence: []\n");
     assert!(matches!(
         build(&path).unwrap_err(),
         CompositionError::SequenceDeclarationLoad { ref property, .. } if property == "tasks[0].$schema"
@@ -164,20 +163,20 @@ fn reread(graph: &PreflightGraph, frozen: &PreflightSequence) -> Result<Prefligh
 fn a_reread_judges_declarations_but_keeps_the_frozen_rows() {
     let dir = TempDir::new().unwrap();
     let text = |template: &str, state: &str, check: &str| format!(
-        "---\nsequence:\n  - name: outer\n    template:\n      tag: {template}\n    $state: {state}\n    $schema: {check}\n    sequence:\n      - name: one\n        shell: echo one\n---\nBody.\n"
+        "kind: sequence\nsequence:\n  - name: outer\n    template:\n      tag: {template}\n    $state: {state}\n    $schema: {check}\n    sequence:\n      - name: one\n        shell: echo one\n"
     );
-    let path = write(dir.path(), "seq.md", &text("v1", "{tag: string(required)}", "{a: string}"));
+    let path = write(dir.path(), "seq.yaml", &text("v1", "{tag: string(required)}", "{a: string}"));
     let (graph, _) = build(&path).unwrap();
     let frozen = root_container(&graph, 0).clone();
 
-    write(dir.path(), "seq.md", &text("v2", "{tag: number(required)}", "{b: string(required)}"));
+    write(dir.path(), "seq.yaml", &text("v2", "{tag: number(required)}", "{b: string(required)}"));
     let fresh = reread(&graph, &frozen).unwrap();
     assert_eq!(states(&fresh), states(&frozen), "rows are neither refilled nor retyped");
     assert_eq!(states(&fresh)[0]["tag"], json!("v1"));
     let check = fresh.inline_schema.as_ref().unwrap();
     assert!(check.validate(&json!({})).is_some_and(|report| !report.problems.is_empty()), "the reread check applies");
 
-    write(dir.path(), "seq.md", &text("v2", "42", "{b: string}"));
+    write(dir.path(), "seq.yaml", &text("v2", "42", "{b: string}"));
     assert!(matches!(
         reread(&graph, &frozen).unwrap_err(),
         CompositionError::SequenceDeclarationShape { ref property, .. } if property == "tasks[0].$state"
@@ -196,8 +195,8 @@ mod counted {
     fn declarations_are_prepared_once_per_owner_revision() {
         let dir = TempDir::new().unwrap();
         let rows: String = (0..12).map(|index| format!("      - name: row{index}\n        rank: {index}\n        shell: echo {index}\n")).collect();
-        let path = write(dir.path(), "seq.md", &format!(
-            "---\nsequence:\n  - name: outer\n    $state:\n      rank: number(required)\n    $schema:\n      ready: boolean\n    sequence:\n{rows}---\nBody.\n"
+        let path = write(dir.path(), "seq.yaml", &format!(
+            "kind: sequence\nsequence:\n  - name: outer\n    $state:\n      rank: number(required)\n    $schema:\n      ready: boolean\n    sequence:\n{rows}"
         ));
         let before = snapshot();
         let (graph, _) = build(&path).unwrap();
@@ -221,12 +220,12 @@ mod counted {
         let rows: String = (0..20).map(|index| format!("  - name: row{index}\n    rank: {index}\n    shell: echo {index}\n")).collect();
         let child = |tag: &str| format!("kind: sequence\n$state:\n  rank: number(required)\ntemplate:\n  tag: {tag}\nsequence:\n{rows}");
         write(dir.path(), "child.yaml", &child("v1"));
-        let path = write(dir.path(), "seq.md", &format!(
-            "---\n$state:\n  rank: number(required)\nsequence:\n  - name: nested\n    rank: 0\n    sequence: child.yaml\n{}---\nBody.\n",
+        let path = write(dir.path(), "seq.yaml", &format!(
+            "kind: sequence\n$state:\n  rank: number(required)\nsequence:\n  - name: nested\n    rank: 0\n    sequence: child.yaml\n{}",
             (1..20).map(|index| format!("  - name: root{index}\n    rank: {index}\n    shell: echo root{index}\n")).collect::<String>(),
         ));
         let before = snapshot();
-        let source = crate::composition::resolve_fixture_source(&path).unwrap();
+        let source = load_sequence_fixture(&path).unwrap();
         let resolution = crate::test_support::context_for(&source.resolved_path);
         let plan = resolve_sequence_plan(&source, &resolution).unwrap().unwrap();
         assert_eq!(snapshot().since(&before).get(Work::SequenceSchemaPrepare), 1, "the root's 20 rows share one contract");
@@ -255,7 +254,7 @@ mod counted {
     fn a_changed_schema_file_invalidates_the_prepared_check() {
         let dir = TempDir::new().unwrap();
         write(dir.path(), "check.schema.yaml", "kind: schema\n$schema:\n  ready: string\n");
-        let path = write(dir.path(), "seq.md", "---\nsequence:\n  - name: outer\n    $schema: ./check.schema.yaml\n    sequence:\n      - name: one\n        shell: echo one\n---\nBody.\n");
+        let path = write(dir.path(), "seq.yaml", "kind: sequence\nsequence:\n  - name: outer\n    $schema: ./check.schema.yaml\n    sequence:\n      - name: one\n        shell: echo one\n");
         let (graph, _) = build(&path).unwrap();
         let frozen = root_container(&graph, 0).clone();
         assert!(frozen.inline_schema.as_ref().unwrap().validate(&json!({})).is_some_and(|report| report.problems.is_empty()));
@@ -277,8 +276,8 @@ fn a_referenced_document_fills_its_rows_from_its_own_prepared_values() {
     fs::create_dir_all(dir.path().join("nested/work")).unwrap();
     write(dir.path(), "nested/work/spec.md", "# spec\n");
     write(dir.path(), "nested/child.yaml", "kind: sequence\n$schema:\n  spec: file(eager)\ntemplate:\n  where: \"{{ spec }}\"\nsequence:\n  - name: one\n    shell: echo one\n");
-    let path = write(dir.path(), "seq.md", "---\nsequence:\n  - name: outer\n    sequence: nested/child.yaml\n---\nBody.\n");
-    let source = crate::composition::resolve_fixture_source(&path).unwrap();
+    let path = write(dir.path(), "seq.yaml", "kind: sequence\nsequence:\n  - name: outer\n    sequence: nested/child.yaml\n");
+    let source = load_sequence_fixture(&path).unwrap();
     let plan = resolve_sequence_plan(&source, &crate::test_support::context_for(&source.resolved_path)).unwrap().unwrap();
     let invocation = crate::invocation_context::InvocationContext::capture_at(&crate::test_support::snapshot(), dir.path()).unwrap();
     let source_context = invocation.derive_source(&source.resolved_path).unwrap();
@@ -305,10 +304,10 @@ fn inline_declarations_resolve_from_their_declaring_file() {
     write(&dir.path().join("schemas"), "check.schema.yaml", "kind: schema\n$schema:\n  ready: boolean(required)\n");
     let caller = dir.path().join("caller/deep");
     let graph_of = |state: &str, check: &str| {
-        let path = write(&dir.path().join("decl"), "seq.md", &format!(
-            "---\nsequence:\n  - name: outer\n    $state: {state}\n    $schema: {check}\n    sequence:\n      - name: one\n        color: red\n        shell: echo one\n---\nBody.\n"
+        let path = write(&dir.path().join("decl"), "seq.yaml", &format!(
+            "kind: sequence\nsequence:\n  - name: outer\n    $state: {state}\n    $schema: {check}\n    sequence:\n      - name: one\n        color: red\n        shell: echo one\n"
         ));
-        let source = crate::composition::resolve_fixture_source(&path)?;
+        let source = load_sequence_fixture(&path)?;
         let resolution = crate::test_support::context_at(&caller);
         let plan = resolve_sequence_plan(&source, &resolution)?.expect("a sequence");
         build_preflight_graph(&plan, &source, &resolution)
@@ -325,25 +324,25 @@ fn inline_declarations_resolve_from_their_declaring_file() {
     let error = graph_of("{ color: tint@../schemas/types.yaml }", "{}").unwrap_err();
     let declaration = crate::test_support::list_failure(&error, ListErrorCode::InvalidDeclaration);
     assert_eq!(declaration.property(), "/tasks/0/$state/color");
-    assert!(declaration.source_file().unwrap().ends_with("decl/seq.md"));
+    assert!(declaration.source_file().unwrap().ends_with("decl/seq.yaml"));
     assert!(declaration.message().contains("tint"), "{}", declaration.message());
     let error = graph_of("{}", "./check.schema.yaml").unwrap_err();
     let CompositionError::SequenceDeclarationLoad { property: found, source_path, source } = &error else {
         panic!("expected SequenceDeclarationLoad, got {error:?}");
     };
     assert_eq!(found, "tasks[0].$schema");
-    assert!(source_path.ends_with("decl/seq.md"), "{}", source_path.display());
+    assert!(source_path.ends_with("decl/seq.yaml"), "{}", source_path.display());
     assert!(source.to_string().contains("check.schema.yaml"), "{source}");
 
     // The container's `$state` judges its row with the imported type.
-    let path = write(&dir.path().join("decl"), "bad.md", "---\nsequence:\n  - name: outer\n    $state: { color: shade(required)@../schemas/types.yaml }\n    sequence:\n      - name: one\n        color: green\n        shell: echo one\n---\nBody.\n");
-    let source = crate::composition::resolve_fixture_source(&path).unwrap();
+    let path = write(&dir.path().join("decl"), "bad.yaml", "kind: sequence\nsequence:\n  - name: outer\n    $state: { color: shade(required)@../schemas/types.yaml }\n    sequence:\n      - name: one\n        color: green\n        shell: echo one\n");
+    let source = load_sequence_fixture(&path).unwrap();
     let resolution = crate::test_support::context_at(&caller);
     let plan = resolve_sequence_plan(&source, &resolution).unwrap().unwrap();
     let error = build_preflight_graph(&plan, &source, &resolution).unwrap_err();
     let state = crate::test_support::list_failure(&error, ListErrorCode::State);
     assert_eq!(state.key(), Some("color"));
-    assert!(state.source_file().unwrap().ends_with("decl/bad.md"));
+    assert!(state.source_file().unwrap().ends_with("decl/bad.yaml"));
 }
 
 /// A parent's `$state` and `template` stop at a referenced child: they judge
@@ -352,8 +351,8 @@ fn inline_declarations_resolve_from_their_declaring_file() {
 fn a_parents_declarations_stop_at_a_referenced_child() {
     let dir = TempDir::new().unwrap();
     write(dir.path(), "child.yaml", "kind: sequence\nsequence:\n  - name: one\n    shell: echo one\n");
-    let parent = |row: &str| write(dir.path(), "seq.md", &format!(
-        "---\n$state:\n  color: string(required)\ntemplate:\n  tone: root\nsequence:\n  - name: nested\n{row}    sequence: child.yaml\n---\nBody.\n"
+    let parent = |row: &str| write(dir.path(), "seq.yaml", &format!(
+        "kind: sequence\n$state:\n  color: string(required)\ntemplate:\n  tone: root\nsequence:\n  - name: nested\n{row}    sequence: child.yaml\n"
     ));
     let (graph, plan) = build(&parent("    color: blue\n")).unwrap();
     assert_eq!(plan.steps[0].state.extra.get("tone"), Some(&json!("root")), "the container row is the parent's");
@@ -371,7 +370,7 @@ fn a_parents_declarations_stop_at_a_referenced_child() {
 #[test]
 fn an_inline_container_renders_with_its_own_ordered_template_and_state() {
     let dir = TempDir::new().unwrap();
-    let text = |rank: &str| format!(r#"---
+    let text = |rank: &str| format!(r#"kind: sequence
 sequence:
   - name: outer
     template:
@@ -388,15 +387,13 @@ sequence:
         slug: own
         {rank}
         shell: echo red
----
-Body.
 "#);
-    let path = write(dir.path(), "seq.md", &text("rank: 2"));
+    let path = write(dir.path(), "seq.yaml", &text("rank: 2"));
     let (graph, _) = build(&path).unwrap();
     let rows = states(root_container(&graph, 0));
     assert_eq!((rows[0]["file"].clone(), rows[1]["file"].clone()), (json!("blue-s.md"), json!("own.md")));
 
-    let path = write(dir.path(), "seq.md", &text("rank: high"));
+    let path = write(dir.path(), "seq.yaml", &text("rank: high"));
     let error = build(&path).unwrap_err();
     let state = crate::test_support::list_failure(&error, ListErrorCode::State);
     assert_eq!((state.row(), state.id()), (Some(2), Some("red")));

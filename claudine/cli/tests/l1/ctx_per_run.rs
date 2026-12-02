@@ -320,8 +320,8 @@ fn a_later_sequence_step_observes_an_earlier_steps_staging() {
     }
     let file = doc(
         &fixture,
-        "seq.md",
-        "---\nsequence:\n  - name: one\n    prompt: ./first.md\n  - name: two\n    shell: \"git add a.txt\"\n  - name: three\n    prompt: ./third.md\n---\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: one\n    prompt: ./first.md\n  - name: two\n    shell: \"git add a.txt\"\n  - name: three\n    prompt: ./third.md\n",
     );
 
     let run = run(&fixture, &["sequence", "--claude", &file]);
@@ -428,8 +428,8 @@ fn a_sequence_task_observes_an_earlier_tasks_staging() {
     );
     let file = doc(
         &fixture,
-        "seq.md",
-        "---\nsequence:\n  - name: before\n    prompt: ./read.md\n  - name: stage\n    shell: \"git add a.txt\"\n  - name: after\n    prompt: ./read.md\n---\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: before\n    prompt: ./read.md\n  - name: stage\n    shell: \"git add a.txt\"\n  - name: after\n    prompt: ./read.md\n",
     );
 
     let run = run(&fixture, &["sequence", "--claude", &file]);
@@ -462,8 +462,8 @@ fn parallel_siblings_share_one_capture_until_one_reenters() {
     // sibling has finished staging before the prompt sibling composes.
     let file = doc(
         &fixture,
-        "seq.md",
-        "---\nsequence:\n  - name: bundle\n    group:\n      name: bundle\n      max_parallel: 1\n      tasks:\n        - name: stage\n          shell: \"git add a.txt\"\n        - name: read\n          prompt: ./read.md\n---\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: bundle\n    group:\n      name: bundle\n      max_parallel: 1\n      tasks:\n        - name: stage\n          shell: \"git add a.txt\"\n        - name: read\n          prompt: ./read.md\n",
     );
 
     let run = run(&fixture, &["sequence", "--claude", &file]);
@@ -890,8 +890,8 @@ fn sequence_preflight_observes_git_state_once_for_every_prompt_document() {
     }
     let file = doc(
         &fixture,
-        "seq.md",
-        "---\nsequence:\n  - name: one\n    prompt: ./one.md\n  - name: two\n    prompt: ./two.md\n  - name: three\n    prompt: ./three.md\n---\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: one\n    prompt: ./one.md\n  - name: two\n    prompt: ./two.md\n  - name: three\n    prompt: ./three.md\n",
     );
 
     let run = run(&fixture, &["sequence", "--claude", "--perf", &file]);
@@ -903,8 +903,8 @@ fn sequence_preflight_observes_git_state_once_for_every_prompt_document() {
 #[test]
 fn container_events_refresh_current_after_nested_child_work() {
     let fixture = repo("current-container-events");
-    let source = fixture.cwd().join("sequence.md");
-    write(&source, r#"---
+    let source = fixture.cwd().join("sequence.yaml");
+    write(&source, r#"kind: sequence
 start: [{ stdout: 'root-start {{ length(current.staged_files) }}' }]
 success: [{ stdout: 'root-success {{ length(current.staged_files) }}' }]
 sequence:
@@ -919,7 +919,6 @@ sequence:
           success: [{ stdout: 'leg-success {{ length(current.staged_files) }}' }]
           sequence:
             - { name: stage, shell: 'git add a.txt' }
----
 "#);
     // The `stage` shell runs `git`; Git for Windows is outside the minimal
     // system set.

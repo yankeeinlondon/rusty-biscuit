@@ -365,14 +365,14 @@ fn downgrading_step(fixture: &CliProcessFixture) {
 }
 
 fn sequence_doc(_fail_fast: bool) -> String {
-    "---\nsequence:\n    - name: first\n      prompt: \"./step.md\"\n    - name: second\n      side_effect: { append_line: [\"events.log\", \"second step\"] }\n---\n".to_string()
+    "kind: sequence\nsequence:\n    - name: first\n      prompt: \"./step.md\"\n    - name: second\n      side_effect: { append_line: [\"events.log\", \"second step\"] }\n".to_string()
 }
 
 #[test]
 fn sequence_step_downgrade_halts_on_unhandled_failure() {
     let fixture = fixture("downgrade-sequence-fail-fast");
     downgrading_step(&fixture);
-    let doc = write_doc(&fixture, "sequence.md", &sequence_doc(true));
+    let doc = write_doc(&fixture, "sequence.yaml", &sequence_doc(true));
 
     let run = run(
         &fixture,

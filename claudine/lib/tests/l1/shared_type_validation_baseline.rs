@@ -122,11 +122,18 @@ fn outcome_record(
 
 /// Every mode's record for `case`, keyed by mode, in a fixed order.
 fn judge_all(repo: &SchemaRepo, discovered: &Discovered, case: &Case) -> Vec<(&'static str, Value)> {
-    let text = format!("---\n{}\n---\nBody.\n", case.frontmatter);
-    let path = repo.write_document(&format!("{}.md", case.name), &text);
-    let markdown = Markdown::try_from(path.as_path()).expect("document loads").with_source(ComposeSource::File(path.clone()));
-    let effective: EffectiveSchema =
-        discovered.schemas.effective_for(&markdown).expect("the schema resolves").expect("a schema applies");
+    let (path, effective, mut data): (_, EffectiveSchema, _) = if case.frontmatter.starts_with("kind: sequence\n") {
+        let text = format!("{}\n", case.frontmatter);
+        let path = repo.write_document(&format!("{}.yaml", case.name), &text);
+        let validation = crate::sequence_schema::yaml_contract(discovered, &path, &text);
+        (path, validation.effective().as_ref().clone(), validation.document_json().clone())
+    } else {
+        let text = format!("---\n{}\n---\nBody.\n", case.frontmatter);
+        let path = repo.write_document(&format!("{}.md", case.name), &text);
+        let markdown = Markdown::try_from(path.as_path()).expect("document loads").with_source(ComposeSource::File(path.clone()));
+        let effective = discovered.schemas.effective_for(&markdown).expect("the schema resolves").expect("a schema applies");
+        (path, effective, frontmatter_json(&markdown))
+    };
     let schema: &Value = &effective.json_schema;
     // The route crosses definitions ordinary preparation stores and the
     // pre-change selection (a single authored use each) inlined.
@@ -136,7 +143,6 @@ fn judge_all(repo: &SchemaRepo, discovered: &Discovered, case: &Case) -> Vec<(&'
         assert!(stored.contains(name), "{}: `{name}` is stored: {stored:?}", case.name);
     }
     let positions = build_position_map(&format!("{}\n", case.frontmatter));
-    let mut data = frontmatter_json(&markdown);
     if let Some(map) = data.as_object_mut() {
         map.remove("$schema");
     }
@@ -205,32 +211,32 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "sequence-level1-valid",
-        frontmatter: "sequence:\n    - name: one\n      prompt: \"@prompts/one.md\"\n      with: { topic: parsing }\n      when: \"ready\"\n    - group:\n          name: pair\n          max_parallel: 2\n          loop: { until: \"done\", max: 3 }\n          cancelled: [stop]\n          tasks:\n              - { name: left, shell: just left }\n              - { name: right, shell: just right }",
+        frontmatter: "kind: sequence\nsequence:\n    - name: one\n      prompt: \"@prompts/one.md\"\n      with: { topic: parsing }\n      when: \"ready\"\n    - group:\n          name: pair\n          max_parallel: 2\n          loop: { until: \"done\", max: 3 }\n          cancelled: [stop]\n          tasks:\n              - { name: left, shell: just left }\n              - { name: right, shell: just right }",
         invalid_at: &[],
     },
     Case {
-        name: "sequence-both-triggers-malformed-with",
-        frontmatter: "agent: claude\nstart: [{ info: starting }]\nsequence:\n    - name: one\n      prompt: \"@prompts/one.md\"\n      with: \"{{ payload }}\"",
+        name: "sequence-malformed-with",
+        frontmatter: "kind: sequence\nagent: claude\nstart: [{ info: starting }]\nsequence:\n    - name: one\n      prompt: \"@prompts/one.md\"\n      with: \"{{ payload }}\"",
         invalid_at: &["/sequence/0/with"],
     },
     Case {
         name: "task-in-sequence",
-        frontmatter: "agent: claude\nsequence:\n  - name: child\n    sequence: []\n    cancelled: [stop]",
+        frontmatter: "kind: sequence\nagent: claude\nsequence:\n  - name: child\n    sequence: []\n    cancelled: [stop]",
         invalid_at: &[],
     },
     Case {
         name: "task-in-sequence-invalid",
-        frontmatter: "agent: claude\nsequence:\n  - name: child\n    sequence: []\n    cancelled: [{ retry: 2 }]",
+        frontmatter: "kind: sequence\nagent: claude\nsequence:\n  - name: child\n    sequence: []\n    cancelled: [{ retry: 2 }]",
         invalid_at: &["/sequence/0/cancelled/0"],
     },
     Case {
         name: "group-in-sequence",
-        frontmatter: "agent: claude\nsequence:\n  - group:\n      tasks: [{ name: leg, shell: 'echo done' }]\n      cancelled: [stop]",
+        frontmatter: "kind: sequence\nagent: claude\nsequence:\n  - group:\n      tasks: [{ name: leg, shell: 'echo done' }]\n      cancelled: [stop]",
         invalid_at: &[],
     },
     Case {
         name: "group-in-sequence-invalid",
-        frontmatter: "agent: claude\nsequence:\n  - group:\n      tasks: [{ name: leg, shell: 'echo done' }]\n      cancelled: [{ retry: 2 }]",
+        frontmatter: "kind: sequence\nagent: claude\nsequence:\n  - group:\n      tasks: [{ name: leg, shell: 'echo done' }]\n      cancelled: [{ retry: 2 }]",
         invalid_at: &["/sequence/0/group/cancelled/0"],
     },
     Case {
@@ -338,7 +344,7 @@ route_tests! {
     inline_sections => "inline-sections",
     inline_sections_invalid => "inline-sections-invalid",
     sequence_level1_valid => "sequence-level1-valid",
-    sequence_both_triggers_malformed_with => "sequence-both-triggers-malformed-with",
+    sequence_malformed_with => "sequence-malformed-with",
     task_in_sequence => "task-in-sequence",
     task_in_sequence_invalid => "task-in-sequence-invalid",
     group_in_sequence => "group-in-sequence",

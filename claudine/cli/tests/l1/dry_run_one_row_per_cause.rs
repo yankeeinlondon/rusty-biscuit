@@ -74,7 +74,7 @@ const BAD_SLOT: &str = "kind: schema\n$schema:\n  choice: \"enum({{ choices }})\
 const LEGAL_SLOT: &str = "kind: schema\n$schema:\n  choice: \"enum({{ load_data(\\\"./choices.yaml\\\", \\\"string[]\\\") }})\"\n";
 const SLOT_DIRECT: &str = "---\n$schema: ./s.yaml\nagent: claude\nchoice: a\n---\nBody.\n";
 const SLOT_INLINE: &str = "---\n$schema: ./s.yaml\nagent: claude\nchoice: a\nprompt: \"Hello.\"\n---\n";
-const SLOT_ROOT: &str = "---\n$schema: ./s.yaml\nagent: claude\nchoice: a\nsequence:\n  - name: one\n    prompt: ./ok.md\n---\n";
+const SLOT_ROOT: &str = "kind: sequence\n$schema: ./s.yaml\nagent: claude\nchoice: a\nsequence:\n  - name: one\n    prompt: ./ok.md\n";
 const SLOT_BODY: &str = "---\n$schema: ./s.yaml\nagent: claude\nchoice: a\nsequence:\n  - name: body\n---\nBody.\n";
 
 /// A `$schema` (line 2, column 10) naming no file.
@@ -112,12 +112,11 @@ fn created(files: Vec<(&'static str, String)>) -> Vec<(&'static str, String)> {
 
 /// A sequence of tasks, each running `prompt: <file>`.
 fn tasks(prompts: &[&str], doc: &'static str, text: &str) -> Vec<(&'static str, String)> {
-    let mut seq = "---\nagent: claude\nsequence:\n".to_string();
+    let mut seq = "kind: sequence\nagent: claude\nsequence:\n".to_string();
     for (index, prompt) in prompts.iter().enumerate() {
         seq.push_str(&format!("  - name: t{index}\n    prompt: ./{prompt}\n"));
     }
-    seq.push_str("---\n");
-    vec![("seq.md", seq), (doc, text.to_string())]
+    vec![("seq.yaml", seq), (doc, text.to_string())]
 }
 
 /// `files` beside the bad slot's schema.
@@ -294,23 +293,23 @@ one_row_per_cause! {
 
     // R2-F3.2: a sequence's inline prompt file, once per task occurrence.
     inline_prompt_task_sections_are_one_row_per_occurrence: with_ok(tasks(&["notes.md", "notes.md"], "notes.md", INLINE_BOTH)),
-        ["sequence", "seq.md"] => 2, [
+        ["sequence", "seq.yaml"] => 2, [
         row(REFERENCE, "in prologue:", Some(("notes.md", 4, 11)), Some("sequence[0]")),
         row(REFERENCE, "in epilogue:", Some(("notes.md", 7, 5)), Some("sequence[0]")),
         row(REFERENCE, "in prologue:", Some(("notes.md", 4, 11)), Some("sequence[1]")),
         row(REFERENCE, "in epilogue:", Some(("notes.md", 7, 5)), Some("sequence[1]")),
     ];
     inline_prompt_task_sections_created_check_clean: created(tasks(&["notes.md", "notes.md"], "notes.md", INLINE_BOTH)),
-        ["sequence", "seq.md"] => 0, [];
+        ["sequence", "seq.yaml"] => 0, [];
 
     // R2-F3.3: the chained controls keep their one located row.
     direct_prologue_is_one_row_at_its_value: single("doc.md", DIRECT_PROLOGUE), ["compose", "doc.md"] => 2,
         [row(REFERENCE, "in prologue:", Some(("doc.md", 4, 11)), None)];
     direct_prologue_created_checks_clean: created(single("doc.md", DIRECT_PROLOGUE)), ["compose", "doc.md"] => 0, [];
-    chained_prompt_task_prologue_is_one_row: tasks(&["doc.md"], "doc.md", DIRECT_PROLOGUE), ["sequence", "seq.md"] => 2,
+    chained_prompt_task_prologue_is_one_row: tasks(&["doc.md"], "doc.md", DIRECT_PROLOGUE), ["sequence", "seq.yaml"] => 2,
         [row(REFERENCE, "in prologue:", Some(("doc.md", 4, 11)), Some("sequence[0]"))];
     chained_prompt_task_prologue_created_checks_clean: created(tasks(&["doc.md"], "doc.md", DIRECT_PROLOGUE)),
-        ["sequence", "seq.md"] => 0, [];
+        ["sequence", "seq.yaml"] => 0, [];
     body_step_prologue_is_one_row: single("seq.md", BODY_PROLOGUE), ["sequence", "seq.md"] => 2, [
         row(NO_EXECUTABLE, "composes the body", None, Some("sequence[0]")),
         row(REFERENCE, "in prologue:", Some(("seq.md", 3, 11)), Some("sequence[0]")),
@@ -333,7 +332,7 @@ one_row_per_cause! {
         row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, None),
     ];
     prompt_task_slot_is_one_typed_row_per_occurrence: bad_slot(tasks(&["doc.md", "doc.md"], "doc.md", SLOT_DIRECT)),
-        ["sequence", "seq.md"] => 2, [
+        ["sequence", "seq.yaml"] => 2, [
         row(FORBIDDEN_BINDING, "cannot read `choices`", Some(("s.yaml", 3, 20)), Some("sequence[0]")),
         row(NOT_CHECKED, LAUNCH_UNCHECKED, None, Some("sequence[0]")),
         row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, Some("sequence[0]")),
@@ -343,16 +342,16 @@ one_row_per_cause! {
         row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, Some("sequence[1]")),
         row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, Some("sequence[1]")),
     ];
-    sequence_root_slot_is_one_typed_row: bad_slot(single("seq.md", SLOT_ROOT)), ["sequence", "seq.md"] => 2, [
+    sequence_root_slot_is_one_typed_row: bad_slot(single("seq.yaml", SLOT_ROOT)), ["sequence", "seq.yaml"] => 2, [
         row(FORBIDDEN_BINDING, "cannot read `choices`", Some(("s.yaml", 3, 20)), None),
         // Phase 1c composes the root against that verdict (R7-F1.2).
-        row(NOT_CHECKED, "composition (seq.md failed its own checks)", None, None),
+        row(NOT_CHECKED, "composition (seq.yaml failed its own checks)", None, None),
         row(NOT_CHECKED, "inputs and preview", None, Some("sequence[0]")),
     ];
     direct_legal_slot_checks_clean: legal_slot(single("doc.md", SLOT_DIRECT)), ["compose", "doc.md"] => 0, [];
     inline_legal_slot_checks_clean: legal_slot(single("notes.md", SLOT_INLINE)), ["inline-compose", "notes.md"] => 0, [];
     prompt_task_legal_slot_checks_clean: legal_slot(tasks(&["doc.md", "doc.md"], "doc.md", SLOT_DIRECT)),
-        ["sequence", "seq.md"] => 0, [];
+        ["sequence", "seq.yaml"] => 0, [];
 
     // R2-F3.6: a `$schema` that cannot be prepared is the launch check's
     // class, at the `$schema` value.
@@ -369,7 +368,7 @@ one_row_per_cause! {
         row(NOT_CHECKED, INLINE_UNCHECKED, None, None),
         row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, None),
     ];
-    prompt_task_missing_schema_is_one_row: tasks(&["doc.md"], "doc.md", MISSING_SCHEMA), ["sequence", "seq.md"] => 2, [
+    prompt_task_missing_schema_is_one_row: tasks(&["doc.md"], "doc.md", MISSING_SCHEMA), ["sequence", "seq.yaml"] => 2, [
         row(SCHEMA_LOAD, "could not resolve $schema reference", Some(("doc.md", 2, 10)), Some("sequence[0]")),
         row(NOT_CHECKED, LAUNCH_UNCHECKED, None, Some("sequence[0]")),
         row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, Some("sequence[0]")),

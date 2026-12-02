@@ -34,9 +34,9 @@ const TARGET: &str = "---\ntitle: target\ninitialize:\n  \
 /// An earlier step that would create the include, then the prompt step.
 ///
 /// The shell step writes a marker too, so a test can prove no step started.
-const SEQUENCE: &str = "---\nsequence:\n    \
+const SEQUENCE: &str = "kind: sequence\nsequence:\n    \
      - name: make\n      shell: \"mkdir -p generated && echo made > step-ran.txt\"\n    \
-     - name: one\n      prompt: target.md\n---\nBody.\n";
+     - name: one\n      prompt: target.md\n";
 
 struct Case {
     fixture: CliProcessFixture,
@@ -49,7 +49,7 @@ impl Case {
         fixture.initialize_repository();
         fixture.seed_user_config();
         write(&fixture.cwd().join("target.md"), TARGET);
-        let sequence = fixture.cwd().join("seq.md");
+        let sequence = fixture.cwd().join("seq.yaml");
         write(&sequence, SEQUENCE);
         Self { fixture, sequence }
     }

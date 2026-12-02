@@ -21,6 +21,10 @@ fn root(fields: &str, body: &str) -> String {
     doc(&format!("agent: goose\n{fields}"), body)
 }
 
+fn workflow(fields: &str) -> String {
+    format!("# Executable fixture\nagent: goose\n{fields}")
+}
+
 fn child(fields: &str, body: &str) -> String {
     doc(&format!("prompt: {INLINE}\n{fields}"), body)
 }
@@ -44,12 +48,20 @@ fn run(fixture: &CliProcessFixture, args: &[&str]) -> Output {
     command(fixture).args(args).output().unwrap()
 }
 
+fn entry(fixture: &CliProcessFixture) -> &str {
+    if fixture.cwd().join("seq.yaml").is_file() {
+        "seq.yaml"
+    } else {
+        "seq.md"
+    }
+}
+
 fn sequence(fixture: &CliProcessFixture, flags: &[&str]) -> Output {
-    command(fixture).args(["sequence", "seq.md"]).args(flags).output().unwrap()
+    command(fixture).args(["sequence", entry(fixture)]).args(flags).output().unwrap()
 }
 
 fn dry(fixture: &CliProcessFixture, flags: &[&str], exit: i32) -> Output {
-    let output = command(fixture).args(["sequence", "seq.md", "--dry-run"]).args(flags).output().unwrap();
+    let output = command(fixture).args(["sequence", entry(fixture), "--dry-run"]).args(flags).output().unwrap();
     assert_eq!(output.status.code(), Some(exit), "{output:?}");
     assert!(!fixture.cwd().join("launches").exists(), "{output:?}");
     output
@@ -78,7 +90,7 @@ fn assert_dry_body(fixture: &CliProcessFixture, flags: &[&str], expected: &str) 
 
 fn assert_both_body(fixture: &CliProcessFixture, flags: &[&str], expected: &str) {
     assert_dry_body(fixture, flags, expected);
-    let live = command(fixture).args(["sequence", "seq.md", "--silent"]).args(flags).output().unwrap();
+    let live = command(fixture).args(["sequence", "seq.yaml", "--silent"]).args(flags).output().unwrap();
     assert_eq!(live.status.code(), Some(0), "{live:?}");
     assert_eq!(launch(fixture, 1).trim(), expected, "{live:?}");
     assert_no_launch(fixture, 2);
@@ -116,26 +128,27 @@ macro_rules! chained_routes {
 }
 
 chained_routes! {
-    whole_nested_uses_markdown: [("seq.md", root(WHOLE, "")), ("child.md", child(LIST, BODY))] => BODY;
-    selected_nested_uses_markdown: [("seq.md", root(SELECTED, "")), ("child.md", child(ROWS, BODY))] => BODY;
+    whole_nested_uses_markdown: [("seq.yaml", workflow(WHOLE)), ("child.md", doc(LIST, BODY))] => BODY;
+    selected_nested_uses_markdown: [("seq.yaml", workflow(SELECTED)), ("child.md", child(ROWS, BODY))] => BODY;
     task_file_nested_uses_markdown: [
-        ("seq.md", root("sequence: [{name: outer, task: ./task.yaml}]\n", "")),
+        ("seq.yaml", workflow("sequence: [{name: outer, task: ./task.yaml}]\n")),
         ("task.yaml", "kind: task\nsequence: ./child.md\n".to_string()),
-        ("child.md", child(LIST, BODY)),
+        ("child.md", doc(LIST, BODY)),
     ] => BODY;
     inline_nested_uses_markdown_even_when_the_root_probe_is_inline: [
-        ("seq.md", root(&format!("prompt: {INLINE}\nsequence: [{{name: outer, sequence: [{{name: inner}}]}}]\n"), BODY)),
+        ("seq.yaml", workflow(&format!("prompt: {INLINE}\nsequence: [{{name: outer, sequence: [{{name: inner, prompt: ./body.md}}]}}]\n"))),
+        ("body.md", BODY.to_string()),
     ] => BODY;
     nested_sections_supply_chained_body: [
-        ("seq.md", root(WHOLE, "")),
-        ("child.md", child(&format!("{LIST}prologue: ./section.md\n"), "")),
+        ("seq.yaml", workflow(WHOLE)),
+        ("child.md", doc(&format!("{LIST}prologue: ./section.md\n"), "")),
         ("section.md", "Section marker.".to_string()),
     ] => "Section marker.";
 }
 
 #[test]
 fn a_nested_body_stays_empty_with_an_authored_inline_value() {
-    let fixture = stage("nested-blank", &[("seq.md", root(WHOLE, "")), ("child.md", child(LIST, ""))]);
+    let fixture = stage("nested-blank", &[("seq.yaml", workflow(SELECTED)), ("child.md", child(ROWS, ""))]);
     let report = report(&fixture, 2);
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
@@ -147,8 +160,8 @@ fn a_nested_body_stays_empty_with_an_authored_inline_value() {
 #[test]
 fn a_nested_body_reports_its_own_missing_reference() {
     let fixture = stage("nested-reference", &[
-        ("seq.md", root(WHOLE, "")),
-        ("child.md", child(LIST, "::file ./missing-body.md")),
+        ("seq.yaml", workflow(WHOLE)),
+        ("child.md", doc(&format!("description: Missing body reference\n{LIST}"), "::file ./missing-body.md")),
     ]);
     let report = report(&fixture, 2);
     let errors = errors(&report);
@@ -163,8 +176,8 @@ fn a_nested_body_reports_its_own_missing_reference() {
 #[test]
 fn a_nested_body_ignores_the_inline_values_missing_reference() {
     let fixture = stage("nested-inline-reference", &[
-        ("seq.md", root(WHOLE, "")),
-        ("child.md", doc(&format!("prompt: |-\n  ::file ./missing-inline.md\n{LIST}"), BODY)),
+        ("seq.yaml", workflow(SELECTED)),
+        ("child.md", doc(&format!("prompt: |-\n  ::file ./missing-inline.md\n{ROWS}"), BODY)),
     ]);
     assert_both_body(&fixture, &[], BODY);
 }
@@ -174,14 +187,14 @@ macro_rules! interactivity_cases {
         #[test]
         fn $name() {
             let fixture = stage(stringify!($name), &[
-                ("seq.md", root(WHOLE, "")),
-                ("child.md", doc(&format!("{LIST}interactive: {}\n{}", $interactive, $prompt), BODY)),
+                ("seq.yaml", workflow(SELECTED)),
+                ("child.md", doc(&format!("{ROWS}interactive: {}\n{}", $interactive, $prompt), BODY)),
             ]);
             if $interactive {
                 assert_dry_body(&fixture, &[], BODY);
                 let marker = fixture.cwd().join("provider.log");
                 let live = command(&fixture).env("PROVIDER_MARKER", &marker)
-                    .args(["sequence", "seq.md", "--silent"]).output().unwrap();
+                    .args(["sequence", "seq.yaml", "--silent"]).output().unwrap();
                 assert_eq!(live.status.code(), Some(0), "{live:?}");
                 assert_eq!(fs::read_to_string(marker).unwrap().lines().count(), 1);
             } else {
@@ -204,7 +217,7 @@ const EXPLICIT: &str = "  - {name: explicit, prompt: ./child.md}\n";
 #[test]
 fn repeated_selected_rows_share_chained_mode_across_spellings() {
     let fixture = stage("repeated-chained", &[
-        ("seq.md", root(&format!("sequence:\n{REPEATED}"), "")),
+        ("seq.yaml", workflow(&format!("sequence:\n{REPEATED}"))),
         ("child.md", child(ROWS, BODY)),
     ]);
     let output = dry(&fixture, &[], 0);
@@ -219,7 +232,7 @@ fn repeated_selected_rows_share_chained_mode_across_spellings() {
 
 fn shared_registration(name: &str, rows: &str) {
     let fixture = stage(name, &[
-        ("seq.md", root(&format!("sequence:\n{rows}"), "")),
+        ("seq.yaml", workflow(&format!("sequence:\n{rows}"))),
         ("child.md", child(ROWS, BODY)),
         ("changed-1.md", child(ROWS, "First inline edit.")),
         ("changed-2.md", child(ROWS, "Second inline edit.")),
@@ -235,7 +248,7 @@ fn shared_registration(name: &str, rows: &str) {
         .env("FAKE_FIRST_REWRITE_FROM", fixture.cwd().join("changed-1.md"))
         .env("FAKE_SECOND_REWRITE_PATH", &target)
         .env("FAKE_SECOND_REWRITE_FROM", fixture.cwd().join("changed-2.md"))
-        .args(["sequence", "seq.md", "--silent"]).output().unwrap();
+        .args(["sequence", "seq.yaml", "--silent"]).output().unwrap();
     assert_eq!(live.status.code(), Some(0), "{live:?}");
     for index in [1, 2] {
         let prompt = launch(&fixture, index);
@@ -314,8 +327,8 @@ fn root_with_referenced_rows_selects_the_root_inline_prompt() {
 
 #[test]
 fn explicit_prompt_uses_its_registered_inline_mode() {
-    assert_inline_route("explicit-inline", &["sequence", "seq.md"], &[
-        ("seq.md", root("sequence: [{name: explicit, prompt: ./child.md}]\n", "")),
+    assert_inline_route("explicit-inline", &["sequence", "seq.yaml"], &[
+        ("seq.yaml", workflow("sequence: [{name: explicit, prompt: ./child.md}]\n")),
         ("child.md", child("", BODY)),
     ], "child.md", child("", "Finished edit."));
 }
@@ -323,7 +336,7 @@ fn explicit_prompt_uses_its_registered_inline_mode() {
 #[test]
 fn explicit_prompt_without_a_prompt_property_stays_chained() {
     let fixture = stage("explicit-chain", &[
-        ("seq.md", root("sequence: [{name: explicit, prompt: ./child.md}]\n", "")),
+        ("seq.yaml", workflow("sequence: [{name: explicit, prompt: ./child.md}]\n")),
         ("child.md", BODY.to_string()),
     ]);
     assert_both_body(&fixture, &[], BODY);
@@ -331,7 +344,7 @@ fn explicit_prompt_without_a_prompt_property_stays_chained() {
 
 fn input_fixture(name: &str, route: &str, rows: &str, required: &str) -> CliProcessFixture {
     stage(name, &[
-        ("seq.md", root(route, "")),
+        ("seq.yaml", workflow(route)),
         ("child.md", child(&format!("{rows}$schema: {{topic: '{required}'}}\n"), "Topic is {{ topic }}.")),
     ])
 }
@@ -366,8 +379,11 @@ fn supplied_topic_reaches_the_selected_body() {
 
 #[test]
 fn a_whole_owner_still_reports_its_own_required_input() {
-    let fixture = input_fixture("required-whole", WHOLE, LIST, "string(required)");
-    missing_topic(&fixture, &["outer"], "topic");
+    let fixture = stage("required-whole", &[
+        ("seq.yaml", workflow(WHOLE)),
+        ("child.md", doc(&format!("{LIST}$schema: {{topic: 'string(required)'}}\n"), "Topic is {{ topic }}.")),
+    ]);
+    missing_topic(&fixture, &["outer", "inner"], "topic");
 }
 
 const PARALLEL: &str = "  - name: box\n    group:\n      tasks:\n        - {name: left, sequence: './child.md -> rows'}\n        - {name: right, sequence: 'child.md -> rows'}\n";
@@ -375,7 +391,7 @@ const PARALLEL: &str = "  - name: box\n    group:\n      tasks:\n        - {name
 #[test]
 fn parallel_selected_bodies_can_share_a_chained_document() {
     let fixture = stage("parallel-chained", &[
-        ("seq.md", root(&format!("sequence:\n{PARALLEL}"), "")),
+        ("seq.yaml", workflow(&format!("sequence:\n{PARALLEL}"))),
         ("child.md", child(ROWS, BODY)),
     ]);
     let output = dry(&fixture, &[], 0);
@@ -390,7 +406,7 @@ fn parallel_selected_bodies_can_share_a_chained_document() {
 
 fn collision(name: &str, rows: &str) {
     let fixture = stage(name, &[
-        ("seq.md", root(&format!("sequence:\n{rows}"), "")),
+        ("seq.yaml", workflow(&format!("sequence:\n{rows}"))),
         ("child.md", child(ROWS, BODY)),
     ]);
     let report = report(&fixture, 2);
@@ -416,7 +432,7 @@ fn parallel_selected_bodies_collide_when_registered_after_the_group() {
 fn refreshed_group(name: &str, root_fields: &str) -> CliProcessFixture {
     let group = "kind: group\nname: box\ntasks:\n  - {name: left, sequence: './child.md -> rows'}\n";
     stage(name, &[
-        ("seq.md", root(root_fields, "")),
+        ("seq.yaml", workflow(root_fields)),
         ("writer.md", "Writer marker.".to_string()),
         ("child.md", child(ROWS, BODY)),
         ("group.yaml", format!("{group}  - {{name: right, side_effect: {{ensure_file: kept.md}}}}\n")),
@@ -425,7 +441,7 @@ fn refreshed_group(name: &str, root_fields: &str) -> CliProcessFixture {
 }
 
 fn refresh_group(fixture: &CliProcessFixture, bodies: usize) {
-    let live = command(fixture).args(["sequence", "seq.md", "--silent"])
+    let live = command(fixture).args(["sequence", "seq.yaml", "--silent"])
         .env("FAKE_FIRST_REWRITE_PATH", fixture.cwd().join("group.yaml"))
         .env("FAKE_FIRST_REWRITE_FROM", fixture.cwd().join("edited.yaml"))
         .output().unwrap();
@@ -462,7 +478,7 @@ sequence:
 #[test]
 fn failed_explicit_legs_do_not_claim_implicit_body_write_back() {
     let fixture = stage("failed-parallel-prompts", &[
-        ("seq.md", root(&format!("sequence:\n{PARALLEL}{EXPLICIT}"), "")),
+        ("seq.yaml", workflow(&format!("sequence:\n{PARALLEL}{EXPLICIT}"))),
         ("child.md", child("rows: [{name: lookup, prompt: ./missing.md}]\n", BODY)),
     ]);
     let report = report(&fixture, 2);
@@ -494,7 +510,7 @@ fn competing_writers(
     files: &[(&str, String)],
 ) -> CliProcessFixture {
     let fixture = stage(name, &[
-        ("seq.md", root(&format!("sequence:\n{rows}{CAUSE}"), "")),
+        ("seq.yaml", workflow(&format!("sequence:\n{rows}{CAUSE}"))),
         ("child.md", if registered { child(ROWS, BODY) } else { doc(ROWS, BODY) }),
         ("second.md", child(ROWS, "Second body marker.")),
     ]);
@@ -585,7 +601,7 @@ fn retired_serial_group_guidance_identifies_nested_sequence() {
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
     let removed = errors[0];
-    assert_eq!(removed["code"], "dm.schema.removed_key", "{removed:#}");
+    assert_eq!(removed["code"], "composition.lifecycle_invalid", "{removed:#}");
     assert_eq!(removed["source"]["line"], 6, "{removed:#}");
     assert_trail(removed, &["second"]);
     let hint = removed["hint"].as_str().unwrap();
@@ -608,7 +624,7 @@ fn distinct_parallel_write_back_targets_launch_both_writers() {
         .env("FAKE_FIRST_REWRITE_FROM", fixture.cwd().join("edited-second.md"))
         .env("FAKE_SECOND_REWRITE_PATH", fixture.cwd().join("child.md"))
         .env("FAKE_SECOND_REWRITE_FROM", fixture.cwd().join("edited-child.md"))
-        .args(["sequence", "seq.md"]).output().unwrap();
+        .args(["sequence", "seq.yaml"]).output().unwrap();
     assert_eq!(live.status.code(), Some(0), "{live:?}");
     assert!(launch(&fixture, 1).contains(INLINE));
     assert!(launch(&fixture, 2).contains(INLINE));
@@ -763,7 +779,7 @@ fn earlier_unregistered_candidate_leaves_the_graph_refusal_primary() {
 #[test]
 fn dynamic_plan_registrations_settle_earlier_collisions_before_a_graph_refusal() {
     let fixture = competing_writers("dynamic-collision-before-graph", "", true, &[
-        ("seq.md", root(&format!("rows:\n{PARALLEL}{BROKEN_GROUP}{REGISTER}sequence: '{{{{ rows }}}}'\n{CAUSE}"), "")),
+        ("seq.yaml", workflow(&format!("rows:\n{PARALLEL}{BROKEN_GROUP}{REGISTER}sequence: '{{{{ rows }}}}'\n{CAUSE}"))),
     ]);
     assert_primary(&fixture, "child.md");
     assert_graph_rows(&fixture, &[&["box"], &["broken"]]);
@@ -772,7 +788,7 @@ fn dynamic_plan_registrations_settle_earlier_collisions_before_a_graph_refusal()
 #[test]
 fn referenced_rows_keep_discovered_registrations_before_a_graph_refusal() {
     let fixture = competing_writers("referenced-rows-collision-before-graph", "", true, &[
-        ("seq.md", root(&format!("sequence: './steps.yaml -> rows'\n{CAUSE}"), "")),
+        ("seq.yaml", workflow(&format!("sequence: './steps.yaml -> rows'\n{CAUSE}"))),
         ("steps.yaml", format!("rows:\n{PARALLEL}{BROKEN_GROUP}{REGISTER}")),
     ]);
     assert_primary(&fixture, "child.md");
@@ -802,7 +818,7 @@ sequence:
     start: [{{when: '!ready', then: [{{error: not-ready}}]}}]
 ");
     let fixture = stage(name, &[
-        ("seq.md", root(&fields, "")),
+        ("seq.yaml", workflow(&fields)),
         ("child.md", doc(ROWS, BODY)),
     ]);
     let live = sequence(&fixture, &["--silent"]);
@@ -978,21 +994,21 @@ registration_admission_cases! {
         => "max_parallel", &["enclosing", "registering"], "max_parallel", false;
     rejected_group_from_selected_rows_does_not_register:
         String::new(),
-        [("seq.md", root(&format!("sequence: './steps.yaml -> rows'\n{CAUSE}"), "")),
+        [("seq.yaml", workflow(&format!("sequence: './steps.yaml -> rows'\n{CAUSE}"))),
          ("steps.yaml", format!("rows:\n{PARALLEL}{REGISTER_GROUP}{SECOND_PARALLEL}"))]
         => "max_parallel", &["registering"], "max_parallel", false;
     rejected_group_from_whole_root_reference_does_not_register:
         String::new(),
-        [("seq.md", root(&format!("sequence: './steps.yaml'\n{CAUSE}"), "")),
+        [("seq.yaml", workflow(&format!("sequence: './steps.yaml'\n{CAUSE}"))),
          ("steps.yaml", format!("kind: sequence\nsequence:\n{PARALLEL}{REGISTER_GROUP}{SECOND_PARALLEL}"))]
         => "max_parallel", &["registering"], "max_parallel", false;
     rejected_group_from_expression_rows_does_not_register:
         String::new(),
-        [("seq.md", root(&format!("rows:\n{PARALLEL}{REGISTER_GROUP}{SECOND_PARALLEL}sequence: '{{{{ rows }}}}'\n{CAUSE}"), ""))]
+        [("seq.yaml", workflow(&format!("rows:\n{PARALLEL}{REGISTER_GROUP}{SECOND_PARALLEL}sequence: '{{{{ rows }}}}'\n{CAUSE}")))]
         => "max_parallel", &["registering"], "max_parallel", false;
     valid_group_from_expression_rows_registers:
         String::new(),
-        [("seq.md", root(&format!("rows:\n{PARALLEL}{}{SECOND_PARALLEL}sequence: '{{{{ rows }}}}'\n{CAUSE}", REGISTER_GROUP.replace("0", "1")), ""))]
+        [("seq.yaml", workflow(&format!("rows:\n{PARALLEL}{}{SECOND_PARALLEL}sequence: '{{{{ rows }}}}'\n{CAUSE}", REGISTER_GROUP.replace("0", "1"))))]
         => "", &[], "child.md", true;
 }
 
@@ -1078,7 +1094,7 @@ fn inline_lifecycle_shape_is_refused_before_the_graph() {
 fn an_invalid_loop_cap_is_refused_before_collision_selection() {
     let registering = REGISTER_GROUP.replace("max_parallel: 0", "loop: {while: 'true', max: 0}");
     let fixture = competing_writers("early-loop-collision", &format!("{PARALLEL}{registering}{SECOND_PARALLEL}"), true, &[]);
-    assert_live_refusal(&fixture, "must be");
+    assert_live_refusal(&fixture, "greater than zero");
     assert!(!fixture.cwd().join("cause.log").exists());
     assert_registration_report(&fixture, "max", false);
 }
@@ -1112,12 +1128,12 @@ registration_admission_cases! {
         => "", &[], "child.md", true;
     admitted_group_from_selected_rows_registers:
         String::new(),
-        [("seq.md", root(&format!("sequence: './steps.yaml -> rows'\n{CAUSE}"), "")),
+        [("seq.yaml", workflow(&format!("sequence: './steps.yaml -> rows'\n{CAUSE}"))),
          ("steps.yaml", format!("rows:\n{PARALLEL}{}{SECOND_PARALLEL}", REGISTER_GROUP.replace("0", "1")))]
         => "", &[], "child.md", true;
     admitted_group_from_whole_root_reference_registers:
         String::new(),
-        [("seq.md", root(&format!("sequence: './steps.yaml'\n{CAUSE}"), "")),
+        [("seq.yaml", workflow(&format!("sequence: './steps.yaml'\n{CAUSE}"))),
          ("steps.yaml", format!("kind: sequence\nsequence:\n{PARALLEL}{}{SECOND_PARALLEL}", REGISTER_GROUP.replace("0", "1")))]
         => "", &[], "child.md", true;
 }
@@ -1153,7 +1169,7 @@ fn selection_data_sites(report: &Value) -> Vec<(&str, &str, u64, u64)> {
 #[test]
 fn selection_data_locates_template_keys_and_row_overrides() {
     let fixture = stage("root-template-selection-data", &[
-        ("seq.md", doc("template:\n  shell: echo ok\n  agent: goose\n  model: custom\nsequence:\n  - name: supplied\n  - name: authored\n    agent: opencode\n    model: row-model\n", "")),
+        ("seq.yaml", "# Selection data\ntemplate:\n  shell: echo ok\n  agent: goose\n  model: custom\nsequence:\n  - name: supplied\n  - name: authored\n    agent: opencode\n    model: row-model\n".into()),
     ]);
     crate::common::write_shell_permissions(fixture.home(), "exact echo ok");
     let value = report(&fixture, 2);
@@ -1169,7 +1185,7 @@ fn selection_data_locates_template_keys_and_row_overrides() {
 #[test]
 fn selection_data_uses_the_nested_lists_own_template() {
     let fixture = stage("nested-template-selection-data", &[
-        ("seq.md", doc("template:\n  model: root-model\nsequence:\n  - name: outer\n    template:\n      shell: echo ok\n      agent: goose\n    sequence:\n      - name: inner\n        model: row-model\n", "")),
+        ("seq.yaml", "# Selection data\ntemplate:\n  model: root-model\nsequence:\n  - name: outer\n    template:\n      shell: echo ok\n      agent: goose\n    sequence:\n      - name: inner\n        model: row-model\n".into()),
     ]);
     crate::common::write_shell_permissions(fixture.home(), "exact echo ok");
     let value = report(&fixture, 2);
@@ -1200,37 +1216,37 @@ const PROMPT_SELECTION_TEMPLATE: &str = "template:\n  prompt: ./prompt.md\n  age
 #[test]
 fn selection_data_locates_the_template_in_live_advice() {
     let fixture = stage("live-template-selection-data", &[
-        ("seq.md", root(PROMPT_SELECTION_TEMPLATE, "")),
+        ("seq.yaml", workflow(PROMPT_SELECTION_TEMPLATE)),
         ("prompt.md", "Hi.\n".into()),
     ]);
     let live = sequence(&fixture, &[]);
     assert_eq!(live.status.code(), Some(0), "{live:?}");
-    assert!(String::from_utf8_lossy(&live.stderr).contains("seq.md:5:3"), "{live:?}");
+    assert!(String::from_utf8_lossy(&live.stderr).contains("seq.yaml:5:3"), "{live:?}");
     assert_eq!(launch(&fixture, 1).trim(), "Hi.");
 }
 
 #[test]
 fn selection_data_locates_the_template_in_failed_preflight() {
     let fixture = stage("blocked-template-selection-data", &[
-        ("seq.md", root(&format!("{PROMPT_SELECTION_TEMPLATE}  - name: missing\n    prompt: ./missing.md\n"), "")),
+        ("seq.yaml", workflow(&format!("{PROMPT_SELECTION_TEMPLATE}  - name: missing\n    prompt: ./missing.md\n"))),
         ("prompt.md", "Hi.\n".into()),
     ]);
     let live = sequence(&fixture, &[]);
     assert_eq!(live.status.code(), Some(1), "{live:?}");
     let stderr = String::from_utf8_lossy(&live.stderr);
-    assert_eq!(stderr.matches("seq.md:5:3").count(), 2, "{stderr}");
+    assert_eq!(stderr.matches("seq.yaml:5:3").count(), 2, "{stderr}");
     assert_no_launch(&fixture, 1);
 }
 
 #[test]
 fn selection_data_on_a_prompt_uses_its_own_mapping_and_preserves_a_quoted_model() {
-    let source = |keys: &str| root(&format!("sequence:\n  - name: ask\n    prompt: ./prompt.md\n{keys}"), "");
+    let source = |keys: &str| workflow(&format!("sequence:\n  - name: ask\n    prompt: ./prompt.md\n{keys}"));
     let fixture = stage("prompt-selection-data", &[
-        ("seq.md", source("    agent: goose\n    model: 'vendor: custom'\n")),
+        ("seq.yaml", source("    agent: goose\n    model: 'vendor: custom'\n")),
         ("prompt.md", "Hi.\n".into()),
     ]);
     for agent in ["goose", "'goose'"] {
-        fs::write(fixture.cwd().join("seq.md"), source(&format!("    agent: {agent}\n    model: 'vendor: custom'\n"))).unwrap();
+        fs::write(fixture.cwd().join("seq.yaml"), source(&format!("    agent: {agent}\n    model: 'vendor: custom'\n"))).unwrap();
         let value = report(&fixture, 2);
         assert!(errors(&value).is_empty(), "{value:#}");
         let hints: Vec<_> = findings_with_code(&value, STEP_DATA).into_iter().map(|row| row["hint"].as_str().unwrap()).collect();
@@ -1239,7 +1255,7 @@ fn selection_data_on_a_prompt_uses_its_own_mapping_and_preserves_a_quoted_model(
             "to choose the model, set `model:` in the task's `with:`",
         ]);
     }
-    fs::write(fixture.cwd().join("seq.md"), source("    with: {agent: goose, model: 'vendor: custom'}\n")).unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), source("    with: {agent: goose, model: 'vendor: custom'}\n")).unwrap();
     assert!(findings_with_code(&report(&fixture, 0), STEP_DATA).is_empty());
 }
 
@@ -1265,10 +1281,10 @@ fn selection_data_on_body_points_to_its_document() {
 
 #[test]
 fn selection_data_on_an_effect_can_be_removed_when_unused() {
-    let source = |keys: &str| root(&format!(
+    let source = |keys: &str| workflow(&format!(
         "sequence:\n  - name: shell\n    shell: echo ok\n{keys}  - name: effect\n    side_effect: {{set: {{greeting: hi}}}}\n{keys}",
-    ), "");
-    let fixture = stage("effect-selection-data", &[("seq.md", source("    agent: 'goose'\n    model: 'custom'\n"))]);
+    ));
+    let fixture = stage("effect-selection-data", &[("seq.yaml", source("    agent: 'goose'\n    model: 'custom'\n"))]);
     crate::common::write_shell_permissions(fixture.home(), "exact echo ok");
     let value = report(&fixture, 2);
     let rows = findings_with_code(&value, STEP_DATA);
@@ -1280,13 +1296,13 @@ fn selection_data_on_an_effect_can_be_removed_when_unused() {
             assert_eq!(row["hint"], format!("remove `{key}:` if the sequence does not read `seq.{key}`"));
         }
     }
-    fs::write(fixture.cwd().join("seq.md"), source("")).unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), source("")).unwrap();
     assert!(findings_with_code(&report(&fixture, 0), STEP_DATA).is_empty());
 }
 
 #[test]
 fn selection_data_on_containers_points_to_the_child_prompt() {
-    let source = |keys: &str, overlay: &str| root(&format!(
+    let source = |keys: &str, overlay: &str| workflow(&format!(
         "sequence:
   - name: inline-group
     group: {{tasks: [{{name: leg, prompt: ./prompt.md{overlay}}}]}}
@@ -1297,20 +1313,20 @@ fn selection_data_on_containers_points_to_the_child_prompt() {
 {keys}  - name: inline-sequence
     sequence: [{{name: child, prompt: ./prompt.md{overlay}}}]
 {keys}  - name: sequence-file
-    sequence: ./child.md
+    sequence: ./child.yaml
 {keys}  - name: task-container
     task: ./container.yaml
 {keys}",
-    ), "");
+    ));
     let files = |overlay: &str| [
         ("group.yaml", format!("kind: group\ntasks: [{{name: leg, prompt: ./prompt.md{overlay}}}]\n")),
         ("catalog.yaml", format!("kind: group-catalog\ngroups: [{{name: chosen, tasks: [{{name: leg, prompt: ./prompt.md{overlay}}}]}}]\n")),
-        ("child.md", doc(&format!("sequence: [{{name: child, prompt: ./prompt.md{overlay}}}]\n"), "")),
+        ("child.yaml", format!("# Executable fixture\nsequence: [{{name: child, prompt: ./prompt.md{overlay}}}]\n")),
         ("container.yaml", format!("kind: task\nsequence: [{{name: child, prompt: ./prompt.md{overlay}}}]\n")),
     ];
     let mut initial = files("").to_vec();
     initial.push(("prompt.md", "Hi.\n".into()));
-    initial.push(("seq.md", source("    agent: goose\n    model: custom\n", "")));
+    initial.push(("seq.yaml", source("    agent: goose\n    model: custom\n", "")));
     let fixture = stage("container-selection-data", &initial);
     let value = report(&fixture, 2);
     assert!(errors(&value).is_empty(), "{value:#}");
@@ -1328,18 +1344,18 @@ fn selection_data_on_containers_points_to_the_child_prompt() {
     for (file, contents) in files(overlay) {
         fs::write(fixture.cwd().join(file), contents).unwrap();
     }
-    fs::write(fixture.cwd().join("seq.md"), source("", overlay)).unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), source("", overlay)).unwrap();
     assert!(findings_with_code(&report(&fixture, 0), STEP_DATA).is_empty());
 }
 
 fn reference_source(agent: &str, suffix: &str) -> String {
-    doc(&format!("sequence:\n  - name: ask\n    task: ./review.yaml\n    agent: {agent}\n{suffix}"), "")
+    format!("# Selection data\nsequence:\n  - name: ask\n    task: ./review.yaml\n    agent: {agent}\n{suffix}")
 }
 
 #[test]
 fn a_referenced_prompt_uses_the_terminal_task_file_in_all_reports() {
     let fixture = stage("reference-selection-data", &[
-        ("seq.md", reference_source("['goose']", "    model: 'vendor: custom'\n")),
+        ("seq.yaml", reference_source("['goose']", "    model: 'vendor: custom'\n")),
         ("review.yaml", "kind: task\ntask: ./terminal.yaml\n".into()),
         ("terminal.yaml", "kind: task\nprompt: ./prompt.md\n".into()),
         ("prompt.md", "Hi.\n".into()),
@@ -1364,7 +1380,7 @@ fn a_referenced_prompt_uses_the_terminal_task_file_in_all_reports() {
 
 fn live_reference_fixture(name: &str, tail: &str) -> CliProcessFixture {
     stage(name, &[
-        ("seq.md", root(&format!("sequence:\n  - name: ask\n    task: ./review.yaml\n    agent: 'goose'\n{tail}"), "")),
+        ("seq.yaml", workflow(&format!("sequence:\n  - name: ask\n    task: ./review.yaml\n    agent: 'goose'\n{tail}"))),
         ("review.yaml", "kind: task\ntask: ./terminal.yaml\n".into()),
         ("terminal.yaml", "kind: task\nprompt: ./prompt.md\n".into()),
         ("prompt.md", "Hi.\n".into()),
@@ -1401,7 +1417,7 @@ fn a_referenced_prompt_uses_its_mapping_in_a_stopped_preflight() {
 #[test]
 fn an_unreadable_task_reference_offers_no_prompt_mapping() {
     let fixture = stage("missing-referenced-selection-data", &[
-        ("seq.md", reference_source("goose", "")),
+        ("seq.yaml", reference_source("goose", "")),
         ("review.yaml", "kind: task\ntask: ./unreadable.yaml\n".into()),
     ]);
     let value = report(&fixture, 2);
@@ -1414,7 +1430,7 @@ fn an_unreadable_task_reference_offers_no_prompt_mapping() {
 #[test]
 fn a_prompt_file_accepts_the_suggested_provider_flag_or_its_own_mapping() {
     let fixture = stage("referenced-provider-list", &[
-        ("seq.md", reference_source("[goose]", "")),
+        ("seq.yaml", reference_source("[goose]", "")),
         ("review.yaml", "kind: task\nprompt: ./prompt.md\n".into()),
         ("prompt.md", "Hi.\n".into()),
     ]);
@@ -1425,7 +1441,7 @@ fn a_prompt_file_accepts_the_suggested_provider_flag_or_its_own_mapping() {
     let explicit = dry(&fixture, &["--json", "--provider", "goose"], 2);
     let explicit: Value = serde_json::from_slice(&explicit.stdout).unwrap();
     assert!(errors(&explicit).is_empty(), "{explicit:#}");
-    fs::write(fixture.cwd().join("seq.md"), doc("sequence: [{name: ask, task: ./review.yaml}]\n", "")).unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), "sequence: [{name: ask, task: ./review.yaml}]\n").unwrap();
     fs::write(fixture.cwd().join("review.yaml"), "kind: task\nprompt: ./prompt.md\nwith: {agent: ['goose']}\n").unwrap();
     assert!(findings_with_code(&report(&fixture, 0), UNRESOLVED_PROVIDER).is_empty());
 }
@@ -1433,7 +1449,7 @@ fn a_prompt_file_accepts_the_suggested_provider_flag_or_its_own_mapping() {
 #[test]
 fn a_referenced_effect_has_no_prompt_mapping() {
     let fixture = stage("referenced-effect-selection-data", &[
-        ("seq.md", reference_source("'goose'", "    model: custom\n")),
+        ("seq.yaml", reference_source("'goose'", "    model: custom\n")),
         ("review.yaml", "kind: task\nshell: echo ok\n".into()),
     ]);
     crate::common::write_shell_permissions(fixture.home(), "exact echo ok");
@@ -1442,22 +1458,22 @@ fn a_referenced_effect_has_no_prompt_mapping() {
     assert_eq!(rows.len(), 2, "{value:#}");
     assert_eq!(rows[0]["hint"], "remove `agent:` if the sequence does not read `seq.agent`");
     assert_eq!(rows[1]["hint"], "remove `model:` if the sequence does not read `seq.model`");
-    fs::write(fixture.cwd().join("seq.md"), doc("sequence: [{name: ask, task: ./review.yaml}]\n", "")).unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), "sequence: [{name: ask, task: ./review.yaml}]\n").unwrap();
     assert!(findings_with_code(&report(&fixture, 0), STEP_DATA).is_empty());
 }
 
 #[test]
 fn a_provider_repair_does_not_recommend_moving_an_invalid_value() {
-    let source = |agent: &str| doc(&format!("sequence: [{{name: ask, prompt: ./prompt.md, agent: {agent}}}]\n"), "");
+    let source = |agent: &str| format!("# Selection data\nsequence: [{{name: ask, prompt: ./prompt.md, agent: {agent}}}]\n");
     let fixture = stage("malformed-provider-selection-data", &[
-        ("seq.md", source("{provider: goose}")),
+        ("seq.yaml", source("{provider: goose}")),
         ("prompt.md", "Hi.\n".into()),
     ]);
     let value = report(&fixture, 2);
     let rows = findings_with_code(&value, UNRESOLVED_PROVIDER);
     assert_eq!(rows.len(), 1, "{value:#}");
     assert_eq!(rows[0]["hint"], "set `agent:` to an installed provider in the task's `with:`, or run with `--provider <provider>`");
-    fs::write(fixture.cwd().join("seq.md"), source("goose")).unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), source("goose")).unwrap();
     let value = report(&fixture, 2);
     let rows = findings_with_code(&value, UNRESOLVED_PROVIDER);
     assert_eq!(rows.len(), 1, "{value:#}");
@@ -1467,7 +1483,7 @@ fn a_provider_repair_does_not_recommend_moving_an_invalid_value() {
 #[test]
 fn an_ambiguous_task_provider_list_offers_a_choice_at_the_cli() {
     let fixture = stage("ambiguous-provider-list", &[
-        ("seq.md", doc("sequence: [{name: ask, prompt: ./prompt.md, with: {agent: [goose, opencode]}}]\n", "")),
+        ("seq.yaml", "# Selection data\nsequence: [{name: ask, prompt: ./prompt.md, with: {agent: [goose, opencode]}}]\n".into()),
         ("prompt.md", "---\nagent: goose\n---\nHi.\n".into()),
     ]);
     fixture.install_fake_provider("opencode");
@@ -1483,7 +1499,7 @@ fn an_ambiguous_task_provider_list_offers_a_choice_at_the_cli() {
 #[test]
 fn a_referenced_with_value_is_located_at_its_own_file() {
     let fixture = stage("referenced-with-source", &[
-        ("seq.md", root("sequence: [{name: ask, task: ./review.yaml}]\n", "")),
+        ("seq.yaml", workflow("sequence: [{name: ask, task: ./review.yaml}]\n")),
         ("review.yaml", "kind: task\nprompt: ./prompt.md\nwith:\n  timeout: no-such-duration\n".into()),
         ("prompt.md", "Hi.\n".into()),
     ]);
@@ -1502,7 +1518,7 @@ macro_rules! selection_data_file_cases {
         #[test]
         fn $name() {
             let fixture = stage(stringify!($name), &[
-                ("seq.md", root(&format!("sequence: [{{name: outer, sequence: {}}}]\n", $reference), "")),
+                ("seq.yaml", workflow(&format!("sequence: [{{name: outer, sequence: {}}}]\n", $reference))),
                 ($file, $text.into()),
             ]);
             let value = report(&fixture, 2);
@@ -1527,7 +1543,7 @@ selection_data_file_cases! {
 #[test]
 fn a_step_provider_hint_only_names_a_runnable_provider() {
     let fixture = stage("unavailable-step-provider", &[
-        ("seq.md", doc("sequence: [{name: ask, prompt: ./prompt.md, agent: opencode}]\n", "")),
+        ("seq.yaml", "sequence: [{name: ask, prompt: ./prompt.md, agent: opencode}]\n".into()),
         ("prompt.md", "Hi.\n".into()),
     ]);
     let value = report(&fixture, 2);

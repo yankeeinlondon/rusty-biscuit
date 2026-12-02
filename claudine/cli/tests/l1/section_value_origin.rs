@@ -72,18 +72,18 @@ fn assert_authored(row: &Value, file: &str) {
 
 #[test]
 fn a_task_with_section_is_cited_at_its_supplier() {
-    let sequence = "---\nagent: goose\nsequence:\n  - name: one\n    prompt: ./p.md\n    with:\n      prologue: ./clip.md\n---\n";
-    let fixture = stage("section-origin-task-with", &[("p.md", PROMPT), ("seq.md", sequence)]);
-    let row = dry_error(&fixture, &["sequence", "seq.md"]);
+    let sequence = "kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: ./p.md\n    with:\n      prologue: ./clip.md\n";
+    let fixture = stage("section-origin-task-with", &[("p.md", PROMPT), ("seq.yaml", sequence)]);
+    let row = dry_error(&fixture, &["sequence", "seq.yaml"]);
     assert_file_only(&row, "p.md", "the task's `with.prologue`");
-    assert_live_refusal(&fixture, &["sequence", "seq.md"], &["./clip.md"]);
+    assert_live_refusal(&fixture, &["sequence", "seq.yaml"], &["./clip.md"]);
 
     // Without the `with:`, a missing target of the document's own is at its value.
     let own = "---\nagent: goose\nprologue: ./clip.md\n---\n\nTask body.\n";
     fs::write(fixture.cwd().join("p.md"), own).unwrap();
-    let plain = "---\nagent: goose\nsequence:\n  - name: one\n    prompt: ./p.md\n---\n";
-    fs::write(fixture.cwd().join("seq.md"), plain).unwrap();
-    assert_authored(&dry_error(&fixture, &["sequence", "seq.md"]), "p.md");
+    let plain = "kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: ./p.md\n";
+    fs::write(fixture.cwd().join("seq.yaml"), plain).unwrap();
+    assert_authored(&dry_error(&fixture, &["sequence", "seq.yaml"]), "p.md");
 }
 
 #[test]
@@ -190,8 +190,8 @@ fn a_task_with_section(key: &str, ignore_invalid: bool, places: [&str; 2]) {
         ),
     ];
     for (shape, list, occurrences) in shapes.into_iter().filter(|(shape, ..)| places.contains(shape)) {
-        fs::write(fixture.cwd().join("seq.md"), format!("---\nagent: goose\n{list}---\n")).unwrap();
-        let rows = dry_rows(&fixture, &["sequence", "seq.md"]);
+        fs::write(fixture.cwd().join("seq.yaml"), format!("kind: sequence\nagent: goose\n{list}")).unwrap();
+        let rows = dry_rows(&fixture, &["sequence", "seq.yaml"]);
         assert_eq!(rows.len(), occurrences, "{shape}: {rows:#?}");
         for row in &rows {
             assert_eq!(row["severity"], if ignore_invalid { "warning" } else { "error" }, "{shape}: {row:#?}");
@@ -241,9 +241,9 @@ fn a_proxy_with_section_is_cited_at_its_supplier() {
 /// names the lifecycle `set`, never a command-line setter.
 #[test]
 fn an_initialize_assigned_section_is_cited_as_the_set() {
-    let root = "---\nagent: goose\ninitialize:\n  - set: {prologue: ./clip.md}\nsequence:\n  - name: one\n    prompt: ./p.md\n---\n";
-    let fixture = stage("section-origin-initialize", &[("p.md", PROMPT), ("seq.md", root)]);
-    let output = run(&fixture, &["sequence", "seq.md"]);
+    let root = "kind: sequence\nagent: goose\ninitialize:\n  - set: {prologue: ./clip.md}\nsequence:\n  - name: one\n    prompt: ./p.md\n";
+    let fixture = stage("section-origin-initialize", &[("p.md", PROMPT), ("seq.yaml", root)]);
+    let output = run(&fixture, &["sequence", "seq.yaml"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_ne!(output.status.code(), Some(0), "{stderr}");
     let words = stderr.split_whitespace().collect::<Vec<_>>().join(" ");

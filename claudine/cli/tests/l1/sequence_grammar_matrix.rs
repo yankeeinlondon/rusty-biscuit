@@ -421,8 +421,8 @@ macro_rules! line_delimited {
                 "{\"label\": \"second\", \"side_effect\": {\"append_line\": [\"second.trace\", \"ran\"]}}\n",
             );
             const CONTROL: Control = Control {
-                root: "seq.md",
-                files: &[("seq.md", concat!("---\nsequence: \"", $file, "::name(label)\"\n---\n")), ($file, RECORDS)],
+                root: "seq.yaml",
+                files: &[("seq.yaml", concat!("sequence: \"", $file, "::name(label)\"\n")), ($file, RECORDS)],
             };
 
             fn record_1(from: &str, to: &str) -> Vec<(&'static str, String)> {

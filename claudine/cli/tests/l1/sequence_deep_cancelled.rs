@@ -9,13 +9,13 @@ use crate::common::{CliProcessFixture, strip_ansi};
 fn assert_rejected_before_anything_runs(nested: &str) {
     let fixture = CliProcessFixture::named("sequence-deep-cancelled");
     let root = format!(concat!(
-        "---\ninitialize: [{{ stdout: INITIALIZE-RAN }}]\nblocked: [{{ stdout: BLOCKED-RAN }}]\nsequence:\n",
+        "initialize: [{{ stdout: INITIALIZE-RAN }}]\nblocked: [{{ stdout: BLOCKED-RAN }}]\nsequence:\n",
         "  - {{ name: first, side_effect: {{ append_line: [marker.txt, ran] }} }}\n",
-        "  - {}\n---\n",
+        "  - {}\n",
     ), nested);
-    fs::write(fixture.cwd().join("root.md"), root).unwrap();
+    fs::write(fixture.cwd().join("root.yaml"), root).unwrap();
     let output = fixture.command().args(["sequence", "--goose", "--yolo", "--silent"])
-        .arg(fixture.cwd().join("root.md")).assert().failure().get_output().clone();
+        .arg(fixture.cwd().join("root.yaml")).assert().failure().get_output().clone();
     let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(stderr.contains("`retry`") && stderr.contains("`cancelled`"), "{stderr}");

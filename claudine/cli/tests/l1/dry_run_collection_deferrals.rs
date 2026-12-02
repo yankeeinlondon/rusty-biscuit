@@ -36,8 +36,8 @@ enum Dry {
 fn two_tasks(key: &str, reader: &str) -> Vec<(&'static str, String)> {
     vec![
         (
-            "seq.md",
-            "---\nagent: goose\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: reader.md\n---\n"
+            "seq.yaml",
+            "kind: sequence\nagent: goose\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: reader.md\n"
                 .to_string(),
         ),
         ("writer.md", format!("---\nsuccess:\n  - set:\n      {key}: [1, 2]\n---\n\nWrite.\n")),
@@ -155,7 +155,7 @@ macro_rules! collection_case {
         #[test]
         fn $name() {
             let fixture = staged(concat!("collection-", stringify!($name)), &$files);
-            let command: &[&str] = &["sequence", "seq.md"];
+            let command: &[&str] = &["sequence", "seq.yaml"];
             let (code, envelope) = dry_run(&fixture, command);
             assert_dry(code, &envelope, &$dry);
             $(
@@ -278,7 +278,7 @@ mod effectful {
                 &["compose", "doc.md"],
             ),
             "inline" => (vec![("doc.md", inline)], &["inline-compose", "doc.md"]),
-            _ => (two_tasks("other", &inline.replace("agent: goose\n", "")), &["sequence", "seq.md"]),
+            _ => (two_tasks("other", &inline.replace("agent: goose\n", "")), &["sequence", "seq.yaml"]),
         }
     }
 
@@ -368,10 +368,10 @@ mod inline_item_binding {
             "inline" => (vec![("doc.md", inline(region))], &["inline-compose", "doc.md"]),
             _ => (
                 vec![
-                    ("seq.md", "---\nagent: goose\nsequence:\n  - name: reader\n    prompt: reader.md\n---\n".to_string()),
+                    ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: reader\n    prompt: reader.md\n".to_string()),
                     ("reader.md", inline(region).replace("agent: goose\n", "")),
                 ],
-                &["sequence", "seq.md"],
+                &["sequence", "seq.yaml"],
             ),
         };
         let fixture = staged(name, &files);

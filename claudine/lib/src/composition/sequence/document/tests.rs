@@ -506,7 +506,7 @@ mod caller_file_values_read_by_a_template {
         write(dir, "lists/child.yaml", &format!("kind: sequence\n{schema}{template}sequence:\n  - one\n"));
         let whole = write(dir, "run/whole.yaml", "kind: sequence\nsequence: ../lists/child.yaml\n");
         write(dir, "lists/rows.yaml", &format!("kind: list\n{template}list:\n  - one\n"));
-        let list = write(dir, "run/list.yaml", &format!("kind: sequence\n{schema}sequence: ../lists/rows.yaml\n"));
+        let list = write(dir, "run/list.md", &format!("---\n{schema}sequence: ../lists/rows.yaml\n---\nBody.\n"));
         [("own list", own), ("whole referenced document", whole), ("list document", list)]
     }
 

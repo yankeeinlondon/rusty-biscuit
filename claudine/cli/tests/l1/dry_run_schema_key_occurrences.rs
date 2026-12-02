@@ -225,7 +225,7 @@ fn inline_yaml_sequences_advise_as_their_referenced_equivalents() {
 }
 
 #[test]
-fn a_called_markdown_sequence_refuses_an_authored_task_key_at_each_occurrence() {
+fn a_called_markdown_sequence_locates_the_action_and_marks_both_calls_unchecked() {
     let fixture = fixture("keys-markdown-state-refusal", &[
         ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - {name: a, sequence: ./child.md}\n  - {name: b, sequence: ./child.md}\n"),
         ("child.md", "---\nkind: sequence\nsequence:\n  - name: s\n    prompt: ./x.md\n    wth: {}\n---\nStep body.\n"),
@@ -234,11 +234,13 @@ fn a_called_markdown_sequence_refuses_an_authored_task_key_at_each_occurrence() 
     let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     let errors = findings(&envelope);
-    assert_eq!(errors.len(), 2, "{envelope:#}");
-    for (row, outer) in errors.iter().zip(["a@sequence[0]", "b@sequence[1]"]) {
-        assert_eq!(row.code, "composition.markdown_row_action");
-        assert_eq!(row.at, at("child.md", 5, 5));
-        assert_eq!(row.trail.first().map(String::as_str), Some(outer));
+    let [refusal] = errors.as_slice() else { panic!("{envelope:#}") };
+    assert_eq!(refusal.code, "composition.markdown_row_action");
+    assert_eq!(refusal.at, at("child.md", 5, 5));
+    let paths = rows(&envelope);
+    for outer in ["a@sequence[0]", "b@sequence[1]"] {
+        assert!(paths.iter().any(|row| row.code == "dm.check.not_checked"
+            && row.trail.first().map(String::as_str) == Some(outer)), "{envelope:#}");
     }
     assert!(!envelope.to_string().contains("A refused row must not preview this prompt"));
 }
@@ -499,9 +501,12 @@ fn a_template_supplied_shell_suppresses_a_competing_prompt_rename() {
 #[test]
 fn an_existing_companion_option_suppresses_an_incompatible_executable_rename() {
     let source = |overlay: &str| format!(
-        "kind: sequence\nagent: goose\nsequence:\n  - name: draft\n    shel: echo ok\n{overlay}",
+        "kind: sequence\nagent: goose\nprologue: ./draft.md\nsequence:\n  - name: draft\n    shel: echo ok\n{overlay}",
     );
-    let fixture = fixture("keys-companion-option", &[("sequence.yaml", &source("    with: {}\n"))]);
+    let fixture = fixture("keys-companion-option", &[
+        ("sequence.yaml", &source("    with: {}\n")),
+        ("draft.md", "Draft body.\n"),
+    ]);
     let (_, envelope) = check_json(&fixture, "sequence.yaml");
     assert!(rows(&envelope).iter().all(|row| row.code != "dm.schema.near_miss_key"), "{envelope:#}");
 
@@ -566,15 +571,15 @@ macro_rules! referenced_key_case {
 referenced_key_case!(whole_yaml_at_invocation, "steps.yaml",
     "kind: sequence\nsequence:\n  - name: s\n    prompt: ./x.md\n    wth: {}\n",
     "./steps.yaml", root_reference, 5, 5, &["s@sequence[0].wth"]);
-referenced_key_case!(whole_markdown_at_invocation, "steps.md",
-    "---\nkind: sequence\nsequence:\n  - name: s\n    prompt: ./x.md\n    wth: {}\n---\n",
-    "./steps.md", legacy_markdown_reference, 6, 5, &["s@sequence[0].wth"]);
+referenced_key_case!(whole_yaml_from_markdown_invocation, "steps.yaml",
+    "kind: sequence\nsequence:\n  - name: s\n    prompt: ./x.md\n    wth: {}\n",
+    "./steps.yaml", legacy_markdown_reference, 5, 5, &["s@sequence[0].wth"]);
 referenced_key_case!(whole_yaml_template_at_invocation, "steps.yaml",
     "kind: sequence\ntemplate: {prompt: ./x.md}\nsequence:\n  - name: s\n    wth: {}\n",
     "./steps.yaml", root_reference, 5, 5, &["s@sequence[0].wth"]);
-referenced_key_case!(whole_markdown_template_at_invocation, "steps.md",
-    "---\nkind: sequence\ntemplate: {prompt: ./x.md}\nsequence:\n  - name: s\n    wth: {}\n---\n",
-    "./steps.md", legacy_markdown_reference, 6, 5, &["s@sequence[0].wth"]);
+referenced_key_case!(whole_yaml_template_from_markdown_invocation, "steps.yaml",
+    "kind: sequence\ntemplate: {prompt: ./x.md}\nsequence:\n  - name: s\n    wth: {}\n",
+    "./steps.yaml", legacy_markdown_reference, 5, 5, &["s@sequence[0].wth"]);
 referenced_key_case!(whole_json_at_invocation, "steps.json",
     "{\n  \"kind\": \"sequence\",\n  \"sequence\": [{\"name\": \"s\", \"prompt\": \"./x.md\",\n    \"wth\": {}}]\n}",
     "./steps.json", root_reference, 4, 5, &["s@sequence[0].wth"]);
@@ -731,8 +736,8 @@ macro_rules! referenced_removed_case {
 
 referenced_removed_case!(explicit_null_removal_in_formal_yaml, "steps.yaml", root_reference,
     "kind: sequence\nsequence:\n  - name: s\n    prompt: ./x.md\n    FIELD: null\n", 5, 5);
-referenced_removed_case!(populated_removal_in_formal_markdown, "steps.md", root_reference,
-    "---\nkind: sequence\nsequence:\n  - name: s\n    prompt: ./x.md\n    FIELD: {}\n---\n", 6, 5);
+referenced_removed_case!(populated_removal_in_formal_yaml, "steps.yaml", root_reference,
+    "kind: sequence\nsequence:\n  - name: s\n    prompt: ./x.md\n    FIELD: {}\n", 5, 5);
 referenced_removed_case!(explicit_null_removal_in_formal_json, "steps.json", root_reference,
     "{\"kind\": \"sequence\", \"sequence\": [{\"name\": \"s\", \"prompt\": \"./x.md\",\n \"FIELD\": null}]}\n", 2, 2);
 referenced_removed_case!(populated_removal_in_nested_formal_json, "steps.json", nested_reference,

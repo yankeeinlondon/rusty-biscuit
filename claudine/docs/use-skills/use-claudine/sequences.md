@@ -292,8 +292,8 @@ An unusable hint fails before any task starts.
 ## Previewing
 
 ```bash
-claudine sequence workflow.md --dry-run          # report on stderr, each composed prompt on stdout
-claudine sequence workflow.md --dry-run --json   # one JSON report on stdout
+claudine sequence workflow.yaml --dry-run          # report on stderr, each composed prompt on stdout
+claudine sequence workflow.yaml --dry-run --json   # one JSON report on stdout
 ```
 
 A dry run runs nothing: no provider, `shell:`/`side_effect:` task, `$(…)`

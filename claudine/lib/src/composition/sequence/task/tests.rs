@@ -1199,7 +1199,7 @@ mod shell_tasks {
         );
     }
 
-    /// Approved == executed: preflight resolved `{{ seq.name }}` once, and the
+    /// Approved == executed: preflight resolved `{{ label }}` once, and the
     /// executor runs those bytes without re-resolving anything.
     #[test]
     fn the_preflight_approved_bytes_are_executed_verbatim() {
@@ -1209,7 +1209,7 @@ mod shell_tasks {
             json!({ "name": "alpha", "shell": "echo {{ label }}" }),
         );
         let text = fs::read_to_string(&source).unwrap();
-        fs::write(&source, text.replacen("---\n", "---\nlabel: alpha\n", 1)).unwrap();
+        fs::write(&source, format!("label: alpha\n{text}")).unwrap();
         let fixture = Fixture::build(dir, &source).unwrap();
         assert!(
             matches!(&fixture.task().action, PreflightAction::Shell { commands }
@@ -1305,11 +1305,9 @@ mod shell_tasks {
     #[test]
     fn a_bare_integer_timeout_is_rejected() {
         let dir = TempDir::new().unwrap();
-        let source = one_step_source(
-            dir.path(),
-            json!({ "name": "alpha", "shell": "work", "timeout": 30 }),
-        );
-        let fixture = Fixture::build(dir, &source).unwrap();
+        let source = dir.path().join("seq.yaml");
+        fs::write(&source, "sequence: [{name: alpha, shell: work, timeout: 30}]\n").unwrap();
+        let fixture = Fixture::build(dir, source.to_str().unwrap()).unwrap();
         let recorder = Recorder::default();
         let shell = FakeTaskShell::default();
 

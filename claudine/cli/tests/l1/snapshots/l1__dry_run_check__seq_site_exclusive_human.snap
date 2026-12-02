@@ -2,11 +2,11 @@
 source: claudine/cli/tests/l1/dry_run_check.rs
 expression: "portable_text(&fixture, &human.stderr)"
 ---
-Dry run of seq.md (no commands run)
+Dry run of seq.yaml (no commands run)
 
 task both (sequence[0])
   ✗ this task names more than one executable: `prompt`, `sequence`
-      at seq.md:4:5
+      at seq.yaml:4:5
       hint: keep exactly one executable per task, and move the others
             into their own tasks
   ℹ not checked: task (more than one executable)

@@ -191,8 +191,8 @@ fn sequence_load_data(setting: &str) {
     let server = Responder::start();
     let fixture = fixture(setting);
     fs::write(fixture.cwd().join("ask.md"), format!("---\nagent: claude\n---\n{}", load_data_body(&server))).unwrap();
-    fs::write(fixture.cwd().join("seq.md"), "---\nsequence:\n  - name: ask\n    prompt: ./ask.md\n---\nBody.\n").unwrap();
-    assert_cell(setting, &server, dry_run(&fixture, "sequence", "seq.md"), 1, DENIED_HOST);
+    fs::write(fixture.cwd().join("seq.yaml"), "kind: sequence\nsequence:\n  - name: ask\n    prompt: ./ask.md\n").unwrap();
+    assert_cell(setting, &server, dry_run(&fixture, "sequence", "seq.yaml"), 1, DENIED_HOST);
 }
 
 /// A remote `::file` and `::code` in one prompt: two fetches under `allow`.

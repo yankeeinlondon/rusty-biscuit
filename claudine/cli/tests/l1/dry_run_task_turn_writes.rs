@@ -51,7 +51,8 @@ const MISSING_INCLUSION: &str = "dm.reference.missing_transclusion";
 const BLOCK: &[&str] = &["`::block` condition"];
 const COMPOSE: [&str; 2] = ["compose", "doc.md"];
 const INLINE_COMPOSE: [&str; 2] = ["inline-compose", "doc.md"];
-const SEQUENCE: [&str; 2] = ["sequence", "seq.md"];
+const SEQUENCE: [&str; 2] = ["sequence", "seq.yaml"];
+const MARKDOWN_SEQUENCE: [&str; 2] = ["sequence", "seq.md"];
 
 fn reads(checks: &'static [&'static str]) -> Side {
     Side { dry: Dry::Unchecked(checks), real: 0, launched: 1 }
@@ -256,7 +257,7 @@ paired! {
         matching: reads_inline(BLOCK), unrelated: refuses(EMPTY_BODY);
     a_sequence_prompt_reading_a_rewritten_document_is_not_checked:
         facts_ready(|init| vec![
-            ("seq.md", format!("---\nagent: goose\n{init}sequence:\n  - name: reader\n    prompt: reader.md\n---\n")),
+            ("seq.yaml", format!("kind: sequence\nagent: goose\n{init}sequence:\n  - name: reader\n    prompt: reader.md\n")),
             ("reader.md", FACTS_READY_BLOCK.to_string()),
         ]), SEQUENCE,
         matching: reads(BLOCK), unrelated: refuses(EMPTY_BODY);
@@ -267,7 +268,7 @@ single! {
     // the rewrite reaches it, so both runs stop there.
     a_root_body_reading_a_value_its_initializer_rewrites_stops_at_the_probe: [
         ("seq.md", "---\nagent: goose\nready: false\ninitialize:\n  - set_frontmatter: [seq.md, ready, true]\nsequence:\n  - name: body\n---\n\n::block when=\"ready\"\nRead.\n::end-block\n".to_string()),
-    ], SEQUENCE, refuses(EMPTY_BODY);
+    ], MARKDOWN_SEQUENCE, refuses(EMPTY_BODY);
 }
 
 /// A sequence whose `writer` task runs `side_effect` (writing `file` when
@@ -284,9 +285,9 @@ fn writer_then_reader(
         let target = if matching { file } else { "gen/other.md" };
         let mut files = vec![
             (
-                "seq.md",
+                "seq.yaml",
                 format!(
-                    "---\nagent: goose\nsequence:\n  - name: writer\n    side_effect:\n      {action}: [{target}, {operand}]\n  - name: reader\n    prompt: reader.md\n---\n"
+                    "kind: sequence\nagent: goose\nsequence:\n  - name: writer\n    side_effect:\n      {action}: [{target}, {operand}]\n  - name: reader\n    prompt: reader.md\n"
                 ),
             ),
             ("reader.md", reader.to_string()),
@@ -310,9 +311,9 @@ fn writer_then_with(inline: bool) -> impl Fn(bool) -> Vec<(&'static str, String)
         let reader = if inline { format!("---\n{INLINE_READY}---\n") } else { READY_BLOCK.to_string() };
         vec![
             (
-                "seq.md",
+                "seq.yaml",
                 format!(
-                    "---\nagent: goose\nsequence:\n  - name: writer\n    side_effect:\n      ensure_file: [{target}, Generated]\n  - name: reader\n    prompt: reader.md\n    with:\n      ready: \"{{{{ file_exists('gen/facts.md') }}}}\"\n---\n"
+                    "kind: sequence\nagent: goose\nsequence:\n  - name: writer\n    side_effect:\n      ensure_file: [{target}, Generated]\n  - name: reader\n    prompt: reader.md\n    with:\n      ready: \"{{{{ file_exists('gen/facts.md') }}}}\"\n"
                 ),
             ),
             ("reader.md", reader),
@@ -355,12 +356,12 @@ single! {
     // R5-F3.2: a prompt's own `initialize` does not rescue its own
     // expression-only prompt.
     a_prompts_own_writer_does_not_rescue_its_expression_only_prompt: [
-        ("seq.md", "---\nagent: goose\nsequence:\n  - name: reader\n    prompt: reader.md\n---\n".to_string()),
+        ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: reader\n    prompt: reader.md\n".to_string()),
         ("reader.md", format!("---\ninitialize:\n  - ensure_file: [gen/facts.md, Generated]\n---\n\n{EXISTS_BLOCK}")),
     ], SEQUENCE, refuses(EMPTY_BODY);
     // R5-F3.4: a reader before its writer keeps its proven verdict.
     a_reader_before_its_writer_keeps_its_verdict: [
-        ("seq.md", "---\nagent: goose\nsequence:\n  - name: reader\n    prompt: reader.md\n  - name: writer\n    side_effect:\n      ensure_file: [gen/facts.md, Generated]\n---\n".to_string()),
+        ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: reader\n    prompt: reader.md\n  - name: writer\n    side_effect:\n      ensure_file: [gen/facts.md, Generated]\n".to_string()),
         ("reader.md", EXISTS_BLOCK.to_string()),
     ], SEQUENCE, refuses(EMPTY_BODY);
 }
@@ -411,7 +412,7 @@ fn container_event(container: Container, event: &'static str, inside: bool) -> i
         };
         let sibling = if inside { "" } else { "  - name: reader\n    prompt: reader.md\n" };
         let mut files = vec![
-            ("seq.md", format!("---\nagent: goose\nsequence:\n  - name: box\n    {task}\n{sibling}---\n")),
+            ("seq.yaml", format!("kind: sequence\nagent: goose\nsequence:\n  - name: box\n    {task}\n{sibling}")),
             ("reader.md", EXISTS_BLOCK.to_string()),
         ];
         files.extend(file);
@@ -426,8 +427,8 @@ fn root_event(event: &'static str, reader: &'static str) -> impl Fn(bool) -> Vec
         let target = if matching { "gen/facts.md" } else { "gen/other.md" };
         vec![
             (
-                "seq.md",
-                format!("---\nagent: goose\n{event}: [{{ ensure_file: [{target}, Generated] }}]\nsequence:\n  - name: reader\n    prompt: reader.md\n---\n"),
+                "seq.yaml",
+                format!("kind: sequence\nagent: goose\n{event}: [{{ ensure_file: [{target}, Generated] }}]\nsequence:\n  - name: reader\n    prompt: reader.md\n"),
             ),
             ("reader.md", reader.to_string()),
         ]
@@ -566,7 +567,7 @@ fn inner_writer(container: &'static str) -> impl Fn(bool) -> Vec<(&'static str, 
             _ => format!("sequence: {writer}"),
         };
         vec![
-            ("seq.md", format!("---\nagent: goose\nsequence:\n  - name: box\n    {task}\n  - name: reader\n    prompt: reader.md\n---\n")),
+            ("seq.yaml", format!("kind: sequence\nagent: goose\nsequence:\n  - name: box\n    {task}\n  - name: reader\n    prompt: reader.md\n")),
             ("reader.md", EXISTS_BLOCK.to_string()),
         ]
     }
@@ -575,7 +576,7 @@ fn inner_writer(container: &'static str) -> impl Fn(bool) -> Vec<(&'static str, 
 fn prompt_success_writer(matching: bool) -> Vec<(&'static str, String)> {
     let target = if matching { "gen/facts.md" } else { "gen/other.md" };
     vec![
-        ("seq.md", "---\nagent: goose\nsequence:\n  - name: writer\n    prompt: writer.md\n  - name: reader\n    prompt: reader.md\n---\n".to_string()),
+        ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: writer\n    prompt: writer.md\n  - name: reader\n    prompt: reader.md\n".to_string()),
         ("writer.md", format!("---\nsuccess: [{{ ensure_file: [{target}, Generated] }}]\n---\nWrite.\n")),
         ("reader.md", EXISTS_BLOCK.to_string()),
     ]
@@ -597,9 +598,9 @@ fn container_start_then_with(matching: bool) -> Vec<(&'static str, String)> {
     let target = if matching { "gen/facts.md" } else { "gen/other.md" };
     vec![
         (
-            "seq.md",
+            "seq.yaml",
             format!(
-                "---\nagent: goose\nsequence:\n  - name: box\n    sequence:\n      - name: reader\n        prompt: reader.md\n        with:\n          ready: \"{{{{ file_exists('gen/facts.md') }}}}\"\n    start: [{{ ensure_file: [{target}, Generated] }}]\n---\n"
+                "kind: sequence\nagent: goose\nsequence:\n  - name: box\n    sequence:\n      - name: reader\n        prompt: reader.md\n        with:\n          ready: \"{{{{ file_exists('gen/facts.md') }}}}\"\n    start: [{{ ensure_file: [{target}, Generated] }}]\n"
             ),
         ),
         ("reader.md", READY_BLOCK.to_string()),
@@ -653,7 +654,7 @@ fn repeated(
 ) -> impl Fn(bool) -> Vec<(&'static str, String)> {
     move |matching| {
         let target = if matching { "gen/facts.md" } else { "gen/other.md" };
-        let mut root = String::from("---\n");
+        let mut root = String::from("kind: sequence\n");
         if root_agent {
             root.push_str("agent: goose\n");
         }
@@ -668,8 +669,7 @@ fn repeated(
             let with: Vec<String> = with.iter().map(|(key, value)| format!("{key}: {value}")).collect();
             root.push_str(&format!("  - name: {name}\n    prompt: {prompt}\n    with: {{ {} }}\n", with.join(", ")));
         }
-        root.push_str("---\n");
-        let mut files = vec![("seq.md", root)];
+        let mut files = vec![("seq.yaml", root)];
         files.extend(prompts.iter().map(|(path, text)| (*path, (*text).to_string())));
         files
     }
@@ -946,7 +946,7 @@ single! {
     a_sequence_root_prologue_rewritten_in_the_document_itself_is_refused_on_its_old_value: [
         ("seq.md", "---\nagent: goose\nprologue: ./missing.md\ninitialize:\n  - set_frontmatter: [seq.md, prologue, ./exists.md]\nsequence:\n  - name: body\n---\n\nBody.\n".to_string()),
         ("exists.md", "Exists.\n".to_string()),
-    ], SEQUENCE, refuses(MISSING_INCLUSION);
+    ], MARKDOWN_SEQUENCE, refuses(MISSING_INCLUSION);
     // R6-F3.1: another reference of the same document stays checked.
     an_independent_inclusion_beside_a_rewritten_epilogue_is_still_refused: [
         ("doc.md", "---\nagent: goose\nepilogue: ./missing.md\ninitialize:\n  - set_frontmatter: [doc.md, epilogue, ./exists.md]\n---\n\n::file ./absent.md\n".to_string()),
@@ -974,9 +974,9 @@ single! {
     a_root_sequence_rewritten_through_a_dot_spelling_is_refused_on_its_old_value: [
         ("seq.md", "---\nagent: goose\nsequence: ./missing.yaml\ninitialize:\n  - set_frontmatter: [./seq.md, sequence, ./exists.yaml]\n---\n".to_string()),
         ("exists.yaml", "sequence:\n  - name: body\n    side_effect: { ensure_file: [x.md, X] }\n".to_string()),
-    ], SEQUENCE, refuses("dm.reference.missing_document");
+    ], MARKDOWN_SEQUENCE, refuses("dm.reference.missing_document");
     a_root_sequence_rewritten_in_the_document_itself_is_refused_on_its_old_value: [
         ("seq.md", "---\nagent: goose\nsequence: ./missing.yaml\ninitialize:\n  - set_frontmatter: [seq.md, sequence, ./exists.yaml]\n---\n".to_string()),
         ("exists.yaml", "sequence:\n  - name: body\n    side_effect: { ensure_file: [x.md, X] }\n".to_string()),
-    ], SEQUENCE, refuses("dm.reference.missing_document");
+    ], MARKDOWN_SEQUENCE, refuses("dm.reference.missing_document");
 }

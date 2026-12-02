@@ -219,8 +219,8 @@ fn inline_sequence_step_prompt_command_is_approved_by_the_graph_audit() {
     common::write_shell_permissions(fixture.home(), "exact echo step-prompt-marker\n");
     let step = fixture.cwd().join("step.md");
     fs::write(&step, inline_document("echo step-prompt-marker", "")).unwrap();
-    let sequence = fixture.cwd().join("seq.md");
-    fs::write(&sequence, "---\nsequence:\n  - name: one\n    prompt: step.md\n---\nSequence\n").unwrap();
+    let sequence = fixture.cwd().join("seq.yaml");
+    fs::write(&sequence, "kind: sequence\nsequence:\n  - name: one\n    prompt: step.md\n").unwrap();
     let argv = fixture.cwd().join("argv.txt");
     install_recording_agent(&fixture, &step, &argv);
 

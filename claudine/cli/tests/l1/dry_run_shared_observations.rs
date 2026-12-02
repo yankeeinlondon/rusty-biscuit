@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::dry_run_network_approval::{Responder, dry_run, fixture, rows};
 
 /// A sequence running `ask.md` twice with the same inputs.
-const TWICE: &str = "---\nsequence:\n  - name: first\n    prompt: ./ask.md\n  - name: second\n    prompt: ./ask.md\n---\nBody.\n";
+const TWICE: &str = "kind: sequence\nsequence:\n  - name: first\n    prompt: ./ask.md\n  - name: second\n    prompt: ./ask.md\n";
 
 /// The exit code is 0 and every route was requested exactly once.
 fn assert_once(server: &Responder, (code, envelope): (Option<i32>, Value), routes: &[&str]) {
@@ -62,8 +62,8 @@ fn sequence_load_data() {
         format!("---\nagent: claude\n---\n{}Then {{{{ missing_value }}}}.\n", load_data_body(&server)),
     )
     .unwrap();
-    fs::write(fixture.cwd().join("seq.md"), TWICE).unwrap();
-    let (code, envelope) = dry_run(&fixture, "sequence", "seq.md");
+    fs::write(fixture.cwd().join("seq.yaml"), TWICE).unwrap();
+    let (code, envelope) = dry_run(&fixture, "sequence", "seq.yaml");
     // Each occurrence keeps its own finding for the undeclared read.
     let labels = task_labels(&envelope, "missing_value");
     assert!(labels.contains(&"first".to_string()) && labels.contains(&"second".to_string()), "{labels:?} {:#?}", rows(&envelope));
@@ -110,8 +110,8 @@ fn sequence_transclusions() {
     let server = Responder::start();
     let fixture = fixture("allow");
     fs::write(fixture.cwd().join("ask.md"), transclusions(&server)).unwrap();
-    fs::write(fixture.cwd().join("seq.md"), TWICE).unwrap();
-    assert_once(&server, dry_run(&fixture, "sequence", "seq.md"), &TRANSCLUDED);
+    fs::write(fixture.cwd().join("seq.yaml"), TWICE).unwrap();
+    assert_once(&server, dry_run(&fixture, "sequence", "seq.yaml"), &TRANSCLUDED);
 }
 
 /// A schema whose enum slot reads the responder.
@@ -173,11 +173,11 @@ fn sequence_schema_slot() {
     write_slot_schema(&fixture, &server);
     fs::write(fixture.cwd().join("ask.md"), "---\nagent: claude\n$schema: ./schema.yaml\nos: macOS\n---\nCheck {{ os }}.\n").unwrap();
     fs::write(
-        fixture.cwd().join("seq.md"),
-        "---\nsequence:\n  - name: first\n    prompt: ./ask.md\n  - name: second\n    prompt: ./ask.md\n    with:\n      os: Plan9\n---\nBody.\n",
+        fixture.cwd().join("seq.yaml"),
+        "kind: sequence\nsequence:\n  - name: first\n    prompt: ./ask.md\n  - name: second\n    prompt: ./ask.md\n    with:\n      os: Plan9\n",
     )
     .unwrap();
-    let (code, envelope) = dry_run(&fixture, "sequence", "seq.md");
+    let (code, envelope) = dry_run(&fixture, "sequence", "seq.yaml");
     let rows = rows(&envelope);
     assert_eq!(code, Some(2), "{rows:#?}");
     assert_eq!(task_labels(&envelope, "Plan9"), ["second"], "{rows:#?}");
@@ -288,10 +288,10 @@ mod one_open_per_source {
 
     fn sequence_of(fixture: &CliProcessFixture, prompts: &[&str]) {
         let steps: String = prompts.iter().enumerate().map(|(index, prompt)| format!("  - name: t{index}\n    prompt: ./{prompt}\n")).collect();
-        fs::write(fixture.cwd().join("seq.md"), format!("---\nsequence:\n{steps}---\nBody.\n")).unwrap();
+        fs::write(fixture.cwd().join("seq.yaml"), format!("kind: sequence\nsequence:\n{steps}")).unwrap();
     }
 
-    const PROMPT_SOURCES: [&str; 7] = ["seq.md", "ask.md", "s.yaml", "pro.md", "epi.md", "inc.md", "snippet.txt"];
+    const PROMPT_SOURCES: [&str; 7] = ["seq.yaml", "ask.md", "s.yaml", "pro.md", "epi.md", "inc.md", "snippet.txt"];
 
     /// R2-F5.6, R3-F4.2, R3-F4.3: one task and two tasks of one prompt open
     /// the prompt and each source it reads once, and each occurrence keeps
@@ -301,7 +301,7 @@ mod one_open_per_source {
         for occurrences in [1, 2] {
             let fixture = prompt_fixture("");
             sequence_of(&fixture, &vec!["ask.md"; occurrences]);
-            let (code, rows, opened) = opens(&fixture, "sequence", "seq.md", &PROMPT_SOURCES);
+            let (code, rows, opened) = opens(&fixture, "sequence", "seq.yaml", &PROMPT_SOURCES);
             assert_eq!(code, Some(0), "{rows:#?}");
             assert_eq!(opened, [1; 7], "{occurrences} occurrence(s) of {PROMPT_SOURCES:?}: {rows:#?}");
         }
@@ -314,7 +314,7 @@ mod one_open_per_source {
         for occurrences in [1, 2] {
             let fixture = prompt_fixture("\n::file ./missing.md\n");
             sequence_of(&fixture, &vec!["ask.md"; occurrences]);
-            let (code, rows, opened) = opens(&fixture, "sequence", "seq.md", &PROMPT_SOURCES);
+            let (code, rows, opened) = opens(&fixture, "sequence", "seq.yaml", &PROMPT_SOURCES);
             assert_eq!(code, Some(2), "{rows:#?}");
             let missing = rows.iter().filter(|(code, _, _)| code == "dm.reference.missing_transclusion").count();
             assert_eq!(missing, occurrences, "{rows:#?}");
@@ -329,7 +329,7 @@ mod one_open_per_source {
         let fixture = prompt_fixture("");
         fs::write(fixture.cwd().join("ask2.md"), "---\nagent: claude\n---\nSecond.\n\n::file ./other.md\n").unwrap();
         sequence_of(&fixture, &["ask.md", "ask2.md", "ask.md"]);
-        let (code, rows, opened) = opens(&fixture, "sequence", "seq.md", &["ask.md", "ask2.md", "inc.md", "other.md"]);
+        let (code, rows, opened) = opens(&fixture, "sequence", "seq.yaml", &["ask.md", "ask2.md", "inc.md", "other.md"]);
         assert_eq!(code, Some(0), "{rows:#?}");
         assert_eq!(opened, [1, 1, 1, 1], "{rows:#?}");
     }
@@ -374,10 +374,10 @@ mod one_open_per_source {
         )
         .unwrap();
         let list: String = (0..occurrences).map(|index| step.replace("NN", &index.to_string())).collect();
-        fs::write(cwd.join("seq.md"), format!("---\nagent: claude\nsequence:\n{list}---\nBody.\n")).unwrap();
+        fs::write(cwd.join("seq.yaml"), format!("kind: sequence\nagent: claude\nsequence:\n{list}")).unwrap();
 
-        let watched = ["seq.md", "x.md", "child.yaml", "t.yaml", "g.yaml", "cat.yaml"];
-        let (code, rows, opened) = opens(&fixture, "sequence", "seq.md", &watched);
+        let watched = ["seq.yaml", "x.md", "child.yaml", "t.yaml", "g.yaml", "cat.yaml"];
+        let (code, rows, opened) = opens(&fixture, "sequence", "seq.yaml", &watched);
 
         assert_eq!(code, Some(2), "{rows:#?}");
         let keys = rows.iter().filter(|(code, _, message)| code == "dm.schema.unknown_key" && message.contains("whem")).count();
@@ -403,7 +403,7 @@ mod one_open_per_source {
         fs::write(fixture.cwd().join("rows.json"), "[\"a\", \"b\"]").unwrap();
         fs::write(fixture.cwd().join("ask.md"), "---\nagent: claude\n---\nData {{ load_data('./rows.json', 'string[]') }}.\n").unwrap();
         sequence_of(&fixture, &["ask.md", "ask.md"]);
-        let (code, rows, opened) = opens(&fixture, "sequence", "seq.md", &["rows.json"]);
+        let (code, rows, opened) = opens(&fixture, "sequence", "seq.yaml", &["rows.json"]);
         assert_eq!(code, Some(0), "{rows:#?}");
         assert_eq!(opened, [1], "{rows:#?}");
     }
@@ -424,7 +424,7 @@ mod one_preparation_per_schema {
 
     type Rows = Vec<(String, String, String)>;
 
-    /// `claudine sequence seq.md --dry-run --json` with the preparation
+    /// `claudine sequence seq.yaml --dry-run --json` with the preparation
     /// log: the exit code, the rows, the envelope, and how many times each
     /// of `watched` had its schema prepared.
     fn preparations(fixture: &CliProcessFixture, watched: &[&str]) -> (Option<i32>, Rows, serde_json::Value, Vec<usize>) {
@@ -432,7 +432,7 @@ mod one_preparation_per_schema {
         let _ = fs::remove_file(&log);
         let output = fixture
             .command()
-            .args(["sequence", "seq.md", "--dry-run", "--json"])
+            .args(["sequence", "seq.yaml", "--dry-run", "--json"])
             .env("CLAUDINE_TEST_SCHEMA_PREPARATIONS", &log)
             .output()
             .unwrap();
@@ -448,7 +448,7 @@ mod one_preparation_per_schema {
             .iter()
             .map(|(name, prompt, count)| format!("  - name: {name}\n    prompt: ./{prompt}\n    with:\n      count: {count}\n"))
             .collect();
-        fs::write(fixture.cwd().join("seq.md"), format!("---\nsequence:\n{list}---\nBody.\n")).unwrap();
+        fs::write(fixture.cwd().join("seq.yaml"), format!("kind: sequence\nsequence:\n{list}")).unwrap();
     }
 
     /// Prompts `ask.md` (`$schema: ./s.yaml`, `count` at least 1) and

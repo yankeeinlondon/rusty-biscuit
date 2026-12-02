@@ -10,6 +10,7 @@ use crate::common::{CliProcessFixture, strip_ansi};
 const PROMPT: &str = "Continue reviewing.";
 const BODY: &str = "Chained body marker.";
 const STEP: &str = "sequence: [{name: build, prompt: ./ok.md}]\n";
+const WRAPPED_STEP: &str = "sequence: ./steps.yaml\n";
 const BODY_STEP: &str = "sequence: [{name: review}]\n";
 const REPAIR: &str = "prompt: Review this draft.";
 
@@ -29,6 +30,9 @@ fn fixture(file: &str, content: &str) -> CliProcessFixture {
     let fixture = CliProcessFixture::named("dry-run-inline-declaration");
     fixture.install_fake_provider("goose");
     fs::write(fixture.cwd().join(file), content).unwrap();
+    if content.contains(WRAPPED_STEP) {
+        fs::write(fixture.cwd().join("steps.yaml"), format!("kind: sequence\n{STEP}")).unwrap();
+    }
     fs::write(fixture.cwd().join("ok.md"), "Known good task prompt.\n").unwrap();
     fixture
 }
@@ -78,26 +82,24 @@ fn live_refused(fixture: &CliProcessFixture, command: &str, file: &str, message:
     assert!(!fixture.cwd().join("launches").exists(), "{output:?}");
 }
 
-macro_rules! sequence_null {
-    ($($name:ident: $file:literal, $doc:expr;)*) => {$(
-        #[test]
-        fn $name() {
-            let fixture = fixture($file, &$doc);
-            let report = dry(&fixture, "sequence", $file, &[], 2);
-            type_refusal(&report, $file, 3, "null");
-            live_refused(&fixture, "sequence", $file, "frontmatter `prompt` must be a string, got null");
-        }
-    )*};
-}
+#[rstest]
+#[case::markdown_with_explicit_step("root.md", markdown(&format!("prompt: null\n{WRAPPED_STEP}")), "Known good task prompt.")]
+#[case::markdown_with_body_step("root.md", markdown(&format!("prompt: null\n{BODY_STEP}")), BODY)]
+#[case::formal_yaml_with_explicit_step("root.yaml", format!("kind: sequence\nagent: goose\nprompt: null\n{STEP}"), "Known good task prompt.")]
+fn sequence_null_leaves_the_chained_prompt_available(#[case] file: &str, #[case] source: String, #[case] expected: &str) {
+    let fixture = fixture(file, &source);
+    let output = run(&fixture, "sequence", file, &["--dry-run"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected, "{output:?}");
+    assert!(!fixture.cwd().join("launches").exists(), "{output:?}");
 
-sequence_null! {
-    sequence_markdown_null_with_explicit_step: "root.md", markdown(&format!("prompt: null\n{STEP}"));
-    sequence_markdown_null_with_body_step: "root.md", markdown("prompt: null\nsequence: [{name: build}]\n");
-    sequence_formal_yaml_null_with_explicit_step: "root.yaml", format!("kind: sequence\nagent: goose\nprompt: null\n{STEP}");
+    let live = run(&fixture, "sequence", file, &["--silent"]);
+    assert_eq!(live.status.code(), Some(0), "{live:?}");
+    assert_eq!(fs::read_to_string(fixture.cwd().join("launches")).unwrap().lines().count(), 1);
 }
 
 #[rstest]
-#[case::formal_yaml("root.yaml", "prompt: null\n", "null")]
+#[case::formal_yaml("root.yaml", "prompt: [review]\n", "array")]
 #[case::bodyless_markdown("root.md", "prompt: [review]\n", "array")]
 fn a_bodyless_root_gets_a_string_edit(#[case] file: &str, #[case] declaration: &str, #[case] actual: &str) {
     let fixture = fixture(file, &bodyless_sequence(file, declaration));
@@ -106,7 +108,7 @@ fn a_bodyless_root_gets_a_string_edit(#[case] file: &str, #[case] declaration: &
 }
 
 #[rstest]
-#[case::formal_yaml("root.yaml", "prompt: null\n", "null")]
+#[case::formal_yaml("root.yaml", "prompt: [review]\n", "array")]
 #[case::bodyless_markdown("root.md", "prompt: [review]\n", "array")]
 fn live_preflight_gives_a_bodyless_root_the_string_edit(#[case] file: &str, #[case] declaration: &str, #[case] actual: &str) {
     let fixture = fixture(file, &bodyless_sequence(file, declaration));
@@ -124,14 +126,16 @@ fn live_preflight_gives_a_bodyless_root_the_string_edit(#[case] file: &str, #[ca
 }
 
 #[rstest]
-#[case::formal_yaml("root.yaml", "a YAML file has no body")]
-#[case::bodyless_markdown("root.md", "body is empty")]
-fn omission_cannot_supply_an_implicit_task_in_a_bodyless_root(#[case] file: &str, #[case] cause: &str) {
-    let fixture = fixture(file, &bodyless_sequence(file, ""));
+#[case::formal_yaml("root.yaml", "", "composition.no_executable", "a YAML file has no body")]
+#[case::formal_yaml_null("root.yaml", "prompt: null\n", "composition.no_executable", "a YAML file has no body")]
+#[case::bodyless_markdown("root.md", "", "composition.markdown_sequence_without_action", "declares no prompt source")]
+#[case::bodyless_markdown_null("root.md", "prompt: null\n", "composition.markdown_sequence_without_action", "declares no prompt source")]
+fn a_bodyless_root_still_needs_an_action(#[case] file: &str, #[case] declaration: &str, #[case] code: &str, #[case] cause: &str) {
+    let fixture = fixture(file, &bodyless_sequence(file, declaration));
     let report = dry(&fixture, "sequence", file, &[], 2);
     let rows = problems(&report);
     assert_eq!(rows.len(), 1, "{report:#}");
-    assert_eq!(rows[0]["code"], "composition.no_executable", "{report:#}");
+    assert_eq!(rows[0]["code"], code, "{report:#}");
     assert!(rows[0]["message"].as_str().unwrap().contains(cause), "{report:#}");
 }
 
@@ -159,7 +163,7 @@ fn omission_leaves_an_existing_prompt_available(#[case] file: &str, #[case] sour
 
 #[test]
 fn sequence_root_optional_schema_cannot_erase_the_mode_refusal() {
-    let fixture = fixture("root.md", &markdown(&format!("prompt: [review]\n$schema: {{prompt: string}}\n{STEP}")));
+    let fixture = fixture("root.md", &markdown(&format!("prompt: [review]\n$schema: {{prompt: string}}\n{WRAPPED_STEP}")));
     let report = dry(&fixture, "sequence", "root.md", &[], 2);
     type_refusal(&report, "root.md", 3, "array");
     live_refused(&fixture, "sequence", "root.md", "frontmatter `prompt` must be a string, got array");
@@ -167,15 +171,15 @@ fn sequence_root_optional_schema_cannot_erase_the_mode_refusal() {
 
 #[test]
 fn sequence_root_array_has_one_located_refusal() {
-    let fixture = fixture("root.md", &markdown(&format!("prompt: [review]\n{STEP}")));
+    let fixture = fixture("root.md", &markdown(&format!("prompt: [review]\n{WRAPPED_STEP}")));
     let report = dry(&fixture, "sequence", "root.md", &[], 2);
     type_refusal(&report, "root.md", 3, "array");
 }
 
 #[rstest]
-#[case::markdown("root.md", markdown(&format!("prompt: null\n{STEP}")))]
-#[case::formal_yml("root.yml", format!("kind: sequence\nagent: goose\nprompt: null\n{STEP}"))]
-fn sequence_root_null_still_previews_the_separate_prompt_file(#[case] file: &str, #[case] source: String) {
+#[case::markdown("root.md", markdown(&format!("prompt: [review]\n{WRAPPED_STEP}")))]
+#[case::formal_yml("root.yml", format!("kind: sequence\nagent: goose\nprompt: [review]\n{STEP}"))]
+fn sequence_root_array_still_previews_the_separate_prompt_file(#[case] file: &str, #[case] source: String) {
     let fixture = fixture(file, &source);
     let output = run(&fixture, "sequence", file, &["--dry-run"]);
     assert_eq!(output.status.code(), Some(2), "{output:?}");
@@ -190,9 +194,9 @@ fn sequence_root_null_still_previews_the_separate_prompt_file(#[case] file: &str
 #[test]
 fn sequence_prompt_refusal_keeps_the_live_lifecycle_code() {
     let fixture = fixture("root.md", &markdown(&format!(
-        "prompt: null\n{STEP}finalize:\n  - append_line: [\"events.log\", \"{{{{ err.code }}}}\"]\n",
+        "prompt: [review]\n{WRAPPED_STEP}finalize:\n  - append_line: [\"events.log\", \"{{{{ err.code }}}}\"]\n",
     )));
-    live_refused(&fixture, "sequence", "root.md", "frontmatter `prompt` must be a string, got null");
+    live_refused(&fixture, "sequence", "root.md", "frontmatter `prompt` must be a string, got array");
     let cause = fs::read_to_string(fixture.cwd().join("events.log")).unwrap();
     assert_eq!(cause.trim(), "composition.failed");
 }
@@ -314,8 +318,8 @@ clean_control! {
     direct_inline_string: "inline-compose", &format!("prompt: {PROMPT}\n$schema: {{prompt: string}}\n");
     direct_chained_absent: "compose", "";
     direct_chained_null: "compose", "prompt: null\n";
-    sequence_chained_absent: "sequence", STEP;
-    sequence_inline_string: "sequence", &format!("prompt: {PROMPT}\n{STEP}");
+    sequence_chained_absent: "sequence", WRAPPED_STEP;
+    sequence_inline_string: "sequence", &format!("prompt: {PROMPT}\n{WRAPPED_STEP}");
 }
 
 const REFERENCED_PROMPT: &str = "sequence: [{name: explicit, prompt: ./child.md}]\n";
@@ -325,9 +329,9 @@ macro_rules! child_uses_body {
     ($($name:ident: $step:expr, $fields:literal;)*) => {$(
         #[test]
         fn $name() {
-            let fixture = fixture("root.md", &markdown($step));
+            let fixture = fixture("root.yaml", &format!("kind: sequence\nagent: goose\n{}", $step));
             fs::write(fixture.cwd().join("child.md"), markdown($fields)).unwrap();
-            let output = run(&fixture, "sequence", "root.md", &["--dry-run"]);
+            let output = run(&fixture, "sequence", "root.yaml", &["--dry-run"]);
             assert_eq!(output.status.code(), Some(0), "{output:?}");
             assert!(String::from_utf8_lossy(&output.stdout).contains(BODY), "{output:?}");
             assert!(!fixture.cwd().join("launches").exists(), "{output:?}");
@@ -344,9 +348,9 @@ child_uses_body! {
 
 #[test]
 fn referenced_prompt_array_keeps_its_located_schema_verdict() {
-    let fixture = fixture("root.md", &markdown(REFERENCED_PROMPT));
+    let fixture = fixture("root.yaml", &format!("kind: sequence\nagent: goose\n{REFERENCED_PROMPT}"));
     fs::write(fixture.cwd().join("child.md"), markdown("prompt: [review]\n")).unwrap();
-    let report = dry(&fixture, "sequence", "root.md", &[], 2);
+    let report = dry(&fixture, "sequence", "root.yaml", &[], 2);
     let rows = problems(&report);
     assert_eq!(rows.len(), 1, "{report:#}");
     assert_eq!(rows[0]["code"], "composition.schema_validation", "{report:#}");
@@ -355,9 +359,9 @@ fn referenced_prompt_array_keeps_its_located_schema_verdict() {
 
 #[test]
 fn nested_body_array_keeps_its_located_schema_verdict() {
-    let fixture = fixture("root.md", &markdown(NESTED_BODY));
+    let fixture = fixture("root.yaml", &format!("kind: sequence\nagent: goose\n{NESTED_BODY}"));
     fs::write(fixture.cwd().join("child.md"), markdown("prompt: [review]\nrows: [{name: inner}]\n")).unwrap();
-    let report = dry(&fixture, "sequence", "root.md", &[], 2);
+    let report = dry(&fixture, "sequence", "root.yaml", &[], 2);
     let rows = problems(&report);
     assert_eq!(rows.len(), 1, "{report:#}");
     assert_eq!(rows[0]["code"], "composition.schema_validation", "{report:#}");

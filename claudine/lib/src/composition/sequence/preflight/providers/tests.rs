@@ -10,6 +10,7 @@ use tempfile::TempDir;
 
 use super::super::*;
 use super::{HintLayer, HintState, LaunchDecision, TaskProviderClass};
+use crate::composition::sequence::preflight::runtime_fixture::load_sequence_fixture;
 use crate::composition::sequence::resolve_sequence_plan;
 
 fn write(dir: &Path, name: &str, text: &str) {
@@ -22,14 +23,14 @@ fn write(dir: &Path, name: &str, text: &str) {
 
 /// A sequence document whose steps are `sequence`, as YAML flow.
 fn sequence(dir: &Path, sequence: Value, extra: &str) -> String {
-    let text = format!("---\n{extra}sequence: {}\n---\n\nBody.\n", serde_json::to_string(&sequence).unwrap());
-    write(dir, "seq.md", &text);
-    dir.join("seq.md").display().to_string()
+    let text = format!("kind: sequence\n{extra}sequence: {}\n", serde_json::to_string(&sequence).unwrap());
+    write(dir, "seq.yaml", &text);
+    dir.join("seq.yaml").display().to_string()
 }
 
 /// Build the graph with `setters` as the caller's values.
 fn build(path: &str, setters: Value) -> PreflightGraph {
-    let source = crate::composition::resolve_fixture_source(path).unwrap();
+    let source = load_sequence_fixture(path).unwrap();
     let resolution = crate::test_support::context_for(&source.resolved_path);
     let plan = resolve_sequence_plan(&source, &resolution).unwrap().expect("a sequence");
     let context = darkmatter::markdown::compose::ComposeContext::capture_for_content(
@@ -230,12 +231,12 @@ fn prediction_calls_the_evaluator_only_for_an_evaluable_template() {
             with_evaluated: &empty,
             with_deferred: &[],
             with_failed: &Default::default(),
-            with_origin: Path::new("/seq.md"),
+            with_origin: Path::new("/seq.yaml"),
             task_property: "tasks[0]",
             step_frontmatter: &Default::default(),
             step_authored: &empty,
             caller_setters: &empty,
-            sequence_path: Path::new("/seq.md"),
+            sequence_path: Path::new("/seq.yaml"),
         };
         let mut evaluate = |_: &Value, _: &serde_json::Map<String, Value>| -> Result<
             Result<Option<Value>, crate::composition::lifecycle_context::LifecycleCause>,

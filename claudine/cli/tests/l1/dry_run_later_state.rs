@@ -49,8 +49,8 @@ enum Dry {
 fn two_tasks(key: &str, reader: &str, with: &str, root: &str) -> Vec<(&'static str, String)> {
     vec![
         (
-            "seq.md",
-            format!("---\nagent: goose\n{root}sequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: reader.md\n{with}---\n"),
+            "seq.yaml",
+            format!("kind: sequence\nagent: goose\n{root}sequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: reader.md\n{with}"),
         ),
         ("writer.md", format!("---\nsuccess:\n  - set:\n      {key}: a\n---\n\nWrite.\n")),
         ("reader.md", reader.to_string()),
@@ -120,9 +120,10 @@ fn root_initialize(key: &str) -> Vec<(&'static str, String)> {
 fn root_body_after_a_write(key: &str) -> Vec<(&'static str, String)> {
     vec![
         (
-            "seq.md",
-            "---\nagent: goose\ntopic: missing\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: body\n---\n\n::block when=\"topic == 'a'\"\nRead.\n::end-block\n".to_string(),
+            "seq.yaml",
+            "kind: sequence\nagent: goose\ntopic: missing\nprologue: ./body.md\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: body\n".to_string(),
         ),
+        ("body.md", "::block when=\"topic == 'a'\"\nRead.\n::end-block\n".to_string()),
         ("writer.md", format!("---\nsuccess:\n  - set:\n      {key}: a\n---\n\nWrite.\n")),
     ]
 }
@@ -156,8 +157,8 @@ fn reference(key: &str) -> Vec<(&'static str, String)> {
 fn looping() -> Vec<(&'static str, String)> {
     vec![
         (
-            "seq.md",
-            "---\nagent: goose\nsequence:\n  - name: outer\n    loop:\n      max: 2\n      until: \"loop.count >= 2\"\n    sequence:\n      - name: reader\n        prompt: reader.md\n---\n".to_string(),
+            "seq.yaml",
+            "kind: sequence\nagent: goose\nsequence:\n  - name: outer\n    loop:\n      max: 2\n      until: \"loop.count >= 2\"\n    sequence:\n      - name: reader\n        prompt: reader.md\n".to_string(),
         ),
         ("reader.md", guarded("loop.count >= 1")),
     ]
@@ -285,7 +286,8 @@ macro_rules! later_state {
     )*};
 }
 
-const SEQUENCE: [&str; 2] = ["sequence", "seq.md"];
+const MARKDOWN_SEQUENCE: [&str; 2] = ["sequence", "seq.md"];
+const SEQUENCE: [&str; 2] = ["sequence", "seq.yaml"];
 
 later_state! {
     page_block_after_a_write_of_its_key_is_conditional: page_block("topic"), SEQUENCE,
@@ -310,9 +312,9 @@ later_state! {
     // reads of it wait for launch; both runs pass.
     with_literal_under_a_write_of_its_key_passes_both_runs: with_literal("topic"), SEQUENCE,
         Dry::Unchecked(&["interpolation"]), real: Some(0), launched: 2;
-    root_initialize_writing_the_key_leaves_the_body_conditional: root_initialize("topic"), SEQUENCE,
+    root_initialize_writing_the_key_leaves_the_body_conditional: root_initialize("topic"), MARKDOWN_SEQUENCE,
         Dry::Unchecked(&["`::block` condition"]), real: Some(0), launched: 1;
-    root_initialize_writing_another_key_is_the_proven_empty_body: root_initialize("other"), SEQUENCE,
+    root_initialize_writing_another_key_is_the_proven_empty_body: root_initialize("other"), MARKDOWN_SEQUENCE,
         Dry::Refused("dm.compose.empty_body"), real: Some(1), launched: 0;
     // Phase 1c composes a root step before any task, with only the root
     // `initialize` writes: a later task's write of the key is not there yet.
@@ -408,9 +410,10 @@ fn inline_prompt(condition: &str) -> Vec<(&'static str, String)> {
 fn root_body(condition: &str) -> Vec<(&'static str, String)> {
     vec![
         (
-            "seq.md",
-            format!("---\nagent: goose\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: body\n---\n\n::block when=\"{condition}\"\nRead.\n::end-block\n"),
+            "seq.yaml",
+            "kind: sequence\nagent: goose\nprologue: ./body.md\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: body\n".to_string(),
         ),
+        ("body.md", format!("::block when=\"{condition}\"\nRead.\n::end-block\n")),
         ("writer.md", "---\nsuccess:\n  - set:\n      other: a\n---\n\nWrite.\n".to_string()),
     ]
 }
@@ -426,8 +429,8 @@ fn with_input(condition: &str) -> Vec<(&'static str, String)> {
 fn looping_reader(condition: &str) -> Vec<(&'static str, String)> {
     vec![
         (
-            "seq.md",
-            "---\nagent: goose\nsequence:\n  - name: outer\n    loop:\n      max: 2\n      until: \"loop.count >= 2\"\n    sequence:\n      - name: reader\n        prompt: reader.md\n---\n".to_string(),
+            "seq.yaml",
+            "kind: sequence\nagent: goose\nsequence:\n  - name: outer\n    loop:\n      max: 2\n      until: \"loop.count >= 2\"\n    sequence:\n      - name: reader\n        prompt: reader.md\n".to_string(),
         ),
         ("reader.md", guarded(condition)),
     ]

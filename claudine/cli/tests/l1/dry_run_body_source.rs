@@ -27,7 +27,8 @@ fn staged(name: &str, root: &str, files: &[(&str, String)]) -> CliProcessFixture
     let fixture = CliProcessFixture::named(name);
     fixture.install_fake_provider("goose");
     fixture.install_fake_provider("opencode");
-    fs::write(fixture.cwd().join("seq.md"), root).unwrap();
+    let path = if root.starts_with("---") { "seq.md" } else { "seq.yaml" };
+    fs::write(fixture.cwd().join(path), root).unwrap();
     for (path, content) in files {
         fs::write(fixture.cwd().join(path), content).unwrap();
     }
@@ -35,9 +36,10 @@ fn staged(name: &str, root: &str, files: &[(&str, String)]) -> CliProcessFixture
 }
 
 fn run(fixture: &CliProcessFixture, args: &[&str]) -> Output {
+    let path = if fixture.cwd().join("seq.yaml").is_file() { "seq.yaml" } else { "seq.md" };
     fixture.command()
         .env("FAKE_DIR", fixture.cwd().join("launches"))
-        .args(["sequence", "seq.md"])
+        .args(["sequence", path])
         .args(args)
         .output().unwrap()
 }
@@ -217,17 +219,17 @@ fn whole_list_cannot_supply_an_empty_invocation_prompt() {
 
 #[test]
 fn nested_list_uses_its_own_body() {
-    let root = document("sequence: [{name: nested, sequence: ./list.md}]\n", ROOT_BODY);
-    let fixture = staged("nested-body-source", &root, &[("list.md", list(LIST_BODY))]);
+    let root = "kind: sequence\nagent: goose\nsequence: [{name: nested, sequence: ./list.md}]\n";
+    let fixture = staged("nested-body-source", root, &[("list.md", list(LIST_BODY))]);
     assert_prompt(&fixture, &[], LIST_BODY);
 }
 
 #[test]
 fn whole_list_body_and_explicit_steps_reuse_the_same_root_reference_finding() {
-    let rows = "---\nkind: sequence\nsequence: [{name: body}, {name: explicit, prompt: ./prompt.md}]\n---\n";
+    let rows = "kind: sequence\n# Executable list\nsequence: [{name: body}, {name: explicit, prompt: ./prompt.md}]\n";
     let fixture = staged(
-        "whole-list-mixed-probes", &document(WHOLE, "::file ./absent.md"),
-        &[("list.md", rows.into()), ("prompt.md", "Explicit prompt.".into())],
+        "whole-list-mixed-probes", &document("sequence: ./list.yaml\n", "::file ./absent.md"),
+        &[("list.yaml", rows.into()), ("prompt.md", "Explicit prompt.".into())],
     );
     let report = report(&fixture, 2);
     let errors = errors(&report);
@@ -239,10 +241,10 @@ fn whole_list_body_and_explicit_steps_reuse_the_same_root_reference_finding() {
 
 #[test]
 fn whole_list_keeps_the_explicit_steps_position_specific_probe() {
-    let rows = "---\nkind: sequence\nsequence:\n  - name: body\n  - name: explicit\n    prompt: ./prompt.md\n---\n";
+    let rows = "kind: sequence\n# Executable list\nsequence:\n  - name: body\n  - name: explicit\n    prompt: ./prompt.md\n";
     let fixture = staged(
-        "whole-list-position-probes", &document(WHOLE, "{{ seq.index == 1 ? 'Body prompt.' : 10 / 0 }}"),
-        &[("list.md", rows.into()), ("prompt.md", "Explicit prompt.".into())],
+        "whole-list-position-probes", &document("sequence: ./list.yaml\n", "{{ seq.index == 1 ? 'Body prompt.' : 10 / 0 }}"),
+        &[("list.yaml", rows.into()), ("prompt.md", "Explicit prompt.".into())],
     );
     let report = report(&fixture, 2);
     let errors = errors(&report);
@@ -310,22 +312,23 @@ fn whole_list_body_with_is_refused() {
 
 #[test]
 fn nested_list_body_falls_back_to_the_enclosing_agent() {
-    let root = document("sequence: [{name: nested, sequence: ./list.md}]\n", ROOT_BODY);
-    let fixture = staged("nested-body-agent-fallback", &root, &[("list.md", list("{{ env.AGENT }}"))]);
+    let root = "kind: sequence\nagent: goose\nsequence: [{name: nested, sequence: ./list.md}]\n";
+    let fixture = staged("nested-body-agent-fallback", root, &[("list.md", list("{{ env.AGENT }}"))]);
     assert_prompt(&fixture, &[], "goose");
 }
 
 #[test]
 fn nested_list_body_preserves_its_empty_agent_refusal() {
-    let root = document("sequence: [{name: nested, sequence: ./list.md}]\n", ROOT_BODY);
+    let root = "kind: sequence\nagent: goose\nsequence: [{name: nested, sequence: ./list.md}]\n";
     let nested = format!("---\nkind: sequence\nagent: []\n{LIST}---\n{LIST_BODY}");
-    let fixture = staged("nested-body-empty-agent", &root, &[("list.md", nested)]);
+    let fixture = staged("nested-body-empty-agent", root, &[("list.md", nested)]);
     let report = report(&fixture, 2);
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
     assert_eq!(file(errors[0]), "list.md", "{report:#}");
     assert_eq!(errors[0]["source"]["line"], 3, "{report:#}");
-    assert!(errors[0]["message"].as_str().unwrap().contains("/agent: []"), "{report:#}");
+    assert_eq!(errors[0]["code"], "composition.failed", "{report:#}");
+    assert!(errors[0]["message"].as_str().unwrap().contains("`agent` list needs at least one entry"), "{report:#}");
     let live = run(&fixture, &["--silent"]);
     assert_eq!(live.status.code(), Some(1), "{live:?}");
     assert!(String::from_utf8_lossy(&live.stderr).contains("needs at least one entry"), "{live:?}");
@@ -334,9 +337,9 @@ fn nested_list_body_preserves_its_empty_agent_refusal() {
 
 #[test]
 fn nested_list_body_with_is_refused() {
-    let root = document("sequence: [{name: nested, sequence: ./list.md}]\n", ROOT_BODY);
+    let root = "kind: sequence\nagent: goose\nsequence: [{name: nested, sequence: ./list.md}]\n";
     let list = "---\nkind: sequence\nagent: goose\ntopic: Enclosing\nsequence: [{name: body, with: {topic: Overlay}}]\n---\n{{ topic }}";
-    let fixture = staged("nested-body-with", &root, &[("list.md", list.into())]);
+    let fixture = staged("nested-body-with", root, &[("list.md", list.into())]);
     assert_body_with_refused(&fixture);
 }
 

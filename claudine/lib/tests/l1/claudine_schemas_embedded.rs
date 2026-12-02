@@ -47,7 +47,7 @@ use darkmatter::markdown::Markdown;
 use darkmatter::markdown::compose::{ComposeSource, RequestSnapshot, build_resolution_context};
 use simplified_schema::simplified::{DefKey, DefNamespace};
 use simplified_schema::triggers::parse_trigger_envelope_from_str;
-use darkmatter::markdown::schemas::{DarkmatterSchemas, EffectiveSchema};
+use darkmatter::markdown::schemas::{DarkmatterSchemas, EffectiveSchema, YamlOutcome};
 use simplified_schema::roots::{SchemaRootKind, SchemaRoots};
 use simplified_schema::triggers::TriggerSource;
 use simplified_schema::{SchemaOriginKind, StandaloneSchemaEnvelope, parse_standalone_schema_document};
@@ -450,14 +450,21 @@ fn embedded_definition(effective: &EffectiveSchema, file: &str, name: &str) -> b
 fn embedded_trigger_payloads_resolve_within_one_megabyte() {
     let bare = Bare::new();
     let schemas = bare.schemas(Arc::clone(claudine_hosts()));
+    let path = bare.context.base_dir().join("containers.yaml");
+    let YamlOutcome::Validated(formal) = schemas.validate_yaml_document("kind: sequence\nsequence: []\n", &path).unwrap() else {
+        panic!("the registered sequence kind must apply");
+    };
     let mut report = Vec::new();
     for (label, frontmatter, families) in [
-        ("composition.yaml", "start: []", EVENT_FAMILIES),
-        ("sequence-document.yaml", "sequence: []", CONTAINER_FAMILIES),
-        ("both", "start: []\nsequence: []", CONTAINER_FAMILIES),
+        ("composition.yaml", Some("start: []"), EVENT_FAMILIES),
+        ("sequence-document.yaml", Some("sequence: []"), EVENT_FAMILIES),
+        ("both", Some("start: []\nsequence: []"), EVENT_FAMILIES),
+        ("formal-sequence-file.yaml", None, CONTAINER_FAMILIES),
     ] {
-        let markdown = memory_document(frontmatter);
-        let effective = schemas.effective_for(&markdown).expect("resolves").expect("a trigger applies");
+        let effective = match frontmatter {
+            Some(frontmatter) => schemas.effective_for(&memory_document(frontmatter)).expect("resolves").expect("a trigger applies"),
+            None => formal.effective().as_ref().clone(),
+        };
         let bytes = serde_json::to_string(&*effective.json_schema).expect("the schema serializes").len();
         report.push(format!("{label}: {bytes} B"));
         assert!(bytes <= PAYLOAD_LIMIT_BYTES, "{label} resolves to {bytes} bytes, over {PAYLOAD_LIMIT_BYTES}");
@@ -527,11 +534,10 @@ fn embedded_payloads_apply_without_disk_schemas() {
     assert!(!valid);
     assert_eq!(top_level(found.into_iter().map(|(pointer, _)| pointer)), BTreeSet::from(["hash".to_string()]));
 
-    // sequence-document.yaml's payload, with its sequence and lifecycle-events imports:
-    // a sequence document with no other control is a Claudine control.
+    // Markdown's sequence trigger supplies the state-row schema without disk schemas.
     let (effective, found, valid) = judge_memory(
         &schemas,
-        "sequence: [{ name: a, sequence: [{ name: b, group: { tasks: [{ name: c, shell: x }], loop: { until: done } } }] }]",
+        "sequence: [{ name: a, color: blue }]",
     );
     assert!(valid, "{found:?}");
     for property in ["sequence", "template", "fail_fast"] {
@@ -539,13 +545,20 @@ fn embedded_payloads_apply_without_disk_schemas() {
         assert!(is_claudine_owned(&effective, property), "{property} is a Claudine control");
     }
     assert!(effective.dependencies().is_empty());
-    for (frontmatter, property) in [
-        ("sequence: [{ name: a, sequence: [{ name: b, sequence: [{ name: c, with: [1] }] }] }]", "sequence"),
-        ("sequence: [{ group: { tasks: [{ name: l }], execution: parallel } }]", "sequence"),
+    for (body, valid) in [
+        ("sequence: [{ name: a, sequence: [{ name: b, group: { tasks: [{ name: c, shell: x }], loop: { until: done } } }] }]", true),
+        ("sequence: [{ name: a, sequence: [{ name: b, sequence: [{ name: c, with: [1] }] }] }]", false),
+        ("sequence: [{ group: { tasks: [{ name: l }], execution: parallel } }]", false),
     ] {
-        let (_, found, valid) = judge_memory(&schemas, frontmatter);
-        assert!(!valid, "`{frontmatter}` is rejected");
-        assert_eq!(top_level(found.into_iter().map(|(pointer, _)| pointer)), BTreeSet::from([property.to_string()]));
+        let yaml = format!("kind: sequence\n{body}\n");
+        let path = bare.context.base_dir().join("containers.yaml");
+        let YamlOutcome::Validated(validation) = schemas.validate_yaml_document(&yaml, &path).unwrap() else {
+            panic!("the compiled sequence kind must apply");
+        };
+        assert_eq!(validation.report.valid, valid, "`{body}`: {:?}", problems(&validation.report));
+        if !valid {
+            assert_eq!(top_level(validation.report.problems.into_iter().map(|problem| problem.path)), BTreeSet::from(["sequence".into()]));
+        }
     }
     // A removed root key is reported at the root, which owns it, by name.
     let (_, found, valid) = judge_memory(&schemas, "sequence: [a]\nfail_fast: true");

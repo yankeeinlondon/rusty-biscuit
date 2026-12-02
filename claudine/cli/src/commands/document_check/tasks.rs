@@ -904,7 +904,7 @@ impl Check {
     /// Remove grammar verdicts already represented at their authored
     /// occurrence. An independent owner verdict can block checks that
     /// use its values. A child-only duplicate leaves the siblings' checks
-    /// available.
+    /// available. A root schema problem with a runtime value names its supplier.
     fn push_owner_failure(
         &mut self, subject: SubjectId, owner: &OwnerFailure, trail: Trail, child_grammar: &ChildGrammar<'_>,
         reported: &[&ValidationProblem],
@@ -1000,7 +1000,17 @@ impl Check {
         } else {
             owner.failure.error.to_string()
         };
-        let diagnostic = Diagnostic::projected(code, Severity::Error, message, hint).with_source(source);
+        let mut diagnostic = Diagnostic::projected(code, Severity::Error, message, hint).with_source(source);
+        if self.root_subject == Some(subject) && *source_path == self.root_ref().resolved_path {
+            for key in &self.assigned_at_run {
+                if remaining.iter().any(|problem| problem.instance_path.segments().first() == Some(key)) {
+                    diagnostic = diagnostic.with_note(format!(
+                        "`{key}` was supplied by {}",
+                        claudine::composition::runtime_set_supplier().noun(),
+                    ));
+                }
+            }
+        }
         let id = self.sink.push(subject, if trail.is_empty() { diagnostic } else { diagnostic.with_trail(trail) });
         let properties = if narrowed { remaining.iter().map(|problem| problem.path.clone()).collect() } else { problems.clone() };
         self.owner_schema_fields.insert(id, properties);

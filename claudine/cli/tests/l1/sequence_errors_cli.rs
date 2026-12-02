@@ -181,10 +181,10 @@ macro_rules! malformed_task_with {
 }
 
 malformed_task_with! {
-    a_malformed_task_with_whole_value_is_the_with_family_error_at_the_task: "whole.md", "'{{ payload }}'" => "whole-mapping";
-    a_malformed_task_with_list_is_the_with_family_error_at_the_task: "list.md", "[1]" => "must be a mapping";
-    a_malformed_task_with_null_is_the_with_family_error_at_the_task: "null.md", "null" => "must be a mapping";
-    a_malformed_task_with_dynamic_key_is_the_with_family_error_at_the_task: "dynamic.md", "{ '{{ key }}': 1 }" => "keys must be static";
+    a_malformed_task_with_whole_value_is_the_with_family_error_at_the_task: "whole.yaml", "'{{ payload }}'" => "whole-mapping";
+    a_malformed_task_with_list_is_the_with_family_error_at_the_task: "list.yaml", "[1]" => "must be a mapping";
+    a_malformed_task_with_null_is_the_with_family_error_at_the_task: "null.yaml", "null" => "must be a mapping";
+    a_malformed_task_with_dynamic_key_is_the_with_family_error_at_the_task: "dynamic.yaml", "{ '{{ key }}': 1 }" => "keys must be static";
 }
 
 // ============================================================================
@@ -526,7 +526,7 @@ fn an_explicit_compose_task_refuses_a_markdown_sequence() {
 
     let stderr = run_and_flatten(&workspace, &doc, &[]);
     assert!(
-        stderr.contains("operation does not match") && stderr.contains("sequence:"),
+        stderr.contains("`compose:` cannot run") && stderr.contains("sequence:"),
         "stderr:\n{stderr}"
     );
 }
@@ -622,7 +622,7 @@ fn a_unitless_shell_timeout_is_rejected() {
     let doc = write(
         &workspace,
         "t-bare.yaml",
-        "kind: sequence\nsequence:\n  - name: t\n    shell: printf ok\n    timeout: 30\n",
+        "sequence:\n  - name: t\n    shell: printf ok\n    timeout: 30\n",
     );
 
     let stderr = run_live_and_flatten(&workspace, &doc, &["--yolo"]);

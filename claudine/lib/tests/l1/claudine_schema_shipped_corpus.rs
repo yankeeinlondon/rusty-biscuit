@@ -124,6 +124,8 @@ fn parse_document(
 
 fn assert_shipped_sequence(label: &str, text: &str, missing: &[&str]) {
     use claudine::composition::sequence::document::prepare_sequence_document_values;
+    use darkmatter::config::load::{ConfigLoadMode, ConfigSnapshot};
+    use darkmatter::markdown::compose::{RequestSnapshot, capture_resolution_context};
 
     let repo = SchemaRepo::new(&shipped_bundle!());
     let discovered = repo.discover().expect("the shipped bundle loads");
@@ -136,11 +138,15 @@ fn assert_shipped_sequence(label: &str, text: &str, missing: &[&str]) {
     let source = yaml_sequence(&path);
     let rejection = parse_document(&source, &context);
     assert!(rejection.is_none(), "{label}: lifecycle and task parser verdict: {rejection:?}");
-    let prepared = prepare_sequence_document_values(
-        &source,
-        PrepareOptions::new(context),
-        CompositionMode::ChainedDocument,
-    );
+    let request = RequestSnapshot::new(context.cwd()).with_home(context.home_dir().map(Path::to_path_buf));
+    let (_, tree) = capture_resolution_context(&request).expect("capture fixture repository");
+    let config = ConfigSnapshot::load_captured(&context, tree.as_ref(), ConfigLoadMode::Passive)
+        .expect("fixture configuration");
+    let options = PrepareOptions {
+        config_snapshot: Some(std::sync::Arc::new(config)),
+        ..PrepareOptions::new(context)
+    };
+    let prepared = prepare_sequence_document_values(&source, options, CompositionMode::ChainedDocument);
     if missing.is_empty() {
         assert!(prepared.is_ok(), "{label}: {:?}", prepared.err());
     } else {

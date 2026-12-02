@@ -16,7 +16,6 @@ sequence:
           shell: echo clean
 
 # This executable example returns `["outer", ["inner"], {"lint": "clean"}]`.
-# Run it with `claudine sequence <this-file> --goose --yolo`, replacing the
-# provider selection with your installed provider. Its tasks run shell commands;
-# no provider session is launched. The body is documentation because every step
-# has an explicit executable.
+# Run it with `claudine sequence <this-file> --goose --yolo` and choose your
+# installed provider. Each task runs its shell command without starting a
+# provider session.

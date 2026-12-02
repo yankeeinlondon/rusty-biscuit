@@ -24,7 +24,7 @@ fn level2_ctrl_c_cancels_group_descendants_and_finalizes_innermost_first() {
             barrier.block_snippet(),
         ));
     }
-    let document = r#"---
+    let document = r#"kind: sequence
 cancelled: [{ append_line: [events.log, root-cancelled] }]
 finalize:
   - append_line: [events.log, root-finalize]
@@ -49,9 +49,8 @@ sequence:
               shell: ./plain.sh
   - name: forbidden-later
     shell: echo forbidden > later-started
----
 "#;
-    let source = fixture.cwd().join("sequence.md");
+    let source = fixture.cwd().join("sequence.yaml");
     fs::write(&source, document).unwrap();
     let mut command = fixture.command_std();
     command.args(["sequence", "--goose", "--yolo", "--silent"]).arg(&source);

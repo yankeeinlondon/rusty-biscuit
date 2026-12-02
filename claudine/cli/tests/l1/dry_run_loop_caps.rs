@@ -15,14 +15,18 @@ fn document(fields: &str, body: &str) -> String {
     format!("---\nkind: sequence\nagent: goose\n{fields}---\n{body}\n")
 }
 
-fn report(name: &str, fields: &str, files: &[(&str, String)], exit: i32) -> Value {
-    report_document(name, &document(fields, "Invocation."), files, exit)
+fn workflow(fields: &str) -> String {
+    format!("kind: sequence\n# Executable fixture\nagent: goose\n{fields}")
 }
 
-fn report_document(name: &str, root: &str, files: &[(&str, String)], exit: i32) -> Value {
+fn report(name: &str, fields: &str, files: &[(&str, String)], exit: i32) -> Value {
+    report_document(name, "seq.yaml", &workflow(fields), files, exit)
+}
+
+fn report_document(name: &str, filename: &str, root: &str, files: &[(&str, String)], exit: i32) -> Value {
     let fixture = CliProcessFixture::named(name);
     fixture.install_fake_provider("goose");
-    fs::write(fixture.cwd().join("seq.md"), root).unwrap();
+    fs::write(fixture.cwd().join(filename), root).unwrap();
     fs::write(fixture.cwd().join("child.md"), "Run.\n").unwrap();
     for (path, data) in files {
         fs::write(fixture.cwd().join(path), data).unwrap();
@@ -30,7 +34,7 @@ fn report_document(name: &str, root: &str, files: &[(&str, String)], exit: i32) 
     let marker = fixture.cwd().join("launches");
     let output = fixture.command()
         .env("PROVIDER_MARKER", &marker)
-        .args(["sequence", "seq.md", "--dry-run", "--json"])
+        .args(["sequence", filename, "--dry-run", "--json"])
         .output().unwrap();
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(exit), "{report:#}");
@@ -59,7 +63,7 @@ fn assert_cap(report: &Value, file: &str, line: u64, mode_error: bool) {
 #[test]
 fn root_zero_cap_keeps_the_independent_mode_error() {
     let fields = format!("mode: true\n{PROMPT}loop:\n  while: 'true'\n  max: 0\n");
-    assert_cap(&report("root-zero-cap", &fields, &[], 2), "seq.md", 8, true);
+    assert_cap(&report("root-zero-cap", &fields, &[], 2), "seq.yaml", 8, true);
 }
 
 #[test]
@@ -77,7 +81,7 @@ macro_rules! root_caps {
         #[test]
         fn $name() {
             let fields = format!("mode: true\n{PROMPT}loop:\n  while: 'true'\n  max: {}\n", $cap);
-            assert_cap(&report(stringify!($name), &fields, &[], 2), "seq.md", 8, true);
+            assert_cap(&report(stringify!($name), &fields, &[], 2), "seq.yaml", 8, true);
         }
     )*};
 }
@@ -116,7 +120,7 @@ fn root_interpolated_cap_clears_only_the_cap_error() {
 #[test]
 fn root_body_cap_only_blocks_preview_on_the_grammar_row() {
     let fields = format!("{BODY}loop:\n  while: 'true'\n  max: 0\n");
-    let report = report("root-body-cap", &fields, &[], 2);
+    let report = report_document("root-body-cap", "seq.md", &document(&fields, "Invocation."), &[], 2);
     assert_cap(&report, "seq.md", 7, false);
     let cap = errors(&report)[0];
     assert!(report["diagnostics"].as_array().unwrap().iter().any(|row| {
@@ -127,8 +131,10 @@ fn root_body_cap_only_blocks_preview_on_the_grammar_row() {
 
 #[test]
 fn mixed_root_cap_links_the_body_and_explicit_probe_to_one_refusal() {
-    let fields = format!("{MIXED}loop:\n  while: 'true'\n  max: 0\n");
-    let report = report("mixed-root-cap", &fields, &[], 2);
+    let fields = "sequence: ./tasks.yaml\nloop:\n  while: 'true'\n  max: 0\n";
+    let report = report_document(
+        "mixed-root-cap", "seq.md", &document(fields, "Invocation."), &[("tasks.yaml", workflow(MIXED))], 2,
+    );
     assert_cap(&report, "seq.md", 7, false);
     let cap = errors(&report)[0];
     for decision in ["preview", "composition"] {
@@ -143,37 +149,34 @@ macro_rules! referenced_caps {
     ($($name:ident: $kind:literal, $cap:literal, $valid:literal;)*) => {$(
         #[test]
         fn $name() {
-            let owner = document(
-                &format!("mode: true\n{PROMPT}loop:\n  while: 'true'\n  max: {}\n", $cap),
-                "Owner body.",
-            );
-            let report = report(stringify!($name), $kind, &[("owner.md", owner)], 2);
+            let owner = workflow(&format!("mode: true\n{PROMPT}loop:\n  while: 'true'\n  max: {}\n", $cap));
+            let report = report(stringify!($name), $kind, &[("owner.yaml", owner)], 2);
             if $valid {
                 assert_eq!(errors(&report).len(), 1, "{report:#}");
                 assert!(errors(&report)[0]["message"].as_str().unwrap().contains("/mode"), "{report:#}");
             } else {
-                assert_cap(&report, "owner.md", 8, true);
+                assert_cap(&report, "owner.yaml", 8, true);
             }
         }
     )*};
 }
 
 referenced_caps! {
-    whole_zero: "sequence: ./owner.md\n", "0", false;
-    whole_array: "sequence: ./owner.md\n", "[]", false;
-    whole_fraction: "sequence: ./owner.md\n", "1.5", false;
-    whole_positive: "sequence: ./owner.md\n", "1", true;
-    nested_zero: "sequence: [{name: nested, sequence: ./owner.md}]\n", "0", false;
-    nested_array: "sequence: [{name: nested, sequence: ./owner.md}]\n", "[]", false;
-    nested_fraction: "sequence: [{name: nested, sequence: ./owner.md}]\n", "1.5", false;
-    nested_positive: "sequence: [{name: nested, sequence: ./owner.md}]\n", "1", true;
+    whole_zero: "sequence: ./owner.yaml\n", "0", false;
+    whole_array: "sequence: ./owner.yaml\n", "[]", false;
+    whole_fraction: "sequence: ./owner.yaml\n", "1.5", false;
+    whole_positive: "sequence: ./owner.yaml\n", "1", true;
+    nested_zero: "sequence: [{name: nested, sequence: ./owner.yaml}]\n", "0", false;
+    nested_array: "sequence: [{name: nested, sequence: ./owner.yaml}]\n", "[]", false;
+    nested_fraction: "sequence: [{name: nested, sequence: ./owner.yaml}]\n", "1.5", false;
+    nested_positive: "sequence: [{name: nested, sequence: ./owner.yaml}]\n", "1", true;
 }
 
 #[test]
 fn repeated_referenced_owners_keep_one_cap_each() {
-    let owner = document(&format!("mode: true\n{PROMPT}loop:\n  while: 'true'\n  max: 0\n"), "Owner.");
-    let fields = "sequence:\n  - {name: one, sequence: ./owner.md}\n  - {name: two, sequence: ./owner.md}\n";
-    let report = report("repeat-loop-owner", fields, &[("owner.md", owner)], 2);
+    let owner = workflow(&format!("mode: true\n{PROMPT}loop:\n  while: 'true'\n  max: 0\n"));
+    let fields = "sequence:\n  - {name: one, sequence: ./owner.yaml}\n  - {name: two, sequence: ./owner.yaml}\n";
+    let report = report("repeat-loop-owner", fields, &[("owner.yaml", owner)], 2);
     let rows = errors(&report);
     assert_eq!(rows.len(), 4, "{report:#}");
     for name in ["one", "two"] {
@@ -199,7 +202,7 @@ macro_rules! inline_caps {
                 assert_eq!(errors(&report).len(), 1, "{report:#}");
                 assert!(errors(&report)[0]["message"].as_str().unwrap().contains("/mode"), "{report:#}");
             } else {
-                assert_cap(&report, "seq.md", line, true);
+                assert_cap(&report, "seq.yaml", line, true);
             }
         }
     )*};
@@ -326,8 +329,8 @@ fn the_authored_cap_union_keeps_its_distinct_string_constraint() {
 fn a_child_cap_only_is_reconciled_in_body_and_explicit_root_probes() {
     let (fields, _) = inline_cap_fields(false, "0");
     let fields = fields.replace("mode: true\n", "") + "  - {name: body}\n  - {name: explicit, prompt: ./child.md}\n";
-    let root = document(&fields, "{{ seq.name == 'explicit' ? 1 / 0 : 'Invocation.' }}");
-    let report = report_document("child-cap-only", &root, &[], 2);
+    let root = document("sequence: ./tasks.yaml\n", "{{ seq.name == 'explicit' ? 1 / 0 : 'Invocation.' }}");
+    let report = report_document("child-cap-only", "seq.md", &root, &[("tasks.yaml", workflow(&fields))], 2);
     let rows = errors(&report);
     assert_eq!(rows.len(), 2, "{report:#}");
     let cap = rows.iter().find(|row| row["source"]["line"] == 9).unwrap();

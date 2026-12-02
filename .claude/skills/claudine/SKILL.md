@@ -1452,7 +1452,10 @@ document and its action mode through `PreflightSequence`. The format 4
 manifest's `markdown-sequence-states` descriptor is generated from the
 task-key and diagnostic catalogs. The passive planner retains authored
 findings if the same list's values are deferred, and gives one checked task
-identity to all errors on the same row. `CompositionError::sequence_state_finding`
+identity to all errors on the same row. It classifies whole references
+before marking root initializer values unavailable to row planning, so a
+legacy whole workflow can still preview its tasks with supplied inputs.
+`CompositionError::sequence_state_finding`
 is shared by recovery and CLI reporting. The editor consumes the descriptor
 through `HostView` and the existing guarded local observation worker. It
 publishes the same payload on the referring key and the observed token
@@ -1847,7 +1850,7 @@ pins the payload under a fixed 1,000,000-byte limit (cases `composition.yaml`,
 were 572/569/768 kB under the old trigger names, plus 25% headroom)
 and asserts the families by `DefKey`, never by `$defs` key; criterion-10
 container cells are `lib/tests/l1/container_schema_recursion.rs` over the
-`tests/fixtures/sequence-schema/containers-depth4-*.md` controls (see
+`tests/fixtures/sequence-schema/containers-depth4-*.yaml` controls (see
 [Schemas](topics/schemas.md#sequence-containers)). A group is closed but a
 union with a file reference, so `execution`/`max_paralel` are reported at
 `/…/group` as unknown keys by name (SimplifiedSchema names a key every

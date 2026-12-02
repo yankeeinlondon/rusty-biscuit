@@ -43,11 +43,10 @@ impl Route {
                 ("sequence: [{name: standalone-task, task: ./task.yaml}]\n", "", " \t \n")
             }
             Self::Nested => {
-                write(&fixture, "nested.md", &document(
+                write(&fixture, "nested.yaml",
                     "kind: sequence\nsequence: [{name: review-task, prompt: ./prompt.md}]\n",
-                    BODY,
-                ));
-                ("sequence: [{name: nested-step, sequence: ./nested.md}]\n", review, BLOCK)
+                );
+                ("sequence: [{name: nested-step, sequence: ./nested.yaml}]\n", review, BLOCK)
             }
             Self::Serial => (
                 "sequence:\n  - name: serial-step\n    group:\n      max_parallel: 1\n      tasks: [{name: failed-leg, prompt: ./prompt.md}]\n",
@@ -72,7 +71,7 @@ impl Route {
                 ("sequence: [{name: nested-step, sequence: ./nested.md}]\n", "", "")
             }
         };
-        write(&fixture, "root.md", &document(root, "Sequence invocation.\n"));
+        write(&fixture, "root.yaml", &format!("kind: sequence\nagent: goose\n{root}"));
         if !matches!(self, Self::Loop | Self::NestedBody) {
             write(&fixture, CHILD, &document(fields, body));
         }
@@ -126,7 +125,7 @@ fn live_task_reports_the_body_cause(
     #[case] line: Option<usize>,
 ) {
     let fixture = route.stage(false);
-    let output = run(&fixture, &["sequence", "root.md"]);
+    let output = run(&fixture, &["sequence", "root.yaml"]);
     let report = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{report}");
     assert!(report.contains("step 1/1 failed"), "{report}");
@@ -160,7 +159,7 @@ fn live_task_reports_the_body_cause(
 #[case::nested_body(Route::NestedBody)]
 fn restoring_body_content_launches_the_same_task(#[case] route: Route) {
     let fixture = route.stage(true);
-    let output = run(&fixture, &["sequence", "root.md"]);
+    let output = run(&fixture, &["sequence", "root.yaml"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(launched_prompt(&fixture).trim(), BODY.trim());
     assert!(!fixture.cwd().join("task-error.log").exists());
@@ -177,7 +176,7 @@ fn the_dry_report_keeps_the_task_occurrence(
     #[case] occurrence: [&str; 2],
 ) {
     let fixture = route.stage(false);
-    let output = run(&fixture, &["sequence", "root.md", "--dry-run", "--json"]);
+    let output = run(&fixture, &["sequence", "root.yaml", "--dry-run", "--json"]);
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     let errors: Vec<_> = report["diagnostics"].as_array().unwrap().iter()
@@ -197,7 +196,7 @@ fn the_dry_report_keeps_the_task_occurrence(
 #[test]
 fn the_catalog_preview_keeps_the_healthy_leg() {
     let fixture = Route::ParallelCatalog.stage(false);
-    let output = run(&fixture, &["sequence", "root.md", "--dry-run"]);
+    let output = run(&fixture, &["sequence", "root.yaml", "--dry-run"]);
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "Independent healthy prompt.");
     assert!(!fixture.cwd().join("launches").exists());
@@ -228,15 +227,13 @@ fn body_failure_controls_keep_their_cause_and_hint(#[case] args: &[&str], #[case
 fn a_root_body_step_uses_the_condition_at_its_turn(#[case] review: bool, #[case] exit: i32) {
     let fixture = CliProcessFixture::named("sequence-live-empty-root-body");
     fixture.install_fake_provider("goose");
-    write(&fixture, "root.md", &document(
-        "review: true\nsequence:\n  - {name: writer, prompt: ./writer.md}\n  - {name: body-task}\n",
-        BLOCK,
-    ));
+    write(&fixture, "root.yaml", "kind: sequence\nagent: goose\nreview: true\nsequence:\n  - {name: writer, prompt: ./writer.md}\n  - {name: body-task, prompt: ./body.md}\n");
+    write(&fixture, "body.md", &document("", BLOCK));
     write(&fixture, "writer.md", &document(
         &format!("success:\n  - set: {{review: {review}}}\n"),
         "Writer prompt.\n",
     ));
-    let output = run(&fixture, &["sequence", "root.md"]);
+    let output = run(&fixture, &["sequence", "root.yaml"]);
     let report = stderr(&output);
     assert_eq!(output.status.code(), Some(exit), "{report}");
     let launches = fixture.cwd().join("launches");
@@ -246,7 +243,7 @@ fn a_root_body_step_uses_the_condition_at_its_turn(#[case] review: bool, #[case]
         assert!(!report.contains(BLOCK_HINT), "{report}");
     } else {
         assert!(report.contains("step 2/2 failed") && !report.contains("Sequence preflight found"), "{report}");
-        for expected in ["body-task", "root.md", CONDITION, "`review` (line 8)", BLOCK_HINT] {
+        for expected in ["body-task", "body.md", CONDITION, "`review` (line 4)", BLOCK_HINT] {
             assert!(report.contains(expected), "missing {expected:?} in {report}");
         }
         assert!(!launches.join("launch-2.txt").exists());
@@ -257,16 +254,13 @@ fn a_root_body_step_uses_the_condition_at_its_turn(#[case] review: bool, #[case]
 fn a_chained_prompt_handoff_keeps_the_target_body_cause() {
     let fixture = CliProcessFixture::named("sequence-live-empty-handoff");
     fixture.install_fake_provider("goose");
-    write(&fixture, "root.md", &document(
-        "sequence: [{name: handoff-task, prompt: ./prompt.md}]\n",
-        "Sequence invocation.\n",
-    ));
+    write(&fixture, "root.yaml", "kind: sequence\nagent: goose\nsequence: [{name: handoff-task, prompt: ./prompt.md}]\n");
     write(&fixture, CHILD, &document(
         "initialize:\n  - proxy: {target: './target.md'}\n",
         "Original prompt.\n",
     ));
     write(&fixture, "target.md", &document("review: false\n", BLOCK));
-    let output = run(&fixture, &["sequence", "root.md"]);
+    let output = run(&fixture, &["sequence", "root.yaml"]);
     let report = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{report}");
     for expected in ["handoff-task", "target.md", CONDITION, BLOCK_HINT] {
@@ -380,7 +374,7 @@ fn an_empty_section_offers_an_edit_that_supplies_text(
     let fixture = Route::Prompt.stage(false);
     write(&fixture, CHILD, &document(&format!("{section}: ./section.md\n"), ""));
     write(&fixture, "section.md", "---\nblank: ''\n---\n{{ blank }}\n");
-    let args = if task { ["sequence", "root.md"] } else { ["compose", CHILD] };
+    let args = if task { ["sequence", "root.yaml"] } else { ["compose", CHILD] };
 
     if live {
         let live = run(&fixture, &args);
@@ -414,7 +408,7 @@ fn a_section_with_text_launches_a_bodyless_chained_task() {
     let fixture = Route::Prompt.stage(false);
     write(&fixture, CHILD, &document("prologue: ./section.md\n", ""));
     write(&fixture, "section.md", "Text from the section.\n");
-    let live = run(&fixture, &["sequence", "root.md"]);
+    let live = run(&fixture, &["sequence", "root.yaml"]);
     assert_eq!(live.status.code(), Some(0), "{}", stderr(&live));
     assert_eq!(launched_prompt(&fixture).trim(), "Text from the section.");
 }

@@ -83,6 +83,12 @@ fn root(frontmatter: &str, tasks: &str, body: &str, extra: &[(&'static str, &str
         ("seq.md", format!("---\nagent: goose\n{frontmatter}sequence:{tasks}---\n\n{body}")),
         ("child.md", "Do it.\n".to_string()),
     ];
+    if tasks.lines().any(|line| line.starts_with("    ")) {
+        // The compatibility wrapper keeps the probe at the original Markdown location.
+        let padding = "\n".repeat(tasks.lines().count().saturating_sub(1));
+        files[0].1 = format!("---\nagent: goose\n{frontmatter}sequence: ./steps.yaml\n{padding}---\n\n{body}");
+        files.push(("steps.yaml", format!("sequence:{tasks}")));
+    }
     files.extend(extra.iter().map(|(path, text)| (*path, (*text).to_string())));
     files
 }
@@ -361,18 +367,20 @@ kinds! {
 /// A root whose one task is `task`, with `file` holding `text` and the
 /// missing directive in its body.
 fn placed(task: &str, file: &'static str, text: &str) -> Vec<(&'static str, String)> {
-    vec![
-        ("seq.md", format!("---\nagent: goose\nsequence:{task}---\n")),
-        (file, format!("---\n{text}---\n{MISSING_DIRECTIVE}")),
-        ("child.md", "Do it.\n".to_string()),
-    ]
+    let source = if file.ends_with(".yaml") {
+        let prompt = serde_json::to_string(MISSING_DIRECTIVE).unwrap();
+        format!("{text}prompt: {prompt}\n")
+    } else {
+        format!("---\n{text}---\n{MISSING_DIRECTIVE}")
+    };
+    root("", task, "", &[(file, &source)])
 }
 
 const DECLARES_CHILD: &str = "sequence:\n  - name: child\n    prompt: child.md\n";
 
 // R6-F4.5: a document the probe does not compose, only read for its tasks.
 cases! {
-    referenced_sequence: placed("\n  - name: inner\n    sequence: sub.md\n", "sub.md", DECLARES_CHILD), clean();
+    referenced_sequence: placed("\n  - name: inner\n    sequence: sub.yaml\n", "sub.yaml", DECLARES_CHILD), clean();
     root_sequence_source: placed(" sub.md\n", "sub.md", DECLARES_CHILD), clean();
     group_file: placed(
         "\n  - name: g\n    group: g.md\n",

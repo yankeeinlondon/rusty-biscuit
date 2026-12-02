@@ -136,7 +136,7 @@ macro_rules! rows {
 /// file, and one task whose document runs Claude, which reads `-c` as a
 /// switch with no value while Codex reads `-c x=y` as one with a value.
 const TAIL_SEQUENCE: &[(&str, &str)] = &[
-    ("seq.md", "---\nsequence:\n  - name: child\n    prompt: child.md\n---\n"),
+    ("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n"),
     ("child.md", "---\nagent: claude\n---\nDo it.\n"),
 ];
 /// A document either provider may run; only Claude is installed.
@@ -144,9 +144,9 @@ const TAIL_DOCUMENT: &[(&str, &str)] = &[("doc.md", "---\nagent: [claude, codex]
 
 rows! {
     a_sequence_task_whose_provider_refuses_a_forwarded_argument_is_refused:
-        TAIL_SEQUENCE, ["sequence", "seq.md", "-c", "x=y"], Expect::Refused(TAIL);
+        TAIL_SEQUENCE, ["sequence", "seq.yaml", "-c", "x=y"], Expect::Refused(TAIL);
     a_sequence_argument_after_double_dash_is_forwarded_as_written:
-        TAIL_SEQUENCE, ["sequence", "seq.md", "--", "-c", "x=y"], Expect::Clean(1);
+        TAIL_SEQUENCE, ["sequence", "seq.yaml", "--", "-c", "x=y"], Expect::Clean(1);
     a_document_whose_provider_refuses_a_forwarded_argument_is_refused:
         TAIL_DOCUMENT, ["compose", "doc.md", "-c", "x=y"], Expect::Refused(TAIL);
     a_document_argument_after_double_dash_is_forwarded_as_written:
@@ -158,7 +158,7 @@ const CHILD: (&str, &str) = ("child.md", "---\nagent: goose\n---\nDo it.\n");
 /// `command` as a sequence's first task.
 fn task_shell(command: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", format!("---\nsequence:\n  - name: step\n    shell: {command}\n  - name: child\n    prompt: child.md\n---\n")),
+        ("seq.yaml", format!("kind: sequence\nsequence:\n  - name: step\n    shell: {command}\n  - name: child\n    prompt: child.md\n")),
         (CHILD.0, CHILD.1.to_string()),
     ]
 }
@@ -167,9 +167,9 @@ fn task_shell(command: &str) -> Vec<(&'static str, String)> {
 fn templated_shell(program: &str) -> Vec<(&'static str, String)> {
     vec![
         (
-            "seq.md",
+            "seq.yaml",
             format!(
-                "---\nsequence:\n  - name: first\n    shell: echo seq.md\n  - name: later\n    shell: \"{program} if={{{{ seq.outputs.first }}}} of=ran.txt\"\n  - name: child\n    prompt: child.md\n---\n"
+                "kind: sequence\nsequence:\n  - name: first\n    shell: echo seq.yaml\n  - name: later\n    shell: \"{program} if={{{{ seq.outputs.first }}}} of=ran.txt\"\n  - name: child\n    prompt: child.md\n"
             ),
         ),
         (CHILD.0, CHILD.1.to_string()),
@@ -179,7 +179,7 @@ fn templated_shell(program: &str) -> Vec<(&'static str, String)> {
 /// `command` in the root's `start` event.
 fn root_start(command: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", format!("---\nstart:\n  - shell: {command}\nsequence:\n  - name: child\n    prompt: child.md\n---\n")),
+        ("seq.yaml", format!("kind: sequence\nstart:\n  - shell: {command}\nsequence:\n  - name: child\n    prompt: child.md\n")),
         (CHILD.0, CHILD.1.to_string()),
     ]
 }
@@ -187,7 +187,7 @@ fn root_start(command: &str) -> Vec<(&'static str, String)> {
 /// `command` in the `start` event of a task's prompt document.
 fn prompt_start(command: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", "---\nsequence:\n  - name: child\n    prompt: child.md\n---\n".to_string()),
+        ("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n".to_string()),
         ("child.md", format!("---\nagent: goose\nstart:\n  - shell: {command}\n---\nDo it.\n")),
     ]
 }
@@ -200,7 +200,7 @@ fn document_start(command: &str) -> Vec<(&'static str, String)> {
 /// `command` as a body `::shell` line of a sequence task's document.
 fn body_shell(command: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", "---\nsequence:\n  - name: child\n    prompt: child.md\n---\n".to_string()),
+        ("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n".to_string()),
         ("child.md", format!("---\nagent: goose\n---\nDo it.\n\n::shell {command}\n")),
     ]
 }
@@ -213,7 +213,7 @@ fn shell_source(command: &str) -> Vec<(&'static str, String)> {
 
 /// A command that writes `ran.txt` when it runs, which the built-in
 /// blacklist refuses (`dd`), and one it does not.
-const BLACKLISTED: &str = "dd if=seq.md of=ran.txt";
+const BLACKLISTED: &str = "dd if=seq.yaml of=ran.txt";
 const ALLOWED: &str = "echo allowed";
 
 fn shell_cell(name: &str, files: Vec<(&'static str, String)>, args_in: &[&str], expect: Expect) {
@@ -234,23 +234,23 @@ macro_rules! shell_rows {
 
 shell_rows! {
     a_blacklisted_task_command_is_refused:
-        task_shell(BLACKLISTED), ["sequence", "seq.md"], Expect::Refused(SHELL);
+        task_shell(BLACKLISTED), ["sequence", "seq.yaml"], Expect::Refused(SHELL);
     an_allowed_task_command_runs:
-        task_shell(ALLOWED), ["sequence", "seq.md"], Expect::Clean(1);
+        task_shell(ALLOWED), ["sequence", "seq.yaml"], Expect::Clean(1);
     a_blacklisted_program_in_a_later_templated_command_is_refused:
-        templated_shell("dd"), ["sequence", "seq.md"], Expect::Refused(SHELL);
+        templated_shell("dd"), ["sequence", "seq.yaml"], Expect::Refused(SHELL);
     a_blacklisted_root_start_action_is_refused:
-        root_start(BLACKLISTED), ["sequence", "seq.md"], Expect::Refused(SHELL);
+        root_start(BLACKLISTED), ["sequence", "seq.yaml"], Expect::Refused(SHELL);
     an_allowed_root_start_action_runs:
-        root_start(ALLOWED), ["sequence", "seq.md"], Expect::Clean(1);
+        root_start(ALLOWED), ["sequence", "seq.yaml"], Expect::Clean(1);
     a_blacklisted_prompt_start_action_is_refused:
-        prompt_start(BLACKLISTED), ["sequence", "seq.md"], Expect::Refused(SHELL);
+        prompt_start(BLACKLISTED), ["sequence", "seq.yaml"], Expect::Refused(SHELL);
     an_allowed_prompt_start_action_runs:
-        prompt_start(ALLOWED), ["sequence", "seq.md"], Expect::Clean(1);
+        prompt_start(ALLOWED), ["sequence", "seq.yaml"], Expect::Clean(1);
     a_blacklisted_body_shell_line_is_refused:
-        body_shell(BLACKLISTED), ["sequence", "seq.md"], Expect::Refused(SHELL);
+        body_shell(BLACKLISTED), ["sequence", "seq.yaml"], Expect::Refused(SHELL);
     a_blacklisted_shell_source_is_refused:
-        shell_source(BLACKLISTED), ["sequence", "seq.md"], Expect::Refused(SHELL);
+        shell_source("dd if=seq.md of=ran.txt"), ["sequence", "seq.md"], Expect::Refused(SHELL);
     an_allowed_shell_source_runs:
         shell_source(ECHO_STEP), ["sequence", "seq.md"], Expect::Clean(1);
     a_blacklisted_document_start_action_is_refused:
@@ -266,7 +266,7 @@ const LOOP: &str = "loop:\n  max: 2\n  until: \"loop.count >= 2\"\n";
 /// document, so Phase 1c probes the root's body before any pass.
 fn probed(read: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", format!("---\n{LOOP}sequence:\n  - name: child\n    prompt: child.md\n---\nPass {{{{ {read} }}}}.\n")),
+        ("seq.yaml", format!("kind: sequence\n{LOOP}prompt: 'Pass {{{{ {read} }}}}.'\nsequence:\n  - name: child\n    prompt: child.md\n")),
         (CHILD.0, CHILD.1.to_string()),
     ]
 }
@@ -278,7 +278,7 @@ fn body_step(read: &str) -> Vec<(&'static str, String)> {
 
 fn loop_cell(name: &str, files: Vec<(&'static str, String)>, expect: Expect) {
     let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (*path, text.as_str())).collect();
-    cell(name, &files, &["sequence", "seq.md"], expect);
+    cell(name, &files, &["sequence", files[0].0], expect);
 }
 
 macro_rules! loop_rows {
@@ -308,9 +308,9 @@ loop_rows! {
 fn launch_failure(document: &str, code: &str) -> Vec<(&'static str, String)> {
     vec![
         (
-            "seq.md",
+            "seq.yaml",
             format!(
-                "---\nsequence:\n  - name: child\n    prompt: child.md\nfailure:\n  - when: \"err.code == '{code}'\"\n    then:\n      - append_line: [handled.txt, \"{{{{ err.code }}}} {{{{ err.category }}}}\"]\n---\n"
+                "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\nfailure:\n  - when: \"err.code == '{code}'\"\n    then:\n      - append_line: [handled.txt, \"{{{{ err.code }}}} {{{{ err.category }}}}\"]\n"
             ),
         ),
         ("child.md", document.to_string()),
@@ -320,7 +320,7 @@ fn launch_failure(document: &str, code: &str) -> Vec<(&'static str, String)> {
 /// The real run of `files`, and what its `failure` handler recorded.
 fn handled(name: &str, files: Vec<(&'static str, String)>) -> (Option<i32>, usize, Option<String>) {
     let fixture = staged(name, &files.iter().map(|(path, text)| (*path, text.as_str())).collect::<Vec<_>>());
-    let live = command(&fixture).args(["sequence", "seq.md"]).output().unwrap();
+    let live = command(&fixture).args(["sequence", "seq.yaml"]).output().unwrap();
     let recorded = fs::read_to_string(fixture.cwd().join("handled.txt")).ok();
     (live.status.code(), launches(&fixture), recorded)
 }

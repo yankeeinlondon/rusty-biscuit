@@ -18,7 +18,7 @@ fn run(fixture: &CliProcessFixture, flags: &[&str]) -> Run {
         .command()
         .args(["sequence", "--goose", "--yolo"])
         .args(flags)
-        .arg(fixture.cwd().join("seq.md"))
+        .arg(fixture.cwd().join("seq.yaml"))
         .output()
         .unwrap();
     assert!(!fixture.audio_spool().exists());
@@ -40,7 +40,7 @@ fn staging_fixture() -> CliProcessFixture {
     let fixture = CliProcessFixture::named("sequence-dry-run-git");
     assert!(crate::common::init_git_repo(fixture.cwd()), "git init");
     fs::write(fixture.cwd().join("change.txt"), "changed\n").unwrap();
-    fs::write(fixture.cwd().join("seq.md"), "---\nsequence:\n  - name: stage\n    shell: \"git add change.txt\"\n---\n").unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), "kind: sequence\nsequence:\n  - name: stage\n    shell: \"git add change.txt\"\n").unwrap();
     assert!(!fixture.cwd().join(".git/index").exists(), "nothing is staged yet");
     fixture
 }
@@ -71,7 +71,7 @@ fn a_dry_run_reports_a_shell_task_and_leaves_the_index_untouched() {
 #[test]
 fn dry_run_shell_without_dry_run_is_a_usage_error() {
     let fixture = CliProcessFixture::named("sequence-dry-run-usage");
-    fs::write(fixture.cwd().join("seq.md"), "---\nsequence:\n  - name: a\n    side_effect: { append_line: [trace.log, a] }\n---\n").unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), "kind: sequence\nsequence:\n  - name: a\n    side_effect: { append_line: [trace.log, a] }\n").unwrap();
     let run = run(&fixture, &["--dry-run-shell"]);
     assert_eq!(run.status.code(), Some(2), "stderr:\n{}", run.stderr);
     assert!(run.stderr.contains("--dry-run"), "stderr:\n{}", run.stderr);
@@ -85,8 +85,8 @@ fn dry_run_shell_without_dry_run_is_a_usage_error() {
 fn a_dry_run_walks_a_file_dependent_loop_once_with_no_lifecycle_or_prep() {
     let fixture = CliProcessFixture::named("sequence-dry-run-loop");
     fs::write(
-        fixture.cwd().join("seq.md"),
-        r#"---
+        fixture.cwd().join("seq.yaml"),
+        r#"kind: sequence
 loop:
   until: "file_exists('agent-wrote.txt')"
   max: 50
@@ -101,7 +101,6 @@ sequence:
   - name: work
     when: "loop.count > 1"
     side_effect: { append_line: [work.log, "pass {{ loop.count }}"] }
----
 "#,
     )
     .unwrap();
@@ -116,7 +115,7 @@ sequence:
     }
 }
 
-const SIDE_EFFECTS: &str = r#"---
+const SIDE_EFFECTS: &str = r#"kind: sequence
 flag: original
 sequence:
   - name: write
@@ -125,12 +124,11 @@ sequence:
     side_effect: { set: { flag: changed } }
   - name: read
     shell: "echo flag={{ flag }}"
----
 "#;
 
 fn side_effects_run(flags: &[&str]) -> (CliProcessFixture, Run) {
     let fixture = CliProcessFixture::named("sequence-dry-run-side-effects");
-    fs::write(fixture.cwd().join("seq.md"), SIDE_EFFECTS).unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), SIDE_EFFECTS).unwrap();
     let run = run(&fixture, flags);
     assert!(run.status.success(), "{flags:?}; stderr:\n{}", run.stderr);
     assert_eq!(prose(&run.stderr).matches("not checked: side effect (a dry run dispatches no side effects)").count(), 2, "{flags:?}; stderr:\n{}", run.stderr);
@@ -154,7 +152,7 @@ fn side_effect_tasks_are_reported_and_never_run_in_a_dry_run() {
 fn assert_runtime_write_satisfies_the_inline_check(writer: &str) {
     const CONTAINER: &str = "  - name: review\n    $schema: { reviewer: string(required) }\n    sequence: [{ name: sign, side_effect: { append_line: [signed.log, \"{{ reviewer }}\"] } }]\n";
     let fixture = CliProcessFixture::named("sequence-dry-run-inline-check");
-    fs::write(fixture.cwd().join("seq.md"), format!("---\n{writer}{CONTAINER}---\n")).unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), format!("kind: sequence\n{writer}{CONTAINER}")).unwrap();
 
     let preview = run(&fixture, &["--dry-run"]);
     assert!(preview.status.success(), "{writer}\nstderr:\n{}", preview.stderr);

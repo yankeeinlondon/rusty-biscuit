@@ -12,6 +12,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::composition::lifecycle::prewarm::PrewarmWorker;
 use crate::composition::lifecycle::prewarm::fakes::FakePreparer;
+use crate::composition::sequence::preflight::runtime_fixture::{load_sequence_fixture, write_sequence_fixture};
 use crate::composition::sequence::resolve_sequence_plan;
 use crate::composition::{PreflightGraph, build_preflight_graph};
 
@@ -27,8 +28,14 @@ fn write_source(dir: &Path, name: &str, frontmatter: &Value, body: &str) -> Stri
     path.display().to_string()
 }
 
+fn write_sequence(dir: &Path, name: &str, values: &Value) -> String {
+    let values: Vec<_> = values.as_object().unwrap().iter()
+        .map(|(key, value)| (key.as_str(), value.clone())).collect();
+    write_sequence_fixture(dir, name, &values)
+}
+
 fn graph_for(path: &str) -> (ResolvedCompositionSource, PreflightGraph) {
-    let source = crate::composition::resolve_fixture_source(path).expect("fixture resolves");
+    let source = load_sequence_fixture(path).expect("fixture resolves");
     let context = crate::test_support::context_for(&source.resolved_path);
     let plan = resolve_sequence_plan(&source, &context)
         .expect("plan resolves")
@@ -42,7 +49,7 @@ fn graph_for(path: &str) -> (ResolvedCompositionSource, PreflightGraph) {
 fn legacy_graph_for(path: &str) -> (ResolvedCompositionSource, PreflightGraph) {
     use crate::composition::sequence::preflight::runtime_fixture::RuntimeFixture;
 
-    let source = crate::composition::resolve_fixture_source(path).expect("fixture resolves");
+    let source = load_sequence_fixture(path).expect("fixture resolves");
     let directory = source.resolved_path.parent().unwrap();
     let fixture = RuntimeFixture::new(&source, directory);
     let resolution = crate::test_support::context_for(&source.resolved_path);
@@ -77,8 +84,8 @@ fn strings(values: &[&str]) -> Vec<String> {
 }
 
 /// A three-prompt sequence: each document's early phrase, each task's
-/// `setup:`/`teardown:`, and the sequence document's own lifecycle (one step
-/// runs its body) are all queued by one call, which returns although the
+/// `setup:`/`teardown:`, and the sequence document's own lifecycle are all
+/// queued by one call, which returns although the
 /// first preparation never finishes.
 #[tokio::test]
 #[serial_test::serial]
@@ -97,9 +104,10 @@ async fn every_early_phrase_of_three_prompts_is_queued_before_any_step_runs() {
             "Do the work.\n",
         );
     }
-    let sequence = write_source(
+    write_source(dir.path(), "body.md", &json!({}), "The sequence body.\n");
+    let sequence = write_sequence(
         dir.path(),
-        "seq.md",
+        "seq.yaml",
         &json!({
             "project": "Widget",
             "finalize": [{ "say": "{{ project }} sequence over" }],
@@ -112,10 +120,9 @@ async fn every_early_phrase_of_three_prompts_is_queued_before_any_step_runs() {
                 },
                 { "name": "two", "prompt": "b.md" },
                 { "name": "three", "prompt": "c.md" },
-                { "name": "four" },
+                { "name": "four", "prompt": "body.md" },
             ],
         }),
-        "The sequence body.\n",
     );
     let (source, graph) = legacy_graph_for(&sequence);
     let fake = FakePreparer::blocking();
@@ -170,16 +177,15 @@ async fn task_inputs_unresolved_values_and_captures_are_left_late() {
         }),
         "Shared work.\n",
     );
-    let sequence = write_source(
+    let sequence = write_sequence(
         dir.path(),
-        "seq.md",
+        "seq.yaml",
         &json!({
             "sequence": [
                 { "name": "with-params", "prompt": "shared.md", "with": { "topic": "a task topic" } },
                 { "name": "without", "prompt": "shared.md" },
             ],
         }),
-        "Body.\n",
     );
     let (source, graph) = graph_for(&sequence);
     let fake = FakePreparer::recording();
@@ -199,11 +205,11 @@ async fn task_inputs_unresolved_values_and_captures_are_left_late() {
 fn a_disabled_handle_walks_nothing() {
     let dir = TempDir::new().unwrap();
     write_source(dir.path(), "a.md", &json!({ "success": [{ "say": "done" }] }), "x\n");
-    let sequence = write_source(
+    let sequence = write_sequence(
         dir.path(),
-        "seq.md",
+        "seq.yaml",
         &json!({ "sequence": [{ "name": "one", "prompt": "a.md" }] }),
-        "Body.\n",
+
     );
     let (source, graph) = graph_for(&sequence);
     let fake = FakePreparer::recording();
@@ -220,12 +226,12 @@ async fn container_events_are_collected_with_their_lexical_frontmatter() {
     let _dry_run = test_toolkit::EnvGuard::set_safe("PLAYA_DRY_RUN", "0");
     let dir = TempDir::new().unwrap();
     write_source(dir.path(), "prompt.md", &json!({ "failure": [{ "say": "prompt" }] }), "Work.\n");
-    write_source(dir.path(), "nested.md", &json!({
+    write_sequence(dir.path(), "nested.yaml", &json!({
         "title": "Child",
         "failure": [{ "say": "referenced {{ fm.title }}" }],
         "sequence": [{ "name": "child", "prompt": "prompt.md" }],
-    }), "Child.\n");
-    let path = write_source(dir.path(), "seq.md", &json!({
+    }));
+    let path = write_sequence(dir.path(), "seq.yaml", &json!({
         "title": "Root",
         "initialize": [{ "say": "never prepare initialize" }],
         "failure": [{ "say": "root {{ fm.title }}" }],
@@ -239,11 +245,11 @@ async fn container_events_are_collected_with_their_lexical_frontmatter() {
                 "tasks": [
                     { "name": "inline", "sequence": [{ "name": "prompt", "prompt": "prompt.md" }],
                       "failure": [{ "say": "inline {{ fm.title }}" }] },
-                    { "name": "referenced", "sequence": "nested.md" },
+                    { "name": "referenced", "sequence": "nested.yaml" },
                 ],
             },
         }],
-    }), "Root.\n");
+    }));
     let (source, graph) = graph_for(&path);
     let fake = FakePreparer::recording();
     let worker = PrewarmWorker::deferred_with(false, Arc::new(fake.clone()));
@@ -299,9 +305,9 @@ async fn task_stacks_use_task_playback_and_prompt_lifecycles_use_the_user_config
         task["prompt"] = json!(prompt);
         task
     };
-    let sequence = write_source(
+    let sequence = write_sequence(
         dir.path(),
-        "seq.md",
+        "seq.yaml",
         &json!({
             "sequence": [
                 task("top", "a.md", "top"),
@@ -309,7 +315,6 @@ async fn task_stacks_use_task_playback_and_prompt_lifecycles_use_the_user_config
                 { "name": "parallel", "group": { "execution": "parallel", "tasks": [task("leg", "p.md", "parallel member")] } },
             ],
         }),
-        "Body.\n",
     );
     let (source, graph) = legacy_graph_for(&sequence);
     let user = GlobalSettings {
@@ -395,9 +400,9 @@ async fn task_stacks_resolve_with_the_tasks_captured_inputs() {
             { "say": format!("{label} topic {{{{ topic }}}}") },
         ] }])
     };
-    let sequence = write_source(
+    let sequence = write_sequence(
         dir.path(),
-        "seq.md",
+        "seq.yaml",
         &json!({
             "project": "Widget",
             "topic": "authored topic",
@@ -407,7 +412,6 @@ async fn task_stacks_resolve_with_the_tasks_captured_inputs() {
                 { "name": "one", "prompt": "a.md", "setup": guarded("setup"), "teardown": guarded("teardown") },
             ],
         }),
-        "Body.\n",
     );
     let (source, graph) = legacy_graph_for(&sequence);
     let task = graph.steps[0].task.as_ref().expect("the step declares a task");
@@ -474,9 +478,9 @@ fn nested_container_submissions_share_the_sequence_frontmatter() {
                 "sequence": [{ "name": "work", "shell": format!("echo {index}") }],
             }))
             .collect();
-        let sequence = write_source(
+        let sequence = write_sequence(
             dir.path(),
-            "seq.md",
+            "seq.yaml",
             &json!({
                 "title": "Release",
                 "pending": "{{ title }} later",
@@ -484,7 +488,6 @@ fn nested_container_submissions_share_the_sequence_frontmatter() {
                 "finalize": [{ "say": "{{ title }} done" }],
                 "sequence": [{ "name": "outer", "sequence": children }],
             }),
-            "Body.\n",
         );
         let (source, graph) = graph_for(&sequence);
         let fake = FakePreparer::recording();

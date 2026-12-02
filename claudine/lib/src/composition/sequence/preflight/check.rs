@@ -530,7 +530,7 @@ impl CheckState {
         options: &SequenceSourceOptions<'_>,
     ) -> Option<(SequencePlan, super::RecoveredItems)> {
         let mut local = CheckState::new(self.launch_dir.as_deref());
-        let (_, plan) = root_plan(source, setters, options, &mut local);
+        let (_, plan) = root_plan(source, setters, options, &mut local, || {});
         for path in local.files {
             self.note_file(&path);
         }
@@ -1171,13 +1171,9 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
         return finish(state, RootList::Unread, Err(no_discovery(&source.resolved_path)));
     }
     let resolution = source_context.file_resolution_context();
+    let mut initialize_writes = HashSet::new();
     if let Some(initialize) = source.markdown.frontmatter().as_map().get("initialize") {
-        use darkmatter::markdown::compose::passive::DeferralReason;
-        let mut written = HashSet::new();
-        super::providers::collect_written_keys(initialize, &mut written);
-        for name in written {
-            session.defer_written(&name, DeferralReason::WrittenAtLaunch { name: name.clone() });
-        }
+        super::providers::collect_written_keys(initialize, &mut initialize_writes);
         if request_needs_initializer_observations
             && let Ok(lifecycle) = crate::composition::parse_lifecycle_config(
                 &crate::composition::prepare::frontmatter_to_value(source.markdown.frontmatter()), &source.resolved_path,
@@ -1191,9 +1187,7 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
             let rewrites = crate::composition::initializer_writes::writes_to_document(
                 &created, &source.resolved_path, resolution, mutation_root,
             );
-            for name in rewrites.keys {
-                session.defer_written(&name, DeferralReason::WrittenAtLaunch { name: name.clone() });
-            }
+            initialize_writes.extend(rewrites.keys);
         }
     }
     let mut options = SequenceSourceOptions::new(resolution).with_compose_context(&compose_context).with_invocation(invocation);
@@ -1219,7 +1213,12 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
     for error in root_authoring_failures(path, document, &Value::Object(effective), None) {
         fail(&mut state, error);
     }
-    let (list, recovered) = root_plan(source, &setters, &options, &mut state);
+    let defer_initialize_writes = || {
+        for name in &initialize_writes {
+            session.defer_written(name, darkmatter::markdown::compose::passive::DeferralReason::WrittenAtLaunch { name: name.clone() });
+        }
+    };
+    let (list, recovered) = root_plan(source, &setters, &options, &mut state, defer_initialize_writes);
 
     // Discovery prepares every owner passively, and its parses are reused by
     // the walk. A failed discovery leaves only the inputs unchecked: the walk
@@ -1534,6 +1533,7 @@ fn root_plan(
     setters: &Map<String, Value>,
     options: &SequenceSourceOptions<'_>,
     state: &mut CheckState,
+    defer_initialize_writes: impl Fn(),
 ) -> (RootList, Option<(SequencePlan, Vec<usize>, Vec<(usize, Value, CompositionError)>)>) {
     let fail = |state: &mut CheckState, error: CompositionError| {
         let failure = state.failure(error);
@@ -1575,6 +1575,9 @@ fn root_plan(
             true
         }
     };
+    if !matches!(spec, SequenceSourceSpec::Reference(_)) {
+        defer_initialize_writes();
+    }
     match spec {
         SequenceSourceSpec::Inline(items) => {
             let mut state_failures = Vec::new();
@@ -1695,6 +1698,12 @@ fn root_plan(
             let bytes = crate::composition::read_local_source(&path).ok();
             let nested = super::NestedSources::default();
             let planned = nested.document(&path, bytes.as_ref().map(|read| read.bytes.as_ref())).and_then(|loaded| {
+                // Whole YAML workflows keep their executable preview with the
+                // supplied inputs, even when the Markdown caller sets them at launch.
+                let role = super::super::source::SequenceSourceRole::for_path(&source.resolved_path);
+                if !markdown_states || !role.formal(&loaded.value, &reference) {
+                    defer_initialize_writes();
+                }
                 state.note_document(&path, &loaded);
                 let markdown = loaded.markdown.as_ref();
                 let document = AuthoredDocument {

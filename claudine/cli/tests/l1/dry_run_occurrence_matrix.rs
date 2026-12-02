@@ -91,8 +91,8 @@ fn rows(route: Route, tolerates: bool, (frontmatter, body): (&str, &str), fixed:
         Route::TaskInlinePrompt => {
             let prompt = serde_json::to_string(body).unwrap();
             fs::write(cwd.join("notes.md"), format!("---\nagent: claude\n{policy}{frontmatter}prompt: {prompt}\n---\n")).unwrap();
-            fs::write(cwd.join("seq.md"), "---\nagent: claude\nsequence:\n  - name: write\n    prompt: ./notes.md\n---\n").unwrap();
-            ["sequence", "seq.md"]
+            fs::write(cwd.join("seq.yaml"), "kind: sequence\nagent: claude\nsequence:\n  - name: write\n    prompt: ./notes.md\n").unwrap();
+            ["sequence", "seq.yaml"]
         }
     };
     let output = fixture.command().args(args).args(["--dry-run", "--json"]).output().unwrap();

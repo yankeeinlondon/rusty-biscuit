@@ -21,8 +21,8 @@ use crate::dry_run_network_approval::Responder;
 
 const PROMPT: &str = "---\nagent: claude\n---\nHello.\n";
 const INLINE: &str = "---\nagent: claude\nprompt: Say hello.\n---\n";
-/// A named body task (composes the root's body) and a prompt task.
-const SEQUENCE: &str = "---\nagent: claude\nsequence:\n  - name: body\n  - name: prompt\n    prompt: ./p.md\n---\nBody here.\n";
+/// A task using the workflow's prompt and a task using a separate prompt.
+const SEQUENCE: &str = "kind: sequence\nagent: claude\nprompt: Body here.\nsequence:\n  - name: body\n  - name: prompt\n    prompt: ./p.md\n";
 
 /// A fixture whose home's `.darkmatter.yaml` is `darkmatter`, with the three
 /// documents and a provider stub the check only looks up.
@@ -31,7 +31,7 @@ fn fixture(darkmatter: &str) -> CliProcessFixture {
     fs::write(fixture.home().join(".darkmatter.yaml"), darkmatter).unwrap();
     fs::write(fixture.cwd().join("p.md"), PROMPT).unwrap();
     fs::write(fixture.cwd().join("i.md"), INLINE).unwrap();
-    fs::write(fixture.cwd().join("s.md"), SEQUENCE).unwrap();
+    fs::write(fixture.cwd().join("s.yaml"), SEQUENCE).unwrap();
     let claude = fixture.bin_dir().join(format!("claude{}", std::env::consts::EXE_SUFFIX));
     fs::write(&claude, "#!/bin/sh\nexit 0\n").unwrap();
     #[cfg(unix)]
@@ -120,7 +120,7 @@ macro_rules! network_cells {
             $(#[test] fn $name() { super::network_cell("inline-compose", "i.md", $darkmatter, $valid); })*
         }
         mod sequence_network {
-            $(#[test] fn $name() { super::network_cell("sequence", "s.md", $darkmatter, $valid); })*
+            $(#[test] fn $name() { super::network_cell("sequence", "s.yaml", $darkmatter, $valid); })*
         }
     };
 }
@@ -183,7 +183,7 @@ macro_rules! load_failure_cells {
             $(#[test] fn $name() { super::load_failure_cell("inline-compose", "i.md", $darkmatter, $line, $column); })*
         }
         mod sequence_load_failure {
-            $(#[test] fn $name() { super::load_failure_cell("sequence", "s.md", $darkmatter, $line, $column); })*
+            $(#[test] fn $name() { super::load_failure_cell("sequence", "s.yaml", $darkmatter, $line, $column); })*
         }
     };
 }
@@ -218,7 +218,7 @@ macro_rules! claudine_reference_cells {
             $(#[test] fn $name() { super::claudine_reference_cell("compose", "p.md", $claudine, $line, $column); })*
         }
         mod sequence_claudine_reference {
-            $(#[test] fn $name() { super::claudine_reference_cell("sequence", "s.md", $claudine, $line, $column); })*
+            $(#[test] fn $name() { super::claudine_reference_cell("sequence", "s.yaml", $claudine, $line, $column); })*
         }
     };
 }
@@ -256,7 +256,7 @@ fn a_skipped_schema_trigger_is_one_warning_for_the_invocation() {
     let fixture = fixture("{}\n");
     fs::create_dir_all(fixture.home().join("schemas")).unwrap();
     fs::write(fixture.home().join("schemas/memory.yaml"), "kind: schema-trigger\ntitle: Memory Trigger\nmatch:\n").unwrap();
-    for (command, file) in [("compose", "p.md"), ("sequence", "s.md")] {
+    for (command, file) in [("compose", "p.md"), ("sequence", "s.yaml")] {
         let (exit, envelope) = dry_run(&fixture, command, file);
         let triggers: Vec<_> = rows(&envelope).into_iter().filter(|row| code(row) == "dm.schema.invalid_trigger").collect();
         assert_eq!((exit, triggers.len()), (Some(2), 1), "{command}: {envelope:#}");
@@ -276,9 +276,9 @@ fn retired_guardrails_are_one_warning_at_the_guardrails_file() {
     fs::create_dir_all(fixture.cwd().join(".claudine")).unwrap();
     fs::write(fixture.cwd().join(".claudine/inline-compose.md"), "> - Do not edit the source file directly\n").unwrap();
     fs::write(fixture.cwd().join("i2.md"), INLINE).unwrap();
-    let sequence = "---\nagent: claude\nsequence:\n  - name: a\n    prompt: ./i.md\n  - name: b\n    prompt: ./i2.md\n  - name: c\n    prompt: ./i.md\n---\n";
-    fs::write(fixture.cwd().join("three.md"), sequence).unwrap();
-    let (exit, envelope) = dry_run(&fixture, "sequence", "three.md");
+    let sequence = "kind: sequence\nagent: claude\nsequence:\n  - name: a\n    prompt: ./i.md\n  - name: b\n    prompt: ./i2.md\n  - name: c\n    prompt: ./i.md\n";
+    fs::write(fixture.cwd().join("three.yaml"), sequence).unwrap();
+    let (exit, envelope) = dry_run(&fixture, "sequence", "three.yaml");
     let retired: Vec<_> = rows(&envelope)
         .into_iter()
         .filter(|row| row["message"].as_str().is_some_and(|message| message.contains("retired response-harvesting")))
@@ -296,7 +296,7 @@ fn retired_guardrails_are_one_warning_at_the_guardrails_file() {
 fn a_failed_launch_repository_discovery_is_one_root_error() {
     let fixture = fixture("{}\n");
     fs::write(fixture.cwd().join(".git"), "gitdir: ./missing-gitdir\n").unwrap();
-    for (command, file) in [("compose", "p.md"), ("sequence", "s.md")] {
+    for (command, file) in [("compose", "p.md"), ("sequence", "s.yaml")] {
         let (exit, envelope) = dry_run(&fixture, command, file);
         let found: Vec<_> = rows(&envelope)
             .into_iter()
@@ -319,7 +319,7 @@ fn an_unreadable_launch_directory_is_the_dry_runs_one_finding() {
     let fixture = fixture("{}\n");
     let gone = fixture.workspace_path().join("gone");
     fs::create_dir(&gone).unwrap();
-    let document = fixture.cwd().join("s.md");
+    let document = fixture.cwd().join("s.yaml");
     let program = fixture.command_std().get_program().to_owned();
     let mut command = std::process::Command::new("sh");
     command.args(["-c", "cd \"$1\" && rmdir \"$PWD\" && shift && exec \"$@\"", "sh"]).arg(&gone).arg(program);

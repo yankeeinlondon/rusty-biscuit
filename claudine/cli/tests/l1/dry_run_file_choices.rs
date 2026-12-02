@@ -95,7 +95,7 @@ fn fixture(name: &str) -> CliProcessFixture {
     fs::create_dir_all(&prompts).unwrap();
     fs::write(prompts.join("spec.md"), "---\nagent: claude\n---\nHello\n").unwrap();
     fs::write(prompts.join("brief.md"), "---\nagent: claude\nprompt: Hello\n---\n").unwrap();
-    fs::write(prompts.join("flow.md"), "---\nagent: claude\nsequence:\n  - name: a\n    prompt: ./spec.md\n---\n")
+    fs::write(prompts.join("flow.md"), "---\nagent: claude\nsequence: [a]\n---\nBody.\n")
         .unwrap();
     fs::create_dir_all(fixture.cwd().join("deep")).unwrap();
     fs::write(fixture.cwd().join("deep/spec.md"), "The spec.\n").unwrap();
@@ -225,19 +225,19 @@ fn a_supplied_eager_partial_the_run_cannot_ask_about_is_its_refusal() {
 fn a_sequence_roots_supplied_partial_is_its_refusal_on_a_terminal() {
     let fixture = fixture("dry-run-choice-eager-sequence");
     fs::write(
-        fixture.cwd().join("seq.md"),
-        "---\nagent: claude\n$schema:\n  spec: file(required;eager;match(deep/*.md))\nsequence:\n  - name: a\n    prompt: ./plain.md\n---\n",
+        fixture.cwd().join("seq.yaml"),
+        "kind: sequence\nagent: claude\n$schema:\n  spec: file(required;eager;match(deep/*.md))\nsequence:\n  - name: a\n    prompt: ./plain.md\n",
     )
     .unwrap();
-    fs::write(fixture.cwd().join("plain.md"), "---\nagent: claude\n---\nplain\n").unwrap();
-    let partial = run(&fixture, TERMINAL, &["sequence", "seq.md", "spec=spec", "--dry-run", "--json"]);
+    fs::write(fixture.cwd().join("plain.md"), "kind: sequence\nagent: claude\n---\nplain\n").unwrap();
+    let partial = run(&fixture, TERMINAL, &["sequence", "seq.yaml", "spec=spec", "--dry-run", "--json"]);
     // Phase 1c composes the root only past that verdict (R7-F1.2).
     assert_eq!(
         partial.rows(),
         [("composition.schema_validation".into(), "error".into()), ("dm.check.not_checked".into(), "info".into())]
     );
-    assert!(partial.stdout.contains("not checked: composition (seq.md failed its own checks)"), "{}", partial.stdout);
-    let exact = run(&fixture, TERMINAL, &["sequence", "seq.md", "spec=deep/spec.md", "--dry-run", "--json"]);
+    assert!(partial.stdout.contains("not checked: composition (seq.yaml failed its own checks)"), "{}", partial.stdout);
+    let exact = run(&fixture, TERMINAL, &["sequence", "seq.yaml", "spec=deep/spec.md", "--dry-run", "--json"]);
     assert_eq!(exact.code, Some(0), "{}", exact.stdout);
 }
 
@@ -247,12 +247,12 @@ fn a_sequence_roots_supplied_partial_is_its_refusal_on_a_terminal() {
 fn a_sequence_task_input_partial_is_its_refusal_on_a_terminal() {
     let fixture = fixture("dry-run-choice-task");
     let task = |value: &str| {
-        format!("---\nagent: claude\nsequence:\n  - name: one\n    prompt: ./eager.md\n    with:\n      spec: {value}\n---\n")
+        format!("kind: sequence\nagent: claude\nsequence:\n  - name: one\n    prompt: ./eager.md\n    with:\n      spec: {value}\n")
     };
-    fs::write(fixture.cwd().join("partial.md"), task("spec")).unwrap();
-    fs::write(fixture.cwd().join("exact.md"), task("deep/spec.md")).unwrap();
-    let partial = run(&fixture, TERMINAL, &["sequence", "partial.md", "--dry-run", "--json"]);
+    fs::write(fixture.cwd().join("partial.yaml"), task("spec")).unwrap();
+    fs::write(fixture.cwd().join("exact.yaml"), task("deep/spec.md")).unwrap();
+    let partial = run(&fixture, TERMINAL, &["sequence", "partial.yaml", "--dry-run", "--json"]);
     assert_eq!(partial.rows(), [("dm.schema.invalid_file_reference".into(), "error".into())]);
-    let exact = run(&fixture, TERMINAL, &["sequence", "exact.md", "--dry-run", "--json"]);
+    let exact = run(&fixture, TERMINAL, &["sequence", "exact.yaml", "--dry-run", "--json"]);
     assert_eq!(exact.code, Some(0), "{}", exact.stdout);
 }

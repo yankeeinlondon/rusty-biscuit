@@ -72,11 +72,11 @@ fn a_schema_row_for_a_setter_value_has_no_document_position() {
 
 #[test]
 fn a_schema_row_for_a_sequence_supplied_value_has_no_document_position() {
-    let sequence = "---\nagent: goose\nsequence:\n  - name: one\n    prompt: ./typed.md\n    with:\n      qty: abc\n---\n";
-    let plain = "---\nagent: goose\nsequence:\n  - name: one\n    prompt: ./typed.md\n---\n";
-    let fixture = stage("supplied-origin-sequence-schema", &[("typed.md", TYPED), ("seq.md", sequence), ("plain.md", plain)]);
-    assert_supplied_schema_row(&fixture, &["sequence", "seq.md"], "the task's `with.qty`");
-    assert_supplied_schema_row(&fixture, &["sequence", "plain.md", "qty=abc"], "the command-line setter `qty=abc`");
+    let sequence = "kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: ./typed.md\n    with:\n      qty: abc\n";
+    let plain = "kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: ./typed.md\n";
+    let fixture = stage("supplied-origin-sequence-schema", &[("typed.md", TYPED), ("seq.yaml", sequence), ("plain.yaml", plain)]);
+    assert_supplied_schema_row(&fixture, &["sequence", "seq.yaml"], "the task's `with.qty`");
+    assert_supplied_schema_row(&fixture, &["sequence", "plain.yaml", "qty=abc"], "the command-line setter `qty=abc`");
 }
 
 #[test]
@@ -172,15 +172,15 @@ fn a_staged_or_proxied_schema_failure_shows_no_displaced_line() {
 /// A sequence document's own refused value, supplied by a setter.
 #[test]
 fn a_sequence_documents_supplied_value_is_not_placed_in_it() {
-    let sequence = "---\nagent: goose\n$schema:\n  qty: number(required)\nqty: 3\nsequence:\n  - name: one\n    shell: echo one\n---\n";
-    let fixture = stage("supplied-origin-sequence-owner", &[("seq.md", sequence)]);
-    let rows = dry_rows(&fixture, &["sequence", "seq.md", "qty=abc"]);
+    let sequence = "kind: sequence\nagent: goose\n$schema:\n  qty: number(required)\nqty: 3\nsequence:\n  - name: one\n    shell: echo one\n";
+    let fixture = stage("supplied-origin-sequence-owner", &[("seq.yaml", sequence)]);
+    let rows = dry_rows(&fixture, &["sequence", "seq.yaml", "qty=abc"]);
     assert!(!rows.is_empty(), "{rows:#?}");
     for row in &rows {
         assert!(row["source"]["line"].is_null(), "{rows:#?}");
     }
-    fs::write(fixture.cwd().join("seq.md"), sequence.replace("qty: 3", "qty: abc")).unwrap();
-    let rows = dry_rows(&fixture, &["sequence", "seq.md"]);
+    fs::write(fixture.cwd().join("seq.yaml"), sequence.replace("qty: 3", "qty: abc")).unwrap();
+    let rows = dry_rows(&fixture, &["sequence", "seq.yaml"]);
     assert!(rows.iter().any(|row| row["source"]["line"] == 5), "{rows:#?}");
 }
 

@@ -76,7 +76,7 @@ fn arrange(fixture: &CliProcessFixture, route: Route, state: State) -> Vec<&'sta
     if matches!(state, State::AllCreated) {
         fs::write(cwd.join("other.md"), "Other.\n").unwrap();
     }
-    let task = |prompt: &str| format!("---\nagent: claude\nsequence:\n  - name: write\n    prompt: {prompt}\n---\n");
+    let task = |prompt: &str| format!("kind: sequence\nagent: claude\nsequence:\n  - name: write\n    prompt: {prompt}\n");
     match route {
         Route::Compose => {
             fs::write(cwd.join("doc.md"), direct(BODY)).unwrap();
@@ -88,13 +88,13 @@ fn arrange(fixture: &CliProcessFixture, route: Route, state: State) -> Vec<&'sta
         }
         Route::TaskPrompt => {
             fs::write(cwd.join("doc.md"), direct(BODY)).unwrap();
-            fs::write(cwd.join("seq.md"), task("./doc.md")).unwrap();
-            vec!["sequence", "seq.md"]
+            fs::write(cwd.join("seq.yaml"), task("./doc.md")).unwrap();
+            vec!["sequence", "seq.yaml"]
         }
         Route::TaskInlinePrompt => {
             fs::write(cwd.join("notes.md"), inline(BODY)).unwrap();
-            fs::write(cwd.join("seq.md"), task("./notes.md")).unwrap();
-            vec!["sequence", "seq.md"]
+            fs::write(cwd.join("seq.yaml"), task("./notes.md")).unwrap();
+            vec!["sequence", "seq.yaml"]
         }
         Route::BodyStep => {
             fs::write(cwd.join("seq.md"), format!("---\nagent: claude\nsequence:\n  - name: write\n---\n{BODY}")).unwrap();
@@ -177,10 +177,10 @@ fn supplied_section(policy: &str, severity: &str, key: &str) {
         fs::write(fixture.cwd().join("p.md"), prompt).unwrap();
         let with = serde_json::to_string(&entries).unwrap();
         let sequence =
-            format!("---\nagent: claude\nsequence:\n  - name: write\n    prompt: ./p.md\n    with:\n      {key}: {with}\n---\n");
-        fs::write(fixture.cwd().join("seq.md"), sequence).unwrap();
+            format!("kind: sequence\nagent: claude\nsequence:\n  - name: write\n    prompt: ./p.md\n    with:\n      {key}: {with}\n");
+        fs::write(fixture.cwd().join("seq.yaml"), sequence).unwrap();
 
-        let (code, rows) = check(&fixture, &["sequence", "seq.md"]);
+        let (code, rows) = check(&fixture, &["sequence", "seq.yaml"]);
 
         assert_eq!(code, Some(2), "{key} {with}: {rows:?}");
         assert_eq!(rows, vec![(REFERENCE.to_string(), severity.to_string()); entries.len()], "{key} {with}");

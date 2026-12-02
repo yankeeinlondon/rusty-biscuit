@@ -268,7 +268,7 @@ fn a_list_code_has_a_snapshot_in_claudines_catalog() {
 #[test]
 fn direct_list_dispatch_reports_its_kind_before_row_structure() {
     let repo = Repo::new();
-    let stray = repo.write("stray.yaml", "kind: list\nsequence: [a]\nlist: [{name: b, id: x}]\n");
+    let stray = repo.write("stray.yaml", "kind: list\nsequence: [a]\nlist: [b]\n");
     let live = repo.plan(&stray).unwrap_err();
     let check = repo.check(&stray);
     assert_eq!(check.list, RootList::Unread);
@@ -279,6 +279,18 @@ fn direct_list_dispatch_reports_its_kind_before_row_structure() {
     assert_eq!(passive.code(), live.code());
     assert_eq!(passive.detail(), live.detail());
     assert_eq!(passive.sequence_site(), live.sequence_site());
+
+    let owner = repo.write("run.md", &root("./stray.yaml"));
+    let live = repo.plan(&owner).unwrap_err();
+    let list = ListError::find_in(&live).expect("list validation on the data route");
+    assert_eq!((list.code(), list.property()), (ListErrorCode::InvalidRoot, "/sequence"));
+    let check = repo.check(&owner);
+    assert!(check.tasks.is_empty());
+    let passive = check.root_failures.iter()
+        .find_map(|failure| ListError::find_in(&failure.error)).expect("same list validation in the dry run");
+    assert_eq!(passive.detail(), list.detail());
+    assert_eq!(passive.position(), list.position());
+    assert_eq!(passive.reference(), list.reference());
 }
 
 /// The retired `kind: sequence` + `list:` form run directly gets the shared

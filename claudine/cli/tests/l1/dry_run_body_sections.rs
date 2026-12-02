@@ -17,6 +17,7 @@ const EPILOGUE: &str = "epilogue: ./section.md\n";
 const REFERENCE: &str = "dm.reference.missing_transclusion";
 const EMPTY: &str = "dm.compose.empty_body";
 const NO_EXECUTABLE: &str = "composition.no_executable";
+const NO_MARKDOWN_ACTION: &str = "composition.markdown_sequence_without_action";
 
 fn stage(name: &str, files: &[(&str, String)]) -> CliProcessFixture {
     let fixture = CliProcessFixture::named(name);
@@ -29,6 +30,14 @@ fn stage(name: &str, files: &[(&str, String)]) -> CliProcessFixture {
 
 fn root(list: &str, settings: &str, body: &str) -> String {
     format!("---\nkind: sequence\nagent: goose\n{list}{settings}---\n{body}")
+}
+
+fn prompt(settings: &str, body: &str) -> String {
+    format!("---\n{settings}---\n{body}")
+}
+
+fn workflow(list: &str, settings: &str) -> String {
+    format!("agent: goose\n{list}{settings}")
 }
 
 fn run(fixture: &CliProcessFixture, file: &str, args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) -> std::process::Output {
@@ -89,12 +98,13 @@ present_sections! {
     markdown_prologue: "seq.md", [("seq.md", root(ROW, PROLOGUE, "")), ("section.md", SECTION.into())], SECTION;
     markdown_epilogue: "seq.md", [("seq.md", root(ROW, EPILOGUE, "")), ("section.md", SECTION.into())], SECTION;
     yaml_prologue: "seq.yaml", [("seq.yaml", format!("kind: sequence\nagent: goose\n{ROW}{PROLOGUE}")), ("section.md", SECTION.into())], SECTION;
-    inline_sequence_prologue: "seq.md", [
-        ("seq.md", root("sequence: [{name: outer, sequence: [{name: body}]}]\n", PROLOGUE, "")),
+    inline_sequence_prologue: "seq.yaml", [
+        ("seq.yaml", workflow("sequence: [{name: outer, sequence: [{name: body, prompt: ./body.md}]}]\n", "")),
+        ("body.md", prompt(PROLOGUE, "")),
         ("section.md", SECTION.into()),
     ], SECTION;
-    referenced_sequence_prologue: "seq.md", [
-        ("seq.md", root("sequence: [{name: outer, sequence: ./nested.md}]\n", "", "")),
+    referenced_sequence_prologue: "seq.yaml", [
+        ("seq.yaml", workflow("sequence: [{name: outer, sequence: ./nested.md}]\n", "")),
         ("nested.md", root(ROW, PROLOGUE, "")),
         ("section.md", SECTION.into()),
     ], SECTION;
@@ -108,13 +118,13 @@ present_sections! {
         ("rows.yaml", "rows: [{name: body}]\n".into()),
         ("section.md", SECTION.into()),
     ], SECTION;
-    referenced_prompt_prologue: "seq.md", [
-        ("seq.md", root("sequence: [{name: explicit, prompt: ./child.md}]\n", "", "")),
+    referenced_prompt_prologue: "seq.yaml", [
+        ("seq.yaml", workflow("sequence: [{name: explicit, prompt: ./child.md}]\n", "")),
         ("child.md", format!("---\n{PROLOGUE}---\n")),
         ("section.md", SECTION.into()),
     ], SECTION;
-    explicit_task_with_root_section: "seq.md", [
-        ("seq.md", root("sequence: [{name: explicit, prompt: ./child.md}]\n", PROLOGUE, "")),
+    explicit_task_with_root_section: "seq.yaml", [
+        ("seq.yaml", workflow("sequence: [{name: explicit, prompt: ./child.md}]\n", PROLOGUE)),
         ("child.md", BODY.into()),
         ("section.md", SECTION.into()),
     ], BODY;
@@ -145,27 +155,29 @@ missing_sections! {
     missing_markdown_prologue: "seq.md", [("seq.md", root(ROW, PROLOGUE, ""))], "seq.md", Some(5), "prologue";
     missing_markdown_epilogue: "seq.md", [("seq.md", root(ROW, EPILOGUE, ""))], "seq.md", Some(5), "epilogue";
     missing_yaml_prologue: "seq.yaml", [("seq.yaml", format!("kind: sequence\nagent: goose\n{ROW}{PROLOGUE}"))], "seq.yaml", None, "prologue";
-    missing_referenced_sequence_prologue: "seq.md", [
-        ("seq.md", root("sequence: [{name: outer, sequence: ./nested.md}]\n", "", "")),
+    missing_referenced_sequence_prologue: "seq.yaml", [
+        ("seq.yaml", workflow("sequence: [{name: outer, sequence: ./nested.md}]\n", "")),
         ("nested.md", root(ROW, PROLOGUE, "")),
     ], "nested.md", Some(5), "prologue";
 }
 
 #[test]
 fn missing_inline_sequence_section_keeps_root_and_child_attribution() {
-    let fixture = stage("missing-inline-sequence-section", &[(
-        "seq.md",
-        root("sequence: [{name: outer, sequence: [{name: body}]}]\n", PROLOGUE, ""),
-    )]);
-    let report = dry_report(&fixture, "seq.md", &[], 2);
+    let fixture = stage("missing-inline-sequence-section", &[
+        ("seq.yaml", workflow("sequence: [{name: outer, sequence: [{name: body, prompt: ./body.md}]}]\n", PROLOGUE)),
+        ("body.md", prompt(PROLOGUE, "")),
+    ]);
+    let report = dry_report(&fixture, "seq.yaml", &[], 2);
     let rows = errors(&report);
     assert_eq!(rows.len(), 2, "{report:#?}");
-    assert!(rows.iter().all(|row| row["code"] == REFERENCE && row["source"]["line"] == 5), "{report:#?}");
-    assert_eq!(rows[0]["source"], rows[1]["source"]);
+    assert!(rows.iter().all(|row| row["code"] == REFERENCE && row["reference"] == "./section.md"), "{report:#?}");
+    assert!(rows[0]["source"]["file"].as_str().unwrap().ends_with("seq.yaml"), "{report:#?}");
+    assert!(rows[1]["source"]["file"].as_str().unwrap().ends_with("body.md"), "{report:#?}");
+    assert_eq!(rows[1]["source"]["line"], 2, "{report:#?}");
     assert!(rows[0]["trail"].is_null(), "{report:#?}");
     assert_eq!(rows[1]["trail"][0]["label"], "outer");
     assert_eq!(rows[1]["trail"][1]["label"], "body");
-    assert_live_refusal(&fixture, "seq.md", &[], "The run stopped at: pre-flight");
+    assert_live_refusal(&fixture, "seq.yaml", &[], "The run stopped at: pre-flight");
 }
 
 #[test]
@@ -206,8 +218,8 @@ nested_yaml_refusals! {
         ("seq.yaml", format!("kind: sequence\nagent: goose\nsequence: [{{name: outer, sequence: [{{name: body}}]}}]\n{PROLOGUE}")),
         ("section.md", SECTION.into()),
     ], "seq.yaml";
-    nested_body_in_referenced_yaml: "seq.md", [
-        ("seq.md", root("sequence: [{name: outer, sequence: ./nested.yaml}]\n", "", "")),
+    nested_body_in_referenced_yaml: "seq.yaml", [
+        ("seq.yaml", workflow("sequence: [{name: outer, sequence: ./nested.yaml}]\n", "")),
         ("nested.yaml", format!("kind: sequence\nagent: goose\n{ROW}{PROLOGUE}")),
         ("section.md", SECTION.into()),
     ], "nested.yaml";
@@ -236,7 +248,8 @@ macro_rules! supplied_sections {
     ($($name:ident: $initialize:expr, $args:expr;)*) => {$(
         #[test]
         fn $name() {
-            let fixture = stage(stringify!($name), &[("seq.md", root(ROW, $initialize, "")), ("section.md", SECTION.into())]);
+            let settings = format!("prologue: []\nepilogue: []\n{}", $initialize);
+            let fixture = stage(stringify!($name), &[("seq.md", root(ROW, &settings, "")), ("section.md", SECTION.into())]);
             let args: &[&str] = $args;
             dry_report(&fixture, "seq.md", args, 0);
             let output = run(&fixture, "seq.md", args);
@@ -257,7 +270,7 @@ supplied_sections! {
 /// includes itself: the dry run and the real run report that cycle.
 #[test]
 fn a_caller_section_file_is_judged_as_the_run_composes_it() {
-    let fixture = stage("caller-section-file", &[("seq.md", root(ROW, "", "")), ("section.md", SECTION.into())]);
+    let fixture = stage("caller-section-file", &[("seq.md", root(ROW, "prologue: []\n", "")), ("section.md", SECTION.into())]);
     let args = ["prologue=./section.md"];
     let report = dry_report(&fixture, "seq.md", &args, 2);
     let rows = errors(&report);
@@ -277,16 +290,17 @@ macro_rules! empty_controls {
             let rows = errors(&report);
             assert_eq!(rows.len(), 1, "{report:#?}");
             assert_eq!(rows[0]["code"], $code, "{report:#?}");
-            assert_live_refusal(&fixture, $file, $args, "empty");
+            let message = if $code == NO_MARKDOWN_ACTION { "no prompt source" } else { "empty" };
+            assert_live_refusal(&fixture, $file, $args, message);
         }
     )*};
 }
 
 empty_controls! {
-    blank_markdown: "seq.md", [("seq.md", root(ROW, "", ""))], &[], NO_EXECUTABLE;
+    blank_markdown: "seq.md", [("seq.md", root(ROW, "", ""))], &[], NO_MARKDOWN_ACTION;
     blank_yaml: "seq.yaml", [("seq.yaml", format!("kind: sequence\nagent: goose\n{ROW}"))], &[], NO_EXECUTABLE;
     whitespace_section: "seq.md", [("seq.md", root(ROW, PROLOGUE, "")), ("section.md", "  \n\n".into())], &[], EMPTY;
-    caller_empty_prologue: "seq.md", [("seq.md", root(ROW, "", ""))], &["prologue=[]"], EMPTY;
+    caller_empty_prologue: "seq.md", [("seq.md", root(ROW, "prologue: []\n", ""))], &["prologue=[]"], EMPTY;
 }
 
 /// A body step takes no `with:`, so a section written there is refused as a
@@ -294,27 +308,27 @@ empty_controls! {
 #[test]
 fn task_with_prologue() {
     let fixture = stage("task_with_prologue", &[
-        ("seq.md", root("sequence: [{name: body, with: {prologue: ./section.md}}]\n", "", "")),
+        ("seq.yaml", workflow("sequence: [{name: body, with: {prologue: ./section.md}}]\n", "")),
         ("section.md", SECTION.into()),
     ]);
-    let report = dry_report(&fixture, "seq.md", &[], 2);
+    let report = dry_report(&fixture, "seq.yaml", &[], 2);
     let rows = errors(&report);
     assert_eq!(rows.len(), 1, "{report:#?}");
     assert_eq!(rows[0]["code"], "composition.task_option_invalid", "{report:#?}");
-    assert_live_refusal(&fixture, "seq.md", &[], "is not accepted on a step that runs the document body");
+    assert_live_refusal(&fixture, "seq.yaml", &[], "is not accepted on a step that runs the document body");
 }
 
 #[test]
 fn group_leg_requires_its_own_executable() {
     let fixture = stage("section-is-not-group-leg-executable", &[
-        ("seq.md", root("sequence: [{name: group, group: {tasks: [{name: leg}]}}]\n", PROLOGUE, "")),
+        ("seq.yaml", workflow("sequence: [{name: group, group: {tasks: [{name: leg}]}}]\n", PROLOGUE)),
         ("section.md", SECTION.into()),
     ]);
-    let report = dry_report(&fixture, "seq.md", &[], 2);
+    let report = dry_report(&fixture, "seq.yaml", &[], 2);
     let rows = errors(&report);
     assert_eq!(rows.len(), 1, "{report:#?}");
     assert!(rows[0]["message"].as_str().unwrap().contains("executable"), "{report:#?}");
-    assert_live_refusal(&fixture, "seq.md", &[], "executable");
+    assert_live_refusal(&fixture, "seq.yaml", &[], "executable");
 }
 
 #[test]
@@ -333,6 +347,9 @@ fn section_awaiting_network_approval_is_unchecked() {
 }
 
 const NESTED_ROW: &str = "sequence: [{name: outer, sequence: ./nested.md}]\n";
+const NESTED_WORKFLOW: &str = "sequence: [{name: outer, sequence: ./nested.yaml}]\n";
+const NESTED_PROMPT: &str = "sequence: [{name: body, prompt: ./nested.md}]\n";
+const SELECTED_BODY: &str = "sequence: [{name: selected, sequence: './nested.md -> rows'}]\n";
 const OLD_SECTION: &str = "The old section.";
 const BODY_WRITE: &str = "append_line: [nested.md, 'The section supplies the prompt.']";
 const ADD_PROLOGUE: &str = "set_frontmatter: [nested.md, prologue, ./section.md]";
@@ -346,7 +363,7 @@ fn assert_unchecked_prompt(
     expected_launches: &[&str],
 ) {
     let fixture = stage(name, files);
-    let report = dry_report(&fixture, "seq.md", &[], 0);
+    let report = dry_report(&fixture, "seq.yaml", &[], 0);
     assert!(errors(&report).is_empty(), "{report:#?}");
     let unchecked: Vec<_> = report["diagnostics"].as_array().unwrap().iter()
         .filter(|row| row["code"] == "dm.check.not_checked"
@@ -358,13 +375,13 @@ fn assert_unchecked_prompt(
     for (name, before) in files {
         assert_eq!(&fs::read_to_string(fixture.cwd().join(name)).unwrap(), before, "dry run wrote {name}");
     }
-    let dry = run(&fixture, "seq.md", &["--dry-run"]);
+    let dry = run(&fixture, "seq.yaml", &["--dry-run"]);
     let preview = String::from_utf8_lossy(&dry.stdout);
     assert_eq!(dry.status.code(), Some(0), "{dry:?}");
     assert!(!preview.contains(OLD_SECTION) && !preview.contains(SECTION), "{preview}");
     assert!(!fixture.cwd().join("launches").exists());
 
-    let output = run(&fixture, "seq.md", &["--silent"]);
+    let output = run(&fixture, "seq.yaml", &["--silent"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     for (index, expected) in expected_launches.iter().enumerate() {
         let actual = fs::read_to_string(fixture.cwd().join(format!("launches/launch-{}.txt", index + 1))).unwrap();
@@ -374,12 +391,13 @@ fn assert_unchecked_prompt(
 }
 
 macro_rules! nested_rereads {
-    ($($name:ident: $list:expr, $root_events:expr, $nested_rows:expr, $nested_events:expr, $check:expr, $extra:expr, $launches:expr;)*) => {$(
+    ($($name:ident: $list:expr, $root_events:expr, $prompt_settings:expr, $nested_events:expr, $check:expr, $extra:expr, $launches:expr;)*) => {$(
         #[test]
         fn $name() {
             let mut files = vec![
-                ("seq.md", root($list, $root_events, "")),
-                ("nested.md", root($nested_rows, $nested_events, "")),
+                ("seq.yaml", workflow($list, $root_events)),
+                ("nested.yaml", workflow(NESTED_PROMPT, $nested_events)),
+                ("nested.md", prompt($prompt_settings, "")),
                 ("section.md", SECTION.into()),
                 ("blank.md", " \n".into()),
                 ("old.md", OLD_SECTION.into()),
@@ -391,37 +409,57 @@ macro_rules! nested_rereads {
 }
 
 nested_rereads! {
-    entry_adds_prologue: NESTED_ROW, "", ROW, &format!("initialize: [{{{ADD_PROLOGUE}}}]\n"), "transclusion", [], &[SECTION];
-    entry_adds_epilogue: NESTED_ROW, "", ROW, &format!("start: [{{{ADD_EPILOGUE}}}]\n"), "transclusion", [], &[SECTION];
-    entry_replaces_blank: NESTED_ROW, "", ROW, &format!("prologue: ./blank.md\nstart: [{{{ADD_PROLOGUE}}}]\n"), "transclusion", [], &[SECTION];
-    entry_replaces_old_text: NESTED_ROW, "", ROW, &format!("epilogue: ./old.md\ninitialize: [{{{ADD_EPILOGUE}}}]\n"), "transclusion", [], &[SECTION];
-    entry_replaces_missing_prologue: NESTED_ROW, "", ROW, &format!("prologue: ./missing.md\ninitialize: [{{{ADD_PROLOGUE}}}]\n"), "transclusion", [], &[SECTION];
-    entry_replaces_missing_epilogue: NESTED_ROW, "", ROW, &format!("epilogue: ./missing.md\ninitialize: [{{{ADD_EPILOGUE}}}]\n"), "transclusion", [], &[SECTION];
-    entry_appends_body: NESTED_ROW, "", ROW, &format!("initialize: [{{{BODY_WRITE}}}]\n"), "prompt body", [], &[SECTION];
-    entry_appends_body_via_dot: NESTED_ROW, "", ROW, &format!("initialize: [{{{}}}]\n", BODY_WRITE.replace("nested.md", "./nested.md")), "prompt body", [], &[SECTION];
-    root_start_adds_section: NESTED_ROW, &format!("start: [{{{ADD_PROLOGUE}}}]\n"), ROW, "", "transclusion", [], &[SECTION];
-    group_start_adds_section: &format!("sequence:\n  - name: group\n    group:\n      start: [{{{ADD_PROLOGUE}}}]\n      tasks: [{{name: outer, sequence: ./nested.md}}]\n"), "", ROW, "", "transclusion", [], &[SECTION];
-    task_file_references_rewritten_sequence: "sequence: [{name: outer, task: ./task.yaml}]\n", "", ROW, &format!("initialize: [{{{ADD_PROLOGUE}}}]\n"), "transclusion",
-        [("task.yaml", "kind: task\nsequence: ./nested.md\n".into())], &[SECTION];
-    earlier_side_effect_adds_section: &format!("sequence:\n  - name: write\n    side_effect: {{{ADD_PROLOGUE}}}\n  - name: outer\n    sequence: ./nested.md\n"), "", ROW, "", "transclusion", [], &[SECTION];
-    prompt_success_adds_section: "sequence: [{name: write, prompt: ./writer.md}, {name: outer, sequence: ./nested.md}]\n", "", ROW, "", "transclusion",
+    entry_adds_prologue: NESTED_WORKFLOW, "", "", &format!("initialize: [{{{ADD_PROLOGUE}}}]\n"), "transclusion", [], &[SECTION];
+    entry_adds_epilogue: NESTED_WORKFLOW, "", "", &format!("start: [{{{ADD_EPILOGUE}}}]\n"), "transclusion", [], &[SECTION];
+    entry_replaces_blank: NESTED_WORKFLOW, "", "prologue: ./blank.md\n", &format!("start: [{{{ADD_PROLOGUE}}}]\n"), "transclusion", [], &[SECTION];
+    entry_replaces_old_text: NESTED_WORKFLOW, "", "epilogue: ./old.md\n", &format!("initialize: [{{{ADD_EPILOGUE}}}]\n"), "transclusion", [], &[SECTION];
+    entry_appends_body: NESTED_WORKFLOW, "", "", &format!("initialize: [{{{BODY_WRITE}}}]\n"), "prompt body", [], &[SECTION];
+    entry_appends_body_via_dot: NESTED_WORKFLOW, "", "", &format!("initialize: [{{{}}}]\n", BODY_WRITE.replace("nested.md", "./nested.md")), "prompt body", [], &[SECTION];
+    root_start_adds_section: NESTED_WORKFLOW, &format!("start: [{{{ADD_PROLOGUE}}}]\n"), "", "", "transclusion", [], &[SECTION];
+    group_start_adds_section: &format!("sequence:\n  - name: group\n    group:\n      start: [{{{ADD_PROLOGUE}}}]\n      tasks: [{{name: outer, sequence: ./nested.yaml}}]\n"), "", "", "", "transclusion", [], &[SECTION];
+    task_file_references_rewritten_sequence: "sequence: [{name: outer, task: ./task.yaml}]\n", "", "", &format!("initialize: [{{{ADD_PROLOGUE}}}]\n"), "transclusion",
+        [("task.yaml", "kind: task\nsequence: ./nested.yaml\n".into())], &[SECTION];
+    earlier_side_effect_adds_section: &format!("sequence:\n  - name: write\n    side_effect: {{{ADD_PROLOGUE}}}\n  - name: outer\n    sequence: ./nested.yaml\n"), "", "", "", "transclusion", [], &[SECTION];
+    prompt_success_adds_section: "sequence: [{name: write, prompt: ./writer.md}, {name: outer, sequence: ./nested.yaml}]\n", "", "", "", "transclusion",
         [("writer.md", format!("---\nsuccess: [{{{ADD_PROLOGUE}}}]\n---\n{BODY}"))], &[BODY, SECTION];
-    earlier_group_success_adds_section: &format!("sequence:\n  - name: write\n    group:\n      success: [{{{ADD_PROLOGUE}}}]\n      tasks: [{{name: inner, side_effect: {{ensure_file: note.md}}}}]\n  - name: outer\n    sequence: ./nested.md\n"), "", ROW, "", "transclusion", [], &[SECTION];
-    earlier_group_finalize_adds_section: &format!("sequence:\n  - name: write\n    group:\n      finalize: [{{{ADD_PROLOGUE}}}]\n      tasks: [{{name: inner, side_effect: {{ensure_file: note.md}}}}]\n  - name: outer\n    sequence: ./nested.md\n"), "", ROW, "", "transclusion", [], &[SECTION];
-    earlier_sequence_success_adds_section: &format!("sequence:\n  - name: write\n    success: [{{{ADD_PROLOGUE}}}]\n    sequence: [{{name: inner, side_effect: {{ensure_file: note.md}}}}]\n  - name: outer\n    sequence: ./nested.md\n"), "", ROW, "", "transclusion", [], &[SECTION];
-    earlier_sequence_finalize_adds_section: &format!("sequence:\n  - name: write\n    finalize: [{{{ADD_PROLOGUE}}}]\n    sequence: [{{name: inner, side_effect: {{ensure_file: note.md}}}}]\n  - name: outer\n    sequence: ./nested.md\n"), "", ROW, "", "transclusion", [], &[SECTION];
-    entry_merges_literal_section: NESTED_ROW, "", ROW, "initialize: [{merge_frontmatter: [nested.md, '{{ {prologue: \"./section.md\"} }}']}]\n", "transclusion", [], &[SECTION];
-    entry_rewrites_through_template: NESTED_ROW, "", ROW, "destination: nested.md\ninitialize: [{set_frontmatter: ['{{ destination }}', prologue, ./section.md]}]\n", "transclusion", [], &[SECTION];
+    earlier_group_success_adds_section: &format!("sequence:\n  - name: write\n    group:\n      success: [{{{ADD_PROLOGUE}}}]\n      tasks: [{{name: inner, side_effect: {{ensure_file: note.md}}}}]\n  - name: outer\n    sequence: ./nested.yaml\n"), "", "", "", "transclusion", [], &[SECTION];
+    earlier_group_finalize_adds_section: &format!("sequence:\n  - name: write\n    group:\n      finalize: [{{{ADD_PROLOGUE}}}]\n      tasks: [{{name: inner, side_effect: {{ensure_file: note.md}}}}]\n  - name: outer\n    sequence: ./nested.yaml\n"), "", "", "", "transclusion", [], &[SECTION];
+    earlier_sequence_success_adds_section: &format!("sequence:\n  - name: write\n    success: [{{{ADD_PROLOGUE}}}]\n    sequence: [{{name: inner, side_effect: {{ensure_file: note.md}}}}]\n  - name: outer\n    sequence: ./nested.yaml\n"), "", "", "", "transclusion", [], &[SECTION];
+    earlier_sequence_finalize_adds_section: &format!("sequence:\n  - name: write\n    finalize: [{{{ADD_PROLOGUE}}}]\n    sequence: [{{name: inner, side_effect: {{ensure_file: note.md}}}}]\n  - name: outer\n    sequence: ./nested.yaml\n"), "", "", "", "transclusion", [], &[SECTION];
+    entry_merges_literal_section: NESTED_WORKFLOW, "", "", "initialize: [{merge_frontmatter: [nested.md, '{{ {prologue: \"./section.md\"} }}']}]\n", "transclusion", [], &[SECTION];
+    entry_rewrites_through_template: NESTED_WORKFLOW, "", "", "destination: nested.md\ninitialize: [{set_frontmatter: ['{{ destination }}', prologue, ./section.md]}]\n", "transclusion", [], &[SECTION];
+}
+
+fn assert_replaced_missing_section(name: &str, key: &str, writer: &str) {
+    let files = [
+        ("seq.yaml", workflow(NESTED_WORKFLOW, "")),
+        // An explicit prompt task checks static references before the writer.
+        ("nested.yaml", workflow(
+            SELECTED_BODY,
+            &format!("initialize: [{{{writer}}}]\n"),
+        )),
+        ("nested.md", prompt(&format!("rows: [{{name: body}}]\n{key}: ./missing.md\n"), "")),
+        ("section.md", SECTION.into()),
+    ];
+    assert_unchecked_prompt(name, &files, "transclusion", "body", &[SECTION]);
+}
+
+#[test]
+fn entry_replaces_missing_prologue() {
+    assert_replaced_missing_section("entry-replaces-missing-prologue", "prologue", ADD_PROLOGUE);
+}
+
+#[test]
+fn entry_replaces_missing_epilogue() {
+    assert_replaced_missing_section("entry-replaces-missing-epilogue", "epilogue", ADD_EPILOGUE);
 }
 
 #[test]
 fn writer_precedes_selected_markdown() {
     let files = [
-        ("seq.md", root(
+        ("seq.yaml", workflow(
             &format!("sequence:\n  - name: write\n    side_effect: {{{ADD_PROLOGUE}}}\n  - name: outer\n    sequence: './nested.md -> rows'\n"),
-            "",
-            "",
-        )),
+            "")),
         ("nested.md", "---\nrows: [{name: body}]\n---\n".into()),
         ("section.md", SECTION.into()),
     ];
@@ -429,15 +467,11 @@ fn writer_precedes_selected_markdown() {
 }
 
 #[test]
-fn inline_nested_start_rewrites_the_invocation_document_for_the_child() {
-    let doc = root(
-        "sequence:\n  - name: outer\n    start: [{set_frontmatter: [seq.md, prologue, ./section.md]}]\n    sequence: [{name: body}]\n",
-        "",
-        "",
-    );
+fn inline_nested_start_rewrites_the_child_prompt_before_use() {
+    let steps = "sequence:\n  - name: outer\n    start: [{set_frontmatter: [nested.md, prologue, ./section.md]}]\n    sequence: [{name: body, prompt: ./nested.md}]\n";
     assert_unchecked_prompt(
         "inline-nested-start-rereads",
-        &[("seq.md", doc), ("section.md", SECTION.into())],
+        &[("seq.yaml", workflow(steps, "")), ("nested.md", prompt("", "")), ("section.md", SECTION.into())],
         "transclusion",
         "body",
         &[SECTION],
@@ -447,47 +481,51 @@ fn inline_nested_start_rewrites_the_invocation_document_for_the_child() {
 #[test]
 fn rewriting_a_section_keeps_an_independent_body_reference() {
     let fixture = stage("rewritten-section-independent-include", &[
-        ("seq.md", root(NESTED_ROW, "", "")),
+        ("seq.yaml", workflow(NESTED_ROW, "")),
         ("nested.md", root(ROW, &format!("prologue: ./stale.md\ninitialize: [{{{ADD_PROLOGUE}}}]\n"), "::file ./different.md\n")),
         ("section.md", SECTION.into()),
     ]);
-    let report = dry_report(&fixture, "seq.md", &[], 2);
+    let report = dry_report(&fixture, "seq.yaml", &[], 2);
     let rows = errors(&report);
     assert_eq!(rows.len(), 1, "{report:#?}");
     assert_eq!(rows[0]["code"], REFERENCE);
     assert_eq!(rows[0]["source"]["line"], 8);
     assert_eq!(rows[0]["reference"], "./different.md");
-    assert_live_refusal(&fixture, "seq.md", &[], "different.md");
+    assert_live_refusal(&fixture, "seq.yaml", &[], "different.md");
 }
 
 #[test]
 fn writing_an_unrelated_key_keeps_the_known_section() {
     let fixture = stage("unrelated-key-known-section", &[
-        ("seq.md", root(NESTED_ROW, "", "")),
+        ("seq.yaml", workflow(NESTED_ROW, "")),
         ("nested.md", root(ROW, "prologue: ./old.md\ninitialize: [{set_frontmatter: [nested.md, ready, true]}]\n", "")),
         ("old.md", OLD_SECTION.into()),
     ]);
-    assert_preview(&fixture, "seq.md", OLD_SECTION);
-    assert_live_prompt(&fixture, "seq.md", OLD_SECTION);
+    assert_preview(&fixture, "seq.yaml", OLD_SECTION);
+    assert_live_prompt(&fixture, "seq.yaml", OLD_SECTION);
 }
 
 empty_controls! {
-    entry_writes_elsewhere: "seq.md", [
-        ("seq.md", root(NESTED_ROW, "", "")),
-        ("nested.md", root(ROW, "initialize: [{set_frontmatter: [other.md, prologue, ./section.md]}]\n", "")),
+    entry_writes_elsewhere: "seq.yaml", [
+        ("seq.yaml", workflow(NESTED_WORKFLOW, "")),
+        ("nested.yaml", workflow(NESTED_PROMPT, "initialize: [{set_frontmatter: [other.md, prologue, ./section.md]}]\n")),
+        ("nested.md", prompt("", "")),
         ("other.md", "Other.\n".into()), ("section.md", SECTION.into()),
-    ], &[], NO_EXECUTABLE;
-    completion_is_after_own_body: "seq.md", [
-        ("seq.md", root(NESTED_ROW, "", "")),
-        ("nested.md", root(ROW, &format!("finalize: [{{{ADD_PROLOGUE}}}]\n"), "")),
+    ], &[], EMPTY;
+    completion_is_after_own_body: "seq.yaml", [
+        ("seq.yaml", workflow(NESTED_WORKFLOW, "")),
+        ("nested.yaml", workflow(NESTED_PROMPT, &format!("finalize: [{{{ADD_PROLOGUE}}}]\n"))),
+        ("nested.md", prompt("", "")),
         ("section.md", SECTION.into()),
-    ], &[], NO_EXECUTABLE;
-    entry_ensures_and_edits_unrelated_field: "seq.md", [
-        ("seq.md", root(NESTED_ROW, "", "")),
-        ("nested.md", root(ROW, "initialize: [{ensure_file: nested.md}, {set_frontmatter: [nested.md, ready, true]}]\n", "")),
-    ], &[], NO_EXECUTABLE;
+    ], &[], EMPTY;
+    entry_ensures_and_edits_unrelated_field: "seq.yaml", [
+        ("seq.yaml", workflow(NESTED_WORKFLOW, "")),
+        ("nested.yaml", workflow(NESTED_PROMPT, "initialize: [{ensure_file: nested.md}, {set_frontmatter: [nested.md, ready, true]}]\n")),
+        ("nested.md", prompt("", "")),
+    ], &[], EMPTY;
     root_body_probe_is_before_task_append: "seq.md", [
-        ("seq.md", root("sequence: [{name: writer, side_effect: {append_line: [seq.md, Later.]}}, {name: body}]\n", "", "")),
+        ("seq.md", root("sequence: ./steps.yaml\n", "", "")),
+        ("steps.yaml", "sequence: [{name: writer, side_effect: {append_line: [seq.md, Later.]}}, {name: body}]\n".into()),
     ], &[], NO_EXECUTABLE;
 }
 
@@ -506,7 +544,7 @@ fn root_references_are_checked_before_start_changes_the_root() {
 
 fn prompt_after_write(action: &str, frontmatter: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", root(&format!("sequence:\n  - name: write\n    side_effect: {{{action}}}\n  - name: reader\n    prompt: ./nested.md\n"), "", "")),
+        ("seq.yaml", workflow(&format!("sequence:\n  - name: write\n    side_effect: {{{action}}}\n  - name: reader\n    prompt: ./nested.md\n"), "")),
         ("nested.md", format!("---\n{frontmatter}---\n")),
         ("section.md", SECTION.into()),
         ("blank.md", " \n".into()),
@@ -531,7 +569,7 @@ fn explicit_chained_prompt_sees_a_blank_section_replaced_at_its_turn() {
 }
 
 empty_controls! {
-    explicit_chained_prompt_replacement_elsewhere_keeps_the_empty_failure: "seq.md",
+    explicit_chained_prompt_replacement_elsewhere_keeps_the_empty_failure: "seq.yaml",
         prompt_after_write("set_frontmatter: [other.md, epilogue, ./section.md]", "epilogue: ./blank.md\n"), &[], EMPTY;
 }
 
@@ -539,11 +577,11 @@ empty_controls! {
 fn explicit_prompt_static_reference_still_refuses_before_the_writer() {
     let files = prompt_after_write(ADD_PROLOGUE, "prologue: ./stale.md\n");
     let fixture = stage("explicit-reference-precedes-writer", &files);
-    let report = dry_report(&fixture, "seq.md", &[], 2);
+    let report = dry_report(&fixture, "seq.yaml", &[], 2);
     let rows = errors(&report);
     assert_eq!(rows.len(), 1, "{report:#?}");
     assert_eq!(rows[0]["code"], REFERENCE);
-    assert_live_refusal(&fixture, "seq.md", &[], "stale.md");
+    assert_live_refusal(&fixture, "seq.yaml", &[], "stale.md");
     assert_eq!(fs::read_to_string(fixture.cwd().join("nested.md")).unwrap(), files[1].1);
 }
 
@@ -572,7 +610,7 @@ fn inline_written_prompt(name: &str, files: &[(&str, String)], command: &[&str],
 fn explicit_inline_prompt_sees_a_section_added_at_its_turn() {
     inline_written_prompt(
         "explicit-inline-section", &prompt_after_write(ADD_PROLOGUE, "prompt: ''\n"),
-        &["sequence", "seq.md"], "nested.md", "transclusion",
+        &["sequence", "seq.yaml"], "nested.md", "transclusion",
     );
 }
 
@@ -580,7 +618,7 @@ fn explicit_inline_prompt_sees_a_section_added_at_its_turn() {
 fn explicit_inline_prompt_sees_a_prompt_replaced_at_its_turn() {
     inline_written_prompt(
         "explicit-inline-prompt", &prompt_after_write("set_frontmatter: [nested.md, prompt, New.]", "prompt: ''\n"),
-        &["sequence", "seq.md"], "nested.md", "frontmatter value",
+        &["sequence", "seq.yaml"], "nested.md", "frontmatter value",
     );
 }
 
@@ -637,17 +675,18 @@ fn direct_initializer_adding_a_section_to_a_sibling_keeps_empty_failure() {
 #[test]
 fn a_section_expression_reads_the_rewritten_key_at_the_body_turn() {
     let fixture = stage("nested-section-expression-reread", &[
-        ("seq.md", root(NESTED_ROW, "", "")),
-        ("nested.md", root(ROW, "which: ./old.md\nprologue: '{{ which }}'\ninitialize: [{set_frontmatter: [nested.md, which, ./section.md]}]\n", BODY)),
+        ("seq.yaml", workflow(NESTED_WORKFLOW, "")),
+        ("nested.yaml", workflow(NESTED_PROMPT, "initialize: [{set_frontmatter: [nested.md, which, ./section.md]}]\n")),
+        ("nested.md", prompt("which: ./old.md\nprologue: '{{ which }}'\n", BODY)),
         ("section.md", SECTION.into()),
         ("old.md", OLD_SECTION.into()),
     ]);
-    let report = dry_report(&fixture, "seq.md", &[], 0);
+    let report = dry_report(&fixture, "seq.yaml", &[], 0);
     assert!(errors(&report).is_empty(), "{report:#?}");
     assert!(report["diagnostics"].as_array().unwrap().iter().any(|row|
         row["code"] == "dm.check.not_checked" && row["message"].as_str().unwrap().contains("reads `which`")));
-    assert_preview(&fixture, "seq.md", BODY);
-    let output = run(&fixture, "seq.md", &["--silent"]);
+    assert_preview(&fixture, "seq.yaml", BODY);
+    let output = run(&fixture, "seq.yaml", &["--silent"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let prompt = fs::read_to_string(fixture.cwd().join("launches/launch-1.txt")).unwrap();
     assert!(prompt.contains(SECTION) && prompt.contains(BODY) && !prompt.contains(OLD_SECTION), "{prompt}");
@@ -656,44 +695,47 @@ fn a_section_expression_reads_the_rewritten_key_at_the_body_turn() {
 #[test]
 fn a_body_condition_reads_the_rewritten_key_at_the_body_turn() {
     let fixture = stage("nested-body-condition-reread", &[
-        ("seq.md", root(NESTED_ROW, "", "")),
-        ("nested.md", root(ROW, "ready: false\ninitialize: [{set_frontmatter: [nested.md, ready, true]}]\n",
+        ("seq.yaml", workflow(NESTED_WORKFLOW, "")),
+        ("nested.yaml", workflow(NESTED_PROMPT, "initialize: [{set_frontmatter: [nested.md, ready, true]}]\n")),
+        ("nested.md", prompt("ready: false\n",
             "::block when=\"ready\"\nThe body supplies the prompt.\n::end-block\n")),
     ]);
-    let report = dry_report(&fixture, "seq.md", &[], 0);
+    let report = dry_report(&fixture, "seq.yaml", &[], 0);
     assert!(errors(&report).is_empty(), "{report:#?}");
     assert!(report["diagnostics"].as_array().unwrap().iter().any(|row| row["code"] == "dm.check.not_checked"
         && row["message"].as_str().unwrap().contains("`::block` condition")), "{report:#?}");
-    assert_live_prompt(&fixture, "seq.md", BODY);
+    assert_live_prompt(&fixture, "seq.yaml", BODY);
 }
 
 #[test]
 fn a_nested_reference_policy_rewrite_defers_the_old_warning() {
     let fixture = stage("nested-reference-policy-reread", &[
-        ("seq.md", root(NESTED_ROW, "", "")),
-        ("nested.md", root(ROW, "ignore_invalid: true\ninitialize: [{set_frontmatter: [nested.md, ignore_invalid, false]}]\n",
+        ("seq.yaml", workflow(NESTED_WORKFLOW, "")),
+        ("nested.yaml", workflow(SELECTED_BODY, "initialize: [{set_frontmatter: [nested.md, ignore_invalid, false]}]\n")),
+        ("nested.md", prompt("rows: [{name: body}]\nignore_invalid: true\n",
             "Body.\n\n::file ./missing.md\n")),
     ]);
-    let report = dry_report(&fixture, "seq.md", &[], 0);
+    let report = dry_report(&fixture, "seq.yaml", &[], 0);
     assert!(report["diagnostics"].as_array().unwrap().iter().any(|row|
         row["code"] == "dm.check.not_checked" && row["message"].as_str().unwrap().contains("`ignore_invalid`")), "{report:#?}");
     assert!(report["diagnostics"].as_array().unwrap().iter().all(|row| row["code"] != REFERENCE), "{report:#?}");
-    assert_live_refusal(&fixture, "seq.md", &[], "missing.md");
+    assert_live_refusal(&fixture, "seq.yaml", &[], "missing.md");
 }
 
 #[test]
 fn append_leaves_the_body_unchecked_and_rehearses_its_known_section() {
     let fixture = stage("append-preserves-known-section", &[
-        ("seq.md", root(NESTED_ROW, "", "")),
-        ("nested.md", root(ROW, &format!("initialize: [{{{BODY_WRITE}}}]\nprologue: ./old.md\n"), BODY)),
+        ("seq.yaml", workflow(NESTED_WORKFLOW, "")),
+        ("nested.yaml", workflow(NESTED_PROMPT, &format!("initialize: [{{{BODY_WRITE}}}]\n"))),
+        ("nested.md", prompt("prologue: ./old.md\n", BODY)),
         ("old.md", OLD_SECTION.into()),
     ]);
-    let report = dry_report(&fixture, "seq.md", &[], 0);
+    let report = dry_report(&fixture, "seq.yaml", &[], 0);
     assert!(errors(&report).is_empty(), "{report:#?}");
     assert!(report["diagnostics"].as_array().unwrap().iter().any(|row| row["code"] == "dm.check.not_checked"
         && row["message"].as_str().unwrap().contains("not checked: prompt body")), "{report:#?}");
-    assert_preview(&fixture, "seq.md", OLD_SECTION);
-    let output = run(&fixture, "seq.md", &["--silent"]);
+    assert_preview(&fixture, "seq.yaml", OLD_SECTION);
+    let output = run(&fixture, "seq.yaml", &["--silent"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let prompt = fs::read_to_string(fixture.cwd().join("launches/launch-1.txt")).unwrap();
     assert!(prompt.contains(OLD_SECTION) && prompt.contains(BODY) && prompt.contains(SECTION), "{prompt}");
@@ -702,29 +744,30 @@ fn append_leaves_the_body_unchecked_and_rehearses_its_known_section() {
 #[test]
 fn append_can_finish_an_open_body_directive() {
     let fixture = stage("append-finishes-open-block", &[
-        ("seq.md", root(NESTED_ROW, "", "")),
-        ("nested.md", root(ROW, "initialize: [{append_line: [nested.md, '::end-block']}]\n",
+        ("seq.yaml", workflow(NESTED_WORKFLOW, "")),
+        ("nested.yaml", workflow(NESTED_PROMPT, "initialize: [{append_line: [nested.md, '::end-block']}]\n")),
+        ("nested.md", prompt("",
             "::block when=\"true\"\nThe body supplies the prompt.\n")),
     ]);
-    let report = dry_report(&fixture, "seq.md", &[], 0);
+    let report = dry_report(&fixture, "seq.yaml", &[], 0);
     assert!(errors(&report).is_empty(), "{report:#?}");
     assert!(report["diagnostics"].as_array().unwrap().iter().any(|row| row["code"] == "dm.check.not_checked"
         && row["message"].as_str().unwrap().contains("not checked: prompt body")), "{report:#?}");
-    assert_live_prompt(&fixture, "seq.md", BODY);
+    assert_live_prompt(&fixture, "seq.yaml", BODY);
 }
 
 #[test]
 fn append_elsewhere_keeps_an_open_body_directive_error() {
     let fixture = stage("unrelated-append-open-block", &[
-        ("seq.md", root(NESTED_ROW, "", "")),
+        ("seq.yaml", workflow(NESTED_ROW, "")),
         ("nested.md", root(ROW, "initialize: [{append_line: [other.md, '::end-block']}]\n",
             "::block when=\"true\"\nThe body supplies the prompt.\n")),
     ]);
-    let report = dry_report(&fixture, "seq.md", &[], 2);
+    let report = dry_report(&fixture, "seq.yaml", &[], 2);
     let rows = errors(&report);
     assert_eq!(rows.len(), 1, "{report:#?}");
     assert_eq!(rows[0]["code"], "dm.directive.parse_failure");
-    assert_live_refusal(&fixture, "seq.md", &[], "Unterminated");
+    assert_live_refusal(&fixture, "seq.yaml", &[], "Unterminated");
 }
 
 #[test]
@@ -760,25 +803,23 @@ fn root_initializer_rewrite_only_reaches_the_root_body_after_preflight() {
 #[test]
 fn root_initializer_rewrite_before_nested_graph_discovery_stays_unchecked() {
     let files = [
-        ("seq.md", root(NESTED_ROW, &format!("initialize: [{{{ADD_PROLOGUE}}}]\n"), "")),
+        ("seq.yaml", workflow(NESTED_ROW, &format!("initialize: [{{{ADD_PROLOGUE}}}]\n"))),
         ("nested.md", root(ROW, "", "")),
         ("section.md", SECTION.into()),
     ];
     let fixture = stage("root-init-rewrites-nested-graph", &files);
-    let report = dry_report(&fixture, "seq.md", &[], 0);
+    let report = dry_report(&fixture, "seq.yaml", &[], 0);
     assert!(report["diagnostics"].as_array().unwrap().iter().any(|row|
         row["code"] == "dm.check.not_checked" && row["message"].as_str().unwrap().contains("nested.md")), "{report:#?}");
     assert_eq!(fs::read_to_string(fixture.cwd().join("nested.md")).unwrap(), files[1].1);
-    assert_live_prompt(&fixture, "seq.md", SECTION);
+    assert_live_prompt(&fixture, "seq.yaml", SECTION);
 }
 
 fn selected_markdown_after_write(destination: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", root(
+        ("seq.yaml", workflow(
             &format!("sequence:\n  - name: write\n    side_effect: {{set_frontmatter: [{destination}, prologue, ./section.md]}}\n  - name: outer\n    sequence: './nested.md -> rows'\n"),
-            "",
-            "",
-        )),
+            "")),
         ("nested.md", "---\nrows: [{name: body}]\nprologue: '{{ 3 / 0 }}'\n---\n".into()),
         ("section.md", SECTION.into()),
         ("other.md", "Other.\n".into()),
@@ -796,11 +837,11 @@ fn selected_markdown_does_not_evaluate_an_obsolete_section_expression() {
 #[test]
 fn selected_markdown_still_evaluates_an_unmodified_section_expression() {
     let fixture = stage("selected-unchanged-section", &selected_markdown_after_write("other.md"));
-    let report = dry_report(&fixture, "seq.md", &[], 2);
+    let report = dry_report(&fixture, "seq.yaml", &[], 2);
     let rows = errors(&report);
     assert_eq!(rows.len(), 1, "{report:#?}");
     assert_eq!(rows[0]["code"], "dm.expression.evaluation_failure");
-    let output = run(&fixture, "seq.md", &["--silent"]);
+    let output = run(&fixture, "seq.yaml", &["--silent"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(!fixture.cwd().join("launches").exists());
 }
@@ -808,23 +849,22 @@ fn selected_markdown_still_evaluates_an_unmodified_section_expression() {
 #[test]
 fn a_nested_raw_yaml_list_still_requires_a_markdown_body_source() {
     let fixture = stage("raw-yaml-ineligible-for-body", &[
-        ("seq.md", root("sequence: [{name: outer, sequence: ./nested.yaml}]\n",
-            "start: [{append_line: [nested.yaml, '# Later.']}]\n", "")),
+        ("seq.yaml", workflow("sequence: [{name: outer, sequence: ./nested.yaml}]\n",
+            "start: [{append_line: [nested.yaml, '# Later.']}]\n")),
         ("nested.yaml", "- name: body\n".into()),
     ]);
-    let report = dry_report(&fixture, "seq.md", &[], 2);
+    let report = dry_report(&fixture, "seq.yaml", &[], 2);
     let rows = errors(&report);
     assert_eq!(rows.len(), 1, "{report:#?}");
     assert!(rows[0]["message"].as_str().unwrap().contains("not a Markdown file"), "{report:#?}");
-    assert_live_refusal(&fixture, "seq.md", &[], "not a Markdown file");
+    assert_live_refusal(&fixture, "seq.yaml", &[], "not a Markdown file");
 }
 
 fn projected_task_values(action: &str, frontmatter: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", root(
+        ("seq.yaml", workflow(
             &format!("sequence:\n  - name: writer\n    side_effect: {{{action}}}\n  - name: outer\n    sequence: './nested.md -> rows'\n"),
-            "patch: {ready: true}\n", "",
-        )),
+            "patch: {ready: true}\n")),
         ("nested.md", format!("---\nrows: [{{name: body}}]\n{frontmatter}---\n::block when=\"ready\"\n{BODY}\n::end-block\n")),
         ("other.md", "Other.\n".into()),
     ]
@@ -834,57 +874,58 @@ fn projected_task_values(action: &str, frontmatter: &str) -> Vec<(&'static str, 
 fn a_task_reread_skips_the_rewritten_ordinary_expression() {
     let files = projected_task_values("set_frontmatter: [nested.md, ready, true]", "ready: '{{ 3 / 0 }}'\n");
     let fixture = stage("rewrite-ordinary-expression", &files);
-    let report = dry_report(&fixture, "seq.md", &[], 0);
+    let report = dry_report(&fixture, "seq.yaml", &[], 0);
     assert!(errors(&report).is_empty(), "{report:#?}");
     assert!(report["diagnostics"].as_array().unwrap().iter().any(|row|
         row["code"] == "dm.check.not_checked" && row["message"].as_str().unwrap().contains("`::block` condition")), "{report:#?}");
     assert_eq!(fs::read_to_string(fixture.cwd().join("nested.md")).unwrap(), files[1].1);
-    assert_live_prompt(&fixture, "seq.md", BODY);
+    assert_live_prompt(&fixture, "seq.yaml", BODY);
 }
 
 #[test]
 fn an_unrelated_key_keeps_the_ordinary_expression_refusal() {
     let files = projected_task_values("set_frontmatter: [nested.md, other, true]", "ready: '{{ 3 / 0 }}'\n");
     let fixture = stage("keep-ordinary-expression", &files);
-    let report = dry_report(&fixture, "seq.md", &[], 2);
+    let report = dry_report(&fixture, "seq.yaml", &[], 2);
     let rows = errors(&report);
     assert_eq!(rows.len(), 1, "{report:#?}");
     assert!(rows[0]["message"].as_str().unwrap().contains("Division by zero"), "{report:#?}");
-    assert_live_refusal(&fixture, "seq.md", &[], "Division by zero");
+    assert_live_refusal(&fixture, "seq.yaml", &[], "Division by zero");
 }
 
 #[test]
 fn an_unknown_merge_can_supply_an_absent_document_value() {
     let files = projected_task_values("merge_frontmatter: [nested.md, '{{ patch }}']", "");
     let fixture = stage("merge-adds-ordinary-value", &files);
-    let report = dry_report(&fixture, "seq.md", &[], 0);
+    let report = dry_report(&fixture, "seq.yaml", &[], 0);
     let rows = report["diagnostics"].as_array().unwrap();
     assert!(rows.iter().all(|row| row["code"] != "dm.expression.undeclared_property"), "{report:#?}");
     assert!(rows.iter().any(|row| row["code"] == "dm.check.not_checked"
         && row["message"].as_str().unwrap().contains("not checked: preview")), "{report:#?}");
     assert_eq!(fs::read_to_string(fixture.cwd().join("nested.md")).unwrap(), files[1].1);
-    assert_live_prompt(&fixture, "seq.md", BODY);
+    assert_live_prompt(&fixture, "seq.yaml", BODY);
 }
 
 #[test]
 fn an_unknown_merge_into_another_file_keeps_the_empty_verdict() {
     let files = projected_task_values("merge_frontmatter: [other.md, '{{ patch }}']", "ready: false\n");
     let fixture = stage("unrelated-unknown-merge", &files);
-    let report = dry_report(&fixture, "seq.md", &[], 2);
+    let report = dry_report(&fixture, "seq.yaml", &[], 2);
     let rows = errors(&report);
     assert_eq!(rows.len(), 1, "{report:#?}");
     assert_eq!(rows[0]["code"], EMPTY, "{report:#?}");
-    assert_live_refusal(&fixture, "seq.md", &[], "empty");
+    assert_live_refusal(&fixture, "seq.yaml", &[], "empty");
 }
 
 #[test]
 fn the_root_probe_keeps_its_empty_verdict_before_an_unknown_merge() {
+    let steps = "sequence:\n  - name: writer\n    side_effect: {merge_frontmatter: [seq.md, '{{ patch }}']}\n  - name: body\n";
     let source = root(
-        "sequence:\n  - name: writer\n    side_effect: {merge_frontmatter: [seq.md, '{{ patch }}']}\n  - name: body\n",
+        "sequence: ./steps.yaml\n",
         "patch: {ready: true}\nready: false\n",
         "::block when=\"ready\"\nBody.\n::end-block\n",
     );
-    let fixture = stage("root-probe-before-unknown-merge", &[("seq.md", source)]);
+    let fixture = stage("root-probe-before-unknown-merge", &[("seq.md", source), ("steps.yaml", steps.into())]);
     let report = dry_report(&fixture, "seq.md", &[], 2);
     let rows = errors(&report);
     assert_eq!(rows.len(), 1, "{report:#?}");

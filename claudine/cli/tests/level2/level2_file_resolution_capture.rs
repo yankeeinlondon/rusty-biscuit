@@ -580,10 +580,10 @@ fn level2_sequence_task_file_parameter_is_anchored_to_sequence_document_in_tmux(
         &task,
         "---\n$schema:\n  spec: 'file(eager; required)'\n---\nTASK SPEC={{ spec }}\n",
     );
-    let sequence = sequence_dir.join("sequence.md");
+    let sequence = sequence_dir.join("sequence.yaml");
     write(
         &sequence,
-        "---\nsequence:\n  - name: anchored\n    prompt: ^shared-task.md\n    with:\n      spec: task-spec.md\n---\nSEQUENCE\n",
+        "kind: sequence\nsequence:\n  - name: anchored\n    prompt: ^shared-task.md\n    with:\n      spec: task-spec.md\n",
     );
 
     let claudine = cargo_bin("claudine").display().to_string();

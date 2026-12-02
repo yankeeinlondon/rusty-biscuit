@@ -57,7 +57,7 @@ fn assert_runs(fixture: &CliProcessFixture, args: &[&str], expected: &str) {
 }
 
 fn sequence(with: &str, prompt: &str) -> String {
-    format!("---\nagent: goose\nsequence:\n  - name: one\n    prompt: {prompt}\n{with}---\n")
+    format!("kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: {prompt}\n{with}")
 }
 
 /// One generated test per case, so each stays within the Level 1 limit.
@@ -71,7 +71,7 @@ const PLAIN: &str = "---\nagent: goose\n---\n\nTask body.\n";
 
 fn section_stage(name: &str, section: &str, target: &str) -> CliProcessFixture {
     let root = sequence(&format!("    with:\n      {section}: ./{target}.md\n"), "./p.md");
-    stage(name, &[("p.md", PLAIN), ("good.md", "GOOD CONTENT\n"), ("root.md", &root)])
+    stage(name, &[("p.md", PLAIN), ("good.md", "GOOD CONTENT\n"), ("root.yaml", &root)])
 }
 
 /// The caller's section text replaces a missing `with:` target, which is
@@ -80,7 +80,7 @@ fn a_caller_section_wins(section: &str, json: bool) {
     let fixture = section_stage("setter-section-wins", section, "absent");
     let setter = format!("{section}=The caller section.");
     let object = format!("{{\"{section}\":\"The caller section.\"}}");
-    let args: &[&str] = if json { &["sequence", "root.md", "--set", &object] } else { &["sequence", "root.md", &setter] };
+    let args: &[&str] = if json { &["sequence", "root.yaml", "--set", &object] } else { &["sequence", "root.yaml", &setter] };
     assert_runs(&fixture, args, "The caller section.");
 }
 
@@ -95,7 +95,7 @@ cases!(a_caller_section_wins:
 fn the_winning_missing_target_refuses(section: &str, with_target: &str, setter: Option<&str>, supplier: &str) {
     let fixture = section_stage("setter-section-refused", section, with_target);
     let setter = setter.map(|target| format!("{section}={target}"));
-    let mut args = vec!["sequence", "root.md"];
+    let mut args = vec!["sequence", "root.yaml"];
     args.extend(setter.as_deref());
     let (code, errors) = dry(&fixture, &args);
     assert_eq!(code, Some(2), "{errors:#?}");
@@ -117,17 +117,17 @@ fn a_caller_value_decides_a_body_reference(root: &str) {
     let task = "kind: task\nname: tf\nprompt: ./t.md\nwith:\n  target: ./absent.md\n";
     let fixture = stage(
         "setter-body-reference",
-        &[("t.md", FILE_BODY), ("good.md", "GOOD CONTENT\n"), ("root.md", root), ("task.yaml", task)],
+        &[("t.md", FILE_BODY), ("good.md", "GOOD CONTENT\n"), ("root.yaml", root), ("task.yaml", task)],
     );
-    assert_runs(&fixture, &["sequence", "root.md", "target=./good.md"], "GOOD CONTENT");
+    assert_runs(&fixture, &["sequence", "root.yaml", "target=./good.md"], "GOOD CONTENT");
 }
 
 cases!(a_caller_value_decides_a_body_reference:
-    a_setter_wins_over_a_step_with => ("---\nagent: goose\nsequence:\n  - name: one\n    prompt: ./t.md\n    with:\n      target: ./absent.md\n---\n"),
-    a_setter_wins_over_a_late_with => ("---\nagent: goose\nsequence:\n  - name: zero\n    shell: echo zero\n  - name: one\n    prompt: ./t.md\n    with:\n      target: \"{{ last(seq.outputs) }}\"\n---\n"),
-    a_setter_wins_over_a_group_leg_with => ("---\nagent: goose\nsequence:\n  - name: grp\n    group:\n      name: g\n      tasks:\n        - name: leg\n          prompt: ./t.md\n          with:\n            target: ./absent.md\n---\n"),
-    a_setter_wins_over_a_nested_with => ("---\nagent: goose\nsequence:\n  - name: nest\n    sequence:\n      - name: inner\n        prompt: ./t.md\n        with:\n          target: ./absent.md\n---\n"),
-    a_setter_wins_over_a_task_file_with => ("---\nagent: goose\nsequence:\n  - name: tf\n    task: ./task.yaml\n---\n"),
+    a_setter_wins_over_a_step_with => ("kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: ./t.md\n    with:\n      target: ./absent.md\n"),
+    a_setter_wins_over_a_late_with => ("kind: sequence\nagent: goose\nsequence:\n  - name: zero\n    shell: echo zero\n  - name: one\n    prompt: ./t.md\n    with:\n      target: \"{{ last(seq.outputs) }}\"\n"),
+    a_setter_wins_over_a_group_leg_with => ("kind: sequence\nagent: goose\nsequence:\n  - name: grp\n    group:\n      name: g\n      tasks:\n        - name: leg\n          prompt: ./t.md\n          with:\n            target: ./absent.md\n"),
+    a_setter_wins_over_a_nested_with => ("kind: sequence\nagent: goose\nsequence:\n  - name: nest\n    sequence:\n      - name: inner\n        prompt: ./t.md\n        with:\n          target: ./absent.md\n"),
+    a_setter_wins_over_a_task_file_with => ("kind: sequence\nagent: goose\nsequence:\n  - name: tf\n    task: ./task.yaml\n"),
 );
 
 const SHELL_BODY: &str = "---\nagent: goose\nword: authored\n---\n\n::shell echo {{ word }}\n";
@@ -137,8 +137,8 @@ const TASKED: &str = "    with:\n      word: tasked\n";
 /// membership check admits it at its turn.
 fn preflight_approves_the_effective_command(prompt: &str, with: &str, extra: &[&str], expected: &str) {
     let root = sequence(with, "./body.md");
-    let fixture = stage("setter-preflight-approval", &[("body.md", prompt), ("root.md", &root)]);
-    let mut args = vec!["sequence", "root.md"];
+    let fixture = stage("setter-preflight-approval", &[("body.md", prompt), ("root.yaml", &root)]);
+    let mut args = vec!["sequence", "root.yaml"];
     args.extend(extra);
     assert_runs(&fixture, &args, expected);
 }
@@ -156,9 +156,9 @@ cases!(preflight_approves_the_effective_command:
 fn a_setter_prompt_command_is_approved() {
     let inline = "---\nagent: goose\nword: authored\nprompt: Unused.\n---\n";
     let root = sequence("    with:\n      prompt: \"::shell echo from-tasked\"\n", "./inline.md");
-    let fixture = stage("setter-preflight-inline", &[("inline.md", inline), ("root.md", &root)]);
+    let fixture = stage("setter-preflight-inline", &[("inline.md", inline), ("root.yaml", &root)]);
     // The fake agent writes no body, so the run fails after its one launch.
-    let (_, words, prompts) = live(&fixture, &["sequence", "root.md", "word=caller", "prompt=::shell echo from-{{ word }}"], "");
+    let (_, words, prompts) = live(&fixture, &["sequence", "root.yaml", "word=caller", "prompt=::shell echo from-{{ word }}"], "");
     let [prompt] = prompts.as_slice() else { panic!("{prompts:?} {words}") };
     assert!(prompt.contains("from-caller") && !prompt.contains("from-tasked"), "{prompt}");
 }
@@ -166,17 +166,17 @@ fn a_setter_prompt_command_is_approved() {
 /// The root's `initialize` write wins over the setter and the `with:`.
 #[test]
 fn an_initialize_write_is_approved_over_the_setter() {
-    let root = "---\nagent: goose\ninitialize:\n  - set: { word: initialized }\nsequence:\n  - name: one\n    prompt: ./body.md\n    with:\n      word: tasked\n---\n";
-    let fixture = stage("setter-preflight-initialize", &[("body.md", SHELL_BODY), ("root.md", root)]);
-    assert_runs(&fixture, &["sequence", "root.md", "word=caller"], "initialized");
+    let root = "kind: sequence\nagent: goose\ninitialize:\n  - set: { word: initialized }\nsequence:\n  - name: one\n    prompt: ./body.md\n    with:\n      word: tasked\n";
+    let fixture = stage("setter-preflight-initialize", &[("body.md", SHELL_BODY), ("root.yaml", root)]);
+    assert_runs(&fixture, &["sequence", "root.yaml", "word=caller"], "initialized");
 }
 
 #[test]
 fn a_prompt_documents_lifecycle_command_is_approved_with_the_setter() {
     let event = "---\nagent: goose\nword: authored\nstart:\n  - shell: echo event-{{ word }}\n---\n\nTask body.\n";
     let root = sequence(TASKED, "./event.md");
-    let fixture = stage("setter-preflight-event", &[("event.md", event), ("root.md", &root)]);
-    let (code, words, prompts) = live(&fixture, &["sequence", "root.md", "word=caller"], "");
+    let fixture = stage("setter-preflight-event", &[("event.md", event), ("root.yaml", &root)]);
+    let (code, words, prompts) = live(&fixture, &["sequence", "root.yaml", "word=caller"], "");
     assert_eq!((code, prompts.len()), (Some(0), 1), "{words}");
     assert!(words.contains("event-caller") && !words.contains("event-tasked"), "{words}");
 }
@@ -185,9 +185,9 @@ fn a_prompt_documents_lifecycle_command_is_approved_with_the_setter() {
 /// under, so the closed approval still covers the same commands.
 #[test]
 fn a_retried_root_keeps_its_approval_of_caller_valued_commands() {
-    let root = "---\nagent: goose\ninitialize:\n  - set: { other: initialized }\nfailure:\n  - retry: { max_attempts: 1 }\nsequence:\n  - name: one\n    prompt: ./body.md\n---\n";
-    let fixture = stage("setter-preflight-retry", &[("body.md", SHELL_BODY), ("root.md", root)]);
-    let (code, words, prompts) = live(&fixture, &["sequence", "root.md", "word=caller"], "fail,ok");
+    let root = "kind: sequence\nagent: goose\ninitialize:\n  - set: { other: initialized }\nfailure:\n  - retry: { max_attempts: 1 }\nsequence:\n  - name: one\n    prompt: ./body.md\n";
+    let fixture = stage("setter-preflight-retry", &[("body.md", SHELL_BODY), ("root.yaml", root)]);
+    let (code, words, prompts) = live(&fixture, &["sequence", "root.yaml", "word=caller"], "fail,ok");
     assert_eq!((code, prompts.len()), (Some(0), 2), "{words}");
     assert!(prompts.iter().all(|prompt| prompt.contains("caller")), "{prompts:?}");
 }
@@ -198,15 +198,15 @@ const EVENT_PROGRAM: &str = "---\nagent: goose\nstart:\n  - shell: \"{{ runner }
 #[test]
 fn the_blacklist_ignores_a_replaced_with_value() {
     let root = sequence("    with:\n      runner: mkfs\n", "./event.md");
-    let fixture = stage("setter-blacklist-replaced", &[("event.md", EVENT_PROGRAM), ("root.md", &root)]);
-    assert_runs(&fixture, &["sequence", "root.md", "runner=echo"], "Task body.");
+    let fixture = stage("setter-blacklist-replaced", &[("event.md", EVENT_PROGRAM), ("root.yaml", &root)]);
+    assert_runs(&fixture, &["sequence", "root.yaml", "runner=echo"], "Task body.");
 }
 
 #[test]
 fn the_blacklist_refuses_the_setter_value() {
     let root = sequence("    with:\n      runner: echo\n", "./event.md");
-    let fixture = stage("setter-blacklist-setter", &[("event.md", EVENT_PROGRAM), ("root.md", &root)]);
-    let args = ["sequence", "root.md", "runner=mkfs"];
+    let fixture = stage("setter-blacklist-setter", &[("event.md", EVENT_PROGRAM), ("root.yaml", &root)]);
+    let args = ["sequence", "root.yaml", "runner=mkfs"];
     let (code, errors) = dry(&fixture, &args);
     assert_eq!(code, Some(2), "{errors:#?}");
     assert!(errors.iter().any(|row| row["message"].as_str().unwrap().contains("blacklist")), "{errors:#?}");

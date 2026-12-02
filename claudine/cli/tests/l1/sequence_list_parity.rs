@@ -165,14 +165,17 @@ fn direct_markdown_sequence_runs_its_inline_prompt() {
     assert!(fs::read_to_string(&root).unwrap().contains("Second reply."));
 }
 
-#[test]
-fn yaml_prompt_call_runs_a_markdown_sequence_with_filtered_caller_inputs() {
+#[rstest::rstest]
+#[case::inline("[draft, final]")]
+#[case::whole_list("./rows.yaml")]
+fn yaml_prompt_call_runs_a_markdown_sequence_with_filtered_caller_inputs(#[case] rows: &str) {
     let workspace = CliProcessFixture::named("sequence-states-prompt-call");
-    write(&workspace, "child.md", "---\n$schema:\n  private: 'string(isolated)'\nprivate: child\nsequence: [draft, final]\ninitialize:\n  - set: {stage: ready}\n  - append_line: [child-events.log, initialized]\n---\nStep {{ seq.name }} {{ team }} {{ private }} {{ stage }}.\n");
-    let root = write(&workspace, "flow.yaml", "team: parent\nprivate: hidden\ninitialize: [{set: {private: hidden-at-runtime}}]\nsuccess: [{append_line: [outputs.log, '{{ as_json(seq.outputs) }}']}]\nsequence:\n  - name: call\n    prompt: ./child.md\n    with: {team: explicit}\n");
+    write(&workspace, "rows.yaml", "kind: list\nlist: [draft, final]\n");
+    write(&workspace, "child.md", &format!("---\n$schema:\n  private: 'string(isolated)'\nprivate: child\nsequence: {rows}\ninitialize:\n  - set: {{stage: ready}}\n  - append_line: [child-events.log, initialized]\n---\nStep {{{{ seq.name }}}} {{{{ team }}}} {{{{ region }}}} {{{{ private }}}} {{{{ stage }}}}.\n"));
+    let root = write(&workspace, "flow.yaml", "team: parent\nregion: inherited\nprivate: hidden\ninitialize: [{set: {private: hidden-at-runtime}}]\nsuccess: [{append_line: [outputs.log, '{{ as_json(seq.outputs) }}']}]\nsequence:\n  - name: call\n    prompt: ./child.md\n    with: {team: explicit}\n");
     let (success, stderr, prompts) = run(&workspace, &root, &[]);
     assert!(success, "{stderr}");
-    assert_eq!(step_lines(&prompts), ["draft explicit child ready", "final explicit child ready"]);
+    assert_eq!(step_lines(&prompts), ["draft explicit inherited child ready", "final explicit inherited child ready"]);
     assert_eq!(fs::read_to_string(workspace.cwd().join("child-events.log")).unwrap().lines().collect::<Vec<_>>(), ["initialized"]);
     let outputs = fs::read_to_string(workspace.cwd().join("outputs.log")).unwrap();
     let outputs: serde_json::Value = serde_json::from_str(&outputs).unwrap();
@@ -180,15 +183,17 @@ fn yaml_prompt_call_runs_a_markdown_sequence_with_filtered_caller_inputs() {
     assert_eq!(outputs.as_array().unwrap().len(), 1);
 }
 
-#[test]
-fn yaml_sequence_call_runs_an_inline_markdown_sequence_after_its_initialize() {
+#[rstest::rstest]
+#[case::inline("template: {stage_label: '{{ stage }}'}\nsequence: [draft, final]\n")]
+#[case::whole_list("sequence: ./rows.yaml\n")]
+fn yaml_sequence_call_runs_an_inline_markdown_sequence_after_its_initialize(#[case] rows: &str) {
     let workspace = CliProcessFixture::named("sequence-states-sequence-call");
     write(&workspace, "rows.yaml", "kind: list\nlist: [draft, final]\ntemplate: { stage_label: '{{ stage }}' }\n");
-    let child = write(&workspace, "child.md", "---\nprompt: 'Step {{ seq.name }} {{ seq.stage_label }}.'\nsequence: ./rows.yaml\ninitialize:\n  - set: {stage: ready}\n---\n");
-    let root = write(&workspace, "flow.yaml", "sequence: [{name: call, sequence: ./child.md}]\n");
+    let child = write(&workspace, "child.md", &format!("---\n$schema:\n  private: string(isolated)\nprivate: child\nprompt: 'Step {{{{ seq.name }}}} {{{{ seq.stage_label }}}} {{{{ region }}}} {{{{ private }}}}.'\n{rows}initialize:\n  - set: {{stage: ready}}\n---\n"));
+    let root = write(&workspace, "flow.yaml", "region: inherited\nprivate: hidden\nsequence: [{name: call, sequence: ./child.md}]\n");
     let (success, stderr, prompts) = run_with_writes(&workspace, &root, &[], Some(&child));
     assert!(success, "{stderr}");
-    assert_eq!(step_lines(&prompts), ["draft ready", "final ready"]);
+    assert_eq!(step_lines(&prompts), ["draft ready inherited child", "final ready inherited child"]);
     assert!(fs::read_to_string(&child).unwrap().contains("Second reply."));
 }
 
@@ -218,4 +223,241 @@ fn markdown_expression_row_refusal_reaches_blocked_after_initialize() {
     assert!(prompts.is_empty());
     let events = fs::read_to_string(workspace.cwd().join("trace.log")).unwrap_or_else(|error| panic!("{error}: {stderr}"));
     assert_eq!(events.lines().collect::<Vec<_>>(), ["initialized", "1 shell", "finalized"]);
+}
+
+#[test]
+fn inline_list_and_load_data_share_prepared_rows_and_live_results() {
+    use serde_json::{Value, json};
+
+    let declarations = r#"$state:
+  rank: number(required)
+template:
+  rank: "7"
+  crew: "{{ team }}"
+  on_shift: "{{ shift }}"
+  origin: "{{ load_data(input).who }}"
+  note: filled
+"#;
+    let rows = "  - a\n  - name: a-2\n    rank: 8\n    note: null\n  - a\n";
+    let mut results = Vec::new();
+    for inline in [true, false] {
+        let workspace = CliProcessFixture::named("sequence-state-live-parity");
+        write(&workspace, "input.json", r#"{"who":"caller"}"#);
+        write(&workspace, "docs/input.json", r#"{"who":"owner"}"#);
+        write(&workspace, "docs/lists/input.json", r#"{"who":"list"}"#);
+        write(&workspace, "docs/lists/rows.yaml", &format!("kind: list\n{declarations}list:\n{rows}"));
+        write(&workspace, ".darkmatter.yaml", "permissions:\n  file-read: ['&**/*.json', '&**/*.yaml']\n");
+        let source = if inline {
+            format!("{declarations}sequence:\n{rows}")
+        } else {
+            "sequence: ./lists/rows.yaml\n".into()
+        };
+        let root = write(&workspace, "docs/flow.md", &format!(r#"---
+$schema:
+  input: file(required)
+team: authored
+shift: day
+initialize:
+  - set: {{shift: night}}
+success:
+  - append_line: [outputs.json, '{{{{ as_json(seq.outputs) }}}}']
+{source}---
+Step {{{{ as_json([seq]) }}}}.
+Data {{{{ as_json(load_data('./lists/rows.yaml')) }}}}.
+"#));
+        let (success, stderr, prompts) = run(&workspace, &root, &["team=core", "input=input.json"]);
+        assert!(success, "{stderr}");
+        assert_eq!(prompts.len(), 3, "{stderr}");
+        let mut rendered = Vec::new();
+        for (index, prompt) in prompts.iter().enumerate() {
+            let mut lines = prompt.lines().map(str::trim);
+            let row = lines.find_map(|line| line.strip_prefix("Step ")).unwrap_or_else(|| panic!("{prompt}"));
+            let mut wrapped: [Value; 1] = serde_json::from_str(row.strip_suffix('.').unwrap()).expect("serialized sequence state");
+            let row = &mut wrapped[0];
+            let map = row.as_object_mut().unwrap();
+            assert!(map.remove("run_id").unwrap().is_string());
+            for key in ["previous", "next", "outputs"] {
+                assert!(map.remove(key).is_some(), "{key}");
+            }
+            let data = lines.find_map(|line| line.strip_prefix("Data ")).unwrap_or_else(|| panic!("{prompt}"));
+            let data: Value = serde_json::from_str(data.strip_suffix('.').unwrap()).expect("serialized load_data rows");
+            assert_eq!(&data[index], row);
+            rendered.push(wrapped[0].take());
+        }
+        assert_eq!(rendered.iter().map(|row| &row["id"]).collect::<Vec<_>>(), ["a", "a-2", "a-3"]);
+        assert_eq!(rendered[0]["rank"], "7", "coercion validates a copy");
+        assert_eq!(rendered[1]["rank"], 8);
+        assert_eq!(rendered[1]["note"], Value::Null);
+        for row in &rendered {
+            assert_eq!((&row["crew"], &row["on_shift"], &row["origin"]), (&json!("core"), &json!("night"), &json!("caller")));
+        }
+        let outputs: Value = serde_json::from_str(&fs::read_to_string(workspace.cwd().join("docs/outputs.json")).unwrap()).unwrap();
+        assert_eq!(outputs, json!(["", "", ""]));
+        assert_eq!(stderr.matches("via Goose").count(), prompts.len(), "{stderr}");
+        results.push((rendered, outputs));
+    }
+    assert_eq!(results[0], results[1]);
+}
+
+#[test]
+fn prologue_only_markdown_sequence_launches_a_body_for_each_row() {
+    let workspace = CliProcessFixture::named("sequence-state-prologue");
+    let root = write(&workspace, "flow.md", "---\nprologue: 'Step {{ seq.name }}.'\nsequence: [draft, final]\n---\n");
+    let (success, stderr, prompts) = run(&workspace, &root, &[]);
+    assert!(success, "{stderr}");
+    assert_eq!(step_lines(&prompts), ["draft", "final"]);
+}
+
+#[test]
+fn a_retried_loop_uses_the_first_list_order_and_template_values() {
+    let workspace = CliProcessFixture::named("sequence-state-frozen");
+    let list = write(&workspace, "rows.yaml", "kind: list\ntemplate: {label: '{{ stage }}'}\nlist: [draft, final]\n");
+    let replacement = write(&workspace, "replacement.yaml", "kind: list\ntemplate: {label: changed}\nlist: [added]\n");
+    let root = write(&workspace, "flow.md", r#"---
+stage: original
+sequence: ./rows.yaml
+loop:
+  max: 2
+  until: 'loop.count >= 2'
+failure:
+  - retry:
+      max_attempts: 1
+      with: {stage: retried}
+---
+Step {{ seq.name }} {{ seq.id }} {{ seq.label }}.
+"#);
+    install_goose(&workspace);
+    let launches = workspace.home().join("fake-goose");
+    let output = workspace.command()
+        .env("FAKE_DIR", &launches)
+        .env("FAKE_FIRST_REWRITE_PATH", &list)
+        .env("FAKE_FIRST_REWRITE_FROM", &replacement)
+        .env("FAKE_PLAN", "fail,ok,ok,ok,ok")
+        .args(["sequence", "--goose", "--yolo"])
+        .arg(&root)
+        .output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let prompts: Vec<_> = (1..).map_while(|n| fs::read_to_string(launches.join(format!("launch-{n}.txt"))).ok()).collect();
+    assert_eq!(step_lines(&prompts), [
+        "draft draft original", "draft draft original", "final final original", "draft draft original", "final final original",
+    ]);
+    assert_eq!(fs::read(&list).unwrap(), fs::read(&replacement).unwrap());
+}
+
+#[test]
+fn a_whole_yaml_workflow_keeps_the_supplied_research_prompt_in_its_dry_run() {
+    let workspace = CliProcessFixture::named("sequence-state-legacy-preview");
+    workspace.initialize_repository();
+    install_goose(&workspace);
+    write(&workspace, "research.md", "The research preview for {{ seq.name }}.\n");
+    write(&workspace, "tasks.yaml", "kind: sequence\ntemplate: {prompt: '{{ research_prompt }}'}\nsequence: [draft, final]\n");
+    let root = write(&workspace, "fleet.md", "---\nagent: goose\ninitialize:\n  - set: {research_prompt: '@research.md'}\nsequence: ./tasks.yaml\n---\n");
+    let output = workspace.command()
+        .args(["sequence", "--dry-run", "research_prompt=@research.md"])
+        .arg(root).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("The research preview for draft."), "{stdout}");
+    assert!(stdout.contains("The research preview for final."), "{stdout}");
+}
+
+#[test]
+fn whole_list_template_refusal_reaches_live_blocked_with_the_authored_site() {
+    let workspace = CliProcessFixture::named("sequence-state-live-template");
+    let list = write(&workspace, "rows.yaml", include_str!("../fixtures/sequence-states/forbidden-actions.yaml"));
+    let root = write(&workspace, "run.md", r#"---
+agent: goose
+sequence: ./rows.yaml
+initialize: [{append_line: [events.log, initialized]}]
+start: [{append_line: [events.log, started]}]
+blocked:
+  - when: "err.code == 'composition.markdown_row_action'"
+    then:
+      - append_line: [events.log, '{{ as_json([err.detail]) }}']
+finalize: [{append_line: [events.log, finalized]}]
+---
+Review {{ seq.name }}.
+"#);
+    let (success, stderr, prompts) = run(&workspace, &root, &[]);
+    assert!(!success, "{stderr}");
+    assert!(prompts.is_empty(), "{prompts:?}");
+    assert!(stderr.contains("rows.yaml:3:3"), "{stderr}");
+    let events = fs::read_to_string(workspace.cwd().join("events.log")).unwrap();
+    let lines: Vec<_> = events.lines().collect();
+    let ["initialized", detail, "finalized"] = lines.as_slice() else { panic!("{events}\n{stderr}") };
+    let detail: serde_json::Value = serde_json::from_str(detail).unwrap();
+    assert_eq!(detail[0], serde_json::json!({
+        "document": biscuit_file::to_forward_slash_string(&root),
+        "source": biscuit_file::to_forward_slash_string(&list),
+        "property": "shell", "row": null, "name": null,
+    }));
+}
+
+#[test]
+fn a_called_computed_state_failure_stops_the_parent_before_the_next_row() {
+    let workspace = CliProcessFixture::named("sequence-state-call-refusal");
+    write(&workspace, "child.md", r#"---
+sequence: '{{ rows }}'
+initialize:
+  - append_line: [events.log, child-initialized]
+  - set: {rows: [{name: refused, shell: null}]}
+start: [{append_line: [events.log, child-started]}]
+blocked:
+  - when: "err.code == 'composition.markdown_row_action'"
+    then:
+      - append_line: [events.log, 'child-blocked {{ err.detail.row }} {{ err.detail.property }}']
+finalize: [{append_line: [events.log, child-finalized]}]
+---
+Step {{ seq.name }}.
+"#);
+    let root = write(&workspace, "run.yaml", r#"kind: sequence
+start: [{append_line: [events.log, parent-started]}]
+failure: [{append_line: [events.log, 'parent-failure {{ err.code }}']}]
+finalize: [{append_line: [events.log, parent-finalized]}]
+sequence:
+  - {name: call, sequence: ./child.md}
+  - {name: next, side_effect: {append_line: [events.log, next-row]}}
+"#);
+    let (success, stderr, prompts) = run(&workspace, &root, &[]);
+    assert!(!success, "{stderr}");
+    assert!(prompts.is_empty(), "{prompts:?}");
+    let events = fs::read_to_string(workspace.cwd().join("events.log")).unwrap_or_else(|error| panic!("{error}: {stderr}"));
+    assert_eq!(events.lines().collect::<Vec<_>>(), [
+        "parent-started", "child-initialized", "child-blocked 1 shell", "child-finalized",
+        "parent-failure composition.markdown_row_action", "parent-finalized",
+    ], "{stderr}");
+}
+
+#[test]
+fn a_passive_or_unapproved_shell_source_never_launches_the_source() {
+    let workspace = CliProcessFixture::named("sequence-state-shell-source");
+    install_goose(&workspace);
+    fs::copy(
+        biscuit_test_harness::bin_exe!("claudine-fake-goose"),
+        workspace.bin_dir().join(format!("record-rows{}", std::env::consts::EXE_SUFFIX)),
+    ).unwrap();
+    let root = write(&workspace, "run.md", r#"---
+agent: goose
+sequence: '$(record-rows)'
+initialize: [{append_line: [events.log, initialized]}]
+start: [{append_line: [events.log, started]}]
+---
+Step {{ seq.name }}.
+"#);
+    let marker = workspace.cwd().join("launched.log");
+    let dry = workspace.command().env("PROVIDER_MARKER", &marker)
+        .args(["sequence", "--dry-run", "--json"]).arg(&root).output().unwrap();
+    assert!(dry.status.success(), "{}", String::from_utf8_lossy(&dry.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert!(report["diagnostics"].as_array().unwrap().iter().any(|row| row["code"] == "dm.check.not_checked"), "{report:#}");
+    assert!(!workspace.cwd().join("events.log").exists());
+    assert!(!marker.exists());
+
+    let live = workspace.command().env("PROVIDER_MARKER", &marker)
+        .arg("sequence").arg(&root).output().unwrap();
+    let stderr = String::from_utf8_lossy(&live.stderr);
+    assert!(!live.status.success(), "{stderr}");
+    assert!(stderr.contains("shell command denied") && stderr.contains("record-rows"), "{stderr}");
+    assert_eq!(fs::read_to_string(workspace.cwd().join("events.log")).unwrap().trim(), "initialized");
+    assert!(!marker.exists());
 }

@@ -58,11 +58,12 @@ fn write_doc(fixture: &CliProcessFixture, name: &str, content: &str) -> PathBuf 
 
 fn run(fixture: &CliProcessFixture, subcommand: &str, doc: &Path) -> Run {
     let marker = fixture.cwd().join("provider-launched.txt");
-    let output = fixture
-        .command()
-        .env("PROVIDER_MARKER", &marker)
-        // An inline run expects its agent to write the body.
-        .env("FAKE_INLINE_DOCUMENT", doc)
+    let mut command = fixture.command();
+    command.env("PROVIDER_MARKER", &marker);
+    if subcommand == "inline-compose" {
+        command.env("FAKE_INLINE_DOCUMENT", doc);
+    }
+    let output = command
         .args([subcommand, "--goose", doc.to_str().unwrap()])
         .output()
         .unwrap();
@@ -144,8 +145,8 @@ fn a_sequence_launches_every_task_beside_the_incident_trigger_and_warns_once() {
     write_doc(&fixture, "second.md", "Do the second step.\n");
     let doc = write_doc(
         &fixture,
-        "seq.md",
-        "---\nsequence:\n  - name: first\n    prompt: first.md\n  - name: second\n    prompt: second.md\n---\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: first\n    prompt: first.md\n  - name: second\n    prompt: second.md\n",
     );
 
     let run = run(&fixture, "sequence", &doc);

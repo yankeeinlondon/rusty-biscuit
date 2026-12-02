@@ -321,8 +321,8 @@ fn compose_opens_the_file_a_numeric_property_spells() {
 fn sequence_root_initialize_runs_the_motivating_workflow_before_any_task() {
     let run = EditRun::new("edit-sequence-motivating", "code").writing("spec bytes");
     let document = run.write_doc(
-        "ship.md",
-        r#"---
+        "ship.yaml",
+        r#"kind: sequence
 fqn: "{{ ctx.cwd }}/specs/spec.md"
 initialize:
   - when: file_exists(fqn)
@@ -338,7 +338,6 @@ initialize:
 sequence:
   - name: work
     shell: "echo work > trace.txt"
----
 "#,
     );
     let target = run.cwd().join("specs/spec.md");
@@ -367,8 +366,8 @@ fn sequence_prompt_task_runs_the_motivating_workflow_and_launches_no_provider() 
     let run = EditRun::new("edit-sequence-prompt-task", "code").writing("spec bytes");
     run.write_doc("draft.md", MOTIVATING);
     let document = run.write_doc(
-        "ship.md",
-        "---\nsequence:\n  - name: draft\n    prompt: draft.md\n  - name: after\n    shell: \"echo after > trace.txt\"\n---\n",
+        "ship.yaml",
+        "kind: sequence\nsequence:\n  - name: draft\n    prompt: draft.md\n  - name: after\n    shell: \"echo after > trace.txt\"\n",
     );
 
     let output = run.sequence(&document);
@@ -439,11 +438,11 @@ fn a_sequence_container_runs_edit_in_its_start_and_finalize_around_its_children(
     #[cfg(not(windows))]
     let ordered = "test -f start.md && test ! -f finalize.md && echo ordered > trace.txt";
     let document = run.write_doc(
-        "ship.md",
+        "ship.yaml",
         &format!(
-            "---\nsequence:\n  - name: ordered\n    sequence:\n      - name: child\n        \
+            "kind: sequence\nsequence:\n  - name: ordered\n    sequence:\n      - name: child\n        \
              shell: \"{ordered}\"\n    \
-             start:\n      - edit: start.md\n    finalize:\n      - edit: finalize.md\n---\n"
+             start:\n      - edit: start.md\n    finalize:\n      - edit: finalize.md\n"
         ),
     );
 
@@ -460,9 +459,9 @@ fn a_sequence_container_runs_edit_in_its_start_and_finalize_around_its_children(
 fn a_side_effect_task_containing_edit_is_refused_without_launching_or_creating() {
     let run = EditRun::new("edit-side-effect", "code");
     let document = run.write_doc(
-        "ship.md",
-        "---\nsequence:\n  - name: draft\n    side_effect:\n      edit: notes.md\n  - name: after\n    \
-         shell: \"echo after > trace.txt\"\n---\n",
+        "ship.yaml",
+        "kind: sequence\nsequence:\n  - name: draft\n    side_effect:\n      edit: notes.md\n  - name: after\n    \
+         shell: \"echo after > trace.txt\"\n",
     );
 
     let output = run.sequence(&document);
@@ -492,9 +491,9 @@ fn parallel_edit_group(run: &EditRun) -> PathBuf {
         )
     };
     run.write_doc(
-        "ship.md",
+        "ship.yaml",
         &format!(
-            "---\nsequence:\n  - name: fan-out\n    group:\n      name: fan-out\n      tasks:\n{}{}---\n",
+            "kind: sequence\nsequence:\n  - name: fan-out\n    group:\n      name: fan-out\n      tasks:\n{}{}",
             leg("one"),
             leg("two")
         ),
@@ -550,7 +549,7 @@ const REFUSED_INLINE_DOCUMENT: &str =
 
 /// The same `initialize` on a sequence root, ahead of a task that writes a
 /// file of its own.
-const REFUSED_SEQUENCE: &str = "---\ninitialize:\n  - ensure_file: made.md\n  - edit: a.md\nsequence:\n  - name: work\n    shell: \"echo work > trace.txt\"\n---\n";
+const REFUSED_SEQUENCE: &str = "kind: sequence\ninitialize:\n  - ensure_file: made.md\n  - edit: a.md\nsequence:\n  - name: work\n    shell: \"echo work > trace.txt\"\n";
 
 /// Every value is refused alike: the three the option once accepted and one
 /// it never did.
@@ -627,7 +626,10 @@ fn assert_output_refused(
     let run = EditRun::new(prefix, "code");
     let target = match target {
         Target::Prompt => "say hello".to_string(),
-        Target::Document(content) => run.write_doc("doc.md", content).to_string_lossy().into_owned(),
+        Target::Document(content) => {
+            let name = if command.first() == Some(&"sequence") { "doc.yaml" } else { "doc.md" };
+            run.write_doc(name, content).to_string_lossy().into_owned()
+        }
     };
     for value in OUTPUT_VALUES {
         let option = spelling.words(value);
@@ -836,11 +838,11 @@ fn a_failing_sibling_cancels_a_held_editor_in_a_fail_fast_group() {
          cancelled: []\nfinalize:\n  - info: \"event:review-finalize\"\n---\nreview\n",
     );
     let document = run.write_doc(
-        "ship.md",
+        "ship.yaml",
         &format!(
-            "---\nsequence:\n  - name: checks\n    group:\n      name: checks\n      tasks:\n        \
+            "kind: sequence\nsequence:\n  - name: checks\n    group:\n      name: checks\n      tasks:\n        \
              - name: review\n          prompt: review.md\n        \
-             - name: boom\n          shell: \"n=0; while [ ! -f '{}' ] && [ $n -lt 100 ]; do n=$((n + 1)); sleep 0.01; done; exit 3\"\n---\n",
+             - name: boom\n          shell: \"n=0; while [ ! -f '{}' ] && [ $n -lt 100 ]; do n=$((n + 1)); sleep 0.01; done; exit 3\"\n",
             ready.display()
         ),
     );

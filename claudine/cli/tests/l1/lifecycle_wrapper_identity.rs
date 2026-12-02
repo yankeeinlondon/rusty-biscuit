@@ -60,10 +60,10 @@ fn a_failed_prep_call_reaches_failure_with_its_targets_code() {
 #[test]
 fn an_invalid_task_timeout_reaches_failure_with_the_timeouts_code() {
     let seq = format!(
-        "---\nsequence:\n  - name: build\n    shell: echo hi\n    timeout: \"{{{{ 'soon' }}}}\"\nfailure:\n{}---\n",
+        "kind: sequence\nsequence:\n  - name: build\n    shell: echo hi\n    timeout: \"{{{{ 'soon' }}}}\"\nfailure:\n{}",
         record("composition.lifecycle_invalid")
     );
-    let (status, launches, handled) = run("task-timeout", &[("seq.md", seq)], &["sequence", "--yolo", "seq.md"]);
+    let (status, launches, handled) = run("task-timeout", &[("seq.yaml", seq)], &["sequence", "--yolo", "seq.yaml"]);
     assert_eq!((status, launches), (Some(1), 0));
     let handled = handled.expect("the `failure` handler matched the timeout's code");
     assert!(
@@ -79,7 +79,7 @@ fn an_invalid_task_timeout_reaches_failure_with_the_timeouts_code() {
 /// handler records as absent: nothing ran it.
 fn assert_refused_shell_source(name: &str, source: &str, args: &[&str], reason: &str) {
     let recorder = "  - when: \"err.code == 'composition.shell_approval'\"\n    then:\n      - append_line: [handled.txt, \"{{ err.code }} {{ err.detail.reason }} {{ err.detail.property }} ran={{ file_exists('ran.txt') }} | {{ err.msg }}\"]\n";
-    let seq = format!("---\nsequence: \"$({source})\"\nblocked:\n{recorder}---\n");
+    let seq = format!("---\nsequence: \"$({source})\"\nblocked:\n{recorder}---\nDo it.\n");
     let (status, launches, handled) = run(name, &[("seq.md", seq)], args);
     assert_eq!((status, launches), (Some(1), 0), "{name}");
     let handled = handled.unwrap_or_else(|| panic!("{name}: the `blocked` handler matched the approval code"));

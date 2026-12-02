@@ -4,10 +4,8 @@
 //! discovery, the root's own verdict, or Phase 1c's probe at a step's
 //! position; the dry run reports each independent defect beside it:
 //!
-//! - a missing `::file` beside a division by zero in the invocation
-//!   document, which a step naming `child.md` makes the probe compose;
-//! - the same pair in the root's inline `prompt:`, whose division by zero
-//!   is the root's own verdict, which leaves the composition `not checked`;
+//! - a missing `::file` beside a division by zero in a YAML task's
+//!   Markdown prompt, both in the body and in an inline `prompt:`;
 //! - a division by zero at each of two step positions, each row naming the
 //!   step it was met at;
 //! - a missing `::file` in a task's prompt beside a root whose verdict
@@ -17,8 +15,8 @@
 //!
 //! Each fixture is checked with both defects, with each alone, and fixed.
 //! Every case pairs the dry run with the real run of an independent copy,
-//! whose exit code and launches of the compiled `claudine-fake-goose`
-//! (one `PROVIDER_MARKER` line each) stay as they were.
+//! and assert its exit code and launches of the compiled `claudine-fake-goose`
+//! (one `PROVIDER_MARKER` line each).
 
 use std::fs;
 use std::path::PathBuf;
@@ -350,12 +348,12 @@ const INLINE: &str = "prompt: \"Read:\\n\\n::file gen/notes.md\\n\\n{{ 10 / divi
 // R7-F1.2: both failures in the task document's inline `prompt:`.
 cases! {
     inline_both: "sequence", "seq.yaml", explicit(&format!("divisor: 0\n{INLINE}"), "", &[]),
-        refused_unchecked(&[(EVALUATION, "child.md", Some(3)), (MISSING, "child.md", None)], "preview (child.md failed its own checks)");
+        refused(&[(EVALUATION, "child.md", Some(3)), (MISSING, "child.md", None)]);
     inline_include_alone: "sequence", "seq.yaml", explicit(&format!("divisor: 2\n{INLINE}"), "", &[]),
         refused(&[(MISSING, "child.md", None)]);
     inline_divisor_alone: "sequence", "seq.yaml", explicit(&format!("divisor: 0\n{INLINE}"), "", &[NOTES]),
-        refused_unchecked(&[(EVALUATION, "child.md", Some(3))], "preview (child.md failed its own checks)");
-    inline_fixed: "sequence", "seq.yaml", explicit(&format!("divisor: 2\n{INLINE}"), "", &[NOTES]), launches(1);
+        refused(&[(EVALUATION, "child.md", Some(3))]);
+    inline_fixed: "sequence", "seq.yaml", explicit(&format!("divisor: 2\n{INLINE}"), "", &[NOTES]), Expected { errors: &[], unchecked: None, real: (1, 1) };
 }
 
 /// Two state rows, each position dividing by its own value in the common action.
@@ -373,12 +371,13 @@ fn two_steps(first: u32, second: u32) -> Vec<(&'static str, String)> {
 }
 
 /// The step named by the probe row of `rows` at `line`.
-fn step_named_at(rows: &[Value], line: u64) -> String {
+fn step_at(rows: &[Value], line: u64) -> (&str, &str) {
     let row = rows
         .iter()
         .find(|row| row["severity"] == "error" && row["source"]["line"].as_u64() == Some(line))
         .unwrap_or_else(|| panic!("an error at line {line}: {rows:#?}"));
-    row["related"][0]["message"].as_str().unwrap_or_default().to_string()
+    let task = &row["trail"][0];
+    (task["label"].as_str().unwrap(), task["property"].as_str().unwrap())
 }
 
 // R7-F1.3: each position's own failure is its own row, naming its step.
@@ -391,8 +390,8 @@ fn both_positions_fail() {
         &two_steps(0, 0),
         &refused(&[(EVALUATION, "seq.md", Some(10)), (EVALUATION, "seq.md", Some(12))]),
     );
-    assert!(step_named_at(&rows, 10).contains("step `one` (sequence[0])"), "{rows:#?}");
-    assert!(step_named_at(&rows, 12).contains("step `two` (sequence[1])"), "{rows:#?}");
+    assert_eq!(step_at(&rows, 10), ("one", "sequence[0]"), "{rows:#?}");
+    assert_eq!(step_at(&rows, 12), ("two", "sequence[1]"), "{rows:#?}");
 }
 
 cases! {
@@ -407,8 +406,7 @@ cases! {
     }, refused(&[(EVALUATION, "seq.md", Some(10))]);
 }
 
-/// A root whose frontmatter expression divides by `divisor`, running `child.md`,
-/// whose body names `child_body`.
+/// A YAML root expression and the task prompt's body probe independent inputs.
 fn failed_owner(divisor: u32, child_body: &str) -> Vec<(&'static str, String)> {
     vec![
         (
@@ -426,8 +424,8 @@ fn failed_owner(divisor: u32, child_body: &str) -> Vec<(&'static str, String)> {
 // verdict, which a real run's pre-flight stops at first.
 cases! {
     owner_and_task_include: "sequence", "seq.yaml", failed_owner(0, "::file gen/other.md\n"),
-        refused(&[(EVALUATION, "seq.yaml", Some(4)), (MISSING, "child.md", Some(3))]);
-    owner_alone: "sequence", "seq.yaml", failed_owner(0, ""), refused(&[(EVALUATION, "seq.yaml", Some(4))]);
+        refused(&[(EVALUATION, "seq.yaml", None), (MISSING, "child.md", Some(3))]);
+    owner_alone: "sequence", "seq.yaml", failed_owner(0, ""), refused(&[(EVALUATION, "seq.yaml", None)]);
     task_include_alone: "sequence", "seq.yaml", failed_owner(2, "::file gen/other.md\n"), refused(&[(MISSING, "child.md", Some(3))]);
     owner_fixed: "sequence", "seq.yaml", failed_owner(2, ""), launches(1);
 }
@@ -711,10 +709,11 @@ struct InvocationInclusion {
     list_error: Option<&'static str>,
     unchecked: bool,
     line: Option<u64>,
+    body_task: Option<&'static str>,
 }
 
 fn invocation_inclusion(name: &str, case: InvocationInclusion, target_present: bool) {
-    let InvocationInclusion { file, list, settings, body, extra, list_error, unchecked, line } = case;
+    let InvocationInclusion { file, list, settings, body, extra, list_error, unchecked, line, body_task } = case;
     let data = format!("kind: sequence\nagent: goose\n{list}{settings}");
     let text = if file.ends_with(".md") { format!("---\n{data}---\n{body}") } else { data };
     let mut files = vec![(file, text), ("child.md", "Do it.\n".into())];
@@ -732,7 +731,7 @@ fn invocation_inclusion(name: &str, case: InvocationInclusion, target_present: b
     assert_eq!(inclusions.len(), expected_inclusions, "{report:#}");
     for row in inclusions {
         assert_eq!(file_name(row), file, "{report:#}");
-        assert!(row["trail"].as_array().is_none_or(Vec::is_empty), "{report:#}");
+        assert_eq!(row["trail"][0]["label"].as_str(), body_task, "{report:#}");
         assert_eq!(row["source"]["line"].as_u64(), line, "{report:#}");
     }
     assert_eq!(errors.len(), expected_inclusions + usize::from(list_error.is_some()), "{report:#}");
@@ -761,13 +760,13 @@ const FILE_INCLUSION: &str = "::file ./included.md\n";
 // Separate nextest cases keep the missing-file probe and the positive control
 // independently timed and verify that changing the target changes only its own row.
 macro_rules! invocation_inclusion_cases {
-    ($($name:ident: $file:literal, $list:expr, $settings:literal, $body:expr, $extra:expr, $error:expr, $unchecked:literal, $line:expr;)*) => {$(
+    ($($name:ident: $file:literal, $list:expr, $settings:literal, $body:expr, $extra:expr, $error:expr, $unchecked:literal, $line:expr, $body_task:expr;)*) => {$(
         mod $name {
             use super::*;
 
             const CASE: InvocationInclusion = InvocationInclusion {
                 file: $file, list: $list, settings: $settings, body: $body,
-                extra: $extra, list_error: $error, unchecked: $unchecked, line: $line,
+                extra: $extra, list_error: $error, unchecked: $unchecked, line: $line, body_task: $body_task,
             };
 
             #[test]
@@ -784,20 +783,20 @@ macro_rules! invocation_inclusion_cases {
 }
 
 invocation_inclusion_cases! {
-    unread_file: "seq.md", NULL_LIST, "", FILE_INCLUSION, &[], Some(LIST_SHAPE), true, Some(6);
-    unread_code: "seq.md", NULL_LIST, "", "::code ./included.md\n", &[], Some(LIST_SHAPE), true, Some(6);
-    unread_toc: "seq.md", NULL_LIST, "", "::toc-linking ./included.md\n", &[], Some(LIST_SHAPE), true, Some(6);
-    unread_prologue: "seq.md", NULL_LIST, "prologue: ./included.md\n", "Body.\n", &[], Some(LIST_SHAPE), true, Some(5);
-    unread_epilogue: "seq.md", NULL_LIST, "epilogue: ./included.md\n", "Body.\n", &[], Some(LIST_SHAPE), true, Some(5);
-    unread_inline_prompt: "seq.md", NULL_LIST, "prompt: |\n  ::file ./included.md\n", "", &[], Some(LIST_SHAPE), true, None;
-    unread_yaml_section: "seq.yaml", NULL_LIST, "prologue: ./included.md\n", "", &[], Some(LIST_SHAPE), true, None;
-    absent_list: "seq.md", "", "", FILE_INCLUSION, &[], Some("composition.sequence_undefined"), true, Some(5);
-    missing_list: "seq.md", "sequence: ./absent.yaml\n", "", FILE_INCLUSION, &[], Some("dm.reference.missing_document"), true, Some(6);
-    parse_refused_list: "seq.md", "sequence: ./broken.yaml\n", "", FILE_INCLUSION, &[("broken.yaml", "[unfinished")], Some("composition.failed"), true, Some(6);
-    skipped_command_list: "seq.md", "sequence: '$(echo ran > command-ran)'\n", "", FILE_INCLUSION, &[], None, true, Some(6);
-    deferred_expression_list: "seq.md", "sequence: \"{{ has_alias('zz') ? [] : [] }}\"\n", "", FILE_INCLUSION, &[], None, true, Some(6);
-    readable_whole_list: "seq.md", "sequence: ./data.yaml\n", "", FILE_INCLUSION, &[("data.yaml", "kind: sequence\nsequence: [{name: child, prompt: ./child.md}]\n")], None, false, Some(6);
-    readable_selected_list: "seq.md", "sequence: './data.yaml -> rows'\n", "", FILE_INCLUSION, &[("data.yaml", "sequence: null\nmode: true\nrows: [{name: child}]\n")], None, false, Some(6);
+    unread_file: "seq.md", NULL_LIST, "", FILE_INCLUSION, &[], Some(LIST_SHAPE), true, Some(6), None;
+    unread_code: "seq.md", NULL_LIST, "", "::code ./included.md\n", &[], Some(LIST_SHAPE), true, Some(6), None;
+    unread_toc: "seq.md", NULL_LIST, "", "::toc-linking ./included.md\n", &[], Some(LIST_SHAPE), true, Some(6), None;
+    unread_prologue: "seq.md", NULL_LIST, "prologue: ./included.md\n", "Body.\n", &[], Some(LIST_SHAPE), true, Some(5), None;
+    unread_epilogue: "seq.md", NULL_LIST, "epilogue: ./included.md\n", "Body.\n", &[], Some(LIST_SHAPE), true, Some(5), None;
+    unread_inline_prompt: "seq.md", NULL_LIST, "prompt: |\n  ::file ./included.md\n", "", &[], Some(LIST_SHAPE), true, None, None;
+    unread_yaml_section: "seq.yaml", NULL_LIST, "prologue: ./included.md\n", "", &[], Some(LIST_SHAPE), true, None, None;
+    absent_list: "seq.md", "", "", FILE_INCLUSION, &[], Some("composition.sequence_undefined"), true, Some(5), None;
+    missing_list: "seq.md", "sequence: ./absent.yaml\n", "", FILE_INCLUSION, &[], Some("dm.reference.missing_document"), true, Some(6), None;
+    parse_refused_list: "seq.md", "sequence: ./broken.yaml\n", "", FILE_INCLUSION, &[("broken.yaml", "[unfinished")], Some("composition.failed"), true, Some(6), None;
+    skipped_command_list: "seq.md", "sequence: '$(echo ran > command-ran)'\n", "", FILE_INCLUSION, &[], None, true, Some(6), None;
+    deferred_expression_list: "seq.md", "sequence: \"{{ has_alias('zz') ? [] : [] }}\"\n", "", FILE_INCLUSION, &[], None, true, Some(6), None;
+    readable_whole_list: "seq.md", "sequence: ./data.yaml\n", "", FILE_INCLUSION, &[("data.yaml", "kind: sequence\nsequence: [{name: child, prompt: ./child.md}]\n")], None, false, Some(6), None;
+    readable_selected_list: "seq.md", "sequence: './data.yaml -> rows'\n", "", FILE_INCLUSION, &[("data.yaml", "sequence: null\nmode: true\nrows: [{name: child}]\n")], None, false, Some(6), Some("child");
 }
 
 #[test]
@@ -808,7 +807,7 @@ fn unavailable_list_keeps_its_own_independent_schema_problem() {
 
 #[test]
 fn readable_list_keeps_its_owners_schema_problem_beside_a_misplaced_guard() {
-    let files = [("seq.md", "---\nkind: sequence\nsequence: []\nmode: true\nwhen: true\n---\n".into())];
+    let files = [("seq.md", "---\nkind: sequence\nsequence: []\nmode: true\nwhen: true\n---\nUnused body.\n".into())];
     let (exit, report) = sequence_report("readable-owner-guard-schema", "seq.md", &files);
     let rows = report["diagnostics"].as_array().unwrap();
     let errors: Vec<_> = rows.iter().filter(|row| row["severity"] == "error").collect();
@@ -939,15 +938,21 @@ mod mixed_owner {
     }
 
     fn root(mode: &str, plan: &str) -> String {
-        format!("agent: goose\nmode: {mode}\nsequence:{plan}\n")
+        // Source references are allowed on an unkinded YAML root. Keep the
+        // same mode constraint there as on the declared sequence kind.
+        if plan.starts_with('\n') {
+            format!("kind: sequence\nagent: goose\nmode: {mode}\nsequence:{plan}\n")
+        } else {
+            format!("# Executable source\nagent: goose\nmode: {mode}\nsequence:{plan}\n$schema: {{mode: 'enum(append, replace; required)'}}\n")
+        }
     }
 
     fn child(mode: &str, first: &str) -> String {
-        format!("mode: {mode}\nsequence:\n  - {first}\n  - {{name: good, prompt: ./child.md}}\n")
+        format!("kind: sequence\nmode: {mode}\nsequence:\n  - {first}\n  - {{name: good, prompt: ./child.md}}\n")
     }
 
-    const MODE: Site = Site { file: "seq.yaml", line: Some(2), task: None };
-    const FIRST: Site = Site { file: "seq.yaml", line: Some(4), task: Some("step-1") };
+    const MODE: Site = Site { file: "seq.yaml", line: Some(3), task: None };
+    const FIRST: Site = Site { file: "seq.yaml", line: Some(5), task: Some("step-1") };
     const PROMPT: (&str, &str) = ("child.md", "Do it.\n");
 
     macro_rules! direct_cases {
@@ -964,9 +969,9 @@ mod mixed_owner {
         direct: "true", "\n  - null\n  - {name: good, prompt: ./child.md}", &[FIRST], &[MODE];
         direct_valid_mode: "append", "\n  - null\n  - {name: good, prompt: ./child.md}", &[FIRST], &[];
         direct_repaired_item: "true", "\n  - {name: fixed, prompt: ./child.md}\n  - {name: good, prompt: ./child.md}", &[], &[MODE];
-        all_invalid: "true", "\n  - null\n  - null", &[FIRST, Site { file: "seq.yaml", line: Some(5), task: Some("step-2") }], &[MODE];
+        all_invalid: "true", "\n  - null\n  - null", &[FIRST, Site { file: "seq.yaml", line: Some(6), task: Some("step-2") }], &[MODE];
         inline_nested: "true", "\n  - name: nested\n    sequence:\n      - null\n      - {name: good, prompt: ./child.md}",
-            &[Site { file: "seq.yaml", line: Some(6), task: Some("nested") }], &[MODE];
+            &[Site { file: "seq.yaml", line: Some(7), task: Some("nested") }], &[MODE];
     }
 
     #[test]
@@ -974,7 +979,7 @@ mod mixed_owner {
         check("mixed-inline-group", &[
             ("seq.yaml", root("true", "\n  - name: fan\n    group:\n      tasks:\n        - null\n        - {name: good, prompt: ./child.md}")),
             (PROMPT.0, PROMPT.1.into()),
-        ], "must be an object, got null", &[Site { file: "seq.yaml", line: Some(7), task: Some("fan") }], &[MODE]);
+        ], "must be an object, got null", &[Site { file: "seq.yaml", line: Some(8), task: Some("fan") }], &[MODE]);
     }
 
     #[test]
@@ -1049,11 +1054,11 @@ mod mixed_owner {
         wrong_item_type: root("true", "\n  - []\n  - {name: good, prompt: ./child.md}"),
             [], "must be a string or object", FIRST;
         malformed_prompt: root("true", "\n  - name: bad\n    prompt: null\n  - {name: good, prompt: ./child.md}"),
-            [], "must be a non-empty file reference", Site { file: "seq.yaml", line: Some(5), task: Some("bad") };
+            [], "must be a non-empty file reference", Site { file: "seq.yaml", line: Some(6), task: Some("bad") };
         malformed_overlay: root("true", "\n  - name: bad\n    prompt: ./child.md\n    with: 5\n  - {name: good, prompt: ./child.md}"),
-            [], "must be a mapping, got number", Site { file: "seq.yaml", line: Some(6), task: Some("bad") };
+            [], "must be a mapping, got number", Site { file: "seq.yaml", line: Some(7), task: Some("bad") };
         malformed_nested_list: root("true", "\n  - name: bad\n    sequence: null\n  - {name: good, prompt: ./child.md}"),
-            [], "must be a list or file reference", Site { file: "seq.yaml", line: Some(5), task: Some("bad") };
+            [], "must be a list or file reference", Site { file: "seq.yaml", line: Some(6), task: Some("bad") };
     }
 
     #[test]
@@ -1089,33 +1094,33 @@ mod mixed_owner {
     }
 
     field_cases! {
-        prompt_wrong_type: "prompt: 10", 5, "must be a non-empty file reference";
-        when_wrong_type: "prompt: ./child.md\n    when: [4]", 6, "must be an expression string";
-        when_empty: "prompt: ./child.md\n    when: ''", 6, "must not be an empty expression";
-        when_unparsable: "prompt: ./child.md\n    when: 'n >='", 6, "is not a valid expression";
-        nested_list_wrong_type: "sequence: 4", 5, "must be a list or file reference";
-        nested_stack_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    start: 5", 6, "must be a list of actions or a dictionary";
-        nested_stack_item_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    start:\n      - null", 7, "must be a verb name or a dictionary";
-        group_stack_wrong_type: "group:\n      start: 5\n      tasks: [{name: sibling, prompt: ./child.md}]", 6, "must be a list of actions or a dictionary";
-        nested_loop_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    loop: 5", 6, "must be an object with";
-        nested_loop_guard_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    loop:\n      while: []", 7, "must be a string";
-        nested_loop_cap_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    loop:\n      while: 'true'\n      max: []", 8, "must be a positive integer";
-        group_loop_wrong_type: "group:\n      loop: 5\n      tasks: [{name: sibling, prompt: ./child.md}]", 6, "must be an object with";
-        group_wrong_type: "group: 4", 5, "must be an inline group object or a file reference";
-        group_tasks_wrong_type: "group:\n      tasks: 4", 6, "must be a list";
-        group_tasks_empty: "group:\n      tasks: []", 6, "must declare at least one task";
-        group_tasks_absent: "group: {}", 5, "must declare at least one task";
-        group_fail_fast_wrong_type: "group:\n      fail_fast: [false]\n      tasks: [{name: sibling, prompt: ./child.md}]", 6, "must be a boolean";
-        group_variables_wrong_type: "group:\n      variables: 5\n      tasks: [{name: sibling, prompt: ./child.md}]", 6, "must be an object";
-        group_max_parallel_wrong_type: "group:\n      max_parallel: []\n      tasks: [{name: sibling, prompt: ./child.md}]", 6, "must be an integer";
-        group_max_parallel_fraction: "group:\n      max_parallel: 1.5\n      tasks: [{name: sibling, prompt: ./child.md}]", 6, "must be an integer";
-        group_max_parallel_zero: "group:\n      max_parallel: 0\n      tasks: [{name: sibling, prompt: ./child.md}]", 6, "must be an integer";
-        group_leg_name_wrong_type: "group:\n      tasks:\n        - name: []\n          prompt: ./child.md", 7, "must be a non-empty string";
-        group_leg_name_empty: "group:\n      tasks:\n        - name: ''\n          prompt: ./child.md", 7, "must be a non-empty string";
-        removed_task_key: "prompt: ./child.md\n    setup: null", 6, "key `setup` has been removed";
-        removed_group_key: "group:\n      execution: serial\n      tasks: [{name: sibling, prompt: ./child.md}]", 6, "key `execution` has been removed";
-        unknown_group_key: "group:\n      max_paralel: 2\n      tasks: [{name: sibling, prompt: ./child.md}]", 6, "Additional properties are not allowed";
-        unknown_leg_keys: "group:\n      tasks:\n        - name: one\n          prompt: ./child.md\n          bogus: 2\n          extra: 3", 9, "Additional properties are not allowed";
+        prompt_wrong_type: "prompt: 10", 6, "must be a non-empty file reference";
+        when_wrong_type: "prompt: ./child.md\n    when: [4]", 7, "must be an expression string";
+        when_empty: "prompt: ./child.md\n    when: ''", 7, "must not be an empty expression";
+        when_unparsable: "prompt: ./child.md\n    when: 'n >='", 7, "is not a valid expression";
+        nested_list_wrong_type: "sequence: 4", 6, "must be a list or file reference";
+        nested_stack_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    start: 5", 7, "must be a list of actions or a dictionary";
+        nested_stack_item_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    start:\n      - null", 8, "must be a verb name or a dictionary";
+        group_stack_wrong_type: "group:\n      start: 5\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "must be a list of actions or a dictionary";
+        nested_loop_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    loop: 5", 7, "must be an object with";
+        nested_loop_guard_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    loop:\n      while: []", 8, "must be a string";
+        nested_loop_cap_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    loop:\n      while: 'true'\n      max: []", 9, "must be a positive integer";
+        group_loop_wrong_type: "group:\n      loop: 5\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "must be an object with";
+        group_wrong_type: "group: 4", 6, "must be an inline group object or a file reference";
+        group_tasks_wrong_type: "group:\n      tasks: 4", 7, "must be a list";
+        group_tasks_empty: "group:\n      tasks: []", 7, "must declare at least one task";
+        group_tasks_absent: "group: {}", 6, "must declare at least one task";
+        group_fail_fast_wrong_type: "group:\n      fail_fast: [false]\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "must be a boolean";
+        group_variables_wrong_type: "group:\n      variables: 5\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "must be an object";
+        group_max_parallel_wrong_type: "group:\n      max_parallel: []\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "must be an integer";
+        group_max_parallel_fraction: "group:\n      max_parallel: 1.5\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "must be an integer";
+        group_max_parallel_zero: "group:\n      max_parallel: 0\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "must be an integer";
+        group_leg_name_wrong_type: "group:\n      tasks:\n        - name: []\n          prompt: ./child.md", 8, "must be a non-empty string";
+        group_leg_name_empty: "group:\n      tasks:\n        - name: ''\n          prompt: ./child.md", 8, "must be a non-empty string";
+        removed_task_key: "prompt: ./child.md\n    setup: null", 7, "key `setup` has been removed";
+        removed_group_key: "group:\n      execution: serial\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "key `execution` has been removed";
+        unknown_group_key: "group:\n      max_paralel: 2\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "Additional properties are not allowed";
+        unknown_leg_keys: "group:\n      tasks:\n        - name: one\n          prompt: ./child.md\n          bogus: 2\n          extra: 3", 10, "Additional properties are not allowed";
     }
 
     #[test]
@@ -1154,8 +1159,8 @@ mod mixed_owner {
     #[test]
     fn referenced_body_reuses_only_its_own_occurrences_graph_refusal() {
         let files = [
-            ("seq.yaml", root("append", "\n  - {name: nested, sequence: ./owner.md}")),
-            ("owner.md", "---\nagent: goose\nmode: append\nsequence:\n  - null\n  - name: body\n---\n::file ./missing.md\n".into()),
+            ("seq.yaml", root("append", "\n  - {name: nested, sequence: './owner.md -> rows'}")),
+            ("owner.md", "---\nagent: goose\nmode: append\nrows:\n  - null\n  - name: body\n---\n::file ./missing.md\n".into()),
         ];
         assert_body_checks_retain_only_the_graph_failure("seq.yaml", &files, "owner.md", 5);
     }
@@ -1192,7 +1197,7 @@ mod mixed_owner {
         let message = errors[0]["message"].as_str().unwrap();
         assert!(message.contains("/mode") && message.contains("/sequence/0/group/tasks: [] has less than 2 items"), "{report:#}");
         assert!(errors[1]["message"].as_str().unwrap().contains("must declare at least one task"), "{report:#}");
-        assert_eq!(errors[1]["source"]["line"], 8, "{report:#}");
+        assert_eq!(errors[1]["source"]["line"], 9, "{report:#}");
     }
 
     #[test]
@@ -1211,7 +1216,7 @@ mod mixed_owner {
         let owner = errors[0]["message"].as_str().unwrap();
         assert!(owner.contains("/mode") && owner.contains("/sequence/0/group"), "{report:#}");
         assert!(errors[1]["message"].as_str().unwrap().contains("must be an inline group object or a file reference"), "{report:#}");
-        assert_eq!(errors[1]["source"]["line"], 7, "{report:#}");
+        assert_eq!(errors[1]["source"]["line"], 8, "{report:#}");
     }
 
     #[test]

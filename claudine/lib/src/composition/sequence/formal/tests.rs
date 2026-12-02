@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use darkmatter::markdown::lists::ListErrorCode;
+use darkmatter::markdown::lists::{ListErrorCode, ListReason};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
@@ -82,12 +82,15 @@ fn an_explicit_null_is_kept_over_a_default() {
 fn a_legacy_state_requiring_the_sequence_id_validates_against_the_runs_token() {
     let dir = TempDir::new().unwrap();
     let yaml = "$state:\n  sequence_id: string(required)\nsequence:\n  - one\n  - two\n";
-    for path in both_forms(dir.path(), yaml) {
-        let plan = plan(&path).unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
-        assert_eq!(plan.steps.len(), 2, "{}", path.display());
-        assert!(!plan.steps[0].state.sequence_id.is_empty(), "{}", path.display());
-        assert!(plan.steps[0].state.extra.get("sequence_id").is_none(), "{}: never written as state", path.display());
-    }
+    let [markdown, sequence] = both_forms(dir.path(), yaml);
+    let plan = plan(&sequence).unwrap();
+    assert_eq!(plan.steps.len(), 2);
+    assert!(!plan.steps[0].state.sequence_id.is_empty());
+    assert!(!plan.steps[0].state.extra.contains_key("sequence_id"));
+
+    let error = self::plan(&markdown).unwrap_err();
+    assert!(matches!(&error, CompositionError::SequenceList { error, .. }
+        if error.code() == ListErrorCode::State && error.reason() == Some(ListReason::ExecutionOnly)), "{error:?}");
 }
 
 /// A template whose evaluation fails on every row, so any template run

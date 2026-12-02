@@ -546,8 +546,8 @@ fn a_sequence_step_document_with_an_invalid_control_fails_before_its_provider() 
     write_doc(&fixture, "bad.md", "---\nagent: goose\ninteractive: sometimes\n---\nBAD-STEP\n");
     let sequence = write_doc(
         &fixture,
-        "seq.md",
-        "---\nsequence:\n    - name: one\n      prompt: good.md\n    - name: two\n      prompt: bad.md\n---\nBody.\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n    - name: one\n      prompt: good.md\n    - name: two\n      prompt: bad.md\n",
     );
 
     let result = run(&fixture, "sequence", &sequence, &[]);
@@ -561,7 +561,7 @@ fn a_sequence_step_document_with_an_invalid_control_fails_before_its_provider() 
 
 // A sequence document whose only control is `sequence` is judged by the
 // registered `sequence-document.yaml` payload, imports included, with no schema on
-// disk: a malformed task field fails the run before any step launches. The
+// disk: a scalar of the wrong type fails before any step launches. The
 // unedited sequence launches its one step.
 launch_verdict_cases! {
     SEQUENCE_TRIGGER_SCHEDULE, sequence_trigger_case;
@@ -575,12 +575,11 @@ launch_verdict_cases! {
 fn sequence_trigger_case(valid: bool) {
     let fixture = CliProcessFixture::named("launch-trigger-schemas-sequence-root");
     let launches = launch_recorder::install(&fixture, "goose", "exit 0");
-    write_doc(&fixture, "step.md", "---\ntitle: Step\n---\nSTEP-BODY\n");
-    let extra = if valid { "" } else { "      operation: [review]\n" };
+    let states = if valid { "[one]" } else { "42" };
     let doc = write_doc(
         &fixture,
         "sequence.md",
-        &format!("---\nsequence:\n    - name: one\n      prompt: step.md\n{extra}---\nBody.\n"),
+        &format!("---\nsequence: {states}\n---\nSTEP-BODY\n"),
     );
     let result = run(&fixture, "sequence", &doc, &[]);
     if valid {
@@ -588,9 +587,26 @@ fn sequence_trigger_case(valid: bool) {
         assert_eq!(launch_recorder::launches(&launches).len(), 1, "{}", result.stderr);
     } else {
         assert_eq!(result.code, Some(1), "{}", result.stderr);
-        assert!(result.stderr.contains("/sequence/0/operation"), "{}", result.stderr);
+        assert!(result.stderr.contains("/sequence"), "{}", result.stderr);
         assert!(launch_recorder::launches(&launches).is_empty(), "the malformed sequence launches nothing:\n{}", result.stderr);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_executable_sequence_rejects_a_task_operation_of_the_wrong_type() {
+    let fixture = CliProcessFixture::named("launch-trigger-schemas-yaml-operation");
+    let launches = launch_recorder::install(&fixture, "goose", "exit 0");
+    write_doc(&fixture, "step.md", "---\ntitle: Step\n---\nSTEP-BODY\n");
+    let doc = write_doc(
+        &fixture,
+        "sequence.yaml",
+        "kind: sequence\nsequence:\n  - name: one\n    prompt: step.md\n    operation: [review]\n",
+    );
+    let result = run(&fixture, "sequence", &doc, &[]);
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(result.stderr.contains("/sequence/0/operation"), "{}", result.stderr);
+    assert!(launch_recorder::launches(&launches).is_empty(), "{}", result.stderr);
 }
 
 /// The first attempt edits the document to carry an invalid control and fails;

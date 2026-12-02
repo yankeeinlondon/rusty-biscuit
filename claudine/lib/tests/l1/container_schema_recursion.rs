@@ -6,7 +6,7 @@
 //! group → sequence, group → group) is nested to container depth 4, with all
 //! seven events on the innermost container. The controls are the shipped
 //! fixtures `tests/fixtures/sequence-schema/containers-depth4-*.yaml`, which
-//! `md schema validate` and DMLS read too; every other cell is one edit to a
+//! `md schema validate` reads too. Each derived cell is one edit to a
 //! control, judged through the YAML kind contract. Each container event
 //! starts its own conditional-depth count in the task parser. The parser
 //! and the schema both accept single-action dictionaries.
@@ -15,11 +15,12 @@ use std::path::Path;
 
 use biscuit_file::serde_yaml_ng;
 use claudine::composition::{CompositionError, resolve_sequence_plan};
-use simplified_schema::SchemaPhase;
+use darkmatter::markdown::schemas::{Route, YamlContract};
+use simplified_schema::{SchemaPhase, yaml_documents::LoadedYamlDocument};
 use serde_json::{Map, Value, json};
 
-use crate::claudine_schemas::{Discovered, SchemaRepo, problems, shipped_bundle};
-use crate::sequence_schema::{yaml_contract, yaml_sequence};
+use crate::claudine_schemas::{SchemaRepo, problems, shipped_bundle};
+use crate::sequence_schema::yaml_sequence;
 
 /// The container kind at one level of a path.
 #[derive(Clone, Copy)]
@@ -137,20 +138,29 @@ fn with_event(path: ContainerPath, event: &str, stack: Value) -> (String, String
 /// The shipped bundle, discovered once per test.
 struct Judge {
     repo: SchemaRepo,
-    discovered: Discovered,
+    contract: YamlContract,
 }
 
 impl Judge {
     fn new() -> Self {
         let repo = SchemaRepo::new(&shipped_bundle!());
         let discovered = repo.discover().expect("the shipped bundle loads");
-        Self { repo, discovered }
+        // Only `kind` selects these cells' contract. Reuse it for each edit
+        // from the same directory while loading the edited YAML afresh.
+        let text = "kind: sequence\nsequence: []\n";
+        let path = repo.write_document("control.yaml", text);
+        let source = LoadedYamlDocument::load(text, &path).expect("control loads");
+        let contract = discovered.schemas.prepare_yaml_contract(&source).expect("prepared")
+            .expect("a registered sequence definition");
+        assert_eq!(contract.route(), &Route::Kind("sequence".into()));
+        Self { repo, contract }
     }
 
     /// The schema verdict on `text`: its validity and every problem.
     fn schema(&self, name: &str, text: &str) -> (bool, Vec<(String, String)>) {
         let path = self.repo.write_document(&format!("{name}.yaml"), text);
-        let report = yaml_contract(&self.discovered, &path, text).report;
+        let source = LoadedYamlDocument::load(text, &path).expect("fixture YAML loads");
+        let report = self.contract.validate(&source).report;
         (report.valid, problems(&report))
     }
 
@@ -324,7 +334,7 @@ fn assert_single_action_dictionaries(path: ContainerPath) {
 }
 
 macro_rules! container_path_tests {
-    ($($path:ident: $events:ident, $cancelled:ident, $profiles:ident, $single:ident => $fixture:literal;)*) => {
+    ($($path:ident: $events:ident, $cancelled:ident, $profiles:ident, $single:ident, $deferral:ident => $fixture:literal;)*) => {
         $(
             #[test]
             fn $events() {
@@ -345,6 +355,20 @@ macro_rules! container_path_tests {
             fn $profiles() {
                 assert_event_profiles_and_depth_counts($path);
             }
+
+            mod $deferral {
+                use super::*;
+
+                #[test]
+                fn launch_preserves_literal_and_shape_errors() {
+                    assert_deep_container_deferral($path, SchemaPhase::Launch);
+                }
+
+                #[test]
+                fn completion_preserves_literal_and_shape_errors() {
+                    assert_deep_container_deferral($path, SchemaPhase::Completion);
+                }
+            }
         )*
 
         /// Every path the macro generates tests for.
@@ -354,16 +378,16 @@ macro_rules! container_path_tests {
 
 container_path_tests! {
     SEQ_SEQ: seq_seq_types_every_event, seq_seq_restricts_cancelled, seq_seq_event_profiles_and_depth_counts,
-        seq_seq_takes_single_action_dictionaries
+        seq_seq_takes_single_action_dictionaries, seq_seq_deferral
         => "../fixtures/sequence-schema/containers-depth4-seq-seq.yaml";
     SEQ_GROUP: seq_group_types_every_event, seq_group_restricts_cancelled, seq_group_event_profiles_and_depth_counts,
-        seq_group_takes_single_action_dictionaries
+        seq_group_takes_single_action_dictionaries, seq_group_deferral
         => "../fixtures/sequence-schema/containers-depth4-seq-group.yaml";
     GROUP_SEQ: group_seq_types_every_event, group_seq_restricts_cancelled, group_seq_event_profiles_and_depth_counts,
-        group_seq_takes_single_action_dictionaries
+        group_seq_takes_single_action_dictionaries, group_seq_deferral
         => "../fixtures/sequence-schema/containers-depth4-group-seq.yaml";
     GROUP_GROUP: group_group_types_every_event, group_group_restricts_cancelled, group_group_event_profiles_and_depth_counts,
-        group_group_takes_single_action_dictionaries
+        group_group_takes_single_action_dictionaries, group_group_deferral
         => "../fixtures/sequence-schema/containers-depth4-group-group.yaml";
 }
 
@@ -373,37 +397,27 @@ fn the_tests_cover_the_four_container_paths() {
     assert_eq!(names, ["seq-seq", "seq-group", "group-seq", "group-group"]);
 }
 
-#[test]
-fn deep_container_deferral_does_not_hide_literal_or_shape_errors_in_either_phase() {
-    let repo = SchemaRepo::new(&shipped_bundle!());
-    let discovered = repo.discover().expect("the shipped bundle registers");
-    for path in PATHS {
-        let text = control(*path);
-        let source = repo.write_document("deferred.yaml", &text);
-        let control = yaml_contract(&discovered, &source, &text);
-        let effective = control.effective();
-        for (action, problem_suffix) in [
-            ("{ min: ['{{ fm.later }}', 3] }", None),
-            ("{ min: ['{{ fm.later }}', three] }", Some("/min/1")),
-            ("{ min: ['{{ fm.later }}'] }", Some("/min")),
-            ("{ min: ['{{ fm.later }}', 3, 4] }", Some("/min/2")),
-            ("{ pr_list: { count: '{{ fm.later }}', bogus: 1 } }", Some("/pr_list")),
-        ] {
-            let (stack, below) = in_conditional(4, "else", action);
-            let (text, holder) = with_event(*path, "start", yaml(&stack));
-            let value = yaml(&text);
-            for phase in [SchemaPhase::Launch, SchemaPhase::Completion] {
-                let report = effective.validate_for_phase(&value, phase).expect("phase projects");
-                let label = format!("{} {phase:?}: {action}", path.name);
-                if let Some(suffix) = problem_suffix {
-                    let expected = format!("{holder}/start{below}{suffix}");
-                    assert!(!report.valid, "{label}");
-                    assert!(report.problems.iter().any(|problem| problem.path == expected),
-                        "{label}: missing {expected}: {:#?}", report.problems);
-                } else {
-                    assert!(report.valid, "{label}: {:#?}", report.problems);
-                }
-            }
+fn assert_deep_container_deferral(path: ContainerPath, phase: SchemaPhase) {
+    let judge = Judge::new();
+    let effective = judge.contract.effective();
+    for (action, problem_suffix) in [
+        ("{ min: ['{{ fm.later }}', 3] }", None),
+        ("{ min: ['{{ fm.later }}', three] }", Some("/min/1")),
+        ("{ min: ['{{ fm.later }}'] }", Some("/min")),
+        ("{ min: ['{{ fm.later }}', 3, 4] }", Some("/min/2")),
+        ("{ pr_list: { count: '{{ fm.later }}', bogus: 1 } }", Some("/pr_list")),
+    ] {
+        let (stack, below) = in_conditional(4, "else", action);
+        let (text, holder) = with_event(path, "start", yaml(&stack));
+        let report = effective.validate_for_phase(&yaml(&text), phase).expect("phase projects");
+        let label = format!("{} {phase:?}: {action}", path.name);
+        if let Some(suffix) = problem_suffix {
+            let expected = format!("{holder}/start{below}{suffix}");
+            assert!(!report.valid, "{label}");
+            assert!(report.problems.iter().any(|problem| problem.path == expected),
+                "{label}: missing {expected}: {:#?}", report.problems);
+        } else {
+            assert!(report.valid, "{label}: {:#?}", report.problems);
         }
     }
 }

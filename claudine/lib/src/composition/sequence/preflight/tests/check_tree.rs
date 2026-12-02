@@ -9,6 +9,7 @@ use darkmatter::markdown::compose::ContextRequirements;
 use tempfile::TempDir;
 
 use super::*;
+use super::runtime_fixture::load_sequence_fixture;
 use crate::diagnostics::Diagnostic as _;
 use crate::invocation_context::InvocationContext;
 
@@ -18,7 +19,7 @@ fn write(dir: &Path, name: &str, text: &str) {
 
 fn check(dir: &Path, root: &str) -> SequenceCheck {
     let path = dir.join(root);
-    let source = crate::composition::resolve_fixture_source(&path.display().to_string()).unwrap();
+    let source = load_sequence_fixture(&path.display().to_string()).unwrap();
     let invocation = InvocationContext::capture_at(&crate::test_support::snapshot(), dir).unwrap();
     let source_context = invocation.derive_composition_source(&source).unwrap();
     let compose_context = invocation.capture_launch_context(&ContextRequirements::for_document(&source.markdown));
@@ -56,19 +57,20 @@ fn root_codes(check: &SequenceCheck) -> Vec<String> {
     check.root_failures.iter().map(|failure| failure.error.code().to_string()).collect()
 }
 
-/// Writes `files` into a fresh directory and checks its `seq.md`.
+/// Writes the fixtures into a fresh directory and checks the sequence root.
 fn check_files(files: &[(&str, &str)]) -> SequenceCheck {
     let dir = TempDir::new().unwrap();
     for (name, text) in files {
         write(dir.path(), name, text);
     }
-    check(dir.path(), "seq.md")
+    let (root, _) = files.iter().find(|(name, _)| matches!(*name, "seq.md" | "seq.yaml")).unwrap();
+    check(dir.path(), root)
 }
 
 #[test]
 fn an_unread_root_list_does_not_hide_loaded_owner_schema_evidence() {
     let unread = "---\nkind: sequence\nmode: true\nsequence: null\n---\n";
-    let readable = "---\nkind: sequence\nmode: true\nsequence: []\n---\n";
+    let readable = "---\nkind: sequence\nmode: true\nsequence: []\n---\nBody.\n";
     let selected = "---\nkind: sequence\nmode: true\nsequence: null\nrows: []\n---\n";
     let reference = "---\nsequence: ./owner.md\n---\n";
     for (files, list, owner) in [
@@ -76,7 +78,7 @@ fn an_unread_root_list_does_not_hide_loaded_owner_schema_evidence() {
         (vec![("seq.md", readable)], RootList::Read, Some("seq.md")),
         (vec![("seq.md", reference), ("owner.md", unread)], RootList::Unread, Some("owner.md")),
         (vec![("seq.md", reference), ("owner.md", readable)], RootList::Read, Some("owner.md")),
-        (vec![("seq.md", "---\nsequence: './owner.md -> rows'\n---\n"), ("owner.md", selected)], RootList::Read, None),
+        (vec![("seq.md", "---\nsequence: './owner.md -> rows'\n---\nBody.\n"), ("owner.md", selected)], RootList::Read, None),
     ] {
         let check = check_files(&files);
         assert_eq!(check.list, list, "{files:?}");
@@ -102,10 +104,10 @@ fn messages(check: &SequenceCheck) -> Vec<String> {
 
 const OK: (&str, &str) = ("ok.md", "ok\n");
 
-/// A root `seq.md` whose first task references `child` and whose second,
+/// A YAML root whose first task references `child` and whose second,
 /// `tail`, is a control the walk must still reach.
 fn referencing(child: &str) -> String {
-    format!("---\nsequence:\n  - name: rs\n    sequence: ./{child}\n  - name: tail\n    prompt: ./ok.md\n---\n")
+    format!("kind: sequence\nsequence:\n  - name: rs\n    sequence: ./{child}\n  - name: tail\n    prompt: ./ok.md\n")
 }
 
 #[track_caller]
@@ -121,12 +123,12 @@ fn assert_message(check: &SequenceCheck, needle: &str) {
 
 #[test]
 fn a_failed_second_of_three_tasks_leaves_the_third_read() {
-    let check = check_files(&[OK, ("seq.md", "---\nsequence:\n  - name: one\n    prompt: ./ok.md\n  - name: two\n    prompt: ./missing.md\n  - name: three\n    prompt: ./ok.md\n---\n")]);
+    let check = check_files(&[OK, ("seq.yaml", "kind: sequence\nsequence:\n  - name: one\n    prompt: ./ok.md\n  - name: two\n    prompt: ./missing.md\n  - name: three\n    prompt: ./ok.md\n")]);
     assert_eq!(check.list, RootList::Read);
     assert_rows(&check, &[
-        "tasks[0] one sequence[0] seq.md",
-        "tasks[1] two sequence[1] seq.md !ref composition.failed",
-        "tasks[2] three sequence[2] seq.md",
+        "tasks[0] one sequence[0] seq.yaml",
+        "tasks[1] two sequence[1] seq.yaml !ref composition.failed",
+        "tasks[2] three sequence[2] seq.yaml",
     ]);
     assert!(check.root_failures.is_empty());
     assert_eq!(check.tasks[2].prompt.as_deref().and_then(Path::file_name), Some("ok.md".as_ref()));
@@ -137,14 +139,14 @@ fn a_failed_second_of_three_tasks_leaves_the_third_read() {
 /// root task are all reached, each container before its children.
 #[test]
 fn nested_groups_record_a_bad_leg_at_its_own_identity() {
-    let check = check_files(&[OK, ("seq.md", "---\nsequence:\n  - name: outer\n    group:\n      tasks:\n        - name: inner\n          group:\n            tasks:\n              - name: deep-bad\n                prompt: ./gone.md\n              - name: deep-ok\n                prompt: ./ok.md\n        - name: side\n          prompt: ./ok.md\n  - name: after\n    prompt: ./ok.md\n---\n")]);
+    let check = check_files(&[OK, ("seq.yaml", "kind: sequence\nsequence:\n  - name: outer\n    group:\n      tasks:\n        - name: inner\n          group:\n            tasks:\n              - name: deep-bad\n                prompt: ./gone.md\n              - name: deep-ok\n                prompt: ./ok.md\n        - name: side\n          prompt: ./ok.md\n  - name: after\n    prompt: ./ok.md\n")]);
     assert_rows(&check, &[
-        "tasks[0] outer sequence[0] seq.md",
-        "tasks[0].group.tasks[0] inner sequence[0].group.tasks[0] seq.md",
-        "tasks[0].group.tasks[0].group.tasks[0] deep-bad sequence[0].group.tasks[0].group.tasks[0] seq.md !ref composition.failed",
-        "tasks[0].group.tasks[0].group.tasks[1] deep-ok sequence[0].group.tasks[0].group.tasks[1] seq.md",
-        "tasks[0].group.tasks[1] side sequence[0].group.tasks[1] seq.md",
-        "tasks[1] after sequence[1] seq.md",
+        "tasks[0] outer sequence[0] seq.yaml",
+        "tasks[0].group.tasks[0] inner sequence[0].group.tasks[0] seq.yaml",
+        "tasks[0].group.tasks[0].group.tasks[0] deep-bad sequence[0].group.tasks[0].group.tasks[0] seq.yaml !ref composition.failed",
+        "tasks[0].group.tasks[0].group.tasks[1] deep-ok sequence[0].group.tasks[0].group.tasks[1] seq.yaml",
+        "tasks[0].group.tasks[1] side sequence[0].group.tasks[1] seq.yaml",
+        "tasks[1] after sequence[1] seq.yaml",
     ]);
     let frames: Vec<&str> = check.tasks[2].site.frames.iter().map(|frame| frame.name.as_str()).collect();
     assert_eq!(frames, ["outer", "inner"]);
@@ -157,13 +159,13 @@ fn a_catalog_entry_keeps_its_authored_place() {
     let check = check_files(&[
         OK,
         ("cat.yaml", "kind: group-catalog\ngroups:\n  - name: first\n    tasks:\n      - name: c1\n        prompt: ./ok.md\n  - name: second\n    tasks:\n      - name: c2\n        prompt: ./gone.md\n      - name: c3\n        prompt: ./ok.md\n"),
-        ("seq.md", "---\nsequence:\n  - name: pick\n    group: second@./cat.yaml\n  - name: nope\n    group: third@./cat.yaml\n---\n"),
+        ("seq.yaml", "kind: sequence\nsequence:\n  - name: pick\n    group: second@./cat.yaml\n  - name: nope\n    group: third@./cat.yaml\n"),
     ]);
     assert_rows(&check, &[
-        "tasks[0] pick sequence[0] seq.md",
+        "tasks[0] pick sequence[0] seq.yaml",
         "tasks[0].group.tasks[0] c2 groups[1].tasks[0] cat.yaml !ref composition.failed",
         "tasks[0].group.tasks[1] c3 groups[1].tasks[1] cat.yaml",
-        "tasks[1] nope sequence[1] seq.md ! composition.failed",
+        "tasks[1] nope sequence[1] seq.yaml ! composition.failed",
     ]);
     assert_message(&check, "group `third` is not defined in catalog");
     assert!(check.files.iter().any(|file| file.ends_with("cat.yaml")), "the catalog is judged: {:?}", check.files);
@@ -172,8 +174,8 @@ fn a_catalog_entry_keeps_its_authored_place() {
 /// A catalog whose `groups` is not a list fails the task naming it.
 #[test]
 fn a_catalog_without_a_groups_list_fails_its_task() {
-    let check = check_files(&[OK, ("cat.yaml", "kind: group-catalog\ngroups: 4\n"), ("seq.md", "---\nsequence:\n  - name: cg\n    group: g@./cat.yaml\n  - name: tail\n    prompt: ./ok.md\n---\n")]);
-    assert_rows(&check, &["tasks[0] cg sequence[0] seq.md ! composition.failed", "tasks[1] tail sequence[1] seq.md"]);
+    let check = check_files(&[OK, ("cat.yaml", "kind: group-catalog\ngroups: 4\n"), ("seq.yaml", "kind: sequence\nsequence:\n  - name: cg\n    group: g@./cat.yaml\n  - name: tail\n    prompt: ./ok.md\n")]);
+    assert_rows(&check, &["tasks[0] cg sequence[0] seq.yaml ! composition.failed", "tasks[1] tail sequence[1] seq.yaml"]);
     assert_message(&check, "must declare a `groups:` list, got number");
 }
 
@@ -184,13 +186,13 @@ fn a_cycle_fails_only_the_task_that_closes_it() {
     let check = check_files(&[
         OK,
         ("loop.yaml", "kind: sequence\nsequence:\n  - name: again\n    sequence: ./loop.yaml\n  - name: sib\n    prompt: ./ok.md\n"),
-        ("seq.md", "---\nsequence:\n  - name: enter\n    sequence: ./loop.yaml\n  - name: after\n    prompt: ./ok.md\n---\n"),
+        ("seq.yaml", "kind: sequence\nsequence:\n  - name: enter\n    sequence: ./loop.yaml\n  - name: after\n    prompt: ./ok.md\n"),
     ]);
     assert_rows(&check, &[
-        "tasks[0] enter sequence[0] seq.md",
+        "tasks[0] enter sequence[0] seq.yaml",
         "tasks[0].sequence[0] again sequence[0] loop.yaml ! composition.failed",
         "tasks[0].sequence[1] sib sequence[1] loop.yaml",
-        "tasks[1] after sequence[1] seq.md",
+        "tasks[1] after sequence[1] seq.yaml",
     ]);
     assert_message(&check, "sequence reference cycle");
 }
@@ -201,12 +203,12 @@ fn a_repeated_reference_is_checked_at_each_occurrence() {
     let check = check_files(&[
         OK,
         ("child.yaml", "kind: sequence\nsequence:\n  - name: c\n    prompt: ./gone.md\n"),
-        ("seq.md", "---\nsequence:\n  - name: a\n    sequence: ./child.yaml\n  - name: b\n    sequence: ./child.yaml\n---\n"),
+        ("seq.yaml", "kind: sequence\nsequence:\n  - name: a\n    sequence: ./child.yaml\n  - name: b\n    sequence: ./child.yaml\n"),
     ]);
     assert_rows(&check, &[
-        "tasks[0] a sequence[0] seq.md",
+        "tasks[0] a sequence[0] seq.yaml",
         "tasks[0].sequence[0] c sequence[0] child.yaml !ref composition.failed",
-        "tasks[1] b sequence[1] seq.md",
+        "tasks[1] b sequence[1] seq.yaml",
         "tasks[1].sequence[0] c sequence[0] child.yaml !ref composition.failed",
     ]);
     assert_eq!(check.files.len(), 1, "the file is read once: {:?}", check.files);
@@ -221,7 +223,7 @@ fn each_task_records_the_files_its_reference_read() {
         ("t.yaml", "kind: task\nprompt: ./ok.md\n"),
         ("child.yaml", "kind: sequence\nsequence:\n  - name: c\n    prompt: ./ok.md\n"),
         ("cat.yaml", "kind: group-catalog\ngroups:\n  - name: first\n    tasks:\n      - name: f\n        prompt: ./ok.md\n  - name: second\n    tasks:\n      - name: s\n        prompt: ./ok.md\n"),
-        ("seq.md", "---\nsequence:\n  - name: t\n    task: ./t.yaml\n  - name: q\n    sequence: ./child.yaml\n  - name: g\n    group: second@./cat.yaml\n---\n"),
+        ("seq.yaml", "kind: sequence\nsequence:\n  - name: t\n    task: ./t.yaml\n  - name: q\n    sequence: ./child.yaml\n  - name: g\n    group: second@./cat.yaml\n"),
     ]);
     let loaded: Vec<_> = check
         .tasks
@@ -251,7 +253,7 @@ fn a_failed_occurrence_leaves_the_reference_chain() {
     let check = check_files(&[
         OK,
         ("child.yaml", "kind: sequence\nfail_fast: true\nsequence:\n  - name: c\n    prompt: ./ok.md\n"),
-        ("seq.md", "---\nsequence:\n  - name: a\n    sequence: ./child.yaml\n  - name: b\n    sequence: ./child.yaml\n---\n"),
+        ("seq.yaml", "kind: sequence\nsequence:\n  - name: a\n    sequence: ./child.yaml\n  - name: b\n    sequence: ./child.yaml\n"),
     ]);
     let messages = messages(&check);
     assert_eq!(messages.len(), 2, "{messages:#?}");
@@ -261,7 +263,7 @@ fn a_failed_occurrence_leaves_the_reference_chain() {
 /// A root list from a command is known only once it runs: no task is read.
 #[test]
 fn a_command_backed_root_list_is_left_unread() {
-    let check = check_files(&[("seq.md", "---\nsequence: \"$(echo hi)\"\n---\n")]);
+    let check = check_files(&[("seq.md", "---\nsequence: \"$(echo hi)\"\n---\nBody.\n")]);
     assert_eq!(check.list, RootList::Command);
     assert!(check.tasks.is_empty() && check.root_failures.is_empty(), "{:#?}", messages(&check));
 }
@@ -282,7 +284,7 @@ fn the_root_list_shape_decides_what_is_read() {
         assert_eq!(error.sequence_site().and_then(|site| site.property.as_deref()), Some("sequence"));
         assert_message(&check, &format!("expected a list, a file reference, an expression, or a shell expansion, got {kind}"));
     }
-    let empty = check_files(&[("seq.md", "---\nsequence: []\n---\n")]);
+    let empty = check_files(&[("seq.md", "---\nsequence: []\n---\nBody.\n")]);
     assert_eq!((empty.list, empty.tasks.len(), empty.root_failures.len()), (RootList::Read, 0, 0));
     // A file with no `sequence` is refused as the real run refuses it.
     let undefined = check_files(&[("seq.md", "---\nagent: claude\n---\nBody\n")]);
@@ -294,19 +296,19 @@ fn the_root_list_shape_decides_what_is_read() {
 /// never coerced into a body step, and the valid item after them is read.
 #[test]
 fn invalid_root_items_keep_their_positions() {
-    let check = check_files(&[OK, ("seq.md", "---\nsequence:\n  - null\n  - 17\n  - [a]\n  - {prompt: ./ok.md}\n  - name: two-exec\n    prompt: ./ok.md\n    shell: echo hi\n  - name: seq-pair\n    sequence: []\n    shell: echo\n  - name: empty-ref\n    prompt: \"\"\n  - name: null-exec\n    prompt: null\n  - name: \"\"\n    prompt: ./ok.md\n  - name: 7\n    prompt: ./ok.md\n  - name: last\n    prompt: ./ok.md\n---\n")]);
+    let check = check_files(&[OK, ("seq.yaml", "kind: sequence\nsequence:\n  - null\n  - 17\n  - [a]\n  - {prompt: ./ok.md}\n  - name: two-exec\n    prompt: ./ok.md\n    shell: echo hi\n  - name: seq-pair\n    sequence: []\n    shell: echo\n  - name: empty-ref\n    prompt: \"\"\n  - name: null-exec\n    prompt: null\n  - name: \"\"\n    prompt: ./ok.md\n  - name: 7\n    prompt: ./ok.md\n  - name: last\n    prompt: ./ok.md\n")]);
     assert_rows(&check, &[
-        "tasks[0] step-1 sequence[0] seq.md ! composition.failed",
-        "tasks[1] step-2 sequence[1] seq.md ! composition.failed",
-        "tasks[2] step-3 sequence[2] seq.md ! composition.failed",
-        "tasks[3] step-4 sequence[3] seq.md ! composition.failed",
-        "tasks[4] two-exec sequence[4] seq.md ! composition.failed",
-        "tasks[5] seq-pair sequence[5] seq.md ! composition.failed",
-        "tasks[6] empty-ref sequence[6] seq.md ! composition.failed",
-        "tasks[7] null-exec sequence[7] seq.md ! composition.failed",
-        "tasks[8] step-9 sequence[8] seq.md ! dm.list.invalid_name",
-        "tasks[9] step-10 sequence[9] seq.md ! composition.failed",
-        "tasks[10] last sequence[10] seq.md",
+        "tasks[0] step-1 sequence[0] seq.yaml ! composition.failed",
+        "tasks[1] step-2 sequence[1] seq.yaml ! composition.failed",
+        "tasks[2] step-3 sequence[2] seq.yaml ! composition.failed",
+        "tasks[3] step-4 sequence[3] seq.yaml ! composition.failed",
+        "tasks[4] two-exec sequence[4] seq.yaml ! composition.failed",
+        "tasks[5] seq-pair sequence[5] seq.yaml ! composition.failed",
+        "tasks[6] empty-ref sequence[6] seq.yaml ! composition.failed",
+        "tasks[7] null-exec sequence[7] seq.yaml ! composition.failed",
+        "tasks[8] step-9 sequence[8] seq.yaml ! dm.list.invalid_name",
+        "tasks[9] step-10 sequence[9] seq.yaml ! composition.failed",
+        "tasks[10] last sequence[10] seq.yaml",
     ]);
     for needle in [
         "sequence item 1 is null",
@@ -326,7 +328,7 @@ fn invalid_root_items_keep_their_positions() {
 /// A list of only invalid items still reports each one.
 #[test]
 fn an_all_invalid_root_list_reports_every_item() {
-    let check = check_files(&[("seq.md", "---\nsequence:\n  - null\n  - 3\n---\n")]);
+    let check = check_files(&[("seq.md", "---\nsequence:\n  - null\n  - 3\n---\nBody.\n")]);
     assert_rows(&check, &["tasks[0] step-1 sequence[0] seq.md ! composition.failed", "tasks[1] step-2 sequence[1] seq.md ! composition.failed"]);
 }
 
@@ -335,19 +337,19 @@ fn an_all_invalid_root_list_reports_every_item() {
 /// bad leg beside the good ones; a `tasks` that is not a list fails the group.
 #[test]
 fn task_and_group_fields_fail_at_their_property() {
-    let check = check_files(&[OK, ("seq.md", "---\nsequence:\n  - name: w\n    prompt: ./ok.md\n    with: {}\n  - name: wbad\n    prompt: ./ok.md\n    with: 5\n  - name: whenbad\n    prompt: ./ok.md\n    when: 5\n  - name: mixed\n    group:\n      tasks:\n        - 4\n        - name: fine\n          prompt: ./ok.md\n        - name: nul\n          prompt: null\n  - name: allbad\n    group:\n      tasks: [1, null]\n  - name: notlist\n    group:\n      tasks: 3\n---\n")]);
+    let check = check_files(&[OK, ("seq.yaml", "kind: sequence\nsequence:\n  - name: w\n    prompt: ./ok.md\n    with: {}\n  - name: wbad\n    prompt: ./ok.md\n    with: 5\n  - name: whenbad\n    prompt: ./ok.md\n    when: 5\n  - name: mixed\n    group:\n      tasks:\n        - 4\n        - name: fine\n          prompt: ./ok.md\n        - name: nul\n          prompt: null\n  - name: allbad\n    group:\n      tasks: [1, null]\n  - name: notlist\n    group:\n      tasks: 3\n")]);
     assert_rows(&check, &[
-        "tasks[0] w sequence[0] seq.md",
-        "tasks[1] wbad sequence[1] seq.md ! composition.lifecycle_invalid",
-        "tasks[2] whenbad sequence[2] seq.md ! composition.failed",
-        "tasks[3] mixed sequence[3] seq.md",
-        "tasks[3].group.tasks[0] step-1 sequence[3].group.tasks[0] seq.md ! composition.failed",
-        "tasks[3].group.tasks[1] fine sequence[3].group.tasks[1] seq.md",
-        "tasks[3].group.tasks[2] nul sequence[3].group.tasks[2] seq.md ! composition.failed",
-        "tasks[4] allbad sequence[4] seq.md",
-        "tasks[4].group.tasks[0] step-1 sequence[4].group.tasks[0] seq.md ! composition.failed",
-        "tasks[4].group.tasks[1] step-2 sequence[4].group.tasks[1] seq.md ! composition.failed",
-        "tasks[5] notlist sequence[5] seq.md ! composition.failed",
+        "tasks[0] w sequence[0] seq.yaml",
+        "tasks[1] wbad sequence[1] seq.yaml ! composition.lifecycle_invalid",
+        "tasks[2] whenbad sequence[2] seq.yaml ! composition.failed",
+        "tasks[3] mixed sequence[3] seq.yaml",
+        "tasks[3].group.tasks[0] step-1 sequence[3].group.tasks[0] seq.yaml ! composition.failed",
+        "tasks[3].group.tasks[1] fine sequence[3].group.tasks[1] seq.yaml",
+        "tasks[3].group.tasks[2] nul sequence[3].group.tasks[2] seq.yaml ! composition.failed",
+        "tasks[4] allbad sequence[4] seq.yaml",
+        "tasks[4].group.tasks[0] step-1 sequence[4].group.tasks[0] seq.yaml ! composition.failed",
+        "tasks[4].group.tasks[1] step-2 sequence[4].group.tasks[1] seq.yaml ! composition.failed",
+        "tasks[5] notlist sequence[5] seq.yaml ! composition.failed",
     ]);
     assert!(check.tasks[0].with.is_empty());
     assert_message(&check, "`sequence[1].with` must be a mapping, got number");
@@ -367,20 +369,20 @@ fn every_entry_point_reports_its_bad_child_beside_its_control() {
         ("t.yaml", "kind: task\nprompt: ./ok.md\nwith: 3\n"),
         ("cat.yaml", "kind: group-catalog\ngroups:\n  - name: g\n    tasks:\n      - name: k-ok\n        prompt: ./ok.md\n      - null\n"),
         ("child.yaml", "kind: sequence\nsequence:\n  - name: s-ok\n    prompt: ./ok.md\n  - 8\n"),
-        ("seq.md", "---\nsequence:\n  - name: rg\n    group: ./grp.yaml\n  - name: tf\n    task: ./t.yaml\n  - name: cg\n    group: g@./cat.yaml\n  - name: rs\n    sequence: ./child.yaml\n  - name: tail\n    prompt: ./ok.md\n---\n"),
+        ("seq.yaml", "kind: sequence\nsequence:\n  - name: rg\n    group: ./grp.yaml\n  - name: tf\n    task: ./t.yaml\n  - name: cg\n    group: g@./cat.yaml\n  - name: rs\n    sequence: ./child.yaml\n  - name: tail\n    prompt: ./ok.md\n"),
     ]);
     assert_rows(&check, &[
-        "tasks[0] rg sequence[0] seq.md",
+        "tasks[0] rg sequence[0] seq.yaml",
         "tasks[0].group.tasks[0] g-ok tasks[0] grp.yaml",
         "tasks[0].group.tasks[1] step-2 tasks[1] grp.yaml ! composition.failed",
-        "tasks[1] tf sequence[1] seq.md ! composition.lifecycle_invalid",
-        "tasks[2] cg sequence[2] seq.md",
+        "tasks[1] tf sequence[1] seq.yaml ! composition.lifecycle_invalid",
+        "tasks[2] cg sequence[2] seq.yaml",
         "tasks[2].group.tasks[0] k-ok groups[0].tasks[0] cat.yaml",
         "tasks[2].group.tasks[1] step-2 groups[0].tasks[1] cat.yaml ! composition.failed",
-        "tasks[3] rs sequence[3] seq.md",
+        "tasks[3] rs sequence[3] seq.yaml",
         "tasks[3].sequence[0] s-ok sequence[0] child.yaml",
         "tasks[3].sequence[1] step-2 sequence[1] child.yaml ! composition.failed",
-        "tasks[4] tail sequence[4] seq.md",
+        "tasks[4] tail sequence[4] seq.yaml",
     ]);
     let files: Vec<_> = check.files.iter().map(|file| file.file_name().unwrap().to_string_lossy().into_owned()).collect();
     assert_eq!(files, ["grp.yaml", "t.yaml", "cat.yaml", "child.yaml"]);
@@ -392,15 +394,15 @@ fn every_entry_point_reports_its_bad_child_beside_its_control() {
 /// discovery.
 #[test]
 fn lenient_rows_keep_their_projection_and_refuse_only_null() {
-    let check = check_files(&[OK, ("rows.yaml", "- just-a-name\n- 5\n- true\n- {prompt: ./ok.md}\n- null\n"), ("seq.md", &referencing("rows.yaml"))]);
+    let check = check_files(&[OK, ("rows.yaml", "- just-a-name\n- 5\n- true\n- {prompt: ./ok.md}\n- null\n"), ("seq.yaml", &referencing("rows.yaml"))]);
     assert_rows(&check, &[
-        "tasks[0] rs sequence[0] seq.md",
+        "tasks[0] rs sequence[0] seq.yaml",
         "tasks[0].sequence[0] just-a-name sequence[0] rows.yaml",
         "tasks[0].sequence[1] 5 sequence[1] rows.yaml",
         "tasks[0].sequence[2] true sequence[2] rows.yaml",
         "tasks[0].sequence[3] 4 sequence[3] rows.yaml",
         "tasks[0].sequence[4] step-5 sequence[4] rows.yaml ! composition.failed",
-        "tasks[1] tail sequence[1] seq.md",
+        "tasks[1] tail sequence[1] seq.yaml",
     ]);
     assert_message(&check, "sequence item 5 is null");
     // Input discovery skips the null row too, so the other rows' inputs
@@ -426,13 +428,13 @@ fn a_document_that_fails_to_parse_fails_only_its_referencing_task() {
         ("child.yml", "kind: sequence\nsequence: [\n", "YAML parse error"),
     ];
     for (name, text, cause) in cases {
-        let check = check_files(&[OK, (name, text), ("seq.md", &referencing(name))]);
-        assert_rows(&check, &["tasks[0] rs sequence[0] seq.md ! composition.failed", "tasks[1] tail sequence[1] seq.md"]);
+        let check = check_files(&[OK, (name, text), ("seq.yaml", &referencing(name))]);
+        assert_rows(&check, &["tasks[0] rs sequence[0] seq.yaml ! composition.failed", "tasks[1] tail sequence[1] seq.yaml"]);
         assert_message(&check, cause);
         assert!(check.files.iter().any(|file| file.ends_with(name)), "{name} was read");
     }
-    let missing = check_files(&[OK, ("seq.md", &referencing("nope.yaml"))]);
-    assert_rows(&missing, &["tasks[0] rs sequence[0] seq.md !ref composition.failed", "tasks[1] tail sequence[1] seq.md"]);
+    let missing = check_files(&[OK, ("seq.yaml", &referencing("nope.yaml"))]);
+    assert_rows(&missing, &["tasks[0] rs sequence[0] seq.yaml !ref composition.failed", "tasks[1] tail sequence[1] seq.yaml"]);
     assert!(missing.files.is_empty(), "nothing was read: {:?}", missing.files);
 }
 
@@ -440,9 +442,9 @@ fn a_document_that_fails_to_parse_fails_only_its_referencing_task() {
 /// explicit YAML null at a referenced root is refused like an inline one.
 #[test]
 fn loader_controls_read_their_admitted_syntax() {
-    let check = check_files(&[OK, ("rows.json5", "// rows\n[{name: 'a', prompt: './ok.md'},]\n"), ("seq.md", &referencing("rows.json5"))]);
-    assert_rows(&check, &["tasks[0] rs sequence[0] seq.md", "tasks[0].sequence[0] a sequence[0] rows.json5", "tasks[1] tail sequence[1] seq.md"]);
-    let null = check_files(&[OK, ("child.yaml", "kind: sequence\nsequence: null\n"), ("seq.md", &referencing("child.yaml"))]);
+    let check = check_files(&[OK, ("rows.json5", "// rows\n[{name: 'a', prompt: './ok.md'},]\n"), ("seq.yaml", &referencing("rows.json5"))]);
+    assert_rows(&check, &["tasks[0] rs sequence[0] seq.yaml", "tasks[0].sequence[0] a sequence[0] rows.json5", "tasks[1] tail sequence[1] seq.yaml"]);
+    let null = check_files(&[OK, ("child.yaml", "kind: sequence\nsequence: null\n"), ("seq.yaml", &referencing("child.yaml"))]);
     assert_eq!(null.tasks.len(), 2, "{:#?}", rows(&null));
     assert!(!null.tasks[0].failures.is_empty(), "a null referenced list is invalid: {:#?}", rows(&null));
     assert!(null.tasks[1].failures.is_empty());
@@ -450,13 +452,13 @@ fn loader_controls_read_their_admitted_syntax() {
 
 #[test]
 fn closed_container_tasks_recover_their_reachable_children_and_discover_inputs() {
-    let root = "---\nsequence: [{ name: outer, task: ./task.yaml }]\n---\n";
+    let root = "kind: sequence\nsequence: [{ name: outer, task: ./task.yaml }]\n";
     let cases = [
         (ExecutableField::Sequence, "kind: task\nsequence:\n  - { name: refused, prompt: ./refused.md, when: 3 }\n  - { name: admitted, prompt: ./ok.md }\n"),
         (ExecutableField::Group, "kind: task\ngroup:\n  tasks:\n    - { name: refused, prompt: ./refused.md, when: 3 }\n    - { name: admitted, prompt: ./ok.md }\n"),
     ];
     for (executable, task) in cases {
-        let graph = check_files(&[("seq.md", root), ("task.yaml", task), ("refused.md", "unused\n"), OK]);
+        let graph = check_files(&[("seq.yaml", root), ("task.yaml", task), ("refused.md", "unused\n"), OK]);
         let [outer, refused, admitted] = graph.tasks.as_slice() else {
             panic!("{}: {:#?}", executable.key(), rows(&graph));
         };
@@ -492,7 +494,7 @@ fn root_refusals_are_made_before_the_list_is_read() {
     assert_eq!(root_codes(&command), ["composition.lifecycle_invalid"], "{:#?}", messages(&command));
     assert_message(&command, "seq.outputs");
 
-    let read = check_files(&[OK, ("seq.md", "---\nsequence:\n  - name: one\n    prompt: ./ok.md\n---\n{{ outputs }}\n")]);
+    let read = check_files(&[("seq.md", "---\nsequence: [one]\n---\n{{ outputs }}\n")]);
     assert_eq!(root_codes(&read), ["composition.lifecycle_invalid"], "reported once: {:#?}", messages(&read));
     assert_rows(&read, &["tasks[0] one sequence[0] seq.md"]);
 }
@@ -515,7 +517,7 @@ fn malformed_referenced_lists_keep_independent_authoring_refusals() {
     };
     assert_failures(&directly_referenced.root_failures);
 
-    let nested = check_files(&[OK, child, ("seq.md", &referencing("child.yaml"))]);
+    let nested = check_files(&[OK, child, ("seq.yaml", &referencing("child.yaml"))]);
     assert_eq!(nested.list, RootList::Read);
     assert!(nested.root_failures.is_empty(), "{:#?}", messages(&nested));
     assert_eq!(nested.tasks.len(), 2);
@@ -532,27 +534,29 @@ fn malformed_markdown_lists_keep_retired_reads_from_the_loaded_document() {
     assert_message(&direct, "seq.outputs");
 
     let invoking = referencing("child.md");
-    let nested = check_files(&[OK, body, ("seq.md", &invoking)]);
+    let nested = check_files(&[OK, body, ("seq.yaml", &invoking)]);
     assert_rows(&nested, &[
-        "tasks[0] rs sequence[0] seq.md ! composition.lifecycle_invalid ! composition.sequence_shape",
-        "tasks[1] tail sequence[1] seq.md",
+        "tasks[0] rs sequence[0] seq.yaml ! composition.sequence_shape",
+        "tasks[1] tail sequence[1] seq.yaml",
     ]);
-    assert_message(&nested, "seq.outputs");
 
     let legal = ("child.md", "---\nkind: sequence\nsequence: null\n---\n{{ seq.outputs }}\n");
     let direct = check_files(&[root, legal]);
     assert_eq!(root_codes(&direct), ["composition.sequence_shape"]);
-    let nested = check_files(&[OK, legal, ("seq.md", &invoking)]);
+    let nested = check_files(&[OK, legal, ("seq.yaml", &invoking)]);
     assert_rows(&nested, &[
-        "tasks[0] rs sequence[0] seq.md ! composition.sequence_shape",
-        "tasks[1] tail sequence[1] seq.md",
+        "tasks[0] rs sequence[0] seq.yaml ! composition.sequence_shape",
+        "tasks[1] tail sequence[1] seq.yaml",
     ]);
 
     let frontmatter = ("child.md", "---\nkind: sequence\nsequence: null\ntitle: '{{ outputs }}'\n---\n");
-    let nested = check_files(&[OK, frontmatter, ("seq.md", &invoking)]);
+    let direct = check_files(&[root, frontmatter]);
+    assert_eq!(root_codes(&direct), ["composition.lifecycle_invalid", "composition.sequence_shape"]);
+    assert_message(&direct, "seq.outputs");
+    let nested = check_files(&[OK, frontmatter, ("seq.yaml", &invoking)]);
     assert_rows(&nested, &[
-        "tasks[0] rs sequence[0] seq.md ! composition.lifecycle_invalid ! composition.sequence_shape",
-        "tasks[1] tail sequence[1] seq.md",
+        "tasks[0] rs sequence[0] seq.yaml ! composition.sequence_shape",
+        "tasks[1] tail sequence[1] seq.yaml",
     ]);
 }
 
@@ -564,9 +568,9 @@ fn a_prompts_nested_lifecycle_literal_is_refused_at_its_task() {
     let check = check_files(&[
         OK,
         ("bad.md", "---\nsuccess:\n    say: \"{{ ok ? 'done in {{area}}' : 'failed' }}\"\n---\nBody\n"),
-        ("seq.md", "---\nsequence:\n  - name: fine\n    prompt: ./ok.md\n  - name: nested\n    prompt: ./bad.md\n---\n"),
+        ("seq.yaml", "kind: sequence\nsequence:\n  - name: fine\n    prompt: ./ok.md\n  - name: nested\n    prompt: ./bad.md\n"),
     ]);
-    assert_rows(&check, &["tasks[0] fine sequence[0] seq.md", "tasks[1] nested sequence[1] seq.md ! composition.lifecycle_invalid"]);
+    assert_rows(&check, &["tasks[0] fine sequence[0] seq.yaml", "tasks[1] nested sequence[1] seq.yaml ! composition.lifecycle_invalid"]);
     assert_message(&check, "nests `{{area}}` inside the string literal");
     assert!(check.tasks[1].prompt.is_some(), "the prompt was read");
 }
@@ -592,26 +596,25 @@ const TWO_EXECUTABLES: &str = "name: two\n  shell: echo hi\n  prompt: ./ok.md";
 const BAD_WITH: &str = "name: two\n  shell: echo hi\n  with: 5";
 const NUMBER_PROMPT: &str = "name: two\n  prompt: 123";
 
-/// Every root source route whose rows have known boundaries: the root's
-/// `seq.md` and the files it reads.
+/// Every executable source route whose rows have known boundaries.
 fn root_routes(middle: &str, outer: &str) -> Vec<(&'static str, Vec<(String, String)>)> {
     let own = |name: &str, text: String| (name.to_string(), text);
     vec![
-        ("inline", vec![own("seq.md", format!("---\n{}---\n", rows_under("sequence", middle, outer)))]),
+        ("inline", vec![own("seq.yaml", rows_under("sequence", middle, outer))]),
         ("formal reference", vec![
             own("child.yaml", format!("kind: sequence\n{}", rows_under("sequence", middle, outer))),
             own("seq.md", "---\nsequence: ./child.yaml\n---\n".into()),
         ]),
         ("data reference", vec![
             own("rows.yaml", rows_with(middle, outer)),
-            own("seq.md", "---\nsequence: ./rows.yaml\n---\n".into()),
+            own("seq.yaml", "sequence: ./rows.yaml\n".into()),
         ]),
         ("data offset", vec![
             own("data.yaml", rows_under("tasks", middle, outer)),
-            own("seq.md", "---\nsequence: ./data.yaml -> tasks\n---\n".into()),
+            own("seq.yaml", "sequence: ./data.yaml -> tasks\n".into()),
         ]),
         ("expression", vec![
-            own("seq.md", format!("---\nsequence: \"{{{{ rows }}}}\"\n{}---\n", rows_under("rows", middle, outer))),
+            own("seq.yaml", format!("sequence: \"{{{{ rows }}}}\"\n{}", rows_under("rows", middle, outer))),
         ]),
     ]
 }
@@ -622,7 +625,8 @@ fn check_route(files: &[(String, String)]) -> SequenceCheck {
     for (name, text) in files {
         write(dir.path(), name, text);
     }
-    check(dir.path(), "seq.md")
+    let (root, _) = files.iter().find(|(name, _)| matches!(name.as_str(), "seq.md" | "seq.yaml")).unwrap();
+    check(dir.path(), root)
 }
 
 /// Each row's failure codes, by authored position.
@@ -671,11 +675,11 @@ fn a_root_source_routes_bad_row_keeps_its_authored_place() {
     let routes = root_routes(TWO_EXECUTABLES, "ok.md");
     let found: Vec<Vec<String>> = routes.iter().map(|(_, files)| rows(&check_route(files))).collect();
     assert_eq!(found, [
-        vec!["tasks[0] one sequence[0] seq.md", "tasks[1] two sequence[1] seq.md ! composition.failed", "tasks[2] three sequence[2] seq.md"],
+        vec!["tasks[0] one sequence[0] seq.yaml", "tasks[1] two sequence[1] seq.yaml ! composition.failed", "tasks[2] three sequence[2] seq.yaml"],
         vec!["tasks[0] one sequence[0] child.yaml", "tasks[1] two sequence[1] child.yaml ! composition.failed", "tasks[2] three sequence[2] child.yaml"],
-        vec!["tasks[0] one sequence[0] seq.md", "tasks[1] two sequence[1] seq.md ! composition.failed", "tasks[2] three sequence[2] seq.md"],
-        vec!["tasks[0] one sequence[0] seq.md", "tasks[1] two sequence[1] seq.md ! composition.failed", "tasks[2] three sequence[2] seq.md"],
-        vec!["tasks[0] one sequence[0] seq.md", "tasks[1] two sequence[1] seq.md ! composition.failed", "tasks[2] three sequence[2] seq.md"],
+        vec!["tasks[0] one sequence[0] seq.yaml", "tasks[1] two sequence[1] seq.yaml ! composition.failed", "tasks[2] three sequence[2] seq.yaml"],
+        vec!["tasks[0] one sequence[0] seq.yaml", "tasks[1] two sequence[1] seq.yaml ! composition.failed", "tasks[2] three sequence[2] seq.yaml"],
+        vec!["tasks[0] one sequence[0] seq.yaml", "tasks[1] two sequence[1] seq.yaml ! composition.failed", "tasks[2] three sequence[2] seq.yaml"],
     ].map(|rows| rows.into_iter().map(str::to_string).collect::<Vec<_>>()));
     let formal = check_route(&routes[1].1);
     assert_message(&formal, "step 2 declares more than one executable field (shell, prompt)");
@@ -694,7 +698,7 @@ fn recovered_root_rows_keep_their_strictness() {
     assert_eq!(failure_codes(&formal), [vec![], vec!["composition.failed"], vec![]], "{:#?}", rows(&formal));
     let data = check_route(&[
         ("rows.yaml".into(), "- name: one\n  prompt: ./ok.md\n- 17\n- null\n- [a]\n- name: five\n  prompt: ./ok.md\n".into()),
-        ("seq.md".into(), "---\nsequence: ./rows.yaml\n---\n".into()),
+        ("seq.yaml".into(), "sequence: ./rows.yaml\n".into()),
     ]);
     assert_eq!(
         failure_codes(&data),
@@ -731,8 +735,9 @@ fn a_real_runs_root_plan_still_stops_at_the_bad_row() {
         for (name, text) in &files {
             write(dir.path(), name, text);
         }
-        let path = dir.path().join("seq.md");
-        let source = crate::composition::resolve_fixture_source(&path.display().to_string()).unwrap();
+        let (root, _) = files.iter().find(|(name, _)| matches!(name.as_str(), "seq.md" | "seq.yaml")).unwrap();
+        let path = dir.path().join(root);
+        let source = load_sequence_fixture(&path.display().to_string()).unwrap();
         let error = crate::composition::resolve_sequence_plan(&source, &crate::test_support::context_for(&path))
             .expect_err(route);
         assert_eq!(error.code(), "composition.failed", "{route}");
@@ -747,10 +752,10 @@ fn a_real_runs_root_plan_still_stops_at_the_bad_row() {
 mod load_positions {
     use super::*;
 
-    /// The first task's failures for `seq.md` referencing `child` (`text`):
+    /// The first task's failures for `seq.yaml` referencing `child` (`text`):
     /// each one's code and proven position.
     fn failures(child: &str, text: &str) -> Vec<(String, Option<(usize, usize)>)> {
-        let check = check_files(&[OK, ("seq.md", &referencing(child)), (child, text)]);
+        let check = check_files(&[OK, ("seq.yaml", &referencing(child)), (child, text)]);
         check.tasks[0]
             .failures
             .iter()
@@ -821,9 +826,9 @@ mod load_positions {
             ("./list.yaml -> items", format!("items:\n{}", rows.lines().map(|line| format!("  {line}\n")).collect::<String>()), "items[1]"),
         ] {
             let file = reference.trim_start_matches("./").split(' ').next().unwrap();
-            let check = check_files(&[OK, (file, &data), ("seq.md", &format!("---\nsequence: \"{reference}\"\n---\n"))]);
+            let check = check_files(&[OK, (file, &data), ("seq.yaml", &format!("sequence: \"{reference}\"\n"))]);
             let site = &check.tasks[1].site;
-            assert!(site.file.ends_with("seq.md"), "{reference}: resolves from the root");
+            assert!(site.file.ends_with("seq.yaml"), "{reference}: resolves from the root");
             let (authored, property) = site.authored();
             assert!(authored.ends_with(file), "{reference}: {authored:?}");
             assert_eq!(property, row, "{reference}");
@@ -839,20 +844,20 @@ mod load_positions {
 #[test]
 fn an_owners_own_schema_failure_is_recorded_at_its_owner() {
     let schema = "$schema: { count: 'number(required)' }\ncount: abc\n";
-    let root = check_files(&[("seq.md", &format!("---\n{schema}sequence:\n  - name: a\n    shell: echo a\n---\n"))]);
+    let root = check_files(&[("seq.yaml", &format!("kind: sequence\n{schema}sequence:\n  - name: a\n    shell: echo a\n"))]);
     assert_eq!((root.list, root.tasks.len()), (RootList::Read, 1));
     let owners: Vec<_> = root.owner_failures.iter().map(|owner| (owner.task.clone(), owner.failure.error.code())).collect();
     assert_eq!(owners, [(None, "composition.schema_validation")]);
 
     let nested = check_files(&[
-        ("child.md", &format!("---\n{schema}sequence:\n  - name: inner\n    shell: echo inner\n---\n")),
-        ("seq.md", "---\nsequence:\n  - name: a\n    shell: echo a\n  - name: b\n    sequence: ./child.md\n---\n"),
+        ("child.yaml", &format!("kind: sequence\n{schema}sequence:\n  - name: inner\n    shell: echo inner\n")),
+        ("seq.yaml", "kind: sequence\nsequence:\n  - name: a\n    shell: echo a\n  - name: b\n    sequence: ./child.yaml\n"),
     ]);
     assert_eq!(nested.tasks.len(), 3, "the walk reads the failed owner's tasks too");
     let owners: Vec<_> = nested.owner_failures.iter()
         .map(|owner| (owner.task.as_ref().map(|task| task.as_str().to_string()), owner.document.file_name().unwrap().to_owned()))
         .collect();
-    assert_eq!(owners, [(Some("tasks[1]".to_string()), std::ffi::OsString::from("child.md"))]);
+    assert_eq!(owners, [(Some("tasks[1]".to_string()), std::ffi::OsString::from("child.yaml"))]);
 }
 
 #[test]
@@ -862,7 +867,7 @@ fn a_selected_child_keeps_its_authored_row_and_template_supplier() {
     let source = "\"01\":\n  - name: outer\n    template: {agent: goose}\n    incoming: [{name: leaf, prompt: ./ok.md}]\n";
     let check = check_files(&[
         OK, ("rows", source),
-        ("seq.md", "---\nsequence: './rows -> 01::map(incoming, sequence)'\n---\n"),
+        ("seq.yaml", "kind: sequence\nsequence: './rows -> 01::map(incoming, sequence)'\n"),
     ]);
     let [outer, leaf] = check.tasks.as_slice() else { panic!("{:#?}", rows(&check)) };
     assert!(outer.failures.is_empty() && leaf.failures.is_empty(), "{:#?}", rows(&check));
@@ -881,7 +886,7 @@ fn a_selected_child_keeps_its_authored_row_and_template_supplier() {
 #[test]
 fn a_computed_step_uses_its_list_declaration_without_an_authored_row_pointer() {
     let check = check_files(&[
-        OK, ("seq.md", "---\nitems: [{name: leaf, prompt: ./ok.md}]\nsequence: '{{ items }}'\n---\n"),
+        OK, ("seq.yaml", "kind: sequence\nitems: [{name: leaf, prompt: ./ok.md}]\nsequence: '{{ items }}'\n"),
     ]);
     let [leaf] = check.tasks.as_slice() else { panic!("{:#?}", rows(&check)) };
     assert!(leaf.failures.is_empty(), "{:#?}", rows(&check));
@@ -899,8 +904,8 @@ fn a_computed_step_uses_its_list_declaration_without_an_authored_row_pointer() {
 fn a_with_value_reading_a_runtime_write_is_known_only_at_the_tasks_turn() {
     let files = [
         (
-            "seq.md",
-            "---\ntopic: missing\nchoice: \"{{ topic }}\"\nplain: fixed\nsequence:\n  - name: first\n    prompt: ./writer.md\n  - name: reader\n    prompt: ./ok.md\n    with: { subject: \"{{ choice }}\", label: \"{{ plain }}\", literal: a }\n---\n",
+            "seq.yaml",
+            "kind: sequence\ntopic: missing\nchoice: \"{{ topic }}\"\nplain: fixed\nsequence:\n  - name: first\n    prompt: ./writer.md\n  - name: reader\n    prompt: ./ok.md\n    with: { subject: \"{{ choice }}\", label: \"{{ plain }}\", literal: a }\n",
         ),
         ("writer.md", "---\nsuccess:\n  - set:\n      topic: a\n---\nWrite.\n"),
         OK,
@@ -924,7 +929,7 @@ fn a_with_value_reading_a_runtime_write_is_known_only_at_the_tasks_turn() {
 /// before the walk starts).
 #[cfg(feature = "work-counters")]
 fn walk_counting_opens(dir: &Path, root: &str, watched: &[&str]) -> (SequenceCheck, Vec<usize>, u64) {
-    let source = crate::composition::resolve_fixture_source(&dir.join(root).display().to_string()).unwrap();
+    let source = load_sequence_fixture(&dir.join(root).display().to_string()).unwrap();
     let invocation = InvocationContext::capture_at(&crate::test_support::snapshot(), dir).unwrap();
     let source_context = invocation.derive_composition_source(&source).unwrap();
     let compose_context = invocation.capture_launch_context(&ContextRequirements::for_document(&source.markdown));
@@ -956,9 +961,9 @@ fn a_prompt_two_tasks_compose_is_read_once_and_handed_to_the_check() {
         let dir = TempDir::new().unwrap();
         write(dir.path(), "ask.md", "---\nagent: claude\n---\nAsk.\n");
         let steps = (0..occurrences).map(|index| format!("  - name: t{index}\n    prompt: ./ask.md\n")).collect::<String>();
-        write(dir.path(), "seq.md", &format!("---\nsequence:\n{steps}---\nBody.\n"));
+        write(dir.path(), "seq.yaml", &format!("kind: sequence\nsequence:\n{steps}"));
 
-        let (check, opens, reads) = walk_counting_opens(dir.path(), "seq.md", &["ask.md", "seq.md"]);
+        let (check, opens, reads) = walk_counting_opens(dir.path(), "seq.yaml", &["ask.md", "seq.yaml"]);
 
         // The walk captures the root it was handed, opened before it began.
         assert_eq!(opens, [1, 1], "{occurrences} occurrence(s): the prompt is opened once");
@@ -982,11 +987,11 @@ fn distinct_prompts_are_each_opened_once() {
     write(dir.path(), "other.md", "---\nagent: claude\n---\nOther.\n");
     write(
         dir.path(),
-        "seq.md",
-        "---\nsequence:\n  - name: a\n    prompt: ./ask.md\n  - name: b\n    prompt: ./other.md\n  - name: c\n    prompt: ./ask.md\n---\nBody.\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: a\n    prompt: ./ask.md\n  - name: b\n    prompt: ./other.md\n  - name: c\n    prompt: ./ask.md\n",
     );
 
-    let (check, opens, reads) = walk_counting_opens(dir.path(), "seq.md", &["ask.md", "other.md", "seq.md"]);
+    let (check, opens, reads) = walk_counting_opens(dir.path(), "seq.yaml", &["ask.md", "other.md", "seq.yaml"]);
 
     assert_eq!(opens, [1, 1, 1]);
     assert_eq!(reads, 3);
@@ -1012,9 +1017,9 @@ fn referenced_data_documents_are_opened_once_for_each_occurrence_count() {
             write(dir.path(), name, text);
         }
         let list = (0..occurrences).map(|index| steps.replace("NN", &index.to_string())).collect::<String>();
-        write(dir.path(), "seq.md", &format!("---\nsequence:\n{list}---\nBody.\n"));
+        write(dir.path(), "seq.yaml", &format!("kind: sequence\nsequence:\n{list}"));
 
-        let (check, opens, _) = walk_counting_opens(dir.path(), "seq.md", &["x.md", "child.yaml", "t.yaml", "g.yaml", "cat.yaml"]);
+        let (check, opens, _) = walk_counting_opens(dir.path(), "seq.yaml", &["x.md", "child.yaml", "t.yaml", "g.yaml", "cat.yaml"]);
 
         assert!(check.root_failures.is_empty(), "{:?}", rows(&check));
         assert_eq!(opens, [1, 1, 1, 1, 1], "{occurrences} occurrence(s)");
@@ -1025,9 +1030,9 @@ fn referenced_data_documents_are_opened_once_for_each_occurrence_count() {
 /// `gen/facts.md` as created at launch.
 fn turn_creates_facts(root: &str, task: &str) -> bool {
     let dir = TempDir::new().unwrap();
-    write(dir.path(), "seq.md", root);
+    write(dir.path(), "seq.yaml", root);
     write(dir.path(), "ok.md", "Do it.\n");
-    let check = check(dir.path(), "seq.md");
+    let check = check(dir.path(), "seq.yaml");
     assert!(check.root_failures.is_empty(), "{:?}", messages(&check));
     assert!(check.tasks.iter().all(|task| task.failures.is_empty()), "{:?}", messages(&check));
     let task = check.tasks.iter().find(|candidate| candidate.site.name == task).unwrap();
@@ -1046,7 +1051,7 @@ fn container_root(group: bool, event: &str) -> String {
     let events = facts_events(event);
     let children = "[{ name: inside, prompt: ok.md }]";
     let task = if group { format!("group:\n      tasks: {children}\n      {events}") } else { format!("sequence: {children}\n    {events}") };
-    format!("---\nsequence:\n  - name: box\n    {task}\n  - name: after\n    prompt: ok.md\n---\n")
+    format!("kind: sequence\nsequence:\n  - name: box\n    {task}\n  - name: after\n    prompt: ok.md\n")
 }
 
 /// R6-F1.2–.4: every event of a container reaches the task after it; only
@@ -1088,7 +1093,7 @@ macro_rules! root_event_turns {
     ($($name:ident: $event:expr, $reaches:expr;)*) => {$(
         #[test]
         fn $name() {
-            let root = format!("---\n{}\nsequence:\n  - name: first\n    prompt: ok.md\n---\n", facts_events($event));
+            let root = format!("kind: sequence\n{}\nsequence:\n  - name: first\n    prompt: ok.md\n", facts_events($event));
             assert_eq!(turn_creates_facts(&root, "first"), $reaches);
         }
     )*};
@@ -1129,10 +1134,10 @@ fn check_after_facts_write_with(writer: FactsWriter, tasks: &str, files: &[(&str
     } else {
         ""
     };
-    write(dir.path(), "seq.md", &format!("---\nsequence:\n{writer_task}{tasks}---\n"));
+    write(dir.path(), "seq.yaml", &format!("kind: sequence\nsequence:\n{writer_task}{tasks}"));
     write(dir.path(), "ok.md", "Do it.\n");
-    let path = dir.path().join("seq.md");
-    let source = crate::composition::resolve_fixture_source(&path.display().to_string()).unwrap();
+    let path = dir.path().join("seq.yaml");
+    let source = load_sequence_fixture(&path.display().to_string()).unwrap();
     let invocation = InvocationContext::capture_at(&crate::test_support::snapshot(), dir.path()).unwrap();
     let source_context = invocation.derive_composition_source(&source).unwrap();
     let compose_context = invocation.capture_launch_context(&ContextRequirements::for_document(&source.markdown));
@@ -1284,12 +1289,12 @@ repeated_agent_cases! {
 fn turn_changes_facts(root: &str, files: &[(&str, &str)], task: &str) -> bool {
     let dir = TempDir::new().unwrap();
     fs::create_dir_all(dir.path().join("gen")).unwrap();
-    write(dir.path(), "seq.md", root);
+    write(dir.path(), "seq.yaml", root);
     write(dir.path(), "ok.md", "Do it.\n");
     for (name, text) in files {
         write(dir.path(), name, text);
     }
-    let check = check(dir.path(), "seq.md");
+    let check = check(dir.path(), "seq.yaml");
     assert!(check.root_failures.is_empty(), "{:?}", messages(&check));
     assert!(check.tasks.iter().all(|task| task.failures.is_empty()), "{:?}", messages(&check));
     let task = check.tasks.iter().find(|candidate| candidate.site.name == task).unwrap();
@@ -1318,7 +1323,7 @@ fn every_writing_verb_in_a_container_event_reaches_its_boundary() {
             for (event, inside) in [("start", true), ("success", false)] {
                 let events = format!("{event}: [{{ {verb} }}]");
                 let task = if group { format!("group:\n      tasks: {children}\n      {events}") } else { format!("sequence: {children}\n    {events}") };
-                let root = format!("---\nsequence:\n  - name: box\n    {task}\n  - name: after\n    prompt: ok.md\n---\n");
+                let root = format!("sequence:\n  - name: box\n    {task}\n  - name: after\n    prompt: ok.md\n");
                 assert!(turn_changes_facts(&root, &files, "after"), "`{verb}` in `{event}` (group: {group}) reaches the sibling");
                 assert_eq!(turn_changes_facts(&root, &files, "inside"), inside, "`{verb}` in `{event}` (group: {group}) and the child");
             }
@@ -1331,10 +1336,10 @@ fn every_writing_verb_in_a_container_event_reaches_its_boundary() {
 /// sibling after it.
 #[test]
 fn a_referenced_markdown_sequences_events_reach_their_boundaries() {
-    let root = "---\nsequence:\n  - name: box\n    sequence: child.md\n  - name: after\n    prompt: ok.md\n---\n";
+    let root = "kind: sequence\nsequence:\n  - name: box\n    sequence: child.md\n  - name: after\n    prompt: ok.md\n";
     for (event, inside) in [("initialize", true), ("start", true), ("success", false), ("finalize", false)] {
         let child = format!(
-            "---\n{event}: [{{ ensure_file: [gen/facts.md, Generated] }}]\nsequence:\n  - name: inside\n    prompt: ok.md\n---\n"
+            "---\n{event}: [{{ ensure_file: [gen/facts.md, Generated] }}]\nsequence: [inside]\n---\nDo it.\n"
         );
         let files = [("child.md", child.as_str())];
         assert!(turn_changes_facts(root, &files, "after"), "the referenced document's `{event}` reaches the sibling");
@@ -1349,7 +1354,7 @@ fn an_outer_containers_entry_events_reach_a_nested_containers_child() {
     let start = "start: [{ ensure_file: [gen/facts.md, Generated] }]";
     let inner = "[{ name: inner, sequence: [{ name: deep, prompt: ok.md }] }]";
     for outer in [format!("group:\n      tasks: {inner}\n      {start}"), format!("sequence: {inner}\n    {start}")] {
-        let root = format!("---\nsequence:\n  - name: outer\n    {outer}\n---\n");
+        let root = format!("kind: sequence\nsequence:\n  - name: outer\n    {outer}\n");
         assert!(turn_changes_facts(&root, &[], "deep"), "`{outer}`'s `start` reaches a nested child");
     }
 }
@@ -1360,7 +1365,7 @@ fn an_outer_containers_entry_events_reach_a_nested_containers_child() {
 /// on the file as it was. An earlier leg never reads a later one's.
 #[test]
 fn a_group_leg_reads_the_writes_of_the_legs_before_it() {
-    let root = "---\nsequence:\n  - name: box\n    group:\n      tasks:\n        - { name: first, prompt: ok.md }\n        - { name: writer, side_effect: { ensure_file: [gen/facts.md, Generated] } }\n        - { name: last, prompt: ok.md }\n---\n";
+    let root = "kind: sequence\nsequence:\n  - name: box\n    group:\n      tasks:\n        - { name: first, prompt: ok.md }\n        - { name: writer, side_effect: { ensure_file: [gen/facts.md, Generated] } }\n        - { name: last, prompt: ok.md }\n";
     assert!(!turn_changes_facts(root, &[], "first"));
     assert!(turn_changes_facts(root, &[], "last"));
 }
@@ -1374,16 +1379,15 @@ fn nested_body_preview_mode_requires_an_admitted_registration() {
         ("'echo {{ err.msg }}'", CompositionMode::ChainedDocument, true),
         ("'echo start'", CompositionMode::InlineFrontmatterPrompt, false),
     ] {
-        let seq = format!("---
+        let seq = format!("kind: sequence
 sequence:
   - {{name: reader, sequence: './child.md -> rows'}}
   - name: registering
     group:
       start: [{{shell: {start}}}]
       tasks: [{{name: writer, prompt: ./child.md}}]
----
 ");
-        let checked = check_files(&[("seq.md", &seq), child]);
+        let checked = check_files(&[("seq.yaml", &seq), child]);
         let body = checked.tasks.iter().find(|task| task.site.name == "body").unwrap();
         assert_eq!(body.prompt_mode, Some(expected_mode), "{:#?}", checked.tasks);
         let container = checked.tasks.iter().find(|task| task.site.name == "registering").unwrap();
@@ -1395,11 +1399,10 @@ sequence:
 
 #[test]
 fn cached_prompt_does_not_admit_an_occurrence_in_its_own_ancestry() {
-    let seq = "---
+    let seq = "kind: sequence
 sequence:
   - {name: register, prompt: ./child.md}
   - {name: selected, sequence: './child.md -> rows'}
----
 ";
     let child = "---
 prompt: Rewrite
@@ -1409,7 +1412,7 @@ rows:
 ---
 Before.
 ";
-    let check = check_files(&[("seq.md", seq), ("child.md", child), OK]);
+    let check = check_files(&[("seq.yaml", seq), ("child.md", child), OK]);
     let [registered, _, recursive, independent] = check.tasks.as_slice() else {
         panic!("unexpected task walk: {:#?}", check.tasks);
     };
@@ -1424,7 +1427,7 @@ Before.
 
 #[test]
 fn a_refused_row_does_not_promote_later_event_preparation_to_first() {
-    let seq = "---
+    let seq = "kind: sequence
 sequence:
   - name: enclosing
     $state: {needed: 'string(required)'}
@@ -1436,7 +1439,6 @@ sequence:
           start: [{shell: '{{ \"echo\" }} hello'}]
           tasks: [{name: writer, prompt: ./child.md}]
   - {name: reader, sequence: './child.md -> rows'}
----
 ";
     let child = ("child.md", "---\nprompt: Rewrite\nrows: [{name: body}]\n---\nBefore.\n");
     let first = seq.replace("      - {name: failed}\n", "");
@@ -1444,7 +1446,7 @@ sequence:
         (seq, crate::composition::CompositionMode::ChainedDocument),
         (first.as_str(), crate::composition::CompositionMode::InlineFrontmatterPrompt),
     ] {
-        let checked = check_files(&[("seq.md", seq), child]);
+        let checked = check_files(&[("seq.yaml", seq), child]);
         let registering = checked.tasks.iter().find(|task| task.site.name == "registering").unwrap();
         match mode {
             crate::composition::CompositionMode::ChainedDocument => {
@@ -1462,7 +1464,7 @@ sequence:
 
 #[test]
 fn a_refused_root_row_preserves_the_following_groups_authored_position() {
-    let seq = "---
+    let seq = "kind: sequence
 sequence:
   - null
   - name: registering
@@ -1470,10 +1472,9 @@ sequence:
       start: [{shell: '{{ \"echo\" }} hello'}]
       tasks: [{name: writer, prompt: ./child.md}]
   - {name: reader, sequence: './child.md -> rows'}
----
 ";
     let child = ("child.md", "---\nprompt: Rewrite\nrows: [{name: body}]\n---\nBefore.\n");
-    let checked = check_files(&[("seq.md", seq), child]);
+    let checked = check_files(&[("seq.yaml", seq), child]);
     let registering = checked.tasks.iter().find(|task| task.site.name == "registering").unwrap();
     assert!(matches!(registering.failures.as_slice(), [failure]
         if matches!(failure.error, CompositionError::SequenceShellResolution { .. })), "{:#?}", checked.tasks);

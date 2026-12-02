@@ -68,12 +68,12 @@ fn select_with_model(
 ) -> Result<TaskSelections, CompositionError> {
     write(
         dir,
-        "seq.md",
-        &format!("---\n{extra}sequence: {}\n---\n\nBody.\n", serde_json::to_string(&steps).unwrap()),
+        "seq.yaml",
+        &format!("{extra}sequence: {}\n", serde_json::to_string(&steps).unwrap()),
     );
     let context = crate::request::test_context_at(dir);
-    let path = dir.join("seq.md").display().to_string();
-    let source = claudine::composition::resolve_composition_source_in_context(&path, &context).unwrap();
+    let path = dir.join("seq.yaml").display().to_string();
+    let source = crate::commands::sequence::resolve_sequence_source(&path, &context).unwrap().document;
     let plan = claudine::composition::resolve_sequence_plan(&source, &context).unwrap().unwrap();
     let graph = claudine::composition::build_preflight_graph(&plan, &source, &context).unwrap();
     let root_hints = claudine::composition::parse_selection_hints_from_frontmatter(source.markdown.frontmatter()).unwrap();
@@ -162,12 +162,12 @@ fn tasks_that_name_their_providers_need_no_document_agent() {
 fn a_task_without_a_hint_takes_the_nearest_enclosing_sequence_agent() {
     let dir = TempDir::new().unwrap();
     write(dir.path(), "plain.md", "---\ntitle: p\n---\n\nPlain.\n");
-    write(dir.path(), "nested/inner.md", "---\nagent: gemini\nsequence:\n  - name: deep\n    prompt: ../plain.md\n---\n");
+    write(dir.path(), "nested/inner.yaml", "kind: sequence\nagent: gemini\nsequence:\n  - name: deep\n    prompt: ../plain.md\n");
     let selections = select_in(
         dir.path(),
         json!([
             { "name": "outer", "prompt": "plain.md" },
-            { "name": "inner", "sequence": "nested/inner.md" }
+            { "name": "inner", "sequence": "nested/inner.yaml" }
         ]),
         "agent: claude\n",
         ALL,

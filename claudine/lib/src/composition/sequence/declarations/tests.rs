@@ -502,7 +502,7 @@ fn a_formal_yaml_sequence_is_judged_by_the_prepared_kind() {
 
     let unclaimed = write(&dir, "plain.yaml", "description: [not, text]\nsequence: [alpha]\n");
     assert!(resolve_file(&unclaimed).unwrap().is_some(), "a YAML file claiming no kind is not judged by it");
-    let markdown = write(&dir, "doc.md", "---\nkind: sequence\ndescription: [not, text]\nsequence: [alpha]\n---\n");
+    let markdown = write(&dir, "doc.md", "---\nkind: sequence\ndescription: [not, text]\nsequence: [alpha]\n---\nBody.\n");
     assert!(resolve_file(&markdown).unwrap().is_some(), "a Markdown document is not a formal YAML file");
     write(&dir, "child.yaml", "kind: sequence\nsequence: [alpha]\n");
     assert!(direct(&dir, "description: [not, text]\n", "child.yaml").unwrap().is_some(), "a reference keeps the runtime grammar");

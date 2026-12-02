@@ -158,8 +158,8 @@ fn a_sequence_fails_before_step_one_when_a_known_step_provider_disagrees() {
     doc(&fixture, "a.md", "---\ntitle: a\n---\nTask A\n");
     let seq = doc(
         &fixture,
-        "seq.md",
-        "---\nagent: [claude, codex]\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: a.md\n---\nBody\n",
+        "seq.yaml",
+        "kind: sequence\nagent: [claude, codex]\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: a.md\n",
     );
 
     let (code, stderr) = run(&fixture, &["sequence", &seq, "-c", "x=y"]);
@@ -421,8 +421,8 @@ fn argv_reaches_every_sequence_step_and_a_proxy_target() {
     doc(&fixture, "target.md", &format!("---\ntitle: target\nagent: codex\n{record}---\nTarget\n"));
     let seq = doc(
         &fixture,
-        "seq.md",
-        "---\nagent: codex\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n---\nBody\n",
+        "seq.yaml",
+        "kind: sequence\nagent: codex\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n",
     );
 
     let (code, stderr) = run(&fixture, &["sequence", &seq, "one", "two"]);

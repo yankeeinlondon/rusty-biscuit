@@ -11,13 +11,13 @@ fn root(reference: &str) -> String {
 }
 
 fn doc(frontmatter: &str) -> String {
-    format!("---\nagent: goose\n{frontmatter}---\n")
+    format!("# Executable fixture\nagent: goose\n{frontmatter}")
 }
 
 fn fixture(root: &str, files: &[(&str, &str)]) -> CliProcessFixture {
     let fixture = CliProcessFixture::named("authored-trails");
     fixture.install_fake_provider("goose");
-    fs::write(fixture.cwd().join("root.md"), root).unwrap();
+    fs::write(fixture.cwd().join("root.yaml"), root).unwrap();
     fs::write(fixture.cwd().join("ok.md"), "Compose me.\n").unwrap();
     for (file, text) in files {
         fs::write(fixture.cwd().join(file), text).unwrap();
@@ -27,7 +27,7 @@ fn fixture(root: &str, files: &[(&str, &str)]) -> CliProcessFixture {
 
 fn report(fixture: &CliProcessFixture, status: i32) -> Value {
     let output = fixture.command()
-        .args(["sequence", "root.md", "--goose", "--dry-run", "--json"])
+        .args(["sequence", "root.yaml", "--goose", "--dry-run", "--json"])
         .output().unwrap();
     assert_eq!(output.status.code(), Some(status), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
@@ -116,7 +116,7 @@ fn a_grammar_report_uses_the_authored_address_and_names_the_construct(
     assert_eq!(properties(row), expected, "{row:#}");
     let message = row["message"].as_str().unwrap();
     assert!(message.contains(construct) && message.contains("number"), "{message}");
-    assert!(!message.contains("sequence[") && !message.contains("root.md"), "{message}");
+    assert!(!message.contains("sequence[") && !message.contains("root.yaml"), "{message}");
 }
 
 #[rstest::rstest]
@@ -162,7 +162,7 @@ fn human_dry_run_and_live_report_locate_the_selected_occurrence() {
     let marker = fixture.cwd().join("launches");
     let message = |dry: bool| {
         let mut command = fixture.command();
-        command.args(["sequence", "root.md", "--goose"]).env("PROVIDER_MARKER", &marker);
+        command.args(["sequence", "root.yaml", "--goose"]).env("PROVIDER_MARKER", &marker);
         if dry { command.arg("--dry-run"); }
         let output = command.output().unwrap();
         assert_eq!(output.status.code(), Some(if dry { 2 } else { 1 }), "{output:?}");
@@ -179,7 +179,7 @@ fn human_dry_run_and_live_report_locate_the_selected_occurrence() {
 }
 
 #[rstest::rstest]
-#[case("template: {prompt: ./missing.md}\nsequence: [{name: moved}]\n", "", "root.md", 3, 20, &["template.prompt"])]
+#[case("template: {prompt: ./missing.md}\nsequence: [{name: moved}]\n", "", "root.yaml", 3, 20, &["template.prompt"])]
 #[case("sequence: \"./rows::map(incoming, sequence)\"\n", "- name: outer\n  template: {prompt: ./missing.md}\n  incoming: [{name: leaf}]\n", "rows", 2, 22, &["[0]", "[0].template.prompt"])]
 fn a_template_reference_points_to_its_value(#[case] fm: &str, #[case] rows: &str, #[case] file: &str,
     #[case] line: u64, #[case] column: u64, #[case] expected: &[&str],
@@ -206,7 +206,7 @@ fn a_template_overlay_retains_the_launch_value_position() {
     let fixture = fixture(&doc("template: {with: {timeout: bogus}}\nsequence: [{name: moved, prompt: ./ok.md}]\n"), &[]);
     let result = report(&fixture, 2);
     let row = problem(&result, "composition.lifecycle_invalid");
-    located(row, "root.md", 3, 28);
+    located(row, "root.yaml", 3, 28);
     assert_eq!(properties(row), ["sequence[0]"], "{row:#}");
 }
 
@@ -215,7 +215,7 @@ fn a_template_overlay_grammar_failure_points_to_the_written_field() {
     let fixture = fixture(&doc("template: {prompt: ./ok.md, with: 3}\nsequence: [{name: moved}]\n"), &[]);
     let result = report(&fixture, 2);
     let row = problem(&result, "composition.lifecycle_invalid");
-    located(row, "root.md", 3, 35);
+    located(row, "root.yaml", 3, 35);
     assert_eq!(properties(row), ["template.with"], "{row:#}");
 }
 
@@ -234,7 +234,7 @@ fn a_selected_container_grammar_message_matches_its_authored_source(
     assert_eq!(properties(row), [property], "{row:#}");
     let message = row["message"].as_str().unwrap();
     assert!(message.contains(cause), "{message}");
-    assert!(!message.contains("[0].group") && !message.contains("root.md"), "{message}");
+    assert!(!message.contains("[0].group") && !message.contains("root.yaml"), "{message}");
 }
 
 #[test]
@@ -256,14 +256,14 @@ fn a_mapped_declaration_failure_uses_the_authored_operand() {
 fn a_provider_hint_refusal_locates_the_effective_overlay(#[case] key: &str, #[case] column: u64) {
     let source = format!("- name: moved\n  prompt: ./ok.md\n  incoming: {{{key}: true}}\n");
     let fixture = fixture(&root("./rows::map(incoming, with)"), &[("rows", &source)]);
-    let output = fixture.command().args(["sequence", "root.md", "--dry-run", "--json"]).output().unwrap();
+    let output = fixture.command().args(["sequence", "root.yaml", "--dry-run", "--json"]).output().unwrap();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
     let row = problem(&result, "composition.failed");
     located(row, "rows", 3, column);
     assert_eq!(properties(row), ["[0]"], "{row:#}");
     let message = row["message"].as_str().unwrap();
-    assert!(message.contains(&format!("`{key}` must be a string")) && !message.contains("root.md"), "{message}");
+    assert!(message.contains(&format!("`{key}` must be a string")) && !message.contains("root.yaml"), "{message}");
 }
 
 #[test]
@@ -288,7 +288,7 @@ fn a_computed_list_has_a_declaration_but_no_authored_row() {
     let fixture = fixture(&doc("items: [{name: moved, prompt: ./missing.md}]\nsequence: '{{ items }}'\n"), &[]);
     let result = report(&fixture, 2);
     let row = problem(&result, "dm.reference.missing_document");
-    assert!(row["source"]["file"].as_str().is_some_and(|file| file.ends_with("root.md")), "{row:#}");
+    assert!(row["source"]["file"].as_str().is_some_and(|file| file.ends_with("root.yaml")), "{row:#}");
     assert!(row["source"]["line"].is_null() && row["source"]["column"].is_null(), "{row:#}");
     assert_eq!(properties(row), ["sequence"], "{row:#}");
 }
@@ -298,7 +298,7 @@ fn a_referenced_child_of_a_template_container_points_to_the_written_list() {
     let fixture = fixture(&doc("template: {sequence: [{name: leaf, prompt: ./missing.md}]}\nsequence: [{name: outer}]\n"), &[]);
     let result = report(&fixture, 2);
     let row = problem(&result, "dm.reference.missing_document");
-    located(row, "root.md", 3, 44);
+    located(row, "root.yaml", 3, 44);
     assert_eq!(properties(row), ["sequence[0]", "template.sequence[0].prompt"], "{row:#}");
 }
 
@@ -329,8 +329,8 @@ fn a_repaired_template_container_previews_its_own_child() {
 }
 
 #[rstest::rstest]
-#[case("dd if=root.md of=marker\n", 3, 13, "[0].incoming")]
-#[case("\n    - echo safe\n    - dd if=root.md of=marker\n", 5, 7, "[0].incoming[1]")]
+#[case("dd if=root.yaml of=marker\n", 3, 13, "[0].incoming")]
+#[case("\n    - echo safe\n    - dd if=root.yaml of=marker\n", 5, 7, "[0].incoming[1]")]
 fn a_mapped_shell_refusal_and_its_unchecked_row_share_the_authored_operand(
     #[case] command: &str, #[case] line: u64, #[case] column: u64, #[case] property: &str,
 ) {
@@ -348,7 +348,7 @@ fn a_mapped_shell_refusal_and_its_unchecked_row_share_the_authored_operand(
 
 #[test]
 fn a_discarded_shell_command_cannot_create_a_refusal() {
-    let source = "- name: moved\n  shell: dd if=root.md of=marker\n  incoming: echo safe\n";
+    let source = "- name: moved\n  shell: dd if=root.yaml of=marker\n  incoming: echo safe\n";
     let fixture = fixture(&root("./rows::map(incoming, shell)"), &[("rows", source)]);
     let result = report(&fixture, 0);
     let rows = result["diagnostics"].as_array().unwrap();
@@ -383,7 +383,7 @@ fn a_launch_schema_refusal_points_to_the_overlay_it_validated(#[case] incoming: 
 fn an_unresolved_provider_points_to_the_overlay_it_read(#[case] incoming: &str, #[case] status: i32) {
     let source = format!("- name: moved\n  prompt: ./ok.md\n  incoming: {{agent: {incoming}}}\n");
     let fixture = fixture(&root("./rows::map(incoming, with)"), &[("rows", &source)]);
-    let output = fixture.command().args(["sequence", "root.md", "--dry-run", "--json"]).output().unwrap();
+    let output = fixture.command().args(["sequence", "root.yaml", "--dry-run", "--json"]).output().unwrap();
     assert_eq!(output.status.code(), Some(status), "{output:?}");
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
     if status == 2 {

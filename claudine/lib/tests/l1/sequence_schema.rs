@@ -12,10 +12,10 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use claudine::composition::{
-    CompositionError, ResolvedCompositionSource, load_yaml_document, resolve_composition_source_in_context,
-    resolve_sequence_plan,
+    CompositionError, ResolvedCompositionSource, load_yaml_document, registration::RegistrationInventory,
+    resolve_composition_source_in_context, resolve_sequence_plan,
 };
-use darkmatter::markdown::schemas::{Route, ValidationReport, YamlOutcome};
+use darkmatter::markdown::schemas::{Route, YamlOutcome};
 
 use crate::claudine_schemas::{Discovered, SchemaRepo, problems, shipped_bundle};
 
@@ -52,7 +52,7 @@ fn assert_row(repo: &SchemaRepo, discovered: &Discovered, name: &str, text: &str
         )
         .expect("judged")
         .report;
-    assert_verdict(name, &report, expect);
+    assert_verdict(name, report.valid, &problems(&report), expect);
 }
 
 pub(super) fn yaml_sequence(path: &Path) -> ResolvedCompositionSource {
@@ -78,16 +78,15 @@ fn assert_task_rows(rows: &[(&str, &str, Expect)]) {
     for (name, text, expect) in rows {
         let path = repo.write_document(&format!("{name}.yaml"), text);
         let validation = yaml_contract(&discovered, &path, text);
-        assert_verdict(name, &validation.report, expect);
+        assert_verdict(name, validation.report.valid, &problems(&validation.report), expect);
     }
 }
 
-fn assert_verdict(name: &str, report: &ValidationReport, expect: &Expect) {
-    let found = problems(report);
+fn assert_verdict(name: &str, valid: bool, found: &[(String, String)], expect: &Expect) {
     match expect {
-        Valid => assert!(report.valid, "{name}: {found:?}"),
+        Valid => assert!(valid, "{name}: {found:?}"),
         Invalid(expected) => {
-            assert!(!report.valid, "{name} is invalid");
+            assert!(!valid, "{name} is invalid");
             for (pointer, needle) in *expected {
                 assert!(
                     found.iter().any(|(path, message)| path == pointer && message.contains(needle)),
@@ -389,7 +388,7 @@ fn sequence_declarations_are_typed_alike_on_disk_and_embedded() {
     const TASK_TEMPLATE_NUMBER: &str = "kind: sequence\nsequence:\n    - name: outer\n      template: 3\n      sequence:\n          - one\n";
     let rows: [(&str, &str, Expect); 3] = [
         ("declarations-valid", VALID, Valid),
-        ("root-state-number", ROOT_STATE_NUMBER, Invalid(&[("/$state", "")])),
+        ("root-state-number", ROOT_STATE_NUMBER, Invalid(&[("/$state", "`$state` must be a schema mapping")])),
         ("task-template-number", TASK_TEMPLATE_NUMBER, Invalid(&[("/sequence/0/template", "object")])),
     ];
 
@@ -401,14 +400,22 @@ fn sequence_declarations_are_typed_alike_on_disk_and_embedded() {
         rows.iter()
             .map(|(name, text, expect)| {
                 let path = repo.write_document(&format!("{name}.yaml"), text);
-                let report = yaml_contract(discovered, &path, text).report;
-                assert_verdict(name, &report, expect);
-                (report.valid, problems(&report))
+                let validation = yaml_contract(discovered, &path, text);
+                let mut found = problems(&validation.report);
+                found.extend(validation.list_findings.iter().map(|finding| {
+                    (finding.property().to_string(), finding.message().to_string())
+                }));
+                assert_verdict(name, validation.report.valid, &found, expect);
+                (validation.report.valid, found)
             })
             .collect()
     };
-    let on_disk = verdicts(&disk, &disk.discover_installed().expect("the installed bundle loads"));
-    let in_binary = verdicts(&embedded, &embedded.discover().expect("the compiled bundle loads"));
+    let on_disk = verdicts(
+        &disk,
+        &disk.discover_installed_inventory(RegistrationInventory::claudine_lists()).expect("the installed format 4 bundle loads"),
+    );
+    let compiled = std::sync::Arc::clone(claudine::composition::schema::bundle::claudine_hosts());
+    let in_binary = verdicts(&embedded, &embedded.discover_with_hosts(compiled).expect("the compiled format 4 bundle loads"));
     assert_eq!(on_disk, in_binary, "installed and compiled verdicts agree");
 }
 

@@ -146,7 +146,7 @@ fn root_body(topic: &str) -> Vec<(&'static str, String)> {
 
 fn prompt_task(topic: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", "---\nagent: goose\nsequence:\n  - name: task\n    prompt: task.md\n---\n".to_string()),
+        ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: task\n    prompt: task.md\n".to_string()),
         ("task.md", format!("---\ntopic: \"{topic}\"\n---\nHi\n\n::file ./{{{{ topic }}}}.md\n")),
     ]
 }
@@ -186,12 +186,12 @@ fn a_root_body_target_reading_a_literal_composes() {
 
 #[test]
 fn a_prompt_task_target_reading_its_own_shell_probe_value_is_the_discovery_refusal() {
-    assert_paired("shape-prompt-task", &prompt_task(PROBE), &["sequence", "seq.md"], Dry::Refused, 1, 0);
+    assert_paired("shape-prompt-task", &prompt_task(PROBE), &["sequence", "seq.yaml"], Dry::Refused, 1, 0);
 }
 
 #[test]
 fn a_prompt_task_target_reading_a_literal_composes() {
-    assert_paired("shape-prompt-task-literal", &prompt_task("zz"), &["sequence", "seq.md"], Dry::Proven, 0, 1);
+    assert_paired("shape-prompt-task-literal", &prompt_task("zz"), &["sequence", "seq.yaml"], Dry::Proven, 0, 1);
 }
 
 /// The same probe in the task's `with:` reaches the prompt as data, which
@@ -201,12 +201,12 @@ fn a_prompt_task_target_reading_a_literal_composes() {
 fn a_prompt_task_target_reading_a_with_probe_value_is_not_checked() {
     let files = vec![
         (
-            "seq.md",
-            format!("---\nagent: goose\nsequence:\n  - name: task\n    prompt: task.md\n    with:\n      topic: \"{PROBE}\"\n---\n"),
+            "seq.yaml",
+            format!("kind: sequence\nagent: goose\nsequence:\n  - name: task\n    prompt: task.md\n    with:\n      topic: \"{PROBE}\"\n"),
         ),
         ("task.md", "---\n$schema:\n  topic: string(required)\n---\nHi\n\n::file ./{{ topic }}.md\n".to_string()),
     ];
-    assert_paired("shape-prompt-task-with", &files, &["sequence", "seq.md"], Dry::Unchecked("transclusion"), 0, 1);
+    assert_paired("shape-prompt-task-with", &files, &["sequence", "seq.yaml"], Dry::Unchecked("transclusion"), 0, 1);
 }
 
 /// R7-F3.S5: a frontmatter `$( … )` the passive preview leaves as written
@@ -216,7 +216,7 @@ fn a_prompt_task_target_reading_a_with_probe_value_is_not_checked() {
 /// swallowed there). A literal value is the control both runs pass.
 fn prompt_task_command(topic: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", "---\nagent: goose\nsequence:\n  - name: task\n    prompt: task.md\n---\n".to_string()),
+        ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: task\n    prompt: task.md\n".to_string()),
         ("task.md", format!("---\ntopic: \"{topic}\"\n---\nHi\n\n::shell {PRINT_ARGUMENT} {{{{ topic }}}}\n")),
     ]
 }
@@ -228,12 +228,12 @@ const PRINT_ARGUMENT: &str = if cfg!(windows) { "where" } else { "echo" };
 
 #[test]
 fn a_prompt_task_command_reading_its_own_shell_expansion_is_the_discovery_refusal() {
-    assert_paired("shape-prompt-task-shell", &prompt_task_command("$(echo zz)"), &["sequence", "seq.md", "--yolo"], Dry::Refused, 1, 0);
+    assert_paired("shape-prompt-task-shell", &prompt_task_command("$(echo zz)"), &["sequence", "seq.yaml", "--yolo"], Dry::Refused, 1, 0);
 }
 
 #[test]
 fn a_prompt_task_command_reading_a_literal_runs() {
-    assert_paired("shape-prompt-task-shell-literal", &prompt_task_command("hostname"), &["sequence", "seq.md", "--yolo"], Dry::Unchecked("`::shell` directive"), 0, 1);
+    assert_paired("shape-prompt-task-shell-literal", &prompt_task_command("hostname"), &["sequence", "seq.yaml", "--yolo"], Dry::Unchecked("`::shell` directive"), 0, 1);
 }
 
 const SECTION_SHAPE: &str = "dm.transclusion.pending_section_target";
@@ -323,10 +323,10 @@ fn pending_section_chained_task_keeps_its_scope() {
     assert_section_dependency(
         "pending-section-sequence-task",
         &[
-            ("seq.md", "---\nagent: goose\nsequence: [{name: task, prompt: ./doc.md}]\n---\n".into()),
+            ("seq.yaml", "kind: sequence\nagent: goose\nsequence: [{name: task, prompt: ./doc.md}]\n".into()),
             ("doc.md", format!("---\nepilogue: '{SECTION_COMMAND}'\n---\nVisible.\n")),
         ],
-        &["sequence", "seq.md"], "epilogue", "doc.md", Some(2), true, false,
+        &["sequence", "seq.yaml"], "epilogue", "doc.md", Some(2), true, false,
     );
 }
 
@@ -335,10 +335,10 @@ fn pending_section_inline_task_keeps_its_scope() {
     assert_section_dependency(
         "pending-section-sequence-inline",
         &[
-            ("seq.md", "---\nagent: goose\nsequence: [{name: task, prompt: ./doc.md}]\n---\n".into()),
+            ("seq.yaml", "kind: sequence\nagent: goose\nsequence: [{name: task, prompt: ./doc.md}]\n".into()),
             ("doc.md", format!("---\nkind: inline-compose\nprologue: '{SECTION_COMMAND}'\nprompt: Visible.\n---\n")),
         ],
-        &["sequence", "seq.md"], "prologue", "doc.md", Some(3), true, false,
+        &["sequence", "seq.yaml"], "prologue", "doc.md", Some(3), true, false,
     );
 }
 
