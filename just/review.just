@@ -132,7 +132,7 @@ fix +args:
     }
 
     review_agent="codex"
-    review_model="gpt-6.2-sol"
+    review_model="gpt-6.1-sol"
     implement_agent="claude"
     implement_model="opus"
 
