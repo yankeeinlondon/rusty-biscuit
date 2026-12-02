@@ -169,6 +169,15 @@ medians on an M4 Max under load (old and new binaries run side by side):
   `shipped_artifact_is_fresh` tests fail until you do. Under the
   `work-counters` feature, `ShippedRuntimePreparation` and the
   `ArtifactFallback*` counters show a fallback deterministically.
+- **A refused edited bundle costs one preparation per importer.** A
+  registration reports every refusal, and a failed import is never
+  memoized, so a broken library is prepared again (and replayed for error
+  order) by every trigger and library that imports it: about 0.5 s each in
+  debug, 4.5–5 s for Claudine's whole bundle. When the edit, not the
+  shipped corpus, is the subject, load only the edited file, the triggers
+  that judge the probes, and their imports, and keep one control against
+  the whole bundle (`reduced` and `walk_full_bundle_controls` in
+  `claudine/lib/tests/l1/claudine_schemas_matrix.rs`: cells 5 s → 1.4 s).
 
 What remains per process is not precompiled: compiling each effective
 schema into a validator (once per layered identity, and per document folder
