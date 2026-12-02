@@ -3,7 +3,7 @@ kind: plan
 total-phases: 5
 created: 2026-12-01
 status: planned
-phase: 4
+phase: 6
 agent: codex/default
 yolo: true
 source_files_during_phase_1:
@@ -53,6 +53,55 @@ docs_updated_during_phase_3: []
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3:
 - .claude/skills/os/windows.md
+source_files_during_phase_4:
+- scripts/sweep-schedule.py
+- scripts/windows-sweep-schedule.ps1
+- scripts/test-sweep.py
+- scripts/test-sweep-windows.ps1
+docs_updated_during_phase_4: []
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+- .claude/skills/os/macos.md
+source_files_during_phase_5: []
+docs_updated_during_phase_5:
+- docs/kache-strategy.md
+- docs/initialization.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+- .claude/skills/rust-devops/SKILL.md
+- .claude/skills/kache/SKILL.md
+- .claude/skills/os/build-hosts.md
+- .claude/skills/os/macos.md
+source-code:
+- scripts/sweep_scope.py
+- scripts/windows-sweep-scope.ps1
+- scripts/test-sweep.py
+- scripts/test-sweep-windows.ps1
+- scripts/sweep-report.py
+- scripts/sweep.sh
+- scripts/sweep-host.sh
+- scripts/ensure-cargo-sweep.sh
+- scripts/cargo-path.sh
+- scripts/windows-sweep-policy.ps1
+- scripts/windows-cargo-sweep.ps1
+- scripts/windows-sweep-preview.ps1
+- scripts/storage-preflight.sh
+- justfile
+- scripts/sweep-schedule.py
+- scripts/linux-cargo-sweep.sh
+- scripts/macos-cargo-sweep.sh
+- scripts/windows-sweep-schedule.ps1
+- scripts/windows-sweep-remote.ps1
+documentation:
+- docs/kache-strategy.md
+- docs/initialization.md
+- .claude/skills/os/macos.md
+- .claude/skills/os/windows.md
+- .claude/skills/rust-devops/SKILL.md
+- .claude/skills/kache/SKILL.md
+- .claude/skills/os/build-hosts.md
+completed-phase: 5
+implemented: true
 ---
 
 # Fix Cargo sweep scope and schedule anchoring
@@ -151,12 +200,12 @@ Read Cargo’s metadata output through the platform JSON loader and validate the
 
 ### Wave 4
 
-- [ ] **Unix fixtures**
+- [x] **Unix fixtures**
   - Extend `scripts/test-sweep.py` using temporary Git repositories with fixture-only identity, primary and two linked worktrees, a locked detached worktree with spaces, a missing/prunable registration, and a nested independent clone. Add a registered nested worktree case, a symlink alias, shared external and cross-volume output cases, and a configured target reached through an alias into an unselected checkout. Record worktree order, target users, Cargo cwd and arguments, and byte estimates. Assert identical scope and estimates from the three launch directories and a single aggregate for a direct multi-root preview.
   - Add a per-volume threshold crossing from an earlier owner, APFS shared-capacity and distinct-capacity cases, an overlapping candidate and a multiply linked file spanning passes/targets, and completeness tests for permission denial and a checkout removed after discovery. Verify an orphan removed once, a fresh candidate left intact, and both overlap directions against registered/configured protection, including with explicit scopes. Exercise orphan markers above and below the depth boundary, a checkout above and below a candidate, and uncertainty in the safety scan. Assert a build starting between passes or before retry defers successfully and that a tool failure after a completed pass exits nonzero with a partial-run log.
   - Use controlled scheduler tools to verify systemd and cron migration, an unrelated cron row, unit paths with spaces and `%`, an older or incomplete primary, start failure and restoration, and a legacy missing runner with an existing working directory. Exercise launchd action and plist round-trips, stored settings versus the manual environment, and read-only live inspection. Check `all` and Unix remote fallback through the dispatched command with a stub SSH transport.
   - Own the suite dispatcher in `test-sweep.py`. On Windows invoke `powershell.exe -NoProfile -NonInteractive -File scripts/test-sweep-windows.ps1` and propagate its exit status.
-- [ ] **Windows fixtures**
+- [x] **Windows fixtures**
   - Add `scripts/test-sweep-windows.ps1` with a thin in-process harness for Task Scheduler cmdlets, volume responses, and process checks. Use real Git for temporary worktrees, a directory junction to prove physical aliasing, and a temporary Cargo workspace. Record executable, working directory, manifest, configured target, and cap for each fake cargo-sweep invocation.
   - Cover matching preview/run scope, an external configured shared target, an unselected checkout boundary, missing or unreadable scope, real temporary removal with a controlled reported volume delta, and manual cap versus registered cap. Exercise explicit `-RepoRoot` and the `storage-preflight.sh` `-RepoRoot` argument from Windows Bash, using low-space/recovered-space responses and recorded native arguments. Run a fake scheduled action after linked-worktree removal and addition, verify legacy runner inspection and failed replacement state, and exercise both Windows SSH loaders with a stub destination on an older checkout. Reject any write during preview other than transient fixture/transport staging.
 
@@ -168,16 +217,16 @@ Read Cargo’s metadata output through the platform JSON loader and validate the
 
 ### Wave 5
 
-- [ ] **Update guides**
+- [x] **Update guides**
   - Update `docs/kache-strategy.md` and `docs/initialization.md`. Replace single-checkout and orphan-by-construction claims with examples of multiple worktrees, explicit scope, external/shared targets, per-volume cap selection, and estimated versus observed free space. Document the established host fallback order and the actual schedule state and policy settings shown by status.
   - Explain the repair sequence with `just install-sweep` after updating the primary checkout, then `just sweep-status` on that machine. Document scheduler cadence, logs, and the primary-checkout contract. Update the sweep summaries in `.claude/skills/rust-devops/SKILL.md`, `.claude/skills/kache/SKILL.md`, and `.claude/skills/os/build-hosts.md`. Preserve historical measurements and clarify that a separate standing clone is outside the scheduled checkout scan.
-- [ ] **Exercise platforms**
+- [x] **Exercise platforms**
   - Run the Unix fixture on local native Linux and the configured `BUILD_WSL` and `BUILD_MACOS` hosts. Run the native fixture on `BUILD_WIN`. Use `ssh -T -o BatchMode=yes -o ConnectTimeout=15`, stage only the test and script files in remote temporary directories, and use `bash -lc` for WSL so it has its normal Cargo path. On macOS run the suite with the host’s Python 3 and Bash. On Windows use the native `py -3` launcher and PowerShell `-NoProfile -NonInteractive`. Remove test scratch directories. All operations use controlled scheduler responses and temporary output paths. Record the exact command, host environment, test count, and result for each leg. A disconnected configured host gets one reconnect and a recorded verification failure when the reconnect fails. Resume the remaining evidence work independently.
   - Prove the Rust tool boundary on Linux with the installed cargo-sweep and a dependency-free temporary Git workspace. Use `cargo generate-lockfile --offline` and `CARGO_INCREMENTAL=1 cargo build --offline --locked` in that workspace. Set `SWEEP_INCREMENTAL_MAX_GIB=0` and use a fixture-only cache search directory. Run `sweep.sh --dry-run <fixture-root>` followed by `sweep.sh <fixture-root>`. Verify that preview leaves the populated incremental directory in place, cleanup removes it, the Cargo passes ran on that target, and the result contains the observed volume delta. The pre-plan trace found cargo-sweep 0.8.0 on native Linux and verified its metadata path against this checkout.
 
 ### Final acceptance
 
-- [ ] **Inspect live status**
+- [x] **Inspect live status**
   - Run `just sweep-status` once from `/home/build/wt/rusty-biscuit/feat-fix-sequence` on `build-linux` after the fixture checks. Confirm `feat-fix-sequence` and `fix/schema-cache` appear in discovery order after the primary, their targets are identified, and they share a single projection. Compare the schedule section to read-only `systemctl --user show` and the last unit journal result. Record the actual displayed state and any incomplete input by path. Take this evidence without running cleanup, installing dependencies, refreshing the launch registration, or repeating size surveys.
-- [ ] **Audit completion**
+- [x] **Audit completion**
   - Check each acceptance criterion in `./spec.md` against the fixture names and live evidence. Confirm shell and PowerShell quoting round-trips, log and exit results on every entry, the set of shipped SSH files, and `git diff --check`. Confirm documentation matches the observed behavior and update behavior comments with their code. Record remaining verification failures and the live operational state for the review after Phase 5.

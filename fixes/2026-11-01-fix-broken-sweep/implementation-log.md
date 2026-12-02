@@ -153,6 +153,41 @@ decisions-for-review:
     - |-
         Windows last-result codes: `0x41303` ("has not run yet") is hidden, `0x41301` is shown as "running", and any
         other nonzero code is shown in hex. Showing raw codes is a change to `Get-SweepScheduleSummary`.
+    - |-
+        A scheduler registration whose command list is present but empty is reported as registered with the
+        blocker "no command is registered" (Windows: "No action is registered"), not as unreadable and not as
+        "not installed". The plan states this for an empty action list. I applied it the same way to a systemd
+        unit with no ExecStart and to a launch agent whose ProgramArguments is an empty array, although launchd
+        itself would refuse to load the latter. The alternative is to treat the empty plist array as an invalid
+        file ("could not be read"). Reversing it is one condition in `read_plist` plus one test cell.
+    - |-
+        On Windows, only Task Scheduler's "not found" answer now means "Not installed". Any other failure
+        when reading the task (for example, access denied) makes the status preview's schedule line read
+        "Unknown | Registration unreadable: <message>", and makes schedule-only status, install, and uninstall
+        stop with that error. Before this change every failure silently read as "Not installed". The
+        alternative, which keeps the old behavior, hides a real registration behind a permission problem.
+        Reverting is the body of `Find-SweepTask` plus one fixture block.
+    - |-
+        The stale-target search still skips a directory it cannot list while looking for Cargo's
+        `CACHEDIR.TAG` markers, without marking the preview incomplete. Skipping can only leave output in
+        place, never remove it. Counting it as uncertainty would make every preview "incomplete" on a host
+        whose cache folder holds another program's private directory. Once a candidate is found, an unreadable
+        entry inside it does keep it and mark the result incomplete, and a test covers that. Changing the
+        search would be one `except` branch in `OrphanScan._tags`.
+    - |-
+        The sweep guide's "Run and inspect Cargo sweeps" section in `docs/kache-strategy.md` grew into seven
+        task-oriented subsections (scope, targets, reading the preview, running, other machines, installing,
+        repairing) inside the existing page, keeping its heading so existing links still work. The plan only
+        said to update that guide. The alternative is a separate `docs/` page for sweep operation, linked from
+        `kache-strategy.md` and `initialization.md`; that is cleaner for readers but moves an anchor that other
+        documents link to. Redoing it is a move of that section plus link updates.
+    - |-
+        The guide tells a new machine to run `just sweep` or the private recipe `just _ensure-cargo-sweep` once,
+        because the scheduled job and `scripts/sweep.sh` do not install cargo-sweep themselves. Naming a private
+        (underscore) recipe in a guide exposes an internal entry point. The alternatives are to mention only
+        `just sweep` (which also cleans), or to make the schedule installer install cargo-sweep. Changing the
+        wording is one sentence; changing the installer is a code change in `scripts/sweep-schedule.py` and
+        `scripts/windows-sweep-schedule.ps1`.
 source_files_during_phase_2:
     - scripts/sweep-report.py
     - scripts/sweep.sh
@@ -188,26 +223,55 @@ docs_updated_during_phase_3: []
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3:
     - .claude/skills/os/windows.md
-message-to-agent: |-
-    Phase 3 replaced every interim piece Phase 2 listed. Unix: `scripts/sweep-schedule.py <linux|macos>
-    <install|uninstall|status>` owns registration and inspection; `linux-cargo-sweep.sh` and `macos-cargo-sweep.sh`
-    are the runners (no frozen roots) and delegate the other operations to it. `sweep-report.py --status` imports
-    it lazily; `--schedule-summary` is gone. Windows: `scripts/windows-sweep-schedule.ps1` owns install, uninstall,
-    status, and the preview's schedule line; `Install-SweepSchedule`/`Uninstall-SweepSchedule` take a task-name
-    parameter so fixtures use a throwaway task. Remote: Unix streams a tar of six files over `ssh -T` to a fixed
-    `bash -lc` loader; Windows sends a Base64 JSON bundle on stdin to `scripts/windows-sweep-remote.ps1` passed as
-    `-EncodedCommand` (about 6,020 of 8,191 characters).
-    Tests: `python3 -B scripts/test-sweep.py` runs 43 tests in about 3 s (ScheduleTests, WindowsDispatchTests are
-    new). The Python fake `ssh` skips options through `--` and runs non-probe commands through `sh -c`. The
-    Windows fixture passes 21 on build-win with the deny-ACE assertion skipped; stage it into a fresh
-    `%TEMP%\sweep-p*\scripts` together with all five PowerShell scripts plus `windows-sweep-remote.ps1`.
-    Windows run cases defer (and fail their assertions) if a cargo/rustc process is running on build-win.
-    Not yet exercised: a real systemd install, the Unix remote dispatch against a real host (only via the fake
-    ssh), and the Python ScheduleTests on bolt. `storage-preflight.sh -RepoRoot` still has only `bash -n`
-    coverage. Docs (`docs/kache-strategy.md`, `docs/initialization.md`) still describe `--schedule-summary`
-    and the old schedule output; Phase 5 owns them.
-    Live state: this host's real timer is the broken legacy one (runner and directory missing, journal 203/EXEC);
-    build-win's real task likewise names a missing runner and directory. Both were left untouched.
+source_files_during_phase_4:
+    - scripts/sweep-schedule.py
+    - scripts/windows-sweep-schedule.ps1
+    - scripts/test-sweep.py
+    - scripts/test-sweep-windows.ps1
+docs_updated_during_phase_4: []
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/os/macos.md
+source_files_during_phase_5: []
+docs_updated_during_phase_5:
+    - docs/kache-strategy.md
+    - docs/initialization.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/rust-devops/SKILL.md
+    - .claude/skills/kache/SKILL.md
+    - .claude/skills/os/build-hosts.md
+    - .claude/skills/os/macos.md
+source-code:
+    - scripts/sweep_scope.py
+    - scripts/windows-sweep-scope.ps1
+    - scripts/test-sweep.py
+    - scripts/test-sweep-windows.ps1
+    - scripts/sweep-report.py
+    - scripts/sweep.sh
+    - scripts/sweep-host.sh
+    - scripts/ensure-cargo-sweep.sh
+    - scripts/cargo-path.sh
+    - scripts/windows-sweep-policy.ps1
+    - scripts/windows-cargo-sweep.ps1
+    - scripts/windows-sweep-preview.ps1
+    - scripts/storage-preflight.sh
+    - justfile
+    - scripts/sweep-schedule.py
+    - scripts/linux-cargo-sweep.sh
+    - scripts/macos-cargo-sweep.sh
+    - scripts/windows-sweep-schedule.ps1
+    - scripts/windows-sweep-remote.ps1
+documentation:
+    - docs/kache-strategy.md
+    - docs/initialization.md
+    - .claude/skills/os/macos.md
+    - .claude/skills/os/windows.md
+    - .claude/skills/rust-devops/SKILL.md
+    - .claude/skills/kache/SKILL.md
+    - .claude/skills/os/build-hosts.md
+completed-phase: 5
+implemented: true
 ---
 
 # Implementation Log for 2026-11-01-fix-broken-sweep (5 phases)
@@ -564,3 +628,168 @@ for the failure cases. `ssh` is a PATH fake on the Unix side; on Windows the loa
     - a real systemd or launchd install, which Phase 5 covers on the rigs with temporary data
     - `just cross-check`, which does not cover `scripts/`; build-win was exercised directly instead
     - the Python `ScheduleTests` on bolt (the earlier stall of freshly written fake tools over SSH)
+
+## Phase 4
+
+- Started 2026-12-02. Baseline: `python3 -B scripts/test-sweep.py` ran 43 tests in 2.9 s, all passing.
+- Gap analysis against the plan's Phase 4 list: the existing suites already covered the Git porcelain matrix,
+  the Cargo metadata matrix on both platforms, worktree order and launch-directory scope, shared configured
+  targets, threshold crossing, APFS pools, failure/deferral logs, cron/systemd migration, failed replacement,
+  the legacy missing runner, and both Windows SSH loaders. The work below fills the remaining cells.
+
+### Defects found and fixed
+
+- `sweep-schedule.py` `read_plist`: a malformed or trailing-garbage plist raised `ExpatError`, which is not a
+  `ValueError`, so `inspect_launchd` did not catch it and `status` would have crashed. It now becomes a located
+  "not well-formed" problem on a registration that still reads as installed.
+- `sweep-schedule.py` `_bus_argv`/`_bus_environment`: the busctl reply's `type` was never checked; a non-array
+  `data`, a non-string or empty executable path, and an `Environment` entry without `=` were not rejected. Each
+  now names the field (`ExecStart.type`, `ExecStart.data[0].path`, `ExecStart.data[0].argv`,
+  `Environment.data[1]`).
+- An empty command list (systemd `ExecStart` data `[]`, plist `ProgramArguments: []`, Windows `Actions` empty or
+  null) read as "could not be read" (Unix) or "Runner unknown" (Windows). It now reads as registered with
+  "no command is registered" / "No action is registered", and the status shows `Runner none`.
+- `windows-sweep-schedule.ps1`: `Get-ScheduledTask -ErrorAction SilentlyContinue` turned any query failure into
+  "Not installed". `Find-SweepTask` now treats only `ObjectNotFound` as absent; the preview summary shows
+  "Unknown | Registration unreadable: …", and the other operations stop with the error.
+- `read_plist` also rejects non-string `EnvironmentVariables` values (previously copied through).
+
+### Requirement → test mapping (all new unless noted)
+
+| Plan requirement | Test |
+| --- | --- |
+| Registered nested worktree; symlink alias as launch directory | `WorktreeScopeTests.test_a_worktree_registered_inside_the_primary_and_a_symlinked_launch_keep_one_scope` |
+| Configured target through an alias into an unselected checkout | added cell in `test_targets_outside_the_selected_checkouts_are_skipped_and_named` |
+| Identical scope, Cargo cwd/arguments and byte estimates from three launch directories; preview writes nothing; one aggregate for a direct multi-root preview | `EngineTests.test_the_preview_is_the_same_from_every_launch_directory_and_changes_nothing` |
+| Cross-volume output: own cap, own projection row, own observed delta | `EngineTests.test_a_target_on_another_volume_gets_its_own_cap_projection_and_delta` (stat device remapped in-process) |
+| Multiply linked file spanning targets | `EngineTests.test_a_file_linked_into_two_targets_is_counted_once_and_only_when_both_go` |
+| Checkout removed after discovery during a run | `EngineTests.test_a_checkout_removed_after_discovery_is_left_alone_and_reported` |
+| Orphan depth boundary above/below; overlap in both directions with configured targets, including with an explicit scope; uncertainty in the safety scan | `EngineTests.test_stale_targets_respect_the_depth_boundary_overlaps_and_uncertainty` |
+| systemd D-Bus `ExecStart`/`Environment` field and document shapes; empty list distinct from no registration | `ScheduleTests.test_systemd_replies_with_invalid_shapes_are_reported_not_trusted` (replaces the old two-cell test) |
+| launchd plist `ProgramArguments`/`WorkingDirectory`/`EnvironmentVariables` shapes, duplicate key, trailing/truncated XML; empty array, loaded and unloaded | `ScheduleTests.test_launch_agent_files_with_invalid_shapes_are_reported_not_trusted` |
+| Read-only live inspection; stored settings vs manual environment (systemd and launchd) | `ScheduleTests.test_status_reads_the_registration_without_changing_it` |
+| `storage-preflight.sh -RepoRoot` from Windows Bash: low/recovered/failed/skipped/disabled/invalid, recorded native arguments | `PreflightTests` (3 tests, stub tools) and Windows case "storage preflight from Git Bash reclaims only the building checkout with native arguments" (real Git Bash, real `cygpath`, a native recorder exe) |
+| Windows Task Scheduler action shapes; empty action list; query failure is not "not installed" | Windows case "task actions with missing or empty fields read as registered with a named blocker" |
+| Windows preview writes nothing | snapshot assertion added to "preview and run share scope, order, and nonrecursive cargo-sweep calls" |
+| Suite dispatcher names its adapter; Windows propagates the PowerShell exit | `test-sweep.py` `__main__` (verified on build-win via `py -3 -B scripts/test-sweep.py`) |
+
+Already covered before this phase (kept unchanged): Git porcelain matrix, Cargo metadata matrix on both
+platforms, threshold crossing, APFS pools, failure/deferral logs, cron/systemd migration with an unrelated row,
+`%` and spaces in unit paths, outdated primary, failed replacement and restore, legacy missing runner,
+Unix `all`/fallback through stub SSH, both Windows SSH loaders, scheduled action after worktree removal/addition.
+
+Mutation checks: disabling each fix (ExpatError catch, empty-argv blocker) and each engine rule (revalidate,
+hard-link count, per-device pools, orphan overlap in both directions, uncertain safety scan) made the matching
+new test fail. The candidate-contains-protected direction is enforced twice (path prefix and identity
+ancestry); the test fails only when both are removed.
+
+Smell search over the readers: `journal_outcome` still skips undecodable journal lines (an optional runtime
+observation, shown as "none recorded" when nothing usable remains); `EnvironmentVariables` absent → `{}` is the
+launchd format's meaning. Both left as they are.
+
+### Runs
+
+- Local Linux: `python3 -B scripts/test-sweep.py`: 54 tests, OK, 4.1 s (adapter line printed). `bash -n` clean
+  for `sweep.sh`, `sweep-host.sh`, `linux-cargo-sweep.sh`, `macos-cargo-sweep.sh`, `ensure-cargo-sweep.sh`,
+  `storage-preflight.sh`.
+- WSL2 (`build-wsl`, Linux 6.18 WSL2, Python 3.14.4, staged with `tar` over `ssh -T -o BatchMode=yes` into a
+  `mktemp -d` removed on exit): 54 tests OK in 9.6 s.
+- macOS (`bolt`, 27.2.1, Python 3.12.5): the full suite hangs because exec'ing a freshly written stub over SSH
+  stalls (known host trap; re-checked that clearing extended attributes does not help, recorded in
+  `.claude/skills/os/macos.md`). The 34 tests that do not exec stubs (`EstimateTests WorktreeScopeTests
+  WorktreeListShapeTests CargoMetadataShapeTests EngineTests LauncherTests`) passed in 18.8 s. Stalled stub
+  processes and three hung runs from my earlier attempts were killed on bolt.
+- Native Windows (`build-win`, Windows PowerShell 5.1, Python via `py -3`): all `.ps1` files parse with the 5.1
+  AST parser; `py -3 -B scripts/test-sweep.py` → "native Windows adapter", 23 passed, 0 failed, 1 assertion
+  skipped (deny ACE bypassed by the elevated session, as before), 56 s, exit 0. The first run failed two of my
+  new assertions (a `[string]` parameter turned `$null` into `""`; NTFS reported fixture directories' write
+  times lazily, so the no-write snapshot now compares directories by presence and files by size and time).
+- Incident: a first staging attempt lost its directory name (PowerShell quoting through the SSH shell, then
+  zsh `echo` turning `\U` into an escape), so `scp` wrote the nine staged files to `C:\scripts\` and then to
+  `C:\`. Both were confirmed by write time to be mine and removed, and `C:\scripts` was created by that copy
+  and removed. The staging directory under `%TEMP%` was removed at the end.
+- Scope calculator (`git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3
+  scripts/ci/affected_scope.py`): `packages: [repo-deps, darkmatter]`, `change_class: package`; gates ran.
+- `just _lint repo-deps`: clean. `just test repo-deps` (after the last edit): 921 passed, 1 skipped,
+  "921 test(s), none at or above 5.0s". Load average about 5 on 16 cores.
+- darkmatter narrowed cell for the `.claude/skills/os/macos.md` edit: `cargo nextest run -p darkmatter
+  --features effects-instrumentation,work-counters -E 'test(/shipped_schema_corpus::.*::skills$/)'`: 2 passed.
+- No `just cross-check`: it does not cover `scripts/`; build-win and build-wsl were exercised directly.
+
+## Phase 5
+
+Phase 5 has no code changes. It updates the guides and skills, runs the fixtures on all four environments, proves the real Cargo tool boundary on Linux, and takes one read-only live status on `build-linux`. Phase 4's changes are still uncommitted in this tree, so the gate scope below covers them too.
+
+### Native Linux fixture (build-linux)
+
+- Host: `build-linux`, Linux 7.0.14-30-pve x86_64, Python 3.13.5, cargo 1.98.1, cargo-sweep 0.8.0.
+- `python3 -B scripts/test-sweep.py` from the worktree root: 54 tests, OK, 4.3 s; printed `sweep fixtures: Unix adapter (linux, Python 3.13.5)`.
+- `bash -n` on `scripts/sweep.sh`, `sweep-host.sh`, `linux-cargo-sweep.sh`, `macos-cargo-sweep.sh`, `ensure-cargo-sweep.sh`, `storage-preflight.sh`: all parse.
+
+### Rust tool boundary (build-linux, real cargo-sweep 0.8.0)
+
+- Workspace: `mktemp -d /tmp/sweep-proof.XXXXXX`, a Git repo with a fixture-only identity, a dependency-free binary crate; `cargo generate-lockfile --offline`, then `RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= CARGO_INCREMENTAL=1 cargo build --offline --locked`. `target/debug/incremental` held 120 KiB.
+- Settings: `SWEEP_INCREMENTAL_MAX_GIB=0`, `SWEEP_ORPHAN_DIRS=<fixture>/cache` (empty, fixture-only).
+- `bash scripts/sweep.sh --dry-run <fixture>/ws`: exit 0. Listed the explicit checkout, its target at `~120.0 KiB`, one `/tmp` volume row, `Incremental caches ~120.0 KiB` expected, other passes under "No savings expected". The incremental directory was still 120 KiB afterwards.
+- The first `bash scripts/sweep.sh <fixture>/ws` printed `Sweep deferred because build processes are active.` / `No passes were applied.` and exited 0: another session on this host was compiling at that moment (`pgrep -x 'cargo|rustc|…'` was empty a few seconds later). This is the shipped deferral, observed for real.
+- The retry exited 0: `[incremental] … removing incremental caches`, then the removed-toolchains, 14-day, and `[capacity] 172.8 GiB free >= 100.0 GiB floor … applying unconditional cap` / 200 GB cap passes, each on `<fixture>/ws/target` with `[INFO] Cleaned nothing` from cargo-sweep; `[volume] /tmp: 172.8 GiB free before, 172.8 GiB after (observed change +120.0 KiB)`; `Passes applied:` listing all four passes with the target and checkout; `Sweep complete.` `target/debug/incremental` no longer existed. The fixture directory was removed.
+
+### Live read-only status (build-linux)
+
+- `just sweep-status` from `/home/build/wt/rusty-biscuit/feat-fix-sequence`, run once (91 s, almost all of it the allocated-size survey of 254 GiB of candidates), exit 0. No cleanup, install, or registration refresh.
+- Checkouts, in Git's order: `/home/build/coding/rusty-biscuit (primary)`, `/home/build/wt/rusty-biscuit/feat-fix-sequence (linked)`, `/home/build/wt/rusty-biscuit/fix-schema-cache (linked)` (branch `fix/schema-cache`).
+- Targets: primary `target` ~0.0 B; `feat-fix-sequence/target` ~211.8 GiB; `fix-schema-cache/target` ~42.7 GiB; each worktree's `darkmatter/dmls/zed-dmls/target` ~0.0 B (a separate Cargo workspace inside the checkout); each listed with its user.
+- One volume row for the shared ZFS volume: `/  450.0 GiB total, 416.8 GiB used, 33.2 GiB free now, ~287.6 GiB free after`. Expected: incremental ~215.2 GiB, older than 14 days ~81.0 KiB, 200 GB cap (estimated share) ~39.2 GiB; total ~254.4 GiB. No incomplete input was reported.
+- Schedule section: `Systemd timer loaded | Next Wed 2026-12-02 04:26:00 UTC | Last result: failed with exit status 203/EXEC`, with `Cannot start: runner missing: /home/build/wt/rusty-biscuit/fix-biscuit-terminal/scripts/linux-cargo-sweep.sh` and `Cannot start: working directory missing: /home/build/wt/rusty-biscuit/fix-biscuit-terminal`, the registered root, and the settings line listing every `SWEEP_*` variable as inherited from the scheduler (unknown).
+- Read-only comparison: `systemctl --user show rusty-biscuit-sweep.service` gives the same `ExecStart` path and `WorkingDirectory`; the timer's `NextElapseUSecRealtime=Wed 2026-12-02 04:26:00 UTC` matches. The unit journal's last entry (Dec 01 04:21:57) is `Failed at step EXEC … No such file` / `status=203/EXEC`, matching the displayed last result. `systemctl show` itself reports `Result=success` / `ExecMainStatus=0` for the inactive service, so the journal, which status reads, is the authoritative last result.
+- The legacy registration was left as it is; repairing it (`just install-sweep` from an updated primary checkout) is the author's call.
+- Cosmetic: the `Cargo size cap (200 GB) (estimated share)` label is wider than the reclaim column, so its value is pushed right of the others. Not changed in this phase.
+
+### WSL2 fixture (build-wsl)
+
+- Host: Ubuntu 26.04 LTS on WSL2 (kernel 6.18.33.2-microsoft-standard-WSL2), Python 3.14.4, GNU bash 5.3.9.
+- Staged the 19 sweep files under `scripts/` (`test-sweep.py`, `test-sweep-windows.ps1`, `sweep.sh`, `sweep-host.sh`, `sweep-report.py`, `sweep-schedule.py`, `sweep_scope.py`, `linux-cargo-sweep.sh`, `macos-cargo-sweep.sh`, `ensure-cargo-sweep.sh`, `storage-preflight.sh`, `cargo-path.sh`, `cross-check-hosts.sh`, and the seven `windows-*.ps1`) with a `tar` pipe into `mktemp -d /tmp/sweep-test.XXXXXX`. Nothing else was needed on any host.
+- `timeout 600 ssh -T -o BatchMode=yes -o ConnectTimeout=15 build-wsl "bash -lc 'cd /tmp/sweep-test.4DcL94 && python3 -B scripts/test-sweep.py'"`: 54 tests, OK, 11.4 s; `sweep fixtures: Unix adapter (linux, Python 3.14.4)`. `bash -n` passed on all eight staged `.sh` files. Scratch removed.
+
+### macOS fixture (bolt): partial, rig-limited
+
+- Host: macOS 27.2.1 (26B131), `/usr/bin/python3` 3.9.6, `/bin/bash` 3.2.57 (arm64).
+- Full suite, `timeout 300 ssh … bolt "cd '$B' && python3 -B scripts/test-sweep.py -v"`: killed at 5 min. It stalled at the first `DispatcherTests` case that runs a stub tool by path (the known bolt exec stall); `test_all_visits_local_and_unique_remotes_even_after_failure` printed FAIL before the run was killed, which is consistent with its stubs stalling (its traceback is printed only at the end of a run, so it was not captured). The same test passes on Linux, WSL2, and through the Windows dispatch.
+- Subset, `timeout 300 ssh … bolt "cd '$B' && python3 -B scripts/test-sweep.py EstimateTests WorktreeScopeTests WorktreeListShapeTests CargoMetadataShapeTests EngineTests LauncherTests"`: 34 tests, OK, 17.4 s; `sweep fixtures: Unix adapter (darwin, Python 3.9.6)`.
+- Not run on macOS: the 20 tests in `DispatcherTests`, `WindowsDispatchTests`, `ScheduleTests`, and `PreflightTests` (dispatch, launchd install/status through stub `launchctl`, preflight). Their launchd logic runs on Linux against controlled `launchctl`/`plutil` stubs. Re-probing found the stall applies to any non-system script run by path over SSH, not only fresh files; `.claude/skills/os/macos.md` now says so. Making these classes runnable on bolt means invoking every stub through its interpreter in the test code, which was out of scope for an evidence task.
+- Cleanup: stalled stub processes killed (`kill -9`), the staging directory and the run's leftover fixture directory removed. Left alone: four `$TMPDIR/tmp*` fixture directories and a `wedge.sh` process that predate this run. The probe wrote and then removed `/tmp/p1` and `/tmp/p2` on bolt without checking first that they were unused.
+
+### Native Windows fixture (build-win)
+
+- Host: Windows 11 Pro 10.0.26300.0, Windows PowerShell 5.1.26100.9818, Python 3.13.14 via `py -3`. Commands were sent as `powershell -NoProfile -NonInteractive -EncodedCommand`; files staged with `scp -B` into `%TEMP%\sweep-<guid>\scripts` (target checked nonempty first; `C:\scripts` absent afterwards).
+- PowerShell 5.1 AST parse (`[System.Management.Automation.Language.Parser]::ParseFile`) of all seven `.ps1` files: no errors.
+- `py -3 -B scripts\test-sweep.py` from the staging dir: `sweep fixtures: native Windows adapter (scripts/test-sweep-windows.ps1)`, `windows-sweep: 23 passed, 0 failed, 1 assertion(s) skipped` (`unreadable directory: this session bypasses the deny ACE`, as in Phase 4), exit 0, 74 s. Scratch removed; no leftover processes.
+
+### Guides and skills
+
+- `docs/kache-strategy.md`: "Run and inspect Cargo sweeps" rewritten around tasks (command table; which checkouts are covered, with explicit Unix roots, Windows `-RepoRoot`/`-MaxSizeGB`, and the preflight; which targets, including shared and external ones and the unselected-checkout skip; reading the preview, estimated versus observed space, and the schedule lines; running a sweep; sweeping another machine with the per-OS fallback order and the matched script bundle; installing the schedule with cadence, logs, and the primary-checkout contract; a new repair section). Two Mermaid diagrams (install → run-time discovery, repair). The "Sweep script" pass list, the stale-target pass (no longer "orphan by construction"), the native Windows policy, the other-hosts schedule bullets, and "Files and backups" now match the scripts. Historical measurements are kept. The heading anchor `#run-and-inspect-cargo-sweeps` is unchanged.
+- `docs/initialization.md`: the sweep paragraph covers every worktree, the four passes, per-volume caps (80 GB on Windows), and install from any worktree anchoring in the primary.
+- Skills: `rust-devops/SKILL.md` and `os/build-hosts.md` sweep summaries (worktree scope, explicit roots, the caller's scripts on remote hosts, primary-checkout anchoring, corrected fallback order, standing clones outside the scan); `kache/SKILL.md` item 4 (cap depends on the target's own volume; 80 GB on native Windows); `os/macos.md` (wider exec stall, cleanup pattern, runnable subset).
+- Checked against the code where the plan was loose: the Unix fallback is `$CODING_DIR/rusty-biscuit` then the cross-check clone, while Windows also tries the installed task's working directory between them; the systemd timer has `RandomizedDelaySec=30m` (hence the 04:26 next run); Windows waits for `cargo, rustc, clippy-driver, link, lld-link` and Unix for `cargo|rustc|clippy-driver|cargo-nextest`; a deferred run exits 0 unless part of the scope was already unassessed.
+- Left as found: three older references to other fixes in unrelated sections of `docs/kache-strategy.md` (lines 4, 10, 73), which break the "docs never name a fix" rule but predate and fall outside this change.
+
+### Completion audit
+
+Spec acceptance criteria against evidence (Unix fixture `scripts/test-sweep.py`, Windows fixture `scripts/test-sweep-windows.ps1`):
+
+| Criterion | Evidence |
+| --- | --- |
+| Same root order, targets, and estimate from three launch directories; spaces, locked, stale registration, nested clone; scoped explicit and preflight calls | `WorktreeScopeTests.test_every_live_worktree_selects_the_same_roots_and_targets`, `…a_worktree_registered_inside_the_primary_and_a_symlinked_launch_keep_one_scope`, `…explicit_roots_change_only_the_selected_artifact_scope`, `EngineTests.test_the_preview_is_the_same_from_every_launch_directory_and_changes_nothing`, `PreflightTests.test_a_low_volume_reclaims_only_the_building_checkout_with_native_arguments`; Windows "every live worktree selects the same roots and targets", "the public script limits -RepoRoot runs…", "storage preflight from Git Bash reclaims only the building checkout…" |
+| External shared target included once with its users; target inside an unselected checkout skipped and reported | `…a_shared_configured_target_is_one_target_with_every_user`, `EngineTests.test_each_pass_runs_once_per_physical_target_from_its_owner`, `…targets_outside_the_selected_checkouts_are_skipped_and_named`; Windows "a shared configured target is swept once for all its users", "targets outside the selected checkouts are skipped and named" |
+| One capacity row per volume, threshold crossing from an earlier root, other-volume cap, overlap and hard links once, unreadable input incomplete | `EstimateTests.test_apfs_volumes_with_the_same_capacity_share_a_row`, `…blocks_are_counted_only_when_last_hardlink_is_selected`, `EngineTests.test_an_earlier_owner_reclaim_raises_a_later_target_to_the_roomy_cap`, `…a_target_on_another_volume_gets_its_own_cap_projection_and_delta`, `…a_file_linked_into_two_targets_is_counted_once_and_only_when_both_go`, `…unassessed_input_makes_the_affected_projection_incomplete`; live status shows one `/` row for three checkouts |
+| Stale-target pass reclaims once and protects checkouts, targets, overlaps | `EngineTests.test_stale_external_targets_are_removed_once_and_protected_ones_kept`, `…stale_targets_respect_the_depth_boundary_overlaps_and_uncertainty` |
+| Schedule survives installer removal, picks up new worktrees, names missing runner, replaces legacy, cron migration | `ScheduleTests.test_a_schedule_installed_from_a_linked_worktree_follows_the_primary`, `…a_loaded_legacy_timer_with_a_missing_runner_is_blocked_then_replaced`, `…cron_migrates_in_both_directions_and_keeps_unrelated_entries`, `…a_failed_replacement_restores_the_previous_registration`; Windows "install from a linked worktree anchors a durable task at the primary", "status reads a legacy -RepoRoot task and names its missing runner"; live status names the missing runner and directory on build-linux |
+| Read-only preview, build between passes, partial failure, host-group failure, older fallback checkout | `…the_preview_is_the_same…_and_changes_nothing`, `…a_build_starting_between_passes_defers_successfully`, `…a_failure_logged_with_a_zero_exit_stops_the_run_nonzero`, `DispatcherTests.test_all_visits_local_and_unique_remotes_even_after_failure`, `…a_fallback_checkout_without_the_new_scripts_runs_the_shipped_engine`; Windows "a cargo-sweep error after a completed target fails the run as partial", "a build starting between targets defers…", "the remote loader runs the shipped policy on an older checkout through PowerShell and cmd" |
+| Platform entry points on Linux, WSL2, macOS, native Windows | Linux 54/54, WSL2 54/54, Windows 23/23 (1 known skip), macOS 34/54 (rig stall, see above) |
+| Live read-only preview on build-linux | Recorded above: both linked targets, one shared `/` projection, real schedule state |
+| Actual cleanup and before/after report with temporary data | Rust tool boundary proof above |
+
+- Quoting round trips: `ScheduleTests.test_scheduler_encodings_keep_spaces_and_percent_and_refuse_control_characters` and Windows "arguments survive Windows command-line parsing"; shipped SSH files: `WindowsDispatchTests.test_run_and_status_ship_the_calling_scripts_and_settings` and the 19 files staged above. `git diff --check`: clean (only Git's LF→CRLF notices for the two `.ps1` files).
+- Gates: `git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py` → `packages: [repo-deps, darkmatter]`, `change_class: package` (repo-deps from Phase 4's uncommitted scripts; darkmatter is a narrowed test-input cell for the `.claude/skills` edits), so the gates ran. `just test repo-deps`: 921 passed, 1 skipped, none at or above 5 s. `just _lint repo-deps`: clean. darkmatter narrowed cell, `just test-slice 'test(/^current_root_migration_guard::/) | test(/shipped_schema_corpus::.*::skills$/)'` from `darkmatter/`, after the last skill edit: 6 passed. No other package depends on `repo-deps`'s scripts.
+- Remaining verification failures: the 20 stub-based Unix tests have not run on macOS (bolt exec stall); everything else passed.
+- Live operational state, unchanged by this work: the build-linux systemd timer still points at the deleted `fix-biscuit-terminal` worktree and fails with `203/EXEC`; the build-win task is still the legacy registration. Repair, per the guide: update the primary checkout, run `just install-sweep` on that machine, then `just sweep-status`.

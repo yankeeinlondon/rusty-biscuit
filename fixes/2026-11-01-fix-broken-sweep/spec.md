@@ -9,9 +9,10 @@ reviewed-by: "codex/default"
 reviewed-on: "2026-12-01"
 review-iterations: 0
 clarified: false
-implemented: false
+implemented: true
 ready: false
 needs-rulings: false
+implemented-by: "claude/opus"
 $schema:
     status: |-
         enum(
