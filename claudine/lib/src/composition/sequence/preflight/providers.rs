@@ -328,8 +328,8 @@ impl PredictionStates {
         self.authored.get_or_insert_with(|| {
             crate::note_work!(PredictionStateBuild);
             let mut state: Map<String, Value> = layers.document.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            state.extend(layers.with.iter().map(|(k, v)| (k.clone(), v.clone())));
             state.extend(layers.caller_setters.iter().map(|(k, v)| (k.clone(), v.clone())));
+            state.extend(layers.with.iter().map(|(k, v)| (k.clone(), v.clone())));
             state
         })
     }
@@ -342,8 +342,8 @@ impl PredictionStates {
                 .iter()
                 .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value)))
                 .collect();
-            state.extend(layers.with_evaluated.iter().map(|(key, value)| (key.clone(), value.clone())));
             state.extend(layers.caller_setters.iter().map(|(key, value)| (key.clone(), value.clone())));
+            state.extend(layers.with_evaluated.iter().map(|(key, value)| (key.clone(), value.clone())));
             state
         })
     }
@@ -379,16 +379,6 @@ fn predict_key(
     dependencies: &mut Vec<DependencyScope>,
     evaluate: &mut Evaluator<'_>,
 ) -> Result<HintState, crate::composition::CompositionError> {
-    if let Some(value) = layers.caller_setters.get(key) {
-        return Ok(HintState::Static {
-            value: value.clone(),
-            source: HintSource {
-                layer: HintLayer::CallerSetter,
-                source_path: layers.sequence_path.to_path_buf(),
-                property: key.to_string(),
-            },
-        });
-    }
     if let Some(value) = layers.with.get(key) {
         let source = HintSource {
             layer: HintLayer::With,
@@ -416,6 +406,16 @@ fn predict_key(
         return Ok(match layers.with_evaluated.get(key) {
             Some(value) => HintState::Static { value: value.clone(), source },
             None => HintState::DecidedAtLaunch { source, reason: LaunchDecision::LateValue },
+        });
+    }
+    if let Some(value) = layers.caller_setters.get(key) {
+        return Ok(HintState::Static {
+            value: value.clone(),
+            source: HintSource {
+                layer: HintLayer::CallerSetter,
+                source_path: layers.sequence_path.to_path_buf(),
+                property: key.to_string(),
+            },
         });
     }
     let Some(value) = layers.document.get(key) else {

@@ -57,6 +57,7 @@ pub(super) struct StepComposeContext<'a> {
     /// step's own at its turn.
     pub(super) file_resolution_context: &'a biscuit_file::FileResolutionContext,
     /// Immutable CLI caller values, kept separate from task and runtime layers.
+    pub(super) data_defaults: darkmatter::markdown::compose::CallerInputRecords,
     pub(super) caller_input_records: &'a darkmatter::markdown::compose::CallerInputRecords,
     /// The view of the document being composed; its environment is the one
     /// every epoch opened from it reads.
@@ -374,6 +375,7 @@ pub(super) fn step_prepare_options(
         prepared_context: Some(prepared_context),
         file_ref_fallback_dir: ctx.launch_area.map(Path::to_path_buf),
         caller_input_records: ctx.caller_input_records.clone(),
+        data_defaults: ctx.data_defaults.clone(),
         name_coercion_keys: composition::sequence::reserved::NAME_COERCION_KEYS
             .iter()
             .map(|s| (*s).to_string())

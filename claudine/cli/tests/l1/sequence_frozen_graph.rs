@@ -341,3 +341,48 @@ fn an_unedited_check_admits_the_container() {
     assert_eq!(code, 0, "{stderr}\n{stdout}");
     assert!(stdout.contains("INIT-RAN") && stdout.contains("done worked=true"), "{stdout}");
 }
+
+#[test]
+fn data_root_json5_mapping_runs_nested_generic_prompt() {
+    let (stdout, stderr, code) = run_sequence("run.JSON5", &[
+        ("run.JSON5", "// Formal data root\n{kind: 'sequence', sequence: [{name: 'call', prompt: './child.json'},],}\n"),
+        ("child.json", r#"{"kind":"sequence","sequence":[{"name":"child","side_effect":{"stdout":"child ran"}}]}"#),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout.trim(), "child ran");
+}
+
+#[test]
+fn data_root_ndjson_rows_run_in_file_order() {
+    let (stdout, stderr, code) = run_sequence("run.ndjson", &[
+        ("run.ndjson", "{\"side_effect\":{\"stdout\":\"first\"}}\n\n{\"side_effect\":{\"stdout\":\"second\"}}\n"),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout.lines().collect::<Vec<_>>(), ["first", "second"]);
+}
+
+#[test]
+fn data_root_rejects_duplicate_keys_before_a_task_runs() {
+    let (stdout, stderr, code) = run_sequence("run.json", &[
+        ("run.json", "{\n\"sequence\": [{\"side_effect\":{\"stdout\":\"unexpected\"}}],\n\"sequence\": []\n}\n"),
+    ]);
+    assert_ne!(code, 0, "{stdout}");
+    assert!(stdout.trim().is_empty(), "{stdout}");
+    assert!(stderr.contains("run.json") && stderr.contains("duplicate"), "{stderr}");
+}
+
+#[test]
+fn caller_values_rank_equally_in_inline_and_referenced_sequences() {
+    let (stdout, stderr, code) = run_sequence("run.yaml", &[
+        ("run.yaml", concat!(
+            "topic: outer\nsequence:\n",
+            "  - name: inline\n    with: {topic: inline}\n    sequence:\n",
+            "      - name: report\n        side_effect: {stdout: '{{ fm.topic }}'}\n",
+            "  - name: external\n    with: {topic: external}\n    sequence: ./child.yaml\n",
+            "  - name: report\n    side_effect: {stdout: '{{ fm.topic }}'}\n",
+        )),
+        ("child.yaml", "topic: child\nsequence:\n  - name: report\n    side_effect: {stdout: '{{ fm.topic }}'}\n"),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout.lines().collect::<Vec<_>>(), ["inline", "external", "outer"]);
+}

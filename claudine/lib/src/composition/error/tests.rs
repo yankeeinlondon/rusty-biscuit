@@ -1059,6 +1059,7 @@ fn shell_expansion_failed_via_real_markdown_preserves_rich_diagnostic() {
         value_suppliers: Default::default(),
         sequence_binding: None,
         proxy_overlay: Default::default(),
+        data_defaults: Default::default(),
         caller_input_records: Default::default(),
         pre_approved_commands: Some(approved.into()),
         deferred_shell_roots: Default::default(),

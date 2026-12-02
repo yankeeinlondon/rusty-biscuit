@@ -39,9 +39,8 @@ use super::super::lifecycle::{
     LifecycleSignal, parse_single_action_with_order, parse_task_action_stack_with_order,
 };
 use super::super::runtime_state::{
-    LayeredOverrides, RuntimeState, layered_set_overrides, sequence_value_of, trim_transport_newline,
+    LayeredOverrides, RuntimeState, sequence_value_of, trim_transport_newline,
 };
-use darkmatter::markdown::compose::OverrideOrigin;
 use super::model::RuntimeMutation;
 use super::preflight::{PreflightAction, PreflightGraph, PreflightGroup, PreflightTask, property_child};
 use super::reserved;
@@ -190,6 +189,8 @@ pub struct PromptTaskRequest {
     pub authored_sequence: Option<crate::composition::ResolvedCompositionSource>,
     /// Origin records for the caller layers used to prepare the sequence.
     pub sequence_caller_inputs: Option<darkmatter::markdown::compose::CallerInputRecords>,
+    /// Default data for this call, below defined and document-authored values.
+    pub data_defaults: darkmatter::markdown::compose::CallerInputRecords,
     /// Established lexical group variables; absent outside groups.
     pub lifecycle_group: Option<Map<String, Value>>,
     /// The context captured by the document barrier, reused without a second capture.
@@ -880,7 +881,14 @@ impl TaskExecution<'_> {
                         }
                     }
                 }
-                request.set_overrides = self.layered_overrides(&request.with);
+                match self.call_layers(&request.with, &self.task.isolated_call_keys) {
+                    Ok(layers) => {
+                        request.set_overrides = self.with_lexical_binding(layers.layered_overrides());
+                        request.sequence_caller_inputs = Some(layers.caller_input_records);
+                        request.data_defaults = layers.data_defaults;
+                    }
+                    Err(error) => return PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
+                }
                 request.runtime = self.runtime.cloned();
                 request.frame_writer = self.live.map(|live| live.rendered_writer());
                 self.run_prompt_request(&request)
@@ -958,8 +966,10 @@ impl TaskExecution<'_> {
 
     fn prompt_request(&self, path: &std::path::Path, reference: &str) -> Result<PromptTaskRequest, CompositionError> {
         let with = self.evaluate_with()?;
+        let layers = self.call_layers(&with, &self.task.isolated_call_keys)?;
         Ok(PromptTaskRequest {
-            body_only: false, authored_sequence: None, sequence_caller_inputs: None,
+            body_only: false, authored_sequence: None, sequence_caller_inputs: Some(layers.caller_input_records.clone()),
+            data_defaults: layers.data_defaults.clone(),
             lifecycle_group: self.stack.group.cloned(),
             prepared_context: Default::default(),
             document_epoch: Default::default(),
@@ -971,7 +981,7 @@ impl TaskExecution<'_> {
             path: path.to_path_buf(),
             reference: reference.to_string(),
             inline_compose: self.graph.prompt_mode(path) == crate::composition::CompositionMode::InlineFrontmatterPrompt,
-            set_overrides: self.layered_overrides(&with),
+            set_overrides: self.with_lexical_binding(layers.layered_overrides()),
             with,
             with_origin_path: self.task.origin_path.clone(),
             operation: self.task.operation.clone(),
@@ -1502,17 +1512,30 @@ impl TaskExecution<'_> {
         })
     }
 
-    /// Fold the four layers into the overrides a prompt task composes against.
-    ///
-    /// Precedence, lowest first: task `with`, sequence user setters,
-    /// accumulated runtime mutations, the reserved overlay (spec → *Task
-    /// Resolution and Lifecycle Semantics*). `with` was already evaluated
-    /// once against the task's state, so its results are data.
-    fn layered_overrides(&self, with: &Map<String, Value>) -> LayeredOverrides {
-        let mut base = LayeredOverrides::task_with(with);
-        base.push(OverrideOrigin::Authored, self.user_setters);
-        let snapshot = self.runtime.map(|runtime| runtime.snapshot());
-        layered_set_overrides(base, snapshot.as_ref(), self.overlay)
+    fn call_layers(
+        &self, with: &Map<String, Value>, isolated: &std::collections::BTreeSet<String>,
+    ) -> Result<crate::composition::CallerInputLayers, CompositionError> {
+        let origin = self.authoring_context(&self.task.origin_path)?;
+        let fallback = crate::composition::CallerInputLayers::from_caller_overrides(
+            self.user_setters.cloned(), origin.as_ref().clone(),
+        );
+        let parent = self.task.caller_layers.as_ref().or(self.graph.caller_layers()).unwrap_or(&fallback);
+        let mut parent = parent.clone();
+        let mut state = self.state.data().clone();
+        if let Some(runtime) = self.runtime {
+            let writes = runtime.mutations();
+            for key in writes.keys() {
+                parent.caller_input_records.remove(key);
+            }
+            state.extend(writes);
+        }
+        Ok(super::caller_values::called_layers(
+            state.iter(), with, isolated, &origin, Some(&parent), self.task.data_defaults.clone(),
+        ))
+    }
+
+    fn with_lexical_binding(&self, layers: LayeredOverrides) -> LayeredOverrides {
+        layers.with_sequence_value(Some(self.sequence_binding()))
     }
 
     /// The per-command budget: the authored `timeout:`, else 30 seconds.

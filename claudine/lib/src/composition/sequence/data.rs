@@ -186,7 +186,7 @@ pub fn load_document_from_text(path: &Path, text: &str) -> Result<LoadedDocument
     }
 }
 
-pub(super) fn load_yaml_data(path: &Path, text: &str) -> Result<(LoadedDocument, biscuit_file::Yaml), CompositionError> {
+pub(crate) fn load_yaml_data(path: &Path, text: &str) -> Result<(LoadedDocument, biscuit_file::Yaml), CompositionError> {
     let yaml = biscuit_file::Yaml::from_str(text).map_err(|error| {
         let offset = yaml_error_offset(&error);
         at_offset(parse_failure(path, SourceParseStage::Yaml, SequenceLoadCause::Yaml(error)), text, offset)

@@ -151,9 +151,9 @@ pub use resolve::{
     build_prompt_reference, build_prompt_resolution_context, capture_file_resolution_context,
     derive_request_context_for_source,
     enrich_composition_source_load_error_in_context,
-    is_yaml_source, load_yaml_document, load_yaml_document_from_text, prompt_magic_fallback_roots, prompt_magic_roots,
+    is_yaml_source, load_markdown_source, load_sequence_data_from_text, load_yaml_document, load_yaml_document_from_text, prompt_magic_fallback_roots, prompt_magic_roots,
     reload_authored_source, reload_composition_source,
-    resolve_composition_source, resolve_composition_source_in_context, validate_file_permissions,
+    resolve_composition_source, resolve_composition_source_in_context, resolve_source_path, validate_file_permissions,
     with_prompt_magic_roots, without_formal_sequence_keys,
 };
 pub use runtime_state::{

@@ -328,6 +328,19 @@ pub fn admit_authored_sequence(source: &ResolvedCompositionSource) -> Result<Seq
     Ok(spec)
 }
 
+/// Data-root projection preserves the original mapping index. A mapping has
+/// an entry at the empty pointer, while an array only has row pointers.
+pub(crate) fn bare_data_root(source: &ResolvedCompositionSource) -> bool {
+    !source.original_text.is_empty()
+        && super::classify_document(&source.resolved_path, None) == Some(super::DocumentClass::DataSequence)
+        && source.markdown.frontmatter().mapping_orders().get("").is_none()
+        && source.markdown.frontmatter().as_map().len() == 1
+}
+
+fn bare_data_source(path: &Path) -> Source {
+    Source::DataFile { path: path.to_path_buf(), list: String::new(), operator: None }
+}
+
 fn resolve_root_plan(
     source: &ResolvedCompositionSource,
     options: SequenceSourceOptions<'_>,
@@ -365,6 +378,13 @@ fn resolve_root_plan(
     let options = options.for_owner(source);
     formal::formal_keys(&frontmatter, &source.resolved_path)?;
     let mut plan = match spec {
+        SequenceSourceSpec::Inline(items) if bare_data_root(source) => {
+            let mut plan = normalize::normalize_plan_at(
+                &items, bare_data_source(&source.resolved_path), &source.resolved_path, fail_fast, "",
+            )?;
+            plan.authored = AuthoredOrder::at_root(Arc::new(fm.mapping_orders().clone()));
+            return Ok(Some(plan));
+        }
         // An authored list is the document's own, in Markdown frontmatter or a
         // YAML root alike, and takes the one formal pipeline.
         SequenceSourceSpec::Inline(items) => {

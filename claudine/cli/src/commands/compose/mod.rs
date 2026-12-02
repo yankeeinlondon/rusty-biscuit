@@ -56,7 +56,9 @@ pub(crate) fn authored_prompt(source: &ResolvedCompositionSource) -> Result<Opti
 /// `inline-compose` refuses a sequence document before judging its prompt.
 #[allow(clippy::result_large_err)]
 pub(crate) fn inline_prompt_declaration(source: &ResolvedCompositionSource) -> Result<Option<&str>, CompositionError> {
-    if claudine::composition::is_inline_sequence_mismatch(source) {
+    if claudine::composition::classify_document(&source.resolved_path, Some(source.markdown.frontmatter()))
+        == Some(claudine::composition::DocumentClass::InlineSequence)
+    {
         return Err(CompositionError::InlineComposeSequenceMismatch { source_path: source.resolved_path.clone() });
     }
     authored_prompt(source)

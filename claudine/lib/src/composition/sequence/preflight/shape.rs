@@ -41,6 +41,12 @@ pub struct PreflightTask {
     /// against the caller's effective state, from the file that authored them
     /// (`origin_path`).
     pub with: Map<String, Value>,
+    /// Call-site and inherited defaults, with the origin of each winning key.
+    pub data_defaults: darkmatter::markdown::compose::CallerInputRecords,
+    /// Owner input origins carried through this task's call.
+    pub caller_layers: Option<crate::composition::CallerInputLayers>,
+    /// Schema isolation on implicit caller inputs at this call.
+    pub isolated_call_keys: std::collections::BTreeSet<String>,
     /// The authored `timeout:` value, parsed as a duration at execution time.
     pub timeout: Option<Value>,
     /// The authored `when:` guard, already checked to parse as a condition.
@@ -399,6 +405,8 @@ pub struct PreflightSequence {
     pub(crate) markdown_source: Option<crate::composition::ResolvedCompositionSource>,
     /// Keys isolated by either document at the call edge.
     pub(crate) isolated_call_keys: std::collections::BTreeSet<String>,
+    /// Whether this container establishes its own live state on entry.
+    pub(crate) scoped_values: bool,
     /// The sequence's `loop:` controls, when it repeats. Its gate is
     /// [`Self::lifecycle`]'s `loop` stack.
     pub loop_config: Option<PreflightLoop>,

@@ -1579,6 +1579,18 @@ fn root_plan(
         defer_initialize_writes();
     }
     match spec {
+        SequenceSourceSpec::Inline(items) if super::super::bare_data_root(source) => {
+            let path = &source.resolved_path;
+            let data = super::super::bare_data_source(path);
+            let mut recovered = super::super::normalize::normalize_plan_recovering_at(&items, data, path, true, "");
+            recovered.plan.authored = super::super::super::authored_order::AuthoredOrder::at_root(
+                Arc::new(source.markdown.frontmatter().mapping_orders().clone()),
+            );
+            let failures = recovered.failures.into_iter()
+                .map(|ItemFailure { index, error }| (index, items.get(index).cloned().unwrap_or(Value::Null), error))
+                .collect();
+            (RootList::Read, Some((recovered.plan, recovered.ordinals, failures)))
+        }
         SequenceSourceSpec::Inline(items) => {
             let mut state_failures = Vec::new();
             if markdown_states {

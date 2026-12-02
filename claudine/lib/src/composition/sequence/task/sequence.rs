@@ -21,13 +21,15 @@ use crate::composition::sequence::preflight::{PreflightAction, PreflightSequence
 impl TaskExecution<'_> {
     pub(super) fn run_sequence(&self, sequence: &PreflightSequence) -> PrimaryOutcome {
         if self.interrupted() { return PrimaryOutcome::interrupted(String::new()); }
-        let called = match self.markdown_call_layers(sequence) {
-            Ok(layers) => layers,
+        let called = match self.evaluate_with().and_then(|explicit| self.call_layers(&explicit, &sequence.isolated_call_keys)) {
+            Ok(layers) => Some(layers),
             Err(error) => return PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
         };
         let owned_runtime = Arc::new(RuntimeState::new_sequence());
         let runtime = self.runtime.unwrap_or(&owned_runtime);
-        let _isolation = called.as_ref().map(|_| runtime.isolate_mutations(&sequence.isolated_call_keys));
+        let mut withheld = sequence.isolated_call_keys.clone();
+        withheld.extend(self.task.with.keys().cloned());
+        let _isolation = runtime.isolate_mutations(&withheld);
         // A referenced document's `initialize` reads its prepared values
         // before its schema has judged them: that event may still supply or
         // correct a value, and the verdict waits for `start`.
@@ -122,7 +124,7 @@ impl TaskExecution<'_> {
                     ).and_then(|(fresh, graph)| {
                         self.verify_nested_graph(&graph)?;
                         self.check_inline_container(&fresh, Some(runtime))?;
-                        let values = self.referenced_owner_values(&fresh, runtime, true, None)?;
+                        let values = self.referenced_owner_values(&fresh, runtime, true, called.as_ref())?;
                         Ok((fresh, values))
                     })
                 };
@@ -538,7 +540,19 @@ impl TaskExecution<'_> {
         &self, sequence: &PreflightSequence, runtime: &RuntimeState, verdict: bool,
         called: Option<&crate::composition::CallerInputLayers>,
     ) -> Result<Option<SharedFrontmatter>, CompositionError> {
-        if sequence.frontmatter.is_none() { return Ok(None) }
+        if sequence.frontmatter.is_none() {
+            if !sequence.scoped_values { return Ok(None) }
+            let mut values = called.and_then(|layers| layers.set_overrides.as_ref()).and_then(Value::as_object)
+                .cloned().unwrap_or_default();
+            if let Some(layers) = called {
+                for (key, record) in &layers.data_defaults {
+                    if values.get(key).is_none_or(Value::is_null) {
+                        values.insert(key.clone(), record.raw().clone());
+                    }
+                }
+            }
+            return Ok(Some(values.into()));
+        }
         let mut options = crate::composition::PrepareOptions::new(self.stack.file_resolution_context.clone());
         match called.or_else(|| self.graph.caller_layers()) {
             Some(layers) => options = layers.apply_to(options),
@@ -546,6 +560,7 @@ impl TaskExecution<'_> {
         }
         let mut overrides = options.layered_overrides();
         for (key, value) in runtime.mutations() {
+            options.caller_input_records.remove(&key);
             overrides.insert_supplied(darkmatter::markdown::compose::OverrideOrigin::Data, key, value, crate::composition::runtime_set_supplier());
         }
         options.set_layered_overrides(overrides);
@@ -561,21 +576,6 @@ impl TaskExecution<'_> {
             self.graph.prepare_whole_document(&sequence.origin_path, options, self.document)?
         };
         Ok(Some(prepared.values.into()))
-    }
-
-    fn markdown_call_layers(
-        &self, sequence: &PreflightSequence,
-    ) -> Result<Option<crate::composition::CallerInputLayers>, CompositionError> {
-        if sequence.markdown_source.is_none() {
-            return Ok(None);
-        }
-        let explicit = self.evaluate_with()?;
-        let origin = self.authoring_context(&self.task.origin_path)?;
-        let user_layers = crate::composition::CallerInputLayers::from_caller_overrides(self.user_setters.cloned(), origin.as_ref().clone());
-        Ok(Some(super::super::caller_values::called_layers(
-            self.state.data().iter(), &explicit, &sequence.isolated_call_keys, &origin,
-            self.graph.caller_layers().or(Some(&user_layers)),
-        )))
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -898,6 +898,7 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         let caller_input_records = self.task_caller_records(document, request);
         let mut context = self.run.compose.for_referenced_document(request.inline_compose, &source_context);
         context.caller_input_records = &caller_input_records;
+        context.data_defaults = request.data_defaults.clone();
         context.lifecycle_group = request.lifecycle_group.clone();
         context.invocation = document;
         context.run_evidence = request.run_evidence.as_ref();
@@ -1055,6 +1056,7 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         prompt_compose_context.document_epoch = request.document_epoch.lock().expect("prompt document epoch poisoned").clone();
         prompt_compose_context.prepared_context = request.prepared_context.lock().expect("prompt document context poisoned").clone();
         prompt_compose_context.caller_input_records = &caller_input_records;
+        prompt_compose_context.data_defaults = request.data_defaults.clone();
         prompt_compose_context.run_evidence = request.run_evidence.as_ref();
         prompt_compose_context.invocation = &document;
         prompt_compose_context.deferred_shell_roots = request.deferred_shell_roots.clone();

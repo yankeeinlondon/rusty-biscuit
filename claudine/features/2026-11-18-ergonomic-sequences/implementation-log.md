@@ -367,8 +367,15 @@ docs_created_during_phase_3: []
 skills_files_updated_during_phase_3:
 - .claude/skills/claudine/module-map.md
 message-to-agent: |-
-  Phase 3 is complete. The passive reader is not yet consulted by model
-  selection; Phase 5 wires it. The API it should use:
+  Resume at Phase 4. Both `2026-11-26-list-documents` and
+  `2026-11-26-markdown-sequence-states` cleared review. Reuse the existing
+  source classification in `sequence/source.rs` and the graph's
+  `Loader::load_markdown_sequence` route for YAML `prompt:` and `sequence:`
+  calls. Apply the shared caller-value fold and use the existing dispatch
+  when a deferred target resolves. Preserve the whole executable wrapper
+  route and the state-only Markdown row schema.
+
+  Phase 5 wires the passive model reader into model selection. Its API:
   - `InvocationContext::default_model(provider, &DefaultModelContext)`
     returns a cached `Arc<DefaultModelLookup>` (`model()`, `source()`,
     `outcome`, `unreadable`).
@@ -925,3 +932,18 @@ topic page and the `use-claudine` text belong with Phase 5 and Phase 6,
 where the lookup becomes observable. `.claude/skills/claudine/module-map.md`
 records the new module and states that it is not yet wired into model
 selection.
+
+## Phase 4
+
+- Mapped the file-loader and dispatch changes to L1 CLI tests with the shipped
+  schemas and real files, including a JSON5 root calling a JSON child, NDJSON
+  row order, and a duplicate-key refusal before execution. The existing
+  `list_sequence_routes` suite covers Markdown states, whole wrappers,
+  authored row validation, list refusal, and inline operation classification.
+- Mapped caller precedence and isolation to L1 graph and execution fixtures
+  spanning authored state, explicit inputs, inherited defaults, and nested
+  documents. The CLI fixtures observe values after launch through lifecycle
+  output. Deferred routing requires a runtime state write, reference
+  resolution from the authoring file, and validation before child effects.
+  Agent availability is checked on the public graph and through headless CLI
+  preflight before the first task.

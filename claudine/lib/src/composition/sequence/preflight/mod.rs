@@ -1099,8 +1099,9 @@ pub(crate) fn prepare_nested_sequence(
     } else {
         let raw_task = nested.document.pointer(task.authored.pointer()).and_then(Value::as_object)
             .ok_or_else(|| CompositionError::sequence_invalid("nested sequence disappeared before preparation", task.error_site()))?;
-        let value = raw_task.get("sequence").ok_or_else(|| CompositionError::sequence_invalid(
-            "nested `sequence:` executable changed before preparation", task.error_site()))?;
+        let key = if raw_task.contains_key("prompt") { "prompt" } else { "sequence" };
+        let value = raw_task.get(key).ok_or_else(|| CompositionError::sequence_invalid(
+            "nested sequence executable changed before preparation", task.error_site()))?;
         (super::grammar::classify_source(value)?, raw_task)
     };
     let mut loader = Loader::new(&nested.source, context, resolution.clone());
@@ -1116,7 +1117,8 @@ pub(crate) fn prepare_nested_sequence(
         loader.ancestry.push((canonical(&task.origin_path), None));
     }
     let mut sequence = loader.load_sequence_with(
-        spec, raw_task, &task.origin_path, &task.label, &task.diagnostic.task_property,
+        spec, if raw_task.contains_key("prompt") { ExecutableField::Prompt } else { ExecutableField::Sequence },
+        raw_task, &task.origin_path, &task.label, &task.diagnostic.task_property,
         &task.authored, state,
         Placement { position: task.position, in_group },
         true,
@@ -1734,6 +1736,10 @@ impl<'a> Loader<'a> {
         };
         let guard = TaskGuard::parse(&when, when_property.clone());
 
+        let with = option_map(options, "with");
+        let resolution = self.file_resolution_context.for_source(origin);
+        let mut defaults = self.call_defaults(state, options, &resolution);
+        let mut isolated = std::collections::BTreeSet::new();
         let mut preflight_approvals = Vec::new();
         let mut shell_sites = Vec::new();
         let mut provider = None;
@@ -1742,18 +1748,39 @@ impl<'a> Loader<'a> {
                 let action_property = property_child(property, field.key());
                 let reference = expect_reference(value, field, label, origin, &action_property)?;
                 let path = self.resolve_reference(&reference, origin, field)?;
-                let with = option_map(options, "with");
                 let dispatch_property = Self::dispatch_property(authored, property, field);
                 let called = self.called_markdown(&path, field, origin, &dispatch_property)?;
                 if let Some(source) = called {
+                    reject_prompt_sequence_options(options, origin, property)?;
                     let prepared = self.record_prompt_reference(&path, &with, origin, state, placement, guard.as_ref());
                     PreflightAction::Sequence(Box::new(self.load_markdown_sequence(
-                        source, origin, label, property, state, placement, &prepared.evaluated,
+                        source, origin, label, property, state, placement, &prepared.evaluated, defaults.clone(),
+                    )?))
+                } else if field == ExecutableField::Prompt
+                    && crate::composition::classify_document(&path, None) == Some(crate::composition::DocumentClass::DataSequence)
+                {
+                    reject_prompt_sequence_options(options, origin, property)?;
+                    let spec = super::grammar::SequenceSourceSpec::Reference(super::SequenceReference {
+                        reference, offset: None, operator: None,
+                    });
+                    PreflightAction::Sequence(Box::new(self.load_sequence_with(
+                        spec, field, options, origin, label, property, authored, state, placement, self.refresh,
                     )?))
                 } else {
                     let document = self.load_prompt(&reference, path, field)?;
                     let prepared = self.record_prompt_reference(&document, &with, origin, state, placement, guard.as_ref());
-                    provider = Some(self.predict_provider(&document, &with, &prepared, origin, property)?);
+                    let loaded = self.graph.prompt_document(&document).expect("loaded above");
+                    let target = self.file_resolution_context.for_source(&document);
+                    isolated = source_resolution::caller_isolated_keys(&self.owner, &self.file_resolution_context.for_source(&self.owner)).as_ref().clone();
+                    isolated.extend(crate::composition::schema::document_isolated_keys(
+                        &loaded.markdown, &document, &target,
+                    ).iter().cloned());
+                    defaults.retain(|key, _| !isolated.contains(key));
+                    let parent = self.supplied_layers(&resolution);
+                    let layers = super::caller_values::called_layers(
+                        state.data().iter(), &Map::new(), &isolated, &resolution, parent.as_ref(), defaults.clone(),
+                    );
+                    provider = Some(self.predict_provider(&document, &with, &prepared, origin, property, &layers)?);
                     PreflightAction::Prompt { path: document, reference }
                 }
             }
@@ -1833,7 +1860,10 @@ impl<'a> Loader<'a> {
             name: option_string(options, "name"),
             label: label.to_string(),
             action,
-            with: option_map(options, "with"),
+            with,
+            data_defaults: defaults,
+            caller_layers: self.supplied_layers(&resolution),
+            isolated_call_keys: isolated,
             timeout: options.get("timeout").cloned(),
             when: option_string(options, "when"),
             operation,
@@ -1893,7 +1923,7 @@ impl<'a> Loader<'a> {
     ) -> Result<PreflightSequence, CompositionError> {
         let refresh = self.refresh;
         let spec = super::grammar::classify_source(value)?;
-        self.load_sequence_with(spec, options, origin, label, property, authored, state, placement, refresh)
+        self.load_sequence_with(spec, ExecutableField::Sequence, options, origin, label, property, authored, state, placement, refresh)
     }
 
     /// Load a nested `sequence:` task. With `refresh` (a nested reread), the
@@ -1903,7 +1933,7 @@ impl<'a> Loader<'a> {
     /// and no `$state` judges them. The caller keeps its frozen plan.
     #[allow(clippy::too_many_arguments)]
     fn load_sequence_with(
-        &mut self, spec: super::grammar::SequenceSourceSpec, options: &Map<String, Value>, origin: &Path,
+        &mut self, spec: super::grammar::SequenceSourceSpec, field: ExecutableField, options: &Map<String, Value>, origin: &Path,
         label: &str, property: &str, authored: &AuthoredOrder,
         state: &EffectiveState, placement: Placement, refresh: bool,
     ) -> Result<PreflightSequence, CompositionError> {
@@ -1912,9 +1942,18 @@ impl<'a> Loader<'a> {
             .map_or_else(|| self.file_resolution_context.clone(), |context| context.file_resolution_context().clone());
         // A check's list (inline or referenced) sets unreadable items aside: their authored
         // positions and failures.
+        let with = option_map(options, "with");
+        let parent = self.supplied_layers(&resolution);
+        let defaults = self.call_defaults(state, options, &resolution);
+        let mut isolated_call_keys = super::caller_values::isolated_keys(&self.owner, None, &resolution);
+        let called;
         let mut recovered_items = None;
         let (plan, child_origin, child_authored, events, entered, frontmatter, inline_schema) = match spec {
             SequenceSourceSpec::Inline(items) => {
+                let explicit = self.record_prompt_reference(origin, &with, origin, state, placement, None).evaluated;
+                called = Some(super::caller_values::called_layers(
+                    state.data().iter(), &explicit, &isolated_call_keys, &resolution, parent.as_ref(), defaults.clone(),
+                ));
                 let list_property = property_child(property, "sequence");
                 // The task's own declarations, judged on every read (a reread
                 // included) whatever its guard says.
@@ -1936,9 +1975,12 @@ impl<'a> Loader<'a> {
                         // authored ones: defaults, derived values, and
                         // coercion apply as they do for a root template.
                         let keys = super::formal::FormalKeys { template: declarations.template, state_schema: declarations.state };
-                        let values = self.owner_template_values(&keys)?;
+                        let mut values = (*self.owner_template_values(&keys)?).clone();
+                        if let Some(values_to_apply) = called.as_ref().and_then(|layers| layers.set_overrides.as_ref()).and_then(Value::as_object) {
+                            values.values.extend(values_to_apply.clone());
+                        }
                         let owner = super::formal::FormalOwner {
-                            keys, declaring_path: origin, list_property: &list_property, values: &*values,
+                            keys, declaring_path: origin, list_property: &list_property, values: &values,
                         };
                         let render = super::formal::FormalRender {
                             file_resolution_context: &resolution,
@@ -1962,19 +2004,28 @@ impl<'a> Loader<'a> {
                 (plan, origin.to_path_buf(), authored.child("sequence"), options.clone(), false, None, inline_schema)
             }
             SequenceSourceSpec::Reference(reference) => {
-                let path = self.resolve_reference(&reference.reference, origin, ExecutableField::Sequence)?;
+                let path = self.resolve_reference(&reference.reference, origin, field)?;
                 self.enter(&path)?;
                 let unread_owner = self.checking().then_some(&reference);
-                let (document, order) = self.load_data_document(&path, ExecutableField::Sequence, unread_owner)?;
+                let (document, order) = self.load_data_document(&path, field, unread_owner)?;
                 if source_resolution::is_whole_reference(&reference) {
-                    source_resolution::reject_list_dispatch(&document.value, &path, document.text(), origin, &Self::dispatch_property(authored, property, ExecutableField::Sequence))?;
+                    source_resolution::reject_list_dispatch(&document.value, &path, document.text(), origin, &Self::dispatch_property(authored, property, field))?;
                     if document.value.get("sequence").is_some() && let Some(source) = document.markdown_source(&path) {
                         self.leave();
                         let with = option_map(options, "with");
                         let prepared = self.record_prompt_reference(&path, &with, origin, state, placement, None);
-                        return self.load_markdown_sequence(source, origin, label, property, state, placement, &prepared.evaluated);
+                        let defaults = self.call_defaults(state, options, &resolution);
+                        return self.load_markdown_sequence(source, origin, label, property, state, placement, &prepared.evaluated, defaults);
                     }
                 }
+                if source_resolution::is_whole_reference(&reference) && let Some(root) = document.value.as_object() {
+                    let source = source_resolution::whole_document_source(&path, root, &document.orders)?;
+                    isolated_call_keys = super::caller_values::isolated_keys(&self.owner, Some(&source), &resolution);
+                }
+                let explicit = self.record_prompt_reference(&path, &with, origin, state, placement, None).evaluated;
+                called = Some(super::caller_values::called_layers(
+                    state.data().iter(), &explicit, &isolated_call_keys, &resolution, parent.as_ref(), defaults,
+                ));
                 let formal = source_resolution::is_formal_sequence(&document.value, &reference);
                 // A list document is data its rows are read from, never a
                 // whole document with events and values of its own.
@@ -2017,11 +2068,10 @@ impl<'a> Loader<'a> {
                             true => Some(self.prepared_owner_values(&self.owner.clone())?),
                             false => None,
                         };
-                        let supplied = self.supplied_layers(&resolution);
                         // With the walk's captured context, a template
                         // expression reads the document's prepared values.
                         let mut options = super::SequenceSourceOptions::new(&resolution).with_compose_context(&self.context);
-                        if let Some(supplied) = &supplied { options = options.with_caller_layers(supplied); }
+                        if let Some(supplied) = &called { options = options.with_caller_layers(supplied); }
                         if let Some(invocation) = self.invocation { options = options.with_invocation(invocation); }
                         if let Some(session) = &self.graph.nested_sources.slot_session { options = options.with_slot_session(session); }
                         let caller: &dyn super::expr::DocumentFrontmatter = match &list_values {
@@ -2089,20 +2139,31 @@ impl<'a> Loader<'a> {
         // A referenced document's events and children read its own prepared
         // values under the invocation's supplied ones, exactly what they read
         // when it runs; the caller's frontmatter is not their base.
-        let enclosing = frontmatter.as_ref().map(|authored| {
+        let scoped_values = called.is_some();
+        let enclosing = called.as_ref().map(|layers| {
+            let authored = frontmatter.as_ref().cloned().unwrap_or_default();
             let mut values: Map<String, Value> = authored.iter()
                 .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value))).collect();
-            values.extend(self.caller_setters.iter().map(|(key, value)| (key.clone(), value.clone())));
+            if let Some(Value::Object(supplied)) = &layers.set_overrides {
+                values.extend(supplied.clone());
+            }
+            if let Some(local) = state.data().get("default-values") && frontmatter.is_none() {
+                values.insert("default-values".into(), local.clone());
+            }
+            for (key, record) in &layers.data_defaults {
+                if values.get(key).is_none_or(Value::is_null) {
+                    values.insert(key.clone(), record.raw().clone());
+                }
+            }
             crate::note_work!(PreflightStepFrontmatterNodes, crate::work_counters::value_nodes(values.iter()));
             crate::note_work!(PreflightDeferredScanNodes, crate::work_counters::value_nodes(values.iter()));
-            let mut derived = derived_deferred_keys(values.iter(), &sequence_deferred_roots(), &HashSet::new());
-            let (values, late, authored) = self.prepared_view(&child_origin, values);
-            derived.extend(late);
+            let derived = derived_deferred_keys(values.iter(), &sequence_deferred_roots(), &HashSet::new());
             (std::mem::replace(&mut self.step_frontmatter, values.into()),
              std::mem::replace(&mut self.step_derived, derived),
              std::mem::replace(&mut self.step_authored, Arc::new(authored)),
              std::mem::replace(&mut self.owner, canonical(&child_origin)))
         });
+        let parent_layers = std::mem::replace(&mut self.caller_layers, called);
         let result = self.load_sequence_children(
             &plan, &mut lifecycle, &child_origin, &child_authored, label, property, entered,
             state, enclosing.is_some(), placement, recovered_items,
@@ -2113,10 +2174,11 @@ impl<'a> Loader<'a> {
             self.step_authored = step_authored;
             self.owner = owner;
         }
+        self.caller_layers = parent_layers;
         if entered { self.leave(); }
         Ok(PreflightSequence {
             steps: result?, plan, lifecycle: Box::new(lifecycle), origin_path: child_origin, frontmatter, loop_config, inline_schema,
-            markdown_action: None, markdown_source: None, isolated_call_keys: Default::default(),
+            markdown_action: None, markdown_source: None, isolated_call_keys, scoped_values,
         })
     }
 
@@ -2124,6 +2186,7 @@ impl<'a> Loader<'a> {
     fn load_markdown_sequence(
         &mut self, source: ResolvedCompositionSource, origin: &Path, label: &str, property: &str,
         state: &EffectiveState, placement: Placement, explicit: &Map<String, Value>,
+        defaults: darkmatter::markdown::compose::CallerInputRecords,
     ) -> Result<PreflightSequence, CompositionError> {
         let path = &source.resolved_path;
         let spec = if self.checking() {
@@ -2147,11 +2210,11 @@ impl<'a> Loader<'a> {
             .map_or_else(|| self.file_resolution_context.for_source(path), |context| context.file_resolution_context().clone());
         let parent = self.source_context_for(origin)
             .map_or_else(|| self.file_resolution_context.for_source(origin), |context| context.file_resolution_context().clone());
-        let isolated_call_keys = super::source::caller_isolated_keys(origin, &parent).union(
+        let isolated_call_keys = super::source::caller_isolated_keys(&self.owner, &parent.for_source(&self.owner)).union(
             &crate::composition::schema::document_isolated_keys(&source.markdown, path, &resolution),
         ).cloned().collect();
         let supplied = self.supplied_layers(&parent);
-        let layers = super::caller_values::called_layers(state.data().iter(), explicit, &isolated_call_keys, &parent, supplied.as_ref());
+        let layers = super::caller_values::called_layers(state.data().iter(), explicit, &isolated_call_keys, &parent, supplied.as_ref(), defaults);
 
         self.enter(path)?;
         self.graph.authored_sources.entry(path.clone()).or_insert_with(|| Some(source.original_text.as_bytes().to_vec()));
@@ -2229,17 +2292,19 @@ impl<'a> Loader<'a> {
         )?;
         let parent_values = std::mem::replace(&mut self.step_frontmatter, prepared.values.into());
         let parent_owner = std::mem::replace(&mut self.owner, canonical(path));
+        let parent_layers = self.caller_layers.replace(layers);
         let steps = self.load_sequence_children(
             &plan, &mut lifecycle, path, &child_authored, label, property, true, state, true, placement, recovered,
         );
         self.step_frontmatter = parent_values;
         self.owner = parent_owner;
+        self.caller_layers = parent_layers;
         self.leave();
         let steps = steps?;
         Ok(PreflightSequence {
             steps, plan, lifecycle: Box::new(lifecycle), origin_path: path.clone(),
             frontmatter: Some(events.clone()), loop_config, inline_schema: None, markdown_action,
-            markdown_source: Some(source), isolated_call_keys,
+            markdown_source: Some(source), isolated_call_keys, scoped_values: true,
         })
     }
 
@@ -2740,13 +2805,18 @@ impl<'a> Loader<'a> {
     fn called_markdown(
         &mut self, path: &Path, field: ExecutableField, origin: &Path, property: &str,
     ) -> Result<Option<ResolvedCompositionSource>, CompositionError> {
-        if !super::data::is_markdown(path) && !crate::composition::is_yaml_source(path) {
+        if crate::composition::classify_document(path, None).is_none()
+            || super::data::SourceFormat::for_path(path).is_line_delimited()
+        {
             return Ok(None);
         }
         let document = self.graph.nested_sources.captured_document(path)?;
         source_resolution::reject_list_dispatch(&document.value, path, document.text(), origin, property)?;
-        if field == ExecutableField::Prompt && document.value.get("sequence").is_some() {
-            return Ok(document.markdown_source(path));
+        if field == ExecutableField::Prompt && let Some(source) = document.markdown_source(path)
+            && matches!(crate::composition::classify_document(path, Some(source.markdown.frontmatter())),
+                Some(crate::composition::DocumentClass::ComposeSequence | crate::composition::DocumentClass::InlineSequence))
+        {
+            return Ok(Some(source));
         }
         Ok(None)
     }
@@ -2793,7 +2863,7 @@ impl<'a> Loader<'a> {
         };
         self.capture_log.push(path.clone());
         let frontmatter = markdown.frontmatter();
-        let inline_compose = matches!(frontmatter.as_map().get("prompt"), Some(Value::String(_)));
+        let inline_compose = crate::composition::classify_document(&path, Some(frontmatter)) == Some(crate::composition::DocumentClass::InlineCompose);
         let has_schema = frontmatter.as_map().contains_key("$schema");
 
         let document = PromptDocument { path: path.clone(), markdown, inline_compose, has_schema };
@@ -3567,15 +3637,6 @@ impl<'a> Loader<'a> {
                 Err(_) => deferred.push(key.clone()),
             }
         }
-        // A caller setter replaces the `with` entry, so nothing about the
-        // entry decides what the document reads: it is not late, and the
-        // document never reads its value. (The setter itself is applied over
-        // every `with` wherever the document composes.) The task's turn still
-        // evaluates the entry, so its defect stands.
-        let replaced = |key: &String| self.caller_setters.contains_key(key);
-        deferred.retain(|key| !replaced(key));
-        evaluated.retain(|key, _| !replaced(key));
-        turn_late.retain(|key| !replaced(key));
         deferred.sort();
         let reference = PromptReference {
             in_group: placement.in_group,
@@ -3612,6 +3673,7 @@ impl<'a> Loader<'a> {
         prepared: &PreparedWith,
         origin: &Path,
         task_property: &str,
+        call: &crate::composition::CallerInputLayers,
     ) -> Result<providers::ProviderPrediction, CompositionError> {
         let file_resolution_context = self
             .source_context_for(document)
@@ -3623,6 +3685,7 @@ impl<'a> Loader<'a> {
             .prompt_document(document)
             .map_or(&no_frontmatter, |loaded| loaded.markdown.frontmatter().as_map());
         let context = &self.context;
+        let inherited = call.set_overrides.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
         let layers = providers::HintLayers {
             document: frontmatter,
             document_path: document,
@@ -3634,8 +3697,8 @@ impl<'a> Loader<'a> {
             task_property,
             step_frontmatter: &self.step_frontmatter,
             step_authored: &self.step_authored,
-            caller_setters: &self.caller_setters,
-            sequence_path: &self.source.resolved_path,
+            caller_setters: &inherited,
+            sequence_path: &self.owner,
         };
         let mut evaluate = |value: &Value, values: &Map<String, Value>| {
             // A copy of the prompt document's state, which does not grow with
@@ -3651,7 +3714,25 @@ impl<'a> Loader<'a> {
                 .map(|value| (!deferred).then_some(value))
                 .map_err(|error| crate::composition::lifecycle_context::LifecycleCause::new(Box::new(error).into())))
         };
-        providers::predict(&layers, &mut evaluate)
+        let mut prediction = providers::predict(&layers, &mut evaluate)?;
+        for (key, hint) in [("agent", &mut prediction.agent), ("model", &mut prediction.model)] {
+            if matches!(hint, providers::HintState::Absent | providers::HintState::Static { value: Value::Null, .. }) {
+                let local = frontmatter.get("default-values").and_then(Value::as_object).and_then(|defaults| defaults.get(key))
+                    .filter(|value| !value.is_null());
+                let fallback = call.data_defaults.get(key).map(|record| (record.raw(), record.origin().cwd()))
+                    .or_else(|| local.map(|value| (value, document)));
+                if let Some((value, source)) = fallback {
+                    *hint = providers::HintState::Static {
+                        value: value.clone(),
+                        source: providers::HintSource {
+                            layer: providers::HintLayer::Document, source_path: source.to_path_buf(),
+                            property: format!("default-values.{key}"),
+                        },
+                    };
+                }
+            }
+        }
+        Ok(prediction)
     }
 
     /// Finish the walk: give every task its graph identity and move each
@@ -3757,6 +3838,17 @@ impl<'a> Loader<'a> {
             return Err(source_resolution::changed_reference_failure(path));
         }
         resolved
+    }
+
+    fn call_defaults(
+        &self, state: &EffectiveState, options: &Map<String, Value>, origin: &biscuit_file::FileResolutionContext,
+    ) -> darkmatter::markdown::compose::CallerInputRecords {
+        let mut defaults = self.caller_layers.as_ref().map(|layers| layers.data_defaults.clone()).unwrap_or_default();
+        defaults.extend(super::caller_values::defaults_at(
+            state.data().get("default-values"), &self.file_resolution_context.for_source(&self.owner),
+        ));
+        defaults.extend(super::caller_values::defaults_at(options.get("default-values"), origin));
+        defaults
     }
 
     /// The invocation's caller inputs with their recorded origins, or the
@@ -4340,6 +4432,21 @@ fn expect_reference(
             site: Box::new(SequenceSite::at(origin, property).in_task(label)),
         }),
     }
+}
+
+fn reject_prompt_sequence_options(
+    options: &Map<String, Value>, origin: &Path, property: &str,
+) -> Result<(), CompositionError> {
+    for option in ["operation", "flow"] {
+        if options.contains_key(option) {
+            return Err(CompositionError::SequenceTaskOptionInvalid {
+                option: option.into(), executable: Some(ExecutableField::Prompt), inline: false,
+                hint: "this option applies to a prompt that calls a single document".into(),
+                site: Box::new(SequenceSite::at(origin, &property_child(property, option))),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn option_string(map: &Map<String, Value>, key: &str) -> Option<String> {

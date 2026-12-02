@@ -2,7 +2,6 @@
 kind: plan
 area: claudine
 total-phases: 7
-stop-before-phase: 4
 created: 2026-11-23
 status: planned
 phase: 4
@@ -215,9 +214,6 @@ skills_files_updated_during_phase_3:
 
 # Ergonomic sequences implementation plan
 
-> **⛔ HARD STOP: Phases 1–3 only.** Do not start Phase 4 or any later
-> phase. See [Hold before Phase 4](#hold-before-phase-4).
-
 ## Summary and Definition of Done
 
 Claudine authors can state the operation with `compose:`, `inline-compose:`, or
@@ -328,9 +324,9 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
    to a file reference. Root whole expressions and shell sources keep their
    existing list-producing semantics in `sequence/mod.rs` and CLI
    `phase1c.rs`. Resolve with `FileReference` from the authoring document.
-   `preflight::Loader::load_prompt` currently rejects any `sequence` key and
-   assumes a Markdown file. Replace this classification at the load
-   boundary and share it with `load_sequence_with` and runtime refresh.
+   Keep `load_prompt` for single documents. Reuse the graph's existing
+   Markdown sequence dispatch for `prompt:` and `sequence:` when a deferred
+   reference resolves or a source is refreshed.
 8. **Carry formal ownership explicitly.** Keep the Markdown-state source
    role distinct from executable dispatch. A Markdown root reads a whole
    `kind: list` as rendered states. A whole `kind: sequence` or unkinded
@@ -702,58 +698,6 @@ control which keys cross implicit inheritance edges in Claudine and Darkmatter.
     calls per case, one process, and record medians and cached reuse in the
     implementation log. Apply Rule 23 before proceeding.
 
-## Hold before Phase 4
-
-> **⛔ HARD STOP.** Implement Phases 1–3, close the Phase 3 integration, and
-> stop. Do not start Phase 4, 5, 6, or 7, in whole or in part, even if Phase 3
-> leaves time. If you are asked to continue, stop and report this hold
-> instead. `stop-before-phase: 4` in this plan's frontmatter makes the
-> `implement-plan` prompt end the run successfully after Phase 3's commit
-> (leaving `phase: 4` in this frontmatter) and refuse any later run that would
-> start Phase 4. The spec stays without `implemented: true`, so `just fix`
-> refuses it until Phase 7 finishes.
-
-**Why.** The list documents and Markdown sequence states work defines the
-source and dispatch contracts this phase must build on. Markdown rows supply
-states to the document action. A whole executable sequence or unkinded
-`sequence:` wrapper retains compatibility for existing fleets. The author
-reviews these corrections before the held sequence work resumes.
-
-**Order of work.**
-
-1. This plan, Phases 1–3. The run stops at this hold.
-2. `2026-11-26-list-documents`: implement, then its `just fix` cycle.
-3. `2026-11-26-markdown-sequence-states`: implement, then its `just fix`
-   cycle. Its implementation applies the three "Required corrections to
-   `2026-11-18-ergonomic-sequences`" to this spec and plan, leaves this hold in
-   place, and lists those edits in its implementation log.
-4. The author lifts this hold (below) and resumes this plan at Phase 4.
-
-**Lifting the hold.** The author does this, in one change, once both review
-cycles in steps 2 and 3 have closed:
-
-- review the correction edits listed in the Markdown-states implementation log
-- check the Phase 4 tasks against what `2026-11-26-markdown-sequence-states`
-  built, since it already classifies whole-file Markdown sources when they are
-  read; trim or reword a task that would rebuild or contradict that work
-- replace any stale `message-to-agent` that Phase 3 left on
-  `./implementation-log.md`, because the Phase 4 agent reads it
-- remove `stop-before-phase` from this frontmatter and delete this section
-  (including the paragraph below)
-
-Then resume with the usual command; `phase: 4` makes it start at Phase 4:
-
-```sh
-claudine compose @prompts/implement.md spec=claudine/features/2026-11-18-ergonomic-sequences/spec.md
-```
-
-After Phase 7 sets `implemented: true`, run `just fix` on this spec as usual.
-
-**Phases 1–3 under the new model.** Phase 1's "Define Task Grammar" adds
-`compose:` and `inline-compose:` to the shared task properties. Add them as
-planned; do not add tests or docs that show them, or any other action, on a
-Markdown row, since those rows lose their actions under the new model.
-
 ## Phase 4 — Sequence planning and execution
 
 ### Wave 4
@@ -776,11 +720,12 @@ Markdown row, since those rows lose their actions under the new model.
     top-level `commands/sequence.rs` loader. Support bodyless data root
     mappings and arrays with the normal preflight and launch path.
     Verify the existing inline mismatch hint and authored YAML fidelity.
-  - In `sequence/source.rs`, preserve Markdown state sources and the
-    whole-wrapper exception. Reuse the graph's Markdown child planner for
-    executable `prompt:` and `sequence:` calls. Preserve ordering, selection,
-    and dynamic source semantics. Check whole-list dispatch refusal and
-    explicit single-document target classes at the resolved target.
+  - Keep the source roles already implemented in `sequence/source.rs` and
+    reuse the graph's existing Markdown child planner for executable
+    `prompt:` and `sequence:` calls. Verify that the new routes preserve
+    Markdown state sources, the whole-wrapper exception, ordering, selection,
+    and dynamic sources. Reuse whole-list refusal and explicit
+    single-document class checks when targets resolve.
 
 ### Phase 4 integration
 
@@ -790,10 +735,11 @@ Markdown row, since those rows lose their actions under the new model.
     in `preflight/mod.rs`. Update the earlier input discovery walk in
     `preflight/inputs.rs` and the CLI `phase1c.rs` rechecks to consume the
     same classified actions and value layers. Those paths discover owners
-    and required inputs before the graph freezes. Route direct documents to the selected
-    composition operation and child sequences to the existing sequence
-    container path with the same cycle stack. Apply explicit options before
-    falling back to group operation/flow on direct prompts. Keep group
+    and required inputs before the graph freezes. Extend the existing
+    Markdown-sequence action to use the caller fold. Route direct documents
+    to the selected composition operation and child sequences to the existing
+    sequence container path with the same cycle stack. Apply explicit options
+    before falling back to group operation/flow on direct prompts. Keep group
     defaults out of a child sequence's execution state.
   - Carry an unresolved authored target as a deferred graph action. Resolve
     it at the task turn in `sequence/task/mod.rs` and the referenced/nested

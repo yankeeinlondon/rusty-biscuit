@@ -617,6 +617,13 @@ impl Discovery<'_> {
                     super::super::admit_authored_sequence(&source)?;
                     return Ok(());
                 }
+                if field == ExecutableField::Prompt
+                    && crate::composition::classify_document(&path, None) == Some(crate::composition::DocumentClass::DataSequence)
+                {
+                    super::reject_prompt_sequence_options(options, origin, property)?;
+                    let reference = SequenceReference { reference, offset: None, operator: None };
+                    return self.walk_reference(&reference, origin, action_property, scope.owner, InputOwnerRole::Nested);
+                }
                 let path = self.loader.load_prompt(&reference, path, field)?;
                 let prompt = InputPrompt {
                     path, source_path: origin.to_path_buf(), property: property.to_string(),

@@ -916,6 +916,7 @@ fn execute_sequence_inner(
         approval_cache: Arc::clone(&shared_approval_cache),
         inline_mode,
         file_resolution_context: &file_resolution_context,
+        data_defaults: Default::default(),
         caller_input_records: &caller_input_records,
         invocation: &prep_context.invocation,
         // Each step opens its own run at its turn.

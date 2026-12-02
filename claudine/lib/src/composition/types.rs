@@ -710,6 +710,8 @@ pub struct CallerInputLayers {
     pub sequence_binding: Option<serde_json::Value>,
     /// Immutable raw caller overrides paired with their launch-time origins.
     pub caller_input_records: darkmatter::markdown::compose::CallerInputRecords,
+    /// Fallback data paired with the files that supplied it.
+    pub data_defaults: darkmatter::markdown::compose::CallerInputRecords,
     /// Launch-area directory that anchors caller-supplied file references.
     pub file_ref_fallback_dir: Option<PathBuf>,
     /// The request's file-resolution context, captured before the first
@@ -748,6 +750,7 @@ impl CallerInputLayers {
             value_suppliers: Default::default(),
             sequence_binding: None,
             caller_input_records: Default::default(),
+            data_defaults: Default::default(),
             file_ref_fallback_dir: None,
             file_resolution_context,
             pre_approved_commands: None,
@@ -797,6 +800,7 @@ impl CallerInputLayers {
             value_suppliers: options.value_suppliers.clone(),
             sequence_binding: options.sequence_binding.clone(),
             caller_input_records: options.caller_input_records.clone(),
+            data_defaults: options.data_defaults.clone(),
             file_ref_fallback_dir: options.file_ref_fallback_dir.clone(),
             file_resolution_context: options.file_resolution_context.clone(),
             pre_approved_commands: options.pre_approved_commands.clone(),
@@ -835,6 +839,7 @@ impl CallerInputLayers {
         options.value_suppliers = self.value_suppliers.clone();
         options.sequence_binding = self.sequence_binding.clone();
         options.caller_input_records = self.caller_input_records.clone();
+        options.data_defaults = self.data_defaults.clone();
         options.file_ref_fallback_dir = self.file_ref_fallback_dir.clone();
         options.file_resolution_context = self.file_resolution_context.clone();
         options.pre_approved_commands = self.pre_approved_commands.clone();

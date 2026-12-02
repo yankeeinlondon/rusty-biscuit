@@ -8,7 +8,6 @@ use claudine::composition::{
     SequenceShellCause, parse_interactive_hint,
 };
 use color_eyre::eyre::{Result, WrapErr, eyre};
-use darkmatter::findings::reference::DocumentResolution;
 use tracing::info_span;
 
 use super::compose::SharedComposeArgs;
@@ -91,80 +90,30 @@ pub(crate) struct SequenceSource {
     pub(crate) yaml: Option<std::sync::Arc<biscuit_file::serde_yaml_ng::Value>>,
 }
 
-/// Resolve a sequence source, accepting both Markdown files and raw YAML
-/// sequence files.
-///
-/// Markdown files follow the standard [`composition::resolve_composition_source`]
-/// path. YAML files (`.yaml` / `.yml`) are treated as frontmatter without a
-/// Markdown body: their top-level mapping becomes the document frontmatter so
-/// that `sequence`, `prompt`, `name`, `description`, `$schema`, and other keys
-/// behave exactly as they would in a Markdown frontmatter block.
+/// Resolve once, then load Markdown or project a supported data root onto a
+/// bodyless document. Keep the authored text for diagnostics.
 #[allow(clippy::result_large_err)]
 pub(crate) fn resolve_sequence_source(
     file_ref: &str,
     context: &biscuit_file::FileResolutionContext,
 ) -> Result<SequenceSource, CompositionError> {
-    // Markdown files use the standard resolution path.
-    match composition::resolve_composition_source_in_context(file_ref, context) {
-        Ok(document) => return Ok(SequenceSource { document, yaml: None }),
-        Err(CompositionError::NotMarkdown(_)) => {}
-        Err(e) => return Err(e),
+    let resolved_path = composition::resolve_source_path(file_ref, context)?;
+    match composition::classify_document(&resolved_path, None) {
+        Some(composition::DocumentClass::DataSequence) => {}
+        Some(_) => return composition::load_markdown_source(file_ref, resolved_path)
+            .map(|document| SequenceSource { document, yaml: None }),
+        None => return Err(CompositionError::NotMarkdown(biscuit_file::to_forward_slash_string(&resolved_path))),
     }
-
-    // YAML sequence files are treated as frontmatter without a Markdown body.
-    // Resolve through the SAME prompt magic roots as the Markdown path
-    // ([`composition::build_prompt_reference`]) so `@foo.yaml` and `@foo.md`
-    // resolve identically instead of the YAML fallback seeing only the
-    // package-area root.
-    let reference = biscuit_file::FileReference::new(file_ref).map_err(|source| {
-        CompositionError::InvalidReference {
-            reference: file_ref.to_string(),
-            source,
-        }
+    let original_text = composition::read_local_text(&resolved_path).map_err(|source| CompositionError::MarkdownLoad {
+        path: resolved_path.clone(),
+        source: MarkdownLoadCause::Read(source),
     })?;
-    // As for a Markdown argument: the user's own request, so every location
-    // is admitted.
-    let resolved_path = match darkmatter::findings::reference::resolve_document(&reference, context, |_| {
-        Ok::<(), std::convert::Infallible>(())
-    }) {
-        DocumentResolution::Found(path) => path,
-        DocumentResolution::NoMatch(detailed) => {
-            return Err(CompositionError::from_detailed_no_match(&detailed, context));
-        }
-        DocumentResolution::Refused(never) => match never {},
-        DocumentResolution::Failed(detailed) => {
-            let source = match (*detailed).into_convenience() {
-                Err(source) => source,
-                Ok(_) => biscuit_file::FileReferenceError::InvalidSyntax(format!(
-                    "resolver returned a failed outcome without a typed error for `{file_ref}`"
-                )),
-            };
-            return Err(CompositionError::InvalidReference {
-                reference: file_ref.to_string(),
-                source,
-            });
-        }
-    };
-
-    if !composition::is_yaml_source(&resolved_path) {
-        return Err(CompositionError::NotMarkdown(
-            biscuit_file::to_forward_slash_string(&resolved_path),
-        ));
-    }
-
-    let original_text = composition::read_local_text(&resolved_path).map_err(|e| {
-        CompositionError::MarkdownLoad {
-            path: resolved_path.clone(),
-            source: MarkdownLoadCause::Yaml(biscuit_file::YamlError::Io(e)),
-        }
-    })?;
-
-    let (markdown, yaml) = composition::load_yaml_document_from_text(&resolved_path, &original_text)?;
+    let (markdown, yaml) = composition::load_sequence_data_from_text(&resolved_path, &original_text)?;
     Ok(SequenceSource {
         document: ResolvedCompositionSource {
             original_ref: file_ref.to_string(), resolved_path, original_text, markdown,
         },
-        yaml: Some(std::sync::Arc::new(yaml.value().clone())),
+        yaml: yaml.map(|yaml| std::sync::Arc::new(yaml.value().clone())),
     })
 }
 

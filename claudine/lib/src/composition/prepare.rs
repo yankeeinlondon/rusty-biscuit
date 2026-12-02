@@ -109,6 +109,8 @@ pub struct PrepareOptions {
     pub proxy_overlay: super::AnchoredOverlay,
     /// Immutable raw caller overrides paired with their launch-time origins.
     pub caller_input_records: darkmatter::markdown::compose::CallerInputRecords,
+    /// Fallback data paired with the files that supplied it.
+    pub data_defaults: darkmatter::markdown::compose::CallerInputRecords,
     /// Commands pre-approved during pre-flight shell discovery: resolved
     /// bytes and template shapes.
     pub pre_approved_commands:
@@ -348,6 +350,7 @@ impl PrepareOptions {
             sequence_binding: None,
             proxy_overlay: Default::default(),
             caller_input_records: Default::default(),
+            data_defaults: Default::default(),
             pre_approved_commands: None,
             lifecycle_group: None,
             deferred_shell_roots: Default::default(),
@@ -556,7 +559,14 @@ fn canonical_compose_options(
     overrides.extend(&options.layered_overrides());
     overrides.initialize_outputs();
     compose_opts = overrides.apply_to(compose_opts);
-    compose_opts = compose_opts.with_caller_input_records(options.compose_caller_records());
+    let mut defaults = options.data_defaults.clone();
+    let local = source.markdown.frontmatter().as_map().get("default-values").and_then(serde_json::Value::as_object);
+    for (key, value) in local.into_iter().flatten().filter(|(_, value)| !value.is_null()) {
+        defaults.entry(key.clone()).or_insert_with(|| darkmatter::markdown::compose::CallerInputRecord::new(
+            value.clone(), options.file_resolution_context.for_source(&source.resolved_path),
+        ));
+    }
+    compose_opts = compose_opts.with_caller_input_records(options.compose_caller_records()).with_data_defaults(defaults);
     let mut coercion_keys = options.name_coercion_keys.clone();
     coercion_keys.extend(super::sequence::reserved::NAME_COERCION_KEYS.iter().map(|key| key.to_string()));
     compose_opts = compose_opts.with_name_coercion_keys(coercion_keys);
