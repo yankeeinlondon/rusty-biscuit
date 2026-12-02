@@ -33,6 +33,8 @@ $schema:
     clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
+implemented: true
+implemented-by: "codex/gpt-6.2-sol"
 ---
 
 # Markdown sequences are state lists
