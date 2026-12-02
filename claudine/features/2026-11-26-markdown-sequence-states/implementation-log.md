@@ -11,7 +11,12 @@ docs_created_during_phase_1:
     - claudine/features/2026-11-26-markdown-sequence-states/baseline/capture.sh
     - claudine/features/2026-11-26-markdown-sequence-states/baseline/before/
 skills_files_updated_during_phase_1: []
-packages: []
+packages:
+    - "claudine"
+    - "claudine-cli"
+    - "darkmatter"
+    - "darkmatter-cli"
+    - "darkmatter-lsp"
 decisions-for-review:
     - |-
       The fleet baseline is stored in the feature folder, under
@@ -44,17 +49,161 @@ decisions-for-review:
       comparison possible from the saved reports alone, but would add an
       exception to that rule. If review chooses substitutions, only the
       comparison needs to change.
+    - |-
+      A YAML document with an executable reference can use the state
+      descriptor when exactly one installed host supplies it. The plan
+      required using the installed registration because YAML does not
+      select a Markdown trigger. With competing descriptors, the editor
+      leaves dispatch unchecked. Selecting one based on the target kind
+      can be more specific but needs an ownership rule for unkinded YAML
+      roots. If review chooses that rule, only YAML descriptor selection
+      and its tests need to change.
 message-to-agent: |-
-    Phase 1 is the fleet baseline and fixture inventory. Phase 2 can begin
-    with Register Sequence Errors and Define State Schema. Preserve the
-    whole-reference route for all captured fleets. The four non-research
-    kind: sequence rosters and the unkinded components.yaml wrapper fall
-    under the spec's compatibility rule. Phase 5 should run the saved
-    pre-change binary and the new binary on the same day because some prompt
-    previews render ctx.today. The local copies of claudine and
-    claudine-fake-goose are in target/sequence-states-phase-1/. Pass a fresh
-    absolute output directory to baseline/capture.sh for each capture because
-    it appends exit records.
+    Phase 3 added passive planning and editor parity with the verified
+    format 4 descriptor. The focused Claudine and Darkmatter checks and
+    Claudine lint passed. The full Claudine suite stopped at the same
+    seven prewarm failures as Phase 2. All reproduced in isolation
+    because their Markdown fixtures contain executable rows. Migrate
+    those fixtures under Phase 4 along with the plan's other executable
+    fixtures. Keep the new Markdown state and editor regressions.
+source_files_during_phase_2:
+    - "claudine/cli/src/commands/compose/mod.rs"
+    - "claudine/cli/src/commands/document_check/mod.rs"
+    - "claudine/cli/src/commands/sequence.rs"
+    - "claudine/cli/src/commands/wrap/sequence/phase1c.rs"
+    - "claudine/cli/src/commands/wrap/sequence/task_run.rs"
+    - "claudine/cli/tests/fixtures/check/codes/list_not_runnable/control/args.txt"
+    - "claudine/cli/tests/fixtures/check/codes/list_not_runnable/control/rows.yaml"
+    - "claudine/cli/tests/fixtures/check/codes/list_not_runnable/finding/args.txt"
+    - "claudine/cli/tests/fixtures/check/codes/list_not_runnable/finding/rows.yaml"
+    - "claudine/cli/tests/fixtures/check/codes/markdown_row_action/control/args.txt"
+    - "claudine/cli/tests/fixtures/check/codes/markdown_row_action/control/review.md"
+    - "claudine/cli/tests/fixtures/check/codes/markdown_row_action/finding/args.txt"
+    - "claudine/cli/tests/fixtures/check/codes/markdown_row_action/finding/review.md"
+    - "claudine/cli/tests/fixtures/check/codes/markdown_sequence_without_action/control/args.txt"
+    - "claudine/cli/tests/fixtures/check/codes/markdown_sequence_without_action/control/review.md"
+    - "claudine/cli/tests/fixtures/check/codes/markdown_sequence_without_action/finding/args.txt"
+    - "claudine/cli/tests/fixtures/check/codes/markdown_sequence_without_action/finding/review.md"
+    - "claudine/cli/tests/fixtures/check/codes/sequence_undefined/control/prompt.md"
+    - "claudine/cli/tests/l1/dry_run_check.rs"
+    - "claudine/cli/tests/l1/error_guards.rs"
+    - "claudine/cli/tests/l1/sequence_list_parity.rs"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_list_not_runnable_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_list_not_runnable_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_row_action_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_row_action_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_sequence_without_action_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_sequence_without_action_json.snap"
+    - "claudine/lib/generated/globals.lifecycle.json"
+    - "claudine/lib/generated/shipped.json"
+    - "claudine/lib/src/composition/error/mod.rs"
+    - "claudine/lib/src/composition/error/render/mod.rs"
+    - "claudine/lib/src/composition/error/render/sequence.rs"
+    - "claudine/lib/src/composition/registration/published.rs"
+    - "claudine/lib/src/composition/runtime_state.rs"
+    - "claudine/lib/src/composition/sequence/caller_values.rs"
+    - "claudine/lib/src/composition/sequence/document.rs"
+    - "claudine/lib/src/composition/sequence/expr.rs"
+    - "claudine/lib/src/composition/sequence/formal.rs"
+    - "claudine/lib/src/composition/sequence/grammar.rs"
+    - "claudine/lib/src/composition/sequence/mod.rs"
+    - "claudine/lib/src/composition/sequence/normalize.rs"
+    - "claudine/lib/src/composition/sequence/preflight/check.rs"
+    - "claudine/lib/src/composition/sequence/preflight/inputs.rs"
+    - "claudine/lib/src/composition/sequence/preflight/mod.rs"
+    - "claudine/lib/src/composition/sequence/preflight/shape.rs"
+    - "claudine/lib/src/composition/sequence/removed.rs"
+    - "claudine/lib/src/composition/sequence/source.rs"
+    - "claudine/lib/src/composition/sequence/states.rs"
+    - "claudine/lib/src/composition/sequence/task/mod.rs"
+    - "claudine/lib/src/composition/sequence/task/sequence.rs"
+    - "claudine/lib/src/diagnostics/mod.rs"
+    - "claudine/lib/src/diagnostics/registry.rs"
+    - "claudine/lib/src/diagnostics/registry/codes.rs"
+    - "claudine/lib/tests/l1/claudine_schemas.rs"
+    - "claudine/lib/tests/l1/claudine_schemas_embedded.rs"
+    - "claudine/lib/tests/l1/list_sequence_routes.rs"
+    - "claudine/lib/tests/l1/registration_formats.rs"
+    - "claudine/lib/tests/l1/registration_inventory.rs"
+    - "claudine/lib/tests/l1/sequence_list_parity.rs"
+    - "claudine/lib/tests/l1/sequence_schema.rs"
+    - "claudine/registration/markdown-sequence-state.yaml"
+    - "claudine/registration/sequence-document.yaml"
+    - "claudine/registration/sequence.yaml"
+    - "darkmatter/cli/src/output/mod.rs"
+    - "darkmatter/dmls/tests/l1/expression_call_diagnostics.rs"
+    - "darkmatter/lib/generated/shipped.json"
+    - "darkmatter/lib/src/config/registration.rs"
+    - "darkmatter/lib/src/config/registration/bundle.rs"
+    - "darkmatter/lib/src/config/registration/manifest.rs"
+    - "darkmatter/lib/src/markdown/compose/collection_blocks/analysis.rs"
+    - "darkmatter/lib/src/markdown/compose/context/report.rs"
+    - "darkmatter/lib/src/markdown/compose/expression/diagnostics.rs"
+    - "darkmatter/lib/src/markdown/compose/report_diagnostics.rs"
+    - "darkmatter/lib/src/markdown/lists/mod.rs"
+    - "darkmatter/lib/src/markdown/lists/render.rs"
+    - "darkmatter/lib/tests/l1/diagnostic_projection.rs"
+    - "darkmatter/lib/tests/l1/report_diagnostics.rs"
+    - "darkmatter/lib/tests/l1/shared_diagnostics.rs"
+    - "darkmatter/schemas/darkmatter-host.yaml"
+docs_updated_during_phase_2:
+    - "claudine/README.md"
+    - "claudine/docs/cli/sequence.md"
+    - "claudine/docs/topics/flow-control/lifecycle.md"
+    - "claudine/docs/topics/flow-control/sequences.md"
+    - "claudine/docs/topics/schemas.md"
+    - "claudine/features/2026-11-26-markdown-sequence-states/implementation-log.md"
+    - "claudine/features/2026-11-26-markdown-sequence-states/plan.md"
+    - "darkmatter/docs/topics/host-registration.md"
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+    - ".claude/skills/claudine/SKILL.md"
+source_files_during_phase_3:
+    - "claudine/cli/src/commands/document_check/mod.rs"
+    - "claudine/cli/src/commands/document_check/tasks.rs"
+    - "claudine/cli/tests/l1/dry_run_check.rs"
+    - "claudine/lib/src/composition/error/mod.rs"
+    - "claudine/lib/src/composition/error/site.rs"
+    - "claudine/lib/src/composition/mod.rs"
+    - "claudine/lib/src/composition/sequence/data.rs"
+    - "claudine/lib/src/composition/sequence/formal.rs"
+    - "claudine/lib/src/composition/sequence/grammar.rs"
+    - "claudine/lib/src/composition/sequence/preflight/check.rs"
+    - "claudine/lib/src/composition/sequence/preflight/inputs.rs"
+    - "claudine/lib/src/composition/sequence/preflight/mod.rs"
+    - "claudine/lib/src/composition/sequence/source.rs"
+    - "claudine/lib/src/composition/sequence/states.rs"
+    - "claudine/lib/src/composition/sequence/tests.rs"
+    - "claudine/lib/tests/l1/list_sequence_routes.rs"
+    - "darkmatter/dmls/src/diagnostics/frontmatter.rs"
+    - "darkmatter/dmls/src/diagnostics/observed.rs"
+    - "darkmatter/dmls/src/diagnostics/yaml_document.rs"
+    - "darkmatter/dmls/src/overlay/error_codes.rs"
+    - "darkmatter/dmls/src/overlay/event_views.rs"
+    - "darkmatter/dmls/src/overlay/hosts.rs"
+    - "darkmatter/dmls/src/overlay/mod.rs"
+    - "darkmatter/dmls/src/overlay/sequence_states.rs"
+    - "darkmatter/dmls/src/overlay/yaml_contract.rs"
+    - "darkmatter/dmls/src/overlay/yaml_document.rs"
+    - "darkmatter/dmls/src/providers/dsl.rs"
+    - "darkmatter/dmls/src/providers/frontmatter.rs"
+    - "darkmatter/dmls/src/router.rs"
+    - "darkmatter/dmls/src/slot_jobs.rs"
+    - "darkmatter/dmls/tests/l1/claudine_schema_discovery.rs"
+    - "darkmatter/lib/src/markdown/lists/mod.rs"
+    - "darkmatter/lib/src/markdown/lists/reference.rs"
+    - "darkmatter/lib/src/markdown/schemas/slots/observe.rs"
+    - "darkmatter/lib/src/markdown/schemas/yaml_documents/mod.rs"
+    - "darkmatter/lib/tests/l1/list_yaml_validation.rs"
+docs_updated_during_phase_3:
+    - "claudine/docs/topics/flow-control/sequences.md"
+    - "claudine/features/2026-11-26-markdown-sequence-states/implementation-log.md"
+    - "claudine/features/2026-11-26-markdown-sequence-states/plan.md"
+    - "darkmatter/docs/topics/host-registration.md"
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+    - ".claude/skills/claudine/SKILL.md"
+    - ".claude/skills/darkmatter/SKILL.md"
 ---
 
 # Implementation Log for 2026-11-26-markdown-sequence-states (5 phases)
@@ -371,3 +520,242 @@ Most Markdown sources here are built with `write_source(…, &[("sequence", json
     resolved the corpus's named-type references in 0.062 s.
 - `md get` read back every Phase 1 metadata field and the log's handoff
   and review decisions. Both Phase 1 plan items are checked off.
+
+## Phase 2
+
+### Verification design
+
+- Typed refusal contract (L1, F2 across the CLI): extend the code fixture
+  matrix with plain and JSON pairs for a row with an authored action, a
+  sequence without a prompt source, and a dispatched list. Check the
+  registered detail shapes and authored sites in the Rust projections.
+- Markdown schema (L1, F2 across the shipped schema): compare Markdown
+  rows with YAML task rows through the embedded schema and the normal
+  sequence command. Exercise string shorthand, named mappings, empty
+  lists, missing and null values, native wrong types, and quoted strings.
+- Source planning (L1, F2 across filesystem loaders): use public planning
+  controls for strict authored names versus foreign names and scalar
+  coercion, whole lists, whole executable wrappers, explicit selections,
+  and computed rows. Exercise null and malformed rows, forbidden keys on
+  rows and templates, and source positions. Use the existing loader
+  coverage for duplicate keys and trailing invalid data.
+- Sequence execution (L1, F2 across the CLI and provider process): run
+  direct and YAML-called Markdown sequences with the existing fake
+  provider in each action mode. Compare outputs, inherited and isolated
+  inputs, initialization order, and the absence of unintended launches.
+  Use the same fixtures to prove whole-list consumption and refusal.
+
+The three diagnostic fixture pairs passed in plain and JSON, and the
+registration tests verified that the published format 4 descriptor matches
+the catalog and that format 3 still loads without it. The schema generator
+updated the Darkmatter and Claudine shipped definitions and Claudine's
+lifecycle artifact. Splitting the state schema exposed a dependency on the
+Markdown trigger for executable key advice and retired task fields. Both
+runtime catalogs now use the whole-YAML sequence kind as their source.
+
+The shipped Markdown state-schema test passed with open mappings, string
+shorthand, explicit empty rows, a quoted numeric name, and rejected native
+numbers in both the source and row positions. The YAML key-advice catalog
+still uses the executable task and group definitions.
+
+The called inline acceptance test found that passing a prepared `prompt`
+into row composition could erase its `seq` reads before the row existed.
+The runner now carries the authored Markdown and layers the caller inputs
+over it for each row. Both inline tests supply provider write-back
+fixtures and check the second write after two independent launches.
+
+### Targeted verification
+
+The final Claudine slice passed all 60 selected L1 tests. The longest
+selected test took 1.573 seconds.
+
+- Typed codes, nullable details and authored sites were checked by the
+  `dry_run_check::codes` finding and control cases for
+  `markdown_row_action`, `markdown_sequence_without_action` and
+  `list_not_runnable`. The JSON finding also checks the numeric row and
+  name. The corresponding terminal snapshots check the fix and location.
+  `error_guards::production_sources_pass_every_scan_backed_guard` passed
+  after the new variants were added to its diagnostic detail corpus.
+- Shipped schema and metadata were checked by
+  `sequence_schema::shipped_markdown_state_schema_accepts_open_rows_and_keeps_native_types`,
+  `registration_formats::registration_formats_setup_in_a_fresh_home_writes_format_3_and_keeps_it`,
+  and `registration_formats::registration_formats_explicit_publication_installs_format_4_with_the_sequence_list_kind`.
+- Public plan and graph controls were
+  `markdown_state_sources_keep_foreign_naming_and_reject_projected_actions`,
+  `markdown_state_keys_are_checked_before_template_values`,
+  `yaml_dispatch_refuses_a_whole_list_and_markdown_can_read_it`,
+  `markdown_compatibility_preserves_yaml_task_templates_without_an_owner_action`,
+  `markdown_sequence_calls_share_one_preflight_action`,
+  `yaml_dispatch_checks_the_resolved_list_kind_before_each_action_shape`,
+  and `direct_list_dispatch_reports_its_kind_before_row_structure`
+  in `list_sequence_routes`. The existing `sequence_list_parity` module
+  also verified renderer compatibility, slot approval, and recovery with
+  original source rows.
+- Fake-provider execution was checked by
+  `direct_markdown_sequence_runs_a_null_prompt_as_compose`,
+  `direct_markdown_sequence_runs_its_inline_prompt`,
+  `yaml_prompt_call_runs_a_markdown_sequence_with_filtered_caller_inputs`,
+  and `yaml_sequence_call_runs_an_inline_markdown_sequence_after_its_initialize`
+  in the CLI's `sequence_list_parity` module. They check composed prompt
+  text, two successive inline writes, one child initialization and one
+  nested output array. The prompt-call test also checks that a parent's
+  runtime write to an isolated key does not reach the child.
+- Lifecycle timing was checked by
+  `markdown_row_action_precedes_initialize_and_provider_launch` and
+  `markdown_expression_row_refusal_reaches_blocked_after_initialize` in the
+  same module. The latter reads `err.detail.row` and `err.detail.property`
+  through the handler and checks the absence of a start event or launch.
+- `just check-tier-coverage claudine` passed with zero stranded tests.
+  The standalone graph-routing test now uses a detached fixture to
+  remove its dependency on repository configuration.
+- The separate `research_sequence_artifacts::shipped_fleet_graphs_resolve_per_row_prompt_lifecycles`
+  slice passed all 23 tests, including the inventory guard. The initial
+  focused slice passed 60 tests, for 83 targeted passes in total.
+- Root `just shipped-schemas` regenerated both shipped bundles and the
+  Claudine lifecycle artifact. Claudine-area `just lint` passed.
+
+### Full suite
+
+The scope calculator returned `change_class: package` with packages
+`claudine`, `claudine-cli`, `darkmatter`, `darkmatter-cli`,
+`darkmatter-lsp`, `test-toolkit`, and `simplified-schema`. The required
+`just test` selected 16,197 L1 tests and stopped after 798. It recorded
+791 passes, seven failures, 16 tier exclusions, and no tests at or above
+five seconds. Fail-fast left 15,399 selected tests unrun.
+
+Each failure also reproduced alone with `composition.markdown_row_action`
+at the fixture's first executable key. These tests load executable rows
+from `seq.md` and require the executable fixture migration scheduled in
+Phase 4. The affected tests in
+`composition::lifecycle::prewarm::sequence::tests` were:
+
+- `container_events_are_collected_with_their_lexical_frontmatter`
+- `nested_container_submissions_share_the_sequence_frontmatter`
+- `task_stacks_resolve_with_the_tasks_captured_inputs`
+- `a_disabled_handle_walks_nothing`
+- `every_early_phrase_of_three_prompts_is_queued_before_any_step_runs`
+- `task_stacks_use_task_playback_and_prompt_lifecycles_use_the_user_configuration`
+- `task_inputs_unresolved_values_and_captures_are_left_late`
+
+The full test gate exited 100. Phase 2 implementation is recorded in the
+plan, and its full verification remains incomplete. The dependent-package
+sweep requires a green primary suite and was skipped. Linux verification
+reused the existing platform-neutral reference and file identity helpers.
+The broader input matrix and editor parity are Phase 3 work.
+
+## Phase 3
+
+The worktree already contained the Phase 2 implementation. Phase 3 tracks its
+edits relative to that starting state. The behavior-to-test map starts with
+public API regressions for passive row identity, retained authored findings
+during deferral, and expression inputs replaced by `initialize`. The editor
+tests exercise the LSP protocol with the shipped schema and lifecycle members
+installed in a format 4 registration. The input matrix uses public planning
+and whole-YAML validation in process. These are L1 tests. The CLI and language
+server checks cross the invocation and registration boundary with the real
+consumers.
+
+### Verification map
+
+- Passive row identity, authored order, and matching live detail and source
+  use `passive_inline_action_errors_share_one_authored_row` and
+  `markdown_state_actions_each_report_once_and_keep_the_valid_sibling_preview`.
+  The latter uses the CLI's JSON report and verifies the exit status and
+  inert initializer. The existing dry-run snapshots cover the three
+  registered codes on their separate CLI routes.
+- `passive_keeps_authored_findings_when_a_list_template_defers` and
+  `passive_formal_list_preserves_template_and_row_refusals` cover
+  independent findings on a whole list, including null and malformed
+  action values. `passive_root_expression_waits_for_initialize_set`,
+  `passive_initializer_file_reference_defers_without_writing`, and
+  `passive_shell_source_is_inert` exercise the unavailable inputs.
+  `markdown_expression_row_refusal_reaches_blocked_after_initialize`
+  covers the live lifecycle route, including the absence of launches.
+- The editor's `markdown_states_*` tests exercise the real language
+  server with shipped registration files and a verified format 4
+  manifest. They cover inline rows, YAML dispatch, raw selectors,
+  state and YAML task completion, lifecycle codes and typed detail,
+  source and owner ranges, and re-observation of a changed unsaved
+  buffer. `dmls_has_no_claudine_dependency` verifies the crate boundary.
+- `markdown_state_source_shape_matrix_uses_public_planning` covers
+  omitted, null, scalar, mapping, mixed-invalid, all-invalid, and empty
+  sequence values. The same test covers absent and null action markers,
+  malformed and empty prompt declarations, prologue-only input, and
+  explicit state null blocking a template default. The foreign name
+  and selected rows cases are in `list_sequence_routes`.
+  `an_empty_shell_result_is_a_valid_zero_row_plan` covers the empty
+  shell control through the public resolver's runner boundary.
+- Claudine's `loader_matrix` and duplicate-key cases own library loader
+  admission for YAML, Markdown, JSON/JSON5, and JSONL/NDJSON. Darkmatter's
+  `the_builtin_list_loader_admits_one_yaml_document_and_preserves_null`
+  covers the distinct whole-YAML admission boundary.
+  `list_declarations_keep_absent_and_empty_mappings_distinct_from_null`
+  and the existing `list_yaml_validation` cases cover declared shapes,
+  missing and null rows, the explicit empty list, and malformed members.
+
+The changed input reads keep native YAML null in the parsed value and
+check mapping and array shapes before traversing them. The editor only
+projects observations of documents that its parsers admit. A failed parse
+has no typed row observation. JSON/JSON5 and line-delimited observations
+also check authored member counts before accepting a JSON map because
+conversion would collapse duplicate keys. The focused Claudine run
+passed all 67 tests. The first Darkmatter run passed all 29 tests.
+
+### Package gates
+
+The requested affected-scope command reported `change_class: package`
+and packages `claudine`, `claudine-cli`, `darkmatter`,
+`darkmatter-cli`, `darkmatter-lsp`, `test-toolkit`, and
+`simplified-schema`. The command evaluated the entire worktree,
+including the Phase 2 changes already present at the start.
+
+Claudine's full `just test` exited 100. It ran 798 of 16,206 selected
+tests, with 791 passes and seven failures before nextest stopped.
+No test that ran reached 5 seconds. Nextest left 15,408 tests unrun
+after the failures and excluded 16 tests in the canonical L1 scope.
+All seven failures reproduced individually with `just test-slice`
+and the exact test name. Each fixture writes an executable action into
+a Markdown state row, which the Phase 2 admission rejects before the
+prewarm assertions can run. These are the same failures reported in
+the Phase 2 handoff. Phase 4 owns the executable fixture migration.
+
+Within `composition::lifecycle::prewarm::sequence::tests`, the
+failing tests were
+
+- `a_disabled_handle_walks_nothing`
+- `container_events_are_collected_with_their_lexical_frontmatter`
+- `every_early_phrase_of_three_prompts_is_queued_before_any_step_runs`
+- `nested_container_submissions_share_the_sequence_frontmatter`
+- `task_stacks_resolve_with_the_tasks_captured_inputs`
+- `task_stacks_use_task_playback_and_prompt_lifecycles_use_the_user_configuration`
+- `task_inputs_unresolved_values_and_captures_are_left_late`
+
+The affected Rust source files are enumerated in this document's
+`source_files_during_phase_3` metadata. The spec needed no frontmatter
+changes. Implementation verification runs on Linux. The changes reuse
+the existing guarded file resolution, portable path identities, and
+headless protocol fixtures. They add no native OS APIs or process paths.
+
+### Final focused results
+
+- Claudine's final focused slice passed 67 tests. The added
+  `passive_yaml_call_retains_the_markdown_rows_and_their_authored_ordinals`
+  passed separately through a YAML task calling a Markdown sequence.
+  The boxed-error adjustment in the matrix test passed an exact rerun.
+- Darkmatter's final focused slice passed 51 tests, including
+  `markdown_states_projects_a_literal_map_action_at_the_operator`.
+  It confirmed the projected key points to the Markdown operator and
+  keeps the original data row as related information. The slice also
+  passed the existing list editor and lifecycle error regressions.
+- Claudine's `just lint` passed after the matrix test adjustment.
+  All 15 diagnostic transport guards passed within that recipe.
+- The downstream package sweep requires successful direct-package
+  gates. The full Claudine test failure prevented that sweep.
+  The targeted checks for the directly changed Darkmatter packages ran.
+- `just check-tier-coverage claudine darkmatter` passed for both
+  areas with zero stranded tests.
+
+Phase 3's three implementation tasks are checked in the plan. The
+required full Linux test gate remains blocked by the executable
+fixture migration. The feature cannot be reported as passing that
+gate.

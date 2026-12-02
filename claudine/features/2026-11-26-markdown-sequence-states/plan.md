@@ -4,7 +4,7 @@ area: claudine
 total-phases: 5
 created: 2026-11-30
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1: []
@@ -15,7 +15,150 @@ docs_created_during_phase_1:
 - claudine/features/2026-11-26-markdown-sequence-states/baseline/capture.sh
 - claudine/features/2026-11-26-markdown-sequence-states/baseline/before/
 skills_files_updated_during_phase_1: []
-packages: []
+packages:
+- claudine
+- claudine-cli
+- darkmatter
+- darkmatter-cli
+- darkmatter-lsp
+source_files_during_phase_2:
+- claudine/cli/src/commands/compose/mod.rs
+- claudine/cli/src/commands/document_check/mod.rs
+- claudine/cli/src/commands/sequence.rs
+- claudine/cli/src/commands/wrap/sequence/phase1c.rs
+- claudine/cli/src/commands/wrap/sequence/task_run.rs
+- claudine/cli/tests/fixtures/check/codes/list_not_runnable/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/list_not_runnable/control/rows.yaml
+- claudine/cli/tests/fixtures/check/codes/list_not_runnable/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/list_not_runnable/finding/rows.yaml
+- claudine/cli/tests/fixtures/check/codes/markdown_row_action/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/markdown_row_action/control/review.md
+- claudine/cli/tests/fixtures/check/codes/markdown_row_action/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/markdown_row_action/finding/review.md
+- claudine/cli/tests/fixtures/check/codes/markdown_sequence_without_action/control/args.txt
+- claudine/cli/tests/fixtures/check/codes/markdown_sequence_without_action/control/review.md
+- claudine/cli/tests/fixtures/check/codes/markdown_sequence_without_action/finding/args.txt
+- claudine/cli/tests/fixtures/check/codes/markdown_sequence_without_action/finding/review.md
+- claudine/cli/tests/fixtures/check/codes/sequence_undefined/control/prompt.md
+- claudine/cli/tests/l1/dry_run_check.rs
+- claudine/cli/tests/l1/error_guards.rs
+- claudine/cli/tests/l1/sequence_list_parity.rs
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_list_not_runnable_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_list_not_runnable_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_row_action_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_row_action_json.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_sequence_without_action_human.snap
+- claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_sequence_without_action_json.snap
+- claudine/lib/generated/globals.lifecycle.json
+- claudine/lib/generated/shipped.json
+- claudine/lib/src/composition/error/mod.rs
+- claudine/lib/src/composition/error/render/mod.rs
+- claudine/lib/src/composition/error/render/sequence.rs
+- claudine/lib/src/composition/registration/published.rs
+- claudine/lib/src/composition/runtime_state.rs
+- claudine/lib/src/composition/sequence/caller_values.rs
+- claudine/lib/src/composition/sequence/document.rs
+- claudine/lib/src/composition/sequence/expr.rs
+- claudine/lib/src/composition/sequence/formal.rs
+- claudine/lib/src/composition/sequence/grammar.rs
+- claudine/lib/src/composition/sequence/mod.rs
+- claudine/lib/src/composition/sequence/normalize.rs
+- claudine/lib/src/composition/sequence/preflight/check.rs
+- claudine/lib/src/composition/sequence/preflight/inputs.rs
+- claudine/lib/src/composition/sequence/preflight/mod.rs
+- claudine/lib/src/composition/sequence/preflight/shape.rs
+- claudine/lib/src/composition/sequence/removed.rs
+- claudine/lib/src/composition/sequence/source.rs
+- claudine/lib/src/composition/sequence/states.rs
+- claudine/lib/src/composition/sequence/task/mod.rs
+- claudine/lib/src/composition/sequence/task/sequence.rs
+- claudine/lib/src/diagnostics/mod.rs
+- claudine/lib/src/diagnostics/registry.rs
+- claudine/lib/src/diagnostics/registry/codes.rs
+- claudine/lib/tests/l1/claudine_schemas.rs
+- claudine/lib/tests/l1/claudine_schemas_embedded.rs
+- claudine/lib/tests/l1/list_sequence_routes.rs
+- claudine/lib/tests/l1/registration_formats.rs
+- claudine/lib/tests/l1/registration_inventory.rs
+- claudine/lib/tests/l1/sequence_list_parity.rs
+- claudine/lib/tests/l1/sequence_schema.rs
+- claudine/registration/markdown-sequence-state.yaml
+- claudine/registration/sequence-document.yaml
+- claudine/registration/sequence.yaml
+- darkmatter/cli/src/output/mod.rs
+- darkmatter/dmls/tests/l1/expression_call_diagnostics.rs
+- darkmatter/lib/generated/shipped.json
+- darkmatter/lib/src/config/registration.rs
+- darkmatter/lib/src/config/registration/bundle.rs
+- darkmatter/lib/src/config/registration/manifest.rs
+- darkmatter/lib/src/markdown/compose/collection_blocks/analysis.rs
+- darkmatter/lib/src/markdown/compose/context/report.rs
+- darkmatter/lib/src/markdown/compose/expression/diagnostics.rs
+- darkmatter/lib/src/markdown/compose/report_diagnostics.rs
+- darkmatter/lib/src/markdown/lists/mod.rs
+- darkmatter/lib/src/markdown/lists/render.rs
+- darkmatter/lib/tests/l1/diagnostic_projection.rs
+- darkmatter/lib/tests/l1/report_diagnostics.rs
+- darkmatter/lib/tests/l1/shared_diagnostics.rs
+- darkmatter/schemas/darkmatter-host.yaml
+docs_updated_during_phase_2:
+- claudine/README.md
+- claudine/docs/cli/sequence.md
+- claudine/docs/topics/flow-control/lifecycle.md
+- claudine/docs/topics/flow-control/sequences.md
+- claudine/docs/topics/schemas.md
+- claudine/features/2026-11-26-markdown-sequence-states/implementation-log.md
+- claudine/features/2026-11-26-markdown-sequence-states/plan.md
+- darkmatter/docs/topics/host-registration.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+- .claude/skills/claudine/SKILL.md
+source_files_during_phase_3:
+- claudine/cli/src/commands/document_check/mod.rs
+- claudine/cli/src/commands/document_check/tasks.rs
+- claudine/cli/tests/l1/dry_run_check.rs
+- claudine/lib/src/composition/error/mod.rs
+- claudine/lib/src/composition/error/site.rs
+- claudine/lib/src/composition/mod.rs
+- claudine/lib/src/composition/sequence/data.rs
+- claudine/lib/src/composition/sequence/formal.rs
+- claudine/lib/src/composition/sequence/grammar.rs
+- claudine/lib/src/composition/sequence/preflight/check.rs
+- claudine/lib/src/composition/sequence/preflight/inputs.rs
+- claudine/lib/src/composition/sequence/preflight/mod.rs
+- claudine/lib/src/composition/sequence/source.rs
+- claudine/lib/src/composition/sequence/states.rs
+- claudine/lib/src/composition/sequence/tests.rs
+- claudine/lib/tests/l1/list_sequence_routes.rs
+- darkmatter/dmls/src/diagnostics/frontmatter.rs
+- darkmatter/dmls/src/diagnostics/observed.rs
+- darkmatter/dmls/src/diagnostics/yaml_document.rs
+- darkmatter/dmls/src/overlay/error_codes.rs
+- darkmatter/dmls/src/overlay/event_views.rs
+- darkmatter/dmls/src/overlay/hosts.rs
+- darkmatter/dmls/src/overlay/mod.rs
+- darkmatter/dmls/src/overlay/sequence_states.rs
+- darkmatter/dmls/src/overlay/yaml_contract.rs
+- darkmatter/dmls/src/overlay/yaml_document.rs
+- darkmatter/dmls/src/providers/dsl.rs
+- darkmatter/dmls/src/providers/frontmatter.rs
+- darkmatter/dmls/src/router.rs
+- darkmatter/dmls/src/slot_jobs.rs
+- darkmatter/dmls/tests/l1/claudine_schema_discovery.rs
+- darkmatter/lib/src/markdown/lists/mod.rs
+- darkmatter/lib/src/markdown/lists/reference.rs
+- darkmatter/lib/src/markdown/schemas/slots/observe.rs
+- darkmatter/lib/src/markdown/schemas/yaml_documents/mod.rs
+- darkmatter/lib/tests/l1/list_yaml_validation.rs
+docs_updated_during_phase_3:
+- claudine/docs/topics/flow-control/sequences.md
+- claudine/features/2026-11-26-markdown-sequence-states/implementation-log.md
+- claudine/features/2026-11-26-markdown-sequence-states/plan.md
+- darkmatter/docs/topics/host-registration.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+- .claude/skills/claudine/SKILL.md
+- .claude/skills/darkmatter/SKILL.md
 ---
 
 # Markdown sequence states implementation plan
@@ -312,7 +455,7 @@ the existing fleet behavior.
 
 ### Wave 2
 
-- [ ] **Register Sequence Errors**
+- [x] **Register Sequence Errors**
   - Implement Rule 9 in the Claudine diagnostic catalog, error types,
     renderers, lifecycle error projection, and passive findings bridge.
     Give the three passive codes their registered plain and JSON
@@ -322,7 +465,7 @@ the existing fleet behavior.
     Keep row-key and reference provenance available to both the live
     terminal representation and DMLS related information.
 
-- [ ] **Define State Schema**
+- [x] **Define State Schema**
   - Add `claudine/registration/markdown-sequence-state.yaml` with the
     open Markdown state-row mapping, string shorthand and a source type
     with the same reference/computed string arm as `sequence.yaml`.
@@ -338,7 +481,7 @@ the existing fleet behavior.
 
 ### Route integration
 
-- [ ] **Resolve State Sources**
+- [x] **Resolve State Sources**
   - Implement Rules 2–5 and 9 in
     `sequence/{mod,source,data,formal,normalize,declarations,document}.rs`.
     Pass the mode from the public resolver, root live preparation,
@@ -366,7 +509,7 @@ the existing fleet behavior.
     setters and writes, to Markdown `expression_source_items` and
     operator lookups. Honor the passive created/changed data deferrals.
 
-- [ ] **Wire Called Sequences**
+- [x] **Wire Called Sequences**
   - Implement Rules 7, 8, and 11 in `preflight/{mod,inputs,shape}.rs`
     and `sequence/task/{mod,sequence}.rs`. Route the YAML prompt call
     and explicit sequence call through one nested implementation.
@@ -395,7 +538,7 @@ the existing fleet behavior.
 
 ### Wave 3
 
-- [ ] **Wire Passive Planning**
+- [x] **Wire Passive Planning**
   - Update `preflight/check.rs::{check_sequence_tree,root_plan}`,
     `preflight/inputs.rs::{discover_inputs,walk_executable_unlocated,walk_referenced}`
     and CLI `document_check::{tasks,inputs,launch,positions}`.
@@ -411,7 +554,7 @@ the existing fleet behavior.
     expression established at initialization. Compare paths,
     reference locations, `detail`, and inert effects against live.
 
-- [ ] **Wire Editor Checks**
+- [x] **Wire Editor Checks**
   - Use the versioned descriptor in `overlay/hosts.rs::HostView`,
     `overlay/yaml_contract.rs`, `diagnostics/{frontmatter,yaml_document,observed}.rs`,
     and `providers/frontmatter.rs`. Publish list-use context with the
@@ -437,7 +580,7 @@ the existing fleet behavior.
 
 ### Input robustness matrix
 
-- [ ] **Verify Input Shapes**
+- [x] **Verify Input Shapes**
   - Apply the matrix to the whole-list YAML contract and the Markdown
     sequence configuration fields, plus the shared loaders touched by
     the change. Invalid shapes produce a located public error, execute
