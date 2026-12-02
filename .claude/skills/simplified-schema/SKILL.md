@@ -77,6 +77,15 @@ Darkmatter policy. Darkmatter-side details: the `darkmatter` skill's
   `ResolvedSchema::default_files` (`ImportEngine::default_files`, walked over
   the authored schema after expansion); Darkmatter's `EffectiveSchema` prefers
   it over the layer origin.
+- **Raw shape translation reuses acyclic targets.** `json_shape.rs`
+  translates each `$ref` target once per translation and reuses it
+  (`Translator::translated`) when its body referred back to nothing outside
+  itself (`lowest_frame`) and none of the targets it expanded is on the
+  current path; a reuse charges the budget the first translation spent, so
+  `REFERENCE_BUDGET` (131,072) truncates exactly where an uncached walk
+  would. Every structured type being a `$ref` made the old 4,096 budget drop
+  conversion for later properties of Claudine's sequence and task documents
+  (`json_shape::tests::a_later_property_converts_after_an_earlier_one_expands_thousands_of_references`).
 - **One failure flattening.** `ConversionError::located_failures()` /
   `coercion::locate_failures` (null arms dropped, an arm unreachable only on
   `NoConversion` at the union's path) serves annotation, `partial_copy`, and
@@ -171,6 +180,7 @@ let json_schema = schema.to_json_schema()?;                 // Arc<serde_json::V
 | Several resolutions in one host operation reading each file once | `resolve::buffers::with_reads_retained(\|\| …)`; read a file you will resolve with `resolve::buffers::read_to_string` (test builds count opens in `observed::Observed::opened`) |
 | One observation of local files across operations and threads (a dry run's passes) | `resolve::buffers::SharedReads` (`read`, `holds`), in force per thread with `enter_shared_reads`/`with_shared_reads`, consulted by `buffers::read` after guards; `open_source` is the one counted open (`work_counters::source_opens`, `observe_opens` for a host's test seam); `SharedReads::memo::<T>()` holds a host's work derived from those bytes, valid while `shared_reads_alone()` is `Some` (no guard, bundle, or editor buffer) |
 | One named type as its own schema | `schema.select("Person")` |
+| An editor's pre-change presentation of stored types (only types used at two or more authored sites stored; ordinary preparation stores every value-reachable structured type) | `resolve::presentation::with_legacy_sharing(\|\| …)` (thread-scoped, nests; the trigger-payload memo keys on it; never for validation or artifacts) |
 | Resolve a template, drop replaced properties, slot positions and texts | see [templates.md](templates.md#slot-and-template-apis) |
 | Which file a `$schema`/`Name@file`/`example(file)` reference names, its probes, and a missing name's creation path | `resolve::select_schema_file(reference, base_dir, roots, &ctx)` → `SchemaFileSelection` (`into_result()` gives the resolver's error) |
 | Validate | `validate_strict` / `validate_soft` → `Result<ValidationSuccess, ValidationFailure>` |

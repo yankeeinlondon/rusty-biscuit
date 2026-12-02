@@ -143,7 +143,7 @@ assert_eq!(decode_leaf(&token), Some(Ok("{{ kept as data }}".to_string())));
 ## Documentation
 
 - [Authoring a schema](./docs/topics/language/index.md): what a schema looks like, its main forms, the language reference, and its limitations.
-- [Objects and named types](./docs/topics/language/objects-and-named-types.md): nested objects, reusable and imported named types, and object composition, which copies one object's properties into another with `...name` or `$extends`.
+- [Objects and named types](./docs/topics/language/objects-and-named-types.md): nested objects, reusable and imported named types, and object composition, which copies one object's properties into another with `...name` or `$extends`. Every structured named type a schema reaches is stored once in the generated JSON Schema and referenced from each use; see [Shared named types](./docs/topics/language/objects-and-named-types.md#shared-named-types).
 - [Conversion](./docs/topics/conversion.md): which almost-right values soft validation converts.
 - [Diagnostics](./docs/topics/diagnostics.md) covers typed errors, source locations, constraint evidence, and structured near-miss suggestions for the authored object.
 - [Selecting a schema file](./docs/topics/selecting-schema-files.md): which file a schema reference names, what was probed, where a missing file would be created, and whether the file is a valid `$schema` target.

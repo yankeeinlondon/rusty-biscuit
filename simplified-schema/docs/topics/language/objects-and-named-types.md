@@ -168,7 +168,7 @@ and the inline form on any other type is a schema-load error.
 
 ### Cross-File Named-Type Imports (`Name@file`)
 
-`Name@fileref` gives the use site the definition of the named type `Name` from the referenced file — structural substitution: each use validates exactly as if the definition were written there. In the generated JSON Schema most uses are such a copy. Two kinds of type are stored once and referenced instead: a type that refers back to itself (see [Recursive Named Types](#recursive-named-types)), and a structured type that two or more places use (see [Shared Named Types](#shared-named-types)). A schema file's **`types` entries are its named types** when that table is present beside an exported `$schema`; without a separate table, the mapping payload's top-level entries serve as both properties and named types (see [Standalone Schema Documents](schema-documents.md#standalone-schema-documents)). Each is a full SimplifiedSchema definition (scalar, enum, union, or an inline object with literal or pattern keys).
+`Name@fileref` gives the use site the definition of the named type `Name` from the referenced file — structural substitution: each use validates exactly as if the definition were written there. In the generated JSON Schema a scalar type is such a copy. Two kinds of type are stored once and referenced instead: a type that refers back to itself (see [Recursive Named Types](#recursive-named-types)), and a structured type (an object, dictionary, tuple, or a list or union holding one) that the schema reaches, even from one use (see [Shared Named Types](#shared-named-types)). A schema file's **`types` entries are its named types** when that table is present beside an exported `$schema`; without a separate table, the mapping payload's top-level entries serve as both properties and named types (see [Standalone Schema Documents](schema-documents.md#standalone-schema-documents)). Each is a full SimplifiedSchema definition (scalar, enum, union, or an inline object with literal or pattern keys).
 
 A type defined in the same schema may be referenced by its **bare name**: `type` and `type@this` are the same reference. See [Local Type References](local-type-references.md) for where local names live, built-in collisions, and why a bare name inside an imported definition still resolves in its defining file.
 
@@ -199,7 +199,7 @@ Rules:
 - The right side resolves as a `biscuit_file::FileReference` whose `cwd` is the schema file's directory, in the request's file-resolution context when one is supplied — the same resolution as root-union file refs and `$schema`.
 - The target must be a SimplifiedSchema file whose payload is a mapping with a matching named type. Importing from a raw JSON Schema file, from a root-union schema file, from a file whose whole payload is a reference to another file, or from a missing file is a schema error. A name the target does not define is `SchemaError::UnknownNamedType`, naming the type, the schema searched, and the property that holds the reference.
 - **Every constraint of the definition survives the reference**, including `required`, `generated`, and `isolated`. An inherited `required` keeps its scope: on `people: person[]` it makes `people` required, and inside one arm of a property-level union it is hoisted to the property like any arm's `required`. Requiring a field *inside* an object type does not require the property that holds the object.
-- Expansion is **eager, bounded, and cycle-checked**. A named type may refer back to itself, directly or through other named types in the same or other files, as long as every cycle passes through a child value; see [Recursive Named Types](#recursive-named-types). A type that does not recurse is either copied into each use or, when it is structured and used from two or more places, stored once and referenced (see [Shared Named Types](#shared-named-types)); either way it accepts and rejects the same values. A chain of non-repeating references deeper than 32 is rejected (`SchemaError::ImportCycle`) — the same protection as the inline-object nesting cap.
+- Expansion is **eager, bounded, and cycle-checked**. A named type may refer back to itself, directly or through other named types in the same or other files, as long as every cycle passes through a child value; see [Recursive Named Types](#recursive-named-types). A type that does not recurse is either copied into each use or, when it is structured, stored once and referenced (see [Shared Named Types](#shared-named-types)); either way it accepts and rejects the same values. A chain of non-repeating references deeper than 32 is rejected (`SchemaError::ImportCycle`) — the same protection as the inline-object nesting cap.
 - Each import of another file is a **dependency edge** recorded on the resolved schema (`ResolvedSchema.imports`) so the schema cache and DMLS index can invalidate when an imported file changes. A local reference adds no edge.
 - An inherited `example(...)` reference resolves from the file that declared it, not from the importing schema.
 - `isolated` at a use site marks the property that holds the reference, never the named type, so other uses of the same type are unaffected: `style(isolated)@./style.yaml` and `steps(required; isolated)@./sequence.yaml` lower to `x-darkmatter-isolated: true` beside the property's copy or `$ref`, and `steps` stays required. On a list of a named type write it after `[]`: `policy[](min(1); isolated)@./policy.yaml`.
@@ -235,8 +235,8 @@ $schema:
 `primary` is required, while `backup` remains optional. Neither use changes
 `name` in the library. A reference written inside an imported definition reads
 that definition's own file for `@this` and bare local names, even if the root
-document declares a type with the same name. Recursive types and repeated
-structured types share their compiled bodies as described in
+document declares a type with the same name. Recursive types and structured
+types share their compiled bodies as described in
 [Recursive Named Types](#recursive-named-types) and
 [Shared Named Types](#shared-named-types); use-site modifiers still do not
 mutate those bodies.
@@ -546,7 +546,7 @@ flowchart TD
     N --> C
     C -->|yes| E["SchemaError::NonDescendingCycle<br/>names each reference of that cycle"]
     C -->|"no, but the types form a cycle"| R["stored once in the root $defs;<br/>every use becomes a $ref"]
-    C -->|no cycle at all| I["copied into each use, or shared<br/>(see Shared Named Types)"]
+    C -->|no cycle at all| I["structured: stored once (see Shared Named Types);<br/>otherwise copied into each use"]
 ```
 
 So a group holding a good cycle and a bad one reports only the bad one.
@@ -657,20 +657,22 @@ are the same on every run, and never contain a file path.
 
 ### Shared Named Types
 
-A structured named type that a schema uses in two or more places is stored
-once in the generated JSON Schema, and each use points to it, even when the
-type never refers back to itself. This keeps a schema that reuses large
-objects or unions from growing with every reference. It is automatic: there is
-no syntax to request or prevent it, and it never changes which values a schema
-accepts, where an error is reported, or what an editor offers. Only the shape
-of the JSON Schema changes, which matters if you read `md schema` output or a
-resolved schema's JSON directly.
+A structured named type that a schema reaches from a value is stored once in
+the generated JSON Schema, and each use points to it, even when the type is
+used only once and never refers back to itself. This keeps a schema that
+reuses large objects or unions from growing with every reference, and lets a
+host that stores many prepared schemas keep one copy of a body they all
+reach. It is automatic: there is no syntax to request or prevent it, and it
+never changes which values a schema accepts, where an error is reported, or
+what an editor offers. Only the shape of the JSON Schema changes, which
+matters if you read `md schema` output or a resolved schema's JSON directly.
 
 ```yaml
 # types.yaml
 kind: schema
 types:
     contact: "{ name: string(required), email: email }"
+    address: "{ street: string, city: string(required) }"
     slug: alphanumeric(allow-dashes)
 ```
 
@@ -678,28 +680,46 @@ types:
 $schema:
     author:   contact@./types.yaml              # stored once, referenced here
     reviewer: contact(required)@./types.yaml    # ... and here
+    office:   address@./types.yaml              # used once: still stored
     handle:   slug(min(3))@./types.yaml         # copied: a primitive alias
     nickname: slug@./types.yaml                 # copied
 ```
 
-`contact` is an object used twice, so its body appears once under the root
-`$defs` and both properties refer to it. Each use keeps its own presence,
-description, and added bounds beside the reference, exactly as for a
-[recursive type](#definitions-and-use-sites): `reviewer` is required, while
-`author` is optional and wraps its reference with a `null` arm.
-`slug` is a primitive alias, so each use is copied and stays flat and readable
-with its own narrowing (`minLength: 3` on `handle` only):
+`contact` and `address` are objects, so each body appears once under the root
+`$defs` and every property that uses it refers to it; `address` is stored
+although only `office` uses it. Each use keeps its own presence, description,
+and added bounds beside the reference, exactly as for a
+[recursive type](#definitions-and-use-sites): `reviewer` is required and is
+the bare reference, while the optional `author` and `office` wrap theirs with
+a `null` arm. `slug` is a primitive alias, so each use is copied and stays
+flat and readable with its own narrowing (`minLength: 3` on `handle` only):
 
 ```json
 {
   "properties": {
     "author":   { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/contact" }] },
     "reviewer": { "$ref": "#/$defs/contact" },
+    "office":   { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/address" }] },
     "handle":   { "type": "string", "minLength": 3, "pattern": "…" },
     "nickname": { "anyOf": [{ "type": "null" }, { "type": "string", "pattern": "…" }] }
   },
   "required": ["reviewer"],
-  "$defs": { "contact": { "type": "object", "properties": { … }, "required": ["name"] } }
+  "$defs": {
+    "contact": { "type": "object", "properties": { … }, "required": ["name"] },
+    "address": { "type": "object", "properties": { … }, "required": ["city"] }
+  }
+}
+```
+
+A use-site description or marker sits on the property schema beside the
+wrapper, never inside the stored body. The optional use
+`loop: "loop(isolated)@./events.yaml -> run the prompt repeatedly"` lowers to:
+
+```json
+{
+  "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/loop" }],
+  "description": "run the prompt repeatedly",
+  "x-darkmatter-isolated": true
 }
 ```
 
@@ -718,8 +738,9 @@ A named type outside any reference cycle is shared when **both** hold:
    | a list of structured items: `"{ n: string }[]"` | a `function(...)` signature |
    | a union with at least one structured arm: `["{ n: string }", number]` | |
 
-2. **Two or more distinct authored references reach it** (see
-   [Counting uses](#counting-uses)).
+2. **A value in the schema reaches it** (see
+   [Which types a schema reaches](#which-types-a-schema-reaches)). One use is
+   enough; how many places write the reference does not matter.
 
 Some structured types are still never shared, because what they mean depends
 on the place that uses them and a reference beside an unchanged body could not
@@ -736,35 +757,43 @@ suggesting at every use, also in a [root union](types.md#files) arm, where only 
 recursive type's globs are enforced.
 
 [Global catalog](../../../../darkmatter/docs/topics/schemas/definition.md#the-built-in-baseline) declarations, the built-in baseline
-`fm` among them, follow the same rules: a type a declaration uses at two or
-more sites is stored once in that declaration's definition table. The
-lifecycle stacks `composed`, `failed`, `cancelled`, and `finalize` of the
-built-in baseline all use `md-stack`, so it is stored once and referenced four
-times.
+`fm` among them, follow the same rules: every structured type a declaration
+reaches is stored once in that declaration's definition table. `ctx` and
+`current` each refer to the stored `context` type, and the lifecycle stacks
+`composed`, `failed`, `cancelled`, and `finalize` of the built-in baseline all
+refer to one stored `md-stack`.
 
-#### Counting uses
+#### Which types a schema reaches
 
-A use is one reference written in a schema file or inline `$schema`,
-identified by where it is written and the type it names:
+Storage follows the values a schema describes, not the references as written:
 
-- **Two places that write the reference count twice**, whether both are
-  properties (`author` and `reviewer` above), two references inside one type's
-  body, or two aliases of the type.
-- **A reference inside another type counts once**, however often that type is
-  used. With `team: "{ lead: contact }"` used by three properties, `contact`
-  has one use from `team`'s body; `team` itself has three.
-- **Unused declarations and callable signatures count for nothing.** A library
-  type no reference reaches, and a type named only inside a `function(...)`
-  signature, add no uses.
+- **A type reached from a value is stored once, wherever it is reached from.**
+  A property, a list item, a dictionary value, a tuple slot, an alias, and
+  the arms of a union all reach the type they name. With
+  `team: "{ lead: contact }"` used by three properties, both `team` and
+  `contact` are stored once.
+- **Unused declarations and callable signatures are not stored.** A library
+  type no value reaches, and a type named only inside a `function(...)`
+  signature, add nothing to `$defs`.
 - **A type is its file plus its name.** `entry@./a.yaml` and `entry@./b.yaml`
-  are two different types with one use each, so neither is shared. Two
-  spellings of one file (`entry@./a.yaml` and `entry@a.yaml`) name the same
-  type, so it has two uses and is shared. Each inline arm of a root union is
-  its own namespace.
-- **Counts belong to one resolution.** The baseline, each trigger payload, and
-  the document's `$schema` are resolved separately and never pool their uses.
-  Two triggers that each import `contact` once do not share it, even when both
-  apply to the same document.
+  are two different types, each stored under its own key (`entry`,
+  `entry-2`). Two spellings of one file (`entry@./a.yaml` and `entry@a.yaml`)
+  name the same type, stored once. Each inline arm of a root union is its own
+  namespace.
+- **Each resolution has its own definition table.** The baseline, each
+  trigger payload, and the document's `$schema` are resolved separately, so
+  two triggers that each import `contact` each store a copy in their own
+  `$defs`. Merging them keeps one body (see
+  [What the output looks like](#what-the-output-looks-like)).
+
+A named union used as an arm of another union is flattened: its arms join the
+enclosing union's list in order, and a structured arm among them can still be
+a reference. With `entry: ["{ say: string }", bundle]`, `bundle` an object,
+and `item: [entry, "{ when: string }"]`, `item` lists three alternatives in
+order: the `say` object, `{ "$ref": "#/$defs/bundle" }`, and the `when`
+object. Validation, conversion, defaults, and editors choose among those
+ordered alternatives; the reference is only how the third one is written
+(see [Named Union References](unions.md#named-union-references)).
 
 #### When one use is copied instead
 
@@ -821,7 +850,7 @@ reference.
 flowchart TD
     T["named type"] --> C{"member of a<br/>reference cycle?"}
     C -- yes --> R["stored: recursive rules"]
-    C -- no --> S{"structured value, eligible,<br/>and two or more authored uses?"}
+    C -- no --> S{"structured value, eligible,<br/>and reached from a value?"}
     S -- no --> I["copied into every use"]
     S -- yes --> D["selected for storage"]
     D --> U{"for each use: does a reference<br/>plus this use's additions<br/>behave exactly like a copy?"}
@@ -840,7 +869,16 @@ flowchart TD
   they follow a recursive one (see
   [Where recursive types reach](#where-recursive-types-reach)), so problem
   codes, document paths, and line and column positions are those of the copy.
-  Only internal JSON Schema keyword paths can move into `$defs`.
+  Only internal JSON Schema keyword paths, such as a problem's `schema_path`
+  or an applied default's `pointer`, can move into `$defs`.
+- A default declared in a shared body applies separately at each document
+  path that uses it, so two properties using one invalid default each get
+  their own repair.
+- DMLS hover over a Markdown document's frontmatter shows a type written at
+  one place as it shows an inline type (`Type: object`), and a type written
+  at two or more places by its name and body, so a type's display does not
+  change because it is stored. Completion and diagnostics read the stored
+  schema.
 - Merged layers keep their own `$defs`: an equal body under the same key is
   kept once, and a different body is renamed with the references that layer
   wrote. Two layers that each store the same imported type therefore end up

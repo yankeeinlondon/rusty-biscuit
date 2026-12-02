@@ -8,8 +8,8 @@
 //! - [`SchemaScope`] resolves a local reference against its own root, and a
 //!   missing target is an error rather than an unconstrained schema;
 //! - [`with_root_definitions`] gives a sub-schema compiled away from its root
-//!   (a root-union arm, a discriminated arm, a property union arm) that
-//!   root's definitions;
+//!   (a root-union arm, a discriminated arm, a property union arm) the
+//!   root definitions it reaches;
 //! - [`fold_definitions`] moves one schema's definitions into another's root
 //!   when the two are joined (a baseline or trigger payload merged into a
 //!   document, a file arm nested in a root union), re-keying a colliding key
@@ -150,14 +150,45 @@ impl<'a> SchemaScope<'a> {
     }
 }
 
-/// `sub` with `root`'s `$defs`, so a sub-schema compiled away from its root
-/// keeps every `#/$defs/…` reference in scope. Generated keys live only at
-/// the root, so the root's table is the one those references meant; `sub`
-/// is returned unchanged when `root` has none.
+/// `sub` with the `$defs` of `root` it reaches, so a sub-schema compiled
+/// away from its root keeps every `#/$defs/…` reference in scope. Generated
+/// keys live only at the root, so the root's table is the one those
+/// references meant; `sub` is returned unchanged when it reaches none.
+///
+/// Only the definitions `sub` reaches, directly or through another
+/// definition, are carried (all of them when a `$dynamicRef` is met, whose
+/// target is not a pointer): the result is a validator cache key, so an
+/// edit to a definition this arm never reaches must not change it.
 pub fn with_root_definitions(sub: &Value, root: &Value) -> Value {
     let mut sub = sub.clone();
-    if let (Some(defs), Some(map)) = (root.get("$defs"), sub.as_object_mut()) {
-        map.insert("$defs".into(), defs.clone());
+    let Some(Value::Object(defs)) = root.get("$defs") else {
+        return sub;
+    };
+    let mut dynamic = false;
+    let mut scan = |schema: &Value| {
+        walk_schemas(schema, &mut String::new(), &mut |object, _| {
+            dynamic |= object.contains_key("$dynamicRef");
+        });
+        referenced_definitions(schema)
+    };
+    let mut reached = BTreeSet::new();
+    let mut pending: Vec<String> = scan(&sub).into_iter().collect();
+    while let Some(key) = pending.pop() {
+        if let Some(body) = defs.get(&key)
+            && reached.insert(key)
+        {
+            pending.extend(scan(body));
+        }
+    }
+    let carried: Map<String, Value> = defs
+        .iter()
+        .filter(|(key, _)| dynamic || reached.contains(key.as_str()))
+        .map(|(key, body)| (key.clone(), body.clone()))
+        .collect();
+    if let Some(map) = sub.as_object_mut()
+        && !carried.is_empty()
+    {
+        map.insert("$defs".into(), Value::Object(carried));
     }
     sub
 }
@@ -519,6 +550,24 @@ mod tests {
         assert_eq!(wrapped["$defs"], root["$defs"]);
         let plain = json!({"anyOf": [{"type": "string"}]});
         assert_eq!(with_root_definitions(&plain["anyOf"][0], &plain), json!({"type": "string"}));
+    }
+
+    #[test]
+    fn a_sub_schema_takes_only_the_definitions_it_reaches() {
+        let root = json!({
+            "anyOf": [{"$ref": "#/$defs/outer"}, {"type": "number"}],
+            "$defs": {
+                "outer": {"properties": {"inner": {"$ref": "#/$defs/inner"}}},
+                "inner": {"type": "string"},
+                "other": {"type": "boolean"},
+            },
+        });
+        let reaching = with_root_definitions(&root["anyOf"][0], &root);
+        assert_eq!(reaching["$defs"], json!({"outer": root["$defs"]["outer"], "inner": root["$defs"]["inner"]}));
+        assert_eq!(with_root_definitions(&root["anyOf"][1], &root), json!({"type": "number"}));
+
+        let dynamic = json!({"$dynamicRef": "#node", "$defs": {"node": {"$dynamicAnchor": "node"}}});
+        assert_eq!(with_root_definitions(&json!({"$dynamicRef": "#node"}), &dynamic)["$defs"], dynamic["$defs"]);
     }
 
     #[test]

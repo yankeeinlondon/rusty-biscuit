@@ -105,7 +105,7 @@ pub fn with_legacy_sharing<T>(run: impl FnOnce() -> T) -> T {
 }
 
 /// Whether the compatibility selection is in force on this thread.
-pub(super) fn legacy_sharing() -> bool {
+pub(crate) fn legacy_sharing() -> bool {
     LEGACY_SHARING.with(Cell::get)
 }
 
