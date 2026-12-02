@@ -7,7 +7,8 @@
 //!   and every payload resolves inside the compiled registration with no disk
 //!   schema anywhere.
 //! - The input robustness matrix of `claudine_schemas_matrix.rs`, walked with
-//!   each edited bundle loaded from its bytes.
+//!   each edited bundle loaded from its bytes, and every column's control
+//!   against the whole shipped bundle.
 //! - Schema locations, through Claudine's public launch verdict
 //!   (`pre_validate_schema`) and the effective schema it judges by: every
 //!   schema-root trigger, a same-name copy of a registration file included,
@@ -54,6 +55,7 @@ use simplified_schema::{SchemaOriginKind, StandaloneSchemaEnvelope, parse_standa
 use crate::claudine_schemas::{AC5_GROUPS, BundleFile, SchemaRepo, problems, shipped_bundle};
 use crate::claudine_schemas_matrix::{
     Origin, Shape, Syntax, assert_cells_are_the_shapes, assert_non_string_trigger_key_errors, column_names,
+    walk_full_bundle_controls,
 };
 
 // ── Shared helpers ─────────────────────────────────────────────────────────
@@ -620,6 +622,17 @@ fn embedded_matrix_tests_cover_the_table() {
         assert_eq!(generated, column_names(), "one embedded {syntax:?} module per column");
     }
     assert_cells_are_the_shapes(EMBEDDED_GENERATED_CELLS);
+}
+
+/// Every column's control against the whole shipped bundle, embedded.
+#[test]
+fn embedded_full_bundle_controls_yaml() {
+    walk_full_bundle_controls(Syntax::Yaml, &shipped_bundle!(), Origin::Embedded);
+}
+
+#[test]
+fn embedded_full_bundle_controls_json() {
+    walk_full_bundle_controls(Syntax::Json, &shipped_bundle!(), Origin::Embedded);
 }
 
 /// The R3 cell, embedded: block YAML only, since every JSON key is a string.

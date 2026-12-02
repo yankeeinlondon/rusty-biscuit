@@ -5,8 +5,10 @@
 //! validation failure at its node, non-descending cycles as schema
 //! diagnostics on their references, and same-named definitions in two
 //! triggers' inline payloads kept apart. The same surfaces cover an acyclic
-//! type stored once because several uses share it: an imported object at two
-//! properties and, through an alias, a list item, and a shared union.
+//! type stored once: an imported object at two properties and, through an
+//! alias, a list item, a shared union, Claudine's `loop` and `bundle`, and a
+//! type used once, which hover presents inline through the editor's
+//! compatibility projection.
 //!
 //! Every completion and hover assertion below a recursion point offers
 //! nothing if DMLS does not open the `TypeExpr::Ref` it stands on.
@@ -716,9 +718,11 @@ fn the_shared_fixture_stores_entry_once_and_references_it_at_every_use() {
     let schema = &resolved.json_schema;
     let pointer = refs_below(&schema["properties"]["first"]);
     assert_eq!(pointer.len(), 1, "{schema:#}");
-    for property in ["second", "items"] {
-        assert_eq!(refs_below(&schema["properties"][property]), pointer, "{property}: {schema:#}");
-    }
+    assert_eq!(refs_below(&schema["properties"]["second"]), pointer, "second: {schema:#}");
+    // The list item goes through the alias `item`, itself stored now that a
+    // structured type is stored even when used once.
+    assert_eq!(refs_below(&schema["properties"]["items"]), ["#/$defs/item"], "items: {schema:#}");
+    assert_eq!(refs_below(&schema["$defs"]["item"]), pointer, "item: {schema:#}");
     let key = pointer[0].strip_prefix("#/$defs/").unwrap();
     let mut keys: Vec<&String> = schema["$defs"][key]["properties"].as_object().unwrap().keys().collect();
     keys.sort_unstable();
@@ -779,8 +783,9 @@ fn a_failure_through_each_shared_use_is_published_at_its_value() {
 }
 
 /// Key completion inside an incomplete object at either use and in an empty
-/// list item offers the shared type's keys, opening only `entry`: never
-/// `spare`, which the schema stores too but the cursor path does not reach.
+/// list item offers the shared type's keys, opening only `entry` and the
+/// stored alias `item` that leads to it: never `spare`, which the schema
+/// stores too but the document does not reach.
 #[test]
 fn completion_offers_the_shared_keys_at_each_use_and_in_an_empty_item() {
     let workspace = LspWorkspace::new();
@@ -800,7 +805,7 @@ fn completion_offers_the_shared_keys_at_each_use_and_in_an_empty_item() {
         let opened = dmls::work_counters::definition_lookups();
         assert_eq!(item_keys(&items), expected, "{case}: {items:?}");
         assert!(opened.contains(&"entry".to_string()), "{case} opens the reference: {opened:?}");
-        assert!(opened.iter().all(|name| name == "entry"), "{case} opens only `entry`: {opened:?}");
+        assert!(opened.iter().all(|name| name == "entry" || name == "item"), "{case} opens only `entry` and `item`: {opened:?}");
     }
 
     fixture.shutdown();
@@ -910,12 +915,18 @@ fn a_shared_union_hovers_as_its_inlined_alternatives() {
     let single = "$schema:\n  left: \"shape(required)@./types.yaml\"\n";
     let values = "left:\n  side: 1\nright: none\n";
     let context = biscuit_file::FileResolutionContext::new(workspace.path());
-    for (schema, stored) in [(shared, true), (single, false)] {
+    // Ordinary preparation stores the union however often it is used; the
+    // editor's compatibility projection keeps only the repeated one stored.
+    for (schema, projected_stored) in [(shared, true), (single, false)] {
         let document: serde_yaml_ng::Value = serde_yaml_ng::from_str(schema).unwrap();
-        let resolved =
+        let resolve = || {
             darkmatter::markdown::schemas::resolve::resolve_yaml_schema(&document["$schema"], workspace.path(), &context)
-                .unwrap();
-        assert_eq!(!refs_below(&resolved.json_schema["properties"]["left"]).is_empty(), stored, "{schema}");
+                .unwrap()
+        };
+        let ordinary = resolve();
+        assert!(!refs_below(&ordinary.json_schema["properties"]["left"]).is_empty(), "{schema}");
+        let projected = simplified_schema::resolve::presentation::with_legacy_sharing(resolve);
+        assert_eq!(!refs_below(&projected.json_schema["properties"]["left"]).is_empty(), projected_stored, "{schema}");
     }
     let mut fixture = session(&workspace);
 
@@ -929,6 +940,258 @@ fn a_shared_union_hovers_as_its_inlined_alternatives() {
     for key in ["\nleft:", "\nright:"] {
         let markup = hover_at(&mut fixture, &shared, offset(&shared.text, key, 0, 1));
         assert_eq!(markup, inlined.replace("left", &key[1..key.len() - 1]), "{key}");
+    }
+
+    fixture.shutdown();
+}
+
+/// The lifecycle `loop` and action `bundle` types Claudine's common
+/// attributes reach, written into the workspace beside the document.
+fn install_claudine_lifecycle(workspace: &LspWorkspace) {
+    for (name, text) in [
+        ("shared.yaml", include_str!("../../../../claudine/registration/shared.yaml")),
+        ("lifecycle-events.yaml", include_str!("../../../../claudine/registration/lifecycle-events.yaml")),
+        ("action.yaml", include_str!("../../../../claudine/registration/action.yaml")),
+        ("document.yaml", include_str!("../../../../claudine/registration/document.yaml")),
+        ("linking.yaml", include_str!("../../../../claudine/registration/linking.yaml")),
+        ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
+    ] {
+        write(workspace, name, text);
+    }
+}
+
+const LIFECYCLE_SCHEMA: &str = "$schema:\n  $extends: common-attributes@./shared.yaml\n";
+
+/// A `loop` with a `gate` stack, and a `start` item of two loose verbs and
+/// `no_error`, which only the action `bundle` arm admits.
+const LIFECYCLE_VALUES: &str = concat!(
+    "loop:\n",
+    "  max: 2\n",
+    "  gate:\n",
+    "    - info: checked\n",
+    "start:\n",
+    "  - info: starting\n",
+    "    warn: careful\n",
+    "    no_error: false\n",
+);
+
+/// `value` with the workspace path written as `<workspace>`.
+fn without_workspace(value: &Value, workspace: &LspWorkspace) -> Value {
+    let text = serde_json::to_string(value).unwrap();
+    let uri = url::Url::from_directory_path(workspace.path()).unwrap().to_string();
+    let path = serde_json::to_string(&workspace.path().display().to_string()).unwrap();
+    serde_json::from_str(&text.replace(&uri, "<workspace>/").replace(path.trim_matches('"'), "<workspace>")).unwrap()
+}
+
+/// Completion, hover, and a located diagnostic through Claudine's `loop` and
+/// lifecycle `bundle` types, pinned to the editor's complete output: every
+/// completion item's label, kind, and detail in order, the exact hover
+/// text, and the diagnostic's code, message, data, range, and hint. The
+/// pinned record is `tests/fixtures/shared_type_editor/claudine_lifecycle.json`;
+/// a change to how the resolver stores these types must leave it unchanged.
+#[test]
+fn claudine_loop_and_bundle_keep_their_completion_hover_and_diagnostics() {
+    let workspace = LspWorkspace::new();
+    install_claudine_lifecycle(&workspace);
+    let mut fixture = session(&workspace);
+    let mut observed = serde_json::Map::new();
+
+    let (document, diagnostics) =
+        open_text(&mut fixture, &workspace, "valid.md", &markdown(&format!("{LIFECYCLE_SCHEMA}{LIFECYCLE_VALUES}")));
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    for (case, needle, occurrence, skip) in [
+        ("loop key", "\nloop:", 0, 1),
+        ("loop max", "max:", 0, 0),
+        ("loop gate", "gate:", 0, 0),
+        ("gate item verb", "info: checked", 0, 0),
+        ("start key", "\nstart:", 0, 1),
+        ("bundle info", "info: starting", 0, 0),
+        ("bundle warn", "warn:", 0, 0),
+        ("bundle no_error", "no_error:", 0, 0),
+    ] {
+        let markup = hover_at(&mut fixture, &document, offset(&document.text, needle, occurrence, skip));
+        observed.insert(format!("hover {case}"), json!(markup));
+    }
+
+    let incomplete = concat!(
+        "loop:\n",
+        "  max: 2\n",
+        "  \n",
+        "start:\n",
+        "  - info: starting\n",
+        "    \n",
+        "  - \n",
+        "other: 1\n",
+    );
+    let (document, _) =
+        open_text(&mut fixture, &workspace, "incomplete.md", &markdown(&format!("{LIFECYCLE_SCHEMA}{incomplete}")));
+    fixture.flush_server();
+    for (case, needle) in [
+        ("loop keys", "max: 2\n  "),
+        ("bundle keys", "info: starting\n    "),
+        ("empty stack item", "  - \n"),
+    ] {
+        let at = if case == "empty stack item" {
+            offset(&document.text, needle, 0, 4)
+        } else {
+            offset(&document.text, needle, 0, needle.len())
+        };
+        let items = completion_at(&mut fixture, &document, at);
+        observed.insert(format!("completion {case}"), json!(items));
+    }
+
+    let invalid = LIFECYCLE_VALUES.replace("max: 2", "max: [bad]");
+    let (document, diagnostics) =
+        open_text(&mut fixture, &workspace, "invalid.md", &markdown(&format!("{LIFECYCLE_SCHEMA}{invalid}")));
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert_eq!(diagnostics[0]["range"], range_of(&document.text, "[bad]", 0), "{diagnostics:#?}");
+    observed.insert("diagnostics max".to_string(), without_workspace(&json!(diagnostics), &workspace));
+
+    let observed = Value::Object(observed);
+    let pinned: Value =
+        serde_json::from_str(include_str!("../fixtures/shared_type_editor/claudine_lifecycle.json")).unwrap();
+    assert_eq!(
+        observed,
+        pinned,
+        "the editor's output changed; observed:\n{}",
+        serde_json::to_string_pretty(&observed).unwrap()
+    );
+
+    fixture.shutdown();
+}
+
+/// Ordinary preparation stores Claudine's `loop` and lifecycle `bundle`
+/// bodies, and completion below each reaches them by opening the stored
+/// definition: the pinned editor output above is served over references,
+/// not over inlined copies.
+#[test]
+fn claudine_completion_opens_the_stored_loop_and_bundle_bodies() {
+    let workspace = LspWorkspace::new();
+    install_claudine_lifecycle(&workspace);
+    let context = biscuit_file::FileResolutionContext::new(workspace.path());
+    let document: serde_yaml_ng::Value = serde_yaml_ng::from_str(LIFECYCLE_SCHEMA).unwrap();
+    let resolved =
+        darkmatter::markdown::schemas::resolve::resolve_yaml_schema(&document["$schema"], workspace.path(), &context)
+            .unwrap();
+    let schema = &resolved.json_schema;
+    assert_eq!(refs_below(&schema["properties"]["loop"]), ["#/$defs/loop"], "{schema:#}");
+    // `start` is a `stack`, whose item arms flatten `bundle`.
+    assert_eq!(refs_below(&schema["properties"]["start"]), ["#/$defs/stack"], "{schema:#}");
+    let stack = refs_below(&schema["$defs"]["stack"]);
+    assert!(stack.iter().any(|pointer| pointer == "#/$defs/bundle"), "{stack:?}");
+
+    let mut fixture = session(&workspace);
+    let incomplete = "loop:\n  max: 2\n  \nstart:\n  - info: starting\n    \nother: 1\n";
+    let (document, _) =
+        open_text(&mut fixture, &workspace, "incomplete.md", &markdown(&format!("{LIFECYCLE_SCHEMA}{incomplete}")));
+    fixture.flush_server();
+    for (case, needle, definition, key) in [
+        ("loop keys", "max: 2\n  ", "loop", "gate"),
+        ("bundle keys", "info: starting\n    ", "bundle", "no_error"),
+    ] {
+        dmls::work_counters::record_definition_lookups();
+        let items = completion_at(&mut fixture, &document, offset(&document.text, needle, 0, needle.len()));
+        let opened = dmls::work_counters::definition_lookups();
+        assert!(labels(&items).contains(&key), "{case}: {items:?}");
+        assert!(opened.iter().any(|name| name == definition), "{case} opens `{definition}`: {opened:?}");
+    }
+
+    fixture.shutdown();
+}
+
+/// A named object used at one authored site.
+const SOLO_TYPES: &str = concat!(
+    "kind: schema\n",
+    "types:\n",
+    "  box: \"{ width: number -> The box width, depth: number }\"\n",
+);
+const SOLO_SCHEMA: &str = "$schema:\n  solo: \"box@./types.yaml\"\n";
+
+/// A single-use type is stored by ordinary preparation, which completion
+/// and diagnostics read, while hover presents it inline as written. The
+/// presentation is cached with the document: a repeated hover opens no
+/// schema file, and editing the type file refreshes both views.
+#[test]
+fn a_single_use_type_hovers_inline_while_completion_opens_its_stored_body() {
+    let workspace = LspWorkspace::new();
+    let types = workspace.path().join("types.yaml");
+    let context = biscuit_file::FileResolutionContext::new(workspace.path());
+    write(&workspace, "types.yaml", SOLO_TYPES);
+    let document: serde_yaml_ng::Value = serde_yaml_ng::from_str(SOLO_SCHEMA).unwrap();
+    let resolve = || {
+        darkmatter::markdown::schemas::resolve::resolve_yaml_schema(&document["$schema"], workspace.path(), &context)
+            .unwrap()
+    };
+    assert_eq!(refs_below(&resolve().json_schema["properties"]["solo"]), ["#/$defs/box"]);
+    let projected = simplified_schema::resolve::presentation::with_legacy_sharing(resolve);
+    assert!(refs_below(&projected.json_schema).is_empty(), "{:#}", projected.json_schema);
+
+    let mut fixture = shared_session(&workspace);
+    // `shared_session` writes the sharing fixture's types.
+    write(&workspace, "types.yaml", SOLO_TYPES);
+    let (document, diagnostics) =
+        open_text(&mut fixture, &workspace, "doc.md", &markdown(&format!("{SOLO_SCHEMA}solo:\n  width: 1\n  \n")));
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+
+    let key = offset(&document.text, "\nsolo:", 0, 1);
+    let inline = "**`solo`**\n\nType: **object**";
+    let cold = hover_at(&mut fixture, &document, key);
+    assert_eq!(cold, inline, "the single use is presented as written, not by its stored name");
+    let opens = simplified_schema::work_counters::source_opens(&types);
+    assert_eq!(hover_at(&mut fixture, &document, key), cold);
+    assert_eq!(simplified_schema::work_counters::source_opens(&types), opens, "a cached hover opens no schema file");
+    let width = offset(&document.text, "width:", 0, 0);
+    assert_eq!(hover_at(&mut fixture, &document, width), "**`width`**\n\nType: **number**\n\n\n\nThe box width");
+
+    dmls::work_counters::record_definition_lookups();
+    let items = completion_at(&mut fixture, &document, offset(&document.text, "width: 1\n  ", 0, 11));
+    assert_eq!(labels(&items), ["depth"], "{items:?}");
+    let opened = dmls::work_counters::definition_lookups();
+    assert!(!opened.is_empty() && opened.iter().all(|name| name == "box"), "completion reads the stored body: {opened:?}");
+
+    let types_uri = url::Url::from_file_path(&types).unwrap().to_string();
+    // The edit both tightens a bound, so the document is republished, and
+    // rewords the description hover shows.
+    write(&workspace, "types.yaml", &SOLO_TYPES.replace("number -> The box width", "number(min(5)) -> The inner width"));
+    fixture.notify("workspace/didChangeWatchedFiles", json!({ "changes": [{ "uri": types_uri, "type": 2 }] }));
+    let diagnostics = fixture.wait_for_diagnostics(&document.uri);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert_eq!(diagnostics[0]["data"]["instance_path"], json!("/solo/width"), "{diagnostics:#?}");
+    let reworded = hover_at(&mut fixture, &document, width);
+    assert!(reworded.ends_with("The inner width"), "{reworded}");
+    assert_eq!(hover_at(&mut fixture, &document, key), cold);
+
+    fixture.shutdown();
+}
+
+/// A use whose `max-keys(2)` must merge with the stored type's own
+/// `max-keys(3)` is copied, so a four-key value publishes one
+/// `dm.schema.constraint` at the effective bound, on both the Markdown and
+/// the whole-YAML route.
+#[test]
+fn a_size_constraint_over_a_bounded_shared_type_publishes_one_diagnostic() {
+    let workspace = LspWorkspace::new();
+    write(
+        &workspace,
+        "bounded.yaml",
+        "kind: schema\ntypes:\n  Settings:\n    $constraints: { max-keys: 3 }\n    a: number\n    b: string\n    c: string\n    d: string\n",
+    );
+    let mut fixture = session(&workspace);
+    let document = "$schema:\n  settings: \"Settings(required; max-keys(2))@./bounded.yaml\"\nsettings:\n  a: 1\n  b: b\n  c: c\n  d: d\n";
+
+    for (name, text) in [("bounded.md", markdown(document)), ("bounded-data.yaml", document.to_string())] {
+        let (_, diagnostics) = open_text(&mut fixture, &workspace, name, &text);
+        let published: Vec<(Value, Value, bool)> = diagnostics
+            .iter()
+            .map(|diagnostic| {
+                (
+                    diagnostic["code"].clone(),
+                    diagnostic["data"]["instance_path"].clone(),
+                    diagnostic["message"].as_str().is_some_and(|message| message.contains("more than 2")),
+                )
+            })
+            .collect();
+        assert_eq!(published, [(json!("dm.schema.constraint"), json!("/settings"), true)], "{name}: {diagnostics:#?}");
     }
 
     fixture.shutdown();

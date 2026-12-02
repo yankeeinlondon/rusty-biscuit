@@ -75,8 +75,9 @@ pub fn families(atom: &PropertyAtom) -> &'static [Family] {
             _ => ALL_FAMILIES,
         },
         TypeExpr::Tuple(_) => &[Family::Array],
-        // A recursive reference stays a named arm, so narrowing never expands
-        // it; without its definition table a guard keeps it on both sides.
+        // A stored reference needs its definition table to be classified;
+        // without one a guard keeps it on both sides. A caller holding the
+        // table opens it first.
         // A pending template type may be any family: it proves no fact.
         TypeExpr::Imported { .. } | TypeExpr::Union(_) | TypeExpr::Function(_) | TypeExpr::Ref(_) | TypeExpr::Slot(_) => {
             ALL_FAMILIES

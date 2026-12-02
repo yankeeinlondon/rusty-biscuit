@@ -435,7 +435,7 @@ on disk:
 - the baseline is not prepared at run time: it is loaded, already resolved
   and lowered to JSON Schema, from Darkmatter's
   [shipped artifact](#the-shipped-artifact) and shared by every caller;
-- a structured type the baseline uses at two or more sites is
+- every structured type the baseline reaches, even from one site, is
   [stored once](../../../../simplified-schema/docs/topics/language/objects-and-named-types.md#shared-named-types) under the lowered schema's root
   `$defs`. When a document schema or trigger payload is merged over the
   baseline, those definitions join the merged root, with
@@ -1748,7 +1748,7 @@ From `darkmatter::markdown::schemas`:
 Detection is passive: it derives the supplied context to each document and never discovers a repository. A reference that does not resolve is a `string`, and so is every value when that derivation is invalid, so pass a context that admits the document: the request's for a document inside its tree, otherwise the one prepared for that document (in another repository, in none, or opened through another spelling of its path). `md schema detect` passes each argument's document context.
 - `schema_to_yaml(&SchemaRoot)` — serialize a schema back to SimplifiedSchema YAML (used by `md schema detect --output yaml`).
 - `darkmatter_base_schema()` — the Darkmatter base frontmatter schema (the global catalog's `fm`, authored in `schemas/partials/fm.yaml` and compiled in with the schemas it imports; see [The Built-in Baseline](#the-built-in-baseline)) as a `SchemaRoot` with no definition table: every acyclic type is expanded at each use.
-- `darkmatter_base_json_schema()` — the same base schema compiled to an independently owned Draft 2020-12 JSON Schema value, each repeated structured type stored once under its root `$defs`.
+- `darkmatter_base_json_schema()` — the same base schema compiled to an independently owned Draft 2020-12 JSON Schema value, each structured type it reaches stored once under its root `$defs`.
 - `GlobalCatalog::baseline()` — a catalog's `fm` as a `SchemaRoot` with the definition table its references point into; lower the pair with `to_json_schema_with_definitions`.
 - `darkmatter_base_json_schema_ref()` — a read-only borrow of the process-cached JSON Schema, avoiding a deep clone.
 

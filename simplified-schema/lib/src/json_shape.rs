@@ -65,8 +65,15 @@ const MAX_REFERENCE_DEPTH: usize = 32;
 
 /// How many reference expansions one translation performs in total, so a
 /// schema whose acyclic references branch cannot grow the shape
-/// exponentially.
-const REFERENCE_BUDGET: usize = 4096;
+/// exponentially. A reuse of an already translated target is charged the
+/// expansions its translation performed, so reuse changes speed, never which
+/// parts of a shape the budget leaves validation-only.
+///
+/// Every structured named type a SimplifiedSchema reaches is stored once and
+/// referenced, so a large host schema expands thousands of references (a
+/// Claudine task document with the Darkmatter baseline about 10,000); the
+/// budget leaves an order of magnitude of headroom above that.
+const REFERENCE_BUDGET: usize = 131_072;
 
 /// Keywords that hold one subschema.
 const SINGLE_SCHEMA_KEYWORDS: &[&str] = &[
@@ -159,6 +166,9 @@ pub fn shape_from_json_schema(schema: &Value) -> Shape {
         index,
         budget: std::cell::Cell::new(REFERENCE_BUDGET),
         descent: std::cell::Cell::new(0),
+        lowest_frame: std::cell::Cell::new(usize::MAX),
+        translated: std::cell::RefCell::new(HashMap::new()),
+        entered: std::cell::RefCell::new(Vec::new()),
         patterns: std::cell::RefCell::new(HashMap::new()),
         document: Arc::new(Document {
             root: schema.clone(),
@@ -282,6 +292,18 @@ struct Translator<'s> {
     /// Value descents on the current translation path; a reference cycle is
     /// expressible only when this grew since its target was entered.
     descent: std::cell::Cell<usize>,
+    /// One more than the lowest index into the reference stack that the
+    /// translation in progress refers back to; `0` for a depth- or
+    /// budget-limited result, which depends on the whole path that reached
+    /// it; `usize::MAX` when it refers to none.
+    lowest_frame: std::cell::Cell<usize>,
+    /// Reference targets whose translation depends on nothing outside
+    /// themselves: a target reached again is reused instead of translated
+    /// again.
+    translated: std::cell::RefCell<HashMap<*const Value, Translated>>,
+    /// Every target expanded so far, in order; a [`Translated`] holds the
+    /// run its own translation added.
+    entered: std::cell::RefCell<Vec<*const Value>>,
     /// Compiled `pattern` and `patternProperties` sources, `None` when one
     /// does not compile: a target referenced from many places is expanded at
     /// each, and compiling its patterns again was most of a translation.
@@ -333,6 +355,18 @@ struct Frame {
     /// [`Translator::descent`] when the target was entered.
     descent: usize,
     slot: RefSlot,
+}
+
+/// A reference target's context-free translation.
+#[derive(Clone)]
+struct Translated {
+    shape: Shape,
+    /// The budget the translation charged.
+    charge: usize,
+    /// The targets it expanded, itself first. Reaching the target again
+    /// under one of them must refer back to that ancestor instead, so the
+    /// translation is reused only where none of them is being expanded.
+    expanded: Arc<[*const Value]>,
 }
 
 /// A translated part of one subschema and whether it captures everything that
@@ -780,7 +814,9 @@ impl<'s> Translator<'s> {
             return Shape::Any.assert(self.node_assertion(from));
         };
         let key = target as *const Value;
-        if let Some(frame) = references.iter().rev().find(|frame| frame.target == key) {
+        if let Some(index) = references.iter().rposition(|frame| frame.target == key) {
+            self.depends_on(index + 1);
+            let frame = &references[index];
             // Without a descent the engine would meet the same reference at
             // the same value again: not a type a shape can express.
             if self.descent.get() > frame.descent {
@@ -788,23 +824,57 @@ impl<'s> Translator<'s> {
             }
             return Shape::Any.assert(self.node_assertion(target));
         }
+        let reusable = self.translated.borrow().get(&key).cloned().filter(|translated| {
+            translated.charge <= self.budget.get()
+                && !references.iter().any(|frame| translated.expanded.contains(&frame.target))
+        });
+        if let Some(translated) = reusable {
+            self.budget.set(self.budget.get() - translated.charge);
+            self.entered.borrow_mut().extend(translated.expanded.iter().copied());
+            return translated.shape;
+        }
         if references.len() >= MAX_REFERENCE_DEPTH || self.budget.get() == 0 {
+            self.depends_on(0);
             return Shape::Any.assert(self.node_assertion(target));
         }
-        self.budget.set(self.budget.get() - 1);
+        let budget_before = self.budget.get();
+        self.budget.set(budget_before - 1);
+        let position = references.len();
+        let first_entered = self.entered.borrow().len();
+        self.entered.borrow_mut().push(key);
         references.push(Frame {
             target: key,
             descent: self.descent.get(),
             slot: RefSlot::new(reference_name(reference)),
         });
+        let outer_lowest = self.lowest_frame.replace(usize::MAX);
         crate::note_work!(RecursiveTargetTranslate);
         let shape = self.node(target, references);
         let frame = references.pop().expect("the frame pushed above");
-        if frame.slot.is_referenced() {
+        let shape = if frame.slot.is_referenced() {
             Shape::Ref(frame.slot.finish(shape))
         } else {
             shape
+        };
+        let lowest = self.lowest_frame.get();
+        // A body that refers back only to itself or to targets inside it
+        // translates the same wherever it is reached.
+        if lowest > position {
+            let translated = Translated {
+                shape: shape.clone(),
+                charge: budget_before - self.budget.get(),
+                expanded: self.entered.borrow()[first_entered..].into(),
+            };
+            self.translated.borrow_mut().insert(key, translated);
         }
+        self.lowest_frame.set(outer_lowest.min(lowest));
+        shape
+    }
+
+    /// Records that the translation in progress depends on the reference
+    /// stack below `bound` (see [`Self::lowest_frame`]).
+    fn depends_on(&self, bound: usize) {
+        self.lowest_frame.set(self.lowest_frame.get().min(bound));
     }
 
     /// A passive check of `node` by `jsonschema`, compiled on first use.
@@ -1142,6 +1212,74 @@ mod tests {
         assert!(!matches!(shape, Shape::Assert(..)), "{shown}");
         assert_eq!(converts(action.clone(), json!({ "info": "3", "when": "x" })), Ok(json!({ "info": 3, "when": "x" })));
         assert!(converts(action, json!({ "info": 3, "stop": 4, "when": "x" })).is_err());
+    }
+
+    /// A schema whose `t0` reaches `t{depth}` through two references at
+    /// each level, so translating `t0` performs about `2^(depth + 1)`
+    /// reference expansions, followed by a later property `count`.
+    fn branching_schema(depth: usize) -> Value {
+        let mut defs = Map::new();
+        for level in 0..depth {
+            let next = format!("#/$defs/t{}", level + 1);
+            defs.insert(
+                format!("t{level}"),
+                json!({ "type": "object", "properties": { "left": { "$ref": next }, "right": { "$ref": next } } }),
+            );
+        }
+        defs.insert(format!("t{depth}"), json!({ "type": "object", "properties": { "n": { "type": "number" } } }));
+        json!({
+            "$defs": defs,
+            "type": "object",
+            "properties": { "big": { "$ref": "#/$defs/t0" }, "count": { "type": "number" } }
+        })
+    }
+
+    /// Thousands of references expanded by an earlier property, as in a
+    /// host schema where every structured named type is stored once, leave
+    /// a later property and the deepest leaf converting.
+    #[test]
+    fn a_later_property_converts_after_an_earlier_one_expands_thousands_of_references() {
+        let schema = branching_schema(12);
+        let nested = |n: Value| (0..12).fold(json!({ "n": n }), |inner, _| json!({ "left": inner }));
+        assert_eq!(
+            converts(schema, json!({ "big": nested(json!("7")), "count": "3" })),
+            Ok(json!({ "big": nested(json!(7)), "count": 3 }))
+        );
+    }
+
+    /// The budget still bounds a schema whose references branch without
+    /// end in sight: translation finishes, and what it could not expand is
+    /// validation-only rather than unchecked.
+    #[test]
+    fn an_exponentially_branching_schema_stays_within_the_budget() {
+        let shape = shape_from_json_schema(&branching_schema(24));
+        assert!(shape.to_string().contains("count"), "{shape}");
+    }
+
+    /// A target reused from an earlier translation still refers back to a
+    /// recursive ancestor that reaches it again, so a value converts at
+    /// every depth.
+    #[test]
+    fn a_reused_target_under_its_recursive_ancestor_converts_at_depth() {
+        let schema = json!({
+            "$defs": {
+                "leaf": { "type": "object", "properties": { "n": { "type": "number" }, "up": { "$ref": "#/$defs/node" } } },
+                "node": { "type": "object", "properties": { "leaf": { "$ref": "#/$defs/leaf" } } }
+            },
+            "type": "object",
+            "properties": { "first": { "$ref": "#/$defs/leaf" }, "second": { "$ref": "#/$defs/node" } }
+        });
+        let value = json!({
+            "first": { "n": "1", "up": { "leaf": { "n": "2" } } },
+            "second": { "leaf": { "n": "3", "up": { "leaf": { "n": "4" } } } }
+        });
+        assert_eq!(
+            converts(schema, value),
+            Ok(json!({
+                "first": { "n": 1, "up": { "leaf": { "n": 2 } } },
+                "second": { "leaf": { "n": 3, "up": { "leaf": { "n": 4 } } } }
+            }))
+        );
     }
 
     #[test]

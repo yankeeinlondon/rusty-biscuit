@@ -15,6 +15,12 @@
 //! [`with_reads_retained`] uses the same snapshot for a second purpose: for
 //! the length of one host operation, every file read from the disk is kept as
 //! if it were open, so separate resolutions in that operation share one read.
+//! Each file a reference selected is kept with it ([`Selections`]): a later
+//! resolution of the same reference in that operation selects the same file
+//! without probing the disk again, so a file created, removed, or replaced
+//! between two passes cannot make them read different schemas. A snapshot
+//! built from a [`recording_with_selections`] scope carries its selections
+//! the same way, which is how a replay serves the file the first pass chose.
 //!
 //! [`guarded`] lets a host judge each schema source before it is read (from
 //! a buffer or the disk): a refused path fails its read as
@@ -31,10 +37,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Open texts keyed by [`SourceBuffers::key`]. Cloning shares the map.
+/// Open texts keyed by [`SourceBuffers::key`], with the file selections a
+/// resolution in force under them serves again ([`Selections`]). Cloning
+/// shares both.
 #[derive(Clone, Debug, Default)]
 pub struct SourceBuffers {
     texts: Arc<HashMap<PathBuf, Arc<str>>>,
+    selections: Selections,
 }
 
 impl SourceBuffers {
@@ -90,6 +99,68 @@ impl SourceBuffers {
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
         self.texts.keys().map(PathBuf::as_path)
     }
+
+    /// Adds `selections` (a [`recording_with_selections`] scope's), so a
+    /// resolution under this snapshot selects the recorded file for each
+    /// recorded reference instead of probing for it; a reference this
+    /// snapshot already selects keeps its selection. Pair it with the texts
+    /// the same scope read, or the selected file is read from the disk.
+    pub fn insert_selections(&mut self, selections: &Selections) {
+        for selection in selections.0.iter() {
+            self.selections.insert(selection.clone());
+        }
+    }
+}
+
+/// The files the references of one retaining or recording scope selected:
+/// for each reference (its trimmed text, the folder it was written in, the
+/// schema roots, and the request context), the file found and the locations
+/// the selection admitted and probed. Only a reference that found a file is
+/// kept; one a [`bundle`](super::bundle) scope decided is never kept, since
+/// the bundle decides it again first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Selections(Arc<Vec<RecordedSelection>>);
+
+impl Selections {
+    #[allow(missing_docs)]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn get(&self, key: &SelectionKey) -> Option<&RecordedSelection> {
+        self.0.iter().find(|selection| selection.key == *key)
+    }
+
+    fn insert(&mut self, selection: RecordedSelection) {
+        if self.get(&selection.key).is_none() {
+            Arc::make_mut(&mut self.0).push(selection);
+        }
+    }
+}
+
+/// What decides a selection's outcome, apart from the filesystem.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(feature = "file"), allow(dead_code))]
+pub(crate) struct SelectionKey {
+    pub(crate) reference: String,
+    pub(crate) base_dir: PathBuf,
+    pub(crate) schema_roots: Vec<PathBuf>,
+    pub(crate) context: biscuit_file::FileResolutionContext,
+}
+
+/// One successful selection: the file found, every location the selection
+/// admitted (asked of its admission before probing), and every location it
+/// probed, in order. Serving it again admits the same locations and reports
+/// the same probes, so a gate and the dependency observations see what the
+/// first selection made them see.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(feature = "file"), allow(dead_code))]
+pub(crate) struct RecordedSelection {
+    pub(crate) key: SelectionKey,
+    pub(crate) path: PathBuf,
+    pub(crate) admitted: Arc<[PathBuf]>,
+    pub(crate) attempted: Arc<[PathBuf]>,
 }
 
 /// A local file's bytes as one open read them, with the modification time
@@ -273,10 +344,17 @@ pub fn shared_reads_alone() -> Option<SharedReads> {
 /// read order.
 pub type ReadSources = Vec<(PathBuf, Arc<str>)>;
 
+/// What one running [`recording`] scope has observed.
+#[derive(Default)]
+struct Frame {
+    texts: ReadSources,
+    selections: Selections,
+}
+
 thread_local! {
     static ACTIVE: RefCell<SourceBuffers> = RefCell::new(SourceBuffers::default());
-    /// The texts each running [`recording`] scope has read, in read order.
-    static RECORDING: RefCell<Vec<ReadSources>> = const { RefCell::new(Vec::new()) };
+    /// What each running [`recording`] scope has observed.
+    static RECORDING: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
     /// How many [`with_reads_retained`] scopes are running on this thread.
     static RETAINING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The guards of the running [`guarded`] scopes, outermost first.
@@ -337,10 +415,13 @@ pub(crate) fn permitted(path: &Path) -> bool {
 /// Runs `resolve` with the snapshot in force, also keeping each schema
 /// source it reads from the disk as an open buffer for the rest of `resolve`:
 /// one host operation that runs several separate resolutions (a catalog's
-/// globals, say) reads each file once. The kept texts are dropped when
-/// `resolve` returns; nothing persists past the call. Inside a running scope
-/// this joins it, so what an inner operation reads stays kept for the outer
-/// one.
+/// globals, say) reads each file once. Each file a reference selects is kept
+/// too ([`Selections`]): the same reference resolved again in the scope
+/// selects that file without probing, even when the disk now holds a closer
+/// match, no file, or a directory there. The kept texts and selections are
+/// dropped when `resolve` returns; nothing persists past the call, so the
+/// next operation selects afresh. Inside a running scope this joins it, so
+/// what an inner operation reads stays kept for the outer one.
 pub fn with_reads_retained<T>(resolve: impl FnOnce() -> T) -> T {
     if RETAINING.get() > 0 {
         return resolve();
@@ -420,7 +501,7 @@ pub fn read(path: &Path) -> std::io::Result<Vec<u8>> {
     }
     if let Some(served) = super::bundle::read(path) {
         let bytes = served?;
-        if RECORDING.with_borrow(|frames| !frames.is_empty())
+        if recording_active()
             && let Ok(text) = std::str::from_utf8(&bytes)
         {
             record(path, &Arc::from(text));
@@ -438,7 +519,7 @@ pub fn read(path: &Path) -> std::io::Result<Vec<u8>> {
     super::observed::opened(path);
     // Non-UTF-8 bytes fail the read's caller, so there is nothing to keep.
     if let Ok(text) = std::str::from_utf8(&bytes)
-        && (RETAINING.get() > 0 || RECORDING.with_borrow(|frames| !frames.is_empty()))
+        && (RETAINING.get() > 0 || recording_active())
     {
         let text: Arc<str> = Arc::from(text);
         record(path, &text);
@@ -449,14 +530,65 @@ pub fn read(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn recording_active() -> bool {
+    RECORDING.with_borrow(|frames| !frames.is_empty())
+}
+
 /// Adds the text read at `path` to every running [`recording`] scope that
 /// has not read it yet.
 fn record(path: &Path, text: &Arc<str>) {
     RECORDING.with_borrow_mut(|frames| {
         for frame in frames.iter_mut() {
-            if !frame.iter().any(|(seen, _)| seen == path) {
-                frame.push((path.to_path_buf(), Arc::clone(text)));
+            if !frame.texts.iter().any(|(seen, _)| seen == path) {
+                frame.texts.push((path.to_path_buf(), Arc::clone(text)));
             }
+        }
+    });
+}
+
+/// Whether a selection made now is kept: a [`with_reads_retained`] or
+/// [`recording`] scope is running.
+#[cfg_attr(not(feature = "file"), allow(dead_code))]
+pub(crate) fn keeps_selections() -> bool {
+    RETAINING.get() > 0 || recording_active()
+}
+
+/// Whether the snapshot in force holds any selection.
+#[cfg_attr(not(feature = "file"), allow(dead_code))]
+pub(crate) fn holds_selections() -> bool {
+    ACTIVE.with_borrow(|active| !active.selections.is_empty())
+}
+
+/// The selection the snapshot in force holds for `key`.
+#[cfg_attr(not(feature = "file"), allow(dead_code))]
+pub(crate) fn recorded_selection(key: &SelectionKey) -> Option<RecordedSelection> {
+    ACTIVE.with_borrow(|active| active.selections.get(key).cloned())
+}
+
+/// Keeps `selection` for the rest of the running [`with_reads_retained`]
+/// scope and in every running [`recording`] scope that has none for its
+/// reference.
+#[cfg_attr(not(feature = "file"), allow(dead_code))]
+pub(crate) fn record_selection(selection: RecordedSelection) {
+    RECORDING.with_borrow_mut(|frames| {
+        for frame in frames.iter_mut() {
+            frame.selections.insert(selection.clone());
+        }
+    });
+    if RETAINING.get() > 0 {
+        ACTIVE.with_borrow_mut(|active| active.selections.insert(selection));
+    }
+}
+
+/// Adds `selection`, served from the snapshot in force, to every running
+/// [`recording`] scope that has none for its reference, as [`read`] adds a
+/// served text: a recording that starts after the selection was made still
+/// returns it.
+#[cfg_attr(not(feature = "file"), allow(dead_code))]
+pub(crate) fn record_served_selection(selection: RecordedSelection) {
+    RECORDING.with_borrow_mut(|frames| {
+        for frame in frames.iter_mut() {
+            frame.selections.insert(selection.clone());
         }
     });
 }
@@ -467,18 +599,29 @@ fn record(path: &Path, text: &Arc<str>) {
 /// a resolution read (a data contract's imports) takes the texts from here
 /// rather than reading the files again.
 pub fn recording<T>(resolve: impl FnOnce() -> T) -> (T, ReadSources) {
+    let (result, read, _) = recording_with_selections(resolve);
+    (result, read)
+}
+
+/// [`recording`], also returning the file each reference `resolve` resolved
+/// selected, including a selection the snapshot in force served (an earlier
+/// resolution of the same [`with_reads_retained`] scope, or a replayed
+/// snapshot's). A host that runs the resolution again under a snapshot of the
+/// recorded texts adds these to it ([`SourceBuffers::insert_selections`]),
+/// so the repeat reads the same files whatever the disk holds by then.
+pub fn recording_with_selections<T>(resolve: impl FnOnce() -> T) -> (T, ReadSources, Selections) {
     struct Pop;
     impl Drop for Pop {
         fn drop(&mut self) {
             RECORDING.with_borrow_mut(Vec::pop);
         }
     }
-    RECORDING.with_borrow_mut(|frames| frames.push(Vec::new()));
+    RECORDING.with_borrow_mut(|frames| frames.push(Frame::default()));
     let pop = Pop;
     let result = resolve();
-    let read = RECORDING.with_borrow_mut(|frames| frames.last_mut().map(std::mem::take)).unwrap_or_default();
+    let frame = RECORDING.with_borrow_mut(|frames| frames.last_mut().map(std::mem::take)).unwrap_or_default();
     drop(pop);
-    (result, read)
+    (result, frame.texts, frame.selections)
 }
 
 /// The snapshot in force on this thread.

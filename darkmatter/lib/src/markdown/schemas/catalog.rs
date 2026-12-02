@@ -34,8 +34,8 @@
 //! with a non-null, non-empty, resolvable definition of the required kind; an
 //! undeclared name, a duplicate key, or trailing YAML is a [`CatalogError`]
 //! naming the field. A declaration resolves like any document schema: a
-//! recursive named type, and a structured acyclic type the declaration uses
-//! at two or more sites, is stored once in [`GlobalDeclaration::definitions`]
+//! recursive named type, and every structured acyclic type the declaration
+//! reaches (even from one site), is stored once in [`GlobalDeclaration::definitions`]
 //! and named by reference. A global typed by such a type is of the object
 //! kinds when the type's body is an object.
 
@@ -462,7 +462,9 @@ impl GlobalCatalog {
             if let Some(other) = &requirement.same_as {
                 let same = globals
                     .get(other.as_ref())
-                    .is_some_and(|earlier: &GlobalDeclaration| same_shape(&earlier.definition, &definition));
+                    .is_some_and(|earlier: &GlobalDeclaration| {
+                        same_shape(&earlier.definition, &earlier.definitions, &definition, &definitions)
+                    });
                 if !same {
                     return Err(fail(&field, CatalogErrorReason::Mismatch(other.clone())));
                 }
@@ -606,7 +608,9 @@ impl GlobalCatalog {
             if let Some(other) = &requirement.same_as {
                 let same = globals
                     .get(other.as_ref())
-                    .is_some_and(|earlier: &GlobalDeclaration| same_shape(&earlier.definition, &global.definition));
+                    .is_some_and(|earlier: &GlobalDeclaration| {
+                        same_shape(&earlier.definition, &earlier.definitions, &global.definition, &global.definitions)
+                    });
                 if !same {
                     return Err(RecordError::new(at, format!("`{}` must declare the same shape as `{other}`", global.name)));
                 }
@@ -946,18 +950,17 @@ fn check_kind(
     }
 }
 
-/// Equal resolved members, ignoring the declarations' own descriptions.
-fn same_shape(left: &PropertyDef, right: &PropertyDef) -> bool {
-    match (left, right) {
-        (PropertyDef::Single(left), PropertyDef::Single(right)) => {
-            let mut left = left.clone();
-            let mut right = right.clone();
-            left.description = None;
-            right.description = None;
-            left == right
-        }
-        _ => left == right,
-    }
+/// Equal resolved values, each read in its own definition table, ignoring
+/// the declarations' own descriptions. A body stored under a reference
+/// equals the same body written inline or stored under another key (two
+/// files that each declare it); a recursive reference compares by key.
+fn same_shape(
+    left: &PropertyDef,
+    left_definitions: &DefinitionTable,
+    right: &PropertyDef,
+    right_definitions: &DefinitionTable,
+) -> bool {
+    simplified_schema::resolve::same_resolved_value(left, left_definitions, right, right_definitions)
 }
 
 

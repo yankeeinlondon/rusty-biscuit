@@ -3,16 +3,23 @@
 //! matrix" and the implementation log's finalized table).
 //!
 //! Each column is one load-bearing field of a bundle file; each row is one
-//! malformed shape of it. A cell starts from the unedited shipped bundle,
-//! makes one edit to that field, writes the bundle in one syntax (block YAML,
-//! or JSON syntax inside the same `.yaml` files), and asserts the public
-//! result: the registration or payload resolution fails visibly, or a pair
-//! of probe documents gets the stated verdicts or trigger selections. Each column
-//! in each syntax is a module holding one test per cell (the unedited control
-//! and each shape), so a cell's discovery and validation cost is its own
-//! test's, and the table's growth adds tests rather than time to one;
+//! malformed shape of it. A cell starts from the column's reduced shipped
+//! bundle (the edited file, the triggers that judge the column's probes, the
+//! libraries they import, and the namespace files), makes one edit to that
+//! field, writes the bundle in one syntax (block YAML, or JSON syntax inside
+//! the same `.yaml` files), and asserts the public result: the registration
+//! or payload resolution fails visibly, or a pair of probe documents gets
+//! the stated verdicts or trigger selections. Each column in each syntax is a
+//! module holding one test per cell (the unedited control of the reduced
+//! bundle and each shape), so a cell's discovery and validation cost is its
+//! own test's, and the table's growth adds tests rather than time to one;
 //! `matrix_tests_cover_the_table` keeps the generated tests equal to the
-//! table. `claudine_schemas_embedded.rs` walks the same table with the edited
+//! table. A refused edit is refused by every trigger that imports the edited
+//! file, each preparing it again, so the reduction keeps the triggers no
+//! probe reads out of every cell; `full_bundle_controls_*` judge every
+//! column's probes once more against the whole shipped bundle, so the
+//! reduction cannot change a control verdict unnoticed.
+//! `claudine_schemas_embedded.rs` walks the same table with the edited
 //! bundle loaded from its bytes, as the in-process launch loads its compiled
 //! registration.
 
@@ -95,11 +102,20 @@ struct Column {
     pointer: &'static str,
     /// The positive and violating probe documents' frontmatter.
     probes: (&'static str, &'static str),
+    /// The triggers whose payloads judge the probes. A cell's bundle holds
+    /// them, `file`, and the libraries they import ([`reduced`]).
+    triggers: &'static [&'static str],
     /// Probes judge trigger selection (of this file's trigger) rather than
     /// validity.
     selection: bool,
     outcomes: [Outcome; 8],
 }
+
+/// The probes select `composition.yaml`: they write `start` or `agent`.
+const COMPOSITION: &[&str] = &["composition.yaml"];
+/// The probes select `inline-composition.yaml`: they write `prompt` and no
+/// `sequence`.
+const INLINE: &[&str] = &["inline-composition.yaml"];
 
 const ACTION_PROBES: (&str, &str) = ("start: [{ info: hi }]", "start: [{ inf0: hi }]");
 const LIFECYCLE_PROBES: (&str, &str) = (
@@ -130,6 +146,7 @@ const COLUMNS: &[Column] = &[
         file: "action.yaml",
         pointer: "/kind",
         probes: ACTION_PROBES,
+        triggers: COMPOSITION,
         selection: false,
         outcomes: [Error; 8],
     },
@@ -138,6 +155,7 @@ const COLUMNS: &[Column] = &[
         file: "action.yaml",
         pointer: "/types",
         probes: ACTION_PROBES,
+        triggers: COMPOSITION,
         selection: false,
         outcomes: [Error; 8],
     },
@@ -147,6 +165,7 @@ const COLUMNS: &[Column] = &[
         file: "action.yaml",
         pointer: "/types/communicate",
         probes: ACTION_PROBES,
+        triggers: COMPOSITION,
         selection: false,
         outcomes: MAPPING_EXPORT,
     },
@@ -155,6 +174,7 @@ const COLUMNS: &[Column] = &[
         file: "action.yaml",
         pointer: "/types/flow",
         probes: ACTION_PROBES,
+        triggers: COMPOSITION,
         selection: false,
         outcomes: MAPPING_EXPORT,
     },
@@ -163,6 +183,7 @@ const COLUMNS: &[Column] = &[
         file: "action.yaml",
         pointer: "/types/shell",
         probes: ACTION_PROBES,
+        triggers: COMPOSITION,
         selection: false,
         outcomes: MAPPING_EXPORT,
     },
@@ -171,6 +192,7 @@ const COLUMNS: &[Column] = &[
         file: "action.yaml",
         pointer: "/types/expression",
         probes: ACTION_PROBES,
+        triggers: COMPOSITION,
         selection: false,
         outcomes: MAPPING_EXPORT,
     },
@@ -179,6 +201,7 @@ const COLUMNS: &[Column] = &[
         file: "action.yaml",
         pointer: "/types/bundle",
         probes: ACTION_PROBES,
+        triggers: COMPOSITION,
         selection: false,
         outcomes: MAPPING_EXPORT,
     },
@@ -187,6 +210,7 @@ const COLUMNS: &[Column] = &[
         file: "action.yaml",
         pointer: "/types/initialize-bundle",
         probes: ACTION_PROBES,
+        triggers: COMPOSITION,
         selection: false,
         outcomes: MAPPING_EXPORT,
     },
@@ -196,6 +220,7 @@ const COLUMNS: &[Column] = &[
         file: "lifecycle-events.yaml",
         pointer: "/types/stack",
         probes: LIFECYCLE_PROBES,
+        triggers: COMPOSITION,
         selection: false,
         outcomes: [Error, NULL_REJECTS_BOTH, Error, Error, Error, Error, Error, Error],
     },
@@ -206,6 +231,7 @@ const COLUMNS: &[Column] = &[
         file: "lifecycle-events.yaml",
         pointer: "/types/initialize-stack",
         probes: LIFECYCLE_PROBES,
+        triggers: COMPOSITION,
         selection: false,
         outcomes: [Error, CONTROL, Error, Error, Error, Error, Error, Error],
     },
@@ -216,6 +242,7 @@ const COLUMNS: &[Column] = &[
         file: "lifecycle-events.yaml",
         pointer: "/types/loop-bundle",
         probes: LIFECYCLE_PROBES,
+        triggers: COMPOSITION,
         selection: false,
         outcomes: MAPPING_EXPORT,
     },
@@ -225,6 +252,7 @@ const COLUMNS: &[Column] = &[
         file: "linking.yaml",
         pointer: "/types/user-invocable",
         probes: ("prompt: x\nallowed-tools: [Read]\nuser-invocable: true", "prompt: x\nuser-invocable: [1]"),
+        triggers: INLINE,
         selection: false,
         outcomes: [Error, NULL_REJECTS_BOTH, Error, Error, Error, Error, Error, Error],
     },
@@ -236,6 +264,7 @@ const COLUMNS: &[Column] = &[
         file: "composition.yaml",
         pointer: "/kind",
         probes: ACTION_PROBES,
+        triggers: COMPOSITION,
         selection: false,
         outcomes: [Error; 8],
     },
@@ -244,6 +273,7 @@ const COLUMNS: &[Column] = &[
         file: "composition.yaml",
         pointer: "/match",
         probes: ACTION_PROBES,
+        triggers: COMPOSITION,
         selection: false,
         outcomes: [Error; 8],
     },
@@ -253,6 +283,7 @@ const COLUMNS: &[Column] = &[
         file: "composition.yaml",
         pointer: "/$schema",
         probes: ACTION_PROBES,
+        triggers: COMPOSITION,
         selection: false,
         // A null payload is an absent one: a matcher-only trigger. An empty
         // payload is refused: omit it, or write `null`, for a matcher-only
@@ -266,6 +297,7 @@ const COLUMNS: &[Column] = &[
         file: "composition.yaml",
         pointer: "/match/all/2/group/6/start",
         probes: ("start: hi", "start: null"),
+        triggers: COMPOSITION,
         selection: true,
         outcomes: [Error; 8],
     },
@@ -276,6 +308,7 @@ const COLUMNS: &[Column] = &[
         file: "inline-composition.yaml",
         pointer: "/match/all/1/none",
         probes: ("prompt: x", "prompt: x\nsequence: 42"),
+        triggers: INLINE,
         selection: true,
         outcomes: [Error; 8],
     },
@@ -288,6 +321,7 @@ const COLUMNS: &[Column] = &[
         file: "composition.yaml",
         pointer: "/$schema/prompt",
         probes: ("sequence: [a]\nprompt: hi", "sequence: [a]\nprompt: [1]"),
+        triggers: &["composition.yaml", "sequence-document.yaml"],
         selection: false,
         outcomes: [UNCONSTRAINED, NULL_REJECTS_BOTH, Error, Error, Error, Error, Error, Error],
     },
@@ -542,11 +576,17 @@ fn observe(bundle: &[BundleFile], column: &Column, origin: Origin) -> Outcome {
     let Some(discovered) = discovered else {
         return Error;
     };
-    let claudine = text_of(bundle, "composition.yaml");
-    let inline = text_of(bundle, "inline-composition.yaml");
+    judge_probes(bundle, &repo, &discovered, column)
+}
+
+/// The verdicts or selections of `column`'s probes under a loaded bundle.
+fn judge_probes(bundle: &[BundleFile], repo: &SchemaRepo, discovered: &Discovered, column: &Column) -> Outcome {
+    // A reduced bundle may hold neither trigger; no envelope then matches it.
+    let claudine = text_of(bundle, "composition.yaml").unwrap_or_default();
+    let inline = text_of(bundle, "inline-composition.yaml").unwrap_or_default();
     let mut results = [false; 2];
     for (index, probe) in [column.probes.0, column.probes.1].into_iter().enumerate() {
-        let path = repo.write_document(&format!("probe-{index}.md"), &format!("---\n{probe}\n---\n"));
+        let path = repo.write_document(&format!("{}-probe-{index}.md", column.name), &format!("---\n{probe}\n---\n"));
         let Ok(judged) = discovered.judge(&path, claudine, inline) else {
             return Error;
         };
@@ -559,8 +599,41 @@ fn observe(bundle: &[BundleFile], column: &Column, origin: Origin) -> Outcome {
     if column.selection { Selects(results[0], results[1]) } else { Verdicts(results[0], results[1]) }
 }
 
-fn text_of<'a>(bundle: &'a [BundleFile], name: &str) -> &'a str {
-    &bundle.iter().find(|(file, _)| *file == name).expect("bundle file").1
+fn text_of<'a>(bundle: &'a [BundleFile], name: &str) -> Option<&'a str> {
+    bundle.iter().find(|(file, _)| *file == name).map(|(_, text)| text.as_str())
+}
+
+/// `shipped` reduced to what `column`'s cells read: its file, its
+/// [`Column::triggers`], every library they import (`Name@./file.yaml`),
+/// directly or through another library, and the namespace files, which the
+/// lifecycle artifact's catalog hash covers. The YAML kinds are left out: no
+/// probe is a YAML document, and each imports libraries of its own.
+fn reduced(shipped: &[BundleFile], column: &Column) -> Vec<BundleFile> {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut pending: Vec<&str> = column.triggers.iter().copied().chain([column.file]).collect();
+    while let Some(name) = pending.pop() {
+        if kept.contains(&name) {
+            continue;
+        }
+        let text = text_of(shipped, name).unwrap_or_else(|| panic!("{} reads {name}, a shipped file", column.name));
+        pending.extend(imports(text).filter_map(|import| shipped.iter().map(|(file, _)| *file).find(|file| *file == import)));
+        kept.push(name);
+    }
+    shipped.iter().filter(|(name, _)| kept.contains(name) || is_namespace(name)).cloned().collect()
+}
+
+fn is_namespace(name: &str) -> bool {
+    use claudine::composition::inventory::{MemberKind, member};
+    member(name).is_some_and(|member| member.kind == MemberKind::Namespace)
+}
+
+/// The bundle files `text` imports from beside itself.
+fn imports(text: &str) -> impl Iterator<Item = &str> {
+    text.match_indices("@./").filter_map(|(at, _)| {
+        let rest = &text[at + 3..];
+        let name = &rest[..rest.find(".yaml")? + ".yaml".len()];
+        name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.').then_some(name)
+    })
 }
 
 /// Every column's name, in table order.
@@ -572,26 +645,43 @@ fn column(column_name: &str) -> &'static Column {
     COLUMNS.iter().find(|column| column.name == column_name).expect("a table column")
 }
 
-/// One column's unedited control in one syntax, with the bundle read from
-/// `origin`. Both origins share the table: no cell's outcome depends on where
-/// the bundle is read from.
+/// One column's unedited control in one syntax, with the column's reduced
+/// bundle ([`reduced`]) read from `origin`: the reduction keeps every member
+/// the probes' verdicts need. Both origins share the table: no cell's outcome
+/// depends on where the bundle is read from.
 pub(crate) fn walk_control(column_name: &str, syntax: Syntax, shipped: &[BundleFile], origin: Origin) {
     let column = column(column_name);
-    // A trigger may reject the shipped probe values only through the
-    // payload, so the control of a selection column is a selection pair.
-    let expected_control = if column.selection { Selects(true, false) } else { CONTROL };
-    let observed = observe(&bundle_in(shipped, syntax), column, origin);
-    assert_eq!(observed, expected_control, "{column_name} ({syntax:?}, {origin:?}): control");
+    let observed = observe(&bundle_in(&reduced(shipped, column), syntax), column, origin);
+    assert_eq!(observed, expected_control(column), "{column_name} ({syntax:?}, {origin:?}): control");
+}
+
+/// A trigger may reject the shipped probe values only through the payload,
+/// so the control of a selection column is a selection pair.
+fn expected_control(column: &Column) -> Outcome {
+    if column.selection { Selects(true, false) } else { CONTROL }
+}
+
+/// Every column's control in one syntax, judged once against the whole
+/// shipped bundle read from `origin`: the end-to-end control of the reduced
+/// bundles the cells use.
+pub(crate) fn walk_full_bundle_controls(syntax: Syntax, shipped: &[BundleFile], origin: Origin) {
+    let bundle = bundle_in(shipped, syntax);
+    let (repo, discovered) = discover_from(&bundle, "composition.yaml", origin);
+    let discovered = discovered.unwrap_or_else(|| panic!("the shipped bundle loads ({syntax:?}, {origin:?})"));
+    for column in COLUMNS {
+        let observed = judge_probes(&bundle, &repo, &discovered, column);
+        assert_eq!(observed, expected_control(column), "{} ({syntax:?}, {origin:?}): full-bundle control", column.name);
+    }
 }
 
 /// One column's `shape` cell in one syntax, with the bundle read from
-/// `origin`: the unedited control bundle with that one edit.
+/// `origin`: the column's unedited reduced bundle with that one edit.
 pub(crate) fn walk_shape(column_name: &str, syntax: Syntax, shape: Shape, shipped: &[BundleFile], origin: Origin) {
     let column = column(column_name);
     let index = SHAPES.iter().position(|table_shape| *table_shape == shape).expect("a table shape");
     let expected = column.outcomes[index];
-    let control = bundle_in(shipped, syntax);
-    let mut document = as_json(text_of(shipped, column.file));
+    let control = bundle_in(&reduced(shipped, column), syntax);
+    let mut document = as_json(text_of(shipped, column.file).expect("the column's file"));
     let duplicate = edit(&mut document, column.pointer, shape);
     let edited = serialize(&document, syntax, duplicate.as_ref(), shape == Shape::Trailing);
     let bundle: Vec<BundleFile> = control
@@ -718,6 +808,39 @@ fn matrix_tests_cover_the_table() {
         assert_eq!(generated, table, "one {syntax:?} module per column");
     }
     assert_cells_are_the_shapes(GENERATED_CELLS);
+}
+
+/// A cell's bundle holds its column's triggers and no other: every other
+/// trigger would prepare, and refuse, the edited file again.
+#[test]
+fn reduced_bundles_hold_only_the_columns_triggers() {
+    use claudine::composition::inventory::{MemberKind, member};
+    let shipped = shipped_bundle!();
+    for column in COLUMNS {
+        let mut triggers: Vec<&str> = reduced(&shipped, column)
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|name| member(name).is_some_and(|member| member.kind == MemberKind::Trigger))
+            .collect();
+        let mut expected: Vec<&str> = column.triggers.to_vec();
+        if !expected.contains(&column.file) && member(column.file).is_some_and(|member| member.kind == MemberKind::Trigger) {
+            expected.push(column.file);
+        }
+        triggers.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(triggers, expected, "{}", column.name);
+        assert!(reduced(&shipped, column).iter().any(|(name, _)| *name == column.file), "{} keeps its file", column.name);
+    }
+}
+
+#[test]
+fn full_bundle_controls_yaml() {
+    walk_full_bundle_controls(Syntax::Yaml, &shipped_bundle!(), Origin::Installed);
+}
+
+#[test]
+fn full_bundle_controls_json() {
+    walk_full_bundle_controls(Syntax::Json, &shipped_bundle!(), Origin::Installed);
 }
 
 #[test]

@@ -514,7 +514,19 @@ impl ProviderRegistry {
     }
 
     /// Hover: first non-empty wins.
+    ///
+    /// Every provider reads the overlay's compatibility projection
+    /// ([`DocumentOverlay::presentation`](crate::overlay::DocumentOverlay::presentation))
+    /// and the host view's ([`HostView::presentation`](crate::overlay::hosts::HostView::presentation))
+    /// when they have one, so a named type used once is presented as written,
+    /// inline, while completion labels and diagnostics read the stored
+    /// definitions (completion formats its type details from the same
+    /// projections: `dsl::with_site_scopes`, `dsl::presented_host_catalogs`).
     pub fn hover(&self, ctx: &DocumentContext, offset: usize) -> Option<Hover> {
+        let presentation = ctx.overlay.and_then(crate::overlay::DocumentOverlay::presentation);
+        let host = ctx.host.as_ref().map(crate::overlay::hosts::HostView::presentation);
+        let projected = DocumentContext { overlay: presentation.as_ref().or(ctx.overlay), host, ..*ctx };
+        let ctx = &projected;
         for provider in &self.providers {
             match catch_unwind(AssertUnwindSafe(|| provider.hover(ctx, offset))) {
                 Ok(Some(hover)) => return Some(hover),

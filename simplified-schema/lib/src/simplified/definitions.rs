@@ -1,11 +1,15 @@
 //! The finite definition table behind stored named types.
 //!
 //! A named type that takes part in a reference cycle is stored once here and
-//! every use of it is a [`TypeExpr::Ref`]. So is an acyclic structured type
-//! (an object, dictionary, tuple, or a list or union of one) that two or
-//! more authored sites reference, at every use a reference can represent.
-//! Every other named type inlines at each use site, so a schema with neither
-//! has an empty table and lowers with no `$defs`.
+//! every use of it is a [`TypeExpr::Ref`]. Ordinary preparation also stores
+//! every acyclic structured type (an object, dictionary, tuple, or a list or
+//! union of one) that a value reaches, however many times it is used; each
+//! use is a reference when a reference can represent it and a copy
+//! otherwise, and a body no surviving reference needs is not emitted. The
+//! editor's compatibility projection stores an acyclic type only when two or
+//! more authored sites use it, and explicit inlining (`resolve::Sharing::Off`)
+//! stores none. Every other named type inlines at each use site, so a schema
+//! with neither has an empty table and lowers with no `$defs`.
 //!
 //! A [`Definition`] body is the reusable value shape. Property presence and
 //! annotations (`required`, `generated`, `eager`, `default`, `suggest`,

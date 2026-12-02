@@ -894,6 +894,55 @@ fn composition_extends_resolves_in_every_schema_object_position() {
     assert_eq!(lowered(&union("$extends: base")), lowered(&union("id: string(required)")));
 }
 
+/// Two root arms compose the same object, whose optional member uses a
+/// union of objects once with its own description and `isolated` marker.
+/// Each arm resolves the document's table in its own scope, so each stores
+/// the union under its own key, and each use keeps the marker and
+/// description on its optional wrapper.
+#[test]
+fn composition_root_arms_composing_one_member_each_store_its_union_and_keep_the_use_metadata() {
+    let text = "kind: schema\n$schema:\n  - $extends: base\n    kind: literal(a; required)\n  - $extends: base\n    \
+                kind: literal(b; required)\ntypes:\n  shape:\n    - \"{ x: string }\"\n    - \"{ y: number }\"\n  \
+                base: \"{ pick: shape(isolated) -> the pick }\"\n";
+    let json = lowered(text);
+    let defs: Vec<&String> = json["$defs"].as_object().expect("stored definitions").keys().collect();
+    assert_eq!(defs, ["shape", "shape-2"], "{json}");
+    assert_eq!(json["$defs"]["shape"], json["$defs"]["shape-2"], "one body in each arm's scope");
+    for (index, key) in ["shape", "shape-2"].into_iter().enumerate() {
+        let arm = &json["anyOf"][index];
+        assert_eq!(
+            arm["properties"]["pick"],
+            json!({
+                "anyOf": [{ "type": "null" }, { "$ref": format!("#/$defs/{key}") }],
+                "description": "the pick",
+                "x-darkmatter-isolated": true,
+            }),
+            "arm {index}: {json}"
+        );
+        assert_eq!(arm["required"], json!(["kind"]), "arm {index}: the optional use stays optional");
+        assert!(json["$defs"][key].get("description").is_none(), "the use-site description stays at the use");
+        assert!(json["$defs"][key].get("x-darkmatter-isolated").is_none(), "the use-site marker stays at the use");
+    }
+
+    let schema = content(text);
+    let written_in_place = simplified_schema::resolve::presentation::with_legacy_sharing(|| content(text));
+    assert!(written_in_place.to_json_schema().expect("lowers").get("$defs").is_none());
+    for value in [
+        json!({ "kind": "a", "pick": { "x": "s" } }),
+        json!({ "kind": "b", "pick": { "y": 1 } }),
+        json!({ "kind": "b", "pick": null }),
+        json!({ "kind": "a" }),
+    ] {
+        assert!(schema.validate_strict(&value).is_ok(), "{value}");
+        assert!(schema.validate_soft(&value).is_ok(), "{value}");
+        assert!(written_in_place.validate_strict(&value).is_ok(), "{value}");
+    }
+    for value in [json!({ "kind": "a", "pick": { "z": 1 } }), json!({ "kind": "b", "pick": { "x": 1, "y": 1 } })] {
+        assert_eq!(strict_problems(&schema, &value), strict_problems(&written_in_place, &value), "{value}");
+        assert!(schema.validate_soft(&value).is_err(), "{value}");
+    }
+}
+
 #[test]
 fn composition_root_union_arms_keep_their_own_local_names() {
     // Without a `types` table each inline arm's members are its local names.

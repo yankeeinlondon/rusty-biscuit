@@ -149,8 +149,37 @@ read a file they share twice. A host operation that runs several resolutions
 `$schema` for one completion) can wrap them in
 `resolve::buffers::with_reads_retained(|| ...)`: inside it, the first read of
 a file from the disk is kept and every later read of that path in the scope
-gets the same bytes. A scope started inside another joins it, and nothing is
-kept after the outermost one returns. To read a file it will then resolve
+gets the same bytes. The scope keeps each selection too: a reference that
+found a file selects that same file again for the rest of the scope, without
+probing, so two passes of one operation cannot disagree about which file a
+reference names. If `lib/types.yaml` was the only match of `%types.yaml`
+and a `types.yaml` appears closer between the passes, or the selected file
+is deleted or replaced by a folder, the second pass still reads the first
+file's kept text. The selection is keyed on the reference as written, the
+folder it was written in, the schema roots, and the request context, and a
+[bundle](#resolving-inside-a-bundle) in force still decides first. A scope
+started inside another joins it, and nothing is kept after the outermost one
+returns, so the next operation selects afresh.
+
+To run a resolution again later (after the scope ends) from the same files,
+record it with `resolve::buffers::recording_with_selections(|| ...)`. It
+returns the texts the resolution read and the file each reference selected,
+including a selection the enclosing scope (or a replayed snapshot) served
+without probing; a recording started after a first pass already selected a
+file still returns that selection. Put both into the snapshot the repeat runs
+under:
+
+```rust
+let (first, texts, selections) = buffers::recording_with_selections(|| resolve(...));
+let mut snapshot = SourceBuffers::default();
+for (path, text) in texts {
+    snapshot.insert(&path, text);
+}
+snapshot.insert_selections(&selections);
+let again = buffers::with(&snapshot, || resolve(...)); // same file, same bytes
+```
+
+To read a file it will then resolve
 (to recognize a catalog, say), the host calls `resolve::buffers::read_to_string`,
 which reads the way the resolver does:
 

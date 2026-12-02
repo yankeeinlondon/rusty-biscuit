@@ -19,7 +19,9 @@
 //! cached per document. Diagnostics project the report
 //! ([`crate::diagnostics::yaml_document`]); completion and hover read the
 //! bundle and tree through the shared [`FrontmatterAnalysis`], whose root
-//! shape is the selected schema's alone.
+//! shape is the selected schema's alone. Hover reads the bundle's
+//! compatibility projection ([`SchemaBundle::presentation`]), prepared with
+//! the contract, so a named type used once is presented inline.
 //!
 //! The cached state is reused while the text, the buffer version, the
 //! document's context, and the prepared contract are unchanged. A contract
@@ -31,7 +33,7 @@ use std::sync::Arc;
 
 use biscuit_hash::xx_hash_bytes;
 use darkmatter::markdown::compose::file_resolution_context_identity;
-use darkmatter::markdown::schemas::{Route, YamlValidation};
+use darkmatter::markdown::schemas::{EffectiveSchema, Route, YamlValidation};
 use simplified_schema::yaml_documents::LoadedYamlDocument;
 use simplified_schema::{SchemaError, SuggestionLintProblem};
 use simplified_schema::resolve::buffers::SourceBuffers;
@@ -226,7 +228,14 @@ fn build(
         (Ok(Some(contract)), None) => YamlDocumentOutcome::Validated(Arc::new(contract.validate(&loaded))),
     };
     let bundle = match &outcome {
-        YamlDocumentOutcome::Validated(validation) => Some(Arc::new(bundle(validation))),
+        YamlDocumentOutcome::Validated(validation) => {
+            let mut ordinary = bundle(validation, validation.effective());
+            ordinary.presentation = prepared
+                .presentation
+                .as_ref()
+                .map(|presentation| Arc::new(bundle(validation, presentation.effective())));
+            Some(Arc::new(ordinary))
+        }
         _ => None,
     };
     let failures = match &outcome {
@@ -274,11 +283,12 @@ pub(super) fn probes_unchanged(probes: &[(PathBuf, bool)], sources: &SourceBuffe
     probes.iter().all(|(path, existed)| present(path, sources) == *existed)
 }
 
-/// The selected schema alone as the frontmatter providers read it. On the
-/// root-`$schema` route the document's `$schema` names the schema and is not
-/// data, as in Markdown frontmatter; on the kind route it is data.
-fn bundle(validation: &YamlValidation) -> SchemaBundle {
-    let effective = validation.effective();
+/// `effective`, the selected schema alone or its compatibility projection,
+/// as the frontmatter providers read it, with `validation`'s document as
+/// data. On the root-`$schema` route the document's `$schema` names the
+/// schema and is not data, as in Markdown frontmatter; on the kind route it
+/// is data.
+fn bundle(validation: &YamlValidation, effective: &Arc<EffectiveSchema>) -> SchemaBundle {
     let mut document = validation.document_json().clone();
     if validation.route == Route::RootSchema
         && let serde_json::Value::Object(map) = &mut document
@@ -298,6 +308,8 @@ fn bundle(validation: &YamlValidation) -> SchemaBundle {
         extension_dependencies: Vec::new(),
         extension_definitions: Vec::new(),
         templated: false,
+        // Set by the caller on the ordinary view.
+        presentation: None,
     }
 }
 

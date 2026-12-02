@@ -207,10 +207,15 @@ mod tests {
         let resolved = crate::markdown::schemas::resolve::resolve_yaml_schema(&schema, dir.path(), &context)
             .expect("the alias and the partial stems resolve");
         let properties = &resolved.json_schema["properties"];
-        let shared = &properties["shared"]["anyOf"][1]["properties"];
+        // Each object is stored once in `$defs`; the optional use wraps its reference.
+        let stored = |property: &str| {
+            let reference = properties[property]["anyOf"][1]["$ref"].as_str().expect("a stored object");
+            &resolved.json_schema["$defs"][reference.trim_start_matches("#/$defs/")]["properties"]
+        };
+        let shared = stored("shared");
         assert!(shared["file-read"].get("default").is_none(), "the shared shape has no scope default");
         assert_eq!(shared["network"]["default"], json!("deny"));
-        let user = &properties["user"]["anyOf"][1]["properties"];
+        let user = stored("user");
         assert_eq!(user["file-read"]["default"][0], json!("./*.txt"));
         assert!(resolved.referenced_files.is_empty(), "a shipped document is no file dependency");
 

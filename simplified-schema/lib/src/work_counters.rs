@@ -88,6 +88,10 @@ pub enum Work {
     /// run (its own imports resolved). The threads are recorded
     /// ([`threads`]).
     YamlKindCheck,
+    /// A failed preparation replayed under the compatibility selection so
+    /// that it reports the error the author would have met first
+    /// (`resolve::presentation::in_authored_order`).
+    ErrorOrderReplay,
 }
 
 impl Work {
@@ -119,6 +123,7 @@ impl Work {
         Work::PayloadMergeCheck,
         Work::PayloadCompileCheck,
         Work::YamlKindCheck,
+        Work::ErrorOrderReplay,
     ];
 
     /// Whether [`add`] records the thread this work ran on.

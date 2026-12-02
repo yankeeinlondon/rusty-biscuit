@@ -1427,11 +1427,18 @@ fn expression_candidates(
     let frontmatter_keys = expression_property_keys(ctx);
     let view = ctx.host_view();
     let mut host = crate::providers::dsl::host_function_candidates(token, &view);
-    host.extend(expressions::host_global_candidates(token, &crate::providers::dsl::host_catalogs(ctx)));
+    host.extend(expressions::host_global_candidates(token, &crate::providers::dsl::presented_host_catalogs(ctx)));
     let lifecycle = event.map(|event| expressions::event_global_candidates(token, event)).unwrap_or_default();
-    crate::providers::dsl::with_site_scope(ctx, None, |site| {
+    crate::providers::dsl::with_site_scopes(ctx, None, |_, site, presented| {
         let scope = expressions::cursor_scope(expression, at, site);
-        let candidates = expressions::scoped_completion_candidates(token, &frontmatter_keys, lifecycle.into_iter().chain(host), &scope);
+        let presented = presented.map(|(_, presented)| expressions::cursor_scope(expression, at, presented));
+        let candidates = expressions::scoped_completion_candidates(
+            token,
+            &frontmatter_keys,
+            lifecycle.into_iter().chain(host),
+            &scope,
+            presented.as_ref(),
+        );
         let prioritize = candidates.iter().any(|candidate| candidate.kind == expressions::ExprCompletionKind::LocalBinding);
         let mut items: Vec<_> = candidates.into_iter()
             .filter_map(|candidate| expr_completion_item(ctx, token_start, offset, candidate))

@@ -1727,6 +1727,21 @@ fn refs_below(value: &serde_json::Value) -> Vec<String> {
     found
 }
 
+/// The `$defs` pointer a chain of stored aliases starting at `pointer` ends
+/// at: a stored alias body is a bare `$ref` to the type it names.
+fn alias_target(root: &serde_json::Value, mut pointer: String) -> String {
+    while let Some(next) = root
+        .pointer(pointer.trim_start_matches('#'))
+        .and_then(|body| body.as_object())
+        .filter(|body| body.len() == 1)
+        .and_then(|body| body.get("$ref"))
+        .and_then(|next| next.as_str())
+    {
+        pointer = next.to_string();
+    }
+    pointer
+}
+
 #[test]
 fn schema_validate_accepts_a_shared_type_at_every_use() {
     let process = CliProcessFixture::new();
@@ -1734,7 +1749,9 @@ fn schema_validate_accepts_a_shared_type_at_every_use() {
         &process,
         "first:\n  name: a\n  size: 1\nsecond:\n  name: b\n  size: 2\nitems:\n  - name: c\n    size: 3\n",
     );
-    // The fixture is shared, not three inlined copies: one `$ref` at each use.
+    // The fixture is shared, not three inlined copies: one `$ref` at each use,
+    // ending at the one stored `entry` (the `item` alias is a stored
+    // reference to it).
     let schema: serde_yaml_ng::Value = serde_yaml_ng::from_str(SHARED_ENTRY_SCHEMA).unwrap();
     let context = biscuit_file::FileResolutionContext::new(process.cwd());
     let resolved = darkmatter::markdown::schemas::resolve::resolve_yaml_schema(
@@ -1744,10 +1761,16 @@ fn schema_validate_accepts_a_shared_type_at_every_use() {
     )
     .unwrap();
     let properties = &resolved.json_schema["properties"];
-    let pointer = refs_below(&properties["first"]);
+    let targets = |name: &str| -> Vec<String> {
+        refs_below(&properties[name])
+            .into_iter()
+            .map(|pointer| alias_target(&resolved.json_schema, pointer))
+            .collect()
+    };
+    let pointer = targets("first");
     assert_eq!(pointer.len(), 1, "{:#}", resolved.json_schema);
-    assert_eq!(refs_below(&properties["second"]), pointer, "{:#}", resolved.json_schema);
-    assert_eq!(refs_below(&properties["items"]), pointer, "{:#}", resolved.json_schema);
+    assert_eq!(targets("second"), pointer, "{:#}", resolved.json_schema);
+    assert_eq!(targets("items"), pointer, "{:#}", resolved.json_schema);
 
     let (code, report) = validate_json(&process, &doc, &[]);
 

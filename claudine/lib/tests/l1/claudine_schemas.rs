@@ -155,8 +155,14 @@ impl SchemaRepo {
 /// the compiled namespace members it does not replace, which the host
 /// catalog and the lifecycle artifact need, and the compiled lifecycle
 /// artifact.
+///
+/// The compiled members are read from the compiled table, not from
+/// [`RegistrationInventory::claudine`], whose first use verifies the whole
+/// compiled registration (about 0.35 s of every matrix cell);
+/// [`inventory_of_the_compiled_members_is_the_compiled_inventory`] keeps the
+/// two equal.
 pub(crate) fn inventory_of(files: &[BundleFile]) -> RegistrationInventory {
-    let compiled = RegistrationInventory::claudine();
+    use claudine::composition::inventory::{self, MemberKind};
     let mut members: Vec<PublishedFile> = files
         .iter()
         .map(|(name, text)| {
@@ -165,13 +171,35 @@ pub(crate) fn inventory_of(files: &[BundleFile]) -> RegistrationInventory {
             PublishedFile::new(format!("schemas/{name}"), kind, member.and_then(|member| member.name), text.clone().into_bytes())
         })
         .collect();
-    for file in compiled.members() {
-        let kept = matches!(file.kind(), FileKind::Namespace | FileKind::Lifecycle);
-        if kept && !members.iter().any(|member| member.path() == file.path()) {
-            members.push(file.clone());
+    for member in inventory::members_of(MemberKind::Namespace) {
+        let path = member.bundle_path();
+        if !members.iter().any(|kept| kept.path() == path) {
+            members.push(PublishedFile::new(path, FileKind::Namespace, member.name, member.bytes()));
         }
     }
-    RegistrationInventory::from_members(compiled.version().to_string(), members)
+    if !members.iter().any(|kept| kept.path() == inventory::LIFECYCLE_BUNDLE_PATH) {
+        members.push(PublishedFile::new(
+            inventory::LIFECYCLE_BUNDLE_PATH,
+            FileKind::Lifecycle,
+            None::<&'static str>,
+            inventory::LIFECYCLE_ARTIFACT,
+        ));
+    }
+    // The compiled inventory's version is this package's: the test crate
+    // belongs to the same package.
+    RegistrationInventory::from_members(env!("CARGO_PKG_VERSION"), members)
+}
+
+/// `inventory_of` agrees with the verified compiled inventory, which
+/// [`registered_hosts_of`] serves prepared when it is given exactly the
+/// compiled files.
+#[test]
+fn inventory_of_the_compiled_members_is_the_compiled_inventory() {
+    let files: Vec<BundleFile> = claudine::composition::inventory::members()
+        .iter()
+        .map(|member| (member.path, member.text.to_string()))
+        .collect();
+    assert!(inventory_of(&files) == *RegistrationInventory::claudine(), "the compiled members' inventory");
 }
 
 /// The registered hosts of `files` ([`inventory_of`]): the process's
@@ -183,7 +211,10 @@ pub(crate) fn inventory_of(files: &[BundleFile]) -> RegistrationInventory {
 /// The registration's refusals, as text, each naming its file.
 pub(crate) fn registered_hosts_of(files: &[BundleFile]) -> Result<Arc<RegisteredHosts>, String> {
     let inventory = inventory_of(files);
-    if inventory == *RegistrationInventory::claudine() {
+    // Compared only when the member counts agree: the first use of the
+    // compiled inventory verifies it, which costs more than most cells.
+    let compiled_count = claudine::composition::inventory::members().len() + 1;
+    if inventory.members().count() == compiled_count && inventory == *RegistrationInventory::claudine() {
         return Ok(Arc::clone(claudine::composition::schema::bundle::claudine_hosts()));
     }
     let profile = claudine::composition::schema::bundle::profile_of(&inventory).map_err(|refusals| {
@@ -404,9 +435,9 @@ fn assert_references_resolve(file: &str, export: &str, fragment: &Value, defs: &
 
 /// `fragment` with every acyclic local `$ref` replaced by the definition it
 /// names, so a test reads an export the same way whether the resolver stored a
-/// repeated type once or inlined it. A reference back into a definition being
+/// type once or inlined it. A reference back into a definition being
 /// replaced stays a reference.
-fn dereferenced(fragment: &Value, defs: &Value, open: &mut Vec<String>) -> Value {
+pub(crate) fn dereferenced(fragment: &Value, defs: &Value, open: &mut Vec<String>) -> Value {
     match fragment {
         Value::Object(map) => {
             if let Some(key) = map.get("$ref").and_then(Value::as_str).and_then(|r| r.strip_prefix("#/$defs/"))

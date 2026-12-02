@@ -1248,17 +1248,20 @@ The rules:
   only suggests: a file alternative of a union (`file(match(…)) | number`,
   also through a named type), a file inside an inline object, a dictionary
   value, a tuple slot, or a list of a union. That holds as well for a file
-  inside a [shared named type](objects-and-named-types.md#shared-named-types) used twice: it suggests,
-  exactly as the copied type did, while a recursive type the shared type
-  uses is still enforced. Outside a root union every glob only suggests.
+  inside a [shared named type](objects-and-named-types.md#shared-named-types), which every
+  structured named type is, even one used once: it suggests, exactly as a
+  copied type would, while a recursive type the shared type uses is still
+  enforced. Outside a root union every glob only suggests.
 
   ```yaml
   $schema:
       - node: "file(match('./notes/*.md')) | { children: node[] }"
+        entry: "{ path: file(match('./notes/*.md')) }"
         tree: node                                 # enforced, at every depth
         main: "file(match('./notes/*.md'))"        # enforced
         either: "file(match('./notes/*.md')) | number" # suggests only
         meta: "{ path: file(match('./notes/*.md')) }"  # suggests only
+        note: entry                                # suggests only: `entry` is stored and referenced
       - kind: "literal(other)"
   ```
 - Only an **existing** file is judged. A value that names no file yet (a lazy

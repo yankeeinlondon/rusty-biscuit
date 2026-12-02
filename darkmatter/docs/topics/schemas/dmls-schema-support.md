@@ -716,8 +716,10 @@ tree:
 
   A leaf below the recursion (`value` at level 3) hovers exactly as it does
   at the top: its type, presence, and description. A
-  [shared](../../../../simplified-schema/docs/topics/language/objects-and-named-types.md#shared-named-types) acyclic type, stored once
-  because two or more places use it, hovers in the same named form. A stored
+  [shared](../../../../simplified-schema/docs/topics/language/objects-and-named-types.md#shared-named-types) acyclic type that two or more
+  places in the schema write hovers in the same named form. A structured
+  type written at one place is stored once too, but hovers as an inline type
+  would (`Type: object`), exactly as before such types were stored. A stored
   union, recursive or shared, instead lists its alternatives exactly as the
   inlined union does (see
   [Union-typed properties and list items](../../../dmls/docs/hover.md#union-typed-properties-and-list-items)).

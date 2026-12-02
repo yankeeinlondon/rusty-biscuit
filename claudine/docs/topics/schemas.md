@@ -888,15 +888,16 @@ For schema maintainers, recursive references serve two purposes: they keep
 the same rules at every nesting level, and they avoid copying each recursive
 family into every place that uses it. The resolver stores recursive types in
 JSON Schema's `$defs` section and points to them with local `$ref` values.
-It stores the repeated structured helpers there too, such as the action
-categories, the loop helpers, and the verb short forms, because each is used
-from two or more places in one trigger payload (see
+It stores every structured helper a payload reaches there too, such as the
+action categories, the loop helpers, the verb short forms, and `loop` itself,
+even when the payload uses it once (see
 [Shared Named Types](../../../simplified-schema/docs/topics/language/objects-and-named-types.md#shared-named-types)).
-Some uses are still copied: a union named as an arm of another union (such as
-`entry` inside `item` in `lifecycle-events.yaml`) and any type used only once. The
-bundles are copied for that reason: each is written once, inside `entry`,
-and `entry` is copied into both `stack` and `item`. The Darkmatter baseline
-layer stores its own repeated types in its own definitions, which are never
+A union named as an arm of another union (such as `entry` inside `item` in
+`lifecycle-events.yaml`) is still copied, so its arms join the enclosing
+list in order, but an object among those arms stays a reference: the
+bundles are written once, inside `entry`, and both `stack` and `item` refer
+to one stored body of each. The Darkmatter baseline
+layer stores its own structured types in its own definitions, which are never
 pooled with the payload's, and a baseline definition only overridden
 properties reached is dropped from the merged schema. Reuse the recursive families rather
 than adding a fixed number of copied container or conditional levels.

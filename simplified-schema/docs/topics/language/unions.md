@@ -425,6 +425,44 @@ $schema:
 The bare (`step[]`), `@this` (`step[]@this`), and cross-file
 (`step[]@./types.yaml`) forms of a reference behave identically.
 
+#### How a stored union keeps its alternatives
+
+`step` has an object arm, so it is a structured type and is
+[stored once](objects-and-named-types.md#shared-named-types) in the root
+`$defs`, even when only one property uses it. Each use is written as a
+reference, and the alternatives a consumer sees stay the same ordered list a
+copy would give:
+
+```json
+{
+  "properties": {
+    "setup": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/step" }] },
+    "main":  { "$ref": "#/$defs/step", "description": "The main step" }
+  },
+  "required": ["main"],
+  "$defs": {
+    "step": { "anyOf": [
+      { "type": "string", "description": "A shell command" },
+      { "type": "object", "properties": { … }, "required": ["run"] }
+    ] }
+  }
+}
+```
+
+- The required `main` is the bare reference; its alternatives are the string
+  and the object, in that order.
+- The optional `setup` wraps the reference with a `null` arm, so it accepts a
+  missing value, `null`, a string, or an object, in that order. Validation,
+  conversion, defaults, and DMLS open the wrapper and the reference and
+  choose among those alternatives exactly as for an inline union; an
+  alternative-specific problem reports the same arm as before.
+- A named union written as an arm of another union is not referenced as a
+  whole: its arms join the enclosing union's list in order. With
+  `action: [step, "{ skip: boolean }"]`, `action` has three alternatives (the
+  string, the `run` object, and the `skip` object). An arm that names a
+  structured type with no markers, such as an object `bundle` inside `step`,
+  can still be one of those alternatives by reference.
+
 #### What a reference may add
 
 | Use site | Meaning |

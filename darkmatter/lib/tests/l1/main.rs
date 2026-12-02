@@ -345,6 +345,7 @@ mod schema_validation_timings;
 mod schema_cache_validity;
 mod scope_site_conformance;
 mod semantic_results_never_persist;
+mod stored_type_guards;
 mod serialized_code_neighbors;
 mod recursive_schema_caller_files;
 mod recursive_schema_golden;

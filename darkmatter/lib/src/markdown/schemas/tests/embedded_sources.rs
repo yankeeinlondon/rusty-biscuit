@@ -68,7 +68,9 @@ fn the_shipped_baseline_prepares_without_dependencies() {
     assert!(resolved.imports.is_empty());
     assert!(resolved.examples.is_empty());
     assert!(resolved.referenced_files.is_empty());
-    let PropertyDef::Single(fm) = property(&resolved, "fm") else {
+    // `fm` and the types it reaches are stored; open them as the copy reads.
+    let fm = simplified_schema::resolve::substitute_acyclic_definitions(property(&resolved, "fm"), &resolved.definitions);
+    let PropertyDef::Single(fm) = &fm else {
         panic!("fm is a single atom");
     };
     let TypeExpr::InlineObject(fm) = &fm.ty else {

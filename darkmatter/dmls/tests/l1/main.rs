@@ -40,6 +40,7 @@ mod file_interpolate_option;
 mod formatting_transaction;
 mod frontmatter_response_contracts;
 mod full_index_removal_guard;
+mod generation_reads;
 mod host_catalog_reload;
 mod host_function_diagnostics;
 mod host_globals;

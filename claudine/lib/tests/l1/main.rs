@@ -55,6 +55,7 @@ mod sequence_schema;
 mod task_grammar;
 mod shell_permission_parity;
 mod shipped_artifacts;
+mod shared_type_validation_baseline;
 mod single_loop_engine;
 mod status_report_caller_files;
 mod test_layout;

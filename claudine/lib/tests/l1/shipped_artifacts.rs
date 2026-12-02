@@ -190,7 +190,9 @@ fn shipped_artifact_is_fresh() {
     let _ = include_str!("../../../../simplified-schema/lib/src/resolve.rs");
     let _ = include_str!("../../../../simplified-schema/lib/src/resolve/bundle.rs");
     let _ = include_str!("../../../../simplified-schema/lib/src/resolve/graph.rs");
+    let _ = include_str!("../../../../simplified-schema/lib/src/resolve/presentation.rs");
     let _ = include_str!("../../../../simplified-schema/lib/src/resolve/recursive.rs");
+    let _ = include_str!("../../../../simplified-schema/lib/src/resolve/recursive/substitute.rs");
     let _ = include_str!("../../../../simplified-schema/lib/src/shipped/mod.rs");
     let _ = include_str!("../../../../simplified-schema/lib/src/shipped/records.rs");
     let _ = include_str!("../../../../simplified-schema/lib/src/shipped/wire.rs");
@@ -410,7 +412,10 @@ fn first_entry(value: &Value, pool: &str) -> (String, Value) {
 /// `pair` (a typed pool pair) with a body of its own: the same identity and
 /// generated key, another description.
 fn with_another_body(mut pair: Value) -> Value {
-    pair[1]["body"]["Single"]["description"] = json!("a fixture body");
+    let body = &mut pair[1]["body"];
+    // A pooled body is a single atom or a union; edit its first atom either way.
+    let atom = if body.get("Single").is_some() { &mut body["Single"] } else { &mut body["Union"][0] };
+    atom["description"] = json!("a fixture body");
     pair
 }
 
@@ -425,6 +430,15 @@ fn payload_indices(value: &Value) -> Vec<usize> {
     (0..records.len()).filter(|index| !records[*index]["payload"].is_null()).collect()
 }
 
+/// The first digest the list at `first` shares with the list at `second`,
+/// and its position in `second`.
+fn shared_digest(value: &Value, first: &str, second: &str) -> (String, usize) {
+    let second = value.pointer(second).unwrap().as_array().unwrap();
+    value.pointer(first).unwrap().as_array().unwrap().iter().find_map(|digest| {
+        second.iter().position(|other| other == digest).map(|position| (digest.as_str().unwrap().to_string(), position))
+    }).expect("both records name one pooled entry")
+}
+
 #[test]
 fn records_sharing_an_identity_keep_their_own_bodies_and_member_orders() {
     let mut value = checked_in_value();
@@ -435,16 +449,12 @@ fn records_sharing_an_identity_keep_their_own_bodies_and_member_orders() {
     // `second` names one identity with another body, and one `$defs` key
     // with the same body in another member order; `first` keeps both as
     // they were.
-    let typed_digest = value.pointer(&format!("{}/definitions/0", record(first))).unwrap().as_str().unwrap().to_string();
-    let typed_position = value.pointer(&format!("{}/definitions", record(second))).unwrap().as_array().unwrap()
-        .iter().position(|digest| digest == &json!(typed_digest)).expect("both records name the identity");
+    let (typed_digest, typed_position) = shared_digest(&value, &format!("{}/definitions", record(first)), &format!("{}/definitions", record(second)));
     let variant_pair = with_another_body(pool(&value, "typed_definitions", &typed_digest));
     let variant = intern(&mut value, "typed_definitions", variant_pair);
     *value.pointer_mut(&format!("{}/definitions/{typed_position}", record(second))).unwrap() = json!(variant);
 
-    let json_digest = value.pointer(&format!("{}/json_schema/$defs/0", record(first))).unwrap().as_str().unwrap().to_string();
-    let json_position = value.pointer(&format!("{}/json_schema/$defs", record(second))).unwrap().as_array().unwrap()
-        .iter().position(|digest| digest == &json!(json_digest)).expect("both records name the `$defs` key");
+    let (json_digest, json_position) = shared_digest(&value, &format!("{}/json_schema/$defs", record(first)), &format!("{}/json_schema/$defs", record(second)));
     let original_pair = pool(&value, "json_schema_definitions", &json_digest);
     let reordered = json!([original_pair[0].clone(), reversed(&original_pair[1])]);
     assert_ne!(compact(&reordered), compact(&original_pair), "the body has members to reorder");
@@ -961,8 +971,12 @@ fn repeated_key_in_a_typed_identity() -> (Vec<u8>, String) {
     repeated_key_in_first_entry("typed_definitions", 0, "name")
 }
 
+/// The first lowered body's first key written twice. The key is read from
+/// the body because a pooled body may be a union with no `type`.
 fn repeated_key_in_a_lowered_body() -> (Vec<u8>, String) {
-    repeated_key_in_first_entry("json_schema_definitions", 1, "type")
+    let (_, pair) = first_entry(&checked_in_value(), "json_schema_definitions");
+    let key = pair[1].as_object().and_then(|body| body.keys().next().cloned()).expect("the lowered body has a member");
+    repeated_key_in_first_entry("json_schema_definitions", 1, &key)
 }
 
 /// `pool`'s object opened with a stray comma: invalid JSON inside one
@@ -1602,4 +1616,187 @@ fn a_refused_pool_stops_every_mode_and_publishes_nothing() {
         assert_eq!(std::fs::read(&lifecycle).unwrap(), b"previous lifecycle", "{case}");
         assert!(!directory.path().join("shipped.json.tmp").exists(), "{case}");
     }
+}
+
+
+// ── Pooled single-use definitions ───────────────────────────────────────────
+
+/// The size cap of Claudine's artifact once every value-reachable structured
+/// named type is stored once.
+const ARTIFACT_CAP: usize = 1_300_000;
+
+/// The artifact the pooled assertions read: the checked-in bytes, which
+/// `shipped_artifact_is_fresh` requires to equal the fresh generation.
+fn pooled_artifact() -> (&'static [u8], &'static Value) {
+    static VALUE: OnceLock<Value> = OnceLock::new();
+    (CHECKED_IN, VALUE.get_or_init(|| serde_json::from_slice(CHECKED_IN).expect("the artifact is JSON")))
+}
+
+/// The payload of the registered record `path`.
+fn registered_record<'a>(artifact: &'a Value, path: &str) -> &'a Value {
+    let record = artifact["payload"]["registered"]
+        .as_array()
+        .expect("registered records")
+        .iter()
+        .find(|record| record["path"] == json!(path))
+        .unwrap_or_else(|| panic!("a record for `{path}`"));
+    assert!(record["payload"].is_object(), "`{path}` has a payload");
+    &record["payload"]
+}
+
+/// The typed definition of `record` declared as `name` in the bundle file
+/// `file`: its pool digest and body, resolved through the record's own
+/// ordered digest list.
+fn typed_definition<'a>(artifact: &'a Value, record: &Value, file: &str, name: &str) -> (String, &'a Value) {
+    let pool = &artifact["payload"]["typed_definitions"];
+    record["definitions"]
+        .as_array()
+        .expect("a digest list")
+        .iter()
+        .map(|digest| digest.as_str().expect("a digest"))
+        .find(|digest| {
+            let key = &pool[*digest][0];
+            key["name"] == json!(name) && key["namespace"]["BundleFile"] == json!(format!("<claudine>/schemas/{file}"))
+        })
+        .map(|digest| (digest.to_string(), &pool[digest][1]["body"]))
+        .unwrap_or_else(|| panic!("`{name}` from `{file}` is stored"))
+}
+
+/// The JSON Schema definition of `record` stored under the `$defs` key
+/// `key`: its pool digest and body.
+fn json_definition<'a>(artifact: &'a Value, record: &Value, key: &str) -> (String, &'a Value) {
+    let pool = &artifact["payload"]["json_schema_definitions"];
+    record["json_schema"]["$defs"]
+        .as_array()
+        .expect("a digest list")
+        .iter()
+        .map(|digest| digest.as_str().expect("a digest"))
+        .find(|digest| pool[*digest][0] == json!(key))
+        .map(|digest| (digest.to_string(), &pool[digest][1]))
+        .unwrap_or_else(|| panic!("`$defs/{key}` is stored"))
+}
+
+/// The definition name each typed union arm references, in order (`[]`
+/// marking an array of the reference, `None` an arm that is no reference).
+fn typed_arm_refs(body: &Value) -> Vec<Option<String>> {
+    body["Union"]
+        .as_array()
+        .expect("a union body")
+        .iter()
+        .map(|arm| {
+            let name = arm["ty"]["Ref"]["name"].as_str()?;
+            Some(if arm["is_array"] == json!(true) { format!("{name}[]") } else { name.to_string() })
+        })
+        .collect()
+}
+
+/// The `$defs` key each JSON Schema `anyOf` arm references, in order, with
+/// the same marking as [`typed_arm_refs`].
+fn json_arm_refs(body: &Value) -> Vec<Option<String>> {
+    let key = |schema: &Value| schema["$ref"].as_str().and_then(|pointer| pointer.strip_prefix("#/$defs/")).map(str::to_string);
+    body["anyOf"]
+        .as_array()
+        .expect("an anyOf body")
+        .iter()
+        .map(|arm| if arm["type"] == json!("array") { key(&arm["items"]).map(|name| format!("{name}[]")) } else { key(arm) })
+        .collect()
+}
+
+/// The checked-in artifact is within its size cap.
+#[test]
+fn the_artifact_is_within_its_size_cap() {
+    let (bytes, _) = pooled_artifact();
+    assert!(bytes.len() <= ARTIFACT_CAP, "{} bytes, over the {ARTIFACT_CAP}-byte cap", bytes.len());
+}
+
+/// `schemas/composition.yaml` and each root arm of
+/// `schemas/inline-composition.yaml` use the lifecycle `loop` once. Each use
+/// is a reference, typed and lowered, keeping the property's description and
+/// isolated marker at the use, and every record names one pooled `loop`
+/// body, typed and JSON alike.
+#[test]
+fn every_composition_record_references_one_pooled_loop_body() {
+    let (_, artifact) = pooled_artifact();
+    let mut typed_digests = Vec::new();
+    let mut json_digests = Vec::new();
+    for path in ["schemas/composition.yaml", "schemas/inline-composition.yaml"] {
+        let record = registered_record(artifact, path);
+        let (typed_shapes, json_shapes): (Vec<&Value>, Vec<&Value>) = match record["union_arms"].as_array() {
+            Some(arms) => (arms.iter().collect(), record["json_schema"]["anyOf"].as_array().expect("lowered arms").iter().collect()),
+            None => (vec![&record["shape"]], vec![&record["json_schema"]]),
+        };
+        assert_eq!(typed_shapes.len(), json_shapes.len(), "{path}");
+        if path.contains("inline") {
+            assert_eq!(typed_shapes.len(), 2, "{path}: the prompt and sections arms");
+        }
+        for (arm, (typed, lowered)) in typed_shapes.iter().zip(&json_shapes).enumerate() {
+            let typed = &typed["properties"]["loop"]["Single"];
+            assert_eq!(typed["ty"]["Ref"]["name"], json!("loop"), "{path} arm {arm}: {typed}");
+            assert_eq!(typed["ty"]["Ref"]["namespace"]["BundleFile"], json!("<claudine>/schemas/lifecycle-events.yaml"), "{path} arm {arm}");
+            assert!(typed["constraints"].as_array().is_some_and(|constraints| constraints.contains(&json!("Isolated"))), "{path} arm {arm}: {typed}");
+            let description = typed["description"].as_str().expect("the use keeps its description");
+            assert_eq!(
+                lowered["properties"]["loop"],
+                json!({
+                    "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/loop" }],
+                    "description": description,
+                    "x-darkmatter-isolated": true,
+                }),
+                "{path} arm {arm}"
+            );
+        }
+        typed_digests.push(typed_definition(artifact, record, "lifecycle-events.yaml", "loop").0);
+        json_digests.push(json_definition(artifact, record, "loop").0);
+    }
+    typed_digests.dedup();
+    json_digests.dedup();
+    assert_eq!(typed_digests.len(), 1, "one typed `loop` body: {typed_digests:?}");
+    assert_eq!(json_digests.len(), 1, "one JSON `loop` body: {json_digests:?}");
+}
+
+/// Each lifecycle bundle (`bundle`, `initialize-bundle`, `cancelled-bundle`)
+/// is stored once per record, and the event's flattened `item` and `stack`
+/// both reference it among their ordered arms: `stack` is an array of
+/// `item`, then `item`'s arms through the bundle.
+#[test]
+fn each_lifecycle_bundle_is_referenced_by_its_item_and_stack() {
+    let (_, artifact) = pooled_artifact();
+    let records = artifact["payload"]["registered"].as_array().expect("registered records");
+    let mut checked = 0;
+    for record in records.iter().map(|record| &record["payload"]).filter(|payload| payload.is_object()) {
+        let reaches_items = record["json_schema"]["$defs"].as_array().is_some_and(|digests| {
+            digests.iter().any(|digest| artifact["payload"]["json_schema_definitions"][digest.as_str().unwrap()][0] == json!("item"))
+        });
+        if !reaches_items {
+            continue;
+        }
+        checked += 1;
+        for (bundle, item, stack) in [
+            ("bundle", "item", "stack"),
+            ("initialize-bundle", "initialize-item", "initialize-stack"),
+            ("cancelled-bundle", "cancelled-item", "cancelled-stack"),
+        ] {
+            typed_definition(artifact, record, "action.yaml", bundle);
+            json_definition(artifact, record, bundle);
+            for (item_arms, stack_arms) in [
+                (
+                    typed_arm_refs(typed_definition(artifact, record, "lifecycle-events.yaml", item).1),
+                    typed_arm_refs(typed_definition(artifact, record, "lifecycle-events.yaml", stack).1),
+                ),
+                (
+                    json_arm_refs(json_definition(artifact, record, item).1),
+                    json_arm_refs(json_definition(artifact, record, stack).1),
+                ),
+            ] {
+                let through = item_arms
+                    .iter()
+                    .position(|arm| arm.as_deref() == Some(bundle))
+                    .unwrap_or_else(|| panic!("`{item}` references `{bundle}`: {item_arms:?}"));
+                let mut expected = vec![Some(format!("{item}[]"))];
+                expected.extend_from_slice(&item_arms[..=through]);
+                assert_eq!(stack_arms, expected, "`{stack}` flattens `{item}` through `{bundle}`");
+            }
+        }
+    }
+    assert!(checked >= 2, "the composition records reach the lifecycle items");
 }

@@ -1,8 +1,8 @@
 //! Expansion of stored named types into references.
 //!
 //! A definition is stored when it takes part in a reference cycle, or when
-//! discovery selected it for sharing (an acyclic structured value referenced
-//! from two or more authored sites). Every use of a cyclic definition, and
+//! discovery selected it for sharing (an acyclic structured value a value
+//! reaches, however often it is used). Every use of a cyclic definition, and
 //! every use of a shared one a reference can represent, is a
 //! [`TypeExpr::Ref`] whose atom holds what the use site's property needs:
 //! the definition's presence markers and annotations merged with the use
@@ -11,11 +11,11 @@
 //! first use, exactly where inlining would have expanded it.
 //!
 //! A use of a shared definition stays inline when a reference beside the
-//! unchanged body could not reproduce what inlining gives it: a key
-//! exclusion that changes how the body's own key bounds count, a constraint
-//! a reference cannot carry, or, as a union alternative, anything the union
-//! would otherwise flatten into its own alternatives (property markers, a
-//! description over a union, a list). A body whose top level carries
+//! unchanged body could not reproduce what inlining gives it: a key count,
+//! key exclusion, item count, or `unique` that must merge with the body's own
+//! into one assertion, a constraint a reference cannot carry, or, as a union
+//! alternative, anything the union would otherwise flatten into its own
+//! alternatives (property markers, a description over a union, a list). A body whose top level carries
 //! use-context behavior (a nullable value, an optional `file` alternative,
 //! a union alternative's presence marker or suggestion) is never shared.
 //! Only definitions a surviving reference reaches are published.
@@ -29,7 +29,10 @@
 //! The second pass builds each use site from its definition's summary with
 //! the same merge rules, and the same provenance, an inlined reference uses.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
+
+mod substitute;
+pub use substitute::{same_resolved_value, substitute_acyclic_definitions};
 
 use super::{
     AtomProvenance, CountedBound, ExpandedDef, ImportEngine, MergeSite, Namespace, NamedReference,
@@ -69,9 +72,14 @@ pub(super) struct UseSummary {
     /// The description a use site inherits.
     description: Option<String>,
     /// The definition's own top-level count bounds. They stay in the body;
-    /// a use site's bounds are checked against them so a contradiction is
-    /// reported with both declarations.
+    /// a use site's bounds that remain a reference (a cyclic definition's
+    /// use; a shared one's is copied, see [`use_is_representable`]) are
+    /// checked against them so a contradiction is reported with both
+    /// declarations.
     bounds: Vec<Tagged>,
+    /// Whether the definition's top level carries a constraint that a use
+    /// site's size constraint merges with when inlined ([`is_size_constraint`]).
+    sized: bool,
 }
 
 /// A constraint that describes a definition's use site rather than its value.
@@ -107,6 +115,25 @@ fn is_count_bound(constraint: &Constraint) -> bool {
             | Constraint::MinKeys(_)
             | Constraint::MaxKeys(_)
             | Constraint::UncountedKeys(_)
+    )
+}
+
+/// A constraint that merges with the same family on the same value into one
+/// assertion when a use is inlined: an object's key count and the keys left
+/// out of it, or a list's item count and uniqueness. Beside a reference each
+/// side would be judged on its own.
+fn is_size_constraint(constraint: &Constraint) -> bool {
+    matches!(
+        constraint,
+        Constraint::MinKeys(_)
+            | Constraint::MaxKeys(_)
+            | Constraint::UncountedKeys(_)
+            | Constraint::MinItems(_)
+            | Constraint::MaxItems(_)
+            | Constraint::Min(_)
+            | Constraint::Max(_)
+            | Constraint::NotEmpty
+            | Constraint::Unique
     )
 }
 
@@ -339,6 +366,7 @@ impl ImportEngine<'_> {
                             markers: merge_constraints(inner.markers.clone(), markers, &merge_site)?,
                             description: atom.description.clone().or(inner.description.clone()),
                             bounds: inner.bounds.iter().cloned().chain(bounds).collect(),
+                            sized: inner.sized || atom.constraints.iter().any(is_size_constraint),
                             ..inner
                         }
                     }
@@ -367,10 +395,11 @@ impl ImportEngine<'_> {
                             markers,
                             description: atom.description.clone(),
                             bounds,
+                            sized: atom.array_constraints.iter().any(is_size_constraint),
                         }
                     }
                     (ty, false) => {
-                        let (outer, bounds) = match ty {
+                        let (outer, bounds, sized) = match ty {
                             TypeExpr::InlineObject(shape) => (
                                 DefinitionOuter::Object,
                                 tagged(&shape.constraints, &provenance.shape)
@@ -378,9 +407,10 @@ impl ImportEngine<'_> {
                                     .filter(|(c, _)| is_count_bound(c))
                                     .chain(bounds)
                                     .collect(),
+                                shape.constraints.iter().chain(&atom.constraints).any(is_size_constraint),
                             ),
-                            TypeExpr::Tuple(_) => (DefinitionOuter::Tuple, bounds),
-                            _ => (DefinitionOuter::Other, bounds),
+                            TypeExpr::Tuple(_) => (DefinitionOuter::Tuple, bounds, false),
+                            _ => (DefinitionOuter::Other, bounds, false),
                         };
                         UseSummary {
                             outer,
@@ -388,6 +418,7 @@ impl ImportEngine<'_> {
                             markers,
                             description: atom.description.clone(),
                             bounds,
+                            sized,
                         }
                     }
                 }
@@ -505,6 +536,7 @@ impl ImportEngine<'_> {
             markers,
             description,
             bounds: Vec::new(),
+            sized: false,
         })
     }
 }
@@ -699,11 +731,14 @@ impl ImportEngine<'_> {
 /// unchanged body of a definition summarized by `summary` exactly as the
 /// inlined copy does.
 ///
-/// Beside a reference, the use's key bounds count keys in their own scope;
-/// inlined, they merge with the body's into one. The two agree only when
-/// both scopes leave out the same keys, or when one side has no bound for
-/// the other's exclusion to change: `uncounted-keys(note)` at a use of a
-/// body bounded by `max-keys(1)` must inline.
+/// Beside a reference, the use's size constraints are judged apart from the
+/// body's; inlined, they merge with the body's into one assertion (one
+/// effective key or item count, one `unique`, one exclusion scope). So a use
+/// with a size constraint over a body that has one of its own is copied:
+/// `max-keys(2)` over a body bounded by `max-keys(3)`, `uncounted-keys(note)`
+/// over one bounded by `max-keys(1)`, or `max(2)` over a list declared with
+/// `max(3)`. Over a body with none, the use's constraints sit beside the
+/// reference.
 fn use_is_representable(
     summary: &UseSummary,
     inherited: &[Constraint],
@@ -771,35 +806,10 @@ fn use_is_representable(
             return false;
         }
     }
-    if summary.outer != DefinitionOuter::Object {
-        return true;
-    }
-    let sibling: Vec<&Constraint> = if is_array {
-        inherited.iter().collect()
-    } else {
-        inherited.iter().chain(value).collect()
-    };
-    let (use_excluded, use_bounded) = key_scope(sibling.into_iter());
-    let (body_excluded, body_bounded) = key_scope(summary.bounds.iter().map(|(constraint, _)| constraint));
-    match use_excluded {
-        None => !use_bounded || body_excluded.is_none(),
-        Some(keys) => body_excluded.as_ref() == Some(&keys) || (body_excluded.is_none() && !body_bounded),
-    }
-}
-
-/// The keys a scope's `uncounted-keys` leave out, and whether it bounds the
-/// key count.
-fn key_scope<'c>(constraints: impl Iterator<Item = &'c Constraint>) -> (Option<BTreeSet<&'c str>>, bool) {
-    let mut excluded: Option<BTreeSet<&str>> = None;
-    let mut bounded = false;
-    for constraint in constraints {
-        match constraint {
-            Constraint::UncountedKeys(keys) => excluded.get_or_insert_default().extend(keys.iter().map(String::as_str)),
-            Constraint::MinKeys(_) | Constraint::MaxKeys(_) => bounded = true,
-            _ => {}
-        }
-    }
-    (excluded, bounded)
+    // `[]` makes the use's own constraints the list's; only what an alias
+    // inherited still sits on the body's value.
+    let sibling = if is_array { &[][..] } else { value };
+    !(summary.sized && inherited.iter().chain(sibling).any(is_size_constraint))
 }
 
 /// Calls `found` with every definition a reference in `schema` names.

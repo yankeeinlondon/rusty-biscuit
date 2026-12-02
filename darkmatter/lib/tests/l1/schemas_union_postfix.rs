@@ -57,6 +57,28 @@ fn unwrap_optional(schema: &Value) -> &Value {
     &arms[1]
 }
 
+/// `fragment` with every `#/$defs/…` reference replaced by its body in
+/// `resolved`'s table, the reference's siblings kept beside it: each
+/// structured type a value reaches is stored once and referenced.
+fn dereferenced(resolved: &ResolvedSchema, fragment: &Value) -> Value {
+    match fragment {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            if let Some(key) = map.get("$ref").and_then(Value::as_str).and_then(|pointer| pointer.strip_prefix("#/$defs/")) {
+                let body = resolved.json_schema["$defs"].get(key).unwrap_or_else(|| panic!("`#/$defs/{key}` resolves"));
+                let Value::Object(body) = dereferenced(resolved, body) else { panic!("a definition body is an object") };
+                out.extend(body);
+            }
+            for (key, value) in map.iter().filter(|(key, _)| *key != "$ref") {
+                assert!(out.insert(key.clone(), dereferenced(resolved, value)).is_none(), "a use-site `{key}` beside a body that sets it");
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => items.iter().map(|item| dereferenced(resolved, item)).collect(),
+        other => other.clone(),
+    }
+}
+
 fn simplified_property<'a>(resolved: &'a ResolvedSchema, name: &str) -> &'a PropertyDef {
     let Some(SchemaRoot::Single(shape)) = &resolved.simplified else {
         panic!("expected a single-shape schema");
@@ -114,7 +136,7 @@ fn content_policy_list_lowers_to_an_array_of_the_flattened_arms() {
     assert!(arms.iter().all(|arm| arm["type"] != "null"), "items get no null arm");
     assert_eq!(arms[0]["pattern"], "^Evergreen$");
     assert_eq!(arms[1]["description"], "Always triggers", "arm descriptions stay per arm");
-    let long_form = &arms[8];
+    let long_form = &dereferenced(&resolved, &arms[8]);
     assert_eq!(long_form["type"], "object");
     assert_eq!(long_form["required"], json!(["rule", "action"]));
     assert_eq!(long_form["additionalProperties"], false);
@@ -364,10 +386,16 @@ fn a_postfixed_nested_union_lowers_like_its_direct_control_as_property_and_item(
     assert_eq!(property(&resolved, "nested")["anyOf"], json!(direct[1..]));
     assert_eq!(direct.len(), 4, "boolish, number, object");
 
-    let direct_items = &unwrap_optional(property(&resolved, "direct_list"))["items"];
-    assert_eq!(property(&resolved, "nested_list")["items"], *direct_items);
-    let tag_items = &unwrap_optional(property(&resolved, "direct_tag"))["items"];
-    assert_eq!(property(&resolved, "nested_tag")["items"], *tag_items);
+    // Either spelling may store the item type in `$defs`; the items mean
+    // the same once each reference is opened.
+    let items = |name: &str, optional: bool| {
+        let schema = property(&resolved, name);
+        dereferenced(&resolved, &(if optional { unwrap_optional(schema) } else { schema })["items"])
+    };
+    let direct_items = items("direct_list", true);
+    assert_eq!(items("nested_list", false), direct_items);
+    let tag_items = &items("direct_tag", true);
+    assert_eq!(items("nested_tag", false), *tag_items);
     assert_eq!(tag_items["anyOf"].as_array().expect("items.anyOf").len(), 3);
 
     let PropertyDef::Single(atom) = simplified_property(&resolved, "nested") else {

@@ -40,7 +40,7 @@ use std::time::SystemTime;
 
 use biscuit_file::FileResolutionContext;
 use simplified_schema::resolve::ResolvedSchema;
-use simplified_schema::slots::{PendingSchema, SlotResolutionError};
+use simplified_schema::slots::{PendingSchema, SlotResolutionError, SlotValues};
 
 use super::dependencies::SlotDependencies;
 use super::evaluator::ContextDigest;
@@ -225,6 +225,8 @@ pub(crate) struct GrantedRead {
 #[derive(Debug)]
 pub(crate) struct CacheEntry {
     pub(crate) outcome: Outcome,
+    /// The values a successful resolution's slots evaluated to.
+    pub(crate) values: Option<SlotValues>,
     pub(crate) inputs: Vec<InputCheck>,
     /// The allowed reads (with their defining files, at every nesting
     /// depth), context inputs, captured calls, and volatility its

@@ -7,6 +7,7 @@
 //! Default application is covered by `required_defaults.rs`.
 
 use serde_json::{Value, json};
+use simplified_schema::resolve::presentation::with_legacy_sharing;
 use simplified_schema::{SimplifiedSchema, ValidationFailure, ValidationProblemCode, ValidationSuccess};
 
 fn schema(text: &str) -> SimplifiedSchema {
@@ -153,4 +154,168 @@ fn a_recursive_named_type_that_admits_null_keeps_a_use_site_marker() {
     accepted_as_written(&declared, &json!({ "head": null }), "a null head");
     accepted_as_written(&declared, &json!({ "head": { "value": 1, "next": null } }), "one cell");
     refused(&declared, &json!({ "head": { "value": 1 } }), ("/head", MISSING), "a cell without `next`");
+}
+
+/// A discriminated union of two objects, used once below, so it is stored
+/// only because it is structured.
+const CHOICE: &str = "types:\n  Choice:\n    - \"{ kind: literal(a), size: number(required) }\"\n    - \"{ kind: literal(b), name: string(required) }\"\n";
+
+/// The `(path, code, property)` of each problem, or `None` when `input` is
+/// accepted, under strict then soft validation.
+type Verdict = Option<Vec<(String, ValidationProblemCode, Option<String>)>>;
+
+fn verdicts(schema: &SimplifiedSchema, input: &Value) -> [Verdict; 2] {
+    let verdict = |result: Result<ValidationSuccess<'_>, ValidationFailure>| match result {
+        Ok(_) => None,
+        Err(failure) => Some(
+            failure
+                .problems()
+                .iter()
+                .map(|problem| (problem.path.clone(), problem.code, problem.property.clone()))
+                .collect(),
+        ),
+    };
+    [verdict(schema.validate_strict(input)), verdict(schema.validate_soft(input))]
+}
+
+#[test]
+fn a_union_used_once_is_stored_and_keeps_its_presence_and_arm_diagnostics() {
+    for (declaration, required) in [("must: Choice(required)", true), ("may: Choice", false)] {
+        let text = format!("$schema:\n  {declaration}\n{CHOICE}");
+        let stored = schema(&text);
+        let key = if required { "must" } else { "may" };
+        let lowered = stored.to_json_schema().unwrap();
+        assert!(lowered["$defs"]["Choice"].is_object(), "{declaration}: the union is stored: {lowered}");
+        assert!(lowered["properties"][key].to_string().contains("#/$defs/Choice"), "{declaration}: {lowered}");
+
+        // Omission and a written `null`.
+        if required {
+            refused(&stored, &json!({}), ("", MISSING), "missing");
+            refused(&stored, &json!({ key: null }), ("/must", ValidationProblemCode::ConstraintViolation), "null");
+        } else {
+            accepted_as_written(&stored, &json!({}), "missing");
+            accepted_as_written(&stored, &json!({ key: null }), "null");
+        }
+        // Each arm.
+        accepted_as_written(&stored, &json!({ key: { "kind": "a", "size": 1 } }), "arm a");
+        accepted_as_written(&stored, &json!({ key: { "kind": "b", "name": "n" } }), "arm b");
+        // An invalid value is judged by the arm its discriminant selects.
+        let pointer = format!("/{key}");
+        refused(&stored, &json!({ key: { "kind": "a" } }), (pointer.as_str(), MISSING), "arm a without `size`");
+        refused(
+            &stored,
+            &json!({ key: { "kind": "b", "name": { "not": "text" } } }),
+            (format!("{pointer}/name").as_str(), WRONG_TYPE),
+            "arm b with an object `name`",
+        );
+
+        // The same verdicts as when the union is written in place.
+        for input in [
+            json!({}),
+            json!({ key: null }),
+            json!({ key: { "kind": "a", "size": 1 } }),
+            json!({ key: { "kind": "a" } }),
+            json!({ key: { "kind": "b", "name": 3 } }),
+            json!({ key: { "kind": "b", "name": { "not": "text" } } }),
+        ] {
+            let inline = with_legacy_sharing(|| {
+                let inline = schema(&text);
+                assert!(inline.to_json_schema().unwrap().get("$defs").is_none(), "{declaration}: written in place");
+                verdicts(&inline, &input)
+            });
+            assert_eq!(verdicts(&stored, &input), inline, "{declaration}: {input}");
+        }
+    }
+}
+
+#[cfg(feature = "file")]
+mod phases {
+    use std::sync::Arc;
+
+    use biscuit_file::FileResolutionContext;
+    use serde_json::json;
+    use serde_yaml_ng::Value as YamlValue;
+    use simplified_schema::embedded::ShippedSources;
+    use simplified_schema::phase;
+    use simplified_schema::resolve::presentation::with_legacy_sharing;
+    use simplified_schema::resolve::{ResolvedSchema, resolve_yaml_schema};
+    use simplified_schema::{Prepared, SchemaPhase};
+
+    use super::MISSING;
+
+    /// `generated` and `eager` markers inside a body referenced once reach the
+    /// stored body's `required` list at each phase, as they do for an inline
+    /// copy. The body is imported from a file, so the case needs `file`.
+    #[test]
+    fn generated_and_eager_presence_reach_a_newly_referenced_body_in_both_phases() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("types.yaml"),
+            "kind: schema\ntypes:\n  Meta:\n    stamp: string(required; generated)\n    id: string(required; eager)\n    \
+             note: string(required)\n",
+        )
+        .unwrap();
+        let context = FileResolutionContext::new(dir.path());
+        let declaration: YamlValue = serde_yaml_ng::from_str("meta: Meta(required; eager)@./types.yaml\n").unwrap();
+        let resolve = || resolve_yaml_schema(&declaration, dir.path(), &context, ShippedSources::NONE).expect("resolves");
+        let (stored, inline) = (resolve(), with_legacy_sharing(resolve));
+        assert_eq!(stored.definitions.len(), 1, "`Meta` is stored");
+        assert!(inline.definitions.is_empty(), "the projection writes it in place");
+
+        let complete = json!({ "meta": { "stamp": "s", "id": "i", "note": "n" } });
+        for (phase, body_required, cases) in [
+            (
+                SchemaPhase::Launch,
+                json!(["id"]),
+                vec![
+                    (json!({}), vec![(String::new(), Some("meta"))]),
+                    (json!({ "meta": {} }), vec![("/meta".to_string(), Some("id"))]),
+                    (json!({ "meta": { "id": "i" } }), vec![]),
+                ],
+            ),
+            (
+                SchemaPhase::Completion,
+                json!(["stamp", "id", "note"]),
+                vec![
+                    (json!({}), vec![(String::new(), Some("meta"))]),
+                    (
+                        json!({ "meta": { "id": "i" } }),
+                        vec![("/meta".to_string(), Some("stamp")), ("/meta".to_string(), Some("note"))],
+                    ),
+                    (complete.clone(), vec![]),
+                ],
+            ),
+        ] {
+            let lower = |resolved: &ResolvedSchema| {
+                let lowered = phase::lower(resolved.simplified.as_ref().expect("a typed root"), &resolved.definitions, phase)
+                    .unwrap_or_else(|error| panic!("{phase:?}: lowers: {error}"));
+                Prepared::new(Arc::new(lowered), None, context.clone()).expect("prepares")
+            };
+            let (stored_phase, inline_phase) = (lower(&stored), lower(&inline));
+            let lowered = stored_phase.json_schema();
+            assert_eq!(lowered["required"], json!(["meta"]), "{phase:?}");
+            assert_eq!(lowered["properties"]["meta"], json!({ "$ref": "#/$defs/Meta" }), "{phase:?}");
+            assert_eq!(lowered["$defs"]["Meta"]["required"], body_required, "{phase:?}");
+            assert_eq!(inline_phase.json_schema()["properties"]["meta"]["required"], body_required, "{phase:?}");
+
+            for (input, expected) in cases {
+                for prepared in [&stored_phase, &inline_phase] {
+                    for (mode, result) in [("strict", prepared.validate_strict(&input)), ("soft", prepared.validate_soft(&input))] {
+                        let problems: Vec<(String, Option<String>)> = match result {
+                            Ok(_) => Vec::new(),
+                            Err(failure) => failure
+                                .problems()
+                                .iter()
+                                .inspect(|problem| assert_eq!(problem.code, MISSING, "{phase:?} {mode}: {input}"))
+                                .map(|problem| (problem.path.clone(), problem.property.clone()))
+                                .collect(),
+                        };
+                        let expected: Vec<(String, Option<String>)> =
+                            expected.iter().map(|(path, property)| (path.clone(), property.map(str::to_string))).collect();
+                        assert_eq!(problems, expected, "{phase:?} {mode}: {input}");
+                    }
+                }
+            }
+        }
+    }
 }

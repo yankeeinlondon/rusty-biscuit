@@ -28,10 +28,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use biscuit_file::{FileReference, FileResolutionContext};
+use simplified_schema::resolve::presentation::with_legacy_sharing;
 use darkmatter::config::load::{CONFIG_MIGRATION_CODE, CONFIG_MISSING_CODE, ConfigRevision};
 use darkmatter::config::migration_receipt::content_hash;
 use darkmatter::config::registration::{
-    HostClaim, HostSelection, LoadedRegistrations, RegisteredHosts, RegistrationDiagnostic, select,
+    HostClaim, HostSelection, LoadedRegistrations, RegisteredHosts, RegistrationDiagnostic, md_owned_names, select,
 };
 use darkmatter::lifecycle::md_host;
 use darkmatter::lifecycle::registry::KeyResolution;
@@ -87,6 +88,12 @@ pub struct InstalledHosts {
     /// The registrations, grouped for selection. Empty when nothing is
     /// registered or the configuration could not be loaded.
     pub hosts: Arc<RegisteredHosts>,
+    /// The same registrations prepared under the editor's compatibility
+    /// projection ([`with_legacy_sharing`]), which hover reads, from the
+    /// verified snapshots `hosts` loaded
+    /// ([`LoadedRegistrations::reprepared`]): the same release, with the
+    /// same dependencies. `None` when nothing is registered.
+    pub presentation: Option<Arc<RegisteredHosts>>,
     /// Distinct for every install whose result differs from the one it
     /// replaced; a reload that finds the same profiles and warnings keeps
     /// the version, so no document's schema reassembles.
@@ -262,6 +269,7 @@ pub struct PreparedHosts {
     seq: u64,
     generation: u64,
     hosts: RegisteredHosts,
+    presentation: Option<RegisteredHosts>,
     load_error: Option<Arc<str>>,
     deps: HostDependencies,
     notices: Vec<ConfigNotice>,
@@ -304,7 +312,7 @@ impl HostPreparation {
         if let Some(repository) = self.key.repository.as_deref() {
             deps.record_heads(repository);
         }
-        let (hosts, load_error) = match loaded {
+        let (hosts, presentation, load_error) = match loaded {
             Ok(snapshot) => {
                 // Only an absent user file at a known home is reported as
                 // missing; a repository without a configuration is normal.
@@ -318,11 +326,23 @@ impl HostPreparation {
                     })
                     .map(|notice| ConfigNotice { code: notice.code, file: notice.file.clone(), message: notice.message.clone() })
                     .collect();
-                (RegisteredHosts::load(&snapshot, &self.context), None)
+                let hosts = RegisteredHosts::load(&snapshot, &self.context);
+                // WHY prepared again from the ordinary load's verified
+                // snapshots rather than loaded again: a second load verifies
+                // the manifests and members from disk anew, so a publish
+                // between the two could give the views different releases.
+                // Reusing the snapshots keeps one release and one set of
+                // dependencies, the ordinary load's, for both.
+                let presentation = (!hosts.is_empty()).then(|| {
+                    with_legacy_sharing(|| {
+                        RegisteredHosts::new(Arc::new(hosts.loaded().reprepared(&self.context, md_owned_names())))
+                    })
+                });
+                (hosts, presentation, None)
             }
             Err(error) => {
                 tracing::debug!(%error, "configuration not loaded; no host is registered for it");
-                (RegisteredHosts::new(Arc::new(LoadedRegistrations::default())), Some(Arc::from(error.to_string())))
+                (RegisteredHosts::new(Arc::new(LoadedRegistrations::default())), None, Some(Arc::from(error.to_string())))
             }
         };
         for profile in &hosts.loaded().profiles {
@@ -364,6 +384,7 @@ impl HostPreparation {
             seq: self.seq,
             generation: self.generation,
             hosts,
+            presentation,
             load_error,
             deps,
             notices,
@@ -484,7 +505,7 @@ impl HostRegistrations {
             Some(oldest) => self.changes.retain(|(epoch, _)| epoch > oldest),
             None => self.changes.clear(),
         }
-        let PreparedHosts { key, seq, generation, hosts, load_error, deps, notices, .. } = prepared;
+        let PreparedHosts { key, seq, generation, hosts, presentation, load_error, deps, notices, .. } = prepared;
         if let Some(scope) = self.scopes.get(&key)
             && (scope.seq > seq || scope.generation > generation)
         {
@@ -494,7 +515,8 @@ impl HostRegistrations {
             Change::All => true,
             Change::Path(path) => deps.touches(path),
         });
-        let mut installed = InstalledHosts { hosts: Arc::new(hosts), version: 0, load_error };
+        let mut installed =
+            InstalledHosts { hosts: Arc::new(hosts), presentation: presentation.map(Arc::new), version: 0, load_error };
         let previous = self.scopes.get(&key);
         let generation = previous.map_or(generation, |scope| scope.generation);
         if touched {
@@ -675,6 +697,11 @@ pub struct HostView {
     selection: HostSelection,
     lifecycle: LifecycleHost,
     catalogs: Vec<GlobalCatalog>,
+    /// The selected profile's catalog prepared under the editor's
+    /// compatibility projection ([`InstalledHosts::presentation`]), which
+    /// completion and hover text read ([`Self::presentation`]); `None` when
+    /// it is the same as [`Self::catalogs`] or no projection was prepared.
+    presented: Option<Vec<GlobalCatalog>>,
     functions: Vec<HostFunctions>,
     diagnostics: Vec<RegistrationDiagnostic>,
     unknown_events: Vec<UnknownHostEvent>,
@@ -725,6 +752,19 @@ impl HostView {
         if let Some(hosts) = hosts {
             view.unknown_events = unknown_host_events(&view, hosts, frontmatter);
         }
+        if let (HostSelection::Registered(profile), Some(presentation)) =
+            (&view.selection, installed.and_then(|installed| installed.presentation.as_deref()))
+        {
+            // The projection was prepared from the same verified snapshots,
+            // so the selected manifest names its profile there.
+            view.presented = presentation
+                .loaded()
+                .profiles
+                .iter()
+                .find(|presented| presented.manifest().path == profile.manifest().path)
+                .map(|presented| vec![GlobalCatalog::clone(presented.globals())])
+                .filter(|presented| *presented != view.catalogs);
+        }
         view
     }
 
@@ -737,7 +777,20 @@ impl HostView {
             ),
             HostSelection::Md | HostSelection::Ambiguous(_) => (LifecycleHost::md(), Vec::new(), Vec::new()),
         };
-        Self { selection, lifecycle, catalogs, functions, diagnostics, unknown_events: Vec::new() }
+        Self { selection, lifecycle, catalogs, presented: None, functions, diagnostics, unknown_events: Vec::new() }
+    }
+
+    /// This view as completion and hover text present it: its catalogs
+    /// replaced by the compatibility projection's, where a named type used
+    /// at one authored site is inline as it is written and a type used at
+    /// two or more stays a reference, as before every structured type was
+    /// stored. Diagnostics, typing, and member checks read [`Self::catalogs`].
+    /// `self` when the projection is the same.
+    pub fn presentation(self: &Arc<Self>) -> Arc<Self> {
+        match &self.presented {
+            Some(presented) => Arc::new(Self { catalogs: presented.clone(), presented: None, ..Self::clone(self) }),
+            None => Arc::clone(self),
+        }
     }
 
     #[allow(missing_docs)]
@@ -752,7 +805,8 @@ impl HostView {
     }
 
     /// The host global catalogs: the registered host's one catalog, built
-    /// from its namespace files; none for any other selection.
+    /// from its namespace files; none for any other selection. Completion
+    /// and hover text read [`Self::presentation`]'s.
     pub fn catalogs(&self) -> &[GlobalCatalog] {
         &self.catalogs
     }

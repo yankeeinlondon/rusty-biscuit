@@ -708,8 +708,8 @@ judged as text. A template is recognized only by
 every caller setting template problems aside for later rendering judges as
 written: `EffectiveSchema::validate_with_options` (DMLS, `PendingPolicy::Defer`)
 keeps that problem, as `md schema validate` and Claudine's launch
-pre-validation do. The resolver stores cycle members, and any structured
-acyclic type with two or more authored uses, in `$defs`; it inlines
+pre-validation do. The resolver stores cycle members, and every structured
+acyclic type a value reaches (even one used once), in `$defs`; it inlines
 everything else at each reference. A host should still write its stack
 families recursively (Claudine's are), never unrolled: Claudine's typed
 three-level unroll resolved to 11 MB before sharing.
@@ -865,17 +865,30 @@ Baseline, Selecting the Baseline; both stay Darkmatter's); Content Policy's typi
   the `DefinitionTable` (`ResolvedSchema.definitions`,
   `EffectiveSchema::definitions()`, `NamedTypeExpansion.definitions`).
   Discovery also selects **shared** acyclic targets (`Discovery { cyclic,
-  shared }`): a structured type (object, dictionary, tuple, list of
-  structured items, union with a structured arm; aliases followed) with two
-  or more distinct authored value sites, keyed `(namespace, full path,
-  DefKey)`. Root and body revisits count once, callable-only reach does not
-  count, and layers never pool counts. A shared body expands at its first
+  shared }`, `resolve/graph.rs::Graph::shared`): every structured type
+  (object, dictionary, tuple, list of structured items, union with a
+  structured arm; aliases followed) that a value reaches, with no use count.
+  Callable-only reach and unused declarations select nothing, and each
+  resolution (baseline, trigger payload, document) keeps its own table.
+  Only DMLS hover's presentation view
+  (`resolve::presentation::with_legacy_sharing`, see `dmls.md`) still
+  counts authored sites, so a single-use type hovers as before; never use it
+  for validation or artifacts. A shared body expands at its first
   use under that use's import stack, so the 32-level limit is unchanged. Each
   use keeps a `Ref` only if `recursive.rs::use_is_representable` and the
   union-arm and alias checks prove that inlining would give the same result.
-  Otherwise that one use inlines; errors are never retried as inlining. Only
+  Otherwise that one use inlines; errors are never retried as inlining. A
+  size constraint at a use (or inherited through an alias) over a body that
+  carries one of the same family (`UseSummary::sized`: key counts and
+  `uncounted-keys`, item counts and `unique`, `not-empty`) always inlines, so
+  the two merge into one assertion instead of being judged apart
+  (`simplified-schema/lib/tests/l1/shared_merged_constraints.rs`). Only
   definitions that a surviving reference reaches are published. Catalog
-  declarations share too (`GlobalDeclaration::definitions`); only the
+  declarations share too (`GlobalDeclaration::definitions`; `ctx`,
+  `current`, `err`, `timing`, and `fm` all store their top-level type, so
+  compare two declarations with `resolve::same_resolved_value`, never
+  `PartialEq`, whose `DefKey`s name the file read: `File` from disk,
+  `Embedded` from the artifact); only the
   definition-free projection `darkmatter_base_schema()` (`Sharing::Off`,
   `catalog::darkmatter_inline_baseline`) inlines every acyclic use.
   A `file(match(...))` in a body does not affect selection: the root-union
@@ -895,7 +908,7 @@ Baseline, Selecting the Baseline; both stay Darkmatter's); Content Policy's typi
   `simplified-schema/docs/topics/language/objects-and-named-types.md`
   "Recursive Named Types" (child-value rule,
   definition vs use site, errors, reach) and "Shared Named Types"
-  (eligibility, counting, per-use fallback, output) are the one description;
+  (eligibility, reachability, per-use fallback, output) are the one description;
   other pages link there. A stored union hovers in DMLS as its alternatives
   (see `dmls.md`).
 - **Root-union `match()` through references** (`simplified/convert.rs`).

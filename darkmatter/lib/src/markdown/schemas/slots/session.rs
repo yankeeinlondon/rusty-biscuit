@@ -146,6 +146,9 @@ impl std::fmt::Debug for SlotSession {
 /// confirmed at and the inputs and captured calls that confirm it.
 struct Pin {
     outcome: Outcome,
+    /// The values a successful resolution's slots evaluated to, so the
+    /// editor's compatibility projection replays it without evaluating.
+    values: Option<SlotValues>,
     generation: u64,
     inputs: Vec<InputCheck>,
     dependencies: SlotDependencies,
@@ -569,6 +572,15 @@ impl SlotSession {
     /// [`SchemaError::UnresolvedSlots`] when the session is passive (or only
     /// pins may be used and none is pinned); [`SchemaError::SlotResolution`]
     /// when resolving failed, with the slots' typed causes.
+    ///
+    /// Under the editor's compatibility projection
+    /// ([`with_legacy_sharing`](simplified_schema::resolve::presentation::with_legacy_sharing))
+    /// nothing is evaluated, whatever `pins_only` says: the pinned
+    /// resolution is replayed with the values it evaluated, in that shape
+    /// ([`PendingSchema::replay`]); a template type's returned definition
+    /// makes only the reads the pinned resolution's gates admitted, from the
+    /// texts read then. A replay that fails serves the pinned resolution as
+    /// it is.
     pub(crate) fn resolve(
         self: &Arc<Self>,
         pending: &PendingSchema,
@@ -608,7 +620,16 @@ impl SlotSession {
     ) -> Result<Arc<ResolvedSchema>, SchemaError> {
         let unresolved = || unresolved_template(pending);
         let key = cache::resolution_key(pending, template, context, self.repository_root.as_deref());
-        if let Some(outcome) = self.pinned(&key) {
+        if simplified_schema::resolve::presentation::legacy_sharing() {
+            // The projection presents what the session pinned; it never
+            // evaluates or caches a resolution of its own.
+            return match self.pinned(&key) {
+                Some((Ok(resolved), Some(values))) => Ok(pending.replay(&values).map(Arc::new).unwrap_or(resolved)),
+                Some((outcome, _)) => failure_of(outcome, pending),
+                None => Err(unresolved()),
+            };
+        }
+        if let Some((outcome, _)) = self.pinned(&key) {
             return failure_of(outcome, pending);
         }
         if pins_only {
@@ -627,7 +648,7 @@ impl SlotSession {
                 self.data.observe(check.observation.clone());
             }
             dependencies::replay(&entry.dependencies);
-            self.pin(key, entry.outcome.clone(), entry.inputs.clone(), entry.dependencies.clone());
+            self.pin(key, entry.outcome.clone(), entry.values.clone(), entry.inputs.clone(), entry.dependencies.clone());
             return failure_of(entry.outcome.clone(), pending);
         }
         let outcome = self.resolve_fresh(key, pending, &template_key, context);
@@ -652,8 +673,12 @@ impl SlotSession {
         let ((result, consumed), observed) = {
             let _resolving = Resolving::enter(self, template_key.to_string(), context);
             crate::markdown::compose::expression::data::runtime::capture_observations(|| {
-                dependencies::collect(|| pending.resolve(&host, &SlotRunRequest { context: context.clone() }))
+                dependencies::collect(|| pending.resolve_recording(&host, &SlotRunRequest { context: context.clone() }))
             })
+        };
+        let (result, values) = match result {
+            Ok((resolved, values)) => (Ok(resolved), Some(values)),
+            Err(error) => (Err(error), None),
         };
         let outcome: Outcome = result.map(Arc::new).map_err(Arc::new);
         let cacheable = match &outcome {
@@ -674,12 +699,13 @@ impl SlotSession {
         let only_for = (consumed.volatile || inputs.iter().any(|input| !input.rechecks())).then_some(self.id);
         let entry = CacheEntry {
             outcome: outcome.clone(),
+            values: values.clone(),
             inputs: inputs.clone(),
             dependencies: consumed.clone(),
             only_for,
         };
         cache::store(key, Arc::new(entry));
-        self.pin(key, outcome.clone(), inputs, consumed);
+        self.pin(key, outcome.clone(), values, inputs, consumed);
         outcome
     }
 
@@ -738,7 +764,7 @@ impl SlotSession {
     /// memo moved on since it was pinned (a command ran, and may have
     /// changed a file or removed an executable); a pin whose inputs or
     /// captured calls changed is dropped.
-    fn pinned(&self, key: &ResolutionKey) -> Option<Outcome> {
+    fn pinned(&self, key: &ResolutionKey) -> Option<(Outcome, Option<SlotValues>)> {
         let generation = self.data.memo_generation();
         let mut pinned = self.pinned.lock().unwrap_or_else(PoisonError::into_inner);
         let pin = pinned.get_mut(key)?;
@@ -751,15 +777,22 @@ impl SlotSession {
         }
         // An enclosing resolution depends on what the pinned one consumed.
         dependencies::replay(&pin.dependencies);
-        Some(pin.outcome.clone())
+        Some((pin.outcome.clone(), pin.values.clone()))
     }
 
-    fn pin(&self, key: ResolutionKey, outcome: Outcome, inputs: Vec<InputCheck>, dependencies: SlotDependencies) {
+    fn pin(
+        &self,
+        key: ResolutionKey,
+        outcome: Outcome,
+        values: Option<SlotValues>,
+        inputs: Vec<InputCheck>,
+        dependencies: SlotDependencies,
+    ) {
         let generation = self.data.memo_generation();
         self.pinned
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, Pin { outcome, generation, inputs, dependencies });
+            .insert(key, Pin { outcome, values, generation, inputs, dependencies });
     }
 }
 

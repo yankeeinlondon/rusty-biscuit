@@ -288,8 +288,20 @@ wire version 2 (version 1 sizes for comparison):
 | Owner | Artifact | Built over | Version 2 | Version 1 |
 | --- | --- | --- | --- | --- |
 | `simplified-schema` | `simplified-schema/lib/generated/shipped.json` | nothing | 7,003 B | 7,003 B |
-| `darkmatter` | `darkmatter/lib/generated/shipped.json` | `simplified-schema` | 1,212,723 B | 1,657,540 B |
-| `claudine` | `claudine/lib/generated/shipped.json` | `simplified-schema`, `darkmatter` | 2,418,904 B | 12,201,717 B |
+| `darkmatter` | `darkmatter/lib/generated/shipped.json` | `simplified-schema` | 1,221,372 B | 1,657,540 B |
+| `claudine` | `claudine/lib/generated/shipped.json` | `simplified-schema`, `darkmatter` | 1,132,181 B | 12,201,717 B |
+
+The version 2 sizes are measured with every structured named type
+[stored once](./language/objects-and-named-types.md#shared-named-types),
+even when one place uses it. Before that rule, a type used at one place was
+copied into it, and the artifacts measured 7,003 B, 1,212,723 B, and
+2,418,904 B. Claudine's shrank by about 53%, mostly because its lifecycle
+`loop` and action `bundle` bodies are now pooled definitions rather than
+copies inside each record. Darkmatter's grew by 8,649 B because each global
+catalog declaration now carries a definition table for the types it
+reaches. Darkmatter's `inline_baseline` section is prepared with no stored
+types at all, and its compact JSON value is unchanged at 439,721 B.
+Claudine's artifact is held under 1,300,000 B by a test in its L1 suite.
 
 ### Pooled definitions
 

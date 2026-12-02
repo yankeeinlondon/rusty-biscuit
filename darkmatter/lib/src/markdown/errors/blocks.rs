@@ -829,9 +829,11 @@ pub(crate) fn schema_validation_failed_block(
 }
 
 /// The remedy of a schema-validation failure, one line per step: correct
-/// the frontmatter, unless some problems are about values a schema default
-/// supplied, which no frontmatter text holds; those name the default to
-/// repair instead. A preparation failure (no problems) gives its schema
+/// the frontmatter when some problem is about authored text; a problem about
+/// a value a schema default supplied, which no frontmatter text holds, names
+/// the default to repair instead, one line per default and instance path.
+/// Paths that share a stored type share its default's pointer, so each keeps
+/// its own line. A preparation failure (no problems) gives its schema
 /// error's own hint, when it has one.
 pub(crate) fn schema_validation_remedy(problems: &[ValidationProblem], preparation_hint: Option<&str>) -> String {
     const FRONTMATTER: &str = "correct the frontmatter so it satisfies the declared `$schema` (or baseline schema)";
@@ -840,12 +842,15 @@ pub(crate) fn schema_validation_remedy(problems: &[ValidationProblem], preparati
     }
     let mut defaults: Vec<&simplified_schema::AppliedDefault> = Vec::new();
     for applied in problems.iter().filter_map(|problem| problem.default.as_ref()) {
-        if !defaults.iter().any(|seen| seen.pointer == applied.pointer && seen.origin == applied.origin) {
+        if !defaults
+            .iter()
+            .any(|seen| seen.pointer == applied.pointer && seen.origin == applied.origin && seen.path == applied.path)
+        {
             defaults.push(applied);
         }
     }
     let mut rows: Vec<String> = Vec::new();
-    if defaults.len() < problems.len() {
+    if problems.iter().any(|problem| problem.default.is_none()) {
         rows.push(FRONTMATTER.to_string());
     }
     rows.extend(defaults.into_iter().map(crate::markdown::errors::schema_default_repair));
@@ -1484,6 +1489,48 @@ mod tests {
         assert!(out.contains("invalid content_policy/1/rule: "), "{out}");
         assert!(out.contains("missing content_policy/0/rule: "), "{out}");
         assert!(out.contains("missing title: "), "{out}");
+    }
+
+    /// A schema default is repaired once per instance path it filled: two
+    /// problems at one path give one repair line, and two paths that share
+    /// a stored type's default pointer give one line each, in problem order.
+    #[test]
+    fn schema_validation_remedy_keeps_one_repair_per_default_and_instance_path() {
+        let defaulted = |path: &str, message: &str| {
+            let pointer = format!("/{}", path.replace('.', "/"));
+            ValidationProblem {
+                path: pointer.clone(),
+                message: message.to_string(),
+                line: None,
+                column: None,
+                instance_path: simplified_schema::JsonPointer::parse(&pointer),
+                default: Some(simplified_schema::AppliedDefault {
+                    path: simplified_schema::PropertyPath::parse(path).expect("path"),
+                    value: "./note.md".into(),
+                    pointer: "/$defs/Holder/properties/target/default".to_string(),
+                    origin: Some(simplified_schema::SchemaOrigin::referenced_file("/tmp/test/types.yaml")),
+                }),
+                ..problem_with_description(None)
+            }
+        };
+        let repair = |path: &str| {
+            format!(
+                "Repair the schema default at schema location `/$defs/Holder/properties/target/default` in \
+                 `/tmp/test/types.yaml`, or set `{path}` in the frontmatter so the default is not used."
+            )
+        };
+
+        let repeated = schema_validation_remedy(
+            &[defaulted("first.target", "file not found"), defaulted("first.target", "not a Markdown file")],
+            None,
+        );
+        let shared = schema_validation_remedy(
+            &[defaulted("first.target", "file not found"), defaulted("second.target", "file not found")],
+            None,
+        );
+
+        assert_eq!(repeated, repair("first.target"));
+        assert_eq!(shared, [repair("first.target"), repair("second.target")].join("\n"));
     }
 
     /// `reqwest::Error` cannot be constructed without firing a real HTTP

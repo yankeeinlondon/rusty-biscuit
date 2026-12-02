@@ -143,12 +143,14 @@ fn lists_carry_it_on_the_list_property_whichever_side_of_brackets() {
     let strings = json!({ "anyOf": [NULL(), { "type": "array", "items": { "type": "string" } }], "x-darkmatter-isolated": true });
     assert_eq!(props["after"], strings);
     assert_eq!(props["before"], strings);
-    // `policy` is used once, so its object is copied into the items.
+    // `policy` is stored even though it is used once; the list and its
+    // marker stay at the use.
     let policies = &props["policies"];
     assert_eq!(policies["x-darkmatter-isolated"], json!(true));
     assert_eq!(policies["anyOf"][0], NULL());
     assert_eq!(policies["anyOf"][1]["minItems"], json!(1));
-    assert_eq!(policies["anyOf"][1]["items"]["type"], json!("object"));
+    assert_eq!(policies["anyOf"][1]["items"], json!({ "$ref": "#/$defs/policy" }));
+    assert_eq!(schema["$defs"]["policy"]["type"], json!("object"));
     assert_eq!(props["steps"]["x-darkmatter-isolated"], json!(true));
     assert_eq!(props["steps"]["type"], json!("array"));
     assert!(schema["required"].as_array().unwrap().contains(&json!("steps")));
@@ -246,6 +248,38 @@ fn a_definition_arm_and_a_use_site_mark_the_same_property() {
     // reaches only the property.
     let nested = lowered("types:\n  choice:\n    - string(isolated)\n    - number\n$schema:\n  pick:\n    - choice@this\n    - boolean\n");
     assert_eq!(isolated_paths(&nested), ["/properties/pick"]);
+}
+
+/// A named union flattened into two different property unions contributes
+/// its arms at its authored position in each; its object arm is stored once
+/// and referenced from both, and the marker on one use stays on that
+/// property.
+#[test]
+fn a_named_union_flattened_into_two_unions_references_its_object_arm_in_place() {
+    let text = "types:\n  item: '{ n: string }'\n  named:\n    - string\n    - item\n$schema:\n  first:\n    - named@this\n    \
+                - number\n  second:\n    - boolean\n    - named(isolated)@this\n";
+    let schema = lowered(text);
+    let props = properties(&schema);
+    let item = json!({ "$ref": "#/$defs/item" });
+    assert_eq!(props["first"], json!({ "anyOf": [NULL(), { "type": "string" }, item, { "type": "number" }] }));
+    assert_eq!(
+        props["second"],
+        json!({ "anyOf": [NULL(), { "type": "boolean" }, { "type": "string" }, item], "x-darkmatter-isolated": true })
+    );
+    let defs: Vec<&String> = schema["$defs"].as_object().expect("stored definitions").keys().collect();
+    assert_eq!(defs, ["item"], "the flattened union itself is not stored");
+    assert_eq!(isolated_paths(&schema), ["/properties/second"]);
+
+    let stored = content(text);
+    for (value, valid) in [
+        (json!({ "first": { "n": "a" }, "second": { "n": "b" } }), true),
+        (json!({ "first": 1, "second": true }), true),
+        (json!({ "first": "s", "second": "t" }), true),
+        (json!({ "first": { "n": 1 } }), false),
+        (json!({ "second": { "m": "b" } }), false),
+    ] {
+        assert_eq!(stored.validate_strict(&value).is_ok(), valid, "{value}");
+    }
 }
 
 /// Static `required` parity: adding `isolated` everywhere changes nothing

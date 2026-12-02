@@ -244,12 +244,14 @@ fn interpolation_completions(
     let frontmatter_keys = frontmatter::expression_property_keys(ctx);
     let view = ctx.host_view();
     let mut host = host_function_candidates(partial, &view);
-    host.extend(expressions::host_global_candidates(partial, &HostCatalogs(view)));
+    host.extend(expressions::host_global_candidates(partial, &HostCatalogs(view.presentation())));
     // Callback locals extend the enclosing directive scope only at this cursor.
-    let candidates = with_site_scope(ctx, Some(token_start), |site| {
-        let start = expressions::expression_body_start(ctx.text, offset).unwrap_or(token_start);
-        let scope = expressions::cursor_scope(&ctx.text[start..offset], offset - start, site);
-        expressions::scoped_completion_candidates(partial, &frontmatter_keys, host, &scope)
+    let start = expressions::expression_body_start(ctx.text, offset).unwrap_or(token_start);
+    let expression = &ctx.text[start..offset];
+    let candidates = with_site_scopes(ctx, Some(token_start), |_, site, presented| {
+        let scope = expressions::cursor_scope(expression, offset - start, site);
+        let presented = presented.map(|(_, presented)| expressions::cursor_scope(expression, offset - start, presented));
+        expressions::scoped_completion_candidates(partial, &frontmatter_keys, host, &scope, presented.as_ref())
     });
     let prioritize = candidates.iter().any(|candidate| candidate.kind == expressions::ExprCompletionKind::LocalBinding);
     let mut items: Vec<_> = lower_candidates(candidates)
@@ -328,6 +330,14 @@ fn interpolation_candidates(
 /// ([`DocumentContext::host_view`]); none for an `md` document.
 pub(crate) fn host_catalogs(ctx: &DocumentContext) -> HostCatalogs {
     HostCatalogs(ctx.host_view())
+}
+
+/// [`host_catalogs`] as completion text presents them: the selected view's
+/// compatibility projection ([`HostView::presentation`](crate::overlay::hosts::HostView::presentation)),
+/// where a member typed by a named type used once shows its inline shape.
+/// Diagnostics and typing read [`host_catalogs`].
+pub(crate) fn presented_host_catalogs(ctx: &DocumentContext) -> HostCatalogs {
+    HostCatalogs(ctx.host_view().presentation())
 }
 
 /// The selected view's host global catalogs, borrowed as a slice.
@@ -514,6 +524,31 @@ pub(crate) fn with_site_scope<R>(
         None => unguarded,
     };
     analyze(&site)
+}
+
+/// [`with_site_scope`] for completion: `analyze` gets the site's scope,
+/// which decides the labels offered, and the same site over the overlay's
+/// compatibility projection ([`DocumentOverlay::presentation`]), when it has
+/// one, which the candidates' type details are formatted from, as hover is.
+///
+/// [`DocumentOverlay::presentation`]: crate::overlay::DocumentOverlay::presentation
+pub(crate) fn with_site_scopes<R>(
+    ctx: &DocumentContext,
+    offset: Option<usize>,
+    analyze: impl FnOnce(&DocumentContext, &TypeScope<'_>, Option<(&DocumentContext, &TypeScope<'_>)>) -> R,
+) -> R {
+    let presentation = ctx.overlay.and_then(crate::overlay::DocumentOverlay::presentation);
+    let projected = presentation
+        .as_ref()
+        .map(|overlay| DocumentContext {
+            overlay: Some(overlay),
+            host: ctx.host.as_ref().map(crate::overlay::hosts::HostView::presentation),
+            ..*ctx
+        });
+    with_site_scope(ctx, offset, |site| match &projected {
+        Some(projected) => with_site_scope(projected, offset, |presented| analyze(ctx, site, Some((projected, presented)))),
+        None => analyze(ctx, site, None),
+    })
 }
 
 /// The local-type line for a `{{ … }}` hole under `offset` inside a shell

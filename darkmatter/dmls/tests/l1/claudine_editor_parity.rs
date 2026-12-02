@@ -8,7 +8,7 @@
 //! [`crate::claudine_schema_discovery`], so Claudine's trigger payloads type
 //! them with no `$schema` pointer, as they type a real Claudine prompt.
 
-use crate::claudine_schema_discovery::{Ask, Fixture, editor_answers_at, has, initialize_params, open, uri_of};
+use crate::claudine_schema_discovery::{Ask, Fixture, editor_answers, editor_answers_at, has, initialize_params, open, uri_of};
 use crate::common;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -686,4 +686,24 @@ fn claudine_generated_verb_calls_run_no_actions_under_editor_requests() {
         let documents = [("generated.md", generated), ("nullable.md", nullable), ("variadic.md", variadic)];
         (documents.map(|(name, text)| (name, text.to_string())).to_vec(), Vec::new())
     });
+}
+
+/// A control for the editor's compatibility projection through the
+/// registered Claudine bundle: hover on `loop:` lists its alternatives
+/// inline, never naming a stored definition, and completion below it offers
+/// the loop's keys from the ordinary view. (Here both views present `loop`
+/// alike; `frontmatter_response_contracts::a3_loop_hovers_are_unchanged`
+/// pins a registration where only the projection keeps the pre-change
+/// hover.)
+#[test]
+fn the_registered_loop_hovers_inline_and_completes_its_keys() {
+    let text = "---\nprompt: run\nloop:\n  max: 2\n  \n---\n\nbody\n";
+    let found = editor_answers(&[
+        ("loop-hover.md", text, "loop:", Ask::Hover),
+        ("loop-keys.md", text, "max: 2\n  ", Ask::Complete),
+    ]);
+    let hover = &found[0][0];
+    assert!(hover.starts_with("**`loop`**\n\nType: one of:\n- **object** with `while`, `until`"), "{hover}");
+    assert!(!hover.contains("is defined as"), "a single use is not presented by its stored name: {hover}");
+    assert!(has(&found[1], "gate") && has(&found[1], "until"), "{:?}", found[1]);
 }

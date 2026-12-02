@@ -1011,26 +1011,7 @@
                   "description": "speak the text aloud through text-to-speech"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "text": {
-                      "type": "string"
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "text"
-                  ]
+                  "$ref": "#/$defs/say-long"
                 }
               ]
             },
@@ -1044,26 +1025,7 @@
                   "description": "alias of say"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "text": {
-                      "type": "string"
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "text"
-                  ]
+                  "$ref": "#/$defs/speak-long"
                 }
               ]
             },
@@ -1077,26 +1039,7 @@
                   "description": "play the named sound effect from the effect catalog"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "text": {
-                      "type": "string"
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "text"
-                  ]
+                  "$ref": "#/$defs/effect-long"
                 }
               ]
             },
@@ -1110,26 +1053,7 @@
                   "description": "send the text to the configured messaging routes"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "text": {
-                      "type": "string"
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "text"
-                  ]
+                  "$ref": "#/$defs/message-long"
                 }
               ]
             },
@@ -1143,26 +1067,7 @@
                   "description": "show the text as a desktop notification"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "text": {
-                      "type": "string"
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "text"
-                  ]
+                  "$ref": "#/$defs/notify-long"
                 }
               ]
             },
@@ -1176,26 +1081,7 @@
                   "description": "write the text to standard error"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "text": {
-                      "type": "string"
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "text"
-                  ]
+                  "$ref": "#/$defs/stderr-long"
                 }
               ]
             },
@@ -1209,26 +1095,7 @@
                   "description": "write the text to standard output"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "text": {
-                      "type": "string"
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "text"
-                  ]
+                  "$ref": "#/$defs/stdout-long"
                 }
               ]
             },
@@ -1242,26 +1109,7 @@
                   "description": "print the text as an informational status line"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "text": {
-                      "type": "string"
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "text"
-                  ]
+                  "$ref": "#/$defs/info-long"
                 }
               ]
             },
@@ -1275,26 +1123,7 @@
                   "description": "print the text as a warning status line"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "text": {
-                      "type": "string"
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "text"
-                  ]
+                  "$ref": "#/$defs/warn-long"
                 }
               ]
             },
@@ -1308,26 +1137,7 @@
                   "description": "print the text as a success status line"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "text": {
-                      "type": "string"
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "text"
-                  ]
+                  "$ref": "#/$defs/success-long"
                 }
               ]
             }
@@ -1358,20 +1168,7 @@
                   "description": "stop the remaining actions of this stack"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  }
+                  "$ref": "#/$defs/stop-long"
                 }
               ]
             },
@@ -1387,20 +1184,7 @@
                   "description": "skip the provider run (the parser allows skip only in initialize)"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  }
+                  "$ref": "#/$defs/skip-long"
                 }
               ]
             },
@@ -1419,30 +1203,7 @@
                   "description": "fail the run with this reason"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "reason": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "string"
-                        }
-                      ]
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  }
+                  "$ref": "#/$defs/error-long"
                 }
               ]
             },
@@ -1456,36 +1217,7 @@
                   "description": "hand the run to the target prompt: a file reference such as @prompts/next.md or a whole-value interpolation"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "target": {
-                      "type": "string"
-                    },
-                    "with": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "object"
-                        }
-                      ]
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "target"
-                  ]
+                  "$ref": "#/$defs/proxy-long"
                 }
               ]
             },
@@ -1511,71 +1243,7 @@
                   "description": "a whole-value {{ … }} interpolation"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "max_attempts": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "minimum": 0,
-                          "type": "integer",
-                          "x-darkmatter-integer": true,
-                          "description": "a count"
-                        },
-                        {
-                          "type": "string",
-                          "pattern": "^\\s*\\x7b\\x7b[\\s\\S]*\\x7d\\x7d\\s*$",
-                          "description": "a whole-value {{ … }} interpolation"
-                        }
-                      ]
-                    },
-                    "delay": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "string"
-                        }
-                      ]
-                    },
-                    "backoff": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "enum": [
-                            "fixed",
-                            "exponential"
-                          ]
-                        }
-                      ]
-                    },
-                    "with": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "object"
-                        }
-                      ]
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  }
+                  "$ref": "#/$defs/retry-long"
                 }
               ]
             },
@@ -1589,44 +1257,7 @@
                   "description": "send this follow-up message into the live session"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "message": {
-                      "type": "string"
-                    },
-                    "max_attempts": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "minimum": 0,
-                          "type": "integer",
-                          "x-darkmatter-integer": true,
-                          "description": "a count"
-                        },
-                        {
-                          "type": "string",
-                          "pattern": "^\\s*\\x7b\\x7b[\\s\\S]*\\x7d\\x7d\\s*$",
-                          "description": "a whole-value {{ … }} interpolation"
-                        }
-                      ]
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "message"
-                  ]
+                  "$ref": "#/$defs/resume-long"
                 }
               ]
             },
@@ -1640,36 +1271,7 @@
                   "description": "planned: defer the run by this delay; the parser accepts it but the runtime does not run it yet"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "delay": {
-                      "type": "string"
-                    },
-                    "reason": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "string"
-                        }
-                      ]
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "delay"
-                  ]
+                  "$ref": "#/$defs/defer-long"
                 }
               ]
             },
@@ -1688,43 +1290,7 @@
                   "description": "end the nearest enclosing loop with this reason (an empty string is an empty reason); a break outside every loop fails its event"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "reason": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "string"
-                        }
-                      ]
-                    },
-                    "code": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "minimum": 0,
-                          "maximum": 255,
-                          "type": "integer",
-                          "x-darkmatter-integer": true
-                        }
-                      ]
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  }
+                  "$ref": "#/$defs/break-long"
                 }
               ]
             },
@@ -1739,37 +1305,7 @@
                   "description": "run the target (a file reference such as @prompts/setup.md or a whole-value interpolation), then continue with the next action; a target that fails fails this event"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "target": {
-                      "type": "string",
-                      "pattern": "\\S"
-                    },
-                    "with": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "object"
-                        }
-                      ]
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "target"
-                  ]
+                  "$ref": "#/$defs/prep-long"
                 }
               ]
             }
@@ -1799,37 +1335,7 @@
                   "description": "run a shell command (never in initialize)"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "command": {
-                      "type": "string",
-                      "format": "darkmatter-shell"
-                    },
-                    "on_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "string"
-                        }
-                      ]
-                    },
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    }
-                  },
-                  "required": [
-                    "command"
-                  ]
+                  "$ref": "#/$defs/shell-long"
                 }
               ]
             }
@@ -3593,6 +3099,562 @@
             }
           }
         }
+      ]
+    }
+  },
+  "$defs": {
+    "say-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "speak-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "effect-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "message-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "notify-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "stderr-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "stdout-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "info-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "warn-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "success-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "stop-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      }
+    },
+    "skip-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      }
+    },
+    "error-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      }
+    },
+    "proxy-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "type": "string"
+        },
+        "with": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object"
+            }
+          ]
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "target"
+      ]
+    },
+    "retry-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_attempts": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "minimum": 0,
+              "type": "integer",
+              "x-darkmatter-integer": true,
+              "description": "a count"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\s*\\x7b\\x7b[\\s\\S]*\\x7d\\x7d\\s*$",
+              "description": "a whole-value {{ … }} interpolation"
+            }
+          ]
+        },
+        "delay": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "backoff": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "enum": [
+                "fixed",
+                "exponential"
+              ]
+            }
+          ]
+        },
+        "with": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object"
+            }
+          ]
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      }
+    },
+    "resume-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "max_attempts": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "minimum": 0,
+              "type": "integer",
+              "x-darkmatter-integer": true,
+              "description": "a count"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\s*\\x7b\\x7b[\\s\\S]*\\x7d\\x7d\\s*$",
+              "description": "a whole-value {{ … }} interpolation"
+            }
+          ]
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "message"
+      ]
+    },
+    "defer-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "delay": {
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "delay"
+      ]
+    },
+    "break-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "minimum": 0,
+              "maximum": 255,
+              "type": "integer",
+              "x-darkmatter-integer": true
+            }
+          ]
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      }
+    },
+    "prep-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "with": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object"
+            }
+          ]
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "target"
+      ]
+    },
+    "shell-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string",
+          "format": "darkmatter-shell"
+        },
+        "on_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "required": [
+        "command"
       ]
     }
   }

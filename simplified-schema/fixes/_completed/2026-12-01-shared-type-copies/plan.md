@@ -3,9 +3,237 @@ kind: plan
 total-phases: 4
 created: 2026-12-01
 status: planned
-phase: 1
+phase: 5
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1:
+- claudine/lib/tests/l1/shared_type_validation_baseline.rs
+- claudine/lib/tests/l1/main.rs
+- darkmatter/dmls/tests/l1/recursive_schema_editor.rs
+- darkmatter/dmls/tests/fixtures/shared_type_editor/claudine_lifecycle.json
+docs_updated_during_phase_1: []
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1: []
+packages:
+- claudine
+- darkmatter-lsp
+- simplified-schema
+- darkmatter
+- darkmatter-cli
+- claudine-cli
+source_files_during_phase_3:
+- simplified-schema/lib/src/resolve/presentation.rs
+- simplified-schema/lib/src/triggers/assemble.rs
+- simplified-schema/lib/src/triggers/payload_memo_tests.rs
+- darkmatter/lib/src/markdown/schemas/mod.rs
+- darkmatter/dmls/src/overlay/analysis.rs
+- darkmatter/dmls/src/overlay/event_views.rs
+- darkmatter/dmls/src/overlay/hosts.rs
+- darkmatter/dmls/src/overlay/mod.rs
+- darkmatter/dmls/src/overlay/registry.rs
+- darkmatter/dmls/src/overlay/schema.rs
+- darkmatter/dmls/src/overlay/yaml_contract.rs
+- darkmatter/dmls/src/overlay/yaml_document.rs
+- darkmatter/dmls/src/providers/mod.rs
+- darkmatter/dmls/tests/l1/recursive_schema_editor.rs
+- darkmatter/dmls/tests/l1/claudine_editor_parity.rs
+- claudine/lib/tests/l1/shared_type_validation_baseline.rs
+- claudine/lib/tests/l1/shipped_artifacts.rs
+docs_updated_during_phase_3: []
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+- .claude/skills/darkmatter/dmls.md
+- .claude/skills/simplified-schema/SKILL.md
+source_files_during_phase_4:
+- simplified-schema/lib/src/json_shape.rs
+- simplified-schema/lib/src/scope.rs
+- darkmatter/lib/src/markdown/schemas/shipped.rs
+- darkmatter/lib/generated/shipped.json
+- darkmatter/lib/src/markdown/schemas/catalog.rs
+- darkmatter/lib/src/markdown/schemas/mod.rs
+- darkmatter/lib/src/markdown/schemas/rewrite.rs
+- darkmatter/lib/src/markdown/schemas/resolve.rs
+- darkmatter/lib/src/markdown/schemas/tests/embedded_sources.rs
+- darkmatter/lib/src/config/schema.rs
+- darkmatter/lib/tests/l1/global_catalog.rs
+- darkmatter/lib/tests/l1/shipped_artifacts.rs
+- darkmatter/lib/tests/l1/base_schema_end_to_end.rs
+- darkmatter/lib/tests/l1/dynamic_schema_slot_template_triggers.rs
+- darkmatter/lib/tests/l1/dynamic_schema_slot_template_types.rs
+- darkmatter/lib/tests/l1/slot_support.rs
+- darkmatter/lib/tests/l1/host_trigger_merge.rs
+- darkmatter/lib/tests/l1/lifecycle_schema_parity.rs
+- darkmatter/lib/tests/l1/recursive_schema_golden.rs
+- darkmatter/lib/tests/l1/recursive_schema_types.rs
+- darkmatter/lib/tests/l1/schemas_named_type_merge.rs
+- darkmatter/lib/tests/l1/schemas_union_completion.rs
+- darkmatter/lib/tests/l1/schemas_union_postfix.rs
+- darkmatter/lib/tests/l1/schemas_union_typed_consumers.rs
+- darkmatter/cli/tests/l1/schema_validate.rs
+- claudine/lib/src/composition/schema/shipped.rs
+- claudine/lib/generated/shipped.json
+- claudine/lib/tests/l1/shipped_artifacts.rs
+- claudine/lib/tests/l1/claudine_schema_parity.rs
+- claudine/lib/tests/l1/claudine_schemas.rs
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/authored-union-content-policy.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/authored-union-nested.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/authored-union-overlapping.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/authored-union-tagged.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-action.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-claudine.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-lifecycle.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-sequence-types.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-sequence.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/content-policy-schemas-content-policy.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-darkmatter-schema-body.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-partials-fm.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-partials-lifecycle.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-partials-md-lifecycle.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-inline-compose.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-sequence.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-with-document-schema.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/messenger-probe-p15-one-line.json
+- claudine/cli/tests/l1/doctor.rs
+docs_updated_during_phase_4:
+- simplified-schema/README.md
+- simplified-schema/docs/topics/conversion.md
+- simplified-schema/docs/topics/language/index.md
+- simplified-schema/docs/topics/language/local-type-references.md
+- simplified-schema/docs/topics/language/objects-and-named-types.md
+- simplified-schema/docs/topics/language/types.md
+- simplified-schema/docs/topics/language/unions.md
+- simplified-schema/docs/topics/shipped-artifacts.md
+- simplified-schema/docs/topics/simplified-schema-struct.md
+- darkmatter/docs/topics/schemas/definition.md
+- darkmatter/docs/topics/schemas/dmls-schema-support.md
+- darkmatter/docs/topics/schemas/schema-triggers.md
+- darkmatter/dmls/docs/hover.md
+- claudine/docs/topics/schemas.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+- .claude/skills/simplified-schema/SKILL.md
+- .claude/skills/simplified-schema/shipped-and-identities.md
+- .claude/skills/darkmatter/schema.md
+source-code:
+- claudine/lib/tests/l1/shared_type_validation_baseline.rs
+- claudine/lib/tests/l1/main.rs
+- darkmatter/dmls/tests/l1/recursive_schema_editor.rs
+- darkmatter/dmls/tests/fixtures/shared_type_editor/claudine_lifecycle.json
+- darkmatter/lib/src/markdown/errors/blocks.rs
+- darkmatter/lib/src/markdown/schemas/catalog.rs
+- darkmatter/lib/tests/l1/composition_defaults.rs
+- darkmatter/lib/tests/l1/global_catalog.rs
+- darkmatter/lib/tests/l1/recursive_schema_merge.rs
+- darkmatter/lib/tests/l1/shared_acyclic_consumers.rs
+- darkmatter/lib/tests/l1/shared_acyclic_selection.rs
+- simplified-schema/lib/src/resolve.rs
+- simplified-schema/lib/src/resolve/graph.rs
+- simplified-schema/lib/src/resolve/presentation.rs
+- simplified-schema/lib/src/resolve/recursive.rs
+- simplified-schema/lib/src/resolve/recursive/substitute.rs
+- simplified-schema/lib/src/schema/layer.rs
+- simplified-schema/lib/src/work_counters.rs
+- simplified-schema/lib/tests/l1/bundle_resolution.rs
+- simplified-schema/lib/tests/l1/isolated_constraint.rs
+- simplified-schema/lib/tests/l1/main.rs
+- simplified-schema/lib/tests/l1/object_composition.rs
+- simplified-schema/lib/tests/l1/required_presence.rs
+- simplified-schema/lib/tests/l1/root_union_assertions.rs
+- simplified-schema/lib/tests/l1/shared_error_order.rs
+- simplified-schema/lib/tests/l1/shared_selection_projection.rs
+- simplified-schema/lib/tests/l1/template_type_imports.rs
+- simplified-schema/lib/src/triggers/assemble.rs
+- simplified-schema/lib/src/triggers/payload_memo_tests.rs
+- darkmatter/lib/src/markdown/schemas/mod.rs
+- darkmatter/dmls/src/overlay/analysis.rs
+- darkmatter/dmls/src/overlay/event_views.rs
+- darkmatter/dmls/src/overlay/hosts.rs
+- darkmatter/dmls/src/overlay/mod.rs
+- darkmatter/dmls/src/overlay/registry.rs
+- darkmatter/dmls/src/overlay/schema.rs
+- darkmatter/dmls/src/overlay/yaml_contract.rs
+- darkmatter/dmls/src/overlay/yaml_document.rs
+- darkmatter/dmls/src/providers/mod.rs
+- darkmatter/dmls/tests/l1/claudine_editor_parity.rs
+- claudine/lib/tests/l1/shipped_artifacts.rs
+- simplified-schema/lib/src/json_shape.rs
+- simplified-schema/lib/src/scope.rs
+- darkmatter/lib/src/markdown/schemas/shipped.rs
+- darkmatter/lib/generated/shipped.json
+- darkmatter/lib/src/markdown/schemas/rewrite.rs
+- darkmatter/lib/src/markdown/schemas/resolve.rs
+- darkmatter/lib/src/markdown/schemas/tests/embedded_sources.rs
+- darkmatter/lib/src/config/schema.rs
+- darkmatter/lib/tests/l1/shipped_artifacts.rs
+- darkmatter/lib/tests/l1/base_schema_end_to_end.rs
+- darkmatter/lib/tests/l1/dynamic_schema_slot_template_triggers.rs
+- darkmatter/lib/tests/l1/dynamic_schema_slot_template_types.rs
+- darkmatter/lib/tests/l1/slot_support.rs
+- darkmatter/lib/tests/l1/host_trigger_merge.rs
+- darkmatter/lib/tests/l1/lifecycle_schema_parity.rs
+- darkmatter/lib/tests/l1/recursive_schema_golden.rs
+- darkmatter/lib/tests/l1/recursive_schema_types.rs
+- darkmatter/lib/tests/l1/schemas_named_type_merge.rs
+- darkmatter/lib/tests/l1/schemas_union_completion.rs
+- darkmatter/lib/tests/l1/schemas_union_postfix.rs
+- darkmatter/lib/tests/l1/schemas_union_typed_consumers.rs
+- darkmatter/cli/tests/l1/schema_validate.rs
+- claudine/lib/src/composition/schema/shipped.rs
+- claudine/lib/generated/shipped.json
+- claudine/lib/tests/l1/claudine_schema_parity.rs
+- claudine/lib/tests/l1/claudine_schemas.rs
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/authored-union-content-policy.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/authored-union-nested.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/authored-union-overlapping.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/authored-union-tagged.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-action.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-claudine.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-lifecycle.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-sequence-types.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-sequence.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/content-policy-schemas-content-policy.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-darkmatter-schema-body.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-partials-fm.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-partials-lifecycle.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-partials-md-lifecycle.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-inline-compose.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-sequence.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-with-document-schema.digest
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+- darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/messenger-probe-p15-one-line.json
+- claudine/cli/tests/l1/doctor.rs
+documentation:
+- simplified-schema/README.md
+- simplified-schema/docs/topics/conversion.md
+- simplified-schema/docs/topics/language/index.md
+- simplified-schema/docs/topics/language/local-type-references.md
+- simplified-schema/docs/topics/language/objects-and-named-types.md
+- simplified-schema/docs/topics/language/types.md
+- simplified-schema/docs/topics/language/unions.md
+- simplified-schema/docs/topics/shipped-artifacts.md
+- simplified-schema/docs/topics/simplified-schema-struct.md
+- darkmatter/docs/topics/schemas/definition.md
+- darkmatter/docs/topics/schemas/dmls-schema-support.md
+- darkmatter/docs/topics/schemas/schema-triggers.md
+- darkmatter/dmls/docs/hover.md
+- claudine/docs/topics/schemas.md
+- .claude/skills/simplified-schema/SKILL.md
+- .claude/skills/simplified-schema/shipped-and-identities.md
+- .claude/skills/darkmatter/schema.md
+- .claude/skills/darkmatter/dmls.md
+completed-phase: 4
+implemented: true
 ---
 
 # Implementation plan for sharing structured named types
@@ -250,7 +478,7 @@ Keep the fix active for review after Phase 4.
 
 ### Wave 1
 
-- [ ] Capture corpus
+- [x] Capture corpus
   - Copy the current three `lib/generated/shipped.json` files and
     Claudine's lifecycle companion to
     `target/shared-type-copies-baseline` before source edits. Copy the
@@ -269,7 +497,7 @@ Keep the fix active for review after Phase 4.
     Rebuild pooled tables from each record's digest lists, in their
     recorded order, using the referenced pool pairs.
 
-- [ ] Capture validation
+- [x] Capture validation
   - Extend the tests using `claudine/lib/tests/l1/claudine_schemas.rs`'s
     `SchemaRepo::discover` and its bound document/position helpers.
     Include composition with a lifecycle stack, inline-composition with
@@ -299,7 +527,7 @@ Keep the fix active for review after Phase 4.
     Keep the permanent test assertions in the checked-in suite and
     remove the comparison-only output after recording parity.
 
-- [ ] Capture editor
+- [x] Capture editor
   - Add a baseline test to
     `darkmatter/dmls/tests/l1/recursive_schema_editor.rs` using its
     `LspWorkspace`, `completion_at`, `hover_at`, `open_text`, and
@@ -328,7 +556,7 @@ surface. Preserve the baselines across all implementation sessions.
 
 ### Wave 2
 
-- [ ] Select definitions
+- [x] Select definitions
   - Update `Graph::shared` and `expand_imports` as in Rules 1 and 2.
     Keep the ordinary graph independent of the compatibility projection.
     Place the opt-in selector and scope in `resolve/presentation.rs`.
@@ -341,7 +569,7 @@ surface. Preserve the baselines across all implementation sessions.
     the structural comparison in Rule 7 and keep cycle detection local
     to each side's definition scope.
 
-- [ ] Repair diagnostics
+- [x] Repair diagnostics
   - Change `schema_validation_remedy` using Rule 8. Add a public
     composition regression next to
     `darkmatter/lib/tests/l1/composition_defaults.rs`'s imported
@@ -358,7 +586,7 @@ surface. Preserve the baselines across all implementation sessions.
 
 ### Wave 3
 
-- [ ] Prove resolver
+- [x] Prove resolver
   - Update `darkmatter/lib/tests/l1/shared_acyclic_selection.rs` for
     one-use objects, dictionaries, tuples, structured lists and unions,
     parent and child references, aliases, two same-named files, callable
@@ -383,7 +611,7 @@ surface. Preserve the baselines across all implementation sessions.
     the existing generated and eager presence fixtures to a newly
     referenced body in both phases.
 
-- [ ] Preserve error order
+- [x] Preserve error order
   - Wire Rule 4 into the resolver's preparation boundaries for ordinary
     file and embedded preparation and the `SimplifiedSchema` facade.
     Reuse error decoration for the typed failing declaration and its
@@ -391,7 +619,7 @@ surface. Preserve the baselines across all implementation sessions.
     fixture and cover a constrained alias that reports the inherited
     bound before the use-site bound.
 
-- [ ] Preserve layers
+- [x] Preserve layers
   - Switch both catalog `same_shape` callers to Rule 7 and update the
     shared catalog tests to expect the new outer definition and the
     same resolved baseline properties. Cover backed and inline
@@ -412,7 +640,7 @@ preparation APIs until the shipped artifacts are regenerated.
 
 ### Wave 4
 
-- [ ] Preserve editor
+- [x] Preserve editor
   - Wire the cached projection from Rules 5 and 6 through DMLS and keep
     completion and diagnostics on the ordinary definitions. Compare
     the complete Phase 1 responses, including the named-object,
@@ -427,7 +655,7 @@ preparation APIs until the shipped artifacts are regenerated.
     `editing_the_imported_shared_type_refreshes_every_use` fixture
     provides the watched-file path. Keep the LSP in-process.
 
-- [ ] Compare validation
+- [x] Compare validation
   - Re-run the Phase 1 Claudine reports on ordinary prepared schemas
     and compare the reports in original order. Check that the fixture
     paths actually traverse newly stored definitions. Run the existing
@@ -457,7 +685,7 @@ serialized assertions forward to the regenerated artifact.
 
 ## Phase 4 — Regenerate, compare, and document
 
-- [ ] Regenerate artifacts
+- [x] Regenerate artifacts
   - Apply the revisions in Rule 10 and run `just shipped-schemas` from
     the repository root. Use the atomic dependency order implemented in
     `scripts/shipped_schemas.py`. Keep digest generation in the existing
@@ -487,7 +715,7 @@ serialized assertions forward to the regenerated artifact.
     run the typed and JSON pooled assertions. Keep the cap and all
     corpus comparisons as completion criteria.
 
-- [ ] Update documentation
+- [x] Update documentation
   - Document single-use sharing and per-use eligibility in
     `simplified-schema/docs/topics/language/objects-and-named-types.md`,
     `language/local-type-references.md`, and `language/unions.md`.
@@ -510,7 +738,7 @@ serialized assertions forward to the regenerated artifact.
     on one, so the canonical guide and repo skill updates cover the
     documentation change.
 
-- [ ] Verify release
+- [x] Verify release
   - Run `just test` and `just lint` in `simplified-schema/`,
     `darkmatter/`, and `claudine/`. The Darkmatter L1 recipe includes
     DMLS and the Simplified Schema recipe includes the minimal feature

@@ -672,3 +672,37 @@ fn unrelated_edits_keep_the_held_payload() {
     assert_eq!(counts, HIT);
     assert!(Arc::ptr_eq(&first.payloads[0].json_schema, &repeat.payloads[0].json_schema));
 }
+
+/// The editor's compatibility projection stores a single-use structured type
+/// inline where ordinary preparation stores it, so the two modes never share
+/// a memo entry: each mode's first scan misses, its repeat hits, and each
+/// serves its own shape.
+#[test]
+fn the_compatibility_projection_never_shares_an_ordinary_resolution() {
+    use crate::resolve::presentation::with_legacy_sharing;
+
+    let fixture = Fixture::new();
+    fixture.write(
+        "schemas/claudine.trigger.yaml",
+        "kind: schema-trigger\nmatch:\n  prompt: string(required)\n$schema:\n  owner: \"Person@./types/person.yaml\"\n",
+    );
+    fixture.write("schemas/types/person.yaml", "$schema:\n  Person:\n    name: string(required)\n");
+    let repository = fixture.repository_context();
+    let document = fixture.document(&repository, "pkg-a/doc.md");
+
+    let (ordinary, ordinary_counts) = tallied_scan(&document);
+    let (projected, projected_counts) = with_legacy_sharing(|| tallied_scan(&document));
+    let (projected_again, projected_again_counts) = with_legacy_sharing(|| tallied_scan(&document));
+    let (ordinary_again, ordinary_again_counts) = tallied_scan(&document);
+
+    assert_eq!(
+        [ordinary_counts, projected_counts, projected_again_counts, ordinary_again_counts],
+        [MISS, MISS, HIT, HIT]
+    );
+    let owner = |registry: &TriggerRegistry| registry.payloads[0].json_schema["properties"]["owner"].clone();
+    assert_eq!(owner(&ordinary), serde_json::json!({"anyOf": [{"type": "null"}, {"$ref": "#/$defs/Person"}]}));
+    assert_eq!(owner(&ordinary_again), owner(&ordinary));
+    assert!(projected.payloads[0].json_schema.get("$defs").is_none(), "{}", projected.payloads[0].json_schema);
+    assert_eq!(owner(&projected)["anyOf"][1]["properties"]["name"], serde_json::json!({"type": "string"}));
+    assert_eq!(owner(&projected_again), owner(&projected));
+}
